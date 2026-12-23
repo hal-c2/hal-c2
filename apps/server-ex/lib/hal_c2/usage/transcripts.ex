@@ -533,9 +533,12 @@ defmodule HalC2.Usage.Transcripts do
        %{state | total: running || (state.total && plus(state.total, last)), signature: signature}}
 
   # Codex reports the context's size with an empty request (also after compacting). An
-  # interrupted turn's requests its total took in are counted: no later one will.
+  # interrupted turn's requests its total took in are counted: no later one will. A total
+  # that did not move took in none, though it can be as large as they are.
   defp count(state, _ts, {0, _, _, 0, _} = last, running, _signature, false) do
-    taken? = running && taken_in?(state.pending, previous(state, running, last), running)
+    taken? =
+      running && running != state.total &&
+        taken_in?(state.pending, previous(state, running, last), running)
 
     {if(taken?, do: records(state.pending, state), else: []),
      %{state | total: running || state.total, signature: nil}}

@@ -11,13 +11,22 @@ defmodule HalC2.Usage.Pricing do
   `config :hal_c2, :usage_rates_url`; a value that is not an http(s) URL is read as a file.
   When it gives no usable table, the same file is asked of GitHub's API: some networks
   block the one host and not the other. `:usage_rates_fallback_url` sets that address; a
-  table URL of one's own has no fallback unless it is set.
+  table URL of one's own has no fallback unless it is set. A first host still answering
+  after `:usage_rates_head_start_ms` is left to it while the second is asked too, and the
+  first usable table is taken.
   """
 
   @litellm "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
   @litellm_api "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main"
   @ttl_ms 24 * 60 * 60 * 1000
   @refresh_floor_ms 60 * 1000
+  # Half of what a scan waits for prices (`HalC2.Usage.rates_timeout_ms/0`), so the
+  # fallback has the other half.
+  @head_start_ms 5_000
+  # A read, and a little more than it may take with its connection.
+  @read_ms 10_000
+  @connect_ms 4_000
+  @both_ms @read_ms + @connect_ms + 1_000
 
   # Locally generated messages, and bare family names that span generations.
   @unpriceable MapSet.new(~w(<synthetic> synthetic opus sonnet haiku fable))
@@ -100,6 +109,9 @@ defmodule HalC2.Usage.Pricing do
   @doc false
   def github_api_url, do: @litellm_api
 
+  @doc false
+  def head_start_ms, do: @head_start_ms
+
   defp url, do: Application.get_env(:hal_c2, :usage_rates_url, @litellm)
 
   defp fallback_url do
@@ -114,16 +126,60 @@ defmodule HalC2.Usage.Pricing do
         usable(fetch.())
 
       nil ->
-        with :error <- usable(fetch(url())),
-             fallback when is_binary(fallback) <- fallback_url() do
-          usable(fetch(fallback))
-        else
-          nil -> :error
-          found -> found
+        case fallback_url() do
+          nil -> priced(read(url()))
+          fallback -> fetch(url(), fallback)
         end
     end
   end
 
+  # The table is large, so a host that is only slow is not given up on: both are waited
+  # for once the first has had its head start. Whoever waits for this bounds it.
+  defp fetch(url, fallback) do
+    first = Task.async(fn -> read(url) end)
+    head_start = Application.get_env(:hal_c2, :usage_rates_head_start_ms, @head_start_ms)
+
+    case Task.yield(first, head_start) do
+      {:ok, answer} ->
+        with :error <- priced(answer), do: priced(read(fallback))
+
+      nil ->
+        second = Task.async(fn -> read(fallback) end)
+        first_priced(%{first.ref => first, second.ref => second})
+    end
+  end
+
+  defp first_priced(tasks) when tasks == %{}, do: :error
+
+  defp first_priced(tasks) do
+    receive do
+      {ref, answer} when is_map_key(tasks, ref) ->
+        Process.demonitor(ref, [:flush])
+        others = Map.delete(tasks, ref)
+
+        case priced(answer) do
+          :error ->
+            first_priced(others)
+
+          found ->
+            stop(others)
+            found
+        end
+    after
+      @both_ms ->
+        stop(tasks)
+        :error
+    end
+  end
+
+  defp stop(tasks) do
+    for {_ref, task} <- tasks, do: Task.shutdown(task, :brutal_kill)
+  end
+
+  defp priced({:ok, text}), do: usable(JSON.decode(text))
+  defp priced(_), do: :error
+
+  # `{:ok, document, table}` when the document read has prices.
   defp usable({:ok, document}) do
     table = parse(document)
     if map_size(table) > 0, do: {:ok, document, table}, else: :error
@@ -131,7 +187,8 @@ defmodule HalC2.Usage.Pricing do
 
   defp usable(_), do: :error
 
-  defp fetch(url) do
+  # The text at `url`, not yet decoded: a task hands it over without copying.
+  defp read(url) do
     case url do
       "http" <> _ = url ->
         # GitHub's API wants a user agent, and gives a file this size only as `raw`.
@@ -140,25 +197,24 @@ defmodule HalC2.Usage.Pricing do
           {~c"user-agent", ~c"hal-c2"}
         ]
 
-        # A host that never answers is given up on in time for the fallback to be asked
-        # within the 10 seconds a scan waits. A redirect would ask yet another host.
+        # A redirect would ask yet another host.
         case :httpc.request(
                :get,
                {String.to_charlist(url), headers},
                [
-                 timeout: 10_000,
-                 connect_timeout: 4_000,
+                 timeout: @read_ms,
+                 connect_timeout: @connect_ms,
                  autoredirect: false,
                  ssl: :httpc.ssl_verify_host_options(true)
                ],
                body_format: :binary
              ) do
-          {:ok, {{_, 200, _}, _, body}} -> JSON.decode(body)
+          {:ok, {{_, 200, _}, _, body}} -> {:ok, body}
           other -> {:error, other}
         end
 
       path ->
-        with {:ok, text} <- File.read(path), do: JSON.decode(text)
+        File.read(path)
     end
   rescue
     exception -> {:error, exception}

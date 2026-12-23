@@ -139,7 +139,10 @@ defmodule HalC2.UsagePropTest do
   # What a Codex session does: `:request` one the model answered, `:interrupted` one cut
   # off (written only as its own record, and taken in by the next total), `:resume` a new
   # process, which counts from zero, `:rewind` a process going on from the total some
-  # events back, `:compact` a compaction, `:again` an event some way back written again.
+  # events back, `:compact` a compaction, `:again` an event some way back written again,
+  # `:unmoved` the last total reported again at a later time as the context's size, which
+  # takes in none of the requests waiting for a total. `:interrupted` with `:same` is as
+  # large as the last total, the size a total that did not move could be mistaken for.
   defp codex_session do
     resize(
       30,
@@ -147,6 +150,8 @@ defmodule HalC2.UsagePropTest do
         frequency([
           {8, {:request, usage()}},
           {2, {:interrupted, usage()}},
+          {2, {:interrupted, :same}},
+          {3, {:unmoved}},
           {2, {:resume}},
           {2, {:rewind, integer(1, 6)}},
           {2, {:compact}},
@@ -168,7 +173,8 @@ defmodule HalC2.UsagePropTest do
   # `counter` is the process's own running total, `written` the totals it could go on
   # from, newest first, and `waiting` the requests no total has taken in yet. A request
   # interrupted right after a rewind is left out: nothing written says which total it
-  # was added to (`Transcripts.codex/2`).
+  # was added to (`Transcripts.codex/2`). So is one that brings a new process to exactly
+  # the last total written: that total written then reads as one that did not move.
   defp play(steps) do
     none = {0, 0, 0, 0, 0}
 
@@ -215,6 +221,13 @@ defmodule HalC2.UsagePropTest do
 
   defp play({:interrupted, _usage}, %{rewound: true} = s), do: {[], s}
 
+  defp play({:interrupted, :same}, s) do
+    case s.written do
+      [{_, _, _, output, _} = total | _] when output > 0 -> play({:interrupted, total}, s)
+      _ -> {[], s}
+    end
+  end
+
   defp play({:interrupted, usage}, s) do
     line = %{
       "type" => "token_usage_record",
@@ -222,7 +235,11 @@ defmodule HalC2.UsagePropTest do
       "payload" => %{"usage" => usage_json(usage)}
     }
 
-    {[line], %{s | counter: add(s.counter, usage), waiting: [{s.at, usage} | s.waiting]}}
+    counter = add(s.counter, usage)
+
+    if counter == List.first(s.written),
+      do: {[], s},
+      else: {[line], %{s | counter: counter, waiting: [{s.at, usage} | s.waiting]}}
   end
 
   defp play({:resume}, s) do
@@ -237,6 +254,14 @@ defmodule HalC2.UsagePropTest do
 
   # The context's new size: a request of nothing, at the total so far.
   defp play({:compact}, s), do: size(s)
+
+  # After a rewind the last total is not where the process goes on from.
+  defp play({:unmoved}, %{written: [total | _], rewound: false} = s) do
+    line = codex_event(s.at, {0, 0, 0, 0, 0}, total)
+    {[line], %{s | events: [line | s.events]}}
+  end
+
+  defp play({:unmoved}, s), do: {[], s}
 
   defp play({:again, back}, s), do: {s.events |> Enum.at(back) |> List.wrap(), s}
 

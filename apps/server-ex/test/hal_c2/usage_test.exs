@@ -356,7 +356,7 @@ defmodule HalC2.UsageTest do
 
   # Two price hosts of the test's own, neither answering.
   defp price_hosts do
-    for key <- [:usage_rates_url, :usage_rates_fallback_url] do
+    for key <- [:usage_rates_url, :usage_rates_fallback_url, :usage_rates_head_start_ms] do
       previous = Application.fetch_env(:hal_c2, key)
 
       on_exit(fn ->
@@ -398,6 +398,50 @@ defmodule HalC2.UsageTest do
       assert %{status: "cached", table: ^table} = Pricing.load(Pricing.empty(), false)
       assert length(FakePriceHosts.asked()) == asked
     end
+  end
+
+  test "a price host that takes the request and stays silent leaves GitHub its turn" do
+    price_hosts()
+    Application.put_env(:hal_c2, :usage_rates_head_start_ms, 1)
+    FakePriceHosts.hold("/raw", self())
+    FakePriceHosts.answer("/api", 200, @priced)
+    load = Task.async(fn -> Pricing.load(Pricing.empty(), false) end)
+    assert_receive {:held, "/raw", _}, 5_000
+    assert {:ok, %{status: "fresh"}} = Task.yield(load, 5_000) || Task.shutdown(load)
+    assert Enum.map(FakePriceHosts.asked(), &elem(&1, 0)) == ["/raw", "/api"]
+  end
+
+  test "the first price host's head start leaves half of a scan's wait" do
+    # A scan is what waits for prices; with less the fallback would not get its turn.
+    assert Pricing.head_start_ms() * 2 <= HalC2.Usage.rates_timeout_ms()
+  end
+
+  test "a slow price host still gives the prices when the other does not" do
+    price_hosts()
+    Application.put_env(:hal_c2, :usage_rates_head_start_ms, 1)
+    FakePriceHosts.hold("/raw", self())
+    FakePriceHosts.hold("/api", self())
+
+    load = fn answers ->
+      task = Task.async(fn -> Pricing.load(Pricing.empty(), true) end)
+      assert_receive {:held, "/raw", raw}, 5_000
+      assert_receive {:held, "/api", api}, 5_000
+
+      held = %{raw: raw, api: api}
+      for {path, status, body} <- answers, do: send(held[path], {:answer, status, body})
+      rates = Task.await(task)
+      # One still held lets go of its connection, which the next request may be sent on.
+      for {_, pid} <- Map.drop(held, Enum.map(answers, &elem(&1, 0))),
+          do: send(pid, {:answer, 503, "late"})
+
+      File.rm(Pricing.snapshot_path())
+      rates
+    end
+
+    assert %{status: "fresh", table: table} = load.([{:raw, 200, @priced}])
+    assert %{status: "fresh", table: ^table} = load.([{:api, 503, "down"}, {:raw, 200, @priced}])
+    assert %{status: "fresh", table: ^table} = load.([{:raw, 503, "down"}, {:api, 200, @priced}])
+    assert %{status: "unavailable"} = load.([{:raw, 503, "down"}, {:api, 200, %{}}])
   end
 
   test "a price table of one's own is not looked for at GitHub" do
@@ -913,6 +957,38 @@ defmodule HalC2.UsageTest do
     read = HalC2.Usage.Transcripts.read(path, "codex")
     assert read.malformed == 0
     for record <- read.records ++ read.tail, do: record |> elem(3) |> elem(3)
+  end
+
+  # A request of an interrupted turn, written only as its own record.
+  defp codex_record(second, {input, cached, output}) do
+    %{
+      "type" => "token_usage_record",
+      "timestamp" => "2026-08-01T10:00:#{String.pad_leading("#{second}", 2, "0")}Z",
+      "payload" => %{
+        "usage" => %{
+          "input_tokens" => input,
+          "cached_input_tokens" => cached,
+          "output_tokens" => output
+        }
+      }
+    }
+  end
+
+  test "a Codex total written again takes in no request, even one as large as the total", ctx do
+    first = codex_count(0, {0, 0, 10}, {0, 0, 10})
+    waiting = codex_record(1, {0, 0, 10})
+    marker = &codex_count(&1, {0, 0, 0}, {0, 0, &2})
+
+    # The context's size, reported with the total still at the first request.
+    assert codex_requests(ctx, [first, waiting, marker.(2, 10)]) == [10]
+    # Said again later, it still took in nothing, and the request waits for a total.
+    again = [first, waiting, marker.(2, 10), marker.(3, 10)]
+    assert codex_requests(ctx, again) == [10]
+    assert codex_requests(ctx, again ++ [marker.(4, 20)]) == [10, 10]
+    assert codex_requests(ctx, again ++ [marker.(4, 20), marker.(5, 20)]) == [10, 10]
+    # So does the first total written whole again.
+    whole = codex_count(2, {0, 0, 10}, {0, 0, 10})
+    assert codex_requests(ctx, [first, waiting, whole, marker.(3, 20)]) == [10, 10]
   end
 
   # Upstream #22558: the new process's totals start again from zero.
