@@ -1497,8 +1497,11 @@ defmodule HalC2.PullRequests do
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
   saying nothing from not being heard. Bitbucket answers every ref: a pull request it
   does not have is `{:error, :unreadable}` there, like a failed read.
+
+  Option `checks: false`, for a caller that only acts on a pull request's state, leaves
+  out the reads only the checks need where they are ones of their own: Azure's policies.
   """
-  def summaries(refs) do
+  def summaries(refs, opts \\ []) do
     # A host whose plugin is off answers no summaries, so thread wakes and
     # linked-PR sync go quiet for it until the plugin is on again; the links
     # and subscriptions themselves are kept.
@@ -1517,7 +1520,7 @@ defmodule HalC2.PullRequests do
       [
         forgejo_summaries(on_forgejo, forgejo),
         bitbucket_summaries(on_bitbucket),
-        azure_summaries(on_azure, azure),
+        azure_summaries(on_azure, azure, opts),
         gitlab_summaries(on_gitlab, gitlab)
       ],
       github_summaries(
@@ -1544,24 +1547,39 @@ defmodule HalC2.PullRequests do
   end
 
   # An Azure DevOps pull request is read through a checkout of its own repository: the
-  # same organization, project and repository however its remote spells them.
-  defp azure_summaries(refs, projects) do
+  # same organization, project and repository however its remote spells them. Four are read
+  # at once, as GitHub's are.
+  defp azure_summaries(refs, projects, opts) do
+    refs
+    |> Task.async_stream(&{&1, azure_summary(&1, projects, opts)},
+      max_concurrency: 4,
+      timeout: :infinity
+    )
+    |> Map.new(fn {:ok, read} -> read end)
+  end
+
+  # A crash is this pull request's failed read: the stream's tasks are linked to the
+  # caller, so it would otherwise take the sweep with it.
+  defp azure_summary(ref, projects, opts) do
     alias HalC2.Projection.PullRequests, as: Links
     place = &Links.normalize(%{"host" => &1, "repository" => &2})
+    wanted = place.(ref["host"], ref["repository"])
+    own = Enum.filter(projects, &(place.(&1.host, &1.repository) == wanted))
+    project = Enum.find(own, &(&1.id == ref["projectId"])) || List.first(own)
+    number = ref["number"]
 
-    Map.new(refs, fn ref ->
-      wanted = place.(ref["host"], ref["repository"])
-      own = Enum.filter(projects, &(place.(&1.host, &1.repository) == wanted))
-      project = Enum.find(own, &(&1.id == ref["projectId"])) || List.first(own)
+    cond do
+      project == nil -> {:error, :no_checkout}
+      not (is_integer(number) and number > 0) -> {:error, :unreadable}
+      true -> Azure.summary(project, number, opts)
+    end
+  catch
+    kind, reason ->
+      Logger.warning(
+        "reading an Azure pull request failed: #{Exception.format_banner(kind, reason)}"
+      )
 
-      number = ref["number"]
-
-      cond do
-        project == nil -> {ref, {:error, :no_checkout}}
-        not (is_integer(number) and number > 0) -> {ref, {:error, :unreadable}}
-        true -> {ref, Azure.summary(project, number)}
-      end
-    end)
+      {:error, :failed}
   end
 
   # A GitLab merge request is read with `glab` through a checkout on its host: its own

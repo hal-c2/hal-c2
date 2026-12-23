@@ -485,6 +485,17 @@ Feature: Repository status and working tree changes
     Then the status carries that pull request with its state open and marked as a draft
     And the status asked the host about "feature/tax" again
 
+  # hal-c2#3201: only the MC's own reads wait after a lookup that failed.
+  @mc
+  Scenario: Refreshing the status asks the host again although the last lookup failed
+    Given the host refuses the pull request lookup for "feature/tax" every time
+    And a client in front is showing a thread in "shop" on "feature/tax"
+    And the host answers again, with an open pull request for "feature/tax"
+    And the status's automatic fetch still waits before it asks about "feature/tax"
+    When status is read for "shop" again
+    Then the status asked the host about "feature/tax" again
+    And the status carries that pull request
+
   @mc
   Scenario: A pull request change made through HAL-C2 has the status ask the host again
     Given "feature/tax" has an open draft pull request on GitHub
