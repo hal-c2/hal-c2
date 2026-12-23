@@ -458,42 +458,9 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
-  # Stored projects, written as data: registering 120 real checkouts would
-  # only slow the paging scenarios down.
-  step "this MC has 120 projects that are not deleted", context do
-    existing =
-      Enum.count(
-        HalC2.Shell.rows(),
-        fn {{mc, _}, {kind, row}} -> mc == node() and kind == "project" and !row["deletedAt"] end
-      )
-
-    at = World.iso_from_now(0)
-    root = World.project(context, "demo").root
-
-    ids =
-      for n <- Enum.to_list(1..max(120 - existing, 0)//1) do
-        id = "paged-#{n}"
-
-        project = %{
-          "id" => id,
-          "title" => id,
-          "workspaceRoot" => root,
-          "scripts" => [],
-          "createdAt" => at,
-          "updatedAt" => at,
-          "deletedAt" => nil
-        }
-
-        {:ok, _} =
-          HalC2.Streams.commit(id, :project, [{"project", id, HalC2.Patch.diff(nil, project)}])
-
-        :ok = HalC2.Streams.flush_shell(id)
-        id
-      end
-
-    if ids != [], do: World.await_row(List.last(ids), & &1)
-    context
-  end
+  step("this MC has 120 projects that are not deleted", context,
+    do: hundred_twenty_projects(context)
+  )
 
   step(
     "the agent of {string} lists the projects without a limit",
@@ -511,6 +478,74 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
              context.mcp_result
 
     assert length(projects) == count
+    context
+  end
+
+  # Upstream #30976: each list holds more than its largest page, so a page cut to anything
+  # but that maximum would show.
+  step "an agent calls {string}, {string}, or {string} with a limit above its maximum",
+       %{args: [projects, queue, previews]} = context do
+    HalC2.Test.Mc.ensure(HalC2.Preview)
+    context = hundred_twenty_projects(context)
+
+    for n <- 1..101 do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(
+          World.message_command(context, "t2", "later #{n}", %{
+            "dispatchMode" => %{"type" => "queue_after_active"}
+          })
+        )
+    end
+
+    for _ <- 1..51,
+        do: {:ok, _} = HalC2.Preview.open(%{"threadId" => World.thread_id(context, "caller")})
+
+    limit = %{"limit" => 5_000}
+
+    Map.put(context, :pages, %{
+      "projects" => World.mcp_tool(context, "caller", projects, limit),
+      "items" =>
+        World.mcp_tool(
+          context,
+          "caller",
+          queue,
+          Map.put(limit, "threadId", World.thread_id(context, "t2"))
+        ),
+      "sessions" => World.mcp_tool(context, "caller", previews, limit)
+    })
+  end
+
+  step "the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation",
+       context do
+    for {field, most} <- [{"projects", 100}, {"items", 100}, {"sessions", 50}] do
+      assert {:ok, %{^field => page, "nextCursor" => ^most}} = context.pages[field]
+      assert length(page) == most
+    end
+
+    context
+  end
+
+  step "an agent updates the project's default model with null options", context do
+    tool(context, "caller", "hal_c2_project_update", %{
+      "projectId" => World.project(context, "demo").id,
+      "defaultModelSelection" => %{
+        "instanceId" => "codex",
+        "model" => "gpt-5.4",
+        "options" => nil
+      }
+    })
+  end
+
+  step "the update succeeds as if the options were omitted", context do
+    assert {:ok, _project} = context.mcp_result
+    id = World.project(context, "demo").id
+    selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
+    row = World.await_row(id, &(&1["defaultModelSelection"] != nil))
+    assert row["defaultModelSelection"] == selection
+
+    assert StreamState.get(HalC2.Streams.state(id), "project")[id]["defaultModelSelection"] ==
+             selection
+
     context
   end
 
@@ -1254,6 +1289,43 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   end
 
   # --- helpers ---------------------------------------------------------------------
+
+  # Stored projects, written as data: registering 120 real checkouts would
+  # only slow the paging scenarios down.
+  defp hundred_twenty_projects(context) do
+    existing =
+      Enum.count(
+        HalC2.Shell.rows(),
+        fn {{mc, _}, {kind, row}} -> mc == node() and kind == "project" and !row["deletedAt"] end
+      )
+
+    at = World.iso_from_now(0)
+    root = World.project(context, "demo").root
+
+    ids =
+      for n <- Enum.to_list(1..max(120 - existing, 0)//1) do
+        id = "paged-#{n}"
+
+        project = %{
+          "id" => id,
+          "title" => id,
+          "workspaceRoot" => root,
+          "scripts" => [],
+          "createdAt" => at,
+          "updatedAt" => at,
+          "deletedAt" => nil
+        }
+
+        {:ok, _} =
+          HalC2.Streams.commit(id, :project, [{"project", id, HalC2.Patch.diff(nil, project)}])
+
+        :ok = HalC2.Streams.flush_shell(id)
+        id
+      end
+
+    if ids != [], do: World.await_row(List.last(ids), & &1)
+    context
+  end
 
   defp tool(context, caller, name, arguments \\ %{}),
     do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, name, arguments))

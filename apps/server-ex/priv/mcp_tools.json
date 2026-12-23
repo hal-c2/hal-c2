@@ -2075,13 +2075,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 50
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 50 (a larger limit reads 50)."
         }
       },
       "additionalProperties": true
@@ -2317,13 +2317,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 100 (a larger limit reads 100)."
         }
       },
       "additionalProperties": true
@@ -2740,13 +2740,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 100 (a larger limit reads 100)."
         }
       },
       "additionalProperties": true
@@ -3682,7 +3682,7 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 50
+          "description": "Maximum number of matches to return, up to 50 (a larger limit reads 50)."
         }
       },
       "required": ["query"],
@@ -4073,13 +4073,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 200
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 100 when omitted, up to 200 (a larger limit reads 200)."
         },
         "refKind": {
           "anyOf": [
@@ -4797,8 +4797,7 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 50,
-          "description": "Maximum number of matching pages to return (default 20)."
+          "description": "Maximum number of matching pages to return (default 20, up to 50; a larger limit reads 50)."
         }
       },
       "required": ["spaceId", "query"],

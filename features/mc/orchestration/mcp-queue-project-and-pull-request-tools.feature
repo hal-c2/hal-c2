@@ -154,14 +154,14 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
       | with a limit of 100 | 100   |
 
   @mc
-  Scenario Outline: A page size outside 1 to 100 is refused
+  Scenario Outline: A page size below 1 is refused
     When the agent of "caller" lists the projects with a limit of <limit>
     Then the tool refuses the input as invalid
 
     Examples:
       | limit |
       | 0     |
-      | 101   |
+      | -1    |
 
   @mc
   Scenario: Creating a project
@@ -462,7 +462,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And a clone that does time out fails saying it timed out
 
   # Upstream #29149: a null model selection options value is treated as omitted.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A project model accepts null options
     When an agent updates the project's default model with null options
     Then the update succeeds as if the options were omitted
@@ -476,7 +476,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #30976: MCP list tools rejected a limit above their hidden maximum with a schema error
   # instead of clamping it to the maximum like hal_c2_thread_read does.
-  @backlog @mc
+  @mc
   Scenario: MCP list tools clamp oversized limit arguments instead of failing
     When an agent calls "hal_c2_project_list", "hal_c2_queue_list", or "hal_c2_preview_list" with a limit above its maximum
     Then the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation

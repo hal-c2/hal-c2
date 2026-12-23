@@ -121,6 +121,50 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  # The most a list or read answers at once. An agent asking for more gets this much, not
+  # a refusal (upstream #22901, #30976), and the tool's description names the number. A
+  # maximum that is not a size of an answer stays in the tool's schema, as a refusal.
+  @sizes %{
+    "hal_c2_thread_list" => %{"limit" => 100},
+    "hal_c2_thread_read" => %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000},
+    "hal_c2_thread_search" => %{"limit" => 50},
+    "hal_c2_project_list" => %{"limit" => 100},
+    "hal_c2_queue_list" => %{"limit" => 100},
+    "hal_c2_preview_list" => %{"limit" => 50},
+    "hal_c2_worktree_list" => %{"limit" => 200},
+    "hal_c2_page_search" => %{"limit" => 50}
+  }
+
+  # A page of threads is compact unless asked for more (upstream #27814, #29268).
+  @list_page 10
+
+  @doc "The sizes a tool's answers are capped at, by argument, for the tools that have any."
+  @spec sizes() :: %{String.t() => %{String.t() => pos_integer}}
+  def sizes, do: @sizes
+
+  @doc """
+  The arguments of a call to `name` as its tool takes them: a size (`sizes/0`) over its
+  maximum becomes the maximum, and a model selection whose `options` is null is one
+  without options (upstream #29149). `{:error, message}` for a size that is not a whole
+  number of at least 1.
+  """
+  @spec arguments(String.t(), map) :: {:ok, map} | {:error, String.t()}
+  def arguments(name, args) do
+    args =
+      for key <- ~w(modelSelection defaultModelSelection),
+          match?(%{^key => %{"options" => nil}}, args),
+          reduce: args,
+          do: (args -> Map.update!(args, key, &Map.delete(&1, "options")))
+
+    Enum.reduce_while(@sizes[name] || %{}, {:ok, args}, fn {key, maximum}, {:ok, args} ->
+      case args[key] do
+        nil -> {:cont, {:ok, args}}
+        n when is_integer(n) and n >= 1 -> {:cont, {:ok, Map.put(args, key, min(n, maximum))}}
+        _ -> {:halt, {:error, "#{key} must be a whole number of at least 1."}}
+      end
+    end)
+  end
+
   @doc false
   def begin_call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id) do
     case caller_row(caller) do
@@ -363,7 +407,7 @@ defmodule HalC2.Mcp.Tools do
         |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
 
       cursor = args["cursor"] || 0
-      limit = page_limit(args["limit"])
+      limit = args["limit"] || @list_page
       page = Enum.slice(threads, cursor, limit)
 
       {:ok,
@@ -379,8 +423,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
-    with {:ok, args} <- clamp_read(args),
-         {:ok, row} <- mc_thread(me, args["threadId"]),
+    with {:ok, row} <- mc_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
       view = args["view"] || "messages"
       limit = args["limit"] || @read_page
@@ -1106,14 +1149,6 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
-  # A list page: compact unless asked for more, and an oversized limit reads the largest
-  # page rather than failing (upstream #27814, #29268).
-  @list_page 10
-  @list_maximum 100
-
-  defp page_limit(nil), do: @list_page
-  defp page_limit(limit), do: min(limit, @list_maximum)
-
   # The project a list reads: the caller's, one named by `projectId` (an unknown one is
   # refused, upstream #29187), or every project.
   defp list_scope(%{"allProjects" => true}, _me), do: {:ok, :all}
@@ -1215,20 +1250,6 @@ defmodule HalC2.Mcp.Tools do
     else
       counts
     end
-  end
-
-  @read_maximums %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000}
-
-  # A read's size arguments are capped at their maximum rather than failing the read
-  # (upstream #22901); one under 1 is refused.
-  defp clamp_read(args) do
-    Enum.reduce_while(@read_maximums, {:ok, args}, fn {key, maximum}, {:ok, args} ->
-      case args[key] do
-        nil -> {:cont, {:ok, args}}
-        n when is_integer(n) and n >= 1 -> {:cont, {:ok, Map.put(args, key, min(n, maximum))}}
-        _ -> {:halt, {:error, "invalid_request", "#{key} must be a whole number of at least 1."}}
-      end
-    end)
   end
 
   @doc "Every thread on this MC that is not deleted, most recently updated first."

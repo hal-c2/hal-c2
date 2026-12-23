@@ -633,6 +633,81 @@ defmodule HalC2.McpTest do
     assert text =~ "The approval request is no longer pending (cancelled)."
   end
 
+  # Upstream #30976: the schema an agent reads, the arguments the tool takes and the
+  # number its description names are one maximum.
+  test "every size an answer is capped at is named to the agent, and never refused" do
+    tools = Map.new(HalC2.Mcp.Tools.list(), &{&1["name"], &1})
+
+    for {name, sizes} <- HalC2.Mcp.Tools.sizes(), {key, maximum} <- sizes do
+      tool = tools[name]
+      field = tool["inputSchema"]["properties"][key]
+      refute inspect(field) =~ "maximum", "#{name} refuses a large #{key}"
+      digits = maximum |> Integer.to_string() |> String.replace(~r/000$/, ",000")
+      assert tool["description"] <> (field["description"] || "") =~ "up to #{digits}", name
+
+      assert HalC2.Mcp.Tools.arguments(name, %{key => maximum + 1}) == {:ok, %{key => maximum}}
+      assert HalC2.Mcp.Tools.arguments(name, %{key => 1}) == {:ok, %{key => 1}}
+      assert HalC2.Mcp.Tools.arguments(name, %{key => nil}) == {:ok, %{key => nil}}
+
+      for bad <- [0, -1, 2.5, "20"] do
+        assert {:error, message} = HalC2.Mcp.Tools.arguments(name, %{key => bad})
+        assert message =~ "#{key} must be a whole number of at least 1"
+      end
+    end
+
+    # A list tool that gains a maximum belongs in the table, not in its schema.
+    for {name, tool} <- tools, limit = tool["inputSchema"]["properties"]["limit"] do
+      refute inspect(limit) =~ "maximum", "#{name} refuses a large limit"
+    end
+  end
+
+  test "a limit that is not a whole number of at least 1 is refused by every list" do
+    {_thread_id, tool} = caller("wait for it")
+
+    for bad <- [0, -3, 2.5, "20"], name <- ~w(hal_c2_project_list hal_c2_queue_list) do
+      assert {:error, text} = tool.(name, %{"limit" => bad})
+      assert text =~ "invalid_request"
+    end
+
+    assert {:ok, %{"projects" => [_]}} = tool.("hal_c2_project_list", %{"limit" => 101})
+  end
+
+  # Upstream #29149: a null `options` is one left out, wherever an agent names a model.
+  test "null model options are saved as none by every tool that takes a selection", %{dir: dir} do
+    {thread_id, tool} = caller("wait for it")
+    selection = %{"instanceId" => "codex", "model" => "gpt-5.5"}
+    null = Map.put(selection, "options", nil)
+    folder = Path.join(dir, "second")
+    File.mkdir_p!(folder)
+
+    {:ok, %{"id" => project}} =
+      tool.("hal_c2_project_create", %{"workspaceRoot" => folder, "defaultModelSelection" => null})
+
+    saved = fn id -> StreamState.get(current(id), "project")[id]["defaultModelSelection"] end
+    assert saved.(project) == selection
+
+    {:ok, _} =
+      tool.("hal_c2_project_update", %{"projectId" => @project, "defaultModelSelection" => null})
+
+    assert saved.(@project) == selection
+
+    {:ok, _} =
+      tool.("hal_c2_thread_configure", %{"modelSelection" => null})
+
+    {:ok, %{"threadId" => launched}} =
+      tool.("hal_c2_thread_launch", %{
+        "title" => "Side",
+        "message" => "hi",
+        "modelSelection" => null
+      })
+
+    for id <- [thread_id, launched] do
+      chosen = StreamState.get(current(id), "thread")[id]["modelSelection"]
+      assert chosen["model"] == "gpt-5.5"
+      refute Map.has_key?(chosen, "options")
+    end
+  end
+
   test "an agent registers and updates projects, and lists its workspace's branches", %{
     dir: dir,
     work: work
