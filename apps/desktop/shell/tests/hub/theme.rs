@@ -1156,7 +1156,7 @@ fn an_exported_theme_imports_back() {
 // -- What QML sees -------------------------------------------------------------
 
 /// What the `Themes` singleton says of `name`, as JSON.
-fn shown(hub: &Hub, name: &str) -> Json {
+pub fn shown(hub: &Hub, name: &str) -> Json {
     let obj = hal_c2_shell::bridge::Bridge::main(&hub.engine)
         .singleton::<ThemesObject>(&hub.engine)
         .unwrap();
