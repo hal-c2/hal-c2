@@ -59,6 +59,13 @@ defmodule HalC2.ClaudeProviderTest do
       "resolvedModel" => "claude-haiku-4-5-20251001",
       "displayName" => "Haiku 4.5",
       "description" => "Fastest for quick answers"
+    },
+    %{
+      "value" => "claude-nova-1",
+      "resolvedModel" => "claude-nova-1",
+      "displayName" => "Nova 1",
+      "supportsEffort" => true,
+      "supportedEffortLevels" => ~w(low medium high xhigh max)
     }
   ]
 
@@ -117,7 +124,8 @@ defmodule HalC2.ClaudeProviderTest do
              %{"slug" => "opus", "name" => "Opus 5.5", "isDefault" => true},
              %{"slug" => "claude-fable-5-1[1m]", "name" => "Fable 5.1", "isDefault" => false},
              %{"slug" => "sonnet", "name" => "Sonnet 5.5", "isDefault" => false},
-             %{"slug" => "claude-haiku-4-5-20251001", "name" => "Haiku 4.5"}
+             %{"slug" => "claude-haiku-4-5-20251001", "name" => "Haiku 4.5"},
+             %{"slug" => "claude-nova-1", "name" => "Nova 1"}
            ] = models()
 
     # A thread saved under the canonical id, or on the CLI's default, finds the alias row.
@@ -160,9 +168,61 @@ defmodule HalC2.ClaudeProviderTest do
     reports(@reported)
     :ok = Provider.load()
 
-    assert %{"optionDescriptors" => [effort]} = model("sonnet")["capabilities"]
+    assert %{"optionDescriptors" => [effort]} = model("claude-nova-1")["capabilities"]
     assert effort["options"] |> Enum.map(& &1["id"]) == ~w(low medium high xhigh max)
     refute Map.has_key?(effort, "promptInjectedValues")
+  end
+
+  test "a listed `sonnet` that runs Sonnet 5.5 is the only Sonnet 5.5 row" do
+    # New enough that the manifest, where it fills in, lists Sonnet 5.5 too.
+    on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+    System.put_env("FAKE_CLAUDE_VERSION", "2.1.284")
+    reports(@reported)
+
+    # Signed in directly, and behind another endpoint, where the manifest fills in.
+    for url <- [nil, "http://127.0.0.1:8317"] do
+      if url,
+        do: System.put_env("ANTHROPIC_BASE_URL", url),
+        else: System.delete_env("ANTHROPIC_BASE_URL")
+
+      reset()
+      :ok = Provider.load()
+
+      assert [%{"slug" => "sonnet", "name" => "Sonnet 5.5"} = sonnet] =
+               Enum.filter(models(), fn model ->
+                 "claude-sonnet-5-5" in [model["slug"] | model["aliases"]]
+               end)
+
+      # The CLI's levels and no fast mode, with what the manifest runs otherwise.
+      assert descriptor_ids(sonnet) == ~w(effort)
+      assert option_ids(sonnet, "effort") == ~w(low medium high xhigh max ultracode ultrathink)
+    end
+
+    System.delete_env("ANTHROPIC_BASE_URL")
+  end
+
+  test "a CLI that lists no models offers Sonnet 5.5 from 2.1.284, and refuses it before" do
+    on_exit(fn -> System.delete_env("FAKE_CLAUDE_VERSION") end)
+
+    System.put_env("FAKE_CLAUDE_VERSION", "2.1.283")
+    :ok = Provider.load()
+    refute model("claude-sonnet-5-5")
+
+    assert Provider.too_old("claude-sonnet-5-5") ==
+             "Claude Code v2.1.283 is too old for Claude Sonnet 5.5. " <>
+               "Upgrade to v2.1.284 or newer to access it."
+
+    reset()
+    System.put_env("FAKE_CLAUDE_VERSION", "2.1.284")
+    :ok = Provider.load()
+    assert model("claude-sonnet-5-5")
+    assert Provider.too_old("claude-sonnet-5-5") == nil
+
+    # Its own options, and a fixed 1M window.
+    assert %{model: "claude-sonnet-5-5[1m]", effort: "medium", context_window: 1_000_000} =
+             Provider.launch("claude-sonnet-5-5", %{})
+
+    assert Provider.launch("sonnet-5.5", %{}).model == "claude-sonnet-5-5[1m]"
   end
 
   test "a listed model runs under the name it was picked by, with its entry's options" do
@@ -460,6 +520,7 @@ defmodule HalC2.ClaudeProviderTest do
              "claude-fable-5-1[1m]",
              "sonnet",
              "claude-haiku-4-5-20251001",
+             "claude-nova-1",
              "claude-opus-5-5-high"
            ]
 
