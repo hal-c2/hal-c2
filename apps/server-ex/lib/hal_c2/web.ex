@@ -81,7 +81,9 @@ defmodule HalC2.Web do
     do: {:ok, reached_at(String.trim_trailing(base, "/"))}
 
   def address(%{"tailscale" => true}) do
-    case HalC2.TailscaleServe.publish_free(port()) do
+    origin = HalC2.RuntimeRecord.origin(Application.get_env(:hal_c2, :host), port())
+
+    case HalC2.TailscaleServe.publish_free(origin) do
       {:ok, base} -> {:ok, reached_at(base)}
       {:error, message} -> {:error, {:tailscale, message}}
     end

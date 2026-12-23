@@ -4,7 +4,9 @@ defmodule HalC2.PullRequests.GitLab do
   (`pullRequests.checks`), conversation (`pullRequests.activity`) and diff
   (`pullRequests.diff`), read through `glab` in the project's checkout, in the shapes
   `HalC2.PullRequests.GitHub` answers them. The detail carries the checks, both from
-  one read of the merge request. GitLab has no stacks.
+  one read of the merge request. GitLab has no stacks. Its review threads are answered
+  and resolved here (`reply/4`, `resolve/4`); `HalC2.PullRequests.GitLabReview` sends a
+  review.
 
   The merge request names its head pipeline. Its stages are read in one GraphQL query,
   and each job is a check named `stage / job`; a trigger job reads as its child
@@ -55,6 +57,27 @@ defmodule HalC2.PullRequests.GitLab do
   }
   """
 
+  # What the merge request itself does not say: its line counts, and the server's version.
+  @facts_query """
+  query($fullPath: ID!, $iid: String!) {
+    metadata { version }
+    project(fullPath: $fullPath) {
+      mergeRequest(iid: $iid) { diffStatsSummary { additions deletions } }
+    }
+  }
+  """
+
+  @file_stats_query """
+  query($fullPath: ID!, $iid: String!) {
+    project(fullPath: $fullPath) {
+      mergeRequest(iid: $iid) { diffStats { path additions deletions } }
+    }
+  }
+  """
+
+  # The first GitLab with `mergeRequestRequestChanges`, on every tier.
+  @requests_changes {18, 9}
+
   @doc "`project`'s merge request `number`: its state and checks (`PullRequestChecks`)."
   def checks(project, number) do
     with {:ok, mr} <- merge_request(project, number) do
@@ -65,9 +88,10 @@ defmodule HalC2.PullRequests.GitLab do
   @doc """
   What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
   with its checks, conversation and diff, and its viewed marks kept in this
-  environment; nothing is changed.
+  environment; it is reviewed with `verdicts`, the ones its server takes (`detail/2`
+  says which), and its threads are answered and resolved.
   """
-  def capabilities,
+  def capabilities(verdicts \\ ["comment", "approve"]),
     do: %{
       "diff" => true,
       "comment" => false,
@@ -76,20 +100,72 @@ defmodule HalC2.PullRequests.GitLab do
       "search" => true,
       "viewedFiles" => "environment",
       "review" => %{
-        "inlineComment" => false,
-        "reply" => false,
-        "resolve" => false,
-        "verdicts" => []
+        "inlineComment" => true,
+        "rangeComment" => true,
+        "reply" => true,
+        "resolve" => true,
+        "verdicts" => verdicts
       },
       "reviewers" => %{"request" => false, "listCandidates" => false}
     }
 
   @doc """
   `project`'s merge request `number` in `PullRequestDetail`'s host fields, its checks
-  read from the same answer: `{:ok, detail, merge_request}`. GitLab reports no line
-  counts here, so `additions` and `deletions` are 0; this viewer may do nothing with it.
+  read from the same answer: `{:ok, detail, merge_request}`. Its line counts, and
+  whether its server takes a request for changes, are read beside it; where they cannot
+  be, the counts are 0 and changes cannot be requested. GitLab itself refuses a viewer
+  who may not approve or resolve.
   """
   def detail(project, number) do
+    [facts, detail] =
+      Task.await_many(
+        [
+          Task.async(fn -> facts(project, number) end),
+          Task.async(fn -> read_detail(project, number) end)
+        ],
+        :infinity
+      )
+
+    with {:ok, detail, mr} <- detail do
+      {verdicts, counts} = Map.pop!(facts, "verdicts")
+
+      {:ok, detail |> Map.merge(counts) |> put_in(["viewerPermissions", "verdicts"], verdicts),
+       mr}
+    end
+  end
+
+  defp facts(project, number) do
+    data =
+      case graphql(project, @facts_query, number) do
+        {:ok, %{"data" => %{} = data}} -> data
+        _ -> %{}
+      end
+
+    stats = get_in(data, ["project", "mergeRequest", "diffStatsSummary"]) || %{}
+
+    %{
+      "additions" => tally(stats["additions"]),
+      "deletions" => tally(stats["deletions"]),
+      "verdicts" =>
+        if(version(get_in(data, ["metadata", "version"])) >= @requests_changes,
+          do: ["comment", "approve", "request-changes"],
+          else: ["comment", "approve"]
+        )
+    }
+  end
+
+  # `18.9.0-ee` as `{18, 9}`; one that cannot be read is older than any.
+  defp version(text) do
+    case is_binary(text) && Regex.run(~r/^(\d+)\.(\d+)/, text, capture: :all_but_first) do
+      [major, minor] -> {String.to_integer(major), String.to_integer(minor)}
+      _ -> {0, 0}
+    end
+  end
+
+  defp tally(n) when is_integer(n) and n >= 0, do: n
+  defp tally(_), do: 0
+
+  defp read_detail(project, number) do
     with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
       detail =
         %{
@@ -122,8 +198,8 @@ defmodule HalC2.PullRequests.GitLab do
           "viewerPermissions" => %{
             "actions" => [],
             "comment" => false,
-            "resolve" => false,
-            "verdicts" => [],
+            "resolve" => true,
+            "verdicts" => ["comment", "approve"],
             "requestReviewers" => false
           }
         }
@@ -136,14 +212,14 @@ defmodule HalC2.PullRequests.GitLab do
 
   @doc """
   `project`'s merge request `number` as the summary a watch reads
-  (`HalC2.PullRequests.summaries/1`), from `detail/2`'s reads: its state, branches,
-  head and checks state. `{:error, {:forbidden, message}}` when GitLab refused this
-  account the merge request: a 403, or a 404 for its project, which GitLab answers for
-  one the token cannot see as for one that is gone. A 401 (the sign-in) and a 404 for
-  the merge request alone are other failures, `{:error, reason}`.
+  (`HalC2.PullRequests.summaries/1`), from `detail/2`'s reads but its line counts: its
+  state, branches, head and checks state. `{:error, {:forbidden, message}}` when GitLab
+  refused this account the merge request: a 403, or a 404 for its project, which GitLab
+  answers for one the token cannot see as for one that is gone. A 401 (the sign-in) and
+  a 404 for the merge request alone are other failures, `{:error, reason}`.
   """
   def summary(project, number) do
-    case detail(project, number) do
+    case read_detail(project, number) do
       {:ok, detail, _mr} ->
         statuses = Enum.map(detail["checks"], & &1["status"])
 
@@ -169,6 +245,7 @@ defmodule HalC2.PullRequests.GitLab do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+        |> HalC2.Projection.PullRequests.with_running(statuses)
 
       {:error, {reason, said}} ->
         if refused?(reason, said),
@@ -188,14 +265,17 @@ defmodule HalC2.PullRequests.GitLab do
   @doc """
   `project`'s merge request `number` as `PullRequestActivity`: its conversation from
   its discussions, each one on a line or file of the diff a `reviewThreads` entry as
-  well, and its commits. System notes (a push, a label) are no remarks and are left
-  out. A discussions or commits read that fails for any reason but the sign-in, `glab`
-  or a rate limit leaves that part empty, the conversation marked truncated, rather
-  than failing the rest; so does either read stopping at its bound. GitLab reports no
-  reactions or outdated threads here, so there are none.
+  well and each resolvable one on the merge request itself an `overviewThreads` entry
+  (`path` nil), and its commits. A thread is outdated when its position is not on the
+  merge request's current diff. System notes (a push, a label) are no remarks and are
+  left out. A discussions or commits read that fails for any reason but the sign-in,
+  `glab` or a rate limit leaves that part empty, the conversation marked truncated,
+  rather than failing the rest; so does either read stopping at its bound. Without the
+  merge request's own read no thread is outdated and nothing links back to it. GitLab's
+  reactions are not read, so there are none.
   """
   def activity(project, number) do
-    path = "projects/#{encode(project.repository)}/merge_requests/#{number}"
+    path = path(project, number)
 
     [mr, discussions, commits] =
       Task.await_many(
@@ -207,19 +287,20 @@ defmodule HalC2.PullRequests.GitLab do
         :infinity
       )
 
-    with {:ok, mr} <- mr,
+    with {:ok, mr} <- known(mr, discussions),
          {:ok, discussions, whole?} <- partial(discussions),
          {:ok, commits, commits_whole?} <- partial(commits) do
       url = &note_url(mr["web_url"], &1)
-      threads = for d <- discussions, t = thread(d, url), into: %{}, do: {d["id"], t}
+      refs = diff_refs(mr)
+      threads = for d <- discussions, t = thread(d, url, refs), into: %{}, do: {d["id"], t}
 
       comments =
-        for d <- discussions, note <- notes(d) do
+        for d <- discussions, {note, at} <- Enum.with_index(notes(d)) do
           thread = threads[d["id"]]
 
           %{
             "id" => "#{note["id"]}",
-            "kind" => if(thread, do: "review-comment", else: "issue-comment"),
+            "kind" => if(remark?(thread, at), do: "review-comment", else: "issue-comment"),
             "author" => actor(note["author"]),
             "body" => note["body"] || "",
             "createdAt" => note["created_at"],
@@ -237,15 +318,31 @@ defmodule HalC2.PullRequests.GitLab do
          "comments" => comments,
          "commentCount" => length(comments),
          "commentsTruncated" => not (whole? and commits_whole?),
-         "reviewThreads" => for(d <- discussions, t = threads[d["id"]], do: t),
+         "reviewThreads" => for(d <- discussions, t = threads[d["id"]], t["path"], do: t),
+         "overviewThreads" =>
+           for(d <- discussions, t = threads[d["id"]], t["path"] == nil, do: t),
          # GitLab lists them newest first.
          "commits" => commits |> Enum.reverse() |> Enum.flat_map(&commit/1)
        }}
     end
   end
 
-  # The sign-in, `glab` itself or a rate limit fail the whole read, as the merge request
-  # read beside it would; anything else leaves a conversation that is not whole.
+  # A note of a review: any on the diff, and what opens an unresolved thread on the merge
+  # request itself, whose replies are plain remarks.
+  defp remark?(nil, _at), do: false
+  defp remark?(%{"path" => nil} = thread, at), do: at == 0 and not thread["isResolved"]
+  defp remark?(_thread, _at), do: true
+
+  # The merge request, or nothing of it (`%{}`) when only its own read failed.
+  defp known({:error, {reason, _}} = error, _discussions)
+       when reason in [:missing, :unauthenticated, :rate_limited],
+       do: error
+
+  defp known({:error, _}, {:ok, _, _}), do: {:ok, %{}}
+  defp known(mr, _discussions), do: mr
+
+  # The sign-in, `glab` itself or a rate limit fail the whole read; anything else leaves
+  # a conversation that is not whole.
   defp partial({:error, {reason, _}} = error)
        when reason in [:missing, :unauthenticated, :rate_limited],
        do: error
@@ -265,17 +362,18 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp notes(_discussion), do: []
 
-  # A discussion started on the diff, at a line or on a whole file or image (`line`
-  # nil), as a `PullRequestReviewThread`; nil for one on the merge request itself.
-  defp thread(%{"id" => id} = discussion, url) when is_binary(id) do
+  # A discussion on the diff, at a line or on a whole file or image (`line` nil), as a
+  # `PullRequestReviewThread`; one on the merge request itself that can be resolved, the
+  # same with no `path`; nil for a plain remark.
+  defp thread(%{"id" => id} = discussion, url, refs) when is_binary(id) do
     notes = notes(discussion)
+    position = with [%{"position" => %{} = position} | _] <- notes, do: position, else: (_ -> %{})
+    path = trimmed(position["new_path"]) || trimmed(position["old_path"])
+    resolvable = Enum.filter(notes, &(&1["resolvable"] == true))
 
-    with [%{"position" => %{} = position} | _] <- notes,
-         path when is_binary(path) <-
-           trimmed(position["new_path"]) || trimmed(position["old_path"]) do
+    if path || resolvable != [] do
       new_line = line(position["new_line"])
       old_line = line(position["old_line"])
-      resolvable = Enum.filter(notes, &(&1["resolvable"] == true))
 
       %{
         "id" => id,
@@ -283,7 +381,7 @@ defmodule HalC2.PullRequests.GitLab do
         "line" => new_line || old_line,
         "side" => if(new_line == nil and old_line != nil, do: "left", else: "right"),
         "isResolved" => resolvable != [] and Enum.all?(resolvable, &(&1["resolved"] == true)),
-        "isOutdated" => false,
+        "isOutdated" => path != nil and outdated?(diff_refs(%{"diff_refs" => position}), refs),
         "comments" =>
           for note <- notes do
             %{
@@ -295,12 +393,30 @@ defmodule HalC2.PullRequests.GitLab do
             }
           end
       }
+    end
+  end
+
+  defp thread(_discussion, _url, _refs), do: nil
+
+  # GitLab moves a thread's position along with each push that leaves its line alone, so
+  # one still on other revisions is on code that has changed (`Position#diff_refs`).
+  defp outdated?(position, refs), do: position != nil and refs != nil and position != refs
+
+  @doc """
+  The revisions `mr`'s diff is drawn from, `%{base:, start:, head:}`, or nil when GitLab
+  reports none.
+  """
+  def diff_refs(%{"diff_refs" => %{} = refs}) do
+    with base when is_binary(base) <- trimmed(refs["base_sha"]),
+         start when is_binary(start) <- trimmed(refs["start_sha"]),
+         head when is_binary(head) <- trimmed(refs["head_sha"]) do
+      %{base: base, start: start, head: head}
     else
       _ -> nil
     end
   end
 
-  defp thread(_discussion, _url), do: nil
+  def diff_refs(_mr), do: nil
 
   defp line(n) when is_integer(n) and n > 0, do: n
   defp line(_), do: nil
@@ -358,8 +474,11 @@ defmodule HalC2.PullRequests.GitLab do
   of one of its commits') as a unified patch, the cursor being the page number, as
   `GitHub.diff/3` pages its files API. GitLab gives each file's hunks without the
   `diff --git` header, so the headers are written here. A file whose hunks GitLab
-  withheld (too large, or collapsed) marks the page truncated; GitLab reports no line
-  counts of its own for it. A commit must be one of the merge request's.
+  withheld (too large, or collapsed) marks the page truncated, its line counts then read
+  apart into `omittedFileStats`. A commit must be one of the merge request's.
+
+  GitLab before 15.7 has no paged listing, so there the whole of its changes is one page,
+  truncated when GitLab says it left files out (`overflow`).
   """
   def diff(project, number, cursor, commit) do
     page = cursor && Regex.match?(~r/^[1-9][0-9]{0,6}$/, cursor) && String.to_integer(cursor)
@@ -390,9 +509,7 @@ defmodule HalC2.PullRequests.GitLab do
       Task.await_many(
         [
           Task.async(fn ->
-            glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"],
-              timeout: @diff_timeout
-            )
+            changed_files(project, path, page, if(commit == nil and page == 1, do: merge_request))
           end),
           Task.async(fn -> commit && member(project, merge_request, commit) end)
         ],
@@ -400,18 +517,19 @@ defmodule HalC2.PullRequests.GitLab do
       )
 
     case member || read do
-      {:ok, files} when is_list(files) ->
-        sections = for %{"new_path" => p} = file when is_binary(p) <- files, do: file_patch(file)
+      {:ok, files, more} ->
+        files = for %{"new_path" => p} = file when is_binary(p) <- files, do: file
+        sections = for file <- files, do: {file["new_path"], file_patch(file)}
+        withheld = for {path, {_, true}} <- sections, do: path
+        omitted = if commit, do: [], else: omitted_stats(project, number, withheld)
 
         {:ok,
          %{
-           "patch" => Enum.map_join(sections, &elem(&1, 0)),
-           "truncated" => Enum.any?(sections, &elem(&1, 1)),
-           "nextCursor" => if(length(files) >= @page, do: "#{page + 1}")
-         }}
-
-      {:ok, _} ->
-        unexpected()
+           "patch" => Enum.map_join(sections, fn {_, {patch, _}} -> patch end),
+           "truncated" => withheld != [] or more == :left_out,
+           "nextCursor" => if(more == :next, do: "#{page + 1}")
+         }
+         |> put_present("omittedFileStats", if(omitted != [], do: omitted))}
 
       {:error, {:too_large, _}} ->
         {:error, {:failed, "Page #{page} of the changed files was too large to read."}}
@@ -419,6 +537,84 @@ defmodule HalC2.PullRequests.GitLab do
       error ->
         error
     end
+  end
+
+  # A page of changed files, `{:ok, files, more}`: `more` is `:next` with another page to
+  # ask for, `:left_out` when GitLab dropped files it will not list, else nil. `whole` is
+  # the merge request to ask for all its changes where the listing does not exist.
+  defp changed_files(project, path, page, whole) do
+    case glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"], timeout: @diff_timeout) do
+      {:ok, files} when is_list(files) ->
+        {:ok, files, if(length(files) >= @page, do: :next)}
+
+      {:ok, _} ->
+        unexpected()
+
+      {:error, {:not_found, _}} = missing when whole != nil ->
+        # A merge request that is not there has neither, and the first answer says so.
+        case glab(project, ["api", whole <> "/changes?access_raw_diffs=true"],
+               timeout: @diff_timeout
+             ) do
+          {:ok, %{"changes" => files} = all} when is_list(files) ->
+            {:ok, files, if(all["overflow"] == true, do: :left_out)}
+
+          {:ok, _} ->
+            unexpected()
+
+          {:error, {:not_found, _}} ->
+            missing
+
+          error ->
+            error
+        end
+
+      error ->
+        error
+    end
+  end
+
+  # GitLab's own counts for the files whose hunks it withheld; none where it cannot say.
+  defp omitted_stats(_project, _number, []), do: []
+
+  defp omitted_stats(project, number, withheld) do
+    with {:ok, answer} <- graphql(project, @file_stats_query, number),
+         [_ | _] = stats <- get_in(answer, ["data", "project", "mergeRequest", "diffStats"]) do
+      for %{"path" => path} = file <- stats, path in withheld do
+        %{
+          "path" => path,
+          "additions" => tally(file["additions"]),
+          "deletions" => tally(file["deletions"])
+        }
+      end
+    else
+      _ -> []
+    end
+  end
+
+  @doc """
+  The hunks GitLab shows for `path` in the merge request's diff, `""` where it shows none
+  (a file it withheld, or one not among the first thousand).
+  """
+  def hunks(project, number, path) do
+    merge_request = path(project, number)
+
+    Enum.reduce_while(1..@pages, {:ok, ""}, fn page, none ->
+      whole = if page == 1, do: merge_request
+
+      case changed_files(project, merge_request <> "/diffs", page, whole) do
+        {:ok, files, more} ->
+          file = Enum.find(files, &(is_map(&1) and &1["new_path"] == path))
+
+          cond do
+            file -> {:halt, {:ok, file["diff"] || ""}}
+            more == :next -> {:cont, none}
+            true -> {:halt, none}
+          end
+
+        error ->
+          {:halt, error}
+      end
+    end)
   end
 
   # nil when `commit` is among the merge request's commits (the newest thousand).
@@ -485,9 +681,13 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp actor(_), do: nil
 
+  # Whether it conflicts, not whether it may be merged now, as the listing reads it:
+  # `merge_status`, which every GitLab answers, says nothing until it was checked.
   defp mergeability(mr) do
     cond do
       mr["has_conflicts"] == true -> "conflicting"
+      mr["merge_status"] == "cannot_be_merged" -> "conflicting"
+      mr["merge_status"] == "can_be_merged" -> "mergeable"
       mr["detailed_merge_status"] == "mergeable" -> "mergeable"
       true -> "unknown"
     end
@@ -509,9 +709,12 @@ defmodule HalC2.PullRequests.GitLab do
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
-  # `query` is only for `detail/2`, which shows the labels; the checks read stays minimal.
-  defp merge_request(project, number, query \\ "") do
-    path = "projects/#{encode(project.repository)}/merge_requests/#{number}#{query}"
+  @doc """
+  GitLab's own answer for the merge request. `query` is only for `detail/2`, which shows
+  the labels; the other reads stay minimal.
+  """
+  def merge_request(project, number, query \\ "") do
+    path = path(project, number) <> query
 
     case glab(project, ["api", path]) do
       {:ok, %{"iid" => _} = mr} -> {:ok, mr}
@@ -545,20 +748,9 @@ defmodule HalC2.PullRequests.GitLab do
   # any stage left out could be the failed one, so a partial list is no list. Nil too
   # where the pipeline is not of `head`, the commit the merge request was read at.
   defp stage_checks(project, number, origin, head) do
-    args = [
-      "api",
-      "graphql",
-      "-f",
-      "query=" <> @stages_query,
-      "-f",
-      "fullPath=" <> project.repository,
-      "-f",
-      "iid=#{number}"
-    ]
-
     with {:ok,
           %{"data" => %{"project" => %{"mergeRequest" => %{"headPipeline" => pipeline}}}} =
-            answer} <- glab(project, args),
+            answer} <- graphql(project, @stages_query, number),
          true <- answer["errors"] in [nil, []],
          %{"stages" => %{"nodes" => [_ | _] = stages} = page} <- pipeline,
          true <- head != nil and trimmed(pipeline["sha"]) == head,
@@ -689,6 +881,52 @@ defmodule HalC2.PullRequests.GitLab do
   end
 
   defp trimmed(_), do: nil
+
+  defp graphql(project, query, number) do
+    glab(project, [
+      "api",
+      "graphql",
+      "-f",
+      "query=" <> query,
+      "-f",
+      "fullPath=" <> project.repository,
+      "-f",
+      "iid=#{number}"
+    ])
+  end
+
+  @doc "Answers thread `thread_id` of the merge request."
+  def reply(project, number, thread_id, body) do
+    path = "/discussions/#{encode(thread_id)}/notes"
+
+    with {:ok, _} <- send_json(project, "POST", path(project, number) <> path, %{body: body}),
+         do: :ok
+  end
+
+  @doc "Resolves thread `thread_id` of the merge request, or opens it again."
+  def resolve(project, number, thread_id, resolved) do
+    path = path(project, number) <> "/discussions/#{encode(thread_id)}"
+    with {:ok, _} <- send_json(project, "PUT", path, %{resolved: resolved == true}), do: :ok
+  end
+
+  @doc "The API path of `project`'s merge request `number`."
+  def path(project, number), do: "projects/#{encode(project.repository)}/merge_requests/#{number}"
+
+  @doc "GitLab's answer for `path`, decoded."
+  def get(project, path), do: glab(project, ["api", path])
+
+  @doc """
+  Sends `body` as JSON to `path`, on `glab`'s stdin: what the user wrote never shows in a
+  process's arguments, and is never taken for a flag or a file name.
+  """
+  def send_json(project, method, path, body) do
+    glab(
+      project,
+      ["api", path, "--method", method, "--input", "-"] ++
+        ["--header", "Content-Type: application/json"],
+      input: JSON.encode!(body)
+    )
+  end
 
   defp glab(project, args, opts \\ []) do
     with {:ok, out, _} <-

@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use chrono::Duration;
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use ljos::prelude::Value;
 use serde_json::{Map, json};
 
@@ -65,6 +66,8 @@ pub struct FakeCheckout {
     pub merging: bool,
     /// An open pull request for the branch.
     pub pr: bool,
+    /// Its address when not on GitHub.
+    pub pr_url: Option<String>,
     /// Every `gitAction` input.
     pub inputs: Vec<Json>,
     pub commits: Vec<Commit>,
@@ -126,6 +129,7 @@ impl Default for FakeCheckout {
             changed: Vec::new(),
             merging: false,
             pr: false,
+            pr_url: None,
             inputs: Vec::new(),
             commits: Vec::new(),
             remote: BTreeMap::new(),
@@ -198,7 +202,8 @@ impl FakeCheckout {
             "aheadCount": self.ahead.len(),
             "behindCount": self.behind,
             "pr": if self.pr {
-                json!({"number": 42, "title": "Tax line", "url": PR_URL, "state": "open"})
+                let url = self.pr_url.as_deref().unwrap_or(PR_URL);
+                json!({"number": 42, "title": "Tax line", "url": url, "state": "open"})
             } else {
                 Json::Null
             },
@@ -676,6 +681,29 @@ fn file_paths(git: &Json) -> Vec<String> {
 }
 
 pub fn register(steps: &mut Steps) {
+    steps.step(
+        "the checkout's branch has an open merge request on GitLab",
+        |world, _, _| {
+            let git = fake(world);
+            git.pr = true;
+            git.pr_url = Some("https://gitlab.com/acme/shop/-/merge_requests/42".into());
+            settle(world)
+        },
+    );
+    steps.step(
+        &format!("the composer's pull request badge reads {Q}"),
+        |world, c, _| {
+            // A started thread keeps the strip the badge is on only with Composer context on.
+            let engine = world.engine().clone();
+            Settings::of(&engine).set(&engine, "persistComposerContextStrip", json!(true));
+            let brick = super::composer_brick::composer_brick(world)?;
+            let line = c[0].clone();
+            world.wait_for_with(
+                move |w| brick.shows(w, &line).unwrap_or(false),
+                |w| format!("the composer's badge; git is {}", show(&git(w))),
+            )
+        },
+    );
     steps.extension(extension);
 
     steps.step(

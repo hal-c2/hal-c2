@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 
 // Starting a thread on a pull request (Shell.state.pullRequestThread,
 // PullRequestThreadController): the user pastes a link, a checkout command or
@@ -120,7 +121,7 @@ Dialog {
                             objectName: "pullRequestThreadBranches"
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: dialog.pullRequest ? qsTr("#%1 · %2 to %3").arg(dialog.pullRequest.number).arg(dialog.pullRequest.headBranch).arg(dialog.pullRequest.baseBranch) : ""
+                            text: dialog.pullRequest ? qsTr("%1 · %2 to %3").arg(LinkNames.sigil(dialog.pullRequest.url) + dialog.pullRequest.number).arg(dialog.pullRequest.headBranch).arg(dialog.pullRequest.baseBranch) : ""
                             color: dialog.muted
                             font.pixelSize: Theme.type.meta.size
                             elide: Text.ElideRight

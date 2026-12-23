@@ -26,6 +26,12 @@ defmodule HalC2.PullRequestLinksPropTest do
   included, records its state, except that a merged pull request stays merged, since a
   read that says otherwise started before the merge. A tombstone keeps its read; a link
   dropped outright loses it.
+
+  An agent links several pull requests in one call (`thread.pull-requests.link`, repeats
+  included) and unlinks every one last read in the states it names
+  (`thread.pull-requests.unlink`): each is linked or unlinked as one alone is, one never
+  read is in no state, the answer names what changed and what was already there, and all
+  of it is a single event of the stream.
   """
 
   use ExUnit.Case, async: false
@@ -41,6 +47,7 @@ defmodule HalC2.PullRequestLinksPropTest do
   @thread "t1"
   @numbers [1, 2, 3]
   @sources ~w(manual agent created)
+  @states ~w(open closed merged)
 
   property "a thread's pull request links follow the model, tombstones included",
     numtests: HalC2.Prop.numtests(100),
@@ -96,7 +103,9 @@ defmodule HalC2.PullRequestLinksPropTest do
       {2, {:call, __MODULE__, :handed_in, [n, oneof(@sources)]}},
       {2, {:call, __MODULE__, :hand_over, [n]}},
       {2, {:call, __MODULE__, :roll_back, [n, boolean()]}},
-      {3, {:call, __MODULE__, :sync, [n, oneof(~w(open closed merged))]}},
+      {3, {:call, __MODULE__, :sync, [n, oneof(@states)]}},
+      {3, {:call, __MODULE__, :link_several, [non_empty(list(n))]}},
+      {3, {:call, __MODULE__, :unlink_in, [non_empty(list(oneof(@states)))]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -148,15 +157,54 @@ defmodule HalC2.PullRequestLinksPropTest do
     end
   end
 
+  def next_state(links, _result, {:call, _, :link_several, [numbers]}),
+    do:
+      Enum.reduce(numbers, links, &next_state(&2, nil, {:call, __MODULE__, :link, [&1, "agent"]}))
+
+  def next_state(links, _result, {:call, _, :unlink_in, [states]}) do
+    links
+    |> last_read_in(states)
+    |> Enum.reduce(links, &next_state(&2, nil, {:call, __MODULE__, :unlink, [&1]}))
+  end
+
   def next_state(links, _result, {:call, _, :restart, []}), do: links
+
+  # The shown links last read in one of `states`.
+  defp last_read_in(links, states) do
+    for n <- @numbers, match?({:shown, _}, links[n]), links[{:snapshot, n}] in states, do: n
+  end
+
+  defp shown(links), do: for(n <- @numbers, match?({:shown, _}, links[n]), do: n)
 
   def postcondition(before, call, {reply, seq_before, seq_after, actual}) do
     expected = next_state(before, nil, call)
     unchanged? = expected == before and not match?({:call, _, :restart, _}, call)
 
     match?({:ok, _}, reply) and actual == expected and
-      (not unchanged? or seq_after == seq_before) and linked_reply?(call, reply, not unchanged?)
+      (not unchanged? or seq_after == seq_before) and
+      linked_reply?(call, reply, not unchanged?) and
+      several_reply?(before, call, reply, seq_after - seq_before)
   end
+
+  # A call for several names what it changed and what it found so, in one event or none.
+  defp several_reply?(before, {:call, _, :link_several, [numbers]}, {:ok, reply}, events) do
+    {already, linked} = numbers |> Enum.uniq() |> Enum.split_with(&(&1 in shown(before)))
+
+    Enum.map(reply["linked"], & &1["number"]) == linked and
+      Enum.map(reply["alreadyLinked"], & &1["number"]) == already and
+      events == min(length(linked), 1)
+  end
+
+  defp several_reply?(before, {:call, _, :unlink_in, [states]}, {:ok, reply}, events) do
+    unlinked = last_read_in(before, states)
+
+    Enum.sort(for l <- reply["unlinked"], do: {l["number"], l["state"]}) ==
+      for(n <- unlinked, do: {n, before[{:snapshot, n}]}) and
+      reply["remaining"] == length(shown(before)) - length(unlinked) and
+      events == min(length(unlinked), 1)
+  end
+
+  defp several_reply?(_before, _call, _reply, _events), do: true
 
   # A link's reply says whether it wrote one, and when, which a handover rolls back by.
   defp linked_reply?({:call, _, fun, _}, {:ok, reply}, changed?)
@@ -188,6 +236,26 @@ defmodule HalC2.PullRequestLinksPropTest do
       observe(fn ->
         Orchestration.dispatch(Map.put(key(n), "type", "thread.pull-request.unlink"))
       end)
+
+  def link_several(numbers) do
+    observe(fn ->
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-requests.link",
+        "threadId" => @thread,
+        "links" => for(n <- numbers, do: n |> key() |> Map.put("url", url(n)))
+      })
+    end)
+  end
+
+  def unlink_in(states) do
+    observe(fn ->
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-requests.unlink",
+        "threadId" => @thread,
+        "states" => states
+      })
+    end)
+  end
 
   def found(n), do: observe(fn -> {HalC2.PullRequests.Opened.link(@thread, [url(n)]), :ok} end)
 

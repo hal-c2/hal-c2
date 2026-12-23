@@ -215,7 +215,7 @@ Feature: Device hub on an MC
     And launch arguments the user set for it still apply
 
   # Upstream #22012: a failed boot shows what the device hub reported, capped at 2,000 characters
-  @backlog @mc
+  @mc
   Scenario: A failed boot shows what the device tools reported
     Given a shut-down Android device whose emulator exits while booting
     When a client opens it in a thread
@@ -338,7 +338,7 @@ Feature: Device hub on an MC
       | a physical Android phone   | locks the phone's rotation to that side             |
 
   # Upstream #20182: Portrait and Landscape follow the screen's shape on landscape-native tablets
-  @backlog @mc
+  @mc
   Scenario: Portrait and landscape are right on an Android tablet that is wide by nature
     Given an Android tablet whose natural screen is wider than it is tall
     When a client sets its orientation to portrait
@@ -396,7 +396,7 @@ Feature: Device hub on an MC
       | notifications | granted | Android  |
       | location      | revoked | Android  |
   # Upstream #22358: every Android grant or revoke reported success, even for an app that is not installed.
-  @mc @backlog
+  @mc
   Scenario Outline: An Android permission change that applied nowhere is reported as failed
     Given the permission "<permission>" stands for several Android permissions
     When a client sets it to granted for "<app>" on a booted Android device
@@ -404,7 +404,7 @@ Feature: Device hub on an MC
 
     Examples:
       | permission | app                 | answer                                           |
-      | camera     | com.example.missing | with the device's error for the first that failed |
+      | contacts   | com.example.missing | with the device's error for the first that failed |
       | photos     | com.example.shop    | with the device's detail, as one of them applied  |
 
 
@@ -564,7 +564,7 @@ Feature: Device hub on an MC
 
   # Upstream #25836: a host named by its label instead of its id listed no devices and no error,
   # and a failed screenshot hid the reason behind a generic message.
-  @backlog @mc
+  @mc
   Scenario Outline: An agent may name a device host by its label
     Given agents have been granted device access
     And the hosts are <hosts>
@@ -578,7 +578,7 @@ Feature: Device hub on an MC
       | two hosts both labelled "EAS Simulator" | EAS Simulator | it is told the label is shared, with those hosts' ids to choose  |
 
   # Upstream #25836
-  @backlog @mc
+  @mc
   Scenario: A device screenshot that fails says why
     Given agents have been granted device access
     When an agent asks for a screenshot on a host that does not exist
@@ -592,7 +592,7 @@ Feature: Device hub on an MC
     And the agent is told the device command and arguments pinned to that device
 
   # Upstream #23441: opening a device kept handing out the address of a device agent that had exited.
-  @mc @backlog
+  @mc
   Scenario: A device agent that exited is started again when a device is opened
     Given agents have been granted device access
     And the device agent the MC started for an earlier open has exited
@@ -649,7 +649,7 @@ Feature: Device hub on an MC
     Then the agent is told to open a device first
 
   # Upstream #25216: screenshot errors reached the agent without their message, and a hub's refusal read as a transport failure.
-  @backlog @mc
+  @mc
   Scenario: A screenshot the device hub refuses tells the agent to list or reopen devices
     Given an agent has opened a device in its thread
     And the device hub answers the screenshot with an HTTP error
@@ -678,7 +678,7 @@ Feature: Device hub on an MC
     Then the device leaves the thread and powers off
 
   # Upstream #21478: closing a device left the thread's claim on it, so no other thread could use it.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A device an agent closes can be used by another thread
     Given an agent in thread "a" has opened the iOS Simulator "iPhone 17"
     When the agent closes the device
@@ -687,7 +687,7 @@ Feature: Device hub on an MC
     And the device stays booted
 
   # Upstream #21478: a release that fails keeps the device in the thread so closing can be tried again.
-  @backlog @mc
+  @mc
   Scenario: A device whose release fails stays in the thread to close again
     Given an agent has opened a device in its thread
     And the device's host cannot release the agent's session
@@ -723,7 +723,7 @@ Feature: Device hub on an MC
     And an explicit value is kept
 
   # Upstream #19974: a failed listing of Android virtual devices keeps the devices already found and warns.
-  @backlog @mc
+  @mc
   Scenario: A failed listing of Android virtual devices keeps the devices already found
     Given the device hub found a connected Android phone
     When listing the Android virtual devices fails
@@ -747,7 +747,7 @@ Feature: Device hub on an MC
       | the user deletes its project |
 
   # Upstream #34313: capturing a screenshot of a Simlock-hosted device returned 404 by hitting the wrong host.
-  @backlog @mc
+  @mc
   Scenario: A device screenshot is captured through the device's selected host
     Given an iOS or Android device is hosted on a remote device host
     When the user requests a screenshot from the device panel
@@ -764,7 +764,7 @@ Feature: Device hub on an MC
 
   # Upstream #33566: stopping the MC waited sequentially for a slow device hub shutdown before
   # stopping the detached agent-device daemon, so a timed-out hub shutdown could leave the daemon running.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Stopping the MC stops the agent-device daemon even while the device hub shuts down slowly
     Given the device hub and the detached agent-device daemon are both running
     When the MC shuts down while the device hub takes several seconds to stop

@@ -22,6 +22,7 @@ import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is se
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_death  # dies mid-turn when a step asks it to
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
@@ -48,12 +49,55 @@ if os.path.exists("helper-ignores-stop"):
     while not os.path.exists("helper.pid"):
         time.sleep(0.01)
 
+# A "stdio-mcp-servers" file in the working directory names MCP servers, one a line, that
+# Codex starts with a thread: children over stdio, each in a process group of its own, as
+# Codex starts them. Each notes its pid in "mcp-NAME.pid" and ends when its input closes.
+def start_mcp_servers():
+    if not os.path.exists("stdio-mcp-servers"):
+        return
+    for name in open("stdio-mcp-servers").read().split():
+        server = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  preexec_fn=os.setpgrp)
+        with open(f"mcp-{name}.pid", "w") as f:
+            f.write(str(server.pid))
+
+# A file "slow-mcp-servers" in the working directory has one MCP server a line: its name and
+# how many milliseconds it takes to start. By Codex's rule a thread's first turn has the
+# servers that started within `mcp_optional_startup_grace_ms` (a second when the thread's
+# config does not say), and its later turns have them all. No time passes here. A turn that
+# asks "which MCP servers" is answered with the names of the servers it has.
+mcp_grace_ms = 1000
+
+def mcp_servers(first_turn):
+    servers = [line.split() for line in open("slow-mcp-servers").read().splitlines()]
+    return [name for name, ms in servers if not first_turn or int(ms) <= mcp_grace_ms]
+
 # With FAKE_CODEX_TRACE set, every message read is appended to it as a JSON line.
 # FAKE_CODEX_MODELS is the JSON `data` model/list answers with.
 TRACE = os.environ.get("FAKE_CODEX_TRACE")
 # A steer's answer is an item of its own. Its id is unique across fake processes, as
 # Codex's are: request ids start over with a new process, so they would name an
 # earlier process's answer, and the MC would move that answer into this turn.
+# A file "real-background" in the working directory makes the command a turn leaves in the
+# background a real process, started as Codex starts one: it leads a process group of its
+# own and has its item id in CODEX_TOOL_CALL_ID. Its pid is written to background.pid and
+# its exit is reported as Codex reports it.
+def run_in_background(ctx, item):
+    command = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        env={**os.environ, "CODEX_TOOL_CALL_ID": item["id"]},
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=os.setpgrp)
+    open("background.pid", "w").write(str(command.pid))
+
+    def report():
+        code = command.wait()
+        send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "failed" if code else "completed", "aggregatedOutput": "listening on 5173\n", "exitCode": 128 - code if code < 0 else code}}})
+
+    threading.Thread(target=report, daemon=True).start()
+
+
 def steer_item_id():
     return f"msg-steer-{uuid.uuid4().hex}"
 
@@ -472,6 +516,9 @@ for line in sys.stdin:
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
                 continue
             thread_id = params["threadId"]
+        start_mcp_servers()
+        own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
+        mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
@@ -579,8 +626,12 @@ for line in sys.stdin:
         # "in the background: COMMAND" names the command it starts.
         if "in the background" in text:
             command = text.split("in the background: ", 1)[1] if "in the background: " in text else "npm run dev"
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
-            send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-bg", "delta": "listening on 5173\n"}})
+            real = os.path.exists("real-background")
+            item = {"type": "commandExecution", "id": f"call-{PROCESS_TOKEN}" if real else "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}
+            send({"method": "item/started", "params": {**ctx, "item": item}})
+            send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": item["id"], "delta": "listening on 5173\n"}})
+            if real:
+                run_in_background(ctx, item)
             if "wait" not in text:
                 send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": ""}}})
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
@@ -607,6 +658,9 @@ for line in sys.stdin:
             continue
         if text.startswith("say "):
             say(ctx, text)
+            continue
+        if "which MCP servers" in text:
+            say(ctx, "say " + " ".join(mcp_servers(first_turn=turns == 1)))
             continue
         # "compact the context" has Codex compact the thread's context during the turn,
         # as it does on its own when the context fills up.
@@ -786,6 +840,14 @@ for line in sys.stdin:
             hold_after_answer = False
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": json.loads(asked_under.group(1)), "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
+            continue
+        # "ask two" asks two questions in one request.
+        if "ask two" in text:
+            pending_ctx = ctx
+            hold_after_answer = False
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
+                {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
+                for name in ["Color", "Trim"]]}})
             continue
         if "ask" in text:
             pending_ctx = ctx

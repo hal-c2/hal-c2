@@ -7,9 +7,13 @@ use std::path::PathBuf;
 
 use hal_c2_shell::controllers::onboarding::Onboarding;
 use hal_c2_shell::controllers::settings::Settings;
+use hal_c2_shell::controllers::shell_layouts::PREFERENCE;
+use ljos::prelude::ObjectId;
 use serde_json::{Value, json};
 
 use super::settings::fake_config;
+use super::user_shell::layout_id;
+use crate::brick::{Brick, Shown};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
@@ -335,6 +339,20 @@ fn import_project(world: &mut World) -> Outcome {
     act(world, "onboarding.import", Value::Null)
 }
 
+/// Past the projects, to how the app looks.
+fn reach_look(world: &mut World) -> Outcome {
+    reach_import(world)?;
+    act(world, "onboarding.skip", Value::Null)?;
+    look_is_open(world)
+}
+
+fn look_is_open(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| text(&onboarding(w)["step"]) == "customise",
+        |w| format!("the last step; the wizard is {}", show(&onboarding(w))),
+    )
+}
+
 fn app_opens(world: &mut World) -> Outcome {
     world.wait_for_with(
         |w| {
@@ -389,9 +407,116 @@ pub fn onboarding_chooses(world: &mut World, choice: &str) -> Outcome<bool> {
     Ok(true)
 }
 
+/// The window the wizard covers, shown the first time a step looks at it.
+fn window(world: &mut World) -> Outcome<Brick> {
+    if let Some(brick) = world.part::<Shown>().0 {
+        return Ok(brick);
+    }
+    Brick::show(world, SHELL, 1200.0, 800.0)?;
+    crate::brick::shown(world)
+}
+
+/// Whether what the user is looking at is the wizard, for the steps the
+/// Device tab's setup wizard words the same way.
+pub fn wizard_open(world: &World) -> bool {
+    text(&onboarding(world)["gate"]) == "wizard"
+}
+
+/// The wizard's window says `words`.
+pub fn wizard_says(world: &mut World, words: &str) -> Outcome {
+    let brick = window(world)?;
+    world.wait_for_with(
+        |w| brick.shows(w, words).unwrap_or(false),
+        |w| format!("\"{words}\"; the wizard is {}", show(&onboarding(w))),
+    )
+}
+
+/// The step's main action is off, and going on anyway does nothing.
+pub fn wizard_holds(world: &mut World) -> Outcome {
+    let brick = window(world)?;
+    world.wait_for_with(
+        |w| {
+            brick
+                .find_visible(w, "onboardingContinue")
+                .ok()
+                .flatten()
+                .is_some_and(|button| !brick.flag(w, button, "enabled"))
+        },
+        |w| format!("Continue to be off; the wizard is {}", show(&onboarding(w))),
+    )?;
+    act(world, "onboarding.continue", Value::Null)?;
+    expect!(
+        text(&onboarding(world)["step"]) == "connection",
+        "the wizard moved on"
+    );
+    Ok(())
+}
+
+/// The wizard shows the computer named `label` as `status`.
+pub fn computer_reads(world: &mut World, label: &str, status: &str) -> Outcome {
+    let brick = window(world)?;
+    let shown = |w: &World| -> Outcome<String> {
+        let row = brick.item(w, &format!("onboardingComputer_{label}"))?;
+        Ok(match brick.find_in(w, row, "onboardingComputerStatus")? {
+            Some(item) => brick.text_of(w, item, "text"),
+            None => String::new(),
+        })
+    };
+    world.wait_for_with(
+        |w| shown(w).is_ok_and(|read| read == status),
+        |w| {
+            format!(
+                "{label} to read {status}; it reads {}",
+                shown(w).unwrap_or_default()
+            )
+        },
+    )
+}
+
+/// The button of the wizard that reads `label`.
+fn wizard_button(world: &mut World, label: &str) -> Outcome<(Brick, ObjectId)> {
+    let brick = window(world)?;
+    let name = match label {
+        "Select all" => "onboardingSelectAll",
+        "Select none" => "onboardingSelectNone",
+        "Do not import projects" => "onboardingSkip",
+        "import" => "onboardingImport",
+        other => fail!("the wizard has no {other}"),
+    };
+    match brick.find_visible(world, name)? {
+        Some(button) => Ok((brick, button)),
+        None => fail!("{label} is not shown"),
+    }
+}
+
+/// The import step with `offered` projects, `selected` of them chosen.
+fn import_selected(world: &mut World, offered: usize, selected: usize) -> Outcome {
+    fake(world).candidates = (0..offered)
+        .map(|n| {
+            candidate(
+                &format!("/home/ada/project-{n}"),
+                repository(&format!("acme/project-{n}")),
+                5,
+                "2026-09-22T10:00:00.000Z",
+            )
+        })
+        .collect();
+    reach_import(world)?;
+    act(world, "onboarding.selectNone", Value::Null)?;
+    let keys: Vec<Value> = import_keys(world).into_iter().take(selected).collect();
+    act(
+        world,
+        "onboarding.project",
+        json!({"keys": keys, "selected": true}),
+    )
+}
+
 pub fn register(steps: &mut Steps) {
     steps.extension(|mc| {
         mc.on_rpc("agentSessions.scan", |mc, rpc| {
+            if mc.holding("agentSessions.scan") {
+                return Ok(());
+            }
             let candidates = mc.part::<FakeSessions>().candidates.clone();
             mc.reply(rpc, json!({"candidates": candidates}));
             Ok(())
@@ -598,8 +723,113 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the user finishes the wizard", |world, _, _| {
-        reach_import(world)?;
-        act(world, "onboarding.skip", Value::Null)
+        reach_look(world)?;
+        act(world, "onboarding.continue", Value::Null)
+    });
+
+    // ---- Make it yours ----
+    steps.step("the user is on the last step", |world, _, _| {
+        reach_look(world)
+    });
+    steps.step(
+        "the user can choose a color scheme, a theme and a layout",
+        |world, _, _| {
+            let brick = window(world)?;
+            for name in [
+                "onboardingScheme_system",
+                "onboardingScheme_light",
+                "onboardingScheme_dark",
+                "onboardingTheme_hal-c2",
+                "onboardingLayout_builtin",
+                "onboardingLayout_minimal",
+            ] {
+                expect!(
+                    brick.find_visible(world, name)?.is_some(),
+                    "the step has no {name}"
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step("the wizard says where to find them later", |world, _, _| {
+        wizard_says(
+            world,
+            "All of this is in Settings › Appearance later. The theme editor and a shell file of \
+             your own go further.",
+        )
+    });
+    steps.step(
+        &format!("the user chooses the dark scheme and the {Q} layout there"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let brick = window(world)?;
+            brick.click(world, "onboardingScheme_dark")?;
+            brick.click(world, &format!("onboardingLayout_{layout}"))?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the wizard is dark and the {Q} layout is being tried"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let look = world.state("theme");
+            let trying = text(&world.state("shellLayouts")["trying"]);
+            expect!(
+                text(&look["appearance"]) == "dark" && trying == layout,
+                "the look is {}, the layout tried \"{trying}\"",
+                show(&look)
+            );
+            expect!(
+                !device_settings(world).contains_key(PREFERENCE),
+                "the layout was saved already"
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user starts using HAL-C2", |world, _, _| {
+        look_is_open(world)?;
+        let brick = window(world)?;
+        let button = brick.item(world, "onboardingContinue")?;
+        let read = brick.text_of(world, button, "text");
+        expect!(read == "Start using HAL-C2", "the button reads \"{read}\"");
+        brick.click(world, "onboardingContinue")?;
+        world.sync()
+    });
+    steps.step(
+        &format!("the dark scheme and the {Q} layout are kept"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let device = device_settings(world);
+            expect!(
+                device.get("appearance") == Some(&json!("dark"))
+                    && device.get(PREFERENCE) == Some(&json!(layout)),
+                "the device settings are {}",
+                show(&Value::Object(device))
+            );
+            Ok(())
+        },
+    );
+    steps.step("the look and the layout are as they were", |world, _, _| {
+        let device = device_settings(world);
+        expect!(
+            ["appearance", "theme", PREFERENCE]
+                .iter()
+                .all(|key| !device.contains_key(*key)),
+            "the device settings are {}",
+            show(&Value::Object(device))
+        );
+        Ok(())
+    });
+    steps.step("the user imported a project", |world, _, _| {
+        import_project(world)?;
+        look_is_open(world)
+    });
+    steps.step("the app opens in the imported project", |world, _, _| {
+        app_opens(world)?;
+        world.wait_for_with(
+            |w| text(&w.state("route")["kind"]) == "draft",
+            |w| format!("a new thread; the window shows {}", show(&w.state("route"))),
+        )
     });
 
     // ---- Connect your computers ----
@@ -760,6 +990,62 @@ pub fn register(steps: &mut Steps) {
         expect!(
             text(&onboarding(world)["step"]) == "connection",
             "the wizard moved on"
+        );
+        Ok(())
+    });
+    steps.step("no computer is selected", |world, _, _| {
+        world.mc.label = "studio".into();
+        open_wizard(world)?;
+        let id = computer(world, "studio")["environmentId"].clone();
+        act(
+            world,
+            "onboarding.select",
+            json!({"environmentId": id, "selected": false}),
+        )
+    });
+    steps.step(
+        &format!("a connected computer {Q} and a computer {Q} that is still connecting"),
+        |world, c, _| {
+            world.mc.label = c[0].clone();
+            join_computer(world, &c[1], false);
+            open_wizard(world)
+        },
+    );
+    steps.step(
+        &format!("the wizard gives the reason {Q}"),
+        |world, c, _| {
+            let brick = window(world)?;
+            let reason = |w: &World| -> String {
+                brick
+                    .find_visible(w, "onboardingHoldUp")
+                    .ok()
+                    .flatten()
+                    .map(|item| brick.text_of(w, item, "text"))
+                    .unwrap_or_default()
+            };
+            world.wait_for_with(
+                |w| reason(w) == c[0],
+                |w| format!("\"{}\"; the wizard says \"{}\"", c[0], reason(w)),
+            )
+        },
+    );
+    steps.step("the pairing link field is empty", |world, _, _| {
+        open_wizard(world)?;
+        let brick = window(world)?;
+        brick.click(world, "onboardingAddComputer")?;
+        let field = brick.item(world, "onboardingPairingUrl")?;
+        expect!(
+            brick.flag(world, field, "visible") && brick.text_of(world, field, "text").is_empty(),
+            "the field is not there and empty"
+        );
+        Ok(())
+    });
+    steps.step("the user cannot pair", |world, _, _| {
+        let brick = window(world)?;
+        let button = brick.item(world, "onboardingPair")?;
+        expect!(
+            brick.flag(world, button, "visible") && !brick.flag(world, button, "enabled"),
+            "the user can pair"
         );
         Ok(())
     });
@@ -961,7 +1247,208 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
+    steps.step(
+        &format!("{Q} has connected but its configuration has not arrived"),
+        |world, c, _| {
+            world.mc.label = c[0].clone();
+            world.mc.on_shape("config", |_, _, _| Ok(()));
+            open_wizard(world)?;
+            continue_to(world, "agents")
+        },
+    );
+    steps.step(
+        &format!("the agents on {Q} cannot be installed or signed in yet"),
+        |world, c, _| {
+            let brick = window(world)?;
+            for agent in ["Claude Code", "Codex"] {
+                let row = brick.item(world, &format!("onboardingAgent_{}_{agent}", c[0]))?;
+                let action = brick.visible_in(world, row, "onboardingAgentAction")?;
+                expect!(
+                    action.is_none_or(|button| !brick.flag(world, button, "enabled")),
+                    "{agent} can be set up"
+                );
+            }
+            Ok(())
+        },
+    );
+
     // ---- Import your projects ----
+    steps.step(
+        "the first computer has not answered the project scan",
+        |world, _, _| {
+            world.mc.hold("agentSessions.scan");
+            open_wizard(world)?;
+            continue_to(world, "agents")?;
+            continue_to(world, "import")
+        },
+    );
+    steps.step(
+        &format!("the user can (?:still )?choose {Q}"),
+        |world, c, _| {
+            let (brick, button) = wizard_button(world, &c[0])?;
+            expect!(brick.flag(world, button, "enabled"), "{} is off", c[0]);
+            Ok(())
+        },
+    );
+    steps.step(
+        r"(\d+) projects are offered and (\d+) are selected",
+        |world, c, _| {
+            let count = |at: usize| c[at].parse().unwrap_or(0);
+            import_selected(world, count(0), count(1))
+        },
+    );
+    steps.step("exactly 1 project is selected", |world, _, _| {
+        import_selected(world, 3, 1)
+    });
+    steps.step("every project is selected", |world, _, _| {
+        import_selected(world, 3, 3)
+    });
+    steps.step(
+        "the user reaches the wizard's projects step",
+        |world, _, _| import_selected(world, 3, 3),
+    );
+    steps.step(&format!("it is titled {Q}"), |world, c, _| {
+        let brick = window(world)?;
+        let title = move |w: &World| {
+            brick
+                .find_visible(w, "onboardingStepTitle")
+                .ok()
+                .flatten()
+                .map(|title| brick.text_of(w, title, "text"))
+        };
+        world.wait_for_with(
+            |w| title(w).as_ref() == Some(&c[0]),
+            |w| format!("the step titled \"{}\"; it is {:?}", c[0], title(w)),
+        )
+    });
+    steps.step(
+        "it says it imports projects and conversations from Claude Code and Codex on the selected computers",
+        |world, _, _| {
+            wizard_says(
+                world,
+                "Import projects and conversations from Claude Code and Codex on your selected computers.",
+            )
+        },
+    );
+    steps.step(&format!("the wizard shows {Q}"), |world, c, _| {
+        wizard_says(world, &c[0])
+    });
+    steps.step(&format!("the import action reads {Q}"), |world, c, _| {
+        let (brick, button) = wizard_button(world, "import")?;
+        let read = brick.text_of(world, button, "text");
+        expect!(read == c[0], "the import action reads \"{read}\"");
+        Ok(())
+    });
+    steps.step(
+        &format!("(the import action|{Q}) is unavailable"),
+        |world, c, _| {
+            let label = if c[0].starts_with('"') {
+                &c[1]
+            } else {
+                "import"
+            };
+            let (brick, button) = wizard_button(world, label)?;
+            expect!(!brick.flag(world, button, "enabled"), "{} is on", c[0]);
+            Ok(())
+        },
+    );
+    steps.step(
+        r"the import step is open in a window (\d+) by (\d+), with the interface text at (\d+)",
+        |world, c, _| {
+            let number = |at: usize| c[at].parse::<i64>().unwrap_or(0);
+            // More projects than the window is tall.
+            import_selected(world, 12, 12)?;
+            let engine = world.engine().clone();
+            expect!(
+                Settings::of(&engine).write_device(&engine, "fontSizeInterface", json!(number(2))),
+                "the text size was not saved"
+            );
+            // The layout takes the window's size, as the app's does.
+            let (width, height) = (number(0) as f64, number(1) as f64);
+            let shell = format!(
+                "import HalC2.Bricks\nDefaultShell {{ width: {width}; height: {height} }}\n"
+            );
+            Brick::show(world, &shell, width, height)?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the step's title and its actions are all inside the window",
+        |world, _, _| {
+            let brick = window(world)?;
+            let (width, height) = brick.size(world);
+            let card = brick.item(world, "onboardingWizard")?;
+            let (left, top) = brick.at(world, card, 0.0, 0.0)?;
+            let (right, bottom) = brick.at(world, card, 1.0, 1.0)?;
+            expect!(
+                left >= 0.0 && top >= 0.0 && right <= width && bottom <= height,
+                "the card is ({left}, {top}) to ({right}, {bottom}) in {width} by {height}"
+            );
+            // The window's own buttons stand over the wizard, clear of the card.
+            if let Some(buttons) = brick.find_visible(world, "windowButtons")? {
+                let from = brick.at(world, buttons, 0.0, 0.0)?;
+                let to = brick.at(world, buttons, 1.0, 1.0)?;
+                expect!(
+                    to.1 <= top || from.0 >= right,
+                    "the window buttons are {from:?} to {to:?} over a card ({left}, {top}) to ({right}, {bottom})"
+                );
+            }
+            for name in ["onboardingStepTitle", "onboardingSkip", "onboardingImport"] {
+                let Some(item) = brick.find_visible(world, name)? else {
+                    fail!("{name} does not show");
+                };
+                let from = brick.at(world, item, 0.0, 0.0)?;
+                let to = brick.at(world, item, 1.0, 1.0)?;
+                expect!(
+                    from.0 >= left && from.1 >= top && to.0 <= right && to.1 <= bottom,
+                    "{name} is {from:?} to {to:?} in a card ({left}, {top}) to ({right}, {bottom})"
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the projects scroll between them to the last one",
+        |world, _, _| {
+            let brick = window(world)?;
+            let list = brick.item(world, "onboardingScroll")?;
+            let (x, y) = brick.at(world, list, 0.5, 0.5)?;
+            // Each turn glides, so time passes between them.
+            for _ in 0..40 {
+                world.wheel(x, y, -3.0)?;
+                world.advance(50)?;
+            }
+            world.wait_for("the list to stop scrolling", |w| {
+                !matches!(
+                    brick.read(w, list, "moving"),
+                    ljos::prelude::Value::Bool(true)
+                )
+            })?;
+            let Some(last) = brick.find_holding(world, "onboardingScroll", "acme/project-11")?
+            else {
+                fail!("the last project is not listed");
+            };
+            expect!(last == list, "the last project is outside the list");
+            let read = |name: &str| match brick.read(world, list, name) {
+                ljos::prelude::Value::Int(n) => f64::from(n),
+                ljos::prelude::Value::Real(n) => n,
+                _ => 0.0,
+            };
+            let (at, room) = (read("contentY"), read("contentHeight") - read("height"));
+            expect!(
+                room > 0.0 && (at - room).abs() < 1.0,
+                "the list is at {at} of {room}"
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user can start the import", |world, _, _| {
+        window(world)?.click(world, "onboardingImport")?;
+        world.wait_for("the import to start", |w| {
+            w.mc.peek::<FakeSessions>()
+                .is_some_and(|f| !f.imports.is_empty())
+        })
+    });
     steps.step("every listed project is selected", |world, _, _| {
         let state = import_state(world);
         expect!(
@@ -971,7 +1458,11 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // Chooses none, or checks it as an outcome.
     steps.step("no project is selected", |world, _, _| {
+        if !world.checking {
+            return import_selected(world, 3, 0);
+        }
         let state = import_state(world);
         expect!(
             state["total"].as_i64() == Some(3) && state["selectedCount"].as_i64() == Some(0),
@@ -989,6 +1480,36 @@ pub fn register(steps: &mut Steps) {
     });
 
     // ---- Moving through the wizard ----
+    steps.step("the user is on the agents step", |world, _, _| {
+        open_wizard(world)?;
+        continue_to(world, "agents")
+    });
+    steps.step(
+        "the connect step can be chosen from the progress bar",
+        |world, _, _| {
+            let brick = window(world)?;
+            let stage = brick.item(world, "onboardingStage0")?;
+            expect!(brick.flag(world, stage, "enabled"), "it is off");
+            Ok(())
+        },
+    );
+    steps.step(
+        "the import step cannot be reached from it",
+        |world, _, _| {
+            let brick = window(world)?;
+            let stage = brick.item(world, "onboardingStage2")?;
+            expect!(!brick.flag(world, stage, "enabled"), "it is on");
+            let (x, y) = brick.at(world, stage, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            world.sync()?;
+            expect!(
+                text(&onboarding(world)["step"]) == "agents",
+                "the wizard moved to {}",
+                text(&onboarding(world)["step"])
+            );
+            Ok(())
+        },
+    );
     steps.step(
         "the user continues without importing projects",
         |world, _, _| {
@@ -1059,6 +1580,8 @@ pub fn register(steps: &mut Steps) {
             for rpc in &held {
                 answer_import(&mut world.mc, rpc);
             }
+            look_is_open(world)?;
+            act(world, "onboarding.continue", Value::Null)?;
             app_opens(world)
         },
     );

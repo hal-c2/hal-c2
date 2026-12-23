@@ -5,6 +5,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 import "js/providerIcons.js" as ProviderIcons
 
 // The prompt: text input, model/effort/mode pickers, send/stop, with the
@@ -2148,7 +2149,7 @@ Rectangle {
                             readonly property color prColor: pr === null ? "transparent" : pr.state === "merged" ? Theme.palette.color("merged", "#a855f7") : pr.state === "closed" ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("success", "#34d399")
 
                             visible: pr !== null && contextStrip.ws.canOpenPullRequest
-                            text: pr ? "#" + pr.number : ""
+                            text: pr ? LinkNames.sigil(pr.url) + pr.number : ""
                             Accessible.name: qsTr("%1 Open pull request").arg(text)
                             focusPolicy: Qt.TabFocus
                             implicitWidth: prLabel.implicitWidth + Theme.space.sm

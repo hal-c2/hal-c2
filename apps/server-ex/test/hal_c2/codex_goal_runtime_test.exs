@@ -281,6 +281,48 @@ defmodule HalC2.CodexGoalRuntimeTest do
       })
   end
 
+  # The activation is asked for once the wake's turn runs. The goal stayed paused for good
+  # when Codex refused it, as nothing remembered what it had waited for.
+  test "a goal Codex would not take up again on its wake goes on in the next turn",
+       %{work: work, tmp_dir: dir} do
+    refuse = Path.join(dir, "refuse-goal")
+    HalC2.Test.Env.put_system("FAKE_CODEX_GOAL_REFUSE", refuse)
+    thread_id = "thread-goal-refused"
+    start_goal_run(thread_id, work)
+
+    [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, thread_id) end)
+    %{goal_hold: hold, native_thread_id: native} = await_state(pid, &(&1.goal_hold != nil))
+    send(pid, {:goal_grace, hold})
+    assert %{goal: %{"status" => "paused"}} = await_state(pid, &(&1.turn == nil))
+    # As `pause_for_wake/1` leaves it with a task's result still to come.
+    :sys.replace_state(pid, &%{&1 | goal_waits: native})
+
+    File.touch!(refuse)
+    send_text(thread_id, "m2", "the worker is done")
+    await(fn -> if statuses(thread_id) == ["completed", "completed"], do: true, else: [] end)
+
+    assert %{goal: %{"status" => "paused"}, goal_waits: ^native} =
+             await_state(pid, &(&1.turn == nil))
+
+    File.rm!(refuse)
+    send_text(thread_id, "m3", "carry on")
+
+    assert %{goal: %{"status" => "active"}, goal_waits: nil} =
+             await_state(pid, &(&1.goal_hold not in [nil, hold]))
+  end
+
+  defp send_text(thread_id, message_id, text) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => message_id,
+        "text" => text,
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "start_immediately"}
+      })
+  end
+
   # The stop of a goal's run the store failed between its turns wrote the turn Codex had
   # completed as interrupted.
   test "a goal's run the store fails between turns fails, its completed turn kept",

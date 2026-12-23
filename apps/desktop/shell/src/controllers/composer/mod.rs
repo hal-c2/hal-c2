@@ -1619,6 +1619,28 @@ pub(super) fn stale_selection(detail: &Json) -> Obj {
     }
 }
 
+/// Whether a `selection-stale` refusal says the thread runs the draft's
+/// pick, whichever pick was refused (another client chose it too, or a send
+/// carried it). The thread then holds it as a saved pick: it stays, from the
+/// revision the refusal names on. A pick made on a later row than that stays
+/// on its own.
+pub(super) fn stand_on_refusal(engine: &Engine, target: &str, detail: &Json) -> bool {
+    let draft = kept::draft_of(engine, target);
+    if !draft
+        .model_selection
+        .is_some_and(|pick| same_selection(&stale_selection(detail), &pick))
+    {
+        return false;
+    }
+    if let Some(at) = detail["selectionRevision"].as_i64()
+        && draft.pick_base.is_none_or(|base| at >= base)
+    {
+        kept::edit_draft(engine, target, |draft| draft.stand_at(at));
+        kept::save(engine);
+    }
+    true
+}
+
 /// Whether two model selections run the same: instance, model and options,
 /// whatever order the options come in (the MC's `same_selection?`).
 pub(super) fn same_selection(a: &Obj, b: &Obj) -> bool {
