@@ -71,9 +71,22 @@ def crash(*_):
         os._exit(3)
 signal.signal(signal.SIGUSR1, crash)
 
-# SIGUSR2: the background agent of a held prompt finishes, and so does the prompt.
+# SIGUSR2: the background agent of a held prompt finishes, and so does the prompt. For a
+# "start an async shell" prompt the first one ends Copilot's reply, its shell running on,
+# and the second ends the shell: the prompt is answered at last, and Copilot, idle once
+# more, says "late".
 def background_done(*_):
-    global held
+    global held, shell
+    if shell:
+        pid, sid, replied = shell
+        shell = None if replied else (pid, sid, True)
+        if not replied:
+            say(sid, "the shell runs on", "shell-%s" % pid)
+            return copilot_event(sid, "assistant.idle")
+        log({"event": "shell exited"})
+        send({"id": pid, "result": {"stopReason": "end_turn"}})
+        copilot_event(sid, "assistant.idle")
+        return say(sid, "late", "late-%s" % pid)
     if held:
         pid, sid = held
         held = None
@@ -92,6 +105,11 @@ def update(sid, u):
 
 def say(sid, text, mid="msg-1"):
     update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}})
+
+# Copilot's own session events, which it sends only to a client that asked for them.
+def copilot_event(sid, kind, **fields):
+    if kind in copilot_events:
+        send({"method": "github.com/copilot/sessionEvent", "params": dict(fields, sessionId=sid, type=kind)})
 
 DEFAULT_MODELS = [["acme/fast", "Fast"], ["acme/smart", "Smart"]]
 models = CONTROL.get("models", DEFAULT_MODELS)
@@ -162,6 +180,8 @@ if lost:
         f.write("".join(sid + "\n" for sid in read_ids(MADE_FILE)))
 gone = read_ids(GONE_FILE)
 mine = set()
+copilot_events = []  # the session events the client asked for
+shell = None         # a prompt whose async shell runs: (id, session, whether the reply is done)
 held = None          # a prompt held until session/cancel: (id, session)
 asked = {}           # our request id -> (kind, prompt id, session)
 answers = {}         # replies collected for a "read file" turn
@@ -186,7 +206,7 @@ def title_json(text):
     return json.dumps({k: (False if k == "needsRefinement" else "%s %s" % (NAME, k)) for k in keys})
 
 def prompt(pid, sid, text):
-    global held, legacy_mode
+    global held, legacy_mode, shell
     # With DIR/NAME.crash present (which it removes), the agent exits as the prompt arrives,
     # before its session holds any of it.
     if os.path.exists(CRASH_FILE):
@@ -227,6 +247,14 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "mode: " + legacy_mode)
     if "say your mode" in text:
         return finish(pid, sid, "mode: %s" % legacy_mode)
+    # "leave one behind": starts a helper that ignores SIGTERM and outlives the agent.
+    if "leave one behind" in text and "<conversation_history>" not in text:
+        stubborn = ["sh", "-c", "trap '' TERM; echo up; exec sleep 60 >&-"]
+        helper = subprocess.Popen(stubborn, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        helper.stdout.readline()
+        log({"event": "helper", "pid": helper.pid, "pgid": os.getpgrp()})
+        finish(pid, sid, "helper left")
+        return
     # "start a helper": runs a helper that exits at once, so its pid is free for reuse.
     if "start a helper" in text and "<conversation_history>" not in text:
         helper = subprocess.Popen(["true"])
@@ -239,6 +267,15 @@ def prompt(pid, sid, text):
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Background agent",
                      "kind": "other", "status": "in_progress"})
         held = (pid, sid)
+        return
+    # "start an async shell": Copilot starts on the prompt, runs a shell in the background,
+    # and one of its subagents goes idle; SIGUSR2 ends the reply (`background_done`).
+    if "start an async shell" in text and "<conversation_history>" not in text:
+        copilot_event(sid, "assistant.turn_start")
+        copilot_event(sid, "assistant.idle", agentId="sub-1")
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "shell-1", "title": "npm run dev",
+                     "kind": "execute", "status": "completed", "rawInput": {"command": "npm run dev"}})
+        shell = (pid, sid, False)
         return
     if "wait" in text:
         held = (pid, sid)
@@ -277,6 +314,21 @@ def prompt(pid, sid, text):
     if m and "<conversation_history>" not in text:
         say(sid, "x" * int(m.group(1)), "long-%s" % pid)
         return finish(pid, sid, "")
+    # "stop because REASON": some text, then the prompt ends with that stop reason.
+    m = re.search(r"stop because (\w+)", text)
+    if m and "<conversation_history>" not in text:
+        return finish(pid, sid, "as far as it got", m.group(1))
+    # "print [...]": writes each string to the output as it is, then ends the turn, or
+    # holds it as a "wait" prompt does when the text says "then hold".
+    m = re.search(r"print (\[.*\])", text)
+    if m and "<conversation_history>" not in text:
+        for raw in json.loads(m.group(1)):
+            sys.stdout.write(raw + "\n")
+        sys.stdout.flush()
+        if "then hold" in text:
+            held = (pid, sid)
+            return
+        return finish(pid, sid, "printed")
     # "updates [...]": sends each session update as given, then ends the turn.
     m = re.search(r"updates (\[.*\])", text)
     if m and "<conversation_history>" not in text:
@@ -286,6 +338,7 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "")
     # "permit {toolCall, options, then}": one permission request as given; once it is
     # answered, the client request "then" names (if any), and the turn ends saying both.
+    # With "bare", the request names the announced call by its id alone.
     m = re.search(r"permit (\{.*\})", text)
     if m and "<conversation_history>" not in text:
         spec = json.loads(m.group(1))
@@ -294,7 +347,8 @@ def prompt(pid, sid, text):
         call = dict(spec["toolCall"], toolCallId="call-%s" % pid)
         update(sid, dict(call, sessionUpdate="tool_call", status="pending"))
         send({"id": "permit-%s" % pid, "method": "session/request_permission",
-              "params": {"sessionId": sid, "toolCall": call, "options": spec["options"]}})
+              "params": {"sessionId": sid, "options": spec["options"],
+                         "toolCall": {"toolCallId": call["toolCallId"]} if spec.get("bare") else call}})
         return
     m = re.search(r"ask (\S+) (\{.*\})", text)
     if m:
@@ -339,6 +393,8 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "no commands")
     if "offer commands" in text:
         update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": CONTROL.get("commands", [])})
+        if "then stop" in text:
+            return finish(pid, sid, "offered")
         held = (pid, sid)
         return
     m = re.search(r"write (\S+)", text)
@@ -454,6 +510,8 @@ for line in sys.stdin:
         continue
 
     if method == "initialize":
+        asked_for = (params.get("clientCapabilities") or {}).get("_meta") or {}
+        copilot_events = (asked_for.get("github.com/copilot") or {}).get("events", [])
         if CONTROL.get("initializeError"):
             send({"id": mid, "error": {"code": -32000, "message": CONTROL["initializeError"]}})
         else:
@@ -519,6 +577,10 @@ for line in sys.stdin:
         if params.get("configId") == "model":
             model = params["value"]
             level = (REASONING or {}).get(model)
+            # "takeThenFail": models the session switches to and answers with an error.
+            if model in CONTROL.get("takeThenFail", []):
+                send({"id": mid, "error": {"code": -32000, "message": "switch timed out"}})
+                continue
         if params.get("configId") == "mode":
             mode = params["value"]
             if CONTROL.get("keepMode"):
@@ -535,7 +597,10 @@ for line in sys.stdin:
     elif method == "session/set_model" and REASONING:
         model = params["modelId"]
         level = (params.get("_meta") or {}).get("reasoningEffort") or REASONING.get(model)
-        send({"id": mid, "result": {}})
+        if model in CONTROL.get("takeThenFail", []):
+            send({"id": mid, "error": {"code": -32000, "message": "switch timed out"}})
+        else:
+            send({"id": mid, "result": {}})
     elif method == "session/prompt":
         text = "\n".join(b.get("text", "") for b in params["prompt"])
         # HAL-C2's instructions ride a session's first prompts in a wrapper; only the
