@@ -94,7 +94,7 @@ defmodule HalC2.Diagnostics do
          true <- pid != os_pid() || :server,
          true <- abs(seen - started) < 2_000 || :replaced,
          true <- name in ["INT", "KILL"] || :bad_signal,
-         {_, 0} <- System.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true) do
+         {_, 0} <- stop_process(name, pid, rows) do
       {:ok, Map.merge(result, %{"signaled" => true, "message" => none()})}
     else
       reason ->
@@ -113,6 +113,61 @@ defmodule HalC2.Diagnostics do
   end
 
   def signal(_input), do: {:error, "server.signalProcess needs a pid, startTimeMs and signal"}
+
+  # Codex is told first which of its commands the user is stopping: it can report the exit
+  # before anything after the signal runs.
+  defp stop_process(name, pid, rows) do
+    command = codex_command(rows, pid)
+    if command, do: HalC2.Codex.ThreadRuntime.command_stop(command, :sent)
+    result = System.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true)
+
+    if command && not match?({_, 0}, result),
+      do: HalC2.Codex.ThreadRuntime.command_stop(command, :failed)
+
+    result
+  end
+
+  # The Codex command `pid` is part of, by its item id: Codex starts each command as the
+  # leader of a process group, with the id in its environment. A job the command moved to a
+  # group of its own only inherited the id, and stopping that job does not end the command.
+  defp codex_command(rows, pid) do
+    by_pid = Map.new(rows, &{&1.pid, &1})
+
+    with %{pgid: group} <- by_pid[pid],
+         %{ppid: parent} <- by_pid[group],
+         {:ok, id} when id != nil <- codex_command_id(group),
+         {:ok, other} when other != id <- codex_command_id(parent) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  # The variable in the environment `pid` was started with, or nil; `:error` when that
+  # cannot be read. `ps -E` is macOS's way to show it, after the command.
+  # sobelow_skip ["Traversal.FileModule"]
+  # The path is /proc and a pid from `ps`.
+  defp codex_command_id(pid) do
+    environment =
+      with {:error, _} <- File.read("/proc/#{pid}/environ"),
+           {:unix, :darwin} <- :os.type(),
+           {out, 0} <-
+             System.cmd("ps", ~w(-E -ww -o command= -p #{pid}), stderr_to_stdout: true) do
+        {:ok, String.replace(out, ~r/\s+/, <<0>>)}
+      end
+
+    with {:ok, environment} <- environment do
+      {:ok,
+       environment
+       |> :binary.split(<<0>>, [:global])
+       |> Enum.find_value(fn
+         "CODEX_TOOL_CALL_ID=" <> id when id != "" -> id
+         _ -> nil
+       end)}
+    else
+      _ -> :error
+    end
+  end
 
   @doc "`server.getTraceDiagnostics`: the trace files while tracing is on (`HalC2.Traces`)."
   def traces(_input \\ %{}) do

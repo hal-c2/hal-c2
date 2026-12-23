@@ -583,6 +583,29 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
+  Whether the result of a task `thread_id` delegated is still to wake it: the task runs,
+  or its result waits to be sent or in the queue. Not one the thread already has, one a
+  Stop called off, or one in a held queue, which starts nothing.
+  """
+  def wake_due?(thread_id) do
+    state = stream(thread_id)
+    thread = StreamState.get(state, "thread")[thread_id] || %{}
+    messages = StreamState.get(state, "message")
+
+    thread["archivedAt"] == nil and thread["deletedAt"] == nil and
+      (Enum.any?(
+         StreamState.list(state, "subagent"),
+         &(&1["origin"] == "app_owned" and
+             get_in(&1, ["completionDelivery", "state"]) == "pending")
+       ) or
+         Enum.any?(
+           StreamState.list(state, "run"),
+           &(&1["status"] == "queued" and &1["queueHeld"] != true and
+               (messages[&1["userMessageId"]] || %{})["delegatedCompletion"] != nil)
+         ))
+  end
+
+  @doc """
   Settles the task `thread_id` works on, once the child is quiet: no run active or
   queued, and no background work still running (`BackgroundWork.derive/1`: all of
   it, not only what holds the sidebar's Working, since a child's answer may wait on

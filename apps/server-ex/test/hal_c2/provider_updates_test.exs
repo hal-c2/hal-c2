@@ -40,6 +40,18 @@ defmodule HalC2.ProviderUpdatesTest do
            } = HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
   end
 
+  test "a Codex from its own installer follows the channel, one beside it npm",
+       %{tmp_dir: dir} do
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    :persistent_term.put(key, {"8.8.8", System.monotonic_time(:millisecond)})
+    on_exit(fn -> :persistent_term.erase(key) end)
+    own = install(dir, ".codex/packages/standalone/current/bin/codex", "own/codex")
+    npm = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
+
+    assert HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["latestVersion"] == "8.8.8"
+    assert HalC2.ProviderUpdates.advisory("codex", npm, "0.1.0")["latestVersion"] == "9.9.9"
+  end
+
   test "a global npm install updates its own prefix", %{tmp_dir: dir} do
     path = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
     advisory = HalC2.ProviderUpdates.advisory("codex", path, "9.9.9")

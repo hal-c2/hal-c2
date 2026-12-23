@@ -281,6 +281,8 @@ defmodule HalC2.TurnsProofTest do
         "stands in for :init stopping in a test; stopping?/0 is abstracted",
       "HalC2.Orchestration.Recovery.start_reattach/0" =>
         "connects to programs that outlive the MC, which here stop with it; Durable's own tests hold it",
+      "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>
+        "notes that the user is stopping a background command, so its end wakes no one; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call {:adopt, %{dir: _, snapshot: _}}" =>
         "programs here stop with the MC; a failed adoption settles as restart does",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:checkpoint, _}}" =>

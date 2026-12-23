@@ -163,6 +163,49 @@ defmodule HalC2.Orchestration.DelegationTest do
     |> Map.has_key?("message:delegate-result:" <> id)
   end
 
+  # What a Codex goal pauses for (`HalC2.Codex.ThreadRuntime`).
+  describe "a result still to wake its caller" do
+    test "is due while the task runs or its result waits to be sent, not once the caller has it" do
+      delegate("running")
+      assert Delegation.wake_due?("p")
+      refute Delegation.wake_due?("c")
+
+      for {delivery, due} <- [{"delivered", false}, {"pending", true}, {"acknowledged", false}] do
+        delivery = Map.put(task()["completionDelivery"], "state", delivery)
+        commit_caller([upsert_caller("subagent", "task", %{"completionDelivery" => delivery})])
+        assert Delegation.wake_due?("p") == due
+      end
+    end
+
+    test "is due in the queue, not in a held queue or an archived thread" do
+      delegate("running", %{"completionDelivery" => %{"state" => "delivered"}})
+
+      commit_caller([
+        run("wake", 2, "queued", %{"userMessageId" => "m"}),
+        {"message", "m", %{"s" => %{"id" => "m", "role" => "user"}}}
+      ])
+
+      refute Delegation.wake_due?("p")
+
+      commit_caller([
+        upsert_caller("message", "m", %{"delegatedCompletion" => %{"taskIds" => ["task"]}})
+      ])
+
+      assert Delegation.wake_due?("p")
+      commit_caller([upsert_caller("run", "wake", %{"queueHeld" => true})])
+      refute Delegation.wake_due?("p")
+      commit_caller([upsert_caller("run", "wake", %{"queueHeld" => false})])
+      assert Delegation.wake_due?("p")
+      commit_caller([upsert_caller("thread", "p", %{"archivedAt" => @at})])
+      refute Delegation.wake_due?("p")
+    end
+
+    defp commit_caller(changes), do: {:ok, _} = HalC2.Streams.commit("p", :thread, changes)
+
+    defp upsert_caller(kind, id, fields),
+      do: HalC2.Orchestration.upsert(HalC2.Streams.state("p"), kind, id, &Map.merge(&1, fields))
+  end
+
   describe "a task whose child was interrupted at boot" do
     # Recovery reads the sidebar rows: each thread's must be there, a caller's for its
     # task to be reconciled and a child's for its run to be settled. Each stream writes

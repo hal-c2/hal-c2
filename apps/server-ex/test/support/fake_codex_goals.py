@@ -13,7 +13,8 @@
 # FAKE_CODEX_GOAL_GATED: the goal's first turn starts a command left running in the
 # background (cmd-goal-bg) and ends once the gate file "goal-first-turn" exists; each
 # turn Codex then starts for the goal waits for the gate file "goal-turn-N" before it
-# starts and stays running, taking steers, until "goal-turn-N-done" exists.
+# starts and stays running, taking steers, until "goal-turn-N-done" exists. One whose
+# gate is open already starts at once, ahead of anything the MC says to the last turn's end.
 # FAKE_CODEX_GOAL_BACKGROUND: the goal's first turn starts that command too, and ends
 # as any other turn does.
 import json, os, threading, time
@@ -149,7 +150,10 @@ def _goal_turn(thread):
     turn = f"goal-turn-{goal_turns}"
     ctx = {"threadId": thread, "turnId": turn}
     if os.environ.get("FAKE_CODEX_GOAL_GATED"):
-        threading.Thread(target=_gated_turn, args=(ctx,), daemon=True).start()
+        opened = os.path.exists(os.path.join(os.environ["FAKE_CODEX_GATE"], turn))
+        if opened:
+            _start_gated(ctx)
+        threading.Thread(target=_gated_turn, args=(ctx, opened), daemon=True).start()
         return
     _send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn, "status": "inProgress"}}})
     item = f"msg-{turn}"
@@ -161,11 +165,15 @@ def _goal_turn(thread):
         _updated(thread, turn)
     _send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn, "status": "completed"}}})
 
-def _gated_turn(ctx):
-    turn = ctx["turnId"]
-    if not _gate(turn) or goal is None or goal["status"] != "active":
-        return
-    _send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn, "status": "inProgress"}}})
+def _start_gated(ctx):
+    _send({"method": "turn/started", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "inProgress"}}})
     _wait(ctx)
+
+def _gated_turn(ctx, started):
+    turn = ctx["turnId"]
+    if not started:
+        if not _gate(turn) or goal is None or goal["status"] != "active":
+            return
+        _start_gated(ctx)
     if _gate(f"{turn}-done"):
         _send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn, "status": "completed"}}})

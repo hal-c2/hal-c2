@@ -1197,7 +1197,7 @@ Feature: Codex
     When a tool Codex called on an MCP server fails
     Then the tool call is shown as failed with the error the server gave
 
-  @backlog @mc
+  @mc
   Scenario: A new Codex thread waits briefly for MCP servers that are still starting
     Given the user has an MCP server that takes five seconds to start
     When a new Codex thread starts its first turn
@@ -1225,10 +1225,9 @@ Feature: Codex
     And Codex asks the user instead of its automatic reviewer
 
   @mc
-  Scenario: Codex is asked for detailed summaries of its reasoning
+  Scenario: Codex's reasoning is shown as the turn's thinking
     When a Codex turn starts
-    Then Codex is asked for detailed reasoning summaries
-    And the summaries and any raw reasoning Codex sends are shown as the turn's thinking
+    Then the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
   # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
   @backlog
@@ -1956,7 +1955,7 @@ Feature: Codex
     And the thread's context is restored after the turn ends, not inside it
 
   # Upstream #34461: a Codex app-server that ignored the stop signal kept running.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex app-server that ignores being asked to stop is killed
     Given a Codex session whose app-server ignores being asked to stop
     When the MC stops the session
@@ -1972,14 +1971,14 @@ Feature: Codex
 
   # Upstream #32597: generating titles and messages through Codex dropped the launch arguments
   # that pick a local model provider or a profile.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: Text generated through Codex keeps the user's launch arguments
     Given Codex is set to launch with "--oss --local-provider ollama --profile local"
     When the MC asks Codex for a thread title or a commit message
     Then Codex runs with those arguments
 
   # Upstream #32915: changing only the effort restarted the Codex session.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Changing only the effort keeps the Codex session
     Given a Codex thread with a session running at high effort
     When the user switches the effort to low and sends a message
@@ -1987,20 +1986,20 @@ Feature: Codex
 
   # Upstream #33290: a launcher that wraps Codex printed the real failure and then a generic one,
   # and only the generic one was shown.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: A Codex launch failure shows the launcher's own error
     Given the launcher Codex runs through prints a DNS error and then "Error: plugin exited with status 1"
     When Codex fails to start
     Then the thread's error shows the DNS error ahead of the generic one
   # Upstream #34320: changing Codex's auth.json on disk did not trigger a re-probe of Codex sign-in status.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex is re-probed when its auth.json changes
     Given Codex was previously probed as not signed in
     When Codex's "auth.json" changes on disk
     Then the MC re-probes Codex and updates its sign-in status
 
   # Upstream #33767: settling a Codex thread left its stdio MCP servers running.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Settling a Codex thread stops its MCP servers right away
     Given a Codex thread has started stdio MCP servers
     When the thread is settled
@@ -2041,7 +2040,7 @@ Feature: Codex
 
   # Upstream #34898: a Codex goal kept re-prompting while waiting for a delegated task wake, and
   # inspecting the goal with /goal cleared the wake-resume marker.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex goal pauses while waiting for a delegated task and resumes on its wake
     Given a Codex thread is working toward a goal and has a pending delegated task wake
     When the current turn finishes
@@ -2066,7 +2065,7 @@ Feature: Codex
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Standalone Codex checks the native release channel for updates
     Given Codex is installed from the standalone native release channel
     When the MC checks whether a newer Codex release is available
@@ -2075,7 +2074,7 @@ Feature: Codex
 
   # Upstream #35004: a signed-out Codex instance with its own CODEX_HOME gave the bare login hint,
   # which signed in the default home instead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A signed-out Codex instance with its own home names CODEX_HOME in its hint
     Given a Codex instance configured with its own home directory is not signed in
     When the user checks its status
@@ -2084,8 +2083,7 @@ Feature: Codex
 
   # Upstream #35089: Codex turns hard-coded detailed reasoning summaries instead of reading the
   # workspace's configured model_reasoning_summary or falling back to auto.
-  # Replaces the passing "Codex is asked for detailed summaries of its reasoning" above once implemented.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario Outline: Codex turns use the workspace's configured reasoning summary
     Given the workspace's Codex configuration has <config>
     When a Codex turn starts
@@ -2196,7 +2194,7 @@ Feature: Codex
 
   # Upstream #35883: Codex image generation items carrying a fileId without an inline result
   # were dropped instead of resolving and displaying the generated image.
-  @backlog @mc
+  @mc
   Scenario: Codex image generation items identified by fileId are preserved and displayed
     Given Codex emits an image generation item carrying a fileId without an inline data payload
     When the MC processes the completed item
@@ -2204,7 +2202,7 @@ Feature: Codex
 
   # Upstream #36223: Codex text generation failed when configured launch arguments included an
   # MCP server definition.
-  @backlog @mc
+  @mc
   Scenario: Codex text generation succeeds when launch arguments define an MCP server
     Given the Codex provider instance has launch arguments that configure an MCP server
     When the MC runs Codex text generation for a title or commit message
@@ -2221,7 +2219,7 @@ Feature: Codex
 
   # Upstream #36501: intentionally stopping a dev server started by a Codex agent woke Codex
   # with a crash notification as if the background command had died unexpectedly.
-  @backlog @mc
+  @mc
   Scenario: Intentionally stopping an agent-started server does not wake Codex as a crash
     Given a Codex thread started a background dev server
     When the user or HAL-C2 intentionally stops that background server

@@ -3209,14 +3209,6 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
-  step "Codex is asked for detailed reasoning summaries", context do
-    turn =
-      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
-
-    assert get_in(turn, ["in", "params", "summary"]) == "detailed"
-    context
-  end
-
   step "the summaries and any raw reasoning Codex sends are shown as the turn's thinking",
        context do
     context = start_waiting(context)

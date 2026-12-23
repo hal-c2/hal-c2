@@ -3,12 +3,14 @@
 #
 # FAKE_CODEX_PROBE_DELAY_MS delays the initialize answer, a slow but healthy start.
 # FAKE_CODEX_SERVICE_TIER is the `service_tier` config/read answers with.
+# config/read also has the `model_reasoning_summary` of the `.codex/config.toml` in the
+# directory it asks about, and fails when the key there has no value.
 # FAKE_CODEX_CATALOG plays Codex's shared model catalog (pingdotgg/t3code#18200):
 # initialize reports CODEX_HOME as `codexHome`, model/list answers from
 # `$CODEX_HOME/models_cache.json`, and the first model/list refreshes that file as the
 # backend would for this process's originator: Ultrafast only for an account entitled
 # to it (FAKE_ULTRAFAST_ENTITLED=1) on an app's originator, never the plain CLI's.
-import json, os, time
+import json, os, re, time
 from datetime import datetime, timezone
 
 refreshed = False
@@ -41,6 +43,14 @@ def handle(method, mid, params, send):
         return True
     if method == "config/read":
         tier = os.environ.get("FAKE_CODEX_SERVICE_TIER")
-        send({"id": mid, "result": {"config": {"service_tier": tier} if tier else {}}})
+        config = {"service_tier": tier} if tier else {}
+        path = os.path.join(params.get("cwd") or "/nonexistent", ".codex", "config.toml")
+        if os.path.isfile(path):
+            summary = re.search(r"^model_reasoning_summary *= *(.*)$", open(path).read(), re.M)
+            if summary and not summary[1]:
+                send({"id": mid, "error": {"code": -32603, "message": "error loading config: missing value"}})
+                return True
+            config["model_reasoning_summary"] = json.loads(summary[1]) if summary else None
+        send({"id": mid, "result": {"config": config}})
         return True
     return False
