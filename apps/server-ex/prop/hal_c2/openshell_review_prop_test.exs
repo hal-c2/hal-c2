@@ -29,7 +29,7 @@ defmodule HalC2.OpenShellReviewPropTest do
       sandbox and provider are on the gateway meanwhile;
     * a review ends once, keeping the first reason it ended for until that is
       forgotten, which only an ended review's is, and its sandbox and provider are
-      deleted;
+      deleted, also when the gateway refuses to delete the sandbox at first (#3618);
     * spending is counted per key, its latest value, and only past the budget does
       the review end;
     * a reconcile deletes what was left from before and nothing that is open;
@@ -200,7 +200,8 @@ defmodule HalC2.OpenShellReviewPropTest do
           do: [],
           else: [
             {4, {:call, __MODULE__, :spent, [oneof(open), oneof(["m1", "m2"]), range(0, 70)]}},
-            {1, {:call, __MODULE__, :deadline, [oneof(open)]}}
+            {1, {:call, __MODULE__, :deadline, [oneof(open)]}},
+            {2, {:call, __MODULE__, :close_refused, [oneof(open), oneof(@owners), range(1, 3)]}}
           ]
         )
     )
@@ -229,6 +230,10 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   def precondition(state, {:call, _, op, [t | _]}) when op in [:spent, :deadline],
     do: open?(state, t)
+
+  # Only the owner's close of an open review deletes a sandbox to be refused.
+  def precondition(state, {:call, _, :close_refused, [t, owner, _times]}),
+    do: open?(state, t) and not theirs?(state, t, owner)
 
   def precondition(state, {:call, _, :left_behind, []}), do: state.left < 2
   def precondition(state, {:call, _, :other_home_left, []}), do: state.others < 2
@@ -262,6 +267,9 @@ defmodule HalC2.OpenShellReviewPropTest do
   defp model(state, {:call, _, :close, [t, reason, owner]}) do
     if theirs?(state, t, owner), do: state, else: ended(claimed(state, t, owner), t, reason)
   end
+
+  defp model(state, {:call, _, :close_refused, [t, owner, _times]}),
+    do: model(state, {:call, __MODULE__, :close, [t, "stopped", owner]})
 
   defp model(state, {:call, _, :deadline, [t]}), do: ended(state, t, "time")
 
@@ -467,6 +475,18 @@ defmodule HalC2.OpenShellReviewPropTest do
   end
 
   def close(t, reason, owner), do: ending(t, fn -> Review.close(t, reason, owner) end)
+
+  # A close whose sandbox the gateway refuses to delete `times` over, as while an earlier
+  # operation on it is under way. Its provider goes at the first try, so the sandbox's own
+  # deletion is waited on too.
+  def close_refused(t, owner, times) do
+    FakeOpenShell.refuse_delete(Process.get(:review_prop).gateway, times)
+
+    observe(fn ->
+      name = Review.binding(t).sandbox
+      {Review.close(t, "stopped", owner), [name, {:sandbox, name}]}
+    end)
+  end
 
   # An open whose runtime starts the sandbox without CPU and memory limits. A refusal
   # that made the sandbox deletes it and its provider before it answers.

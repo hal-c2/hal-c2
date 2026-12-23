@@ -10,12 +10,27 @@ import Config
 # AGENTS.md's test-data recipe does) never has a test open that MC's store.
 present = fn name -> if (value = System.get_env(name)) not in [nil, ""], do: value end
 
-cond do
-  config_env() == :test -> :ok
-  dir = present.("HAL_C2_MC_HOME") -> config(:hal_c2, home: {:mc, dir})
-  root = config_env() == :prod && present.("HAL_C2_HOME") -> config(:hal_c2, home: {:root, root})
-  true -> :ok
-end
+home =
+  cond do
+    # `mix hal_c2.server --home-dir`, which wins over both variables.
+    flag = Application.get_env(:hal_c2, :flag_home) -> flag
+    config_env() == :test -> nil
+    dir = present.("HAL_C2_MC_HOME") -> {:mc, dir}
+    root = config_env() == :prod && present.("HAL_C2_HOME") -> {:root, root}
+    true -> nil
+  end
+
+if home, do: config(:hal_c2, home: home)
+
+# The user's variables for an MC the background service starts, before any is read below:
+# every unit sets HAL_C2_WAIT_FOR_HOME, and a release run in a terminal does not. An update
+# without a restart runs this file again in an MC that has them already, and whose launch
+# variables are gone (`HalC2.Service.claim_launch/0`). An MC from before that has its launch
+# variables still but, on the old version's modules, no `HalC2.Service.Env`: it gets the
+# user's at its next restart.
+if config_env() != :test and System.get_env("HAL_C2_WAIT_FOR_HOME") == "1" and
+     Code.ensure_loaded?(HalC2.Service.Env),
+   do: HalC2.Service.Env.load(home || if(config_env() == :dev, do: :dev))
 
 if port = present.("HAL_C2_MC_PORT"),
   do: config(:hal_c2, port: String.to_integer(port), port_configured: true)

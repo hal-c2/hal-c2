@@ -139,7 +139,11 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   step ~r/^the user installs the background service(?: again)?$/, context do
     context = if context[:host] == :windows, do: Storage.user(context, "Windows"), else: context
     context = Storage.service(context, "install")
-    assert context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /
+
+    # With an update pending the refusal is the scenario's next step.
+    if !context[:update_pending],
+      do: assert(context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /)
+
     context
   end
 
@@ -238,8 +242,8 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     refute service_state?(context, "enabled")
     refute service_state?(context, "active")
 
-    assert Storage.service(context, "status").service_output ==
-             "Background service: not installed"
+    assert Storage.service(context, "status").service_output =~
+             ~r/\ABackground service: not installed\n/
 
     context
   end
@@ -300,9 +304,32 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   # --- who reaches the service (upstream #27996) -----------------------------------------
 
+  step("T3 Code installed the background service", context, do: t3_code_service(context))
+
+  step "the status says it does not know whether other devices reach the service", context do
+    assert [network] = Regex.run(~r/^  Network: .*$/m, context.service_output)
+    assert network =~ ~r/^  Network: unknown/
+    Map.put(context, :network_line, network)
+  end
+
+  step "it names the installs that keep the service to this machine and open it to the network",
+       context do
+    commands =
+      for [_, command] <- Regex.scan(~r/`hal-c2-mc (.*?)`/, context.network_line), do: command
+
+    assert commands == ["install", "install --lan"]
+
+    for {command, lan} <- Enum.zip(commands, [false, true]) do
+      Storage.service(context, OptionParser.split(command))
+      assert %{"current" => true, "localNetwork" => ^lan} = status()
+    end
+
+    context
+  end
+
   step "the background service is not installed", context do
     context = Storage.service(context, "status")
-    assert context.service_output == "Background service: not installed"
+    assert context.service_output =~ ~r/\ABackground service: not installed\n/
     context
   end
 
@@ -465,6 +492,103 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # --- installs that would move the service under its MC --------------------------------------
+
+  step "the background service runs version 1.4.0", context do
+    running_version("1.4.0")
+    context = Storage.service(context, "install")
+    assert service_state?(context, "active")
+    watched(context)
+  end
+
+  step "the user installs the background service from version 1.3.0", context do
+    running_version("1.3.0")
+    Storage.service(context, "install")
+  end
+
+  step "the install is refused as a downgrade", context do
+    assert context.service_output ==
+             "The background service runs 1.4.0, and this is the older 1.3.0, so it was left alone. " <>
+               "Run `hal-c2-mc install --allow-downgrade` to move it back to 1.3.0."
+
+    assert_service_unchanged(context)
+    context
+  end
+
+  step "it goes ahead only when the user explicitly allows a downgrade", context do
+    # Asking again is no consent.
+    context = Storage.service(context, "install")
+    assert context.service_output =~ "--allow-downgrade"
+    assert_service_unchanged(context)
+
+    context = Storage.service(context, ["install", "--allow-downgrade"])
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    assert "systemctl --user restart --no-block hal-c2.service" in calls(context)
+
+    # The service is on 1.3.0 now, so installing it again needs no consent.
+    context = Storage.service(context, "install")
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    context
+  end
+
+  step "a remote update is waiting to be applied", context do
+    running_version("1.4.0")
+    context = Storage.service(context, "install")
+
+    # What `HalC2.Upgrade` keeps from asking for the restart until the MC is back.
+    outcome =
+      Storage.as_release(fn ->
+        Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+      end)
+
+    File.mkdir_p!(Path.dirname(outcome))
+
+    File.write!(
+      outcome,
+      ~s({"status":"restarting","fromVersion":"1.4.0","targetVersion":"1.5.0"})
+    )
+
+    context |> watched() |> Map.put(:update_pending, true)
+  end
+
+  step "the install is refused saying an update is pending", context do
+    assert context.service_output ==
+             "A remote update to 1.5.0 is still pending, so the service was left alone. " <>
+               "Wait for it to finish, then retry."
+
+    # Consent to a downgrade is none to interrupting an update.
+    context = Storage.service(context, ["install", "--allow-downgrade"])
+    assert context.service_output =~ "is still pending"
+    context
+  end
+
+  step "the service is left as it was", context do
+    assert_service_unchanged(context)
+    context
+  end
+
+  # Upstream #29901.
+  step "the background service was pointed at 0.1.6 and is waiting for a restart", context do
+    running_version("0.1.5")
+    context = Storage.service(context, "install")
+    running_version("0.1.6")
+    context = Storage.service(context, ["install", "--no-start"])
+    assert %{"problems" => ["restart-pending"]} = status()
+    context
+  end
+
+  step "the user updates to 0.1.6 again without restarting the service", context do
+    Storage.service(context, ["install", "--no-start"])
+  end
+
+  step "the update ends saying the service is still running the version before 0.1.6",
+       context do
+    assert context.service_output =~
+             ~r/\nThe service is still running 0\.1\.5\. Run `hal-c2-mc restart` to switch\.\z/
+
+    context
+  end
+
   # --- a service for another home (upstream #29872) -----------------------------------------
 
   step ~r/^a background service that (?<serves>serves a different HAL-C2 home|names no HAL-C2 home|has a status that cannot be read)$/,
@@ -474,12 +598,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context =
       case serves do
         "names no HAL-C2 home" ->
-          # T3 Code's unit, which keeps no log in a HAL-C2 home.
-          context = Storage.service(context, "status")
-          path = Storage.unit_path(context, :systemd, "t3code.service")
-          File.mkdir_p!(Path.dirname(path))
-          File.write!(path, "[Service]\nExecStart=/usr/bin/t3 serve\n")
-          context
+          t3_code_service(context)
 
         _ ->
           Storage.service(context, ["install", "--home-dir", other])
@@ -556,6 +675,70 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     # Current only when the unit is the one this MC writes for that home.
     assert status =~ ~r/\ABackground service: installed\n/
     assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  # The home the MC gets is the one the release's wrapper reads from the unit's own words.
+  step "the background service starts with a home whose name ends in a space", context do
+    home = Path.join(Mc.tmp_dir(context.mc, "spaced"), "hal c2 ")
+    context = Storage.service(context, ["install", "--home-dir", home])
+    assert [exec] = SystemdUnit.values(File.read!(unit_path(context)), "ExecStart")
+
+    {started_with, 0} =
+      System.cmd(
+        "sh",
+        [
+          "-c",
+          ~S|. "$0"; printf %s "$HAL_C2_MC_HOME"|,
+          Path.expand("rel/overlays/bin/hal-c2-data-dir")
+          | Enum.take(SystemdUnit.exec(exec), -2)
+        ],
+        env: [{"HAL_C2_MC_HOME", nil}, {"HAL_C2_HOME", nil}]
+      )
+
+    # Both the home and its name without the space wait for a restart onto this version.
+    for dir <- [home, String.trim(home)] do
+      File.mkdir_p!(Path.join(dir, "state"))
+      File.write!(Path.join([dir, "state", ".restart-pending"]), HalC2.Upgrade.version())
+    end
+
+    World.put_app_env(:home, {:mc, started_with})
+    HalC2.Service.started(HalC2.Upgrade.version())
+    Map.put(context, :service_home, home)
+  end
+
+  step "it reads service state from that exact home", context do
+    home = context.service_home
+    refute File.exists?(Path.join([home, "state", ".restart-pending"]))
+    assert File.exists?(Path.join([String.trim(home), "state", ".restart-pending"]))
+
+    # A command with no flag finds the same home in the unit.
+    status = Storage.service(context, "status").service_output
+    assert status =~ ~r/\ABackground service: installed\n/
+    assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  step "the user requests service status for a custom HAL-C2 home", context do
+    home = Path.join(Mc.tmp_dir(context.mc, "custom"), "hal c2")
+    context = Storage.service(context, ["status", "--home-dir", home])
+    Map.put(context, :service_home, home)
+  end
+
+  step "the command suggests installing the service", context do
+    assert [_, command] =
+             Regex.run(
+               ~r/\n  Next: Run `hal-c2-mc (install.*)` to install it\.\z/,
+               context.service_output
+             )
+
+    Map.put(context, :suggested, command)
+  end
+
+  step "the suggested command selects that same home", context do
+    context = Storage.service(context, OptionParser.split(context.suggested))
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, context.service_home}
     context
   end
 
@@ -654,6 +837,103 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # --- the service's own variables (upstream #19486) ----------------------------------------
+
+  step "the user set {string} in the service environment file in the HAL-C2 home",
+       %{args: [name]} = context do
+    home = Mc.tmp_dir(context.mc, "srv-home")
+    file = Path.join([home, "config", "service.env"])
+    File.mkdir_p!(Path.dirname(file))
+
+    text = """
+    # through the office proxy
+    #{name}="http://proxy.example:3128"
+    HAL_C2_MC_HOST=0.0.0.0
+    HAL_C2_MC_HOME=/nowhere
+    PATH=/nowhere
+    """
+
+    File.write!(file, text)
+    context = Storage.service(context, ["install", "--home-dir", home])
+    Map.merge(context, %{service_home: home, env_file: file, env_text: text, env_name: name})
+  end
+
+  step "the background service is installed again or updated", context do
+    home = context.service_home
+    context = Storage.service(context, ["install", "--home-dir", home])
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    # What an update leaves the service to do.
+    context = Storage.service(context, ["install", "--no-start", "--home-dir", home])
+    Storage.service(context, "restart")
+  end
+
+  step "the file is left as it was", context do
+    assert File.read!(context.env_file) == context.env_text
+    context
+  end
+
+  step "the MC the service starts next has {string} set", %{args: [name]} = context do
+    World.put_os_env(name, "http://inherited.example")
+    # A release run in a terminal has its shell's environment.
+    World.put_os_env("HAL_C2_WAIT_FOR_HOME", nil)
+    World.put_os_env("HAL_C2_MC_HOME", context.service_home)
+    Storage.boot_config(:prod)
+    assert System.get_env(name) == "http://inherited.example"
+
+    boot = boot_service(context)
+    assert System.get_env(name) == "http://proxy.example:3128"
+    Map.put(context, :service_boot, boot)
+  end
+
+  step "a variable the service sets for itself cannot be overridden from that file", context do
+    assert context.service_boot[:home] == {:mc, context.service_home}
+    assert context.service_boot[:host] == nil
+    refute System.get_env("PATH") =~ "/nowhere"
+    assert System.get_env("HAL_C2_MC_HOST") == nil
+
+    # Nor can the file move the folders of a service whose home is the default one.
+    for name <- ~w(HAL_C2_WAIT_FOR_HOME HAL_C2_MC_HOME), do: World.put_os_env(name, nil)
+    context = Storage.service(context, "install")
+    folders = Storage.as_release(&HalC2.Paths.dirs/0)
+    file = Path.join(folders.config, "service.env")
+    File.mkdir_p!(Path.dirname(file))
+    lines = for name <- ["HOME", "XDG_DATA_HOME"], do: "#{name}=/nowhere\n"
+    File.write!(file, ["#{context.env_name}=http://default.example\n" | lines])
+
+    boot = boot_service(context)
+    assert System.get_env(context.env_name) == "http://default.example"
+    env = System.get_env()
+    assert HalC2.Paths.mc_dirs(boot[:home], env, HalC2.Paths.user_home()) == folders
+    context
+  end
+
+  # A PEM key, as upstream #35976 split it, with both kinds of quote and a line that looks
+  # like a setting.
+  step "service.env contains a quoted multiline variable alongside another setting", context do
+    home = Mc.tmp_dir(context.mc, "srv-home")
+    file = Path.join([home, "config", "service.env"])
+    File.mkdir_p!(Path.dirname(file))
+    key = "-----BEGIN KEY-----\nit's \"quoted\" # here\nHTTPS_PROXY=no\n-----END KEY-----\n"
+    quoted = String.replace(key, ~s("), ~S(\"))
+    text = "SIGNING_KEY=\"#{quoted}\"\nHTTPS_PROXY=http://proxy.example:3128\n"
+    File.write!(file, text)
+
+    context = Storage.service(context, ["install", "--home-dir", home])
+    vars = %{"SIGNING_KEY" => key, "HTTPS_PROXY" => "http://proxy.example:3128"}
+    Map.merge(context, %{env_file: file, env_text: text, env_vars: vars})
+  end
+
+  step "the MC starts as the background service", context do
+    for name <- Map.keys(context.env_vars), do: World.put_os_env(name, nil)
+    boot_service(context)
+    context
+  end
+
+  step "it has both variables, the multiline one with its newlines and quotes intact", context do
+    assert Map.take(System.get_env(), Map.keys(context.env_vars)) == context.env_vars
+    context
+  end
+
   # --- JAVA_HOME from the login shell (upstream #22856) -------------------------------------
 
   step "the user's login shell sets JAVA_HOME to {string}", %{args: [java]} = context do
@@ -686,6 +966,15 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   defp status, do: Storage.as_release(&HalC2.Service.status/0)
 
+  # T3 Code's unit, which keeps no log in a HAL-C2 home and does not say who can reach it.
+  defp t3_code_service(context) do
+    context = Storage.service(context, "status")
+    path = Storage.unit_path(context, :systemd, "t3code.service")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "[Service]\nExecStart=/usr/bin/t3 serve\n")
+    context
+  end
+
   defp unit_path(context), do: Storage.unit_path(context, :systemd, "hal-c2.service")
 
   # The log the installed unit writes to, as systemd reads it.
@@ -700,6 +989,27 @@ defmodule HalC2.Steps.Settings.BackgroundService do
         File.regular?(path),
         into: %{},
         do: {Path.relative_to(path, dir), File.read!(path)}
+  end
+
+  # The config a release boots with under the installed unit: its variables, and the home
+  # its command names, if any, which `hal-c2-data-dir` puts in the environment.
+  defp boot_service(context) do
+    unit = File.read!(unit_path(context))
+    env = unit |> Storage.unit_env() |> Map.new()
+
+    for name <- ~w(HAL_C2_WAIT_FOR_HOME HAL_C2_MC_HOST HAL_C2_HOST),
+        do: World.put_os_env(name, env[name])
+
+    [exec] = SystemdUnit.values(unit, "ExecStart")
+
+    home =
+      case exec |> SystemdUnit.exec() |> Enum.take(-2) do
+        ["--home-dir", home] -> home
+        _ -> nil
+      end
+
+    World.put_os_env("HAL_C2_MC_HOME", home)
+    Storage.boot_config(:prod)
   end
 
   # The address a release started with the installed unit's environment listens on.
@@ -718,6 +1028,27 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, context.other_home}
     context
   end
+
+  # The version the installing `hal-c2-mc` is.
+  defp running_version(version) do
+    key = {HalC2.Upgrade, :version}
+    HalC2.PersistentTerm.put(key, version)
+    ExUnit.Callbacks.on_exit({:running_version, self()}, fn -> :persistent_term.erase(key) end)
+  end
+
+  # Keeps the unit as it is now, for `assert_service_unchanged/1`.
+  defp watched(context) do
+    File.rm(context.service_tools)
+    Map.put(context, :unit_before, File.read!(unit_path(context)))
+  end
+
+  defp assert_service_unchanged(context) do
+    assert File.read!(unit_path(context)) == context.unit_before
+    assert calls(context) == []
+    assert service_state?(context, "active")
+  end
+
+  defp calls(context), do: Storage.service_calls(context.service_tools)
 
   defp service_state?(context, name),
     do: File.exists?(Path.join(Path.dirname(context.service_tools), name))
