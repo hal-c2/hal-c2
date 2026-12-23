@@ -983,6 +983,49 @@ defmodule HalC2.PullRequestSyncTest do
     end
   end
 
+  # The same through the calls that unlink and link several at once. The pull request the
+  # thread created leaves a tombstone, which linking several brings back.
+  test "a late answer leaves links removed and added back several at once to their own first read",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-late-several")
+    {:ok, _} = link(id, 5, "manual")
+    {:ok, _} = link(id, 6, "created")
+    for number <- [5, 6], do: {:ok, _} = sync_link(id, number, %{"state" => "open"}, nil)
+    await_row(id, &match?([%{"snapshot" => %{}}, %{"snapshot" => %{}}], &1["pullRequests"]))
+    read = for link <- pull_requests(id), do: link["linkedAt"]
+    sync = start_supervised!({Sync, interval: nil})
+
+    # One read asks about both, and they are removed and added back before its answer.
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+
+    {:ok, %{"unlinked" => [_, _]}} =
+      several(id, "thread.pull-requests.unlink", %{"states" => ["open"]})
+
+    {:ok, %{"linked" => [_, _]}} =
+      several(id, "thread.pull-requests.link", %{
+        "links" => for(n <- [5, 6], do: Map.put(ref(n), "url", "#{@url}#{n}"))
+      })
+
+    relinked = current(id)
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+    :ok = Task.await(sweep, :infinity)
+
+    # The new links are read by themselves, and until then show nothing.
+    assert_receive {:reading, reader}, 30_000
+    assert current(id).seq == relinked.seq
+    assert [nil, nil] = snapshots(id)
+    made = for link <- pull_requests(id), do: link["linkedAt"]
+    assert Enum.all?(made, &(&1 not in read))
+
+    send(reader, {:answer, late_answer({:ok, "closed"})})
+    handled!(sync)
+    assert [%{"state" => "closed"}, %{"state" => "closed"}] = snapshots(id)
+    assert made == for(link <- pull_requests(id), do: link["linkedAt"])
+  end
+
   test "a link added back counts its refusals from none", %{dir: dir} do
     rules!(dir, [stack_rule(404)])
     answered!()
@@ -1527,6 +1570,15 @@ defmodule HalC2.PullRequestSyncTest do
         "repository" => "acme/widgets",
         "number" => number
       })
+
+  defp ref(number),
+    do: %{"host" => "github.com", "repository" => "acme/widgets", "number" => number}
+
+  # A command on several of the thread's links at once.
+  defp several(id, type, fields),
+    do: Orchestration.dispatch(Map.merge(fields, %{"type" => type, "threadId" => id}))
+
+  defp snapshots(id), do: for(link <- pull_requests(id), do: link["snapshot"])
 
   defp sync_link(id, number, snapshot, stack),
     do:

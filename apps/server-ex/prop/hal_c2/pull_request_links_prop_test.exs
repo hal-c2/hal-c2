@@ -27,7 +27,8 @@ defmodule HalC2.PullRequestLinksPropTest do
   read that says otherwise started before the merge. A tombstone keeps its read; a link
   dropped outright loses it, and one brought back from its tombstone starts unread. An
   answer to a read of an earlier link to the pull request records nothing, and links none
-  of the stack layers it lists (hal-c2#3225).
+  of the stack layers it lists (hal-c2#3225). The test names that earlier link by the
+  `linkedAt` it really had, however it was made and however it went.
 
   An agent links several pull requests in one call (`thread.pull-requests.link`, repeats
   included) and unlinks every one last read in the states it names
@@ -75,6 +76,7 @@ defmodule HalC2.PullRequestLinksPropTest do
                 "branch" => "feature/x"
               })
 
+            Process.delete(:earlier)
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
 
@@ -320,11 +322,12 @@ defmodule HalC2.PullRequestLinksPropTest do
     end)
   end
 
-  # When the link to `n` was made, or an earlier link to it.
+  # When the link to `n` was made, or the one before it (`gone/2`).
   defp linked_at(n, true),
     do: Enum.find_value(thread_links(), &(&1["number"] == n && &1["linkedAt"]))
 
-  defp linked_at(_n, false), do: "1970-01-01T00:00:00.000Z"
+  defp linked_at(n, false),
+    do: Map.get(Process.get(:earlier, %{}), n, "1970-01-01T00:00:00.000Z")
 
   # A stack layer, as `HalC2.PullRequests.Sync` links it for the link whose read listed it.
   def layer(n, of, current?) do
@@ -365,8 +368,30 @@ defmodule HalC2.PullRequestLinksPropTest do
   # `{reply, seq before, seq after, links as the model keeps them}`.
   defp observe(fun) do
     before = seq()
+    was = thread_links()
+    later_than(was)
     reply = fun.()
+    Process.put(:earlier, Map.merge(Process.get(:earlier, %{}), gone(was, thread_links())))
     {reply, before, seq(), links()}
+  end
+
+  # When each link of `was` that is not in `now` any more was made, by number: it was
+  # dropped, or its tombstone was brought back as a new link.
+  defp gone(was, now) do
+    for link <- was,
+        kept = Enum.find(now, &(&1["number"] == link["number"])),
+        kept == nil or (tombstone?(link) and not tombstone?(kept)),
+        into: %{},
+        do: {link["number"], link["linkedAt"]}
+  end
+
+  defp tombstone?(link), do: link["source"] == "stack-dismissed"
+
+  # A link's `linkedAt` is in milliseconds: the next one is made in a later one, as a link
+  # removed and added back while a host reads it is.
+  defp later_than(links) do
+    if Enum.any?(links, &(&1["linkedAt"] >= HalC2.Orchestration.Entities.now())),
+      do: later_than(links)
   end
 
   defp seq, do: HalC2.Streams.state(@thread).seq
@@ -378,8 +403,7 @@ defmodule HalC2.PullRequestLinksPropTest do
     Map.new(
       Enum.flat_map(thread_links(), fn link ->
         shown =
-          {link["number"],
-           if(link["source"] == "stack-dismissed", do: :tombstone, else: {:shown, link["source"]})}
+          {link["number"], if(tombstone?(link), do: :tombstone, else: {:shown, link["source"]})}
 
         case link["snapshot"] do
           %{"state" => state} -> [shown, {{:snapshot, link["number"]}, state}]
