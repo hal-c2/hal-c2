@@ -356,7 +356,7 @@ Item {
         case "queued":
             return qsTr("Queued");
         case "running":
-            return qsTr("Running");
+            return qsTr("Working");
         case "failed":
             return qsTr("Failed");
         case "proposed":

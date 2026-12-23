@@ -47,6 +47,7 @@ describe("runs", () => {
       ),
     ).toBe("Status update");
     expect(runLabel(run({ status: "applied" }))).toBe("Applied");
+    expect(runLabel(run({ status: "running" }))).toBe("Working");
   });
 
   test("a proposal of only a status update can be applied; a run that proposes nothing cannot", () => {

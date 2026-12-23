@@ -3,7 +3,12 @@
 // height. Pure; the desktop's AgentsModel is the reference for the words.
 import { PROVIDER_DISPLAY_NAMES, type ProviderDriverKind } from "@hal-c2/contracts";
 
-import { type AgentStateKey, subagentStateKey, subagentStateWord } from "../agentStates.ts";
+import {
+  AGENT_STATES,
+  type AgentStateKey,
+  subagentStateKey,
+  subagentStateWord,
+} from "../agentStates.ts";
 import { clip, padClip } from "../format.ts";
 import type { TuiSubagent } from "../orchestrationV2Adapter.ts";
 
@@ -50,7 +55,7 @@ export interface TuiAgentRow {
 }
 
 export interface TuiAgentsState {
-  /** "1 blocked · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
+  /** "1 needs approval · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
   readonly summary: string;
   readonly rows: ReadonlyArray<TuiAgentRow>;
   /** Every worker's id in the panel's order, the window's and the rest. */
@@ -164,16 +169,6 @@ function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentSta
 
 /** The title line before the summary ("Agents · "), as AgentsPanel draws it. */
 const SUMMARY_LEAD = "Agents · ";
-const SUMMARY_WORDS: Record<AgentState, string> = {
-  blocked: "blocked",
-  working: "working",
-  queued: "queued",
-  idle: "idle",
-  completed: "done",
-  failed: "failed",
-  stopped: "stopped",
-};
-
 /** The map's state for a row: a blocked worker waits on an approval or an answer. */
 const stateKey = (state: AgentState, block: AgentBlock | undefined): AgentStateKey =>
   state === "blocked"
@@ -317,7 +312,15 @@ export function buildTuiAgentsState(input: {
   )
     .map((state) => [state, count(state)] as const)
     .filter(([, n]) => n > 0);
-  const words = counts.map(([state, n]) => `${n} ${SUMMARY_WORDS[state]}`).join(" · ");
+  // In words, approvals and answers are counted apart, as each worker's row says them.
+  const keys = ordered.map(({ state, block }) => stateKey(state, block));
+  const words = (
+    ["approval", "input", "working", "queued", "idle", "done", "failed", "stopped"] as const
+  )
+    .map((key) => [key, keys.filter((each) => each === key).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([key, n]) => `${n} ${AGENT_STATES[key].word.toLowerCase()}`)
+    .join(" · ");
   // A narrow panel counts by glyph, as the rows show them: "!1 ●2 ✓3".
   const summary =
     Bun.stringWidth(`${SUMMARY_LEAD}${words}`) <= inner
