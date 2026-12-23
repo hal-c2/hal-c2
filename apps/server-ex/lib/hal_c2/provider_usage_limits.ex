@@ -149,12 +149,17 @@ defmodule HalC2.ProviderUsageLimits do
     ArgumentError -> nil
   end
 
-  @doc "Probes the given instances now and publishes what they report."
+  @doc """
+  Probes the given instances and publishes what they report. Always `:ok`: while the
+  service is busy past the wait (a redemption reads limits again too), the probe stays
+  queued and is made when the service gets to it, and a restarted service probes at boot.
+  """
   def refresh(instances \\ nil) do
     instances = if instances, do: Enum.filter(instances, &(&1 in all())), else: all()
-    GenServer.call(__MODULE__, {:refresh, instances}, 60_000)
+    wait = Application.get_env(:hal_c2, :limits_refresh_wait_ms, 60_000)
+    GenServer.call(__MODULE__, {:refresh, instances}, wait)
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, _ -> :ok
   end
 
   @doc "Merges a turn's sparse window update (`[ServerProviderUsageWindow]`) into `instance`."

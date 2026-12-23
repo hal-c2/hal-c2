@@ -640,6 +640,36 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert Limits.get("codex") == good
   end
 
+  # A redemption holds the service longer than a refresh waits for it; the refresh used
+  # to exit its caller (a client's Refresh, a login being moved here).
+  test "a check asked for while the service is busy is made later, and its caller goes on" do
+    start()
+    before = Limits.get("codex")["checkedAt"]
+    Application.put_env(:hal_c2, :limits_refresh_wait_ms, 20)
+    on_exit(fn -> Application.delete_env(:hal_c2, :limits_refresh_wait_ms) end)
+
+    :ok = :sys.suspend(Limits)
+    assert :ok = Limits.refresh(["codex"])
+    assert Limits.get("codex")["checkedAt"] == before
+
+    :ok = :sys.resume(Limits)
+    # This call lands after the check that was left waiting.
+    :sys.get_state(Limits)
+    assert Limits.get("codex")["checkedAt"] > before
+  end
+
+  test "a read of the hubs asked for while one is under way does not exit its caller" do
+    pid = start_supervised!(HalC2.UsageLimitSources)
+    :ok = HalC2.UsageLimitSources.refresh()
+    Application.put_env(:hal_c2, :limits_refresh_wait_ms, 20)
+    on_exit(fn -> Application.delete_env(:hal_c2, :limits_refresh_wait_ms) end)
+
+    :ok = :sys.suspend(pid)
+    assert :ok = HalC2.UsageLimitSources.refresh()
+    assert {:messages, [{:"$gen_call", _, :refresh}]} = Process.info(pid, :messages)
+    :ok = :sys.resume(pid)
+  end
+
   # Upstream #36189: a quota answer had three seconds of the probe's time, however much was left.
   test "a failed check keeps no limits of a workspace the login has left", %{dir: dir} do
     on_exit(fn -> for var <- ~w(CODEX_HOME FAKE_CODEX_WORKSPACE), do: System.delete_env(var) end)
