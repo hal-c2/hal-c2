@@ -8,11 +8,11 @@ defmodule HalC2.ClaudeWakePropTest do
   it into the wake turn so that one result answers both ("fold", Upstream #28010),
   or had already ended the wake before the user's turn started, where a subagent the
   wake launched in the background may finish during the user's turn, before the wake's
-  run has replayed its launch (Upstream #23561). A wake also leaves a command running
-  that the thread waits on (`hal_c2_background_wait`), whose end Claude answers in a
-  wake of its own, never answers, or the user's next turn comes first; until one of
-  those, the command holds the thread working. Or the user stops the thread, rewinds
-  it, or its CLI exits while the notice is held: the command still ends as Claude
+  run has replayed its launch (Upstream #23561). A wake also leaves a command or a
+  subagent running that the thread waits on (`hal_c2_background_wait`), whose end Claude
+  answers in a wake of its own, never answers, or the user's next turn comes first; until
+  one of those, that work holds the thread working (#3719). Or the user stops the thread, rewinds
+  it, or its CLI exits while the notice is held: the work still ends as Claude
   reported it, and the next user turn starts a new process. Or a wake ends on a
   gateway's cooldown ("(reset after 4m 6s)", a wrapped 503, a direct 429, or a proxy's
   credentials all cooling down, with or without a cooldown of the pool's) while the
@@ -47,7 +47,7 @@ defmodule HalC2.ClaudeWakePropTest do
   conversation. A wake answers the runs whose commands it was told of (`originRunId`,
   and `originRunIds` for several); the work it starts is the first one's, even once the
   thread refused it; and what a refused wake ends leaves no origin behind for a later
-  wake (`:wake_origins`). A wait on the thread (`hal_c2_thread_wait`) while a command
+  wake (`:wake_origins`). A wait on the thread (`hal_c2_thread_wait`) while work
   it awaits holds it ends with the run that ended the hold, never before it.
   """
 
@@ -197,9 +197,13 @@ defmodule HalC2.ClaudeWakePropTest do
             {1, :ended}
           ])
         ]}},
-      {1,
-       {:call, __MODULE__, :awaited_command,
-        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
+      {2,
+       {:call, __MODULE__, :awaited_work,
+        [
+          n,
+          oneof([:command, :subagent]),
+          oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])
+        ]}},
       {1,
        {:call, __MODULE__, :gateway_wake,
         [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
@@ -220,9 +224,13 @@ defmodule HalC2.ClaudeWakePropTest do
       {3,
        {:call, __MODULE__, :take_over,
         [n, oneof([:steer, :fold, :ended, :ended_with_subagent, :exited_with_subagent])]}},
-      {2,
-       {:call, __MODULE__, :awaited_command,
-        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
+      {4,
+       {:call, __MODULE__, :awaited_work,
+        [
+          n,
+          oneof([:command, :subagent]),
+          oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])
+        ]}},
       {1,
        {:call, __MODULE__, :gateway_wake,
         [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
@@ -298,18 +306,18 @@ defmodule HalC2.ClaudeWakePropTest do
         n: state.n + 1
     }
 
-  # The wake that launched the command, then Claude's answer or the user's turn.
-  defp counted(state, _result, {:call, _, :awaited_command, [_n, :answered]}),
+  # The wake that launched the work, then Claude's answer or the user's turn.
+  defp counted(state, _result, {:call, _, :awaited_work, [_n, _kind, :answered]}),
     do: %{state | runs: state.runs + 2}
 
-  defp counted(state, _result, {:call, _, :awaited_command, [_n, :unanswered]}),
+  defp counted(state, _result, {:call, _, :awaited_work, [_n, _kind, :unanswered]}),
     do: %{state | runs: state.runs + 1}
 
-  defp counted(state, _result, {:call, _, :awaited_command, [_n, :user_first]}),
+  defp counted(state, _result, {:call, _, :awaited_work, [_n, _kind, :user_first]}),
     do: %{state | runs: state.runs + 2, prompts: state.prompts + 1, n: state.n + 1}
 
   # Stopped, rewound or exited: the wake's run only, and no process until a user turn.
-  defp counted(state, _result, {:call, _, :awaited_command, [_n, _gone]}),
+  defp counted(state, _result, {:call, _, :awaited_work, [_n, _kind, _gone]}),
     do: %{state | runs: state.runs + 1, live: false}
 
   # The wake runs that launched the commands, and the user's turn; the refused wake
@@ -327,7 +335,7 @@ defmodule HalC2.ClaudeWakePropTest do
     }
   end
 
-  def postcondition(_state, {:call, _, :awaited_command, _}, %{held: false}), do: false
+  def postcondition(_state, {:call, _, :awaited_work, _}, %{held: false}), do: false
 
   # A confirmation a buffering wake gets leaves it as open as it was, and its one run
   # shows what Claude said in the wake and nothing of the confirmation.
@@ -335,14 +343,14 @@ defmodule HalC2.ClaudeWakePropTest do
       when open != (where == :before_result) or said != {1, ["The build passed"], []},
       do: false
 
-  # A wait on the thread started once the command held it ends with the run that ended
-  # the hold, not the one that launched the command (upstream #34696).
-  def postcondition(_state, {:call, _, :awaited_command, _}, %{waited: {run, latest}})
+  # A wait on the thread started once the work held it ends with the run that ended
+  # the hold, not the one that launched the work (upstream #34696).
+  def postcondition(_state, {:call, _, :awaited_work, _}, %{waited: {run, latest}})
       when run != latest,
       do: false
 
-  # The command ends as Claude reported it, whatever ended its hold.
-  def postcondition(_state, {:call, _, :awaited_command, _}, %{ended: ended})
+  # The work ends as Claude reported it, whatever ended its hold.
+  def postcondition(_state, {:call, _, :awaited_work, _}, %{ended: ended})
       when ended != {"completed", "Built"},
       do: false
 
@@ -655,31 +663,23 @@ defmodule HalC2.ClaudeWakePropTest do
     end
   end
 
-  # A wake launches a background command the thread then waits on, and Claude reports
-  # it ended: Claude answers that in a wake (`:answered`), never does and the hold runs
+  # A wake launches a command or a subagent in the background, which the thread then
+  # waits on, and Claude reports it ended: Claude answers that in a wake (`:answered`), never does and the hold runs
   # out (its deadline's message is sent at once), or the user's turn starts first.
-  # `held` is whether the command still held the thread once the notice was in.
-  def awaited_command(n, how) do
+  # `held` is whether the work still held the thread once the notice was in.
+  def awaited_work(n, kind, how) do
     runs = run_count()
-    tool = "bash-wake-#{runs}"
+    tool = "#{kind}-awaited-#{runs}"
     task = "task-#{tool}"
-    Enum.each(background_command(tool), &claude_says/1)
+    launched = if kind == :command, do: background_command(tool), else: launch(tool)
+    Enum.each(launched, &claude_says/1)
     claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
     settled(runs + 1)
     {:ok, [^task]} = HalC2.Claude.ThreadRuntime.await_background(@tid, [task], true)
     wait = thread_wait()
-
-    claude_says(%{
-      "type" => "system",
-      "subtype" => "task_notification",
-      "task_id" => task,
-      "tool_use_id" => tool,
-      "status" => "completed",
-      "summary" => "Built"
-    })
-
+    claude_says(notice(tool))
     _ = :sys.get_state(runtime_pid())
-    held = Enum.any?(running_commands(), &(&1["nativeItemRef"]["nativeId"] == tool))
+    held = running_work() != []
 
     case how do
       :answered ->
@@ -689,7 +689,7 @@ defmodule HalC2.ClaudeWakePropTest do
 
       :unanswered ->
         send(runtime_pid(), {:release_notices, task})
-        await(fn -> running_commands() == [] end)
+        await(fn -> running_work() == [] end)
         Map.put(settled(runs + 1), :held, held)
 
       :user_first ->
@@ -708,10 +708,10 @@ defmodule HalC2.ClaudeWakePropTest do
             Process.exit(:sys.get_state(runtime_pid()).session, :kill)
         end
 
-        await(fn -> running_commands() == [] and :sys.get_state(runtime_pid()).session == nil end)
+        await(fn -> running_work() == [] and :sys.get_state(runtime_pid()).session == nil end)
         Map.put(settled(runs + 1), :held, held)
     end
-    |> Map.merge(%{ended: ended(tool), waited: waited(wait)})
+    |> Map.merge(%{ended: ended(kind, tool), waited: waited(wait)})
   end
 
   # Claude answers the commands one or two wake runs launched (awaited or not) in a
@@ -985,8 +985,16 @@ defmodule HalC2.ClaudeWakePropTest do
       "summary" => "Built"
     }
 
-  # The status and output the command's item ended with.
-  defp ended(tool) do
+  # The status and output the command's item ended with, or the subagent and its result.
+  defp ended(:subagent, tool) do
+    current()
+    |> StreamState.list("subagent")
+    |> Enum.find_value(fn sub ->
+      if sub["nativeTaskId"] == "task-#{tool}", do: {sub["status"], sub["result"]}
+    end)
+  end
+
+  defp ended(:command, tool) do
     current()
     |> StreamState.list("turn-item")
     |> Enum.find_value(fn item ->
@@ -1015,8 +1023,7 @@ defmodule HalC2.ClaudeWakePropTest do
 
     %{
       statuses: current() |> StreamState.list("run") |> Enum.map(& &1["status"]),
-      subagents:
-        for(%{"status" => "running"} = sub <- StreamState.list(current(), "subagent"), do: sub),
+      subagents: running_subagents(),
       commands: running_commands(),
       prompts: prompts(),
       runtime: runtime,
@@ -1115,6 +1122,11 @@ defmodule HalC2.ClaudeWakePropTest do
         }
       }
     ]
+
+  defp running_work, do: running_commands() ++ running_subagents()
+
+  defp running_subagents,
+    do: for(%{"status" => "running"} = sub <- StreamState.list(current(), "subagent"), do: sub)
 
   defp running_commands,
     do:

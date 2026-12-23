@@ -603,7 +603,7 @@ Rectangle {
                                 // the thread's, so "Limited" is not read as the project's.
                                 readonly property string statusWord: ({
                                         approval: qsTr("a thread needs approval"),
-                                        input: qsTr("a thread needs input"),
+                                        input: qsTr("a thread needs an answer"),
                                         working: qsTr("a thread is working"),
                                         waiting: qsTr("a thread is waiting"),
                                         limited: qsTr("a thread hit a usage limit"),
@@ -1224,6 +1224,7 @@ Rectangle {
 
                     sourceComponent: SidebarThreadRow {
                         objectName: "threadRow:" + entry.modelData.rowKey
+                        listRow: entry
                         // Shelves and drafts are one line, and every row in a narrow window.
                         slim: entry.kind !== "thread" || sidebar.density !== "full" || sidebar.model?.mode === "tree"
                         section: entry.modelData.section
@@ -1231,8 +1232,7 @@ Rectangle {
                         touch: sidebar.touchRows
                         item: entry.kind === "draft" ? {
                             title: entry.thread.label,
-                            status: "ready",
-                            statusLabel: null,
+                            state: "",
                             unread: false,
                             branch: null,
                             updatedAt: null
@@ -1326,7 +1326,8 @@ Rectangle {
                     id: emptyText
                     objectName: "emptyText"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: sidebar.model === null ? qsTr("Waiting for the app…") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
+                    // With no connection the window's status says so, once.
+                    text: sidebar.model === null ? (Shell.state.connection?.phase === "connected" ? qsTr("Loading threads…") : "") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
                     color: sidebar.muted
                     font.pixelSize: Theme.type.meta.size
                 }

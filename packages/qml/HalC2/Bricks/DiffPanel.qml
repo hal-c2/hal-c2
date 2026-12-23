@@ -526,7 +526,8 @@ Rectangle {
                     anchors.centerIn: parent
                     width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
                     visible: root.status !== "ready" && root.status !== "idle"
-                    iconName: root.status === "error" ? "circle-alert" : root.status === "loading" ? "circle-dashed" : "file-diff"
+                    status: root.status === "loading" || root.status === "error" ? root.status : "empty"
+                    iconName: "file-diff"
                     // A turn with nothing to show names the turn, and offers the
                     // whole thread's changes.
                     readonly property int selection: root.source?.selection ?? 0

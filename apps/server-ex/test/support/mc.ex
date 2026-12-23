@@ -2961,6 +2961,7 @@ defmodule HalC2.Test.Mc.World do
           HalC2.Orchestration.CommandTail,
           # The checkouts rollbacks are restoring, which starting turns wait on.
           HalC2.Checkpoint.Restores,
+          HalC2.Checkpoint.IndexFiles,
           HalC2.Orchestration.Effects
         ],
         do: Mc.ensure(child)

@@ -282,6 +282,8 @@ Item {
                     required property string agentId
                     required property string title
                     required property string statusLabel
+                    // A key of AgentState.
+                    required property string agentState
                     required property string elapsed
                     required property string thread
                     readonly property bool opens: thread.length > 0
@@ -297,6 +299,11 @@ Item {
                     contentItem: RowLayout {
                         spacing: 12
 
+                        StatusIcon {
+                            objectName: "agentMark"
+                            agentState: agent.agentState
+                            listRow: agent
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2

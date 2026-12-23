@@ -645,6 +645,7 @@ threads/sidebar-list.feature:The Working section *
 threads/sidebar-list.feature:Working threads keep their order*
 threads/sidebar-list.feature:A thread that stops working waits*
 threads/sidebar-list.feature:A thread's status has a spoken name
+threads/sidebar-list.feature:A thread row's time keeps clear*
 threads/snooze.feature
 threads/settle.feature
 threads/unread-and-status.feature:A thread row names its state*

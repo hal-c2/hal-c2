@@ -454,7 +454,7 @@ defmodule HalC2.PullRequests.Discovery do
           uniq: true,
           do: summary_ref(previous)
 
-    if refs == [], do: %{}, else: HalC2.PullRequests.summaries(refs)
+    if refs == [], do: %{}, else: HalC2.PullRequests.summaries(refs, checks: false)
   end
 
   defp kept_candidate(row, nil) do

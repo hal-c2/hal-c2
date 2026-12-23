@@ -297,13 +297,13 @@ mobile/home-and-thread-list.feature: A failed archive load can be tried again
 mobile/home-and-thread-list.feature: A project that is gone stops narrowing the list
 mobile/home-and-thread-list.feature: Archived threads are fetched again each time the user opens them
 mobile/home-and-thread-list.feature: Archived threads say they are loading the first time
-mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [asks the user a question, Input]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [asks the user a question, Needs answer]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [ended its last turn with an error, Failed]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [finished work the user has not looked at, Done]
-mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a queued turn waiting to start, Waiting]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a queued turn waiting to start, Queued]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a turn running, Working]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [hit a provider usage limit, Limited]
-mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [waits for the user to approve a command, Approval]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [waits for the user to approve a command, Needs approval]
 mobile/home-and-thread-list.feature: Home lists threads from every paired environment
 mobile/home-and-thread-list.feature: No archived threads says where they will appear
 mobile/home-and-thread-list.feature: Opening a finished thread on another device clears its Done label on the phone
@@ -399,6 +399,8 @@ mobile/pairing-and-environments.feature: A link from outside the app that is not
 mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [carries something other than a web address]
 mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [leads elsewhere in the app]
 mobile/pairing-and-environments.feature: A link that is not a pairing link is refused before any environment is paired
+mobile/pairing-and-environments.feature: A lost connection is said in the screen's own bar [a thread]
+mobile/pairing-and-environments.feature: A lost connection is said in the screen's own bar [the thread list]
 mobile/pairing-and-environments.feature: A newer session saved beside an environment is kept when the app starts
 mobile/pairing-and-environments.feature: A paired phone is told pairing with another environment adds it beside the first
 mobile/pairing-and-environments.feature: A pairing code is scanned however the device is held [a phone on its side]
@@ -1194,10 +1196,10 @@ timeline/plans-and-subagents.feature: A delegated task's result shows as a notif
 timeline/plans-and-subagents.feature: A finished subagent shows its result, a working one its latest progress
 timeline/plans-and-subagents.feature: A finished subagent with work still running is shown as pending
 timeline/plans-and-subagents.feature: A finished task's notification names its worker and links to it
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is waiting for the user and one is not started yet, 2 working]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are working and one is done, 2 working · 1 done]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is waiting for the user and one is not started yet, 1 needs you · 1 queued]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are working and one is done, 2 working · 1 done]
 timeline/plans-and-subagents.feature: A lone subagent is shown as its own row without a group
 timeline/plans-and-subagents.feature: A long plan is shown as a preview that can be opened [of 1,000 characters on 5 lines, the whole plan and no way to collapse it]
 timeline/plans-and-subagents.feature: A long plan is shown as a preview that can be opened [of 15 short lines, the whole plan and no way to collapse it]
@@ -1210,18 +1212,20 @@ timeline/plans-and-subagents.feature: A pull request that woke the agent shows a
 timeline/plans-and-subagents.feature: A result a thread stored as a user message still shows as a notification
 timeline/plans-and-subagents.feature: A subagent shows the model it runs on
 timeline/plans-and-subagents.feature: A subagent the provider manages is listed but cannot be opened
+timeline/plans-and-subagents.feature: A subagent waiting on a request is shown as needing approval
 timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [cancelled, Stopped]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [completed, Completed]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [failed, Failed]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [idle and resumable, Idle · resumable]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [running, Working]
-timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [waiting on a request, Working]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/baz_qux, Baz Qux]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/team/review_docs/, Review Docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Review the docs, Review the docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Subagent: Fix the cart, Fix the cart]
 timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [a question, Needs answer]
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [an approval, Needs approval]
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
 timeline/plans-and-subagents.feature: An earlier turn's working subagent is counted without a tab to open
@@ -1238,6 +1242,7 @@ timeline/plans-and-subagents.feature: The agent's own background wake-up is not 
 timeline/plans-and-subagents.feature: The subagents of the turn are listed with their state and time
 timeline/plans-and-subagents.feature: The thread counts the turn's working subagents once
 timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [all three have finished, 3 agents done]
+timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [one of them waits on the user, 1 of 3 agents needs you]
 timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [two of them are still working, 2 of 3 agents working]
 timeline/plans-and-subagents.feature: The thread's status says nothing about subagents once the turn has settled
 timeline/plans-and-subagents.feature: The user implements the plan in a new thread

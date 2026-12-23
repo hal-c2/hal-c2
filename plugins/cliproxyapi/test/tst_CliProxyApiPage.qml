@@ -706,7 +706,7 @@ Item {
             mouseClick(find("cliproxyapiHubRemove:cliproxy-hub.example"));
             compare(asked(), []);
             tryVerify(() => find("cliproxyapiRemoveHubDialog")?.visible === true);
-            compare(find("cliproxyapiRemoveHubDialog").title, "Remove Team hub?");
+            compare(find("cliproxyapiRemoveHubDialog").heading, "Remove Team hub?");
             mouseClick(find("cliproxyapiRemoveHubConfirm"));
             compare(asked(), [
                 {

@@ -25,7 +25,8 @@ defmodule HalC2.CodeReviewPropTest do
   resumes the queue, picks another model or signs in to another account of the instance
   reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next; one
-  whose provider connection dropped, by its class or its words, runs again three
+  whose provider connection dropped, by its class or its words, or whose sandbox was
+  lost before its agent started (#3924), runs again three
   times, restarts included, and then fails, until a new push or ask counts afresh),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, hand
@@ -447,6 +448,26 @@ defmodule HalC2.CodeReviewPropTest do
       {:push, ["acme/api#1"]},
       {:refresh, []},
       {:dropped, [{"acme/api#1", 5}, :class]}
+    ])
+  end
+
+  # #3924: a review whose sandbox was lost before its agent started runs again, counted
+  # with its dropped connections; the word of it says nothing of a review the user
+  # stopped, or of the run after.
+  test "a review whose sandbox keeps being lost runs again three times, unless it was stopped" do
+    replay([
+      {:save, [{"reviewsPerAuthorPerDay", 0}]},
+      {:save, [{"reviewsPerRepositoryPerDay", 0}]},
+      {:start, ["acme/api#1"]},
+      {:dropped, [{"acme/api#1", 1}, :lost]},
+      {:dropped, [{"acme/api#1", 1}, :lost]},
+      {:dropped, [{"acme/api#1", 2}, :class]},
+      {:dropped, [{"acme/api#1", 3}, :lost]},
+      {:resume, []},
+      {:dropped, [{"acme/api#1", 4}, :lost]},
+      {:retry, ["acme/api#1"]},
+      {:stop, ["acme/api#1"]},
+      {:dropped, [{"acme/api#1", 5}, :lost]}
     ])
   end
 
@@ -994,7 +1015,7 @@ defmodule HalC2.CodeReviewPropTest do
              {:call, __MODULE__, :turn_finished,
               [run, oneof(~w(completed failed exited interrupted))]}},
             {5, {:call, __MODULE__, :limited, [run]}},
-            {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
+            {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words, :lost])]}}
           ],
           else: []
         ) ++
@@ -1654,8 +1675,8 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   # The turn of run `k` of `key` ends: `how` is its status, `:limited` for one the
-  # provider's usage limit stopped, or `:class` or `:words` for one whose connection
-  # dropped. Nothing queued starts until `pump/1`.
+  # provider's usage limit stopped, `:class` or `:words` for one whose connection
+  # dropped, or `:lost` for one whose sandbox was. Nothing queued starts until `pump/1`.
   defp over(m, {key, k}, how) do
     case m.reviews[key] do
       %{run: ^k, status: :running} = r -> over(m, key, r, how)
@@ -1681,7 +1702,8 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The review runs again, its retries counted on it, until it has had three; the next
   # drop fails it. Each counts as a failed run all the same.
-  defp over(m, key, r, how) when how in [:class, :words], do: m |> cut(key, r) |> fail()
+  defp over(m, key, r, how) when how in [:class, :words, :lost],
+    do: m |> cut(key, r) |> fail()
 
   defp over(m, key, r, _status), do: m |> put_review(key, %{r | status: :failed}) |> fail()
 
@@ -2851,6 +2873,13 @@ defmodule HalC2.CodeReviewPropTest do
     }
 
     apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
+  # What a run says whose sandbox was lost before its agent started.
+  def dropped({key, k}, :lost) do
+    lost = {:start_failed, key, tid(key, k), "sandbox is not ready", {:lost, :approved}}
+    GenServer.cast(@server, lost)
     observe(nil)
   end
 

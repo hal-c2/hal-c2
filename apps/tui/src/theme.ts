@@ -43,7 +43,7 @@ const PLAN_READY: ThreadStatus = {
   glyph: "◇",
   color: "magenta",
   bold: false,
-  label: "Plan ready",
+  label: AGENT_STATES.plan.word,
   rank: 2,
 };
 const WORKING: ThreadStatus = {

@@ -61,7 +61,7 @@ defmodule HalC2.Orchestration do
   # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
   # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
-                              delegatedCompletion providerWake notification resumedRunId
+                              delegatedCompletion resent providerWake notification resumedRunId
                               usageLimitContinuationOfRunId idleCompactionOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
@@ -382,6 +382,7 @@ defmodule HalC2.Orchestration do
               HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
+        |> Map.delete("context")
         |> Map.merge(origin_fields)
         |> Map.merge(inherited)
         |> Map.put("notification", %{
@@ -419,7 +420,8 @@ defmodule HalC2.Orchestration do
     ref = command["sourcePlanRef"]
     plan = unless ref == nil or delivered?(thread_id, command["messageId"]), do: ref
 
-    with :ok <- claim_plan(thread_id, command["messageId"], plan) do
+    with :ok <- new_context(command),
+         :ok <- claim_plan(thread_id, command["messageId"], plan) do
       case send_claimed(thread_id, command) do
         # A message refused for good gives its plan back. One refused only for now (the
         # same message is still being sent) leaves it with the send under way.
@@ -752,7 +754,8 @@ defmodule HalC2.Orchestration do
     # context, when given, replaces its context records.
     state = HalC2.Streams.state(thread_id)
 
-    with :ok <- users_run(state, run_id, "edited"),
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- users_run(state, run_id, "edited"),
          :ok <- not_emptied(state, run_id, command),
          {:ok, claimed_command, candidates} <-
            edit_claims(thread_id, state, run_id, command) do
@@ -806,6 +809,9 @@ defmodule HalC2.Orchestration do
   # `accessRefused` when the host refused it until its watch ended (absent clears it). A
   # merged pull request stays merged, and keeps its merge time once it has one: a read
   # that answers otherwise started before the merge, or before the host timed it.
+  # `expectedLinkedAt` is the `linkedAt` of the link that was read: an answer for a link
+  # removed since writes nothing, though the pull request was linked again meanwhile, and
+  # neither does one for a thread that has left for another machine with its links.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
@@ -819,7 +825,8 @@ defmodule HalC2.Orchestration do
         was["state"] == "merged" and
           (now["state"] != "merged" or (was["mergedAt"] != nil and now["mergedAt"] == nil))
 
-      if existing != nil and not unmerges? do
+      if existing != nil and thread["movedTo"] == nil and not unmerges? and
+           Map.get(command, "expectedLinkedAt", existing["linkedAt"]) == existing["linkedAt"] do
         links
         |> Enum.map(fn link ->
           if PullRequests.key(link) == key,
@@ -1217,7 +1224,8 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "runtime-request.respond", "threadId" => thread_id} = command) do
     request = HalC2.Streams.get(thread_id, "runtime-request", command["requestId"])
 
-    with :ok <- answerable(thread_id, request, command) do
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- answerable(thread_id, request, command) do
       command = plain_answers(command)
 
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
@@ -3244,6 +3252,7 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- HalC2.ComposerContext.check(input["initialMessage"]["context"]),
              :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
@@ -5592,6 +5601,11 @@ defmodule HalC2.Orchestration do
     )
   end
 
+  # A resumed message carries what is stored, which is not checked again. Only the MC
+  # sets `resumedRunId` (`@internal_command_fields`).
+  defp new_context(%{"resumedRunId" => _}), do: :ok
+  defp new_context(command), do: HalC2.ComposerContext.check(command["context"])
+
   # Uploads claimed into the thread, with the context records that name them, and a
   # text too long to send whole folded into a file (`HalC2.Attachments.fold_long_text/3`).
   # A text that cannot be folded gives the copies back.
@@ -6056,33 +6070,35 @@ defmodule HalC2.Orchestration do
   # A thread's pull requests are keyed by host, repository and number. Linking again
   # changes nothing, except that a user or agent brings back a stack layer they unlinked;
   # a link the MC made on its own (`"automatic"`, `HalC2.PullRequests.Opened`, a finished
-  # task's child handing its links to its caller) never does. A link handed over arrives
-  # with what its last owner heard and read of it. A first manual link keeps the
-  # branch's pull request beside it. A command with `notify` (`subscribe_pull_request`)
-  # subscribes the new link in the same write.
+  # task's child handing its links to its caller) never does. One brought back is a new
+  # link: what the last one showed is gone, and it is read afresh. A link handed over
+  # arrives with what its last owner heard and read of it. A layer of a stack
+  # (`"layerOf"`, the link whose read listed it) is linked only while that link is there.
+  # A first manual link keeps the branch's pull request beside it. A command with
+  # `notify` (`subscribe_pull_request`) subscribes the new link in the same write.
   defp thread_fields("thread.pull-request.link", command, thread, at) do
     links = PullRequests.of(thread)
     key = PullRequests.key(command)
     existing = Enum.find(links, &(PullRequests.key(&1) == key))
     source = command["source"]
 
-    if existing &&
-         (existing["source"] != "stack-dismissed" or source in ["stack", "stack-dismissed"] or
-            command["automatic"] == true) do
+    kept? =
+      existing != nil and
+        (existing["source"] != "stack-dismissed" or source in ["stack", "stack-dismissed"] or
+           command["automatic"] == true)
+
+    if kept? or not layer_linked?(command["layerOf"], links) do
       %{}
     else
       link =
-        if existing,
-          do: %{existing | "source" => source, "url" => command["url"]},
-          else:
-            PullRequests.normalize(command)
-            |> new_link(command["url"], source, at)
-            |> Map.merge(
-              if(command["automatic"] == true,
-                do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
-                else: %{}
-              )
-            )
+        PullRequests.normalize(command)
+        |> new_link(command["url"], source, at)
+        |> Map.merge(
+          if(command["automatic"] == true,
+            do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
+            else: %{}
+          )
+        )
 
       link =
         case Map.has_key?(command, "notify") and
@@ -6258,11 +6274,26 @@ defmodule HalC2.Orchestration do
       else: %{}
   end
 
+  # The fields that wake `thread`: a snoozed one woke now, or at the wake time it had
+  # already reached, which is when its quiet spell starts again
+  # (`HalC2.Orchestration.Settlement`).
+  defp woke(thread) do
+    awake = %{"snoozedUntil" => nil, "snoozedAt" => nil}
+
+    case JS.epoch_ms(thread["snoozedUntil"]) do
+      nil ->
+        awake
+
+      until ->
+        Map.put(awake, "lastSnoozeWakeAt", JS.iso(min(until, System.os_time(:millisecond))))
+    end
+  end
+
   # The fields of `thread` snoozed until `until`, or awake for nil, by anything but its
   # limit recovery. Either way the recovery's own snooze is over: left on, a later update
   # of the recovery that does not name it would snooze the thread until the reset again.
   defp snooze_fields(thread, until, at) do
-    fields = %{"snoozedUntil" => until, "snoozedAt" => at}
+    fields = if until, do: %{"snoozedUntil" => until, "snoozedAt" => at}, else: woke(thread)
 
     case thread["limitRecovery"] do
       %{} = recovery -> Map.put(fields, "limitRecovery", Map.put(recovery, "snooze", false))
@@ -6322,7 +6353,7 @@ defmodule HalC2.Orchestration do
           %{"snoozedUntil" => recovery["resetAt"], "snoozedAt" => at}
 
         own_snooze? ->
-          %{"snoozedUntil" => nil, "snoozedAt" => nil}
+          woke(thread)
 
         true ->
           %{}
@@ -6560,11 +6591,7 @@ defmodule HalC2.Orchestration do
         {:error, "Thread #{thread["id"]} has no completed run to mark unread."}
 
       until != nil and until <= JS.epoch_ms(at) ->
-        %{
-          "lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1),
-          "snoozedUntil" => nil,
-          "snoozedAt" => nil
-        }
+        Map.put(woke(thread), "lastVisitedAt", JS.iso(JS.epoch_ms(completed) - 1))
 
       true ->
         %{"lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1)}
@@ -6739,9 +6766,13 @@ defmodule HalC2.Orchestration do
     do:
       "Thread #{thread_id} has a queued message. Send it or remove it from the queue before settling."
 
+  defp unsettleable(thread_id, :owed),
+    do: "Thread #{thread_id} has not been given a delegated task's result yet."
+
   # The first work in the way of settling at `at`, or nil: a request waiting on the user
   # (for an automatic settle, any one), a run going or the user's newest message still
-  # waiting for the run that takes it, then a run queued for the user, held or not.
+  # waiting for the run that takes it, then a run queued for the user, held or not. An
+  # automatic settle also waits for the result of a task the thread delegated to reach it.
   defp settle_blocker(state, at, mode) do
     runs = StreamState.list(state, "run")
 
@@ -6758,10 +6789,19 @@ defmodule HalC2.Orchestration do
       Enum.any?(runs, &(&1["status"] == "queued" and not unattended_run?(state, &1))) ->
         :queued
 
+      mode == :automatic and Enum.any?(StreamState.list(state, "subagent"), &owed_result?/1) ->
+        :owed
+
       true ->
         nil
     end
   end
+
+  # Running or over, a task's delivery is `pending` until its result is on its way.
+  defp owed_result?(task),
+    do:
+      task["origin"] == "app_owned" and
+        get_in(task, ["completionDelivery", "state"]) == "pending"
 
   # `HalC2.Orchestration.Settlement.queued_turn_start?/2` on the stream, so a manual
   # settle and the sweep judge the newest message alike. A message imported from an
@@ -6774,10 +6814,12 @@ defmodule HalC2.Orchestration do
       |> Enum.max_by(&(JS.epoch_ms(&1["updatedAt"]) || 0), fn -> nil end)
 
     run = HalC2.Projection.Shell.latest_run(runs) || %{}
+    thread = List.first(StreamState.list(state, "thread")) || %{}
 
     newest != nil and
       HalC2.Orchestration.Settlement.queued_turn_start?(
         %{
+          "creationSource" => thread["creationSource"],
           "latestUserMessageAt" => newest["updatedAt"],
           "status" => run["status"],
           "latestRunId" => run["id"],
@@ -6799,16 +6841,8 @@ defmodule HalC2.Orchestration do
     }
   end
 
-  defp link_reply("thread.pull-request.link", command, thread, _changes, at) do
-    key = PullRequests.key(command)
-    existing = Enum.find(PullRequests.of(thread), &(PullRequests.key(&1) == key))
-
-    %{
-      "alreadyLinked" => false,
-      "linked" => true,
-      "linkedAt" => (existing && existing["linkedAt"]) || at
-    }
-  end
+  defp link_reply("thread.pull-request.link", _command, _thread, _changes, at),
+    do: %{"alreadyLinked" => false, "linked" => true, "linkedAt" => at}
 
   defp link_reply("thread.pull-request.unlink", _command, _thread, changes, _at),
     do: %{"wasLinked" => changes != []}
@@ -7154,6 +7188,19 @@ defmodule HalC2.Orchestration do
       else: %{}
   end
 
+  # Whether the link that `layer_of` names (nil: none is needed) is still the thread's,
+  # not one made since for the same pull request.
+  defp layer_linked?(nil, _links), do: true
+
+  defp layer_linked?(layer_of, links),
+    do:
+      Enum.any?(
+        PullRequests.visible(links),
+        &(PullRequests.key(&1) == PullRequests.key(layer_of) and
+            &1["linkedAt"] == layer_of["linkedAt"])
+      )
+
+  # `linkedAt` also tells a link from an earlier one to the same pull request.
   defp new_link(key, url, source, at),
     do:
       Map.merge(Map.take(key, ~w(host repository number)), %{
@@ -7931,8 +7978,9 @@ defmodule HalC2.Orchestration do
   # no switch of its own, takes no new message (`HalC2.Settings.provider_off/2`). The
   # MC's own delivery of a delegated result is recorded anyway, so the result reaches
   # the thread; its run then does not start, for the same reason (`begin_turn_now/2`).
+  # One sent again after that (`resent`) waits for the provider like any message.
   defp provider_refusal(thread, command) do
-    if command["delegatedCompletion"] == nil,
+    if command["delegatedCompletion"] == nil or command["resent"] == true,
       do: HalC2.Settings.provider_off(thread["projectId"], message_instance(thread, command))
   end
 

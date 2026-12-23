@@ -184,7 +184,7 @@ mod CODE-REVIEW-CLAIMS is
   op rejoins : -> Item [ctor] .
 
   --- What is left to happen.
-  ops pushes crashes splits bounces fails limits mutes breaks : Nat -> Item [ctor] .
+  ops pushes crashes splits bounces fails limits losses mutes breaks : Nat -> Item [ctor] .
   --- The machine that goes down once, where only it may, and does not come back; the
   --- connection that drops once, where only it may.
   op falls : Id -> Item [ctor] .
@@ -914,6 +914,15 @@ mod CODE-REVIEW-CLAIMS is
     => { nosb(X) once(sbf(X), set(X, rv(running, true, Rd, Hd, E, Ho), rv(failed, true, Rd, Hd, E, Ho),
            mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) C)) } .
 
+  --- ... or its sandbox was made and then lost before its agent started (#3924): the
+  --- review is queued again, its claim given back, and starts in a new one. Past its
+  --- retries it fails as sandbox-failed or start-ended does.
+  rl [sandbox-lost] :
+    { mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) losses(s F) C }
+    => { pump(X, note(X, shareOf(X, rv(running, true, Rd, Hd, E, Ho), C),
+           mc(X, true, N, queued(rv(running, true, Rd, Hd, E, Ho)))
+           giveBack(X, Rd, losses(F) C))) } .
+
   --- handle_info {:nodeup, ...}: a review that failed here for want of a sandbox, at the
   --- head it claimed, is queued again, its claim given back, and offered to the machines
   --- connected now (reoffer/1). A paused machine offers none.
@@ -1438,6 +1447,10 @@ mod CODE-REVIEW-CLAIMS is
          mc(b, true, true, rv(running, false, nosha, h1, nobody, nohold)) poll(b, poll0(Bu)) looks(b, nolook)
          run(a, fetch) run(b, fetch) link(a, b) gh(h1) periodic(Bu) turn(a)
          budget(0, 0, 0, Bo, 0, 0) } .
+
+  --- The same, F of the sandboxes made for the runs lost before their agents start.
+  op losing : Nat Sys -> Sys .
+  eq losing(F, { C }) = { losses(F) C } .
 
   --- Both are starting the review, and a machine may stop answering, Mu times between
   --- them; then both reviewed it apart and post it.

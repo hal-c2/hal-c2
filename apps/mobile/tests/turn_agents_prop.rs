@@ -2,8 +2,9 @@
 //! turns and subagents the MC streams, as mobile-qt's RapidCheck
 //! prop holds its C++ (tests/prop/tst_TurnAgentsProp): turns start
 //! and settle, subagents spawn into the running turn, move between
-//! states and are heard from again, and the list opens and closes.
-//! After each step the list holds the turn the roster names (the
+//! states, start and stop waiting on the user (which only the turn
+//! item showing them says) and are heard from again, and the list
+//! opens and closes. After each step the list holds the turn the roster names (the
 //! running turn, else that of the subagent heard from last) in the
 //! order its subagents started, and the summary reads as the model's.
 //! The C++ drives a TimelineModel with patches; the core here is fed
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 
 use chrono::{TimeZone, Utc};
 use hal_c2_shell::thread_view::agents::format_elapsed;
-use hal_c2_shell::thread_view::summary::Obj;
+use hal_c2_shell::thread_view::summary::{Obj, subagents_with_waits};
 use hal_c2_shell::thread_view::time::Clock;
 use hal_c2_shell::thread_view::turn_agents::TurnAgents;
 use proptest::prelude::*;
@@ -49,6 +50,35 @@ struct Agent {
     started: i64,
     updated: i64,
     native: bool,
+    /// What its turn item says it waits on, while it does; None inside
+    /// for an MC that does not say.
+    wait: Option<Option<&'static str>>,
+}
+
+impl Agent {
+    /// Its status as the user should read it: the item's wait holds until
+    /// the entity has ended.
+    fn standing(&self) -> &'static str {
+        if self.wait.is_some() && (live(self.status) || self.status == "idle") {
+            "waiting"
+        } else {
+            self.status
+        }
+    }
+
+    /// (AgentState's key, the row's word).
+    fn state(&self) -> (&'static str, &'static str) {
+        match self.standing() {
+            "pending" => ("queued", "Queued"),
+            "running" => ("working", "Working"),
+            "waiting" if self.wait == Some(Some("question")) => ("input", "Needs answer"),
+            "waiting" => ("approval", "Needs approval"),
+            "idle" => ("idle", "Idle · resumable"),
+            "completed" => ("done", "Completed"),
+            "failed" => ("failed", "Failed"),
+            _ => ("stopped", "Stopped"),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -66,19 +96,6 @@ fn agent_id(n: usize) -> String {
 
 fn run_id(n: usize) -> String {
     format!("run-{n}")
-}
-
-fn status_label(status: &str) -> &'static str {
-    if live(status) {
-        return "Working";
-    }
-    match status {
-        "idle" => "Idle · resumable",
-        "completed" => "Completed",
-        "failed" => "Failed",
-        "cancelled" | "interrupted" => "Stopped",
-        _ => "",
-    }
 }
 
 /// The rows the list should show, as (id, status, thread), in start
@@ -102,7 +119,7 @@ fn expected(model: &Model) -> (Vec<(String, String, String)>, String) {
         }
     }
     let mut rows = Vec::new();
-    let mut live_count = 0;
+    let (mut live_count, mut blocked) = (0, 0);
     let mut shown: Vec<(&usize, &Agent)> = model
         .agents
         .iter()
@@ -116,20 +133,27 @@ fn expected(model: &Model) -> (Vec<(String, String, String)>, String) {
     for (n, agent) in shown {
         rows.push((
             agent_id(*n),
-            agent.status.to_owned(),
+            agent.standing().to_owned(),
             if agent.native {
                 String::new()
             } else {
                 format!("env-1:child-{n}")
             },
         ));
-        if live(agent.status) {
+        if live(agent.standing()) {
             live_count += 1;
+        }
+        if agent.standing() == "waiting" {
+            blocked += 1;
         }
     }
     let total = rows.len();
     let summary = if total > 0 && (model.running || live_count > 0) {
-        if live_count > 0 {
+        if blocked == 1 {
+            format!("1 of {total} agents needs you")
+        } else if blocked > 1 {
+            format!("{blocked} of {total} agents need you")
+        } else if live_count > 0 {
             format!("{live_count} of {total} agents working")
         } else if total == 1 {
             "1 agent done".into()
@@ -140,6 +164,23 @@ fn expected(model: &Model) -> (Vec<(String, String, String)>, String) {
         String::new()
     };
     (rows, summary)
+}
+
+/// The turn items showing the subagents. The MC marks a wait on the item
+/// alone; the entity goes on as it was.
+fn items(model: &Model) -> BTreeMap<String, Obj> {
+    let item = |(n, agent): (&usize, &Agent)| {
+        let mut item = Obj::new();
+        item.insert("type".into(), json!("subagent"));
+        item.insert("subagentId".into(), json!(agent_id(*n)));
+        let status = agent.wait.map_or(agent.status, |_| "waiting");
+        item.insert("status".into(), json!(status));
+        if let Some(Some(on)) = agent.wait {
+            item.insert("waitingOn".into(), json!(on));
+        }
+        (format!("turn-item:subagent:{}", agent_id(*n)), item)
+    };
+    model.agents.iter().map(item).collect()
 }
 
 /// The entities the model's patches leave in the timeline.
@@ -169,7 +210,7 @@ fn entities(model: &Model) -> (BTreeMap<String, Obj>, BTreeMap<String, Obj>) {
         }
         agents.insert(agent_id(*n), entity);
     }
-    (agents, runs)
+    (subagents_with_waits(&agents, &items(model)), runs)
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +226,13 @@ enum Action {
         pick: usize,
         status: &'static str,
     },
+    /// Its thread starts to wait on the user, on what the item says.
+    Wait {
+        pick: usize,
+        on: Option<&'static str>,
+    },
+    /// The user answers, and the item follows the entity again.
+    Answer(usize),
     Show(bool),
 }
 
@@ -204,6 +252,12 @@ fn action() -> impl Strategy<Value = Action> {
             }),
         (0usize..MAX_AGENTS, prop::sample::select(STATUSES))
             .prop_map(|(pick, status)| Action::Move { pick, status }),
+        (
+            0usize..MAX_AGENTS,
+            prop::sample::select(vec![None, Some("approval"), Some("question")])
+        )
+            .prop_map(|(pick, on)| Action::Wait { pick, on }),
+        (0usize..MAX_AGENTS).prop_map(Action::Answer),
         any::<bool>().prop_map(Action::Show),
     ]
 }
@@ -216,15 +270,14 @@ fn check(core: &TurnAgents, model: &Model) -> Result<(), TestCaseError> {
         prop_assert_eq!(core.value(index, "status"), Some(json!(status)));
         prop_assert_eq!(core.value(index, "thread"), Some(json!(thread)));
         prop_assert_eq!(core.value(index, "running"), Some(json!(live(status))));
-        prop_assert_eq!(
-            core.value(index, "statusLabel"),
-            Some(json!(status_label(status)))
-        );
         // The core's clock is fixed an hour after the base: a working
         // row counts to it, a settled one to its last update (the
         // entities name no completedAt).
         let n: usize = id.trim_start_matches("agent-").parse().unwrap();
         let agent = &model.agents[&n];
+        let (state, label) = agent.state();
+        prop_assert_eq!(core.value(index, "agentState"), Some(json!(state)));
+        prop_assert_eq!(core.value(index, "statusLabel"), Some(json!(label)));
         let ended = if live(status) { 3600 } else { agent.updated };
         prop_assert_eq!(
             core.value(index, "elapsed"),
@@ -274,6 +327,7 @@ proptest! {
                         started: model.clock - backdate,
                         updated: model.clock,
                         native,
+                        wait: None,
                     });
                     true
                 }
@@ -282,6 +336,15 @@ proptest! {
                     let agent = model.agents.get_mut(&pick).unwrap();
                     agent.status = status;
                     agent.updated = model.clock;
+                    true
+                }
+                // The item alone changes: the entity was not heard from.
+                Action::Wait { pick, on } if model.agents.contains_key(&pick) => {
+                    model.agents.get_mut(&pick).unwrap().wait = Some(on);
+                    true
+                }
+                Action::Answer(pick) if model.agents.contains_key(&pick) => {
+                    model.agents.get_mut(&pick).unwrap().wait = None;
                     true
                 }
                 Action::Show(active) => {

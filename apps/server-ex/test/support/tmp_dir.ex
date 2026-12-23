@@ -19,6 +19,20 @@ defmodule HalC2.Test.TmpDir do
     :ok
   end
 
+  @doc """
+  Gives this run's egress proxy (`HalC2.AgentSandbox.Proxy`) a folder of its own, removed
+  when the run ends. Its default follows the MC's home, which every run of one checkout
+  shares, and a proxy that starts removes the listeners it finds nothing using: another
+  run's too. A test that sets `:agent_sandbox_socket_dir` puts this one back
+  (`HalC2.Test.Env.put_app/2`).
+  """
+  def own_egress! do
+    dir = create!()
+    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, dir)
+    System.at_exit(fn _ -> File.rm_rf(dir) end)
+    :ok
+  end
+
   # A directory this run made itself: one already there, or a link to one, is never
   # taken over. Under the user's runtime directory when it leaves room, else /tmp.
   # Only this user's, as a run's scratch can hold copies of real data.
