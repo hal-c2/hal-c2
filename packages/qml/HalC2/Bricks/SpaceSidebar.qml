@@ -184,6 +184,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: sidebar.naming !== ""
             placeholderText: sidebar.naming === "page" ? qsTr("Page title") : sidebar.naming === "deck" ? qsTr("Deck title") : qsTr("Space name")
+            Accessible.name: placeholderText
             onAccepted: sidebar.finishNaming()
             onActiveFocusChanged: {
                 if (!activeFocus)

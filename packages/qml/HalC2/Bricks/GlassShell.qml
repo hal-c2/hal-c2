@@ -376,7 +376,6 @@ ShellWindow {
                         RowLayout {
                             id: trailingRow
 
-                            anchors.fill: parent
                             spacing: 8
 
                             ToolbarCapsule {
@@ -424,71 +423,76 @@ ShellWindow {
                     visible: pages.length > 0 && !root.settingsActive
                     windowControls: false
                 }
-                PluginPages {
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    visible: root.pluginTab
-                }
-                SettingsHost {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    section: root.settingsSection
-                    visible: root.settingsActive
-                }
-
-                // The folder explorer (folders.toggle) before the
-                // conversation, and the conversation with the thread's stage
-                // beside or over it (ThreadArea), then the thread's details
-                // beside it, or over it where the thread would be left too
-                // narrow.
-                RowLayout {
-                    id: conversationRow
+                // One of the three shows; the room under the bars is always theirs.
+                Item {
+                    id: pageArea
 
                     Layout.fillHeight: true
                     Layout.fillWidth: true
-                    spacing: 0
-                    visible: !root.settingsActive && !root.pluginTab
 
-                    Loader {
-                        id: folderExplorer
+                    PluginPages {
+                        anchors.fill: parent
+                        visible: root.pluginTab
+                    }
+                    SettingsHost {
+                        anchors.fill: parent
+                        section: root.settingsSection
+                        visible: root.settingsActive
+                    }
 
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: active ? 340 : 0
-                        active: (Shell.state.folders?.open ?? false) && !root.settingsActive && !root.pluginTab
-                        objectName: "folderExplorerHost"
-                        visible: active
+                    // The folder explorer (folders.toggle) before the
+                    // conversation, and the conversation with the thread's stage
+                    // beside or over it (ThreadArea), then the thread's details
+                    // beside it, or over it where the thread would be left too
+                    // narrow.
+                    RowLayout {
+                        id: conversationRow
 
-                        sourceComponent: FolderExplorer {}
+                        anchors.fill: parent
+                        spacing: 0
+                        visible: !root.settingsActive && !root.pluginTab
 
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            color: root.hairline
-                            width: 1
-                            z: 1
+                        Loader {
+                            id: folderExplorer
+
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: active ? 340 : 0
+                            active: (Shell.state.folders?.open ?? false) && !root.settingsActive && !root.pluginTab
+                            objectName: "folderExplorerHost"
+                            visible: active
+
+                            sourceComponent: FolderExplorer {}
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                color: root.hairline
+                                width: 1
+                                z: 1
+                            }
                         }
-                    }
-                    ThreadArea {
-                        id: threadArea
+                        ThreadArea {
+                            id: threadArea
 
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        bodies: root.panelBodies
-                        objectName: "threadArea"
-                        routeKind: root.route?.kind ?? ""
-                        threadMinimumWidth: root.threadMinimumWidth
-                    }
-                    ThreadDetailsPanel {
-                        id: detailsView
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            bodies: root.panelBodies
+                            objectName: "threadArea"
+                            routeKind: root.route?.kind ?? ""
+                            threadMinimumWidth: root.threadMinimumWidth
+                        }
+                        ThreadDetailsPanel {
+                            id: detailsView
 
-                        Layout.fillHeight: true
-                        // Over the thread, it takes no room from it.
-                        Layout.leftMargin: root.detailsSheet ? -implicitWidth : 0
-                        Layout.preferredWidth: implicitWidth
-                        details: Shell.state.panel?.details ?? null
-                        visible: details !== null
-                        z: root.detailsSheet ? 2 : 0
+                            Layout.fillHeight: true
+                            // Over the thread, it takes no room from it.
+                            Layout.leftMargin: root.detailsSheet ? -implicitWidth : 0
+                            Layout.preferredWidth: implicitWidth
+                            details: Shell.state.panel?.details ?? null
+                            visible: details !== null
+                            z: root.detailsSheet ? 2 : 0
+                        }
                     }
                 }
                 // The drawer folds open under the composer. It keeps its open
@@ -652,37 +656,41 @@ ShellWindow {
                         }
                     }
                 }
-                GridLayout {
+                Item {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
-                    columnSpacing: 0
-                    columns: navigation.extensionBeside ? 2 : 1
-                    rowSpacing: 0
 
-                    Sidebar {
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: navigation.listWidth
-                        color: "transparent"
-                        objectName: "glassSidebar"
-                        showStage: false
-                        visible: !root.settingsActive
-                    }
-                    SettingsNav {
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        color: "transparent"
-                        visible: root.settingsActive
-                    }
-                    Loader {
-                        id: sidebarExtension
+                    GridLayout {
+                        anchors.fill: parent
+                        columnSpacing: 0
+                        columns: navigation.extensionBeside ? 2 : 1
+                        rowSpacing: 0
 
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
-                        active: sourceComponent !== null
-                        objectName: "glassNavigationPanel"
-                        visible: navigation.extensionShown
+                        Sidebar {
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: navigation.listWidth
+                            color: "transparent"
+                            objectName: "glassSidebar"
+                            showStage: false
+                            visible: !root.settingsActive
+                        }
+                        SettingsNav {
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            color: "transparent"
+                            visible: root.settingsActive
+                        }
+                        Loader {
+                            id: sidebarExtension
+
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
+                            active: sourceComponent !== null
+                            objectName: "glassNavigationPanel"
+                            visible: navigation.extensionShown
+                        }
                     }
                 }
             }
@@ -906,8 +914,8 @@ ShellWindow {
             objectName: "glassConversationDrop"
             visible: conversationRow.visible && threadArea.composer?.visible === true && !root.overlayActive
             width: detailsView.visible && root.detailsSheet ? Math.min(threadArea.conversationWidth, Math.max(0, detailsView.x - threadArea.x)) : threadArea.conversationWidth
-            x: content.x + contentColumn.x + conversationRow.x + threadArea.x
-            y: content.y + contentColumn.y + conversationRow.y + threadArea.y + threadArea.conversationTop
+            x: content.x + contentColumn.x + pageArea.x + conversationRow.x + threadArea.x
+            y: content.y + contentColumn.y + pageArea.y + conversationRow.y + threadArea.y + threadArea.conversationTop
         }
         // A device floated over the chat, in the content's corner.
         FloatingDevice {

@@ -225,7 +225,7 @@ Feature: Threads stopped by a usage limit
       | during a tool    |
 
   # Upstream #21114: a stopped usage-limit thread no longer auto-resumes, so resuming it is an explicit choice.
-  @shared @mc @backlog-desktop @backlog-mobile
+  @shared @mc @backlog-mobile
   Scenario: A stopped limited thread can be set to resume at the reset again
     Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
     When the user chooses to resume at the reset
@@ -233,7 +233,7 @@ Feature: Threads stopped by a usage limit
 
   # The way back out of the scenario above: the scheduled line is the control that cancels it.
   # The MC side is "Cancelling a scheduled resume" above, so this one is not tagged @mc.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: A stopped limited thread's scheduled resume can be cancelled
     Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
     And the user chose to resume at the reset

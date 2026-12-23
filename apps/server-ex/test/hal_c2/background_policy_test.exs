@@ -12,8 +12,10 @@ defmodule HalC2.BackgroundPolicyTest do
   # supplies but the ones a test makes: the host's own come and go (a USB-C source).
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
+    # Put back, not deleted: without config/test.exs's nil, later tests read the host's.
+    previous = Application.fetch_env!(:hal_c2, :power_supply_dir)
+    on_exit(fn -> Application.put_env(:hal_c2, :power_supply_dir, previous) end)
     Application.put_env(:hal_c2, :power_supply_dir, Path.join(dir, "no-power-supplies"))
-    on_exit(fn -> Application.delete_env(:hal_c2, :power_supply_dir) end)
     start_supervised!(HalC2.Settings)
     start_supervised!(BackgroundPolicy)
     :ok
@@ -102,10 +104,7 @@ defmodule HalC2.BackgroundPolicyTest do
     Application.put_env(:hal_c2, :power_supply_dir, Path.dirname(supply))
     Application.put_env(:hal_c2, :os_type, {:unix, :linux})
 
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :power_supply_dir)
-      Application.delete_env(:hal_c2, :os_type)
-    end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
 
     stop_supervised!(BackgroundPolicy)
     start_supervised!(BackgroundPolicy)
@@ -178,10 +177,7 @@ defmodule HalC2.BackgroundPolicyTest do
     Application.put_env(:hal_c2, :power_supply_dir, Path.dirname(supply))
     Application.put_env(:hal_c2, :os_type, {:unix, :linux})
 
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :power_supply_dir)
-      Application.delete_env(:hal_c2, :os_type)
-    end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
 
     send(BackgroundPolicy, :probe_power)
     assert {%{"source" => "node-linux"}, nil} = BackgroundPolicy.host_power()

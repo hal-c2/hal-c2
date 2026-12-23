@@ -63,7 +63,9 @@ runs once when the plugin starts.
 
 The MC's plugin API has no way to push a branch or open a pull request, so
 `publish` runs `git push` and `gh pr create` in the run's worktree itself,
-behind the `pullRequests:write` permission.
+behind the `pullRequests:write` permission. It refuses both while the worktree
+holds a merge waiting on its commit or anything `git status` lists, so whatever
+a setup script writes there must be ignored by git.
 
 ## Tests
 

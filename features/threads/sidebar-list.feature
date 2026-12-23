@@ -1104,10 +1104,17 @@ Feature: The thread list
     Then releasing applies the action to every row swept in that section
     And Escape or losing focus cancels it, and a plain click keeps its single-row action
 
-  @shared @backlog-mobile
+  # The terminal says the words of AgentState.qml (#3705), in the scenario below. The desktop
+  # still announces these until its rows use that map.
+  @shared @backlog-mobile @backlog-tui
   Scenario: A thread's status has a spoken name
     When a screen reader reaches a thread's status marker
     Then it announces Working, Awaiting input or Pending approval
+
+  @tui
+  Scenario: A thread's status has a spoken name in the terminal
+    When a screen reader reaches a thread's status marker
+    Then it announces Working, Needs answer or Needs approval
 
   # Upstream #22887: a reorder among keyless rows tried to write an order to an offline machine
   # and failed partway; offline rows now keep their order and are not written.

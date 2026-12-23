@@ -770,8 +770,10 @@ defmodule HalC2.Mcp.Tools do
   def run("delete_scheduled_task", %{"scheduledTaskId" => id}, %{row: me} = caller) do
     with :ok <- live(caller),
          :ok <- own_task(me, id) do
-      {:ok, _} = HalC2.ScheduledTasks.delete(%{"id" => id})
-      {:ok, %{"taskId" => id, "deleted" => true}}
+      case HalC2.ScheduledTasks.delete(%{"id" => id}) do
+        {:ok, _} -> {:ok, %{"taskId" => id, "deleted" => true}}
+        {:error, %{"message" => message}} -> {:error, "orchestration_error", message}
+      end
     end
   end
 
