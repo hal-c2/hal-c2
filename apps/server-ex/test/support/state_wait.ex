@@ -25,26 +25,53 @@ defmodule HalC2.Test.StateWait do
 
     :ok = :sys.install(process, {hook, told, :told})
     deadline = System.monotonic_time(:millisecond) + timeout
-    result = look(process, hook, fun, deadline)
-    :ok = :sys.remove(process, hook)
-    drain(hook)
-    result
+
+    try do
+      look(process, hook, fun, deadline)
+    after
+      forget(process, hook)
+    end
   end
 
   defp look(process, hook, fun, deadline) do
     state = :sys.get_state(process)
 
-    fun.(state) ||
+    cond do
+      value = fun.(state) ->
+        value
+
+      told?(hook, deadline) ->
+        look(process, hook, fun, deadline)
+
+      true ->
+        raise "#{inspect(process)} never got there; its state: #{inspect(state, limit: 40)}"
+    end
+  end
+
+  # Past the deadline a notice no longer counts, or a busy process would put off the end.
+  defp told?(hook, deadline) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    left > 0 and
       receive do
-        ^hook -> look(process, hook, fun, deadline)
+        ^hook -> true
       after
-        max(deadline - System.monotonic_time(:millisecond), 0) ->
-          raise "#{inspect(process)} never got there; its state: #{inspect(state, limit: 40)}"
+        left -> false
       end
   end
 
-  # What came in after `fun` held. The process sent all of it before it answered the
-  # hook's removal, so nothing is left to come.
+  # The process sends its last notice before it answers the hook's removal, so none is
+  # left to come. One that has ended has no hook, and must not hide why the wait failed.
+  defp forget(process, hook) do
+    try do
+      :sys.remove(process, hook)
+    catch
+      :exit, _reason -> :ok
+    end
+
+    drain(hook)
+  end
+
   defp drain(hook) do
     receive do
       ^hook -> drain(hook)
