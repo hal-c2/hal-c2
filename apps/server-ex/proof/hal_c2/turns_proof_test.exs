@@ -175,7 +175,7 @@ defmodule HalC2.TurnsProofTest do
       # nothing once the run has left the queue, so a run that started is never failed.
       "HalC2.Orchestration.fail_queued/4" =>
         "the model sends no restart, and has no failure of one queued run: it only shortens the queue",
-      "HalC2.Orchestration.give_up_resume/2" =>
+      "HalC2.Orchestration.give_up_resume/3" =>
         "takes back the resume due at a usage limit's reset: thread data, no run changes",
       "HalC2.Orchestration.warn_prepared/4" => @items,
       # Cancels a thread's open message questions (a delegated task's end): request items only.

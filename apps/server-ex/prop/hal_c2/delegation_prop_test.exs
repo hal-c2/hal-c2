@@ -66,6 +66,10 @@ defmodule HalC2.DelegationPropTest do
   - cancelling a task that has not ended cancels it, disposes of its delivery and
     leaves the child nothing queued, whatever the child was doing (also nothing at
     all); cancelling one that ended is refused and changes nothing;
+  - a check for a quiet child that comes at any step of a cancel does not undo it: the
+    task ends cancelled and wakes no one, also for a child whose resume at a usage
+    limit's reset the cancel just gave up. Only a check that comes before the cancel has
+    begun ends the task as its child did, and the cancel is then refused;
   - the user stopping a child that never started a run cancels its task, which wakes
     no one;
   - the user stopping a child whose runs have all ended (the Agents panel's Stop, naming
@@ -74,10 +78,9 @@ defmodule HalC2.DelegationPropTest do
     the caller's running list, and its result reaches the caller at most once; a
     background command still running keeps it open, as it would without the Stop;
   - the user stopping the caller marks its task as being stopped before it is cancelled;
-    a restart that comes between the two finishes the cancel and does not continue the
-    child (upstream #27222), unless the child had finished already, when the boot
-    settles the task as the child ended, as any restart does; a task that ended keeps
-    no mark, so no later boot finishes that Stop again;
+    a restart that comes between the two finishes the cancel, whether or not the child
+    had finished, and does not continue the child (upstream #27222); a task that ended
+    keeps no mark, so no later boot finishes that Stop again;
   - the caller's agent reading the task (`task_status`, by its id, its bare id or its
     subagent's thread, hal-c2#2612) changes nothing of it but,
     once it ended, acknowledges its delivery, so it wakes no one after
@@ -201,6 +204,9 @@ defmodule HalC2.DelegationPropTest do
     open = for %{open: true} = command <- state.commands, do: command.id
     # Mostly while the child works, so that the task ends with its caller moving.
     move_weight = if working?(state) and not state.moving, do: 5, else: 1
+    # Mostly while the child waits for its usage limit to reset, which a check meets quiet
+    # but for the resume.
+    checked_weight = if limited_run(state) != nil and state.auto, do: 6, else: 1
 
     frequency(
       [
@@ -210,6 +216,7 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :sweep, []}},
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
+        {checked_weight, {:call, __MODULE__, :cancel_checked, [integer(1, 8)]}},
         {1, {:call, __MODULE__, :interrupt_caller, []}},
         {1, {:call, __MODULE__, :read_status, [task_ref()]}},
         {1, {:call, __MODULE__, :restart_stopped, []}},
@@ -240,7 +247,10 @@ defmodule HalC2.DelegationPropTest do
           [] ->
             if working?(state),
               do: [],
-              else: [{2, {:call, __MODULE__, :hold_wake, [next(state)]}}]
+              else: [
+                {if(limited_run(state) != nil and state.auto, do: 6, else: 2),
+                 {:call, __MODULE__, :hold_wake, [next(state)]}}
+              ]
 
           [id | _] ->
             if working?(state),
@@ -449,17 +459,6 @@ defmodule HalC2.DelegationPropTest do
       state.runs |> Enum.reject(&(&1.status in ~w(held held_said discarded))) |> List.last()
 
     if not working?(state) and match?(%{limited: true, status: "failed"}, latest), do: latest.id
-  end
-
-  # The child had finished when the MC stopped: a run of it ended and nothing of it
-  # works on (a command of a run rolled back is not its work, as in `owing?/1`), so the
-  # boot settles its task before the stop is finished.
-  defp finished?(state) do
-    rolled_back = for %{status: "rolled_back", id: id} <- state.runs, do: id
-
-    not working?(state) and not said_held?(state) and
-      not Enum.any?(state.commands, &(&1.open and &1.run not in rolled_back)) and
-      Enum.any?(state.runs, &(&1.status in @ended))
   end
 
   defp working?(state),
@@ -704,16 +703,14 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :stop_finished, [_id]}), do: state
 
   def next_state(state, _result, {:call, _, :restart_stopped, []}) do
-    if finished?(state),
-      do: next_state(state, nil, {:call, __MODULE__, :restart_unresumed, []}),
-      else:
-        state
-        |> next_state(nil, {:call, __MODULE__, :cancel, []})
-        |> next_state(nil, {:call, __MODULE__, :restart_unresumed, []})
+    state
+    |> next_state(nil, {:call, __MODULE__, :cancel, []})
+    |> next_state(nil, {:call, __MODULE__, :restart_unresumed, []})
   end
 
-  def next_state(state, _result, {:call, _, :stop_caller, []}),
-    do: next_state(state, nil, {:call, __MODULE__, :cancel, []})
+  def next_state(state, _result, {:call, _, call, _})
+      when call in [:stop_caller, :cancel_checked],
+      do: next_state(state, nil, {:call, __MODULE__, :cancel, []})
 
   def next_state(state, _result, {:call, _, :interrupt_caller, []}), do: state
 
@@ -803,13 +800,15 @@ defmodule HalC2.DelegationPropTest do
       settled?(task) == (settled?(before) or not owing?(child, ["command_execution"]))
   end
 
-  def postcondition(state, {:call, module, :stop_caller, []}, result),
-    do: postcondition(state, {:call, module, :cancel, []}, result)
+  def postcondition(state, {:call, module, call, []}, result)
+      when call in [:stop_caller, :restart_stopped],
+      do: postcondition(state, {:call, module, :cancel, []}, result)
 
-  def postcondition(state, {:call, module, :restart_stopped, []}, {_, _, child} = result) do
-    if finished?(state) and not waits?(state, child),
-      do: postcondition(state, {:call, module, :restart_unresumed, []}, result),
-      else: postcondition(state, {:call, module, :cancel, []}, result)
+  # A cancel refused found the task ended: before it, or by the check, which ends it only as
+  # a check alone would have.
+  def postcondition(state, {:call, module, :cancel_checked, _}, {before, task, {answer, child}}) do
+    call = if answer == :refused and not settled?(before), do: :check, else: :cancel
+    postcondition(state, {:call, module, call, []}, {before, task, child})
   end
 
   # Nothing of the task changes but its delivery, which the interrupted run no longer
@@ -878,7 +877,8 @@ defmodule HalC2.DelegationPropTest do
       held_told?(call, task, child, waits) and as_ended?(before, task, child) and
       delivered_once?() and has_result?(task) and
       pending_has_wake?() and
-      wakes_agree?() and failed_stops?(task, child) and cut_short_told?(call, state, before, task) and
+      wakes_agree?() and failed_stops?(task, child) and
+      cut_short_told?(call, state, before, task, child) and
       expected?(call, args, before, task, child, quiet)
   end
 
@@ -985,10 +985,11 @@ defmodule HalC2.DelegationPropTest do
 
   # The caller of a task whose child a restart cut short, with nothing continuing it, is
   # sent the result it still waited for (hal-c2#3649).
-  # One whose child had ended by then, its report lost, is not.
-  defp cut_short_told?(call, state, before, task)
+  # So is one whose child an earlier stop cut short, a held message having kept its task
+  # open since. One whose child had ended by then, its report lost, is not.
+  defp cut_short_told?(call, state, before, task, child)
        when call in [:restart_unresumed, :restart_waiting, :restart_moved_off] do
-    working = cut_short?(state)
+    working = cut_short?(state) or stop_cut?(child)
 
     cond do
       settled?(before) or not settled?(task) or delivery(before) == "disposed" -> true
@@ -998,7 +999,13 @@ defmodule HalC2.DelegationPropTest do
     end
   end
 
-  defp cut_short_told?(_call, _state, _before, _task), do: true
+  defp cut_short_told?(_call, _state, _before, _task, _child), do: true
+
+  # A stop cut short the last turn of the child's that started.
+  defp stop_cut?(child) do
+    ran = Enum.reject(kept_runs(child), &(&1["status"] == "cancelled" and &1["startedAt"] == nil))
+    (List.last(ran) || %{})["cutOffBy"] != nil
+  end
 
   defp delivery(task), do: get_in(task, ["subagent", "completionDelivery", "state"])
 
@@ -1232,6 +1239,8 @@ defmodule HalC2.DelegationPropTest do
       # Handing a link over updates the child's thread, which checks a child its usage limit
       # keeps stopped; with no link left to hand over nothing does.
       call == :hand_over and limited?(child) -> quiet or not settled?(task)
+      # Left for the end of the boot (`Recovery.continue/0`), which this restart is without.
+      call == :restart and stop_cut?(child) -> not settled?(task)
       checks -> settled?(task) == (runs(child) != [] and quiet)
       true -> not settled?(task)
     end
@@ -1920,6 +1929,42 @@ defmodule HalC2.DelegationPropTest do
         unless preparing?, do: refute(Map.has_key?(status, "interruptFailed"))
       end
     end)
+  end
+
+  # `task_cancel`, with the periodic check of its child coming whole before the `nth` of the
+  # cancel's calls to a stream (`streams_hook/2`), if it makes that many.
+  def cancel_checked(nth) do
+    {before, task, child} =
+      observe(fn ->
+        Process.put(:check_in, nth)
+        Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :streams_hook, []})
+        result = Delegation.cancel(@parent, @task)
+        Application.delete_env(:hal_c2, :streams_hook)
+        Process.delete(:check_in)
+
+        case result do
+          {:ok, %{"status" => "cancelled"}} -> Process.put(:answer, :cancelled)
+          {:error, "task_not_cancellable", _} -> Process.put(:answer, :refused)
+        end
+      end)
+
+    {before, task, {Process.delete(:answer), child}}
+  end
+
+  # `HalC2.Streams`'s test hook, in the process that calls the stream: the check comes at
+  # the call `cancel_checked/1` names, and none of its own calls count.
+  def streams_hook(_stage, _id) do
+    case Process.get(:check_in) do
+      nil ->
+        :ok
+
+      1 ->
+        Process.delete(:check_in)
+        Delegation.settle_if_quiet(@child)
+
+      nth ->
+        Process.put(:check_in, nth - 1)
+    end
   end
 
   # The user presses Stop on the child thread.

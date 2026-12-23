@@ -110,6 +110,7 @@ defmodule HalC2.DelegationWakesPropTest do
     def init(nil), do: {:ok, nil}
 
     @impl true
+    def handle_call({:unfinished, _thread_id}, _from, state), do: {:reply, [], state}
     def handle_call(_request, _from, state), do: {:reply, :ok, state}
   end
 

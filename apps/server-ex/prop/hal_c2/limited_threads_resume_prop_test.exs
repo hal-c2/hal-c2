@@ -12,8 +12,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   effect, as the MC records the run in that moment); the user cancels the resume at
   the reset after a sweep decided on it and before it dispatched it; the user snoozes the
   subagent, or makes a choice for its stop, after a sweep decided to arm it and before it
-  dispatched that; the user switches
-  the subagent between two agents; the user chooses to resume or snooze until the
+  dispatched that; the MC refuses a sweep's resume, the subagent's agent being turned off
+  for the project, and the user may make a choice before the sweep gives that resume up; the
+  user switches the subagent between two agents; the user chooses to resume or snooze until the
   reset, naming one option or both; the user snoozes the subagent until a time of their
   own past the reset, or wakes it by unsnoozing, pinning or settling and unsettling it;
   and the MC restarts. One of the subagent's stops is of a task its caller waits for.
@@ -37,7 +38,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   A task whose subagent stops on the limit is armed as the stop ends its run, and works
   on exactly while a resume is armed, saying until when. It ends once: as the resumed run
   does, or with the limit the moment nothing resumes it any more (hal-c2#3188). A caller
-  still in use is told of the end, once.
+  still in use is told of the end, once. A refused resume of such a subagent is given up,
+  and ends the task, unless the user chose since: a refusal takes away nothing but the
+  resume that was refused, and nothing at all from a subagent with no task open.
   """
 
   use ExUnit.Case, async: false
@@ -48,6 +51,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   alias HalC2.Orchestration.{Delegation, LimitRecovery, Recovery, Settlement}
 
   @moduletag timeout: :infinity
+  @moduletag capture_log: true
 
   @caller "lt-caller"
   @sub "lt-subagent"
@@ -128,20 +132,22 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       HalC2.Settings.put(
         %{
           "providerInstances" => %{
-            "claude-work" => %{"driver" => "claudeAgent", "enabled" => true}
+            "claude-work" => %{"driver" => "claudeAgent", "enabled" => true},
+            "claude-caller" => %{"driver" => "claudeAgent", "enabled" => true}
           }
         },
         0
       )
 
-    for tid <- [@caller, @sub] do
+    # The caller has an agent of its own, which `refused/1` leaves on.
+    for {tid, agent} <- [{@caller, "claude-caller"}, {@sub, hd(@agents)}] do
       {:ok, _} =
         Orchestration.dispatch(%{
           "type" => "thread.create",
           "threadId" => tid,
           "projectId" => "project-1",
           "title" => tid,
-          "modelSelection" => @selection,
+          "modelSelection" => %{@selection | "instanceId" => agent},
           "runtimeMode" => "full-access",
           "interactionMode" => "default",
           "worktreePath" => work
@@ -253,7 +259,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         if(expect(state, :reset) == :resume,
           do: [
             {8, {:call, __MODULE__, :cancel_between, []}},
-            {4, {:call, __MODULE__, :cut_off, []}}
+            {4, {:call, __MODULE__, :cut_off, []}},
+            {if(state.task == :open, do: 12, else: 2),
+             {:call, __MODULE__, :refused, [frequency([{1, nil}, {3, choice()}])]}}
           ],
           else: []
         )
@@ -310,7 +318,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def precondition(state, {:call, _, :follow, []}), do: followed?(state)
   def precondition(state, {:call, _, :cut_off, []}), do: expect(state, :reset) == :resume
 
-  def precondition(state, {:call, _, :cancel_between, []}),
+  def precondition(state, {:call, _, call, _}) when call in [:cancel_between, :refused],
     do: expect(state, :reset) == :resume
 
   def precondition(state, {:call, _, :act_between, [_]}), do: armable?(state)
@@ -347,6 +355,16 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   def next_state(state, _result, {:call, _, :cancel_between, []}),
     do: next_state(state, nil, {:call, __MODULE__, :choose, [%{"autoResume" => false}]})
+
+  # A resume refused is given up only for a task that waits for it. A choice made since is
+  # another resume, or none.
+  def next_state(%{task: :open} = state, _result, {:call, _, :refused, [nil]}),
+    do: task_checked(put_in(state.armed.auto, false))
+
+  def next_state(state, _result, {:call, _, :refused, [nil]}), do: state
+
+  def next_state(state, _result, {:call, _, :refused, [choice]}),
+    do: next_state(state, nil, {:call, __MODULE__, :choose, [choice]})
 
   # The arm lands on what the user did first: a choice of theirs stands as it is.
   def next_state(state, _result, {:call, _, :act_between, [act]}) do
@@ -447,6 +465,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     seen.decided == :resume and seen.answer == {:error, "limit-resume-withdrawn"} and
       seen?(next_state(state, nil, call), seen)
   end
+
+  def postcondition(state, {:call, _, :refused, [_]} = call, seen),
+    do: seen.commands == [] and seen?(next_state(state, nil, call), seen)
 
   def postcondition(state, {:call, _, :act_between, [_]} = call, seen) do
     seen.decided == expect(state, :now) and seen.answer == :ok and
@@ -568,6 +589,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.metadata.update",
+        # Every client names its command, and the MC tells two choices apart by it.
+        "commandId" => "choose-#{System.unique_integer([:positive])}",
         "threadId" => @sub,
         "limitRecovery" => Map.merge(stop, choice)
       })
@@ -579,6 +602,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     {:ok, _} =
       Orchestration.dispatch(%{"type" => "thread.#{how}", "threadId" => @caller})
 
+    flush_rows()
     observed()
   end
 
@@ -586,6 +610,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     caller = StreamState.get(current(@caller), "thread")[@caller]
     type = if caller["archivedAt"], do: "thread.unarchive", else: "thread.unsettle"
     {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @caller})
+    flush_rows()
     observed()
   end
 
@@ -662,6 +687,44 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     Map.merge(observed(), %{decided: decided && summary(decided), answer: answer})
   end
 
+  # A sweep past the reset has its resume refused, the project having turned the subagent's
+  # agent off until after it. The user makes `choice`, if any, as the sweep looks for the task
+  # that waits on what was refused.
+  def refused(choice) do
+    turn_agent(false)
+    # Flushing the rows calls the caller's stream too, so it goes before the hook.
+    flush_rows()
+    Process.put(:choice, choice)
+    HalC2.Prop.put_env(:streams_hook, {__MODULE__, :choose_then, []})
+    commands = swept(clock(:reset))
+    HalC2.Prop.put_env(:streams_hook, nil)
+    settled()
+    # A sweep that never looked leaves it, and the model then misses the choice.
+    Process.delete(:choice)
+    turn_agent(true)
+    Map.put(observed(), :commands, commands)
+  end
+
+  # The `:streams_hook` of `refused/1`, in the sweep's process.
+  def choose_then(_stage, @caller) do
+    with %{} = choice <- Process.delete(:choice), do: choose(choice)
+  end
+
+  def choose_then(_stage, _id), do: :ok
+
+  defp turn_agent(on) do
+    agent = StreamState.get(current(@sub), "thread")[@sub]["modelSelection"]["instanceId"]
+    {settings, version} = HalC2.Settings.get()
+
+    path =
+      Enum.map(
+        ["projectSettingsOverrides", "project-1", "providerInstances", agent],
+        &Access.key(&1, %{})
+      )
+
+    {:ok, _} = HalC2.Settings.put(put_in(settings, path, %{"enabled" => on}), version)
+  end
+
   def restart do
     Recovery.leaving(true)
     boot()
@@ -701,10 +764,14 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   defp sweep_at(clock) do
     flush_rows()
-    for %{"threadId" => @sub} = command <- LimitRecovery.sweep(clock), do: command
+    swept(clock)
   end
 
-  # The recovery reads the caller, and finds limited threads, by their sidebar rows.
+  defp swept(clock),
+    do: for(%{"threadId" => @sub} = command <- LimitRecovery.sweep(clock), do: command)
+
+  # The recovery reads the caller, and finds limited threads, by their sidebar rows, which
+  # trail the streams.
   defp flush_rows, do: for(tid <- [@caller, @sub], do: HalC2.Streams.flush_shell(tid))
 
   # Now, or a minute past the latest limit's reset.

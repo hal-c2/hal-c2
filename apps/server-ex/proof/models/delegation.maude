@@ -39,8 +39,13 @@ mod DELEGATION is
   --- The delegate call to come, with the wake it asks for, and a cancel call to come.
   op call : Wake -> Item [ctor] .
   op cancel-call : -> Item [ctor] .
-  --- The user's Stop on the parent to come, and the stop it marks on the task in the store.
-  ops stop-call stop-req : -> Item [ctor] .
+  --- The user's Stop on the parent to come, and the stop it or a cancel marks on the task
+  --- in the store; and a settle that does not heed the mark, for the check that it must.
+  ops stop-call stop-req unheeding : -> Item [ctor] .
+  --- A cancel under way: the task is marked, and the resume of the child's run it read
+  --- before is yet to be given up; then the task is yet to end.
+  op giving : Nat -> Item [ctor] .
+  op ending : -> Item [ctor] .
   --- The user's Stop on the child (the Agents panel's), which they may press at any time.
   op child-stop : -> Item [ctor] .
   --- The caller's wait for the task.
@@ -124,6 +129,19 @@ mod DELEGATION is
   ceq told(D, W, B, moving C) = pending if deliver(D, W, B) == delivered .
   eq told(D, W, B, C) = deliver(D, W, B) [owise] .
 
+  --- settle/8 ends an open task marked to stop cancelled, and wakes nobody, whatever ends
+  --- it.
+  op halts : Conf -> Bool .
+  eq halts(stop-req C) = not heedless(C) .
+  eq halts(C) = false [owise] .
+  op heedless : Conf -> Bool .
+  eq heedless(unheeding C) = true .
+  eq heedless(C) = false [owise] .
+  op ends : Status Conf -> Status .
+  eq ends(T, C) = if halts(C) then cancelled else T fi .
+  op tells : Delivery Wake Busy Conf -> Delivery .
+  eq tells(D, W, B, C) = if halts(C) then disposed else told(D, W, B, C) fi .
+
   op waiter : Wake -> Wait .
   eq waiter(settled-only) = waiting .
   eq waiter(always) = nowait .
@@ -141,7 +159,7 @@ mod DELEGATION is
   --- launch_thread answered an error.
   rl [launch-failed] :
     { starting mc(up) faults(s F) task(running, D, W) settles(S) C }
-    => { mc(up) faults(F) task(failed, disposed, W) settles(s S) C } .
+    => { mc(up) faults(F) task(ends(failed, C), disposed, W) settles(s S) C } .
 
   --- wait/3: the caller sees the task end, or gives up.
   crl [wait-done] :
@@ -184,8 +202,8 @@ mod DELEGATION is
   --- not seen (hal-c2/hal-c2#508's window, outside this model's claim; see the test).
   op quiet-settle : Conf -> Conf .
   ceq quiet-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
-    = task(ended, told(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
-      wakes(if told(D, W, B, C) == delivered then s A else A fi) C
+    = task(ends(ended, C), tells(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if tells(D, W, B, C) == delivered then s A else A fi) C
     if K > 0 /\ not owes(C) /\ not awaits(K, C) .
   eq quiet-settle(C) = armed(C) [owise] .
 
@@ -323,19 +341,34 @@ mod DELEGATION is
   rl [report-fail] : rep(N, s K) faults(s F) => rep(N, K) faults(F) .
   rl [report-fail] : rep(N, 0) faults(s F) => faults(F) .
 
-  --- cancel/2 -------------------------------------------------------------------------
+  --- cancel/3 -------------------------------------------------------------------------
 
-  --- The task is cancelled before run.interrupt; the interrupted run then reports. The
-  --- resume of a child on a usage limit goes with it.
-  --- Either way the Stop's mark, if any, is done with.
+  --- The task is marked, the resume of a child on a usage limit is given up, and the task
+  --- ends, each a step a check, a report or a crash may come between. The resume is the
+  --- one of the run the child was on as the cancel came.
   rl [cancel] :
-    { cancel-call mc(up) child(true, N, K) task(running, D, W) settles(S) C }
+    { cancel-call mc(up) child(true, N, K) task(running, D, W) C }
+    => { mc(up) child(true, N, K) task(running, D, W) stop-req giving(N) unstop(C) } .
+  rl [cancel-give-up] :
+    { giving(N) mc(up) C } => { ending mc(up) unlimit-run(N, C) } .
+  --- The task is cancelled before run.interrupt (one step here), which gives up any resume
+  --- the child has by then; the interrupted run then reports. Either way the mark is done
+  --- with.
+  rl [cancel-end] :
+    { ending mc(up) child(true, N, K) task(running, D, W) settles(S) C }
     => { mc(up) child(true, N, N) task(cancelled, disposed, W) settles(s S)
          (if K < N then rep(N, attempts) else empty fi) unstop(unlimit(unbg(C))) } .
+  --- Something else ended the marked task first.
+  crl [cancel-end] :
+    { ending mc(up) task(T, D, W) C } => { mc(up) task(T, D, W) unstop(C) }
+    if T =/= running .
   crl [cancel-refused] :
     { cancel-call mc(up) child(true, N, K) task(T, D, W) C }
     => { mc(up) child(true, N, K) task(T, D, W) unstop(C) }
     if T =/= running .
+  op unlimit-run : Nat Conf -> Conf .
+  eq unlimit-run(N, limit(N, E) C) = C .
+  eq unlimit-run(N, C) = C [owise] .
 
   --- stop_delegated/1 ------------------------------------------------------------------
 
@@ -357,8 +390,8 @@ mod DELEGATION is
 
   op stop-settle : Conf -> Conf .
   ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
-    = task(ended, told(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
-      wakes(if told(D, W, B, C) == delivered then s A else A fi) C
+    = task(ends(ended, C), tells(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if tells(D, W, B, C) == delivered then s A else A fi) C
     if K > 0 /\ not commanding(C) .
   ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) undue(C)
     if K < N .
@@ -374,10 +407,10 @@ mod DELEGATION is
   --- left to continue/0 and the pass after it.
   op reconcile : Conf -> Conf .
   ceq reconcile(task(running, D, W) child(true, K, K) settles(S) C)
-    = task(ended, disposed, W) child(true, K, K) settles(s S) C
+    = task(ends(ended, C), disposed, W) child(true, K, K) settles(s S) C
     if K > 0 /\ not owes(C) /\ not was-cut(C) /\ not awaits(K, C) .
   eq reconcile(task(running, D, W) child(false, 0, 0) settles(S) C)
-    = task(failed, disposed, W) child(false, 0, 0) settles(s S) C .
+    = task(ends(failed, C), disposed, W) child(false, 0, 0) settles(s S) C .
   eq reconcile(C) = armed(C) [owise] .
 
   --- The pass after continue/0: a child never launched may be about to be. The caller of
@@ -423,7 +456,7 @@ mod DELEGATION is
   op prompt-of : Conf -> Conf .
   eq prompt-of(prov(claude) C) = prompt(true) .
   eq prompt-of(C) = empty [owise] .
-  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does,
+  --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/3 does,
   --- or left as it ended, and the mark cleared, so no later boot finishes it again.
   rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
     => { mc(b4) task(cancelled, disposed, W) settles(s S) unlimit(C) } .
@@ -471,6 +504,8 @@ mod DELEGATION is
   eq kill(starting C) = kill(C) .
   eq kill(call(W) C) = kill(C) .
   eq kill(cancel-call C) = kill(C) .
+  eq kill(giving(N) C) = kill(C) .
+  eq kill(ending C) = kill(C) .
   eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
@@ -549,6 +584,13 @@ mod DELEGATION is
                              wakes(0) child(false, 0, 0) wait(nowait) call(always)
                              cancel-call faults(F) prov(P) bgs(1) limits(1) no-wait } .
 
+  --- As limited-start, with a settle that does not heed the mark a cancel makes.
+  op unheeding-start : Nat Prov -> Sys .
+  eq unheeding-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                               settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                               call(always) cancel-call faults(F) prov(P) bgs(1) limits(1)
+                               unheeding } .
+
   --- No task is left running.
   op resting : Sys -> Bool .
   eq resting({ task(running, D, W) C }) = false .
@@ -599,7 +641,15 @@ mod DELEGATION is
   eq stale-stop({ C }) = false [owise] .
   op cancelling : Conf -> Bool .
   eq cancelling(cancel-call C) = true .
+  eq cancelling(giving(N) C) = true .
+  eq cancelling(ending C) = true .
   eq cancelling(C) = false [owise] .
+
+  --- A Stop or a cancel marked the task while it was open, and it did not end cancelled.
+  op cancel-undone : Sys -> Bool .
+  ceq cancel-undone({ stop-req task(T, D, W) C }) = true
+    if T =/= running /\ T =/= cancelled .
+  eq cancel-undone({ C }) = false [owise] .
 
   --- Ended (not cancelled) while a command of the child runs.
   eq bg-settled({ task(ended, D, W) bg C }) = true .

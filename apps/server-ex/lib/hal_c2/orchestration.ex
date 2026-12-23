@@ -5258,13 +5258,23 @@ defmodule HalC2.Orchestration do
 
   @doc """
   Gives up the resume `thread_id` would have at its usage limit's reset, as stopping it
-  does; `run_id` names the run the limit ended, nil for whichever is latest. A thread
-  that is not on a limit is left as it is.
+  does; `run_id` names the run the limit ended, nil for whichever is latest. With
+  `resume`, only while the sweep's command of that id is still the one that would resume
+  it (`LimitRecovery.resume_id/1`): a choice made since stands. A thread that is not on a
+  limit is left as it is.
   """
-  def give_up_resume(thread_id, run_id \\ nil) do
+  def give_up_resume(thread_id, run_id \\ nil, resume \\ nil) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      {changes, _limited?} = cancel_scheduled_resume(state, run_id)
-      {changes, :ok}
+      if resume == nil or
+           resume ==
+             HalC2.Orchestration.LimitRecovery.resume_id(
+               HalC2.Projection.Shell.thread_shell(state)
+             ) do
+        {changes, _limited?} = cancel_scheduled_resume(state, run_id)
+        {changes, :ok}
+      else
+        {[], :ok}
+      end
     end)
   end
 

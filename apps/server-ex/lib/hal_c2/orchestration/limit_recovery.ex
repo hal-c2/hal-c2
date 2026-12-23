@@ -19,7 +19,8 @@ defmodule HalC2.Orchestration.LimitRecovery do
   A delegated task whose child stopped on a limit stays open while its child is armed to
   resume (`resumes_at/1`), and ends with the limit otherwise. So `Delegation` arms the
   child itself as it checks on the task (`arm/1`) rather than wait for a sweep, and a
-  resume the MC refuses such a child is given up (`give_up/3`), which ends the task.
+  resume the MC refuses such a child is given up (`give_up/3`), which ends the task,
+  unless the user chose anew since.
   """
 
   use GenServer
@@ -107,7 +108,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
   # the task ends with the limit instead of waiting on a resume that may never be taken.
   # A thread on its way to another MC is refused only until the move is over, and any may be
   # until the plugin host knows its providers.
-  defp give_up(thread_id, %{"usageLimitContinuationOfRunId" => run_id}, _error) do
+  defp give_up(thread_id, %{"usageLimitContinuationOfRunId" => run_id} = command, _error) do
     thread = HalC2.Streams.get(thread_id, "thread", thread_id)
 
     with %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
@@ -115,7 +116,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
          nil <- thread["moving"],
          false <- HalC2.Plugins.starting?(),
          true <- HalC2.Orchestration.Delegation.working_task?(caller, thread_id) do
-      HalC2.Orchestration.give_up_resume(thread_id, run_id)
+      HalC2.Orchestration.give_up_resume(thread_id, run_id, command["commandId"])
       HalC2.Orchestration.Delegation.resume_dropped(thread_id)
     end
   end
@@ -144,6 +145,14 @@ defmodule HalC2.Orchestration.LimitRecovery do
     end
   end
 
+  @doc """
+  Whether the thread whose stream is `state` goes on by itself (`resumes_at/1`), or would
+  once the settings arm it: `arm/1` for a caller that cannot dispatch.
+  """
+  def will_resume?(state),
+    do:
+      resumes_at(state) != nil or get_in(due_arm(state), ["limitRecovery", "autoResume"]) == true
+
   @doc "Whether the thread whose stream is `state` stopped on a usage limit nothing resumes it from."
   def stays_limited?(state) do
     thread = HalC2.Projection.Shell.thread_shell(state)
@@ -158,6 +167,16 @@ defmodule HalC2.Orchestration.LimitRecovery do
   limited thread that will resume looks like one that will not.
   """
   def arm(state) do
+    with %{} = arm <- due_arm(state),
+         {:error, _} = error <- HalC2.Orchestration.dispatch(arm) do
+      Logger.warning("arming the resume of #{arm["threadId"]} failed: #{inspect(error)}")
+    end
+
+    :ok
+  end
+
+  # The command that arms the thread now, or nil.
+  defp due_arm(state) do
     settings = HalC2.Settings.settings()
 
     with true <- Application.get_env(:hal_c2, :auto_actions, true),
@@ -168,12 +187,11 @@ defmodule HalC2.Orchestration.LimitRecovery do
              settings["autoResumeLimitedThreads"] == true,
              System.system_time(:millisecond),
              settings["snoozeLimitedThreads"] == true
-           ),
-         {:error, _} = error <- HalC2.Orchestration.dispatch(arm) do
-      Logger.warning("arming the resume of #{arm["threadId"]} failed: #{inspect(error)}")
+           ) do
+      arm
+    else
+      _ -> nil
     end
-
-    :ok
   end
 
   @doc """
@@ -245,20 +263,20 @@ defmodule HalC2.Orchestration.LimitRecovery do
         nil
 
       true ->
-        delivery = "#{identity(thread, reset_ms)}:#{recovery["requestId"] || "legacy"}"
+        id = resume_id(thread)
 
         if held_queue? do
           %{
             "type" => "queue.resume",
-            "commandId" => "limit-resume:#{delivery}",
+            "commandId" => id,
             "threadId" => thread["id"],
             "usageLimitContinuationOfRunId" => thread["latestRunId"]
           }
         else
           %{
             "type" => "message.dispatch",
-            "commandId" => "limit-resume:#{delivery}",
-            "messageId" => "limit-resume:#{delivery}",
+            "commandId" => id,
+            "messageId" => id,
             "threadId" => thread["id"],
             "usageLimitContinuationOfRunId" => thread["latestRunId"],
             "text" => "Continue where you left off.",
@@ -269,6 +287,15 @@ defmodule HalC2.Orchestration.LimitRecovery do
           }
         end
     end
+  end
+
+  @doc """
+  The id of the command that resumes `thread` (its shell): one for each run, its reset and
+  the choice that has it resumed, so no resume is sent twice.
+  """
+  def resume_id(thread) do
+    request = thread["limitRecovery"]["requestId"] || "legacy"
+    "limit-resume:#{identity(thread, epoch_ms(thread["usageLimitResetAt"]))}:#{request}"
   end
 
   @doc """

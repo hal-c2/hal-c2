@@ -4,7 +4,7 @@ defmodule HalC2.ThreadMoveTest do
 
   alias HalC2.Orchestration.{Effects, Entities}
   alias HalC2.StreamState
-  alias HalC2.Test.{Machines, Mc}
+  alias HalC2.Test.{Env, Machines, Mc}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -134,10 +134,78 @@ defmodule HalC2.ThreadMoveTest do
     assert message =~ "no machine desktop"
   end
 
-  # `id` works on a task of `caller`, stopped on a usage limit it resumes from.
-  defp limited_child(caller, id) do
+  # Review of #3842: until the next sweep arms it, a child that just stopped reads as one
+  # nothing resumes.
+  test "a subagent stays from the moment its limit ends its run, when the settings resume it",
+       %{context: context} do
+    Mc.ensure(HalC2.ThreadMove)
+    Mc.ensure(HalC2.Settings)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan", "shop")
+    context = World.create_thread(context, "Look", "shop")
+    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
+    limited_child(caller, id, nil)
+
+    for {resume, snooze, answer} <- [
+          {false, true, "no machine desktop"},
+          {true, false, "Look goes on with its task once its usage limit resets."}
+        ] do
+      resume_limited(resume, snooze)
+      assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+      assert message =~ answer
+    end
+
+    # A resume the user gave up stays given up, and a task that ended waits for nothing.
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "no machine desktop"
+  end
+
+  test "a subagent the settings come to resume as it is taken away stays", %{context: context} do
+    {context, id} = shops(context, ["desktop"])
+    Mc.ensure(HalC2.Settings)
+    context = World.create_thread(context, "Boss", "shop")
+    caller = World.thread_id(context, "Boss")
+    limited_child(caller, id, nil)
+    # Past the first check, which let the thread go, and before it is marked.
+    Env.put_app(:streams_hook, {__MODULE__, :resume_when_marking, [self(), caller]})
+
+    assert {:error, %{"message" => message}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert message =~ "Plan goes on with its task once its usage limit resets."
+    refute StreamState.get(HalC2.Streams.state(id), "thread")[id]["moving"]
+  end
+
+  # A `:streams_hook`: turns the setting on as the mover reads the caller a second time.
+  def resume_when_marking(test, caller, :ensured, caller) when test == self() do
+    reads = Process.get(:caller_reads, 0) + 1
+    Process.put(:caller_reads, reads)
+    if reads == 2, do: resume_limited(true, false)
+  end
+
+  def resume_when_marking(_test, _caller, _stage, _id), do: :ok
+
+  defp resume_limited(resume, snooze) do
+    {settings, version} = HalC2.Settings.get()
+    change = %{"autoResumeLimitedThreads" => resume, "snoozeLimitedThreads" => snooze}
+    {:ok, _} = HalC2.Settings.put(Map.merge(settings, change), version)
+  end
+
+  @armed %{
+    "runId" => "run",
+    "resetAt" => "2099-01-01T07:00:00.000Z",
+    "autoResume" => true,
+    "snooze" => false
+  }
+
+  # `id` works on a task of `caller`, stopped on a usage limit it has `recovery` for: by
+  # default it resumes.
+  defp limited_child(caller, id, recovery \\ @armed) do
     at = Entities.now()
-    reset = "2099-01-01T07:00:00.000Z"
+    reset = @armed["resetAt"]
     limit = %{"class" => "usage_limit", "message" => "Limit", "resetAt" => reset}
 
     task = %{
@@ -158,12 +226,7 @@ defmodule HalC2.ThreadMoveTest do
          %{
            "s" => %{
              "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller},
-             "limitRecovery" => %{
-               "runId" => "run",
-               "resetAt" => reset,
-               "autoResume" => true,
-               "snooze" => false
-             }
+             "limitRecovery" => recovery
            }
          }},
         {"run", "run",
@@ -671,15 +734,9 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["desktop"]
   end
 
-  # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.
-  # Each of `others` joins the cluster with a project "shop"; `prepare` is given the
-  # thread before the move begins.
-  defp hold_move(
-         context,
-         stage \\ :sending,
-         others \\ ["desktop"],
-         prepare \\ fn _id -> :ok end
-       ) do
+  # Clusters this machine with `others`, each with the project "shop"; its thread "Plan"
+  # is here.
+  defp shops(context, others) do
     context = Machines.cluster(context, "laptop", others)
     Mc.ensure(HalC2.ThreadMove)
     root = Path.join(context.mc.home, "shop")
@@ -694,6 +751,19 @@ defmodule HalC2.ThreadMoveTest do
 
     context = World.create_thread(context, "Plan", "shop")
     id = World.thread_id(context, "Plan")
+    {context, id}
+  end
+
+  # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.
+  # Each of `others` joins the cluster with a project "shop"; `prepare` is given the
+  # thread before the move begins.
+  defp hold_move(
+         context,
+         stage \\ :sending,
+         others \\ ["desktop"],
+         prepare \\ fn _id -> :ok end
+       ) do
+    {context, id} = shops(context, others)
     prepare.(id)
 
     Application.put_env(:hal_c2, :thread_move_hook, {Machines, :hold_move, [self(), stage]})
