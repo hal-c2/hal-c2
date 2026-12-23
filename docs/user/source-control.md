@@ -64,6 +64,9 @@ export HAL_C2_BITBUCKET_API_TOKEN="your-token"
 The access token takes precedence if both are configured. Restart the server after changing these
 variables.
 
+To publish a repository to Bitbucket, the token also needs the repository admin permission
+(`admin:repository:bitbucket` for an API token), which Bitbucket asks for to create one.
+
 ### Azure DevOps
 
 Install [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/), add the DevOps extension, and sign in:
