@@ -3169,8 +3169,6 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     end
   end
 
-  # By the registry, not `World.codex_runtime/2`: a runtime waiting on a turn/start
-  # Codex holds does not answer `:sys.get_state/1`.
   # Leaves the thread's sidebar row as it is now, its next write forever due, and returns
   # it: a kill then falls between a change and its row however long the change took.
   defp hold_row(context, thread) do
@@ -3197,6 +3195,8 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     row
   end
 
+  # By the registry, not `World.codex_runtime/2`: a runtime waiting on a turn/start
+  # Codex holds does not answer `:sys.get_state/1`.
   defp kill_provider(context, thread) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread))
     ref = Process.monitor(pid)
