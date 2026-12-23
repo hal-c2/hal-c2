@@ -116,7 +116,7 @@ step("the request stays pending", async (ctx: ThreadWorld) => {
 
 step("the timeline shows that three approvals are pending", async (ctx: ThreadWorld) => {
   const screen = await snapshot(ctx);
-  expect(screen).toContain("pending approval");
+  expect(screen).toContain("Needs approval");
   expect(screen).toContain("Approval required  1/3");
   for (const command of ["rm -rf build", "git push", "npm publish"]) {
     expect(screen).toContain(`command: ${command}`);
@@ -541,7 +541,7 @@ step("the agent proposed a plan and the thread is idle", async (ctx: ThreadWorld
     proposedPlans: [plan("plan-1", planMarkdown("Add caching"), 5, { turnId: "turn-1" } as never)],
   }));
   expect(hostState(ctx, "mode")).toBe("compose");
-  expect(plain(hostState(ctx, "timeline").header.right.text)).toStartWith("idle");
+  expect(plain(hostState(ctx, "timeline").header.right.text)).toStartWith("Idle");
 });
 
 step("the timeline shows a plan card titled {string}", async (ctx: ThreadWorld, title: string) => {

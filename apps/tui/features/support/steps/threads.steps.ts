@@ -1229,8 +1229,11 @@ const STATES: Record<string, Partial<EnvThread>> = {
   "is waiting for an answer to a question": { hasPendingUserInput: true },
   "has a plan ready to review": { hasActionableProposedPlan: true },
   "has an agent working": { session: { status: "running" } },
-  "is starting its agent session": { session: { status: "starting" } },
+  "has a worktree being set up": { session: { status: "starting" }, startingAs: "preparing" },
+  "has a turn queued behind others": { session: { status: "starting" }, startingAs: "queued" },
+  "is starting its agent session": { session: { status: "starting" }, startingAs: "starting" },
   "had its last run fail": { session: { status: "error" } },
+  "has hit a usage limit": { session: { status: "error" }, lastErrorClass: "usage_limit" },
   "finished work the user has not seen": { session: { status: "stopped" } },
 };
 
@@ -1294,8 +1297,8 @@ step("an approval or a question still wins over Waiting", async (ctx: ThreadsWor
   await expectRowReads(ctx, title, "Waiting");
   const thread = threadNamed(ctx, title);
   for (const [flag, label] of [
-    ["hasPendingApprovals", "Pending approval"],
-    ["hasPendingUserInput", "Awaiting input"],
+    ["hasPendingApprovals", "Needs approval"],
+    ["hasPendingUserInput", "Needs answer"],
   ] as const) {
     change(ctx, () => {
       thread.hasPendingApprovals = false;
@@ -1318,13 +1321,13 @@ async function expectRowReads(ctx: World, title: string, label: string): Promise
 }
 
 step("{string} is shown as waiting for an answer", async (ctx: World, title: string) => {
-  expect(listedRow(ctx, title)?.thread.statusLabel).toBe("Awaiting input");
+  expect(listedRow(ctx, title)?.thread.statusLabel).toBe("Needs answer");
   const lines = (await snapshot(ctx)).split("\n");
   expect(
     rowLineYs(ctx, title)
       .map((y) => lines[y])
       .join("\n"),
-  ).toContain("Awaiting input");
+  ).toContain("Needs answer");
 });
 
 // The terminal's list has no Working section; what would put a thread there is its row
@@ -1913,8 +1916,8 @@ step("its second line reads {string}", async (ctx: ThreadsWorld, text: string) =
 
 const STATUS_WORDS: Record<string, Partial<EnvThread>> = {
   Working: { session: { status: "running" } as never },
-  "Awaiting input": { hasPendingUserInput: true },
-  "Pending approval": { hasPendingApprovals: true },
+  "Needs answer": { hasPendingUserInput: true },
+  "Needs approval": { hasPendingApprovals: true },
 };
 
 step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorld) => {
@@ -1922,7 +1925,7 @@ step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorl
   await ui(ctx);
 });
 
-step("it announces Working, Awaiting input or Pending approval", async (ctx: ThreadsWorld) => {
+step("it announces Working, Needs answer or Needs approval", async (ctx: ThreadsWorld) => {
   // A terminal screen reader reads the text on screen, so each word must sit on the row itself.
   // The working thread is in the Working section, which starts folded.
   await openWorking(ctx);

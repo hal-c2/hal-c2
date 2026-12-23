@@ -42,6 +42,14 @@ Feature: Editing flows as nodes
       Then the Flows page lists "Daily digest, Triage"
 
     @desktop @mobile
+    Scenario: A Flows page still waiting for its list says so
+      Given the environment has flows "Triage"
+      When the user opens the Flows page before the environment has listed its flows
+      Then the Flows page says it is loading the flows
+      When the environment lists its flows
+      Then the Flows page lists "Triage"
+
+    @desktop @mobile
     Scenario: The user creates a flow and it opens
       When the user opens the Flows page
       And the user creates a flow named "Release notes"
