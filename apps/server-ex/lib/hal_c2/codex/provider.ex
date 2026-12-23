@@ -214,23 +214,21 @@ defmodule HalC2.Codex.Provider do
   """
   @spec periodic_check([String.t()], [String.t()]) :: [String.t()]
   def periodic_check(ids, held) do
-    caller = self()
-    answer = make_ref()
-
-    {_pid, ref} =
-      spawn_monitor(fn ->
-        send(caller, {answer, for(id <- ids, probe(id, id not in held) == :held, do: id)})
-      end)
-
-    receive do
-      {:DOWN, ^ref, :process, _, _} ->
-        receive do
-          {^answer, held} -> held
-        after
-          0 -> []
-        end
-    end
+    check = fn -> for id <- ids, probe(id, id not in held) == :held, do: id end
+    # The answer comes with the process's end, however it ends, under a tag of its own.
+    tag = make_ref()
+    :erlang.spawn_opt(fn -> exit({:shutdown, {:held, check.()}}) end, monitor: [tag: tag])
+    HalC2.Pump.run(__MODULE__, {:check, tag})
   end
+
+  # The wait for a check's process, run by `HalC2.Pump`.
+  @doc false
+  def step({:check, tag} = state, :start), do: {:receive, %{tag => true}, :infinity, state}
+
+  def step({:check, _}, {:message, {_, _, :process, _, {:shutdown, {:held, ids}}}}),
+    do: {:done, ids}
+
+  def step({:check, _}, {:message, _died}), do: {:done, []}
 
   @doc false
   def installed?(id \\ "codex") do

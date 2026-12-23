@@ -434,12 +434,14 @@ defmodule HalC2.ProviderUpdatesTest do
     File.mkdir_p!(Path.join(store, "ghi-profile/bin"))
     File.ln_s!(Path.join(store, npm), Path.join(store, "ghi-profile/bin/codex"))
     File.ln_s!(Path.join(store, "ghi-profile"), Path.join(dir, "profile"))
+    File.ln_s!(Path.join(store, "def-grok"), Path.join(dir, "grok-profile"))
 
     for {driver, path} <- [
           {"codex", linked},
           {"codex", Path.join(dir, "profile/bin/codex")},
           {"codex", Path.join(store, npm)},
-          {"grok", grok}
+          {"grok", grok},
+          {"grok", Path.join(dir, "grok-profile/bin/grok")}
         ] do
       assert %{"status" => "behind_latest", "canUpdate" => false, "updateCommand" => nil} =
                HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")

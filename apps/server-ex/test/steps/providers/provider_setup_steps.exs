@@ -314,6 +314,8 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     )
 
     File.write!(Path.join(home, "homebrew/claude-code.upgrade"), "1.1.0")
+    # Shown before it is updated: an update is refused when the installer is not the shown one.
+    assert Acp.provider("claudeAgent")["versionAdvisory"]["status"] == "behind_latest"
 
     # Claude's brew holds until Codex's update is seen waiting for it.
     hold = Path.join(home, "homebrew/claude-code.hold")
