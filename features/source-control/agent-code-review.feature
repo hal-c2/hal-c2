@@ -506,6 +506,24 @@ Feature: Agent code review
       And the approval of #12 is taken back
 
     @mc
+    Scenario: A pull request force-pushed after the user approved it is not checked out at the new commit
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 is force-pushed before "code-review" lists it
+      When the user approves #12 at its head commit
+      Then the review of #12 is failed as the host does not serve the approved commit
+      And no review sandbox was made
+      And no checkout of #12 is left
+      When the host lists the head #12 was force-pushed to
+      And "code-review" looks at "acme/api" again
+      Then the approval of #12 is taken back
+      And the review of #12 is still the failed one
+      When the user asks to review #12 again
+      Then the user is told "Approve it on the Reviews page"
+      And no review sandbox was made
+
+    @mc
     Scenario: An approval stands when the host leaves the pull request's head ref behind the approved commit
       Given "code-review" watches "acme/api" automatically
       And review sandboxes can run on this MC

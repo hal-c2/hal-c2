@@ -3990,6 +3990,9 @@ defmodule HalC2Plugins.CodeReview do
   # fetched by its id, and `only` binds that fetch as it did the first, so a push
   # meanwhile is reviewed at no commit that was not read or approved. Otherwise the head
   # moved, and the refusal stands; the history tells a push the forge does not list yet.
+  # It cannot tell a force push from a ref left behind one, as neither commit is in the
+  # other's history: the forge's list decides, so until it shows the new head only the
+  # commit read or approved is tried, and then an approval goes (`moved_on/2`).
   # What could not be told or fetched is `{:behind, why}`, tried again at a later look
   # (`behind_due?/2`). With nothing `only` allows there is nothing to ask for.
   defp current(_review, nil, _clone, sha, _fetch), do: {:error, {:head, sha}}
