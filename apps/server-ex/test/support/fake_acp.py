@@ -19,6 +19,10 @@
 # GET /session/:id/message[?limit=n], PATCH /session/:id ({title}) and POST /session/:id/fork ({messageID}: the
 # messages before it, with new ids, less any marked "lostOnFork") are served; each request is traced as
 # {"http": {method, path, body}}.
+#
+# FAKE_ACP_VERSION is the version it reports, "1.18.0" without it. A "2.x" is OpenCode 2:
+# it refuses `--port` and `--hostname`, has no HTTP API, names its sessions itself and
+# forks one over ACP (`session/fork`: all of it, with new ids).
 import base64, errno, fcntl, json, os, re, signal, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,10 +79,21 @@ def send(msg):
 
 # --- OpenCode's sessions and HTTP API (`--port`) ---------------------------------
 
+VERSION = os.environ.get("FAKE_ACP_VERSION") or "1.18.0"
+OPENCODE_2 = VERSION.startswith("2.") and sys.argv[1:2] == ["acp"]
+if OPENCODE_2:
+    for arg in sys.argv[2:]:
+        if arg.startswith("--") and arg != "--login":
+            trace({"refused": sys.argv[1:]})
+            sys.stderr.write("ERRORS\n  Unrecognized flag: %s in command opencode acp\n" % arg)
+            sys.exit(1)
+
 # The session of the subagent an "in the background" prompt spawns.
 CHILD = "0f8e2a4c-5b6d-4e7f-8a9b-1c2d3e4f5a6b"
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else None
-SESSIONS = os.environ.get("FAKE_ACP_SESSIONS") or (PORT and tempfile.mkdtemp())
+# Whether sessions keep their messages and title.
+KEEPS = PORT or OPENCODE_2
+SESSIONS = os.environ.get("FAKE_ACP_SESSIONS") or (KEEPS and tempfile.mkdtemp())
 ids = [0]
 
 def new_id(prefix):
@@ -123,7 +138,7 @@ def set_title(sid, title):
         f.write(title)
 
 def add_message(sid, role, text):
-    if PORT:
+    if KEEPS:
         with LOCK:
             save(sid, messages(sid) + [{"info": {"id": new_id("msg"), "role": role, "sessionID": sid},
                                         "parts": [{"type": "text", "text": text}]}])
@@ -340,13 +355,24 @@ for line in sys.stdin:
         if os.environ.get("FAKE_ACP_LOG"):
             with open(os.environ["FAKE_ACP_LOG"], "a") as f:
                 f.write(json.dumps({"method": "env", "params": {k: v for k, v in os.environ.items() if k.startswith("HAL_C2_ACP_MCP_")}}) + "\n")
-        send({"id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "9.9"},
+        send({"id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": VERSION},
               "authMethods": [{"id": "browser", "name": "Browser login"},
                               {"id": "cli", "name": "CLI login", "type": "terminal", "args": ["login"]}],
               # FAKE_ACP_CAPS: a JSON object of agentCapabilities to report instead.
               "agentCapabilities": json.loads(os.environ.get("FAKE_ACP_CAPS", "null")) or {"loadSession": True,
-                  "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}},
+                  "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}, **({"fork": {}} if OPENCODE_2 else {})},
                   "providers": {}, "auth": {"logout": {}}}}})
+    elif OPENCODE_2 and method in ("session/fork", "session/resume") \
+            and not os.path.exists(directory_file(params["sessionId"])):
+        send({"id": mid, "error": {"code": -32602, "message": "session not found: %s" % params["sessionId"]}})
+    elif OPENCODE_2 and method == "session/fork":
+        # A fork belongs to its source's folder, whatever `cwd` says.
+        source, fork = params["sessionId"], new_id("ses")
+        save(fork, [dict(m, info=dict(m["info"], id=new_id("msg"), sessionID=fork)) for m in messages(source)])
+        with open(directory_file(source)) as f:
+            set_directory(fork, f.read())
+        cwds[fork] = params.get("cwd") or os.getcwd()
+        send({"id": mid, "result": {"sessionId": fork, "configOptions": []}})
     elif method in ("session/new", "session/resume"):
         sessions += 1
         # Sessions every fake keeps in one place need ids no other fake gives.
@@ -361,7 +387,7 @@ for line in sys.stdin:
         if method == "session/new": result["sessionId"] = sid
         cwds[sid] = params.get("cwd") or os.getcwd()
         # A session in the shared store belongs to the directory it was opened in.
-        if method == "session/new" and os.environ.get("FAKE_ACP_SESSIONS"):
+        if method == "session/new" and SESSIONS:
             set_directory(sid, cwds[sid])
         send({"id": mid, "result": result})
     # FAKE_ACP_REFUSE_MODEL: a model the session will not switch to.
@@ -389,7 +415,7 @@ for line in sys.stdin:
         # ("waiting", ...) must not pick the script.
         text = re.sub(r"\AYou are a HAL-C2 worker delegated by .*?\nTask:\n", "", text, flags=re.S)
         add_message(sid, "user", text)
-        if PORT and not os.path.exists(os.path.join(SESSIONS, "%s.title" % sid)):
+        if KEEPS and not os.path.exists(os.path.join(SESSIONS, "%s.title" % sid)):
             set_title(sid, "OpenCode's own title")
         if "never answered" in text:
             continue
