@@ -384,6 +384,14 @@ impl FlowsState {
         runs
     }
 
+    /// Whether this machine's list is still to come: until it has, an empty
+    /// list does not mean there are no flows.
+    pub fn listing(&self) -> bool {
+        self.indexes
+            .get(self.own())
+            .is_none_or(|index| !index.borrow().has_copy())
+    }
+
     fn shown(&self, kind: &str) -> Vec<Json> {
         let visible: Vec<Entity> = self
             .flow
@@ -424,6 +432,7 @@ impl FlowsState {
         let replies: Map<String, Value> = self.replies.iter().cloned().collect();
         json!({
             "flows": flows,
+            "listing": self.listing(),
             "openFlowId": self.open,
             "openEnvironmentId": self.open_environment,
             "machines": machines,

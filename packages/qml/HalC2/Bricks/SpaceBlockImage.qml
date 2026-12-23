@@ -18,6 +18,8 @@ Rectangle {
     required property int naturalWidth
     required property int naturalHeight
     property bool readOnly: false
+    // What the image is called to a screen reader.
+    property string caption: ""
 
     readonly property bool showing: state_ === "shown" && picture.status !== Image.Error
     readonly property string says: {
@@ -37,6 +39,7 @@ Rectangle {
         id: picture
 
         objectName: "spaceBlockPicture"
+        Accessible.name: holder.caption !== "" ? holder.caption : qsTr("Image")
         anchors.fill: parent
         visible: holder.showing
         source: holder.state_ === "shown" ? holder.url : ""

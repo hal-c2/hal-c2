@@ -162,6 +162,7 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: qsTr("The terminal will load when the environment is ready.")
+            font.pixelSize: Math.round(14 * Theme.fontScale)
             color: Theme.palette.color("textMuted", "#a1a1aa")
         }
 
