@@ -98,8 +98,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child opened a question or an approval, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model, whose caller is busy and then idle, lacks, as it lacks a user's later message: a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.held_queue/1" =>
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
-      "HalC2.Orchestration.Delegation.drop_stale_notices/1" =>
-        "cancels a queued notice of a child's question or approval answered or closed before it ran, as request_opened/2's notice changes no task or delivery; the model lacks the question",
+      "HalC2.Orchestration.Delegation.stale_notices/1" =>
+        "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>
