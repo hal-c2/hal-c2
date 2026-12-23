@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SNOOZE_OPTIONS,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerConfig,
@@ -60,6 +61,7 @@ export function createServerFeature(kit: FeatureKit): Feature {
 
   const changed = () => {
     kit.store.setShowSettledPluginThreads(showsPluginThreads());
+    kit.store.setSnoozeOptions(settings()?.snoozeOptions ?? DEFAULT_SNOOZE_OPTIONS);
     kit.settingsChanged();
     kit.commandsChanged();
   };

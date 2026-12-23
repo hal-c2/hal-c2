@@ -2,6 +2,8 @@
 #MISE description="Fetch the MC's Elixir deps (apps/server-ex), without compiling; the tasks that run its mix depend on this"
 #MISE dir="{{config_root}}/apps/server-ex"
 set -euo pipefail
+# Standard output is the task's that depends on this one: a script captures `mc:pair`'s.
+exec 1>&2
 # A fresh Elixir has no Hex or rebar, and mix would stop to ask for them.
 mix local.hex --force --if-missing
 mix local.rebar --force --if-missing

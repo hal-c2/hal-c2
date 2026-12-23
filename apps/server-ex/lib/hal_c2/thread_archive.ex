@@ -1232,7 +1232,7 @@ defmodule HalC2.ThreadArchive do
 
   # A bundle of `refs` without what the commits `have` reach, which the destination
   # has. Git leaves a commit's files out only when told of its tree, which is what
-  # keeps a checkpoint (a commit with no parents) from carrying the whole checkout. A
+  # keeps a checkpoint (whose history has none of theirs) from carrying the whole checkout. A
   # ref those commits reach whole is left out of such a bundle, so then the refs are
   # bundled with everything they reach.
   defp bundle(cwd, refs, have) do

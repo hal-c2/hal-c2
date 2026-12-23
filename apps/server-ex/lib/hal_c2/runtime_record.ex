@@ -20,8 +20,10 @@ defmodule HalC2.RuntimeRecord do
   def path, do: Path.join(HalC2.Paths.state_dir(), "server-runtime.json")
 
   @doc """
-  The record this MC writes: `version`, `pid`, `port`, `origin`, `startedAt`, `host`
-  when one is set, and `serviceManaged` when a background service runs it.
+  The record this MC writes: `version`, `pid`, `port`, `origin`, `startedAt`,
+  `pairCommand` (`HalC2.Pair.command_line/1`, for a pairing command of another version,
+  which cannot pair with this MC itself), `host` when one is set, and `serviceManaged`
+  when a background service runs it.
   """
   def record do
     host = Application.get_env(:hal_c2, :host)
@@ -31,8 +33,9 @@ defmodule HalC2.RuntimeRecord do
       "version" => 1,
       "pid" => String.to_integer(System.pid()),
       "port" => port,
-      "origin" => "http://#{origin_host(host)}:#{port}",
-      "startedAt" => DateTime.utc_now() |> DateTime.to_iso8601()
+      "origin" => origin(host, port),
+      "startedAt" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "pairCommand" => HalC2.Pair.command_line(Application.get_env(:hal_c2, :home))
     }
     |> then(&if(host, do: Map.put(&1, "host", host), else: &1))
     |> then(&if(HalC2.Service.managed?(), do: Map.put(&1, "serviceManaged", true), else: &1))
@@ -138,7 +141,12 @@ defmodule HalC2.RuntimeRecord do
     :ok
   end
 
-  # A wildcard bind is reached on loopback.
+  @doc """
+  Where programs on this machine reach an MC bound to `host` (nil is the default bind):
+  an MC listening on one address answers there alone, a wildcard bind on loopback.
+  """
+  def origin(host, port), do: "http://#{origin_host(host)}:#{port}"
+
   defp origin_host(host) when host in [nil, "0.0.0.0", "::"], do: "127.0.0.1"
   defp origin_host(host), do: if(String.contains?(host, ":"), do: "[#{host}]", else: host)
 end

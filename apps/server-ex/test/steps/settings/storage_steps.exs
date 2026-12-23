@@ -543,6 +543,12 @@ defmodule HalC2.Steps.Settings.Storage do
     # A terminal restarted into the worktree was running elsewhere (in the project).
     if action == "restarted", do: World.open_terminal(thread, root)
 
+    # In the worktree's own git folder, which goes with it: gone once the sweep removed
+    # it, whether or not the terminal then made the worktree again.
+    {git_dir, 0} = System.cmd("git", ["-C", path, "rev-parse", "--absolute-git-dir"])
+    marker = Path.join(String.trim(git_dir), "before-the-sweep")
+    File.write!(marker, "")
+
     input = %{"threadId" => thread, "terminalId" => "term-1", "cwd" => path}
     World.put_app_env(:storage_cleanup_hook, {__MODULE__, :pause_at, [self(), :removing]})
     sweep = Task.async(fn -> HalC2.StorageCleanup.sweep() end)
@@ -571,7 +577,11 @@ defmodule HalC2.Steps.Settings.Storage do
     assert Task.yield(terminal, 0) == nil, "the terminal started while the sweep held the folder"
     send(paused, :go)
     assert :ok = Task.await(sweep, 30_000)
-    Map.put(context, :terminal_start, Task.await(terminal, 30_000))
+
+    Map.merge(context, %{
+      terminal_start: Task.await(terminal, 30_000),
+      swept_marker: marker
+    })
   end
 
   @doc false
@@ -590,19 +600,20 @@ defmodule HalC2.Steps.Settings.Storage do
   end
 
   step "the sweep and the terminal's start run one after the other", context do
-    refute File.exists?(context.worktree.path), "the sweep did not remove the worktree"
-    assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} = context.terminal_start
+    refute File.exists?(context.swept_marker), "the sweep did not remove the worktree"
+    # The start came after the whole removal, and made the thread's worktree again.
+    assert {:ok, %{"status" => "running", "cwd" => cwd}} = context.terminal_start
+    assert cwd == context.worktree.path
+    assert File.regular?(Path.join(cwd, ".git"))
     context
   end
 
   step "the terminal is never started inside a folder that is being deleted", context do
     path = context.worktree.path
 
-    refute Enum.any?(HalC2.Terminal.Hub.summaries(), fn t ->
-             t["status"] in ["starting", "running"] and
-               String.starts_with?(Path.expand(t["cwd"] || "/") <> "/", path <> "/")
-           end)
-
+    # Linux calls a removed folder a process is still in "<path> (deleted)".
+    {:ok, %{"pid" => shell}} = context.terminal_start
+    assert File.read_link!("/proc/#{shell}/cwd") == real(path)
     context
   end
 

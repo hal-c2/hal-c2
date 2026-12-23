@@ -6,7 +6,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
 
   The fake GitHub answers the narrow preview read of a pull request once a step asks
   for it (`answer_preview/2`); `preview_reads/2` counts how often it was asked. Time
-  is the MC's pull request clock (`:pull_requests_clock`), moved by `at/2`.
+  is the MC's pull request clock, moved by `Shared.clock_at/2`.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -55,9 +55,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
 
   step "the preview of pull request {int} was read a few seconds ago",
        %{args: [number]} = context do
-    context = context |> at(0) |> answer_preview(number) |> ask_preview(number)
+    context = context |> Shared.clock_at(0) |> answer_preview(number) |> ask_preview(number)
     assert {:ok, _} = context.reply
-    at(context, 5_000)
+    Shared.clock_at(context, 5_000)
   end
 
   step "a client asks for it again", context do
@@ -65,8 +65,15 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
   end
 
   step "the answer comes without asking the host", context do
-    assert {:ok, %{"number" => 42}} = context.reply
-    assert preview_reads(context, 42) == 1
+    if context[:remembered] do
+      # Any other read (`HalC2.Steps.SourceControl.PullRequestReads`).
+      assert {:ok, context.first} == context.reply
+      assert Shared.host_calls(context) == context.asked
+    else
+      assert {:ok, %{"number" => 42}} = context.reply
+      assert preview_reads(context, 42) == 1
+    end
+
     context
   end
 
@@ -94,23 +101,18 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
 
   step "the details of pull request {int} are still being read", %{args: [42]} = context do
     context = context |> answer_preview(42) |> Shared.open_pull_request(42)
-    dir = Mc.tmp_dir(context.mc, "detail-gate")
-    started = Path.join(dir, "started")
-    release = Path.join(dir, "release")
-    for fifo <- [started, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
-
     # The details read stops in the fake GitHub until the scenario lets it go.
-    gate(context, "viewerCanUpdateBranch", "echo > #{started}; cat #{release} > /dev/null")
+    gate = Shared.gate(context, "viewerCanUpdateBranch")
 
     client = World.client(context)
     id = System.unique_integer([:positive])
     client = Mc.rpc(client, context.mc.environment, id, "pullRequests.detail", ref(context, 42))
     # Reading the fifo returns once the fake GitHub is inside the details read.
-    Fifo.read!(started)
+    Fifo.read!(gate.started)
 
     context
     |> World.put_client(client)
-    |> Map.put(:details_in_flight, %{id: id, release: release})
+    |> Map.put(:details_in_flight, %{id: id, gate: gate})
   end
 
   step "a client asks for its preview", context do
@@ -121,8 +123,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
 
   step "the preview is answered without waiting for the details", context do
     assert {:ok, %{"number" => 42, "title" => "Pull request 42"}} = context.reply
-    %{id: id, release: release} = context.details_in_flight
-    {_, 0} = System.cmd("sh", ["-c", "echo > #{release}"])
+    %{id: id, gate: gate} = context.details_in_flight
+    Shared.release(gate)
     {frame, client} = Mc.await(World.client(context), Mc.reply?(id))
     assert frame["t"] == "rpc.result"
     World.put_client(context, client)
@@ -130,9 +132,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
 
   step "the details of pull request {int} were read {int} seconds ago",
        %{args: [42, seconds]} = context do
-    context = context |> answer_preview(42) |> Shared.open_pull_request(42) |> at(0)
+    context = context |> answer_preview(42) |> Shared.open_pull_request(42) |> Shared.clock_at(0)
     assert %{"title" => "Add the tax table"} = Shared.pr_detail!(context)
-    at(context, seconds * 1000)
+    Shared.clock_at(context, seconds * 1000)
   end
 
   step "it is answered from those details without asking the host", context do
@@ -143,7 +145,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
   end
 
   step "the details were read {int} seconds ago instead", %{args: [seconds]} = context do
-    context |> at(seconds * 1000) |> ask_preview(42)
+    context |> Shared.clock_at(seconds * 1000) |> ask_preview(42)
   end
 
   step "the host is asked for the preview", context do
@@ -337,32 +339,4 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
   end
 
   defp preview_reads(context, number), do: length(preview_requests(context, number))
-
-  # The MC's pull request clock, `offset` milliseconds after the scenario's start.
-  defp at(context, offset) do
-    start = context[:clock_start] || System.system_time(:millisecond)
-
-    if context[:clock_start] == nil do
-      previous = Application.get_env(:hal_c2, :pull_requests_clock)
-
-      ExUnit.Callbacks.on_exit(fn ->
-        if previous,
-          do: Application.put_env(:hal_c2, :pull_requests_clock, previous),
-          else: Application.delete_env(:hal_c2, :pull_requests_clock)
-      end)
-    end
-
-    Application.put_env(:hal_c2, :pull_requests_clock, fn -> start + offset end)
-    Map.put(context, :clock_start, start)
-  end
-
-  # Runs `script` in the fake GitHub before it answers the first rule whose stdin has `fragment`.
-  defp gate(context, fragment, script) do
-    rules = context.cli.rules |> File.read!() |> JSON.decode!()
-    index = Enum.find_index(rules, &(fragment in (&1["stdin"] || [])))
-    assert index, "no rule answers #{fragment}"
-    rules = List.update_at(rules, index, &Map.put(&1, "run", script))
-    File.write!(context.cli.rules, JSON.encode!(rules))
-    context
-  end
 end

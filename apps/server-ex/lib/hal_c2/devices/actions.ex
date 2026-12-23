@@ -72,6 +72,15 @@ defmodule HalC2.Devices.Actions do
     "portrait_upside_down" => "2",
     "landscape_right" => "3"
   }
+  # Android counts rotations from the screen's natural orientation, which both tables above
+  # take to be portrait. A tablet that is wide by nature is a quarter turn off: what to ask
+  # it for to get each orientation.
+  @wide_by_nature %{
+    "portrait" => "landscape_right",
+    "landscape_left" => "portrait",
+    "portrait_upside_down" => "landscape_left",
+    "landscape_right" => "portrait_upside_down"
+  }
   @color_filters ~w(none grayscale red-green green-red blue-yellow)
 
   @doc "Runs one `DeviceActionInput` on a device of `platform`: `:ok` or `{:error, DeviceError}`."
@@ -238,7 +247,7 @@ defmodule HalC2.Devices.Actions do
          :ok <- shell(serial, ["cmd", "window", "user-rotation", "free"], "orientation") do
       adb(
         serial,
-        ["emu", "sensor", "set", "acceleration", @android_gravity[value]],
+        ["emu", "sensor", "set", "acceleration", @android_gravity[turn(serial, value)]],
         "orientation"
       )
     end
@@ -248,7 +257,7 @@ defmodule HalC2.Devices.Actions do
     do:
       shell(
         serial,
-        ["cmd", "window", "user-rotation", "lock", @android_rotation[value]],
+        ["cmd", "window", "user-rotation", "lock", @android_rotation[turn(serial, value)]],
         "orientation"
       )
 
@@ -265,11 +274,12 @@ defmodule HalC2.Devices.Actions do
 
       permissions ->
         verb = if input["decision"] == "grant", do: "grant", else: "revoke"
-        # Not every app declares every permission of a group.
-        for name <- permissions,
-            do: shell(serial, ["pm", verb, input["appId"], name], "permission")
+        # Not every app declares every permission of a group, so one that applied is enough.
+        results =
+          for name <- permissions,
+              do: shell(serial, ["pm", verb, input["appId"], name], "permission")
 
-        :ok
+        if :ok in results, do: :ok, else: hd(results)
     end
   end
 
@@ -292,6 +302,22 @@ defmodule HalC2.Devices.Actions do
     do: shell(serial, ["am", "force-stop", app], "terminate")
 
   defp android(_serial, %{"type" => type}), do: unavailable(type, "android", "unsupported")
+
+  # The orientation to ask the device for. `wm size` gives the natural size, the last line
+  # being the one in use; a device that does not say is taken to be tall.
+  defp turn(serial, value) do
+    sizes = Regex.scan(~r/size: (\d+)x(\d+)/, quiet_shell(serial, ["wm", "size"]) || "")
+
+    case List.last(sizes) do
+      [_, width, height] ->
+        if String.to_integer(width) > String.to_integer(height),
+          do: @wide_by_nature[value],
+          else: value
+
+      nil ->
+        value
+    end
+  end
 
   defp adb(serial, args, operation),
     do: Devices.run("adb", ["-s", serial | args]) |> ok(operation)
@@ -415,8 +441,8 @@ defmodule HalC2.Devices.Actions do
       nil ->
         cond do
           String.starts_with?(category, "accessibility") -> "extra-large"
-          String.contains?(category, "extra") -> "large"
           category in ["extra-small", "small", "medium"] -> "small"
+          String.contains?(category, "extra") -> "large"
           true -> "default"
         end
     end

@@ -602,6 +602,86 @@ defmodule HalC2.OrchestrationSettleTest do
     assert %{"requestedAt" => _} = thread(thread_id)["settleRequest"]
   end
 
+  # This process stands for the thread's terminal: `HalC2.Terminal.close_idle/2` asks it.
+  describe "a settled thread's idle terminals" do
+    setup %{thread_id: thread_id} do
+      start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+      {:ok, _} = Registry.register(HalC2.Terminal.Registry, {thread_id, "term-1"}, nil)
+      :ok
+    end
+
+    defp unsettle!(thread_id) do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.unsettle",
+          "threadId" => thread_id,
+          "reason" => "user"
+        })
+    end
+
+    test "are closed when the user settles it, unless it is unsettled by then", %{
+      thread_id: thread_id
+    } do
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+      assert_received {:close_idle, wanted?}
+      assert wanted?.()
+
+      unsettle!(thread_id)
+      refute wanted?.()
+      refute_received {:close_idle, _}
+    end
+
+    test "are closed when it settles by itself, as when its pull request merges", %{
+      thread_id: thread_id
+    } do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.auto-settle",
+          "threadId" => thread_id,
+          "snapshotAt" => HalC2.Projection.JS.iso(stream(thread_id).row_updated_at),
+          "settledAt" => "2026-01-01T00:00:00.000Z"
+        })
+
+      assert_received {:close_idle, wanted?}
+      assert wanted?.()
+    end
+
+    test "are closed when the plugin that started it settles it", %{thread_id: thread_id} do
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"thread", thread_id, %{"s" => %{"plugin" => %{"id" => "acme", "listed" => true}}}}
+        ])
+
+      organize = &Orchestration.organize_plugin_thread(thread_id, "acme", &1)
+      assert :ok = organize.(%{"settled" => true})
+      assert_received {:close_idle, wanted?}
+      assert wanted?.()
+
+      # Listing it says nothing of its terminals.
+      assert :ok = organize.(%{"listed" => false})
+      assert :ok = organize.(%{"settled" => false})
+      refute_received {:close_idle, _}
+    end
+
+    test "are left to the agent that asked to settle it until its turn ends", %{
+      thread_id: thread_id
+    } do
+      running!(thread_id)
+      refute_received {:close_idle, _}
+    end
+
+    test "stay when the turn that ended is not what settled it", %{thread_id: thread_id} do
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+      assert_received {:close_idle, _}
+      %{"settledAt" => settled_at} = thread(thread_id)
+
+      :ok = Orchestration.close_settled_terminals(thread_id, "2026-01-01T00:00:00.000Z")
+      refute_received {:close_idle, _}
+      :ok = Orchestration.close_settled_terminals(thread_id, settled_at)
+      assert_received {:close_idle, _}
+    end
+  end
+
   defp running!(thread_id) do
     {:ok, _} =
       HalC2.Streams.commit(thread_id, :thread, [

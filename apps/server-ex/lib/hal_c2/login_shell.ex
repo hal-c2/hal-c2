@@ -55,7 +55,7 @@ defmodule HalC2.LoginShell do
   folders ahead of the ones `env` names (each once), the variables in `@filled` and
   mise's record (`MISE_*`, `__MISE_*`) that `env` lacks, and on Linux the session bus.
   `opts`: `:shell` (default `SHELL`, then the account's, then `/bin/sh`), `:timeout`,
-  `:retry_timeout`, `:home` (a function giving the account's home folder), `:platform` (default
+  `:retry_timeout` (nil asks only once), `:home` (a function giving the account's home folder), `:platform` (default
   `config :hal_c2, :os_type`, then the OS). On Windows it is `merge_windows/2` of the
   user's saved settings instead.
   """
@@ -83,23 +83,23 @@ defmodule HalC2.LoginShell do
     login =
       case ask(shell, env, timeout, retry) do
         {:ok, login} ->
-          login
+          merge(env, login)
 
         {:error, reason} ->
           Logger.warning(
             "could not read the environment of login shell #{shell}: #{describe(reason)}"
           )
 
-          %{}
+          []
       end
 
-    home_change ++ merge(env, login) ++ bus(env, platform)
+    home_change ++ login ++ bus(env, platform)
   end
 
   # A shell that ran out of time is asked once more with the longer limit.
   defp ask(shell, env, timeout, retry) do
     case read_posix(shell, env, timeout) do
-      {:error, {:no_answer, waited}} ->
+      {:error, {:no_answer, waited}} when retry != nil ->
         Logger.warning(
           "login shell #{shell} gave no environment within #{waited} ms; " <>
             "asking it again for up to #{retry} ms"
@@ -153,6 +153,17 @@ defmodule HalC2.LoginShell do
     |> Enum.reject(&blank?/1)
     |> Enum.uniq()
     |> Enum.join(":")
+  end
+
+  @doc """
+  The search path naming `first`'s folders then `rest`'s, each once, as this OS writes
+  one: `merge_path/2`, or `merge_windows_path/1` on Windows, whose folders hold a `:`.
+  """
+  def join_path(first, rest) do
+    case platform() do
+      {:win32, _} -> merge_windows_path([first, rest])
+      _ -> merge_path(first, rest)
+    end
   end
 
   @doc """

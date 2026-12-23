@@ -450,6 +450,28 @@ defmodule HalC2.Store do
   end
 
   @doc """
+  The projects and threads whose stored sidebar row is not the one of their last event,
+  as `{behind, missing}`: those with a row made before it, and those with none. Read from
+  the indexes alone. A stream that stopped by itself wrote its row, so after a clean stop
+  there are none; an MC killed outright leaves those it had just committed to.
+  """
+  @spec stale_shell(String.t()) :: {[String.t()], [String.t()]}
+  def stale_shell(path) do
+    sql = """
+    SELECT s.id, h.seq FROM streams s LEFT JOIN shell h ON h.stream = s.key
+    WHERE s.kind IN ('project', 'thread')
+      AND COALESCE(h.seq, 0) < (SELECT MAX(e.seq) FROM events e WHERE e.stream = s.key)
+    """
+
+    with_query(path, sql, fn db, stmt ->
+      step_reduce(db, stmt, {[], []}, fn
+        [id, nil], {behind, missing} -> {behind, [id | missing]}
+        [id, _seq], {behind, missing} -> {[id | behind], missing}
+      end)
+    end)
+  end
+
+  @doc """
   Forgets what was derived from a stream's log: its snapshot, cold rows, sidebar row
   and indexed messages, so its next load derives them again. Only for a stream no
   process has loaded (`HalC2.Projection.Check.rebuild/2`).

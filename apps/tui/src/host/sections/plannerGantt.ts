@@ -47,12 +47,14 @@ export interface Chart {
 /**
  * The days the chart covers: from a Monday two weeks before the earliest date of any task
  * (its baseline's too, however long ago) or today, to six weeks past the latest. `extra`
- * are dates the chart must reach besides, such as a proposal's.
+ * are dates the chart must reach besides, such as a proposal's. `grid` is the first day of a
+ * chart drawn before: the cells stay where they were on it, however the dates moved.
  */
 export function chartOf(
   plan: Plan,
   zoom: string,
   extra: ReadonlyArray<string | null | undefined> = [],
+  grid?: number,
 ): Chart {
   const today = dayOf(plan.today) ?? Math.floor(Date.now() / DAY);
   let low = today;
@@ -68,14 +70,16 @@ export function chartOf(
   }
   const early = low - 14;
   // 1970-01-01 was a Thursday.
-  const first = early - ((((early + 3) % 7) + 7) % 7);
+  const monday = early - ((((early + 3) % 7) + 7) % 7);
   const last = high + 42;
   const cell = CELL_DAYS[zoom] ?? CELL_DAYS.week!;
+  const first =
+    grid === undefined ? monday : grid - Math.max(0, Math.ceil((grid - monday) / cell)) * cell;
   return { first, last, cell, cells: Math.ceil((last - first + 1) / cell), today };
 }
 
 /** The cell of a day, counted from the chart's first day (it may lie outside the window). */
-const cellOf = (chart: Chart, day: number) => Math.floor((day - chart.first) / chart.cell);
+export const cellOf = (chart: Chart, day: number) => Math.floor((day - chart.first) / chart.cell);
 
 /** The first cell of a window that stays inside the chart. */
 export const clampLeft = (chart: Chart, left: number) =>
@@ -91,6 +95,45 @@ function span(chart: Chart, item: PlanItem): { from: number; to: number } | null
   const end = dayOf(item.due ?? item.start);
   if (start === null || end === null) return null;
   return { from: cellOf(chart, Math.min(start, end)), to: cellOf(chart, Math.max(start, end)) };
+}
+
+export type DragKind = "move" | "end";
+
+/**
+ * What a press on the chart's cell `cell` drags: the end of a task with both dates from its
+ * last cell, else the whole bar, and nothing off the bar. A one-cell bar is moved: nothing
+ * else could move it, while its end can also be set as a date in the task's panel.
+ */
+export function dragKind(chart: Chart, item: PlanItem, cell: number): DragKind | null {
+  const at = span(chart, item);
+  if (at === null || cell < at.from || cell > at.to) return null;
+  const ends = item.kind !== "milestone" && dayOf(item.start) !== null && dayOf(item.due) !== null;
+  return ends && at.from < at.to && cell === at.to ? "end" : "move";
+}
+
+/**
+ * The dates a drag of `days` gives the task, or null when it changes none: a move shifts
+ * the dates the task has (a milestone has its due date), an end drag only the due date,
+ * never to before the start. The rules of `PlannerPage.qml`'s `reschedule`.
+ */
+export function dragDates(
+  item: PlanItem,
+  kind: DragKind,
+  days: number,
+): { start?: string; due?: string } | null {
+  const start = item.kind === "milestone" ? null : dayOf(item.start);
+  const due = dayOf(item.due);
+  if (days === 0) return null;
+  if (kind === "end") {
+    if (start === null || due === null) return null;
+    const next = Math.max(start, due + days);
+    return next === due ? null : { due: isoOf(next) };
+  }
+  if (start === null && due === null) return null;
+  return {
+    ...(start === null ? {} : { start: isoOf(start + days) }),
+    ...(due === null ? {} : { due: isoOf(due + days) }),
+  };
 }
 
 /** The cell the window opens on: a week before today, or before the first task when later. */
@@ -127,6 +170,8 @@ function draw(chart: Chart, left: number, item: PlanItem, cells: string[], ghost
 }
 
 const prefix = (title: string) => `${padClip(title, TITLE_WIDTH)}  `;
+/** The column of a task's line its first cell is in. */
+export const BAR_COLUMN = TITLE_WIDTH + 2;
 
 /** A task's line: its title, then its bar over the window. */
 export function barLine(
@@ -179,9 +224,14 @@ export interface Gantt {
 export function gantt(
   plan: Plan,
   rows: ReadonlyArray<PlanItem>,
-  options: { readonly zoom: string; readonly dependencies: boolean; readonly left: number },
+  options: {
+    readonly zoom: string;
+    readonly dependencies: boolean;
+    readonly left: number;
+    readonly grid?: number;
+  },
 ): Gantt {
-  const chart = chartOf(plan, options.zoom);
+  const chart = chartOf(plan, options.zoom, [], options.grid);
   const left = clampLeft(chart, options.left);
   const grid = rows.map(() => blank(chart, left));
   rows.forEach((item, row) => draw(chart, left, item, grid[row]!));

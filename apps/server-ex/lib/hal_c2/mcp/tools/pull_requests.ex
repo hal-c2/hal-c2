@@ -2,7 +2,11 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   @moduledoc """
   MCP tools that link the pull requests an agent opens to its own thread, so HAL-C2
   tracks them beside it (`HalC2.Mcp.Tools`). A pull request is named by its URL, or
-  by repository and number on the project's host.
+  by repository and number on the project's host. `threadId` names another thread of
+  the project instead of the caller's own.
+
+  `link_pull_requests` and `unlink_pull_requests` change many links in one write on
+  the thread's stream, and the thread's work log says how many changed.
 
   A subscription is a link and the kinds of its news that wake the thread
   (`HalC2.PullRequests.Wakes.events/0`, kept as the link's `notify`):
@@ -11,16 +15,37 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   and settling stay), and `list_pull_request_subscriptions` lists them.
   """
 
-  import HalC2.Mcp.Tools, only: [command_id: 0, orchestration: 1, project_row: 1, thread: 1]
+  import HalC2.Mcp.Tools,
+    only: [
+      command_id: 0,
+      orchestration: 1,
+      project_row: 1,
+      project_thread: 2,
+      thread: 1,
+      writable: 2
+    ]
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests
   alias HalC2.PullRequests.Wakes
+  alias HalC2.SourceControl.Cli
 
-  @tools ~w(link_pull_request unlink_pull_request list_thread_pull_requests
-            subscribe_pull_request unsubscribe_pull_request list_pull_request_subscriptions)
+  @tools ~w(link_pull_request link_pull_requests unlink_pull_request unlink_pull_requests
+            list_thread_pull_requests subscribe_pull_request unsubscribe_pull_request
+            list_pull_request_subscriptions)
+  @reads ~w(list_thread_pull_requests list_pull_request_subscriptions)
+  @states ~w(open merged closed)
 
   def tools, do: @tools
+
+  # Another thread is reached as the thread tools reach it: to change its links it must
+  # be one the caller may write to.
+  def run(name, %{"threadId" => id} = args, %{row: %{"id" => own} = me} = caller)
+      when is_binary(id) and id != own do
+    with {:ok, row} <-
+           if(name in @reads, do: project_thread(me, id), else: writable(caller, id)),
+         do: run(name, Map.delete(args, "threadId"), %{caller | row: row})
+  end
 
   def run("link_pull_request", args, %{row: me}) do
     with {:ok, target} <- target(args, me),
@@ -32,10 +57,13 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   # wakes this thread: `events`, or every kind when it is omitted. They are set on the
   # link after it is made, so they hold even when another call linked it first. A link
   # already there is read again now, which resumes a watch the host had refused
-  # (`HalC2.PullRequests.Sync`).
+  # (`HalC2.PullRequests.Sync`). Where the command that reads its host is not installed
+  # nothing would ever wake the thread, so the agent is told and nothing is saved
+  # (upstream #33389).
   def run("subscribe_pull_request", args, %{row: me}) do
     with {:ok, target} <- target(args, me),
          {:ok, notify} <- events(args["events"]),
+         :ok <- readable(target),
          {:ok, already?} <- link(target, me, %{"notify" => notify}),
          {:ok, %{"events" => events}} <- set_notify(target, me, %{"notify" => notify}) do
       if already?, do: HalC2.PullRequests.Sync.request(target)
@@ -100,6 +128,52 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end
   end
 
+  # Links every pull request of `urls` in one write. An address that is not a pull request
+  # is answered as invalid and stops none of the others; a repeated one counts once.
+  def run("link_pull_requests", %{"urls" => [_ | _] = urls}, %{row: me}) do
+    {targets, invalid} =
+      Enum.reduce(Enum.uniq(urls), {[], []}, fn url, {targets, invalid} ->
+        case target(%{"url" => url}, me) do
+          {:ok, target} -> {[target | targets], invalid}
+          _ -> {targets, [url | invalid]}
+        end
+      end)
+
+    with {:ok, %{"linked" => linked, "alreadyLinked" => already}} <-
+           change(me, "thread.pull-requests.link", %{"links" => Enum.reverse(targets)}) do
+      {:ok,
+       %{
+         "linked" => grouped(linked, ~w(host repository)),
+         "linkedCount" => length(linked),
+         "alreadyLinked" => grouped(already, ~w(host repository)),
+         "invalidUrls" => Enum.reverse(invalid)
+       }}
+    end
+  end
+
+  def run("link_pull_requests", _args, _caller),
+    do: {:error, "invalid_request", "Pass urls, a list of pull request URLs."}
+
+  # Unlinks what was last read in one of `states`. One HAL-C2 has not read yet is in none
+  # of them, `open` included, so it stays.
+  def run("unlink_pull_requests", args, %{row: me}) do
+    states = args["states"]
+
+    if is_list(states) and states != [] and Enum.all?(states, &(&1 in @states)) do
+      with {:ok, %{"unlinked" => unlinked, "remaining" => remaining}} <-
+             change(me, "thread.pull-requests.unlink", %{"states" => states}) do
+        {:ok,
+         %{
+           "unlinked" => grouped(unlinked, ~w(host repository state)),
+           "unlinkedCount" => length(unlinked),
+           "remaining" => remaining
+         }}
+      end
+    else
+      {:error, "invalid_request", "Pass states, a list of #{Enum.join(@states, ", ")}."}
+    end
+  end
+
   # Every linked pull request unless `state` narrows them; `offset` and `limit` page by
   # chain, so a stack is never split across pages, and `total` counts the chains that
   # match (upstream #35858).
@@ -159,6 +233,27 @@ defmodule HalC2.Mcp.Tools.PullRequests do
          do: {:ok, result["alreadyLinked"] == true}
   end
 
+  defp change(me, type, fields) do
+    orchestration(
+      Orchestration.dispatch(
+        Map.merge(fields, %{
+          "type" => type,
+          "commandId" => command_id(),
+          "threadId" => me["id"]
+        })
+      )
+    )
+  end
+
+  # The numbers of `links` under what they share, which keeps a long answer small.
+  defp grouped(links, shared) do
+    links
+    |> Enum.group_by(&Map.take(&1, shared), & &1["number"])
+    |> Enum.map(fn {group, numbers} ->
+      Map.merge(group, %{"numbers" => Enum.sort(numbers), "count" => length(numbers)})
+    end)
+  end
+
   # `change` is `%{"notify" => events}` or `%{"drop" => events}`.
   defp set_notify(target, me, change) do
     orchestration(
@@ -181,6 +276,38 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     case Wakes.notify(events) do
       {:ok, notify} -> {:ok, notify}
       {:error, message} -> {:error, "invalid_request", message}
+    end
+  end
+
+  # Bitbucket and Forgejo are read over their API, with no command.
+  @commands %{"github" => "gh", "gitlab" => "glab", "azure-devops" => "az"}
+
+  defp readable(target) do
+    command = @commands[kind(target)]
+
+    if command == nil or Cli.executable(command) != nil do
+      :ok
+    else
+      {:error, "invalid_request",
+       "#{command} is not installed on the machine running HAL-C2, so " <>
+         "#{target["repository"]} ##{target["number"]} cannot be read and nothing would wake " <>
+         "this thread. No subscription was saved: ask the user to install #{command} and sign " <>
+         "in to #{target["host"]} with it, then subscribe again."}
+    end
+  end
+
+  # A self-managed server's name need not say what it runs; its URL's path does.
+  defp kind(%{"host" => host, "url" => url}) do
+    case HalC2.PullRequests.host_kind(host) do
+      "unknown" ->
+        cond do
+          url =~ "/-/merge_requests/" -> "gitlab"
+          url =~ ~r{/_git/[^/]+/pullrequest/} -> "azure-devops"
+          true -> "unknown"
+        end
+
+      kind ->
+        kind
     end
   end
 

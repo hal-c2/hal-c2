@@ -122,6 +122,18 @@ def turn(ctx, text, send):
         message(send, ctx, f"msg-draw-{turn_id}", f"Here is the fox.\n\n![fox]({shown})", "final_answer")
         end(send, ctx)
         return True
+    if "draw to a file" in text:
+        # Codex kept the image in its attachment store: the item names it by `fileId` and
+        # has no `result`, beside the copy it saved.
+        native = f"image-{turn_id}-stored"
+        event(send, ctx, "item/started", generating(native))
+        event(send, ctx, "item/completed", {
+            "type": "imageGeneration", "id": native, "status": "completed", "revisedPrompt": "a fox",
+            "failure": None, "savedPath": save(ctx["threadId"], f"{native}.png"),
+            "generationId": None, "fileId": "file-fox"})
+        message(send, ctx, f"msg-file-{turn_id}", "Here is the stored fox.", "final_answer")
+        end(send, ctx)
+        return True
     if "draw slowly" in text:
         native = f"image-{turn_id}-late"
         event(send, ctx, "item/started", generating(native))

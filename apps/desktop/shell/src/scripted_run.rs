@@ -23,7 +23,10 @@ use ljos::prelude::Engine;
 
 use crate::bridge::Bridge;
 use crate::controllers::keybindings::{Focus, Keymap};
+use crate::controllers::navigation::{self, SETTINGS_ROUTE, at_kind, at_section};
+use crate::controllers::panel;
 use crate::json::Json;
+use crate::store;
 
 /// How far apart the steps run, and how long after the last one a picture
 /// is taken.
@@ -109,6 +112,85 @@ pub fn run(engine: &Engine, step: &Step) -> bool {
             true
         }
         Step::Key(chord) => press(engine, chord),
+    }
+}
+
+/// Whether the shell shows what the last of `steps` to open a thread, a page,
+/// a settings section or a panel tab named; else which one it does not. An
+/// action that names nothing there is does nothing, so without this an audit
+/// of a page that is gone passes as the page before it.
+pub fn reached(engine: &Engine, steps: &[Step]) -> Result<(), String> {
+    let (mut place, mut tab) = (None, None);
+    for step in steps {
+        let Step::Action { name, payload } = step else {
+            continue;
+        };
+        match name.as_str() {
+            "thread.open" | "tabs.select" | "settings.open" | "settings.navigate"
+            | "keybindings.open" | "connections.open" | "cluster.open" | "usage.open"
+            | "pullRequests.open" | "space.open" | "flows.open" => {
+                (place, tab) = (Some((name, payload)), None)
+            }
+            "rightPanel.add" | "panel.open" => tab = Some((name, payload)),
+            _ => {}
+        }
+    }
+    for (name, payload) in place.into_iter().chain(tab) {
+        if !shows(engine, name, payload) {
+            let payload = if payload.is_null() {
+                String::new()
+            } else {
+                format!("={payload}")
+            };
+            return Err(format!("--action {name}{payload}: the shell is not there"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the shell shows what the action `name` with `payload` opens.
+fn shows(engine: &Engine, name: &str, payload: &Json) -> bool {
+    let published = |key: &str| {
+        Bridge::of(engine)
+            .published(engine, key)
+            .unwrap_or_default()
+    };
+    let text = |key: &str| payload[key].as_str().unwrap_or_default();
+    let (route, settings) = (published("route"), published(SETTINGS_ROUTE));
+    match name {
+        "thread.open" => {
+            // A thread that moved shows under the key it has now.
+            let (key, listed) = store::with(engine, |s| {
+                let key = s.located(text("key"));
+                let listed = s.thread(&key).is_some();
+                (key, listed)
+            });
+            listed && at_kind(&route, "thread") && route["threadKey"] == key.as_str()
+        }
+        "tabs.select" => {
+            // By its key, or by the page's name without the version.
+            let (key, shown) = (text("key"), route["tab"].as_str().unwrap_or_default());
+            let version = shown.strip_prefix(key).filter(|_| !key.is_empty());
+            version.is_some_and(|v| v.is_empty() || v.starts_with('@'))
+                && !at_kind(&route, "settings")
+        }
+        "settings.open" => at_kind(&settings, "settings"),
+        "settings.navigate" => at_section(&settings, text("to")),
+        "keybindings.open" => at_section(&settings, navigation::KEYBINDINGS_SECTION),
+        "connections.open" => at_section(&settings, navigation::CONNECTIONS_SECTION),
+        "cluster.open" => at_section(&settings, navigation::CLUSTER_SECTION),
+        "usage.open" => at_kind(&route, "usage"),
+        "pullRequests.open" => at_kind(&route, "pullRequests"),
+        "space.open" => at_kind(&route, "space"),
+        "flows.open" => at_kind(&route, "flows"),
+        "rightPanel.add" | "panel.open" => {
+            let kind = text(if name == "panel.open" { "tab" } else { "kind" });
+            let shown = published("panel");
+            shown["isOpen"] == true
+                && !kind.is_empty()
+                && panel::kind_of(shown["activeId"].as_str().unwrap_or_default()) == kind
+        }
+        _ => true,
     }
 }
 

@@ -51,7 +51,7 @@ defmodule HalC2.Cluster.TailscaleTest do
       put_env(:tailscale_command, hung.command)
       put_env(:tailscale_timeout_ms, 1_000)
 
-      assert {:error, message} = HalC2.TailscaleServe.publish(3780)
+      assert {:error, message} = HalC2.TailscaleServe.publish("http://127.0.0.1:3780")
       assert message =~ "The Tailscale check timed out"
       assert message =~ "serve status"
       assert [_pid] = FakeTailscale.await_gone(hung)

@@ -22,7 +22,9 @@ defmodule HalC2.WebSocketTerminalPropTest do
   A subscription that acknowledges (`sub_acking/1`) is sent output until
   `OutputWindow.limit/0` bytes wait, and nothing after that until it has acknowledged
   all of it (`ack/1`), when it is sent one new snapshot holding what it missed. A
-  snapshot's own history does not count, however large.
+  snapshot's own history does not count, however large. One that names a history limit is
+  sent no more than its newest bytes, in every snapshot; a limit that is no positive number
+  is none.
 
   Each subscription's end is counted once in the request metrics, as an `interrupt`: at its
   own unsub, or when the socket closes with it open. One told to `resync` is not counted
@@ -42,6 +44,7 @@ defmodule HalC2.WebSocketTerminalPropTest do
 
   @ids [1, 2, 3]
   @key {"th-1", "term-1"}
+  @limits [nil, nil, 3, 1_000, 60_000, 0, -5, "many"]
 
   setup do
     saved = for key <- [:port, :home], do: {key, Application.fetch_env(:hal_c2, key)}
@@ -180,7 +183,7 @@ defmodule HalC2.WebSocketTerminalPropTest do
       if(free != [],
         do: [
           {3, {:call, __MODULE__, :sub, [oneof(free)]}},
-          {2, {:call, __MODULE__, :sub_acking, [oneof(free)]}}
+          {2, {:call, __MODULE__, :sub_acking, [oneof(free), oneof(@limits)]}}
         ],
         else: []
       ) ++
@@ -215,7 +218,7 @@ defmodule HalC2.WebSocketTerminalPropTest do
 
   def precondition(state, {:call, _, :sub, [id]}), do: id not in state.subs
   def precondition(state, {:call, _, :unsub, [id]}), do: id in state.subs
-  def precondition(state, {:call, _, :sub_acking, [id]}), do: id not in state.subs
+  def precondition(state, {:call, _, :sub_acking, [id, _limit]}), do: id not in state.subs
   def precondition(state, {:call, _, :ack, [id]}), do: is_map_key(state.windows, id)
 
   def precondition(state, {:call, _, :flood, [token]}),
@@ -247,17 +250,17 @@ defmodule HalC2.WebSocketTerminalPropTest do
     }
   end
 
-  def next_state(state, _result, {:call, _, :sub_acking, [id]}) do
+  def next_state(state, _result, {:call, _, :sub_acking, [id, limit]}) do
     %{
       state
       | subs: [id | state.subs],
         started: true,
-        windows: Map.put(state.windows, id, %{bytes: 0, behind: false})
+        windows: Map.put(state.windows, id, %{bytes: 0, behind: false, limit: limit})
     }
   end
 
   def next_state(state, _result, {:call, _, :ack, [id]}),
-    do: put_in(state.windows[id], %{bytes: 0, behind: false})
+    do: update_in(state.windows[id], &%{&1 | bytes: 0, behind: false})
 
   def next_state(state, _result, {:call, _, :flood, [token]}),
     do: printed(state, flood_line(token))
@@ -304,17 +307,25 @@ defmodule HalC2.WebSocketTerminalPropTest do
   defp told(state, line),
     do: for(id <- state.subs, told?(state.windows[id]), do: {id, :output, line})
 
+  # The terminal prints ASCII alone, so a cut lands on the byte.
+  defp newest(text, limit) when is_integer(limit) and limit > 0 and limit < byte_size(text),
+    do: binary_part(text, byte_size(text) - limit, limit)
+
+  defp newest(text, _limit), do: text
+
   defp flood_line(token), do: token <> String.duplicate("x", 40_000) <> "\r\n"
 
   def postcondition(state, {:call, _, :sub, [id]}, frames),
     do: frames == [{id, :snapshot, state.text}]
 
-  def postcondition(state, {:call, _, :sub_acking, [id]}, frames),
-    do: frames == [{id, :snapshot, state.text}]
+  def postcondition(state, {:call, _, :sub_acking, [id, limit]}, frames),
+    do: frames == [{id, :snapshot, newest(state.text, limit)}]
 
   def postcondition(state, {:call, _, :ack, [id]}, frames) do
-    if state.windows[id].behind,
-      do: frames == [{id, :snapshot, state.text}],
+    %{behind: behind, limit: limit} = state.windows[id]
+
+    if behind,
+      do: frames == [{id, :snapshot, newest(state.text, limit)}],
       else: frames == []
   end
 
@@ -352,8 +363,10 @@ defmodule HalC2.WebSocketTerminalPropTest do
   def sub(id), do: send_frame(%{"t" => "sub", "id" => id, "shape" => shape()})
   def unsub(id), do: send_frame(%{"t" => "unsub", "id" => id})
 
-  def sub_acking(id),
-    do: send_frame(%{"t" => "sub", "id" => id, "shape" => shape(), "acks" => true})
+  def sub_acking(id, limit) do
+    shape = if limit, do: put_in(shape(), ["input", "maxHistoryBytes"], limit), else: shape()
+    send_frame(%{"t" => "sub", "id" => id, "shape" => shape, "acks" => true})
+  end
 
   # Acknowledges everything the subscription has been sent.
   def ack(id) do

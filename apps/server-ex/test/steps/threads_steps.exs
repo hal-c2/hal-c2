@@ -956,12 +956,98 @@ defmodule HalC2.Steps.Threads do
 
   # --- snooze.feature --------------------------------------------------------------
 
+  # `DEFAULT_SNOOZE_OPTIONS` in packages/contracts: what a document without the key offers.
+  @default_snooze_options [
+    %{"kind" => "after", "minutes" => 60},
+    %{"kind" => "after", "minutes" => 180},
+    %{"kind" => "at", "day" => "today", "time" => "18:00"},
+    %{"kind" => "at", "day" => "tomorrow", "time" => "09:00"},
+    %{"kind" => "at", "day" => "monday", "time" => "09:00"}
+  ]
+
   step "the local time is Wednesday {int}:{int}", %{args: [hour, minute]} = context do
     today = Date.utc_today()
     ahead = Integer.mod(3 - Date.day_of_week(today), 7)
     date = Date.add(today, if(ahead == 0, do: 7, else: ahead))
     context = World.watch_shell(context, "phone")
     Map.put(context, :local_now, NaiveDateTime.new!(date, Time.new!(hour, minute, 0)))
+  end
+
+  # The options are written from one client and read from another ("phone"), as each
+  # device's Settings and snooze menus do. Clients resolve them to wake times, soonest
+  # first; the steps resolve them the same way from the scenario's local time.
+  step ~r/^the user sets the snooze options to (?<options>.+)$/, %{args: [options]} = context do
+    options =
+      ~r/"([^"]+)"/
+      |> Regex.scan(options, capture: :all_but_first)
+      |> Enum.map(fn [text] -> snooze_option(text) end)
+
+    context
+    |> write_snooze_options(&Map.put(&1, "snoozeOptions", options))
+    |> Map.put(:snooze_options_set, options)
+  end
+
+  step ~r/^the user opens the snooze choices for "[^"]+" on any device$/, context do
+    {%{"settings" => settings}, context} =
+      World.call!(context, "hal-c2.readSettings", %{}, "phone")
+
+    Map.put(context, :snooze_choices, snooze_choices(context, settings))
+  end
+
+  step "the choices offered are exactly those three, soonest first", context do
+    set = context.snooze_options_set
+    assert length(set) == 3
+    assert Enum.sort(context.snooze_choices) == Enum.sort(set)
+    wakes = Enum.map(context.snooze_choices, &snooze_wake(context, &1))
+    assert wakes == Enum.sort(wakes, DateTime)
+    context
+  end
+
+  step "the user resets the snooze options", context do
+    write_snooze_options(context, &Map.delete(&1, "snoozeOptions"))
+  end
+
+  step "the five default choices are offered again", context do
+    {%{"settings" => settings}, context} =
+      World.call!(context, "hal-c2.readSettings", %{}, "phone")
+
+    refute Map.has_key?(settings, "snoozeOptions")
+    choices = snooze_choices(context, settings)
+    assert length(choices) == 5
+    assert Enum.sort(choices) == Enum.sort(@default_snooze_options)
+    context
+  end
+
+  step ~r/^the only snooze option is "(?<option>[^"]+)"$/, %{args: [option]} = context do
+    write_snooze_options(context, &Map.put(&1, "snoozeOptions", [snooze_option(option)]))
+  end
+
+  # A client removing the last option writes the list without it; the MC refuses the write.
+  step ~r/^the user removes the snooze option "(?<option>[^"]+)"$/, %{args: [option]} = context do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    rest = Enum.reject(settings["snoozeOptions"], &(&1 == snooze_option(option)))
+    settings = Map.put(settings, "snoozeOptions", rest)
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    Map.put(context, :snooze_options_reply, reply)
+  end
+
+  step "the user is told at least one snooze option must be kept", context do
+    assert {:error, error, _} = context.snooze_options_reply
+    assert inspect(error) =~ "At least one snooze option must be kept"
+    context
+  end
+
+  step ~r/^"(?<option>[^"]+)" is still the only snooze option$/, %{args: [option]} = context do
+    {%{"settings" => settings}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    assert settings["snoozeOptions"] == [snooze_option(option)]
+    context
   end
 
   step "{string} is snoozed until Wednesday {int}:{int}",
@@ -6762,6 +6848,56 @@ defmodule HalC2.Steps.Threads do
     Mc.ensure(HalC2.Settings)
     Mc.ensure({Settlement, interval: nil})
     context
+  end
+
+  defp write_snooze_options(context, fun) do
+    Mc.ensure(HalC2.Settings)
+
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        "settings" => fun.(settings),
+        "version" => version
+      })
+
+    context
+  end
+
+  # "In 2 hours" or "Tomorrow at 21:00", as the clients write an option.
+  defp snooze_option(text) do
+    case Regex.run(~r/^In (\d+) (minute|hour|day)s?$/, text, capture: :all_but_first) do
+      [count, unit] ->
+        per = %{"minute" => 1, "hour" => 60, "day" => 24 * 60}[unit]
+        %{"kind" => "after", "minutes" => String.to_integer(count) * per}
+
+      nil ->
+        [day, time] = Regex.run(~r/^(\w+) at (\d\d:\d\d)$/, text, capture: :all_but_first)
+        %{"kind" => "at", "day" => String.downcase(day), "time" => time}
+    end
+  end
+
+  # The options a client offers from `settings`, soonest first; a time today already
+  # past is not offered.
+  defp snooze_choices(context, settings) do
+    now = DateTime.from_naive!(context.local_now, "Etc/UTC")
+
+    (settings["snoozeOptions"] || @default_snooze_options)
+    |> Enum.map(&{&1, snooze_wake(context, &1)})
+    |> Enum.filter(fn {_, wake} -> DateTime.after?(wake, now) end)
+    |> Enum.sort_by(&elem(&1, 1), DateTime)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp snooze_wake(context, %{"kind" => "after", "minutes" => minutes}),
+    do: context.local_now |> DateTime.from_naive!("Etc/UTC") |> DateTime.add(minutes, :minute)
+
+  defp snooze_wake(context, %{"kind" => "at", "day" => day, "time" => time}) do
+    # A weekday is its next one after today, as the clients count it.
+    phrase = if day in ["today", "tomorrow"], do: "#{day} #{time}", else: "next #{day} #{time}"
+    {:ok, wake, _} = DateTime.from_iso8601(World.local_time(context, phrase))
+    wake
   end
 
   defp write_settings(context, patch) do

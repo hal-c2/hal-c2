@@ -731,6 +731,18 @@ Feature: Adding projects
       Then the clone is reported as cancelled
       And git stops cloning
 
+    # hal-c2/hal-c2#3700: git is gone before a helper it started that left its process group.
+    @mc
+    Scenario: Cancelling a clone leaves its files alone while a helper still writes to them
+      Given a clone of "acme/shop" is running and has written part of the files
+      And a helper git started goes on writing once git is gone
+      When the user cancels the clone
+      Then the clone is reported as cancelled
+      And the files git and the helper wrote are still there
+      And the user cannot retry the clone, as the helper may still write
+      When the helper ends
+      Then retrying the clone removes the files and starts again
+
     @mc
     Scenario: A cancelled clone can be retried
       Given a clone of "acme/shop" was cancelled
