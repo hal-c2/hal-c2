@@ -398,16 +398,28 @@ impl PhoneWorld for World {
     /// stands still between a step's touches, so without this the next one
     /// falls in the instant the fade starts and reaches nothing.
     fn let_popups_settle(&mut self) -> Outcome {
-        let on_its_way = |world: &World| {
-            world.find_where(|engine, item| {
-                let is = |name: &str, value: bool| {
-                    matches!(engine.read_by_name(item, name), Value::Bool(b) if b == value)
-                };
-                is("modal", true) && is("opened", false)
-            })
+        // Under hidden items too: a sheet still fades over the window once
+        // the screen it was made in has gone (home's More, into Settings).
+        fn on_its_way(engine: &Engine, item: ObjectId, depth: usize) -> Option<ObjectId> {
+            let read = |name: &str| engine.read_by_name(item, name);
+            let on = |name: &str| matches!(read(name), Value::Bool(true));
+            if on("modal") && on("visible") && matches!(read("opened"), Value::Bool(false)) {
+                return Some(item);
+            }
+            if depth > 64 {
+                return None;
+            }
+            engine
+                .children(item)
+                .into_iter()
+                .find_map(|child| on_its_way(engine, child, depth + 1))
+        }
+        let blocking = |world: &World| {
+            let engine = world.engine();
+            on_its_way(engine, root(engine)?, 0)
         };
         let mut passed = 0;
-        while let Some(popup) = on_its_way(self) {
+        while let Some(popup) = blocking(self) {
             expect!(
                 passed < 1000,
                 "the modal popup \"{}\" is still on its way in or out after {passed} ms, \
