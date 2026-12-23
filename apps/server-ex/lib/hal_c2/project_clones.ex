@@ -14,9 +14,12 @@ defmodule HalC2.ProjectClones do
 
   git is gone before the helpers it started are. Those in its process group are killed
   with it; while one that left the group is at work in the clone's folder (its working
-  directory or an open file is there, `Subprocess.Orphans.left_behind/4`), or git itself
-  never went, nothing is removed and a retry is refused. A daemon git started that works
-  elsewhere (ssh's `ControlPersist` connection, git's credential cache) holds up neither.
+  directory or an open file is there, `Subprocess.Orphans.left_behind/3`), or git itself
+  never went, nothing is removed and a retry is refused. Nor is another clone made into
+  that folder, also once its project is deleted or the MC restarted: git and all it starts
+  carry the folder in their environment (`still_writing/1`). A daemon git started that
+  works elsewhere (ssh's `ControlPersist` connection, git's credential cache) holds up
+  none of it.
   A helper that writes by absolute path and holds nothing open in between is not seen,
   nor is a process nobody can read (gpg-agent), and where nobody can look (macOS) the
   files are removed whatever helpers git left.
@@ -49,6 +52,8 @@ defmodule HalC2.ProjectClones do
     # reaches the hooks, filters and credential helpers it runs (`HalC2.Git`).
     {"LANGUAGE", "C"}
   ]
+  # Names the folder a clone's git was started for, to all it starts.
+  @folder_var "HAL_C2_CLONE_FOLDER"
   # How long a killed git may take to report before its worker is killed too.
   @stop_timeout 15_000
   # How long removing a stopped clone's files may take before it is given up, with
@@ -186,8 +191,7 @@ defmodule HalC2.ProjectClones do
   # `clones` are the snapshots clients see; `runs` what this MC needs to run, stop
   # and clean up each one: the address git was given, the folder, its worker and
   # git while it runs, the removal of its files while that runs, and the cancels,
-  # deletes and retries (`waiters`) answered once those are over. `mark` and `since`
-  # find what its git left running.
+  # deletes and retries (`waiters`) answered once those are over.
   #
   # Nothing slow happens in the server: git is stopped by its worker and files are
   # removed by a process of their own, both reporting back, so clients and
@@ -408,9 +412,7 @@ defmodule HalC2.ProjectClones do
   defp run(state, clone) do
     server = self()
     id = clone.project_id
-    {mark, entry} = Subprocess.Orphans.new_mark()
-    since = Subprocess.Orphans.stamp()
-    pid = spawn_link(fn -> worker(server, id, clone, {mark, entry}) end)
+    pid = spawn_link(fn -> worker(server, id, clone) end)
 
     snapshot = %{
       "projectId" => id,
@@ -433,8 +435,6 @@ defmodule HalC2.ProjectClones do
       real: canonical(clone.dest),
       worker: pid,
       git: nil,
-      mark: mark,
-      since: since,
       removing: nil,
       waiters: []
     }
@@ -491,17 +491,43 @@ defmodule HalC2.ProjectClones do
   end
 
   # The pid of the clone's git, wherever it works, or of something it left at work in the
-  # folder. A run from before an upgrade has no mark to look for.
+  # folder.
   defp left(run) do
     with {pid, started} <- git(run),
          false <- Subprocess.Orphans.gone?(pid),
          ^started <- Subprocess.Orphans.started(pid) do
       pid
     else
-      _ ->
-        dir = run.real || run.dest
-        Subprocess.Orphans.left_behind(run[:mark], run[:since], dir, @helper_wait)
+      _ -> left_in(run.real || run.dest)
     end
+  end
+
+  # The pid of what any clone into the folder `dir` left at work in it, this MC's or one
+  # from before it restarted.
+  defp left_in(dir),
+    do: Subprocess.Orphans.left_behind({@folder_var, dir}, dir, @helper_wait)
+
+  @doc "The environment entry a git that clones into the folder `dest` is started with, for `still_writing/1`."
+  def folder_env(dest), do: {@folder_var, canonical(dest) || dest}
+
+  @doc """
+  `:ok`, or why nothing may be cloned into the folder `dest` yet: something an earlier
+  clone into it started is still at work there. The folder can be empty all the same, as
+  git empties that of a clone whose fetch failed. Takes up to half a second.
+  """
+  def still_writing(dest) do
+    {_, dir} = folder_env(dest)
+
+    case left_in(dir) do
+      nil -> :ok
+      left -> still_writing_error(left)
+    end
+  end
+
+  defp still_writing_error(left) do
+    {:error,
+     "Something the last clone started may still be writing to this folder (process #{left}). " <>
+       "Retry once it has ended."}
   end
 
   # Answers those waiting on clone `id`, in the order they came. A clone whose
@@ -570,11 +596,7 @@ defmodule HalC2.ProjectClones do
   defp retryable(dest, nil),
     do: empty_folder(dest, "Destination path contains files that are not from the clone.")
 
-  defp retryable(_dest, left) do
-    {:error,
-     "Something the last clone started may still be writing to this folder (process #{left}). " <>
-       "Retry once it has ended."}
-  end
+  defp retryable(_dest, left), do: still_writing_error(left)
 
   defp forget(state, id),
     do: %{state | clones: Map.delete(state.clones, id), runs: Map.delete(state.runs, id)}
@@ -616,32 +638,37 @@ defmodule HalC2.ProjectClones do
   # `git clone --progress`, reporting each stage it prints on stderr, then how it ended.
   # How it ended is git's exit, not the end of its output: a helper git started (ssh,
   # a credential helper, a transport) can hold stderr open after git is gone.
-  # `mark` tells git's own processes from others (`HalC2.Subprocess.signal_group/2`).
-  defp worker(server, id, %{url: url, dest: dest}, {mark, entry}) do
-    command = HalC2.Git.env_prefix() ++ ["git", "clone", "--progress", "--", url, dest]
-
-    result =
-      case Exile.Process.start_link(command,
-             cd: Path.dirname(dest),
-             env: Subprocess.Env.overlay(@git_env ++ [entry]),
-             stderr: :consume
-           ) do
-        {:ok, git} ->
-          group =
-            case Exile.Process.os_pid(git) do
-              {:ok, os_pid} -> Subprocess.program_group(os_pid, mark)
-              _ -> nil
-            end
-
-          send(server, {:clone_git, self(), id, git, group})
-          Exile.Process.close_stdin(git)
-          follow(server, id, {git, group}, reader(git), [], nil)
-
-        {:error, reason} ->
-          {:error, "git could not be started: #{inspect(reason)}"}
-      end
-
+  # The folder is this clone's by now, so nothing else starts to write there once
+  # `still_writing/1` found nothing.
+  defp worker(server, id, clone) do
+    result = with :ok <- still_writing(clone.dest), do: clone(server, id, clone)
     send(server, {:clone_finished, self(), id, result})
+  end
+
+  defp clone(server, id, %{url: url, dest: dest}) do
+    command = HalC2.Git.env_prefix() ++ ["git", "clone", "--progress", "--", url, dest]
+    # `mark` tells git's own processes from others (`HalC2.Subprocess.signal_group/2`).
+    {mark, entry} = Subprocess.Orphans.new_mark()
+
+    case Exile.Process.start_link(command,
+           cd: Path.dirname(dest),
+           env: Subprocess.Env.overlay(@git_env ++ [entry, folder_env(dest)]),
+           stderr: :consume
+         ) do
+      {:ok, git} ->
+        group =
+          case Exile.Process.os_pid(git) do
+            {:ok, os_pid} -> Subprocess.program_group(os_pid, mark)
+            _ -> nil
+          end
+
+        send(server, {:clone_git, self(), id, git, group})
+        Exile.Process.close_stdin(git)
+        follow(server, id, {git, group}, reader(git), [], nil)
+
+      {:error, reason} ->
+        {:error, "git could not be started: #{inspect(reason)}"}
+    end
   end
 
   # A process that owns git's output and passes it on, so the worker can wait on

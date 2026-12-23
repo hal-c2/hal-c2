@@ -417,8 +417,8 @@ defmodule HalC2.ProjectClonesTest do
     test "holds up no cancelled clone when it cannot be read", %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gated_clone(origin, "project-16", origin, dest)
-      mark = :sys.get_state(HalC2.ProjectClones).runs["project-16"].mark
-      {agent, pid} = unreadable([{"HAL_C2_PROGRAM_ID", mark}])
+      real = :sys.get_state(HalC2.ProjectClones).runs["project-16"].real
+      {agent, pid} = unreadable([{"HAL_C2_CLONE_FOLDER", real}])
 
       assert {:ok, %{"applied" => true}} =
                HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
@@ -433,6 +433,79 @@ defmodule HalC2.ProjectClonesTest do
       kill(agent)
     end
 
+    # A fetch that fails has git empty the folder, so nothing in it says a helper is there.
+    test "keeps a new clone out of the folder of a forgotten or deleted project",
+         %{origin: origin, dir: dir} do
+      for {id, forget} <- [
+            {"project-23", fn _ -> restart() end},
+            {"project-24", &(:ok = HalC2.ProjectClones.discard(&1))}
+          ] do
+        dest = Path.join(dir, id)
+        port = CloneGate.listen()
+        on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+        url = CloneGate.transport_url(port, id, origin)
+        assert {:ok, _} = start(id, url, dest)
+        gate = CloneGate.await(id)
+        helper = CloneGate.leave_helper(gate, dest)
+        fail(gate, id)
+        assert File.ls!(dest) == []
+        forget.(id)
+
+        # An agent's clone, and one of a client's that is its project's again.
+        writing = "may still be writing to this folder (process #{helper.pid})"
+        input = %{"remoteUrl" => origin, "destinationPath" => dest}
+        assert {:error, %{"detail" => detail}} = HalC2.SourceControl.clone(input)
+        assert detail =~ writing
+        {:ok, _} = HalC2.ProjectClones.subscribe(self())
+        assert {:ok, %{"projectId" => ^id}} = start("again", origin, dest)
+
+        assert_receive {:hal_c2_project_clones, _,
+                        [%{"projectId" => ^id, "phase" => "failed", "error" => error}]},
+                       10_000
+
+        assert error =~ writing
+        assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => id})
+        assert error =~ writing
+        assert File.ls!(dest) == []
+        CloneGate.order(helper, "write #{dest}/late")
+        assert File.ls!(dest) == ["late"]
+        File.rm!(Path.join(dest, "late"))
+
+        CloneGate.end_helper(helper)
+        assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => id})
+
+        assert_receive {:hal_c2_project_clones, _, [%{"projectId" => ^id, "phase" => "done"}]},
+                       10_000
+
+        :ok = HalC2.ProjectClones.discard(id)
+      end
+    end
+
+    # An agent's clone, or a client's that waits for it (`HalC2.SourceControl.clone/2`).
+    test "keeps the files of an untracked clone that failed", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "untracked")
+      gates(origin)
+      input = %{"remoteUrl" => origin, "destinationPath" => dest}
+      clone = Task.async(fn -> HalC2.SourceControl.clone(input) end)
+      gate = CloneGate.await("untracked")
+      helper = CloneGate.leave_helper(gate, dest)
+      CloneGate.release(gate, "denied")
+
+      assert {:error, _} = Task.await(clone, 20_000)
+      assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.order(helper, "write #{dest}/late")
+
+      assert {:error, %{"detail" => detail}} = HalC2.SourceControl.clone(input)
+      assert detail =~ "may still be writing to this folder (process #{helper.pid})"
+      assert File.exists?(Path.join(dest, "late"))
+      CloneGate.end_helper(helper)
+    end
+
+    defp restart do
+      :ok = stop_supervised(HalC2.ProjectClones)
+      start_supervised!(HalC2.ProjectClones)
+    end
+
     defp fail(gate, id) do
       {:ok, _} = HalC2.ProjectClones.subscribe(self())
       CloneGate.release(gate, "denied")
@@ -442,14 +515,12 @@ defmodule HalC2.ProjectClonesTest do
     end
   end
 
-  # As on macOS, and for a clone from before an upgrade, which has no mark.
-  test "a cancel that cannot look for a helper removes the files", %{origin: origin, dir: dir} do
+  # As on macOS, and for a clone from before an upgrade, which names its folder to nobody.
+  test "a cancel that cannot tell a helper removes the files", %{origin: origin, dir: dir} do
     dest = Path.join(dir, "shop")
-    helper = CloneGate.leave_helper(gated_clone(origin, "project-19", origin, dest), dest)
-
-    :sys.replace_state(HalC2.ProjectClones, fn state ->
-      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since]))
-    end)
+    unnamed = &"env -u HAL_C2_CLONE_FOLDER #{&1}"
+    gate = gated_clone(origin, "project-19", origin, dest, unnamed)
+    helper = CloneGate.leave_helper(gate, dest)
 
     assert {:ok, %{"applied" => true}} =
              HalC2.ProjectClones.cancel(%{"projectId" => "project-19"})
@@ -561,18 +632,7 @@ defmodule HalC2.ProjectClonesTest do
   # Starts cloning `url` into `dest` as project `id`, held at the checkout of
   # README.md (a smudge filter gate, run as `filter.(gate)`); returns the gate.
   defp gated_clone(origin, id, url, dest, filter \\ & &1) do
-    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
-    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
-    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
-    port = CloneGate.listen()
-
-    on_exit(
-      CloneGate.git_config(%{
-        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
-        "filter.gate.required" => "true"
-      })
-    )
-
+    gates(origin, filter)
     File.mkdir_p!(dest)
 
     assert {:ok, _} =
@@ -587,6 +647,22 @@ defmodule HalC2.ProjectClonesTest do
     gate = CloneGate.await(Path.basename(dest))
     assert File.exists?(Path.join(dest, ".git/config"))
     gate
+  end
+
+  # Has every clone of `origin` hold at the checkout of README.md, at a gate named after
+  # its folder.
+  defp gates(origin, filter \\ & &1) do
+    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
+    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
+    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
+    port = CloneGate.listen()
+
+    on_exit(
+      CloneGate.git_config(%{
+        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
+        "filter.gate.required" => "true"
+      })
+    )
   end
 
   describe "taking a clone's files away" do

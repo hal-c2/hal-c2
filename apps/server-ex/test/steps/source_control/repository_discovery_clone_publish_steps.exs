@@ -771,6 +771,55 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     Map.merge(context, %{dest: dest, left: context.clone_id})
   end
 
+  # The same clone once more, this time with a helper left in the folder before it fails.
+  step "a helper that clone's git started still works in the folder", context do
+    %{left: left, dest: dest} = context
+    ExUnit.Callbacks.on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), %{"README.md" => "hi"})
+    url = CloneGate.transport_url(CloneGate.listen(), "left", bare)
+    :ok = HalC2.ProjectClones.discard(left)
+    context = start_clone(context, %{"remoteUrl" => url, "destinationPath" => dest})
+    assert {:ok, %{"projectId" => ^left}} = context.reply
+    gate = CloneGate.await("left")
+    helper = CloneGate.leave_helper(gate, dest)
+    flush_clones()
+    CloneGate.release(gate, "access denied")
+    await_clones(&match?(%{"phase" => "failed"}, clone(&1, left)))
+    assert File.ls!(dest) == []
+    Map.merge(context, %{helper: helper, dest: dest})
+  end
+
+  step "that clone fails before git starts, naming the helper", context do
+    %{left: left, dest: dest, helper: helper} = context
+    assert {:ok, %{"projectId" => ^left}} = context.reply
+    list = await_clones(&match?(%{"phase" => "failed"}, clone(&1, left)))
+
+    assert clone(list, left)["error"] =~
+             "may still be writing to this folder (process #{helper.pid})"
+
+    assert File.ls!(dest) == []
+    context
+  end
+
+  step "the file the helper then writes is kept", context do
+    %{left: left, dest: dest, helper: helper} = context
+    CloneGate.order(helper, "write #{dest}/late")
+    {reply, context} = World.call(context, "projectClone.retry", %{"projectId" => left})
+    assert {:error, _, _} = reply
+    assert File.ls!(dest) == ["late"]
+    context
+  end
+
+  step "the helper has ended and the user retries the clone into the emptied folder", context do
+    %{left: left, dest: dest, helper: helper} = context
+    CloneGate.end_helper(helper)
+    File.rm!(Path.join(dest, "late"))
+    flush_clones()
+    {reply, context} = World.call(context, "projectClone.retry", %{"projectId" => left})
+    assert reply == {:ok, %{"applied" => true}}
+    context
+  end
+
   step "the MC restarted since", context do
     %{context | mc: Mc.restart(context.mc), clients: %{}}
   end

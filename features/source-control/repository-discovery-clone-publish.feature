@@ -801,6 +801,18 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user clones "acme/shop" into "~/code/shop" again
     Then the clone runs for the project the failed clone left
     And no second project is added for that folder
+
+  @mc
+  Scenario: Cloning into a folder waits while something an earlier clone started still works there
+    Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
+    But a helper that clone's git started still works in the folder
+    And the MC restarted since
+    When the user clones "acme/shop" into "~/code/shop" again
+    Then that clone fails before git starts, naming the helper
+    And the file the helper then writes is kept
+    When the helper has ended and the user retries the clone into the emptied folder
+    Then the clone runs for the project the failed clone left
+
   # Upstream #34857: a query string or fragment after ".git" broke repository identity
   # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.
   @mc @priority-low

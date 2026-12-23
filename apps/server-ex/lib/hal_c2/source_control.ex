@@ -725,9 +725,11 @@ defmodule HalC2.SourceControl do
 
   defp clone_into(input, dest, existed?, timeout) do
     with {:ok, url, repository} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest),
          {:ok, _} <-
            HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
              timeout: timeout,
+             env: [HalC2.ProjectClones.folder_env(dest)],
              # git's children (index-pack, remote-https) must be gone before
              # `discard_clone/2` removes what they write into `dest`.
              stop_children: {:clone, dest}
@@ -753,9 +755,11 @@ defmodule HalC2.SourceControl do
   end
 
   # A clone that failed or timed out may leave the folder it made; clean it the
-  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`).
+  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`), and
+  # like that one not while something it started is still at work there.
   defp discard_clone(dest, input) do
-    with {:ok, url, _} <- remote(input) do
+    with {:ok, url, _} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest) do
       HalC2.ProjectClones.remove_checkout(%{
         dest: dest,
         real: HalC2.ProjectClones.canonical(dest),

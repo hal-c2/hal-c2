@@ -83,7 +83,8 @@ are in place. A toast tracks progress and lets you cancel; if the clone fails, r
 toast or from the banner above the composer.
 
 Cancelling removes the files the clone wrote and leaves yours. If something git started is still
-working in the folder, they stay, and you can retry once it has ended.
+working in the folder, they stay, and you can retry, or clone into that folder again, once it has
+ended.
 
 For a local Git repository without a remote, **Publish Repository** creates a hosted repository,
 adds it as `origin`, and pushes your commits. If there are no commits yet, it creates the remote;
