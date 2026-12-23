@@ -147,6 +147,7 @@ SpacePageUpdate 1.0 SpacePageUpdate.qml
 SpaceUpdateDialog 1.0 SpaceUpdateDialog.qml
 SpacePresenter 1.0 SpacePresenter.qml
 SpaceBlock 1.0 SpaceBlock.qml
+ChartPlot 1.0 ChartPlot.qml
 SpaceChart 1.0 SpaceChart.qml
 SpaceSlashMenu 1.0 SpaceSlashMenu.qml
 SpaceBlockImage 1.0 SpaceBlockImage.qml

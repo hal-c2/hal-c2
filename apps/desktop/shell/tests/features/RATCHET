@@ -2968,8 +2968,10 @@ settings/usage.feature: An environment on a newer usage format is left out and t
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
 settings/usage.feature: An hour the clocks repeat says which of the two it is
+settings/usage.feature: Each model shows its share of the cost
 settings/usage.feature: Leaving usage stops following limits
 settings/usage.feature: Limits are pooled per provider with one share per account
+settings/usage.feature: Limits offer no window to pick
 settings/usage.feature: Opening limits checks them at most every five minutes
 settings/usage.feature: Refreshing limits checks them even within five minutes
 settings/usage.feature: Refreshing usage fetches prices and reads it again
@@ -2983,6 +2985,7 @@ settings/usage.feature: Usage of one environment leaves the others out
 settings/usage.feature: Usage remembers the view the user last chose
 settings/usage.feature: Usage that could not be read can be read again
 settings/usage.feature: Without limits to show the page says so
+settings/usage.feature: Without limits to show the page says what will show there, and when
 source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
 source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
 source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation
