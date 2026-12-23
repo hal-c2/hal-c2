@@ -505,6 +505,48 @@ defmodule HalC2.TextGenerationTest do
       refute "mcp_servers.ambient.enabled=false" in argv
     end
 
+    test "a Codex with MCP servers in its launch arguments runs with every server off",
+         %{repo: repo, log: log} do
+      install([:codex])
+      System.put_env("FAKE_CODEX_MCP", ~s([{"name":"docs"},{"name":"my.server"},{"name":"a b"}]))
+      System.put_env("FAKE_CODEX_MCP_CHECK", ~s(["docs","my.server","a b"]))
+
+      on_exit(fn ->
+        System.delete_env("FAKE_CODEX_MCP")
+        System.delete_env("FAKE_CODEX_MCP_CHECK")
+      end)
+
+      # A table, a server of its own, one that turns a configured server on, and the flag
+      # `codex mcp` refuses.
+      for args <- [
+            ~s(-c 'mcp_servers={"my.server"={command="echo",enabled=true}}'),
+            ~s(-c 'mcp_servers.search.command="npx"' -c mcp_servers.search.enabled=true),
+            ~s(--config=mcp_servers.docs.enabled=true),
+            ~s(--strict-config)
+          ] do
+        settings!(%{
+          "textGenerationModelSelection" => %{"instanceId" => "codex", "model" => "gpt-text"},
+          "providers" => %{"codex" => %{"launchArgs" => args}}
+        })
+
+        assert {:ok, %{"title" => "codex title"}} = TextGeneration.thread_title(repo, "Fix it")
+        # It ran in the instance's own home, not the scratch one of a failed listing.
+        refute Map.has_key?(List.last(calls(log))["codexFiles"], "config.toml")
+      end
+    end
+
+    test "Codex exec takes the overrides, the local provider and the profile alone" do
+      args = &HalC2.Codex.Provider.exec_args(OptionParser.split(&1))
+
+      assert args.("--listen stdio:// --oss --local-provider ollama --profile local") ==
+               ~w(--oss --local-provider ollama --profile local)
+
+      assert args.("--local-provider=ollama -p local --analytics-default-enabled -p=x") ==
+               ~w(--local-provider=ollama -p local -p=x)
+
+      assert args.("--profile --oss -c a=b --strict-config") == ~w(--oss -c a=b --strict-config)
+    end
+
     test "a connected ChatGPT account whose MCP servers cannot be listed keeps its own login",
          %{repo: repo, log: log, tmp_dir: dir} do
       install([:codex])

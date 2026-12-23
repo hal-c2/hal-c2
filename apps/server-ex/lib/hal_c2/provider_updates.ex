@@ -6,8 +6,8 @@ defmodule HalC2.ProviderUpdates do
   The latest version is what npm on the MC's PATH says, which follows the machine's
   registry setup (the public registry's without npm); for a global npm install it is
   the release `npm outdated` says npm would install, so a `min-release-age` is
-  honoured, and an npm that cannot say leaves it unknown — or, for a Claude install from
-  Claude's own installer, the newest its release channel offers — read in the
+  honoured, and an npm that cannot say leaves it unknown — or, for a Claude or Codex from
+  its own installer, the newest its release channel offers — read in the
   background at most hourly unless the user turned off
   `enableProviderUpdateChecks`; providers are re-announced when it arrives.
   The update runs whatever installed
@@ -120,7 +120,7 @@ defmodule HalC2.ProviderUpdates do
   # that cask would install, read from its own brew. Everything else follows
   # the npm registry (for Grok, `@xai-official/grok`, what `grok update` installs).
   defp latest_for("claudeAgent", _path, [_executable, "update"], instance),
-    do: channel_latest(claude_channel(instance))
+    do: channel_latest({:claude_channel, claude_channel(instance)})
 
   defp latest_for("grok", path, _update, _instance) when is_binary(path), do: grok_latest(path)
 
@@ -129,11 +129,14 @@ defmodule HalC2.ProviderUpdates do
     if chocolatey?(path), do: choco_latest(), else: latest("claudeAgent", nil)
   end
 
-  # The MC's managed Codex follows the release the MC pins, and updates itself to it.
+  # The MC's managed Codex follows the release the MC pins, and updates itself to it. One
+  # from Codex's own installer follows that installer's channel, which can be behind npm.
   defp latest_for("codex", path, update, _instance) when is_binary(path) do
-    if HalC2.Codex.Installation.managed?(path),
-      do: HalC2.Codex.Installation.release()[:version],
-      else: latest("codex", update)
+    cond do
+      HalC2.Codex.Installation.managed?(path) -> HalC2.Codex.Installation.release()[:version]
+      standalone_codex?(path) -> channel_latest({:codex_channel, "latest"})
+      true -> latest("codex", update)
+    end
   end
 
   defp latest_for(driver, _path, update, _instance), do: latest(driver, update)
@@ -141,7 +144,7 @@ defmodule HalC2.ProviderUpdates do
   # The release `latest_for/4` names, read now rather than from the hour's cache; nil
   # when its source does not answer.
   defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
-    do: read_channel(claude_channel(instance))
+    do: read_channel({:claude_channel, claude_channel(instance)})
 
   defp reread_latest("grok", path, update, _instance) when is_binary(path) do
     real = real_path(path)
@@ -154,12 +157,18 @@ defmodule HalC2.ProviderUpdates do
   end
 
   defp reread_latest("codex", path, update, _instance) when is_binary(path) do
-    if HalC2.Codex.Installation.managed?(path),
-      do: HalC2.Codex.Installation.release()[:version],
-      else: read_latest("codex", update)
+    cond do
+      HalC2.Codex.Installation.managed?(path) -> HalC2.Codex.Installation.release()[:version]
+      standalone_codex?(path) -> read_channel({:codex_channel, "latest"})
+      true -> read_latest("codex", update)
+    end
   end
 
   defp reread_latest(driver, _path, update, _instance), do: read_latest(driver, update)
+
+  # Codex's own installer (its `install.sh`) keeps its releases in the Codex home, under
+  # `packages/standalone`, and links `codex` to the current one.
+  defp standalone_codex?(path), do: String.contains?(real_path(path), "/packages/standalone/")
 
   # The channel a native Claude install follows, from the `autoUpdatesChannel`
   # of the instance's Claude settings; `latest` when it does not say. Only that
@@ -178,11 +187,11 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # The newest version the channel offers, as last read; a channel that does not
-  # answer (or answers with something unreadable) leaves it unknown rather than
-  # falling back to npm's releases.
-  defp channel_latest(channel) do
-    case :persistent_term.get({__MODULE__, :claude_channel, channel}, nil) do
+  # The newest version a channel (`{:claude_channel | :codex_channel, name}`) offers, as
+  # last read; one that does not answer (or answers with something unreadable) leaves it
+  # unknown rather than falling back to npm's releases.
+  defp channel_latest({provider, name} = channel) do
+    case :persistent_term.get({__MODULE__, provider, name}, nil) do
       {version, read_at} ->
         if System.monotonic_time(:millisecond) - read_at > @ttl, do: refresh_channel(channel)
         version
@@ -193,8 +202,8 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp refresh_channel(channel) do
-    key = {__MODULE__, :claude_channel, channel, :reading}
+  defp refresh_channel({provider, name} = channel) do
+    key = {__MODULE__, provider, name, :reading}
 
     if Application.get_env(:hal_c2, :provider_update_checks, true) &&
          :persistent_term.get(key, false) == false do
@@ -210,29 +219,46 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # Reads the channel now and keeps what it found; answers it, or nil.
-  defp read_channel(channel) do
-    if version = channel_version(channel) do
-      HalC2.PersistentTerm.put(
-        {__MODULE__, :claude_channel, channel},
-        {version, System.monotonic_time(:millisecond)}
+  # Reads the channel now and keeps what it found; answers it, or nil when the read found
+  # nothing (which keeps what an earlier read found, and when this one tried).
+  defp read_channel({provider, name} = channel) do
+    key = {__MODULE__, provider, name}
+    now = System.monotonic_time(:millisecond)
+    version = channel_version(channel)
+    {last, _} = :persistent_term.get(key, {nil, now})
+    HalC2.PersistentTerm.put(key, {version || last, now})
+    version
+  end
+
+  # Claude's channel file is the version it currently offers, as plain text; Codex's is
+  # the release it offers, as GitHub describes one (`:codex_channels_url` stands in for
+  # its host in tests).
+  defp channel_version({:claude_channel, name}) do
+    with body when is_binary(body) <-
+           get_channel(~c"https://downloads.claude.ai/claude-code-releases/#{name}"),
+         do: parse_channel_version(body)
+  end
+
+  defp channel_version({:codex_channel, name}) do
+    base =
+      Application.get_env(
+        :hal_c2,
+        :codex_channels_url,
+        "https://releases.openai.com/codex/channels"
       )
 
+    with body when is_binary(body) <- get_channel(~c"#{base}/#{name}"),
+         {:ok, %{"tag_name" => "rust-v" <> version}} <- JSON.decode(body),
+         true <- version =~ ~r/\A\d+\.\d+\.\d+\z/ do
       version
+    else
+      _ -> nil
     end
   end
 
-  # The channel file is the version it currently offers, as plain text.
-  defp channel_version(channel) do
-    url = ~c"https://downloads.claude.ai/claude-code-releases/#{channel}"
-
-    case :httpc.request(
-           :get,
-           {url, []},
-           [timeout: 4_000, ssl: :httpc.ssl_verify_host_options(true)],
-           body_format: :binary
-         ) do
-      {:ok, {{_, 200, _}, _, body}} -> parse_channel_version(body)
+  defp get_channel(url) do
+    case :httpc.request(:get, {url, []}, [timeout: 4_000] ++ ssl(url), body_format: :binary) do
+      {:ok, {{_, 200, _}, _, body}} -> body
       _ -> nil
     end
   rescue

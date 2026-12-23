@@ -192,6 +192,8 @@ defmodule HalC2.Application do
       HalC2.DesktopUpdate,
       HalC2.BackgroundPolicy,
       HalC2.EnvironmentThemes,
+      # Before the checks at boot, so a login that changes under one is seen to.
+      HalC2.Codex.LoginWatch,
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,

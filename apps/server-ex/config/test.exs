@@ -68,6 +68,10 @@ config :hal_c2, fj_keys_paths: []
 # `HalC2.ModelRefresh` with their own interval.
 config :hal_c2, model_refresh_ms: false
 
+# Codex's login files are not looked at on a clock either; tests that need it start
+# `HalC2.Codex.LoginWatch` with their own interval.
+config :hal_c2, codex_login_check_ms: false
+
 # The cluster process never gossips on its own clock; tests that need it send it
 # `:gossip`.
 config :hal_c2, cluster_gossip: :timer.hours(24)
