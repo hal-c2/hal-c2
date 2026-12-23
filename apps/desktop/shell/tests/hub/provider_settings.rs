@@ -162,6 +162,26 @@ fn pending_respond(hub: &Hub) -> usize {
         .count()
 }
 
+// ---- The CLI that runs -----------------------------------------------------
+
+#[test]
+fn a_provider_names_the_cli_it_runs() {
+    let mut codex = provider("codex", "codex");
+    codex["binary"] =
+        json!({"path": "/usr/bin/codex", "skipped": "/opt/codex: gone. Using /usr/bin/codex."});
+    let (hub, _dir) = opened(
+        json!({}),
+        vec![codex, provider("claudeAgent", "claudeAgent")],
+        true,
+    );
+    assert_eq!(
+        card(&hub, "codex")["binary"],
+        "Runs /usr/bin/codex\n/opt/codex: gone. Using /usr/bin/codex."
+    );
+    // An older MC names none.
+    assert_eq!(card(&hub, "claudeAgent")["binary"], "");
+}
+
 // ---- Environments ----------------------------------------------------------
 
 #[test]
@@ -245,7 +265,7 @@ fn the_panel_says_when_providers_were_last_checked() {
     assert_eq!(page(&hub)["refreshing"], true);
     assert_eq!(
         last(&hub, "env-1", "server.refreshProviders"),
-        json!({"refreshModels": true})
+        json!({"refreshModels": true, "reloadSecrets": true})
     );
     answer(
         &hub,

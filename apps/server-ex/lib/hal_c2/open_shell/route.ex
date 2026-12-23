@@ -221,15 +221,15 @@ defmodule HalC2.OpenShell.Route do
   # here (`reachable/2`), so only the key is.
   defp keyless(_driver, upstream_key, %{runtime: "docker"}),
     do:
-      "Set #{upstream_key} in this provider's environment in Settings → Providers. A review through CLIProxyAPI needs OpenShell on Podman."
+      "Set #{upstream_key} in this provider's environment in Settings › Providers. A review through CLIProxyAPI needs OpenShell on Podman."
 
   defp keyless(_driver, upstream_key, %{proxied: proxied}) when is_binary(proxied),
     do:
-      "Pick #{proxied} as the review agent in Settings → Code review, or set #{upstream_key} in this provider's environment in Settings → Providers."
+      "Pick #{proxied} as the review agent in Settings › Code review, or set #{upstream_key} in this provider's environment in Settings › Providers."
 
   defp keyless(driver, upstream_key, _instance),
     do:
-      "Set #{upstream_key} in this provider's environment in Settings → Providers, or review on #{name(driver)} via CLIProxyAPI, which the CLIProxyAPI plugin adds."
+      "Set #{upstream_key} in this provider's environment in Settings › Providers, or review on #{name(driver)} via CLIProxyAPI, which the CLIProxyAPI plugin adds."
 
   defp key(nil, _proxy, message), do: {:error, message.()}
   defp key(key, proxy, _message), do: {:ok, %{key: key, proxy: proxy}}

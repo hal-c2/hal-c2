@@ -99,13 +99,83 @@ Rectangle {
         wrapMode: Text.Wrap
     }
 
+    // Where a sensitive value comes from: held here, or read from one of the
+    // environment's secret providers. `secret` is the stored reference
+    // ({provider, reference} | null); `commit(source)` runs with a complete
+    // one, or null to hold a value again. The reference shows while a
+    // provider is picked.
+    component SecretSource: RowLayout {
+        id: source
+
+        required property var secret
+        property string label: ""
+        // The provider picked, before its reference is typed too.
+        property string picked: secret ? secret.provider : ""
+        readonly property bool sourcing: picked !== ""
+        readonly property var providers: {
+            const listed = page.model?.secretProviders ?? [];
+            const stored = source.secret ? source.secret.provider : "";
+            const known = stored === "" || listed.some(provider => provider.id === stored);
+            return [{ id: "", label: qsTr("Value") }].concat(listed, known ? [] : [{ id: stored, label: stored }]);
+        }
+        signal commit(var secret)
+
+        function send(reference) {
+            if (source.picked === "")
+                return;
+            const trimmed = reference.trim();
+            if (trimmed.length > 0 && (!source.secret || source.secret.provider !== source.picked || source.secret.reference !== trimmed))
+                source.commit({ provider: source.picked, reference: trimmed });
+        }
+
+        objectName: "secretSource"
+        visible: providers.length > 1 || secret !== null
+        spacing: Theme.space.sm
+        onSecretChanged: picked = secret ? secret.provider : ""
+
+        ShellComboBox {
+            objectName: "secretProvider"
+            outline: true
+            model: source.providers
+            textRole: "label"
+            valueRole: "id"
+            currentIndex: Math.max(0, indexOfValue(source.picked))
+            Accessible.name: qsTr("Where %1 comes from").arg(source.label)
+            onActivated: {
+                source.picked = currentValue;
+                if (currentValue === "") {
+                    if (source.secret !== null)
+                        source.commit(null);
+                } else {
+                    source.send(reference.text);
+                }
+            }
+        }
+
+        ShellTextField {
+            id: reference
+
+            objectName: "secretReference"
+            Layout.fillWidth: true
+            visible: source.sourcing
+            text: source.secret ? source.secret.reference : ""
+            placeholderText: "op://vault/item/field"
+            font.family: "monospace"
+            Accessible.name: qsTr("Secret reference for %1").arg(source.label)
+            onEditingFinished: source.send(text)
+        }
+    }
+
     // A driver setting: a text or secret input, or a choice. `commit(value)`
-    // runs when the user settles on a value.
+    // runs when the user settles on a value; a secret one that `sourced`
+    // can come from a secret provider instead (`commitSecret`).
     component ConfigField: Item {
         id: configField
 
         required property var field
+        property bool sourced: false
         signal commit(string value)
+        signal commitSecret(var secret)
 
         objectName: "field_" + field.key
         Layout.fillWidth: true
@@ -125,10 +195,20 @@ Rectangle {
                 font.weight: Font.Medium
             }
 
+            SecretSource {
+                id: fieldSource
+
+                Layout.fillWidth: true
+                visible: configField.sourced && configField.field.control === "password" && (providers.length > 1 || secret !== null)
+                secret: configField.field.secret ?? null
+                label: configField.field.label
+                onCommit: secret => configField.commitSecret(secret)
+            }
+
             ShellTextField {
                 objectName: "input"
                 Layout.fillWidth: true
-                visible: configField.field.control !== "select"
+                visible: configField.field.control !== "select" && !(fieldSource.visible && fieldSource.sourcing)
                 text: configField.field.value
                 placeholderText: configField.field.placeholder
                 echoMode: configField.field.control === "password" ? TextInput.Password : TextInput.Normal
@@ -870,6 +950,12 @@ Rectangle {
                 text: card.provider.detail
             }
 
+            Note {
+                objectName: "binary"
+                visible: text.length > 0
+                text: card.provider.binary ?? ""
+            }
+
             // The account email, scrambled until the user asks.
             RedactedText {
                 objectName: "email"
@@ -1215,7 +1301,9 @@ Rectangle {
                     delegate: ConfigField {
                         required property var modelData
                         field: modelData
+                        sourced: true
                         onCommit: value => page.act("field", card.provider, { key: modelData.key, value: value })
+                        onCommitSecret: secret => page.act("field", card.provider, { key: modelData.key, secret: secret })
                     }
                 }
 
@@ -1323,9 +1411,20 @@ Rectangle {
                             onEditingFinished: if (text !== variableRow.modelData.name) page.act("variable", card.provider, { index: variableRow.index, name: text })
                         }
 
+                        SecretSource {
+                            id: variableSource
+
+                            Layout.fillWidth: sourcing
+                            visible: variableRow.modelData.sensitive && (providers.length > 1 || secret !== null)
+                            secret: variableRow.modelData.secret ?? null
+                            label: variableRow.modelData.name
+                            onCommit: secret => page.act("variable", card.provider, { index: variableRow.index, secret: secret })
+                        }
+
                         ShellTextField {
                             objectName: "variableValue"
                             Layout.fillWidth: true
+                            visible: !(variableSource.visible && variableSource.sourcing)
                             text: variableRow.modelData.value
                             placeholderText: variableRow.modelData.placeholder
                             echoMode: variableRow.modelData.sensitive ? TextInput.Password : TextInput.Normal
@@ -1335,6 +1434,8 @@ Rectangle {
 
                         ShellButton {
                             objectName: "sensitive"
+                            // A value read from a secret provider is always sensitive.
+                            enabled: variableRow.modelData.secret === null || variableRow.modelData.secret === undefined
                             subtle: true
                             iconName: variableRow.modelData.sensitive ? "lock" : "lock-open"
                             Accessible.name: variableRow.modelData.sensitive ? qsTr("Mark as not sensitive") : qsTr("Mark as sensitive")

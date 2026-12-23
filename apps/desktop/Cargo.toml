@@ -16,32 +16,32 @@ publish = false
 # rev and both patch tables can be removed). For a local checkout, override
 # `[patch."https://www.github.com/hal-c2/ljos-ui"]` in a gitignored
 # `.cargo/config.toml` rather than editing these lines.
-ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1", default-features = false }
-ljos_quick3d = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_secrets = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9", default-features = false }
+ljos_quick3d = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_secrets = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # The side streams' own inbox where no ljos::Setup runs them (`--render`, the
 # tests): streams::Pump. Ljós's facade hands out a Setup's streams only.
-ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_runtime = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # `--audit`: Ljós's design audit (`ljos audit`) of the shell as it shows,
 # which needs HalC2.Shell's native types the plain `ljos` command lacks.
-ljos_audit = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_audit = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # The tests' host of the shell's windows (tests/features/user_shell.rs): the
 # user's files laid over the app's, as `App::user_qml` lays them, and the
 # roots an app puts in a window.
-ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_dev = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_quick = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # The host of the shell's `Window` where no platform window shows it
 # (`--render`, the tests), and the windows there are.
-ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # Qt.labs.lottieqt (the dashboard example's cat), registered by
 # hal_c2_shell::register.
-ljos_lottie = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_lottie = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 # Ljos.Charts: native charts registered by hal_c2_shell::register.
-ljos_charts = { git = "https://github.com/hal-c2/ljos-charts", rev = "581da0e243e0f9535956535bd7cd68ee39e86d1b" }
+ljos_charts = { git = "https://github.com/hal-c2/ljos-charts", rev = "30c7f59afd2cad4ba173e23d25f7e4f07a84398e" }
 # Ljós's runtime as one shared library (the shell's `dylib` feature), at the
 # same commit as `ljos`: its build script reads that whole checkout.
-ljos_dylib = { git = "https://github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1", default-features = false }
+ljos_dylib = { git = "https://github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9", default-features = false }
 hal_c2_mc = { path = "mc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -51,17 +51,17 @@ serde_json = "1"
 # exists. Cargo forbids patching a git URL to the same canonical URL
 # (rust-lang/cargo#5478), so we redirect through www.github.com.
 [patch."https://github.com/hal-c2/ljos-ui"]
-ljos = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_quick3d = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_webengine = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_secrets = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_runtime = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_audit = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_dev = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_quick = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_controls = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_lottie = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
-ljos_dylib = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_quick3d = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_webengine = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_secrets = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_runtime = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_audit = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_dev = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_quick = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_controls = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_lottie = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
+ljos_dylib = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "6ada357e38018de76e0abeff62c54b771308cbb9" }
 
 
 # Line tables only: a panic's backtrace still names each frame's file and
@@ -69,6 +69,14 @@ ljos_dylib = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6
 # its own copy of Ljós, 1.5 GB or more.
 [profile.dev]
 debug = "line-tables-only"
+
+# The dependencies, Ljós and its QuickJS among them, optimized: a test opens
+# the whole shell, which at opt-level 0 takes seconds of loading and
+# compiling QML before it asserts anything (#3489). The shell's own crates
+# keep the dev profile, so an edit still rebuilds fast. `apps/desktop` and
+# `apps/mobile` set the same, for they share a target directory in CI.
+[profile.dev.package."*"]
+opt-level = 1
 
 [profile.release]
 codegen-units = 1

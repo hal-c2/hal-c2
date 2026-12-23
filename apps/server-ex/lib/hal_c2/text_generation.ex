@@ -1512,7 +1512,10 @@ defmodule HalC2.TextGeneration do
             input: if(input == "", do: [], else: [input]),
             stderr: :consume,
             ignore_epipe: true,
-            env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
+            env:
+              [command | args]
+              |> HalC2.ProviderCli.env(Enum.to_list(opts[:env] || []))
+              |> HalC2.Subprocess.Env.overlay()
           )
           |> Enum.reduce({[], [], nil}, fn
             {:stdout, data}, {out, err, status} -> {[out, data], err, status}
@@ -1564,8 +1567,14 @@ defmodule HalC2.TextGeneration do
     |> String.slice(-500, 500)
   end
 
-  # The CLI an instance writes text with: its binary path in settings, else the one on PATH.
-  defp claude_command(instance), do: cli(instance, :text_claude_command, "claude")
+  # The CLI an instance writes text with: its binary path in settings, else the installed
+  # one that runs (`HalC2.ProviderCli`).
+  defp claude_command(instance) do
+    command = [Application.get_env(:hal_c2, :text_claude_command, "claude")]
+
+    hd(HalC2.ProviderCli.command(instance, HalC2.Settings.instance_command(instance, command)))
+  end
+
   @doc false
   def codex_command(instance),
     do:
@@ -1574,10 +1583,6 @@ defmodule HalC2.TextGeneration do
           Application.get_env(:hal_c2, :text_codex_command, "codex")
         ])
       )
-
-  defp cli(instance, key, default),
-    do:
-      hd(HalC2.Settings.instance_command(instance, [Application.get_env(:hal_c2, key, default)]))
 
   # --- linked pull requests and issues -----------------------------------------------
 

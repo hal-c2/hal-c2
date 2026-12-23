@@ -175,26 +175,36 @@ Rectangle {
         font.weight: Font.Medium
     }
 
-    component Fact: RowLayout {
+    component Fact: Item {
+        id: fact
+
         property string icon
         property string value
         property color tint: root.foreground
 
         Layout.fillWidth: true
+        implicitWidth: factRow.implicitWidth
+        implicitHeight: factRow.implicitHeight
         visible: value.length > 0
-        spacing: 8
 
-        ShellIcon {
-            name: parent.icon
-            size: 14
-            color: root.muted
-        }
-        Text {
-            Layout.fillWidth: true
-            text: parent.value
-            elide: Text.ElideMiddle
-            color: parent.tint
-            font.pixelSize: Theme.type.meta.size
+        RowLayout {
+            id: factRow
+
+            anchors.fill: parent
+            spacing: 8
+
+            ShellIcon {
+                name: fact.icon
+                size: 14
+                color: root.muted
+            }
+            Text {
+                Layout.fillWidth: true
+                text: fact.value
+                elide: Text.ElideMiddle
+                color: fact.tint
+                font.pixelSize: Theme.type.meta.size
+            }
         }
     }
 

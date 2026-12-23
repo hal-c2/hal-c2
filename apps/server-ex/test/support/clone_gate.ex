@@ -79,7 +79,7 @@ defmodule HalC2.Test.CloneGate do
 
   @doc """
   Has gate `socket` outlive the git it holds, as a helper git started that has not
-  exited: once git is killed the gate holds git's exit report back until
+  exited: once git is killed the gate says so (`await_gone/2`) and runs on until
   `let_go/1`.
   """
   def hold(socket), do: :ok = :gen_tcp.send(socket, "hold\n")
@@ -88,7 +88,7 @@ defmodule HalC2.Test.CloneGate do
   def await_gone(socket, timeout \\ 10_000),
     do: {:ok, "gone\n"} = :gen_tcp.recv(socket, 0, timeout)
 
-  @doc "Lets a held gate end, and with it git's exit be reported."
+  @doc "Lets a held gate end."
   def let_go(socket), do: :gen_tcp.close(socket)
 
   @doc """

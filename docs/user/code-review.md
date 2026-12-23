@@ -18,7 +18,7 @@ as published.
 ## Start
 
 1. Put the `code-review` folder in the MC's `plugins` folder, click **Look for
-   plugins** in **Settings → Plugins** and turn it on there. It asks to read and comment on pull requests, start
+   plugins** in **Settings › Plugins** and turn it on there. It asks to read and comment on pull requests, start
    threads and give the agent a tool to report with.
 2. Sign in on the MC's machine: to GitHub with `gh auth login`, or to a Forgejo
    (or Gitea) server with `fj auth login` or `tea login add`. Reviews use that
@@ -136,6 +136,10 @@ it fails with the provider's last error, and **Retry** or a new push starts the
 count over. Three failed runs in a row pause the reviews for a few minutes,
 whatever failed them.
 
+A review that fails because the host does not serve the pull request's head
+commit is tried again on its own, at most once every time HAL-C2 is set to look
+for pull requests, and an approval you gave that commit stays.
+
 In a repository that publishes automatically, a review the host would not post
 because of its own rate limit is posted again at the first look for pull
 requests that the limit lets through. A review you publish yourself is not
@@ -144,13 +148,13 @@ retried: publish it again once the limit resets.
 ## Reviews in a sandbox
 
 Every review runs in a sandbox. A sandbox needs [OpenShell on the MC](openshell.md),
-which **Settings → Review sandboxes** installs, and its agent must be Claude or Codex
+which **Settings › Review sandboxes** installs, and its agent must be Claude or Codex
 with an API key, or **Claude via CLIProxyAPI** or **Codex via CLIProxyAPI** from the
 [CLIProxyAPI plugin](plugins.md#cliproxyapi). Any other agent, a provider that sends
 its agent to a base URL of its own, or an MC without OpenShell fails the review and
 says what to set up. A review never falls back to running on your machine. A sign-in
 to Claude or Codex on this machine does not reach the sandbox, so an agent signed in
-without an API key fails its reviews too: **Settings → Code review** says so when you
+without an API key fails its reviews too: **Settings › Code review** says so when you
 pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
 **Review trusted pull requests on this machine** opts out for the pull requests
@@ -288,7 +292,7 @@ When a review is done — reported, published or failed — its thread is settle
 so finished reviews leave your active list on their own. Unsettle one to bring
 it back; writing in it brings it back too. Settled reviews stay off the
 **Settled** shelf so they do not bury your own threads; search and the Reviews
-page still find them. Turn on **Show plugin threads in Settled** in Settings →
+page still find them. Turn on **Show plugin threads in Settled** in Settings ›
 General (or from the command palette in the terminal client) to list them there.
 
 A review thread stays on the machine that ran the review. The agent works in a

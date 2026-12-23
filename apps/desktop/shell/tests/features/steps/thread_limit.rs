@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::settings::save_elsewhere;
 use super::stream::{iso, timeline_object};
 use super::thread_menu::{id_in, key_of, project_thread_commands, section_of, update_row};
+use crate::brick::{self, Brick};
 use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::stream::{describe, role, row_count};
@@ -48,6 +49,8 @@ fn extension(mc: &mut FakeMc) {
         let mut recovery = update.clone();
         recovery["autoResume"] = json!(choice("autoResume"));
         recovery["snooze"] = json!(choice("snooze"));
+        // The agent the choice was made for; switching agents ends it.
+        recovery["instanceId"] = row["modelSelection"]["instanceId"].clone();
         if recovery["snooze"] == json!(true) {
             row["snoozedUntil"] = recovery["resetAt"].clone();
             row["snoozedAt"] = json!("2026-09-23T10:00:00Z");
@@ -123,6 +126,45 @@ fn banner(world: &World) -> Value {
     world.state("limitRecovery")
 }
 
+/// The open thread's limit banner as drawn.
+fn banner_view(world: &mut World) -> Outcome<Brick> {
+    if world.part::<brick::Shown>().0.is_none() {
+        Brick::show(
+            world,
+            "import QtQuick\nimport HalC2.Bricks\nLimitRecoveryBanner { width: 820 }\n",
+            820.0,
+            120.0,
+        )?;
+    }
+    brick::shown(world)
+}
+
+/// The banner's resume control: its text, after waiting for it to read `label`.
+fn resume_control(world: &mut World, label: &str) -> Outcome<Brick> {
+    let view = banner_view(world)?;
+    world.wait_for_with(
+        |w| {
+            view.find_visible(w, "limitRecoveryResume")
+                .ok()
+                .flatten()
+                .is_some_and(|button| view.text_of(w, button, "text") == label)
+        },
+        |w| {
+            format!(
+                "\"{label}\" on the limit banner; it is {}",
+                show(&banner(w))
+            )
+        },
+    )?;
+    Ok(view)
+}
+
+/// The MC's stored choice for `title`'s limit.
+fn stored_choice(world: &mut World, title: &str) -> Outcome<Value> {
+    let key = key_of(world, title)?;
+    Ok(world.mc.threads[id_in(&key)]["limitRecovery"].clone())
+}
+
 fn wait_section(world: &mut World, title: &str, section: &str) -> Outcome {
     let key = key_of(world, title)?;
     world.wait_for_with(
@@ -181,6 +223,77 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
+        &format!(
+            "the user stopped {Q} after it stopped on a usage limit that resets at (\\d+):(\\d+)"
+        ),
+        |world, c, _| {
+            project_thread_commands(world);
+            let reset = iso(today(
+                world,
+                c[1].parse().unwrap_or(0),
+                c[2].parse().unwrap_or(0),
+            ));
+            // Stopping it ended any resume: nothing is scheduled.
+            stop(world, &c[0], &reset)?;
+            view(world, &c[0])
+        },
+    );
+    steps.step("the user chooses to resume at the reset", |world, _, _| {
+        let view = resume_control(world, "Resume at reset")?;
+        view.click(world, "limitRecoveryResume")?;
+        world.sync()
+    });
+    steps.step(
+        &format!("{Q} continues on its own at (\\d+):(\\d+)"),
+        |world, c, _| {
+            let reset = iso(today(
+                world,
+                c[1].parse().unwrap_or(0),
+                c[2].parse().unwrap_or(0),
+            ));
+            // The banner says so, and the MC holds the choice for this run and reset.
+            resume_control(world, "Cancel auto-resume")?;
+            let held = stored_choice(world, &c[0])?;
+            expect!(
+                held["autoResume"] == json!(true)
+                    && held["runId"] == json!("r1")
+                    && held["resetAt"] == json!(reset),
+                "the MC holds {}",
+                show(&held)
+            );
+            expect!(
+                banner(world)["scheduled"] == json!(true),
+                "the banner is {}",
+                show(&banner(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user chose to resume at the reset", |world, _, _| {
+        let view = resume_control(world, "Resume at reset")?;
+        view.click(world, "limitRecoveryResume")?;
+        resume_control(world, "Cancel auto-resume")?;
+        Ok(())
+    });
+    steps.step("the user cancels the scheduled resume", |world, _, _| {
+        let view = resume_control(world, "Cancel auto-resume")?;
+        view.click(world, "limitRecoveryResume")?;
+        world.sync()
+    });
+    steps.step(
+        &format!("{Q} does not continue at (\\d+):(\\d+)"),
+        |world, c, _| {
+            resume_control(world, "Resume at reset")?;
+            let held = stored_choice(world, &c[0])?;
+            expect!(
+                held["autoResume"] == json!(false) && held["runId"] == json!("r1"),
+                "the MC holds {}",
+                show(&held)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
         &format!("the agent stopped {Q} on a limit without saying when it resets"),
         |world, c, _| {
             project_thread_commands(world);
@@ -191,13 +304,28 @@ pub fn register(steps: &mut Steps) {
         &format!("the user snoozes {Q} until the reset"),
         |world, c, _| {
             view(world, &c[0])?;
-            let banner = banner(world);
+            let shown = banner(world);
             expect!(
-                banner["canSchedule"] == json!(true) && banner["canSnooze"] == json!(true),
+                shown["canSchedule"] == json!(true) && shown["canSnooze"] == json!(true),
                 "the banner is {}",
-                show(&banner)
+                show(&shown)
             );
-            world.dispatch("limitRecovery.snooze", json!({}))
+            let view = banner_view(world)?;
+            world.wait_for_with(
+                |w| {
+                    view.find_visible(w, "limitRecoverySnooze")
+                        .ok()
+                        .is_some_and(|button| button.is_some())
+                },
+                |w| {
+                    format!(
+                        "the snooze control on the limit banner; it is {}",
+                        show(&banner(w))
+                    )
+                },
+            )?;
+            view.click(world, "limitRecoverySnooze")?;
+            world.sync()
         },
     );
     steps.step(

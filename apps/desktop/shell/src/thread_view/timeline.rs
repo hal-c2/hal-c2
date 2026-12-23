@@ -32,7 +32,7 @@ use serde_json::json;
 
 use super::cache::{self, Cursor, ThreadCache};
 use super::command_label;
-use super::file_render::extension_of;
+use super::file_render::{extension_of, grouped};
 use super::summary::{self, Obj, as_object, flag, object, text};
 use super::time::{self, Clock};
 use crate::composer_model;
@@ -1339,8 +1339,10 @@ impl Timeline {
     /// How full the thread's context window is, from the latest report
     /// of its provider threads (desktop-qt's
     /// TimelineModel::contextWindow): {usedTokens, maxTokens, percent,
-    /// percentLabel, reading, nearlyFull, processed, cost}; empty while
-    /// no provider has reported.
+    /// percentLabel, reading, nearlyFull, processed, cost, compactsAt};
+    /// empty while no provider has reported. `compactsAt` says where the
+    /// provider compacts by itself (its report's autoCompactThreshold, as
+    /// the web's ContextWindowMeter does), empty when it did not say.
     pub fn context_window(&self) -> Obj {
         let mut usage: Option<&Obj> = None;
         let mut latest = String::new();
@@ -1428,6 +1430,18 @@ impl Timeline {
             }),
         );
         window.insert("cost".into(), Json::from(cost.as_str()));
+        let threshold = number(usage, "autoCompactThreshold");
+        window.insert(
+            "compactsAt".into(),
+            Json::from(if threshold > 0.0 {
+                format!(
+                    "Compacts automatically at {} tokens.",
+                    grouped(threshold.round() as i64)
+                )
+            } else {
+                String::new()
+            }),
+        );
         window
     }
 
@@ -3871,9 +3885,14 @@ impl Timeline {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                // Answered: what the user said.
+                // Answered: what the user said, and what they told the agent
+                // when they declined an approval.
                 if !approval && let Some(Json::Object(answer)) = item.get("questionAnswer") {
                     entry.insert("preview".into(), Json::from(answer_preview(answer)));
+                }
+                let reply = text(item, "feedback").trim();
+                if approval && !reply.is_empty() {
+                    entry.insert("preview".into(), Json::from(format!("You said: {reply}")));
                 }
                 let request = self.entity("runtime-request", text(item, "requestId"));
                 if text(request, "decision") == "decline" {

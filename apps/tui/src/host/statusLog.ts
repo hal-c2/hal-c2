@@ -1,5 +1,6 @@
 import type { PropertyMap } from "opentui-qml";
 
+import { oneLine } from "../format.ts";
 import type { StatusKind } from "../store.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { PickRequest } from "./composerState.ts";
@@ -24,8 +25,9 @@ export const STATUS_HISTORY_LIMIT = 50;
  * would be gone before it was read. This keeps the latest error pinned until
  * the user acknowledges it (`status.dismiss`: clicking it, the palette, or
  * opening the history) or a newer error replaces it, and keeps the last
- * `STATUS_HISTORY_LIMIT` errors for the palette's "Show status history", where
- * choosing one copies it whole (the line and the picker both cut a long one).
+ * `STATUS_HISTORY_LIMIT` errors for the palette's "Show status history", which
+ * shows the highlighted one whole under the list (the line and the list both cut
+ * a long one) and copies the one chosen.
  * Messages that follow an error show beside it (statusState.ts).
  */
 export function createStatusLog(ctx: {
@@ -110,7 +112,8 @@ export function createStatusLog(ctx: {
       ctx.pick({
         title: "Status history",
         options: shown.map((entry, index) => ({
-          label: entry.text,
+          label: oneLine(entry.text),
+          detail: entry.text,
           description: new Date(entry.at).toLocaleTimeString(),
           value: String(index),
         })),

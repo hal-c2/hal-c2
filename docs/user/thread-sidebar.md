@@ -87,7 +87,7 @@ position until you move it again. Thread activity does not change the order. The
 continues to use settlement time.
 
 Threads a plugin started and settled, such as finished code reviews, stay off the settled shelf
-unless you turn on **Show plugin threads in Settled** in Settings → General (from the command
+unless you turn on **Show plugin threads in Settled** in Settings › General (from the command
 palette in the terminal client). Search and the plugin's own page still find them, and one you
 open stays listed.
 
@@ -114,7 +114,7 @@ it leaves, so a run that continues or a settle that follows doesn't flash it thr
 
 While the section is on, the active list keeps the order threads came back in, so you can't
 rearrange it; drags into other sections still work. Turn it off with **Working section** in
-Settings → General to arrange the active list yourself.
+Settings › General to arrange the active list yourself.
 
 ## Settle finished work
 
@@ -136,7 +136,7 @@ count as resuming: a turn the agent starts on its own, such as when a background
 finishes, does not undo a merge. A pull request linked after it had already merged or closed
 is kept as a record and does not settle the thread.
 
-Change these rules in **Settings → General** on desktop, or **Settings → Thread behavior** on mobile.
+Change these rules in **Settings › General** on desktop, or **Settings › Thread behavior** on mobile.
 They continue to run when your apps are closed. On desktop, choose an environment at the
 top to change only its rules, or **All environments** to update connected environments together.
 Mixed values show where the selected environments disagree. Mobile applies these
@@ -166,7 +166,7 @@ On desktop, open the command palette with `Cmd/Ctrl+K` or **Search** in
 the sidebar to search threads across connected environments by title, project,
 branch or linked pull request.
 
-Use **Settings → Keybindings** to find or customize shortcuts for searching files
+Use **Settings › Keybindings** to find or customize shortcuts for searching files
 and copying a thread reference. A copied reference uses the thread's pull request
 link when available, otherwise its thread ID. See [keybindings](./keybindings.md)
 for custom configuration.
@@ -179,7 +179,7 @@ another provider instance.
 
 When the provider reports a reset time, choose **Resume at reset** to schedule a
 continuation. You can cancel it from the thread. Enable **Auto-resume limited
-threads** in **Settings → General** on desktop, or **Settings → Thread
+threads** in **Settings › General** on desktop, or **Settings › Thread
 behavior** on mobile, to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
@@ -189,7 +189,8 @@ Choose **Snooze until reset** to hide the thread until its allowance returns.
 Snooze and auto-resume are independent: snooze alone wakes the thread without
 sending a message; enabling both wakes and continues it. **Wake now** cancels
 the snooze. Enable **Snooze limited threads** in thread behavior settings to
-snooze limit stops by default. Both choices are for the agent that hit the
+snooze limit stops by default; a thread you already snoozed keeps the time you
+chose. Both choices are for the agent that hit the
 limit: after switching the thread to another agent, choose again what you want
 to keep. Neither default applies to a subagent whose
 delegating thread is archived, settled or deleted; unarchive or unsettle that thread to have

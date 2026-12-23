@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.Budget
+  alias HalC2.Claude.{Budget, Ending}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -425,6 +425,10 @@ defmodule HalC2.Claude.ThreadRuntime do
        # The notices of awaited commands that ended between turns, newest first, held
        # until Claude answers them (`hold_notice?/2`).
        notices: [],
+       # What Claude says of itself (`activity/2`): `%{running: bool, notice_due: bool}`,
+       # `notice_due` while a notice waits for a turn of its own. Nil for a CLI that
+       # has not said.
+       activity: nil,
        # Originating run ids of background tasks that finished between turns, FIFO, so
        # the follow-up wake inherits the task's origin even after an ordinary turn ran.
        wake_origins: [],
@@ -478,8 +482,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       end
 
       # So does a hold on notices Claude has not answered yet.
-      with [%{"task_id" => task_id} | _] <- Enum.reverse(restored.notices),
-           do: hold_notices(task_id)
+      hold_notices(restored.notices)
 
       # And a wake waiting for its run, whose delivery went with the old MC (#3108).
       owned_wake(restored)
@@ -642,18 +645,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         end
 
       {:error, reason} ->
-        Logger.warning("claude turn failed to start: #{inspect(reason)}")
+        Logger.warning(
+          "claude #{state.thread_id}: the turn failed to start: #{Ending.summary(reason)}"
+        )
+
         unsent(state, turn)
-
-        failure =
-          case reason do
-            {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
-            {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
-            {:shutdown, :oom_killed} -> exit_failure(reason)
-            reason -> start_failure("Claude", reason)
-          end
-
-        finish(state, "failed", failure)
+        finish(state, "failed", start_refused(reason))
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
   end
@@ -1022,7 +1019,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info({:claude, _session, {:message, message}}, state) do
     message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
-    state = state |> budget(message) |> steer_heard(message)
+    message = owing(message, state)
+    state = state |> budget(message) |> steer_heard(message) |> activity(message)
     {:noreply, receive_message(message, state)}
   end
 
@@ -1057,9 +1055,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:wake_refused, _id}, state), do: {:noreply, state}
 
   def handle_info({:release_notices, task_id}, state) do
-    if Enum.any?(state.notices, &(&1["task_id"] == task_id)),
-      do: {:noreply, release_notices(state)},
-      else: {:noreply, state}
+    cond do
+      not Enum.any?(state.notices, &(&1["task_id"] == task_id)) ->
+        {:noreply, state}
+
+      # Claude is at the turn that answers them and has said nothing yet.
+      match?(%{running: true}, state.activity) ->
+        hold_notices(state.notices)
+        {:noreply, state}
+
+      true ->
+        {:noreply, unanswered(state, state.notices)}
+    end
   end
 
   def handle_info(
@@ -1255,6 +1262,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   def handle_info({:EXIT, session, reason}, %{session: session} = state) do
+    stopped? = state.turn != nil and state.interrupted
+
+    if not stopped? and not HalC2.Orchestration.Recovery.stopping?(),
+      do: log_ending(state, reason)
+
     state =
       cond do
         state.turn && state.interrupted ->
@@ -1270,12 +1282,13 @@ defmodule HalC2.Claude.ThreadRuntime do
         # it found it, as a refused turn does (`unsent/2`), and the next run resumes
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
+          HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", exit_failure(reason))
+          finish(state, "failed", Ending.failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", exit_failure(reason))
+          end_turn(state, "failed", Ending.failure(reason))
 
         # Between turns the exit cut off the background work it ran, as a release does.
         true ->
@@ -1285,7 +1298,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short, and the work it started with it.
     wake =
       if match?(%{buffer: [_ | _]}, state.wake),
-        do: Map.merge(state.wake, %{open: false, cut: "failed"})
+        do: Map.merge(state.wake, %{open: false, cut: "failed", failure: Ending.failure(reason)})
 
     {:noreply, %{state | session: nil, wake: wake}}
   end
@@ -1497,6 +1510,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
        |> Map.put_new(:notices, [])
+       |> Map.put_new(:activity, nil)
        |> Map.put_new(:wake_origins, [])
        |> Map.put_new(:last_ids, nil)
        |> Map.put_new_lazy(:last_run, fn -> state[:last_ids][:run] end)
@@ -2112,7 +2126,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp open_session(%{session: nil} = state, %{fork: %{carried: true} = fork} = turn) do
     case ensure_session(state, turn) do
       {:ok, state} ->
-        if opened?(state.session),
+        if Map.get(state, :awaited) == state.session or opened?(state.session),
           do: {:ok, state, turn},
           else: handed_over(%{state | session: nil}, turn, fork)
 
@@ -2125,16 +2139,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, state} <- ensure_session(state, turn), do: {:ok, state, turn}
   end
 
-  defp opened?(session), do: opening(session) == :ok
+  defp opened?(session), do: not match?({:ended, _}, opening(session))
 
-  # `:ok` once Claude answers `initialize` (or has not ended by the deadline), or
-  # `{:ended, reason}` for a process that ended first.
+  # `:ok` once Claude answers `initialize`, `{:ended, reason}` for a process that ended
+  # first, or `:waiting` for one that has done neither by the deadline: the turn goes on
+  # with it, but it has not shown that it works.
   defp opening(session) do
     receive do
       {:claude, ^session, {:initialized, _reply}} -> :ok
       {:EXIT, ^session, reason} -> {:ended, reason}
     after
-      20_000 -> :ok
+      Application.get_env(:hal_c2, :claude_opening_ms, 20_000) -> :waiting
     end
   end
 
@@ -2193,7 +2208,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The version `claude --version` reports here, as the turn would run it.
   defp claude_version(turn) do
     [command | args] = command(turn)
-    env = Enum.to_list(HalC2.Settings.instance_env(Entities.instance(turn.ids)))
+    instance_env = HalC2.Settings.instance_env(Entities.instance(turn.ids))
+
+    env =
+      [command | args]
+      |> HalC2.ProviderCli.env(Enum.to_list(instance_env))
+      |> HalC2.Subprocess.Env.overlay()
 
     case System.cmd(command, args ++ ["--version"], env: env, stderr_to_stdout: true) do
       {out, 0} -> out |> String.split() |> List.first() |> semver()
@@ -2302,29 +2322,63 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case saved_session(turn) do
       :new ->
-        start_session(state, turn)
+        start_new(state, turn)
 
       :gone ->
-        start_session(Map.put(state, :fresh_start, true), new_conversation(turn))
+        start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ok, state} <- start_session(state, turn) do
-          case opening(state.session) do
-            :ok ->
-              {:ok, state}
+        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+          cond do
+            resume_gone?(reason) ->
+              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            {:ended, reason} ->
-              if resume_gone?(reason),
-                do:
-                  start_session(
-                    Map.put(%{state | session: nil}, :fresh_start, true),
-                    new_conversation(turn)
-                  ),
-                else: {:error, reason}
+            HalC2.ProviderCli.failover(state.started, reason) == :next ->
+              ensure_session(state, turn)
+
+            true ->
+              {:error, reason}
           end
         end
     end
   end
+
+  # A new conversation's prompt goes to Claude without waiting for it to answer, unless
+  # this copy of it has yet to open a session while another is installed: one that ends
+  # first gives way to the next (`HalC2.ProviderCli`).
+  defp start_new(state, turn) do
+    with {:ended, reason, state} <-
+           start_opened(state, turn, &HalC2.ProviderCli.unproven?/1) do
+      if HalC2.ProviderCli.failover(state.started, reason) == :next,
+        do: start_new(state, turn),
+        else: {:error, reason}
+    end
+  end
+
+  # Starts a session and, where `wait?` says so of the copy it runs, waits for it to
+  # open. `{:ended, reason, state}` when the process ended first, while it was written to
+  # or after. `awaited` is the session waited for, whose answer is not to be waited for again.
+  defp start_opened(state, turn, wait?) do
+    with {:ok, state} <- start_session(state, turn) do
+      case wait?.(state.started) && opening(state.session) do
+        :ok ->
+          HalC2.ProviderCli.worked(state.started)
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        {:ended, reason} ->
+          {:ended, reason, %{state | session: nil}}
+
+        :waiting ->
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        false ->
+          {:ok, state}
+      end
+    end
+  end
+
+  # Whether the turn's Claude runs on this machine as the user would run it, in no sandbox.
+  defp here?(turn), do: Map.get(turn, :contain) == nil and Map.get(turn, :sandbox) != true
 
   # Claude Code's account of a resume it cannot make at all: the session, or the
   # message to resume it at, is not in its transcripts.
@@ -2506,10 +2560,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     # One read of the binary path, for both the check and the launch.
     claude = claude(turn)
+    instance = Entities.instance(turn.ids)
 
     with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
          :ok <- startable(claude, opts[:env], opts[:cd], turn),
-         {:ok, session} <- Session.start_link(opts) do
+         started = if(here?(turn), do: HalC2.ProviderCli.starting(instance, claude)),
+         {:started, {:ok, session}, _} <-
+           {:started, Session.start_link([cli: started] ++ opts), started} do
       spent =
         if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: Budget.new(opts[:resume] != nil)
@@ -2518,10 +2575,20 @@ defmodule HalC2.Claude.ThreadRuntime do
        %{
          state
          | session: session,
+           activity: nil,
            permission_mode: permission_mode(turn),
            launch: launch,
            sandbox_spent: spent
-       }}
+       }
+       # Which `claude` it is, for what its end says of it. A runtime adopted from before
+       # an upgrade has none.
+       |> Map.put(:started, started)}
+    else
+      {:started, {:error, reason}, started} ->
+        {:ended, reason, Map.put(state, :started, started)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -2633,7 +2700,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # The environment of the turn's `claude`. Its MCP client gives up on a tool after 60 s
-  # unless told otherwise, which cuts HAL-C2's waiting tools short.
+  # unless told otherwise, which cuts HAL-C2's waiting tools short. It says when it has
+  # nothing left to run only when asked to (`activity/2`).
   @doc false
   def session_env(turn) do
     instance = Entities.instance(turn.ids)
@@ -2652,7 +2720,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        if(turn.launch.mcp,
          do: [{"MCP_TOOL_TIMEOUT", to_string(HalC2.Mcp.tool_timeout_ms())}],
          else: []
-       ))
+       ) ++ [{"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"}])
     |> then(&HalC2.Claude.Provider.spawn_env(instance, &1))
   end
 
@@ -2665,10 +2733,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
   defp claude(turn) do
-    turn.ids
-    |> Entities.instance()
-    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
-    |> HalC2.Claude.Provider.resolve_command()
+    turn.ids |> Entities.instance() |> HalC2.Claude.Provider.command()
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.
@@ -2704,13 +2769,45 @@ defmodule HalC2.Claude.ThreadRuntime do
        when type in @sidechain and is_binary(parent),
        do: message(message, state)
 
+  # Claude has nothing left to run: a turn held for a notice's (`owing/2`) ends, as does
+  # a wake that waited for one, and the notices whose turn was empty have had their answer.
+  defp receive_message(
+         %{"type" => "system", "subtype" => "session_state_changed", "state" => "idle"} = idle,
+         state
+       ) do
+    case state do
+      %{turn: nil, wake: %{buffer: buffer} = wake} when is_list(buffer) ->
+        %{state | wake: %{wake | open: false, buffer: [idle | buffer]}}
+
+      %{turn: nil, wake: %{}} ->
+        %{state | wake: nil}
+
+      %{turn: nil} ->
+        # A notice whose turn has yet to come may have arrived as Claude went idle.
+        case Enum.filter(state.notices, & &1["emptyTurn"]) do
+          [] -> state
+          notices -> unanswered(state, notices)
+        end
+
+      %{turn: %{held: result}} ->
+        status = if state.interrupted, do: "interrupted", else: "completed"
+        state |> goal_met(status, result["terminal_reason"]) |> end_turn(status, nil)
+
+      %{wake: %{open: true}} ->
+        %{state | wake: nil}
+
+      _ ->
+        state
+    end
+  end
+
   # Claude runs one turn at a time and ends each with one `result`, so which turn a
   # result ends follows from the order: a wake Claude is running when a user's turn
   # starts ends first (`take_wake/2`), and between the MC's turns every result is a
   # wake's.
   defp receive_message(message, %{turn: nil, wake: %{buffer: buffer} = wake} = state)
        when is_list(buffer) do
-    open = if result?(message), do: false, else: wake.open or wake?(message)
+    open = if result?(message), do: owed?(message), else: wake.open or wake?(message)
     %{state | wake: %{wake | open: open, buffer: [message | buffer]}}
   end
 
@@ -2718,14 +2815,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   # as what it held was (`replay/3`), until its result ends it.
   defp receive_message(message, %{turn: nil, wake: %{buffer: nil} = wake} = state) do
     state = replay(state, wake, [message])
-    if result?(message), do: %{state | wake: nil}, else: state
+    if result?(message) and not owed?(message), do: %{state | wake: nil}, else: state
   end
 
   defp receive_message(message, %{turn: nil, wake: nil} = state) do
     cond do
       hold_notice?(state, message) ->
-        if state.notices == [], do: hold_notices(message["task_id"])
+        if state.notices == [], do: hold_notices([message])
         %{state | notices: [message | state.notices]}
+
+      # Of several notices that come together, Claude answers all in the last one's turn
+      # and leaves the others' empty. An empty turn is no wake: the notices it leaves
+      # stay held for the turn that answers them, or until Claude is idle.
+      empty_turn?(message) and state.notices != [] ->
+        %{state | notices: Enum.map(state.notices, &Map.put(&1, "emptyTurn", true))}
 
       wake?(message) or (result?(message) and state.notices != []) ->
         state = wake(state, message)
@@ -2755,13 +2858,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A result for a turn Claude ran by itself while the prompt waited (a resumed process
   # reporting work the last one left, a peer's message) does not end the user's turn:
-  # it echoes other prompts' uuids, or comes after Claude queued the prompt and before
-  # it started it. What that turn said joins this one, as a wake's does in `take_wake/2`.
+  # it echoes other prompts' uuids, or comes before Claude started the prompt. What that
+  # turn said joins this one, as a wake's does in `take_wake/2`; an empty one said nothing.
   defp receive_message(%{"type" => "result"} = result, %{turn: %{prompt: %{} = prompt}} = state)
        when not state.interrupted do
     if other_turn?(result, prompt) do
       Logger.info("claude result for a turn of its own: #{inspect(result["origin"])}")
-      answered(state)
+      if empty_turn?(result), do: state, else: answered(state)
     else
       message(result, state)
     end
@@ -2770,18 +2873,100 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp receive_message(message, state), do: message(message, state)
 
   # Claude Code names the prompts a turn answered (`user_message_uuids`, from 2.1.252);
-  # one that names none says when it queued and started the prompt instead.
+  # one that names none says when it queued and started the prompt instead. The turn of
+  # a resumed process's notice can end before Claude has even queued the prompt, and
+  # says what it answered (`origin`).
   defp other_turn?(result, prompt) do
     case Enum.filter(
            List.wrap(result["user_message_uuids"]) ++ List.wrap(result["user_message_uuid"]),
            &is_binary/1
          ) do
-      [] -> Map.get(prompt, :queued, false) and not prompt.started
-      echoed -> not Enum.any?([prompt.uuid | Map.get(prompt, :steers, [])], &(&1 in echoed))
+      [] ->
+        not prompt.started and (Map.get(prompt, :queued, false) or notice_turn?(result))
+
+      echoed ->
+        not Enum.any?([prompt.uuid | Map.get(prompt, :steers, [])], &(&1 in echoed))
     end
   end
 
+  defp notice_turn?(result), do: match?(%{"origin" => %{"kind" => "task-notification"}}, result)
+
   defp result?(message), do: match?(%{"type" => "result"}, message)
+
+  # A turn Claude ended without asking the model anything. One that failed or was cut
+  # short before it could ask is no such turn: how it ended is how the work did.
+  defp empty_turn?(%{"type" => "result", "num_turns" => 0} = result),
+    do:
+      result["result"] in [nil, ""] and not failed_result?(result) and not aborted_result?(result)
+
+  defp empty_turn?(_message), do: false
+
+  # Whether Claude runs, and whether a notice waits for a turn of its own: the model
+  # hears of a notice in the turn's next request, and one that comes after the last
+  # request gets a turn right after this one. Claude stopping a task tells the model
+  # itself, and work a subagent started is the subagent's to hear of.
+  defp activity(
+         state,
+         %{"type" => "system", "subtype" => "session_state_changed", "state" => now}
+       ) do
+    due = now != "idle" and match?(%{notice_due: true}, state.activity)
+    %{state | activity: %{running: now != "idle", notice_due: due}}
+  end
+
+  defp activity(
+         %{activity: %{}} = state,
+         %{"type" => "system", "subtype" => "status", "status" => "requesting"}
+       ),
+       do: put_in(state.activity.notice_due, false)
+
+  defp activity(
+         %{activity: %{}} = state,
+         %{"type" => "system", "subtype" => "task_notification"} = task
+       ),
+       do: if(own_notice?(state, task), do: put_in(state.activity.notice_due, true), else: state)
+
+  defp activity(state, _message), do: state
+
+  defp own_notice?(_state, %{"status" => "stopped"}), do: false
+  defp own_notice?(_state, %{"ambient" => true}), do: false
+  defp own_notice?(_state, %{"skip_transcript" => true}), do: false
+
+  defp own_notice?(state, %{"task_id" => task_id}) do
+    case Map.fetch(state.tasks, task_id) do
+      {:ok, tool} ->
+        match?(%{background: true}, state.work[tool]) and not nested?(state.work[tool])
+
+      # A wake waiting for its run may hold the task's start.
+      :error ->
+        true
+    end
+  end
+
+  defp nested?(work), do: Map.get(work, :nested, false)
+
+  # The result of a turn that a notice's turn follows (`"turnOwed"`), marked as it
+  # arrives since a wake's waits for its run. The run it would end is held open for that
+  # turn, so a thread with an answer still to give is never seen idle between the two.
+  # A turn that failed or was cut short ends its run whatever is due: that is how the
+  # work ended, and a turn Claude still gives the notice is a wake of its own.
+  defp owing(%{"type" => "result"} = result, %{activity: %{notice_due: true}}) do
+    if failed_result?(result) or aborted_result?(result),
+      do: result,
+      else: Map.put(result, "turnOwed", true)
+  end
+
+  defp owing(message, _state), do: message
+
+  defp owed?(message), do: message["turnOwed"] == true
+
+  defp failed_result?(result) do
+    result["is_error"] == true or result["subtype"] != "success" or
+      Map.has_key?(@terminal_errors, result["terminal_reason"]) or
+      result["api_error_status"] in [429, 529]
+  end
+
+  defp aborted_result?(result),
+    do: result["terminal_reason"] in ["aborted_streaming", "aborted_tools"]
 
   # A result keeps when it reached the MC (`"arrivedAt"`, epoch seconds): a wake's waits
   # for its run, and a cooldown it names counts from its arrival, not its replay (#1849).
@@ -2803,20 +2988,28 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A command the thread waits on (`hal_c2_background_wait`) that ends between turns
   # holds the thread working until Claude's turn answering it has a run: its notice
   # waits for that turn (`wake/2`), which ends the command when it replays it. Ended at
-  # once, the command would leave the thread idle until the wake's run started.
+  # once, the command would leave the thread idle until the wake's run started. A
+  # delegated task waits on every command, marked or not (`Delegation.owed_work?/1`), so
+  # all are held for a Claude that says when no answer is coming (`activity/2`).
   defp hold_notice?(state, %{"type" => "system", "subtype" => "task_notification"} = task) do
-    tool = state.tasks[task["task_id"]] || task["tool_use_id"]
-    match?(%{awaited: true, sub: nil}, state.work[tool])
+    case state.work[state.tasks[task["task_id"]] || task["tool_use_id"]] do
+      %{awaited: true, sub: nil} -> true
+      %{sub: nil} -> state.activity != nil and own_notice?(state, task)
+      _ -> false
+    end
   end
 
   defp hold_notice?(_state, _message), do: false
 
   # A Claude that answers a notice starts within seconds; one that never does must not
-  # hold the thread working for good, so the first notice held releases them all
-  # (`{:release_notices, task_id}`) unless they have gone first.
-  defp hold_notices(task_id) do
+  # hold the thread working for good, so the oldest notice held (`notices` has the newest
+  # first) releases them all (`{:release_notices, task_id}`) unless it has gone first.
+  # Whoever lets that one go and keeps others holds those anew.
+  defp hold_notices([]), do: :ok
+
+  defp hold_notices(notices) do
     hold = Application.get_env(:hal_c2, :claude_notice_hold_ms, 30_000)
-    Process.send_after(self(), {:release_notices, task_id}, hold)
+    Process.send_after(self(), {:release_notices, List.last(notices)["task_id"]}, hold)
   end
 
   # Held notices end their commands: the run that holds the thread working now is
@@ -2828,6 +3021,23 @@ defmodule HalC2.Claude.ThreadRuntime do
       state.notices
       |> Enum.reverse()
       |> Enum.reduce(%{state | notices: []}, &release_notice/2)
+
+  # Held notices no turn of Claude's will answer: their commands end, and with no run to
+  # follow, a delegated task that waited on them is told here. Of a CLI that neither says
+  # it is idle nor ran a turn for them nothing is known, so a task there is left to the
+  # periodic check (`HalC2.Orchestration.IdleSessions`).
+  defp unanswered(state, notices) do
+    thread_id = state.thread_id
+    kept = state.notices -- notices
+    hold_notices(kept)
+    released = %{release_notices(%{state | notices: notices}) | notices: kept}
+
+    if state.activity != nil or Enum.any?(notices, & &1["emptyTurn"]),
+      do:
+        HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
+
+    released
+  end
 
   # A held notice released without a wake (timeout, turn start, or work ending) ends its
   # work without queuing a stale origin in `:wake_origins` for an unrelated future wake.
@@ -2850,7 +3060,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     {origin_run_ids, state} = resolve_wake_origins(state)
 
     wake = %{
-      open: not result?(message),
+      open: not result?(message) or owed?(message),
       buffer: [message],
       message_id: Entities.new_id("message"),
       origin_run_id: List.first(origin_run_ids),
@@ -3004,7 +3214,9 @@ defmodule HalC2.Claude.ThreadRuntime do
         state
 
       state.session == nil and (wake.open or buffer != []) ->
-        end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
+        # Why its session ended, when it ended while the wake waited.
+        failure = wake[:failure] || UserFacingErrors.turn_failure(:event_stream)
+        end_turn(state, "failed", failure)
 
       wake.open ->
         state
@@ -3444,15 +3656,33 @@ defmodule HalC2.Claude.ThreadRuntime do
        when turn != nil,
        do: retry_item(state, message)
 
+  # A notice's turn follows (`owing/2`): the run stays open for it, and ends with that
+  # turn's result or when Claude is idle.
+  defp claude_message(%{"turnOwed" => true} = result, %{interrupted: false} = state) do
+    state = %{state | steered: false}
+
+    if empty_turn?(result) do
+      update_in(state.turn, &Map.put_new(&1, :held, result))
+    else
+      state = state |> record_usage(result) |> result_answer(result)
+
+      # The turn that follows uses the context anew, and may say so only in its result.
+      held = %{
+        held: result,
+        held_items: Map.keys(state.items),
+        last_usage: nil,
+        usage_message: nil,
+        compacted: false
+      }
+
+      update_in(state.turn, &Map.merge(&1, held))
+    end
+  end
+
   defp claude_message(%{"type" => "result"} = result, state) do
     state = %{state | steered: false}
     reason = result["terminal_reason"]
-    aborted = reason in ["aborted_streaming", "aborted_tools"]
-
-    failed? =
-      result["is_error"] == true or result["subtype"] != "success" or
-        Map.has_key?(@terminal_errors, reason) or result["api_error_status"] in [429, 529]
-
+    failed? = failed_result?(result)
     limit = if failed?, do: failure(result, state.turn)
 
     status =
@@ -3461,7 +3691,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # for the user to resume; `TurnWriter` keeps it from resuming on its own. A stop
         # that cut the run short is only a stop, whatever limit came before it.
         state.interrupted and limit["class"] == "usage_limit" -> "failed"
-        state.interrupted or aborted -> "interrupted"
+        state.interrupted or aborted_result?(result) -> "interrupted"
         failed? -> "failed"
         true -> "completed"
       end
@@ -3977,14 +4207,24 @@ defmodule HalC2.Claude.ThreadRuntime do
   # tokens, out of the model's context window (`Provider.launch/3`). The result's
   # own usage totals every request of the turn, so it only stands in when no
   # assistant message reported per-request usage — and never over the usage a
-  # compaction in this turn already wrote.
+  # compaction in this turn already wrote. A turn that ended before the model answered
+  # any request (a limit hit at once) counts nothing, and leaves the context as it was.
   defp record_usage(state, result) do
     usage =
       state.turn[:last_usage] ||
         if state.turn[:compacted], do: nil, else: result["usage"]
 
-    if is_map(usage), do: write_usage(state, usage, reported_window(state, result)), else: state
+    if is_map(usage) and counted?(usage),
+      do: write_usage(state, usage, reported_window(state, result)),
+      else: state
   end
+
+  defp counted?(usage),
+    do:
+      Enum.any?(
+        ~w(input_tokens cache_creation_input_tokens cache_read_input_tokens output_tokens),
+        &((usage[&1] || 0) > 0)
+      )
 
   # A model neither Claude Code listed nor the manifest knows has no window of its
   # own in `launch`; the result's `modelUsage` reports the one Claude compacts
@@ -4071,14 +4311,21 @@ defmodule HalC2.Claude.ThreadRuntime do
     |> finish_item(native, "completed", & &1)
   end
 
+  # Shows an answer Claude gave only in its result. The items of the turns the run was
+  # held after (`owing/2`) are answers to something else.
   defp result_answer(state, result) do
     text = non_empty(result["result"], "")
-    answered? = Enum.any?(state.items, fn {_, item} -> item.kind == :assistant end)
+    before = Map.get(state.turn, :held_items, [])
+
+    answered? =
+      state.items
+      |> Map.drop(before)
+      |> Enum.any?(fn {_, item} -> item.kind == :assistant end)
 
     if text == "" or answered? or text in Map.get(state.turn, :notices, []) do
       state
     else
-      id = result["uuid"] || "result:#{state.turn.ids.provider_turn}"
+      id = result["uuid"] || "result:#{state.turn.ids.provider_turn}:#{length(before)}"
 
       state
       |> flush()
@@ -4759,7 +5006,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           &assistant_block(&1, nil, nil, &2)
         )
         |> Map.put(:turn, nil)
-        |> inherit_work_origin(before_keys, origin)
+        |> nested_work(before_keys, origin)
     end
   end
 
@@ -4768,18 +5015,17 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     blocks
     |> Enum.reduce(flush(state), &assistant_block(&1, nil, nil, &2))
-    |> inherit_work_origin(before_keys, origin)
+    |> nested_work(before_keys, origin)
   end
 
-  defp inherit_work_origin(state, _before_keys, origin) when not is_binary(origin), do: state
-
-  defp inherit_work_origin(state, before_keys, origin) do
+  # Marks the work a subagent just started, which came from the subagent's run.
+  defp nested_work(state, before_keys, origin) do
     work =
       Map.new(state.work, fn {tool_id, entry} ->
-        if MapSet.member?(before_keys, tool_id) do
-          {tool_id, entry}
-        else
-          {tool_id, Map.put(entry, :origin_run_id, origin)}
+        cond do
+          MapSet.member?(before_keys, tool_id) -> {tool_id, entry}
+          is_binary(origin) -> {tool_id, Map.merge(entry, %{nested: true, origin_run_id: origin})}
+          true -> {tool_id, Map.put(entry, :nested, true)}
         end
       end)
 
@@ -5336,42 +5582,22 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp prompt_unstarted?(_state), do: false
 
-  # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
-  defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
+  # The CLI went without being asked to: why, for the server log its turn's failure
+  # points at.
+  defp log_ending(state, reason) do
+    {level, during} = if state.turn, do: {:warning, "its turn"}, else: {:info, "no turn"}
 
-  # The kernel ended the CLI's scope for using too much memory (`HalC2.Claude.Session`).
-  defp exit_failure({:shutdown, :oom_killed}), do: UserFacingErrors.turn_failure(:oom_killed)
+    Logger.log(
+      level,
+      "claude #{state.thread_id}: the session ended during #{during}: #{Ending.summary(reason)}"
+    )
+  end
 
-  # A CLI that ended on its own: how it ended, and what it said on stderr when it said
-  # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.
-  defp exit_failure({:shutdown, {:exited, status, ""}}),
-    do:
-      "Claude #{exit_text(status)}. Retry the turn; if it keeps failing, check the provider and server logs."
-
-  defp exit_failure({:shutdown, {:exited, status, stderr}}),
-    do: "Claude #{exit_text(status)}: #{stderr}"
-
-  defp exit_failure(_reason), do: UserFacingErrors.turn_failure(:event_stream)
-
-  # A program a signal ended exits with 128 plus the signal's number, as shells report it.
-  @signals %{
-    1 => "SIGHUP",
-    2 => "SIGINT",
-    3 => "SIGQUIT",
-    4 => "SIGILL",
-    6 => "SIGABRT",
-    8 => "SIGFPE",
-    9 => "SIGKILL",
-    11 => "SIGSEGV",
-    13 => "SIGPIPE",
-    14 => "SIGALRM",
-    15 => "SIGTERM"
-  }
-
-  defp exit_text(status) when status > 128 and status < 160,
-    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
-
-  defp exit_text(status), do: "exited with code #{status}"
+  # The run's failure when its session could not start: how its program ended, or why
+  # none was started, without the terms such a reason may hold (`Ending.summary/1`).
+  defp start_refused({:shutdown, _} = reason), do: Ending.failure(reason)
+  defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
+  defp start_refused(reason), do: start_failure("Claude", Ending.summary(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")

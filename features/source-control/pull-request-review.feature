@@ -3638,12 +3638,12 @@ Feature: Reviewing a pull request
 
   @backlog @shared @mc @priority-low
   Scenario: Review guides are hidden until the beta is turned on
-    Given "Review guides (beta)" is off in Settings → Source Control
+    Given "Review guides (beta)" is off in Settings › Source Control
     When the user opens pull request 42
     Then there is no Guide tab, no "Write guide" in its menu and no notice that a guide is ready
     When the user turns "Review guides (beta)" on
     Then pull request 42 has a Guide tab
-    And Settings → Source Control offers the guide model and the guide instructions
+    And Settings › Source Control offers the guide model and the guide instructions
 
   @backlog @shared @mc @priority-low
   Scenario: A guide is written on demand and the user hears when it is done

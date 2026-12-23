@@ -194,10 +194,18 @@ Item {
         else advance.stop();
     }
 
+    // The shell holds what was typed too: should the question end without
+    // the answer, it goes back to the thread's draft.
     function type(item, text) {
         typed = Object.assign({}, typed, {
             [item.id]: text
         });
+        if (question !== null)
+            Shell.dispatch("composer.question.type", {
+                requestId: question.requestId,
+                questionId: item.id,
+                text: text
+            });
         if (text.trim().length > 0 && picks[item.id] !== undefined) {
             const next = Object.assign({}, picks);
             delete next[item.id];
@@ -518,6 +526,42 @@ Item {
                     }
                 }
 
+                // Declining with a reply tells the agent why. Only some providers
+                // take one: the MC refuses it for the rest, and the reply stays here.
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: requests.approval?.canReply ?? false
+                    spacing: Theme.space.sm
+
+                    ShellTextField {
+                        id: approvalReply
+
+                        objectName: "approvalReply"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Or decline and tell the agent what to do instead")
+                        Accessible.name: qsTr("Reply to the agent")
+                        enabled: (requests.approval?.canRespond ?? false) && !(requests.approval?.responding ?? false)
+                        text: requests.approval?.reply ?? ""
+                        onTextEdited: Shell.dispatch("composer.approval.reply.set", {
+                            requestId: requests.approval.requestId,
+                            text: text
+                        })
+                        onAccepted: if (approvalReplySend.enabled) approvalReplySend.clicked()
+                    }
+
+                    ShellButton {
+                        id: approvalReplySend
+
+                        objectName: "approvalReplySend"
+                        implicitHeight: 28
+                        text: qsTr("Decline with reply")
+                        enabled: approvalReply.enabled && approvalReply.text.trim().length > 0
+                        onClicked: Shell.dispatch("composer.approval.reply", {
+                            requestId: requests.approval.requestId
+                        })
+                    }
+                }
+
                 // The provider's warnings, next to the option they apply to.
                 Repeater {
                     model: (requests.approval?.options ?? []).filter(option => option.warning.length > 0)
@@ -764,7 +808,7 @@ Item {
                                         width: Math.min(implicitWidth, answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity)
                                         iconName: "message-square"
                                         text: modelData.label
-                                        font.pixelSize: Theme.type.meta.size
+                                        fontPixelSize: Theme.type.meta.size
                                         enabled: !(requests.question?.responding ?? false)
                                         Accessible.name: qsTr("Remove the comment on %1").arg(text)
                                         ToolTip.visible: hovered

@@ -17,7 +17,7 @@ mkdir -p ~/.claude_personal
 CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 ```
 
-Add another Claude instance in **Settings > Providers**:
+Add another Claude instance in **Settings › Providers**:
 
 | Instance        | Binary path | CLAUDE_CONFIG_DIR path |
 | --------------- | ----------- | ---------------------- |
@@ -53,7 +53,7 @@ You can also send `/compact` in an existing conversation. Desktop offers
 a large older thread. See [commands and skills](./composer.md#commands-and-skills)
 for using composer commands.
 
-**Compact idle Claude threads** in Settings → General (its own page in the terminal app's
+**Compact idle Claude threads** in Settings › General (its own page in the terminal app's
 command palette) decides what happens to a long conversation you leave idle.
 **When you return**, the default, lets Claude offer to compact
 it when you come back. **Before the cache expires** (beta) compacts it shortly before
@@ -61,7 +61,7 @@ Claude's prompt cache runs out, so your next message reprocesses a short summary
 the whole history at the uncached price. The compaction shows in the thread as a message
 from HAL-C2. **Never** keeps the full history and continues without asking. A Claude
 instance's own **Compact idle threads** choice, under Providers, overrides the global one;
-leave it on **Use the global setting** to follow Settings → General.
+leave it on **Use the global setting** to follow Settings › General.
 
 ## Usage limits
 
@@ -99,7 +99,7 @@ Claude Code session using that directory before starting the router setup. Cache
 login credentials can conflict with the router token.
 
 Select the model you want in HAL-C2. For an OpenRouter model outside the built-in
-list, open that Claude instance in **Settings > Providers** and add its full model
+list, open that Claude instance in **Settings › Providers** and add its full model
 ID with **Add custom model**. Then select it in the chat model picker.
 `ANTHROPIC_DEFAULT_*_MODEL` variables map Claude Code aliases such as `sonnet`; they
 do not replace the explicit model ID selected in HAL-C2. Custom models may have
@@ -119,4 +119,4 @@ for its installation and routing configuration.
 
 ## Subagents
 
-Claude can run its own subagents, including ones in the background that do not show up as threads. To keep child work visible, set **Settings > General > Subagents** to **HAL-C2 workers**. Claude's own subagent tool is then turned off and agents delegate to HAL-C2 workers instead. The change applies when the agent's next turn starts. Claude restarts its session then, which stops any of its own background subagents still running. Codex follows the same setting, though a Codex thread keeps the choice it started with until its session restarts. Kimi CLI is told to delegate to HAL-C2 workers when its session starts, but keeps its own subagent tool, since Kimi has no way to turn it off. OpenCode turns its own subagent tool off when its session starts. Grok, Muse Code, Cursor and Antigravity do not follow it yet. An agent in a project whose HAL-C2 tools are turned off keeps its provider's own subagents, since it has no workers to delegate to.
+Claude can run its own subagents, including ones in the background that do not show up as threads. To keep child work visible, set **Settings › General › Subagents** to **HAL-C2 workers**. Claude's own subagent tool is then turned off and agents delegate to HAL-C2 workers instead. The change applies when the agent's next turn starts. Claude restarts its session then, which stops any of its own background subagents still running. Codex follows the same setting, though a Codex thread keeps the choice it started with until its session restarts. Kimi CLI is told to delegate to HAL-C2 workers when its session starts, but keeps its own subagent tool, since Kimi has no way to turn it off. OpenCode turns its own subagent tool off when its session starts. Grok, Muse Code, Cursor and Antigravity do not follow it yet. An agent in a project whose HAL-C2 tools are turned off keeps its provider's own subagents, since it has no workers to delegate to.

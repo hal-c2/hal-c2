@@ -111,6 +111,24 @@ fn without_a_user_shell_the_built_in_one_is_shown() {
 }
 
 #[test]
+fn the_same_files_elsewhere_are_compiled_from_there() {
+    // `compile_roots` shares compiles between tests, never one of files in
+    // another directory: its URLs name that one, which may be gone by now.
+    let named_beside = || {
+        let (hub, dir) = hub();
+        write(
+            &dir.path().join("app/Builtin.qml"),
+            "import QtQuick\nWindow { objectName: Qt.resolvedUrl(\"beside\") }\n",
+        );
+        open(&hub, &dir);
+        let beside = dir.path().canonicalize().unwrap().join("app/beside");
+        assert_eq!(shown(&hub), format!("file://{}", beside.display()));
+    };
+    named_beside();
+    named_beside();
+}
+
+#[test]
 fn the_users_shell_qml_replaces_the_built_in_shell() {
     let (hub, dir) = hub();
     write(
@@ -171,17 +189,20 @@ fn a_shell_ljos_is_the_one_the_loader_is_given_before_a_shell_qml() {
 }
 
 #[test]
-#[ignore = "the pinned Ljós compiles no .ljos file: hal-c2/hal-c2#2400"]
 fn the_users_shell_ljos_replaces_the_built_in_shell() {
     let (hub, dir) = hub();
     write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
     open(&hub, &dir);
+    assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(shown(&hub), "mine in ljos");
     assert_eq!(read(&hub, "usingUserShell"), "true");
-    assert_eq!(read(&hub, "lastError"), "");
+}
 
-    // Written beside a `shell.qml` while the app runs, a reload shows it.
-    let (hub, dir) = self::hub();
+/// Written beside a `shell.qml` while the app runs, a reload shows it.
+#[test]
+#[ignore = "Ljós compiles neither of the two: hal-c2/ljos-ui#1651"]
+fn a_shell_ljos_written_beside_a_shell_qml_is_shown_after_a_reload() {
+    let (hub, dir) = hub();
     write(
         &dir.path().join("config/shell.qml"),
         "import QtQuick\nWindow { objectName: \"mine\" }\n",
@@ -191,6 +212,7 @@ fn the_users_shell_ljos_replaces_the_built_in_shell() {
     write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
     compile(&hub, &dir);
     runtime::reload(&hub.engine);
+    assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(shown(&hub), "mine in ljos");
 }
 

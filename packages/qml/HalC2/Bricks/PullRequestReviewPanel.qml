@@ -543,7 +543,6 @@ Rectangle {
                                     id: reviewThread
                                     readonly property var modelData: reviewThreadWrap.modelData
 
-
                                     objectName: "reviewThread-" + modelData.id
                                     x: 12
                                     width: parent.width - 24
@@ -674,23 +673,31 @@ Rectangle {
                     Layout.margins: 8
                     spacing: Theme.space.sm
 
-                    TextArea {
-                        id: reply
+                    // A long reply scrolls in its box.
+                    ScrollView {
+                        id: replyScroll
 
-                        objectName: "reviewReply"
                         Layout.fillWidth: true
-                        Layout.minimumHeight: 56
-                        Layout.maximumHeight: 160
-                        enabled: root.online
-                        wrapMode: TextEdit.Wrap
-                        placeholderText: qsTr("Leave a comment")
-                        placeholderTextColor: root.muted
-                        color: root.foreground
-                        font.pixelSize: Theme.type.meta.size
+                        Layout.preferredHeight: Math.min(160, Math.max(56, Math.ceil(reply.implicitHeight)))
+                        contentWidth: availableWidth
                         background: Rectangle {
                             radius: Theme.radiusSm
                             color: "transparent"
                             border.color: reply.activeFocus ? Theme.palette.color("focus", "#3b82f6") : root.borderColor
+                        }
+
+                        TextArea {
+                            id: reply
+
+                            objectName: "reviewReply"
+                            width: replyScroll.availableWidth
+                            enabled: root.online
+                            wrapMode: TextEdit.Wrap
+                            placeholderText: qsTr("Leave a comment")
+                            placeholderTextColor: root.muted
+                            color: root.foreground
+                            font.pixelSize: Theme.type.meta.size
+                            background: null
                         }
                     }
                     Text {

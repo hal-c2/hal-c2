@@ -30,13 +30,15 @@ use crate::{expect, fail};
 const THREAD: &str = "t1";
 const PR_URL: &str = "https://github.com/acme/shop/pull/42";
 const NOT_AUTHENTICATED: &str =
-    "GitHub is not authenticated. Open Settings -> Source Control for setup guidance.";
+    "GitHub is not authenticated. Open Settings › Source Control for setup guidance.";
 
 pub struct Commit {
     pub subject: String,
     pub files: Vec<String>,
     pub branch: String,
     pub sha: String,
+    /// It concluded a merge, recording the merged commit as a second parent.
+    pub merge: bool,
 }
 
 pub struct FakeCheckout {
@@ -60,6 +62,8 @@ pub struct FakeCheckout {
     pub behind: i64,
     pub ahead_of_default: Option<i64>,
     pub changed: Vec<String>,
+    /// A merge waits on its commit (MERGE_HEAD), changes or not.
+    pub merging: bool,
     /// An open pull request for the branch.
     pub pr: bool,
     /// Its address when not on GitHub.
@@ -123,6 +127,7 @@ impl Default for FakeCheckout {
             behind: 0,
             ahead_of_default: None,
             changed: Vec::new(),
+            merging: false,
             pr: false,
             pr_url: None,
             inputs: Vec::new(),
@@ -172,7 +177,7 @@ impl FakeCheckout {
         if !self.root.is_empty() {
             tree["rootPath"] = json!(self.root);
         }
-        json!({
+        let mut local = json!({
             "isRepo": true,
             "isDefaultRef": self.branch.as_deref() == Some(self.default_branch.as_str()),
             "hasWorkingTreeChanges": !self.changed.is_empty(),
@@ -180,7 +185,12 @@ impl FakeCheckout {
             "sourceControlProvider": {"kind": self.provider},
             "workingTree": tree,
             "refName": self.branch,
-        })
+        });
+        // The MC sends it only while a merge is in progress.
+        if self.merging {
+            local["mergeInProgress"] = json!(true);
+        }
+        local
     }
 
     fn remote_status(&self) -> Json {
@@ -270,7 +280,7 @@ fn finish(mc: &mut FakeMc, id: i64, input: &Json) {
     let mut commit = json!({"status": "skipped_not_requested"});
     {
         let git = mc.part::<FakeCheckout>();
-        if commits && !git.changed.is_empty() {
+        if commits && (!git.changed.is_empty() || git.merging) {
             let mut files = git.changed.clone();
             if let Some(paths) = input["filePaths"].as_array() {
                 files = paths.iter().map(text).collect();
@@ -283,6 +293,7 @@ fn finish(mc: &mut FakeMc, id: i64, input: &Json) {
                 files,
                 branch: git.branch_name(),
                 sha: sha.clone(),
+                merge: std::mem::take(&mut git.merging),
             });
             commit = json!({"status": "created", "commitSha": sha, "subject": message});
         }
@@ -1820,11 +1831,14 @@ pub fn register(steps: &mut Steps) {
     });
     // The commit review (GitActions' dialog), as the git menu's Commit opens it.
     fn start_commit(world: &mut World) -> Outcome<ljos::prelude::ObjectId> {
-        let brick = git_brick(world)?;
-        let dialog = brick.item(world, "commitDialog")?;
         world.wait_for("the changed files to be listed", |w| {
             git(w)["files"].as_array().is_some_and(|f| !f.is_empty())
         })?;
+        open_commit_review(world)
+    }
+    fn open_commit_review(world: &mut World) -> Outcome<ljos::prelude::ObjectId> {
+        let brick = git_brick(world)?;
+        let dialog = brick.item(world, "commitDialog")?;
         for method in ["reset", "open"] {
             world
                 .engine()
@@ -1837,6 +1851,55 @@ pub fn register(steps: &mut Steps) {
         )?;
         Ok(dialog)
     }
+    // A merge resolved entirely in favour of the current branch: the tree is
+    // clean, and the MC's status says the merge waits on its commit.
+    steps.step(
+        "a resolved merge has no changes against HEAD",
+        |world, _, _| {
+            let git = fake(world);
+            git.changed.clear();
+            git.merging = true;
+            settle(world)
+        },
+    );
+    // From the git menu's Commit through the commit review, which lists no
+    // files and still commits.
+    steps.step("the user commits", |world, _, _| {
+        world.wait_for_with(
+            |w| menu_entry(w, "Commit")["disabledReason"].is_null(),
+            |w| {
+                format!(
+                    "Commit to be on offer; the git actions are {}",
+                    show(&git(w))
+                )
+            },
+        )?;
+        open_commit_review(world)?;
+        let brick = shown(world)?;
+        world.wait_for_with(
+            |w| {
+                brick
+                    .item(w, "commitSelected")
+                    .is_ok_and(|s| brick.flag(w, s, "enabled"))
+            },
+            |_| "Commit to be available in the commit review".into(),
+        )?;
+        brick.click(world, "commitSelected")?;
+        await_idle(world)
+    });
+    steps.step("the merge commit records both parents", |world, _, _| {
+        let git = fake(world);
+        let (ran, merged, merging) = (
+            git.inputs.len(),
+            git.commits.last().is_some_and(|c| c.merge),
+            git.merging,
+        );
+        expect!(
+            ran == 1 && merged && !merging,
+            "the MC ran {ran} actions; the last commit concluded the merge: {merged}"
+        );
+        Ok(())
+    });
     steps.step("the user starts a commit", |world, _, _| {
         start_commit(world).map(|_| ())
     });

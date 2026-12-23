@@ -6,6 +6,7 @@ import type {
 } from "@hal-c2/contracts";
 
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
+import { plainLines } from "./format.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
   buildRows,
@@ -186,7 +187,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     for (const listener of listeners) listener();
   };
   const set = (patch: Partial<StoreState>) => {
-    state = { ...state, ...patch };
+    // Every status passes here, and many carry an MC's or a provider's words.
+    const safe =
+      patch.status === undefined ? patch : { ...patch, status: plainLines(patch.status) };
+    state = { ...state, ...safe };
     emit();
   };
 

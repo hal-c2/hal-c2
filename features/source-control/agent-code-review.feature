@@ -27,6 +27,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
 #   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
+#   https://github.com/hal-c2/hal-c2/issues/3714 (a pull request whose head ref the host left behind is reviewed at its head commit)
 #   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
@@ -503,6 +504,16 @@ Feature: Agent code review
       And the approval of #12 is taken back
 
     @mc
+    Scenario: An approval stands when the host leaves the pull request's head ref behind the approved commit
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 has a new head commit, which its head ref on the host is left behind
+      When the user approves #12 at its head commit
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+      And the approval of #12 at its head commit stands
+
+    @mc
     Scenario: A pull request whose base was rewritten under the commit the user approved is not checked out
       Given "code-review" watches "acme/api" automatically
       And review sandboxes can run on this MC
@@ -770,6 +781,12 @@ Feature: Agent code review
       And the user's own checkout of "api" is not touched
 
     @mc
+    Scenario: A pull request whose head ref the host left behind is reviewed at its head commit
+      Given #12 has a new head commit, which its head ref on the host is left behind
+      When #12 is reviewed
+      Then its thread works in a checkout of the head of #12
+
+    @mc
     Scenario: A review checkout has the submodules the reviewed commit pins
       Given the head of #12 pins the submodule "third_party/lib" of "acme/lib" behind its newest commit
       When #12 is reviewed
@@ -944,7 +961,7 @@ Feature: Agent code review
       And the CLIProxyAPI plugin runs the fake binary
       And "code-review" reviews with Claude
       When the user starts a review of #12
-      Then the review of #12 is failed saying "Pick Claude via CLIProxyAPI as the review agent in Settings → Code review, or set ANTHROPIC_API_KEY in this provider's environment in Settings → Providers."
+      Then the review of #12 is failed saying "Pick Claude via CLIProxyAPI as the review agent in Settings › Code review, or set ANTHROPIC_API_KEY in this provider's environment in Settings › Providers."
 
     @mc
     Scenario: By default a trusted pull request is reviewed in a sandbox too

@@ -109,14 +109,23 @@ defmodule HalC2.Claude.SessionStartTest do
     assert ended(session) == {:shutdown, {:exited, 134, ""}}
   end
 
-  test "a program that talked and exited 0 ends as its output did" do
+  test "a program that talked and exited 0 ends with that status" do
     %{session: session, exile: exile, exit_ref: exit_ref} = start_session()
     send(session, {:subprocess_lines, exile, [@output]})
     send(session, {:subprocess_eof, exile})
     send(session, {exit_ref, {:ok, 0}})
     send(session, :go)
 
-    assert ended(session) == :normal
+    assert ended(session) == {:shutdown, {:exited, 0, ""}}
+  end
+
+  # As when the scope it was to run in could not start (hal-c2/hal-c2#3631).
+  test "a program that is gone without a status says so" do
+    %{session: session, exile: exile} = start_session()
+    send(session, {:subprocess_eof, exile})
+    send(session, :go)
+
+    assert ended(session) == {:shutdown, {:exited, nil, ""}}
   end
 
   # Only a program that said nothing can be one the spawner could not exec: a line

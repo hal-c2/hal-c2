@@ -672,13 +672,9 @@ Rectangle {
 
     // The last keystrokes do not wait for the debounce when the app stops being
     // in front (a phone may never run it again) or the composer goes.
-    Connections {
-        target: Qt.application
-        function onStateChanged() {
-            if (Qt.application.state !== Qt.ApplicationActive)
-                composer.flushText();
-        }
-    }
+    readonly property int appState: Qt.application.state
+    onAppStateChanged: if (appState !== Qt.ApplicationActive)
+        composer.flushText()
     Component.onDestruction: composer.flushText()
 
     // What the turn waits on from the user sits on the prompt, so every shell
@@ -784,7 +780,6 @@ Rectangle {
                         }
                     }
                 }
-
             }
 
             // Nothing to offer: one quiet row where the first suggestion's
@@ -1103,205 +1098,206 @@ Rectangle {
                             // The room one chip has, unbounded until the strip is laid out.
                             readonly property real room: width > 0 ? width : Infinity
 
-                        Repeater {
-                            model: composer.attachments
+                            Repeater {
+                                model: composer.attachments
 
-                            delegate: ComposerAttachment {
-                                required property var modelData
+                                delegate: ComposerAttachment {
+                                    required property var modelData
 
-                                attachment: modelData
-                                maximumWidth: attachmentsFlow.room
-                                onRemoveRequested: Shell.dispatch("composer.attachment.remove", {
-                                    id: modelData.id
-                                })
-                                onRetryRequested: Shell.dispatch("composer.attachment.retry", {
-                                    id: modelData.id
-                                })
-                                // An edited queued message's own is the MC's; a draft's is here.
-                                onOpenRequested: modelData.sent === true ? Shell.dispatch("attachment.sent.view", {
-                                    id: modelData.id,
-                                    name: modelData.name,
-                                    mimeType: modelData.mimeType ?? ""
-                                }) : Shell.dispatch("attachment.view", {
-                                    id: modelData.id
-                                })
-                            }
-                        }
-
-                        // Notes on a diff's lines; a click takes one off the prompt.
-                        Repeater {
-                            model: composer.ready ? composer.model.reviewComments ?? [] : []
-
-                            delegate: ShellButton {
-                                required property var modelData
-
-                                objectName: "reviewComment-" + modelData.id
-                                implicitHeight: Theme.control.sm
-                                width: Math.min(implicitWidth, attachmentsFlow.room)
-                                iconName: "message-square"
-                                text: modelData.label
-                                font.pixelSize: Theme.type.meta.size
-                                Accessible.name: qsTr("Remove the comment on %1").arg(text)
-                                ToolTip.visible: hovered
-                                ToolTip.text: modelData.text
-                                onClicked: Shell.dispatch("composer.reviewComment.remove", {
-                                    id: modelData.id
-                                })
-                            }
-                        }
-
-                        Repeater {
-                            model: composer.ready ? composer.model.terminalContexts : []
-
-                            delegate: ShellButton {
-                                required property var modelData
-
-                                objectName: "terminalContext-" + modelData.id
-                                implicitHeight: Theme.control.sm
-                                width: Math.min(implicitWidth, attachmentsFlow.room)
-                                iconName: "terminal"
-                                text: modelData.label + " " + keptEnd
-                                keptEnd: modelData.lineStart === modelData.lineEnd ? qsTr("line %1").arg(modelData.lineStart) : qsTr("lines %1-%2").arg(modelData.lineStart).arg(modelData.lineEnd)
-                                font.pixelSize: Theme.type.meta.size
-                                Accessible.name: qsTr("Remove terminal selection %1").arg(text)
-                                onClicked: Shell.dispatch("composer.terminalContext.remove", {
-                                    id: modelData.id
-                                })
-                            }
-                        }
-
-                        // Threads carried as context; a click takes one off.
-                        Repeater {
-                            model: composer.ready ? composer.model.threadContexts ?? [] : []
-
-                            delegate: ShellButton {
-                                required property var modelData
-
-                                objectName: "threadContext-" + modelData.id
-                                implicitHeight: Theme.control.sm
-                                width: Math.min(implicitWidth, attachmentsFlow.room)
-                                iconName: "message-square"
-                                text: modelData.label
-                                font.pixelSize: Theme.type.meta.size
-                                Accessible.name: qsTr("Remove the thread %1").arg(text)
-                                // Removing it strips its link from the draft, so the
-                                // controller needs the editor's live words and caret first.
-                                onClicked: {
-                                    composer.flushText();
-                                    Shell.dispatch("composer.terminalContext.remove", {
+                                    attachment: modelData
+                                    maximumWidth: attachmentsFlow.room
+                                    onRemoveRequested: Shell.dispatch("composer.attachment.remove", {
                                         id: modelData.id
-                                    });
+                                    })
+                                    onRetryRequested: Shell.dispatch("composer.attachment.retry", {
+                                        id: modelData.id
+                                    })
+                                    // An edited queued message's own is the MC's; a draft's is here.
+                                    onOpenRequested: modelData.sent === true ? Shell.dispatch("attachment.sent.view", {
+                                        id: modelData.id,
+                                        name: modelData.name,
+                                        mimeType: modelData.mimeType ?? ""
+                                    }) : Shell.dispatch("attachment.view", {
+                                        id: modelData.id
+                                    })
                                 }
                             }
-                        }
 
-                        // A quoted reply shows the user's comment on it, or the
-                        // start of the quote; it opens to comment on or remove.
-                        Repeater {
-                            model: composer.citations
+                            // Notes on a diff's lines; a click takes one off the prompt.
+                            Repeater {
+                                model: composer.ready ? composer.model.reviewComments ?? [] : []
 
-                            delegate: ShellButton {
-                                id: citationChip
+                                delegate: ShellButton {
+                                    required property var modelData
 
-                                required property var modelData
-                                readonly property string preview: (modelData.comment ?? modelData.text).replace(/\s+/g, " ").trim()
-
-                                function saveComment() {
-                                    const comment = citationComment.text;
-                                    citationEditor.close();
-                                    Shell.dispatch("composer.citation.comment", {
-                                        id: modelData.id,
-                                        comment: comment
-                                    });
+                                    objectName: "reviewComment-" + modelData.id
+                                    implicitHeight: Theme.control.sm
+                                    width: Math.min(implicitWidth, attachmentsFlow.room)
+                                    iconName: "message-square"
+                                    text: modelData.label
+                                    fontPixelSize: Theme.type.meta.size
+                                    Accessible.name: qsTr("Remove the comment on %1").arg(text)
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: modelData.text
+                                    onClicked: Shell.dispatch("composer.reviewComment.remove", {
+                                        id: modelData.id
+                                    })
                                 }
+                            }
 
-                                objectName: "citation-" + modelData.id
-                                implicitHeight: Theme.control.sm
-                                width: Math.min(implicitWidth, attachmentsFlow.room)
-                                iconName: modelData.comment === null ? "quote" : "pencil"
-                                text: preview.length > 40 ? preview.slice(0, 40) + "\u2026" : preview
-                                font.pixelSize: Theme.type.meta.size
-                                Accessible.name: qsTr("Assistant quote: %1").arg(preview)
-                                onClicked: citationEditor.open()
+                            Repeater {
+                                model: composer.ready ? composer.model.terminalContexts : []
 
-                                Popup {
-                                    id: citationEditor
-                                    objectName: "citationEditor"
+                                delegate: ShellButton {
+                                    required property var modelData
 
-                                    scale: Shell.state.layout?.zoom ?? 1
-                                    transformOrigin: Item.BottomLeft
-                                    y: -height - Theme.space.xs
-                                    width: 360
-                                    padding: Theme.space.sm
-                                    onOpened: {
-                                        citationComment.text = citationChip.modelData.comment ?? "";
-                                        citationComment.forceActiveFocus();
+                                    objectName: "terminalContext-" + modelData.id
+                                    implicitHeight: Theme.control.sm
+                                    width: Math.min(implicitWidth, attachmentsFlow.room)
+                                    iconName: "terminal"
+                                    text: modelData.label + " " + keptEnd
+                                    keptEnd: modelData.lineStart === modelData.lineEnd ? qsTr("line %1").arg(modelData.lineStart) : qsTr("lines %1-%2").arg(modelData.lineStart).arg(modelData.lineEnd)
+                                    fontPixelSize: Theme.type.meta.size
+                                    Accessible.name: qsTr("Remove terminal selection %1").arg(text)
+                                    onClicked: Shell.dispatch("composer.terminalContext.remove", {
+                                        id: modelData.id
+                                    })
+                                }
+                            }
+
+                            // Threads carried as context; a click takes one off.
+                            Repeater {
+                                model: composer.ready ? composer.model.threadContexts ?? [] : []
+
+                                delegate: ShellButton {
+                                    required property var modelData
+
+                                    objectName: "threadContext-" + modelData.id
+                                    implicitHeight: Theme.control.sm
+                                    width: Math.min(implicitWidth, attachmentsFlow.room)
+                                    iconName: "message-square"
+                                    text: modelData.label
+                                    fontPixelSize: Theme.type.meta.size
+                                    Accessible.name: qsTr("Remove the thread %1").arg(text)
+                                    // Removing it strips its link from the draft, so the
+                                    // controller needs the editor's live words and caret first.
+                                    onClicked: {
+                                        composer.flushText();
+                                        Shell.dispatch("composer.terminalContext.remove", {
+                                            id: modelData.id
+                                        });
+                                    }
+                                }
+                            }
+
+                            // A quoted reply shows the user's comment on it, or the
+                            // start of the quote; it opens to comment on or remove.
+                            Repeater {
+                                model: composer.citations
+
+                                delegate: ShellButton {
+                                    id: citationChip
+
+                                    required property var modelData
+                                    readonly property string preview: (modelData.comment ?? modelData.text).replace(/\s+/g, " ").trim()
+
+                                    function saveComment() {
+                                        const comment = citationComment.text;
+                                        citationEditor.close();
+                                        Shell.dispatch("composer.citation.comment", {
+                                            id: modelData.id,
+                                            comment: comment
+                                        });
                                     }
 
-                                    background: ShellPopoverSurface {}
+                                    objectName: "citation-" + modelData.id
+                                    implicitHeight: Theme.control.sm
+                                    width: Math.min(implicitWidth, attachmentsFlow.room)
+                                    iconName: modelData.comment === null ? "quote" : "pencil"
+                                    text: preview.length > 40 ? preview.slice(0, 40) + "\u2026" : preview
+                                    fontPixelSize: Theme.type.meta.size
+                                    Accessible.name: qsTr("Assistant quote: %1").arg(preview)
+                                    onClicked: citationEditor.open()
 
-                                    contentItem: ColumnLayout {
-                                        spacing: Theme.space.sm
+                                    Popup {
+                                        id: citationEditor
+                                        objectName: "citationEditor"
 
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: citationChip.modelData.text
-                                            textFormat: Text.PlainText
-                                            wrapMode: Text.Wrap
-                                            maximumLineCount: 6
-                                            elide: Text.ElideRight
-                                            color: composer.muted
-                                            font.pixelSize: Theme.type.meta.size
+                                        scale: Shell.state.layout?.zoom ?? 1
+                                        transformOrigin: Item.BottomLeft
+                                        y: -height - Theme.space.xs
+                                        width: 360
+                                        padding: Theme.space.sm
+                                        onOpened: {
+                                            citationComment.text = citationChip.modelData.comment ?? "";
+                                            citationComment.forceActiveFocus();
                                         }
 
-                                        ShellTextField {
-                                            id: citationComment
-                                            objectName: "citationComment"
+                                        background: ShellPopoverSurface {}
 
-                                            Layout.fillWidth: true
-                                            maximumLength: 8000
-                                            placeholderText: qsTr("Add a comment")
-                                            Accessible.name: qsTr("Comment on the quote")
-                                            Keys.onReturnPressed: citationChip.saveComment()
-                                            Keys.onEnterPressed: citationChip.saveComment()
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
+                                        contentItem: ColumnLayout {
                                             spacing: Theme.space.sm
 
-                                            ShellButton {
-                                                objectName: "citationRemove"
-                                                implicitHeight: Theme.control.sm
-                                                subtle: true
-                                                text: qsTr("Remove quote")
-                                                font.pixelSize: Theme.type.meta.size
-                                                onClicked: {
-                                                    const id = citationChip.modelData.id;
-                                                    citationEditor.close();
-                                                    Shell.dispatch("composer.citation.remove", {
-                                                        id: id
-                                                    });
-                                                }
-                                            }
-
-                                            Item {
+                                            Text {
                                                 Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                text: citationChip.modelData.text
+                                                textFormat: Text.PlainText
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 6
+                                                elide: Text.ElideRight
+                                                color: composer.muted
+                                                font.pixelSize: Theme.type.meta.size
                                             }
 
-                                            ShellButton {
-                                                objectName: "citationSave"
-                                                implicitHeight: Theme.control.sm
-                                                primary: true
-                                                text: qsTr("Save")
-                                                font.pixelSize: Theme.type.meta.size
-                                                onClicked: citationChip.saveComment()
+                                            ShellTextField {
+                                                id: citationComment
+                                                objectName: "citationComment"
+
+                                                Layout.fillWidth: true
+                                                maximumLength: 8000
+                                                placeholderText: qsTr("Add a comment")
+                                                Accessible.name: qsTr("Comment on the quote")
+                                                Keys.onReturnPressed: citationChip.saveComment()
+                                                Keys.onEnterPressed: citationChip.saveComment()
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: Theme.space.sm
+
+                                                ShellButton {
+                                                    objectName: "citationRemove"
+                                                    implicitHeight: Theme.control.sm
+                                                    subtle: true
+                                                    text: qsTr("Remove quote")
+                                                    fontPixelSize: Theme.type.meta.size
+                                                    onClicked: {
+                                                        const id = citationChip.modelData.id;
+                                                        citationEditor.close();
+                                                        Shell.dispatch("composer.citation.remove", {
+                                                            id: id
+                                                        });
+                                                    }
+                                                }
+
+                                                Item {
+                                                    Layout.fillWidth: true
+                                                }
+
+                                                ShellButton {
+                                                    objectName: "citationSave"
+                                                    implicitHeight: Theme.control.sm
+                                                    primary: true
+                                                    text: qsTr("Save")
+                                                    fontPixelSize: Theme.type.meta.size
+                                                    onClicked: citationChip.saveComment()
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
                         }
                     }
 
@@ -1987,30 +1983,52 @@ Rectangle {
                         anchors.bottomMargin: Theme.space.xs
                         spacing: Theme.space.xs
 
-                        ShellComboBox {
-                            id: hostPicker
-                            objectName: "hostPicker"
+                        // Takes the hover for the picker, which gets none while it is locked.
+                        Item {
+                            id: hostChoice
+                            objectName: "hostChoice"
+
+                            // Why the environment can't be picked, or "" when it can.
+                            readonly property string lockedReason: !contextStrip.wsReady || contextStrip.ws.environmentChangeable ? "" : contextStrip.ws.isDraft
+                                ? qsTr("The project is on no other machine.")
+                                : qsTr("Chosen when a thread starts.")
 
                             visible: contextStrip.wsReady && (contextStrip.ws.environmentShown ?? false)
-                            implicitHeight: Theme.control.sm
-                            iconSize: Theme.icon.sm
-                            chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
-                            font.weight: Theme.type.meta.weight
-                            hoverFill: composer.chipFill
-                            iconName: "monitor"
-                            enabled: contextStrip.wsReady && contextStrip.ws.environmentChangeable
-                            model: contextStrip.wsReady ? contextStrip.ws.environments.map(env => env.label) : []
-                            currentIndex: contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1
-                            Accessible.name: qsTr("Environment")
-                            onActivated: index => {
-                                Shell.dispatch("workspace.environment.set", {
-                                    environmentId: contextStrip.ws.environments[index].environmentId,
-                                    key: contextStrip.ws.environments[index].key
-                                });
-                                // A refused choice (Auto balance with files attached) leaves the machine shown.
-                                currentIndex = Qt.binding(() => contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1);
-                                composer.focusInput();
+                            implicitWidth: hostPicker.implicitWidth
+                            implicitHeight: hostPicker.implicitHeight
+                            readonly property bool explained: hostHover.hovered && lockedReason.length > 0
+                            ToolTip.visible: explained
+                            ToolTip.text: lockedReason
+
+                            HoverHandler {
+                                id: hostHover
+                            }
+
+                            ShellComboBox {
+                                id: hostPicker
+                                objectName: "hostPicker"
+
+                                implicitHeight: Theme.control.sm
+                                iconSize: Theme.icon.sm
+                                chevronSize: Theme.icon.sm
+                                fontPixelSize: Theme.type.meta.size
+                                font.weight: Theme.type.meta.weight
+                                hoverFill: composer.chipFill
+                                iconName: "monitor"
+                                enabled: contextStrip.wsReady && contextStrip.ws.environmentChangeable
+                                model: contextStrip.wsReady ? contextStrip.ws.environments.map(env => env.label) : []
+                                currentIndex: contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1
+                                Accessible.name: qsTr("Environment")
+                                Accessible.description: hostChoice.lockedReason
+                                onActivated: index => {
+                                    Shell.dispatch("workspace.environment.set", {
+                                        environmentId: contextStrip.ws.environments[index].environmentId,
+                                        key: contextStrip.ws.environments[index].key
+                                    });
+                                    // A refused choice (Auto balance with files attached) leaves the machine shown.
+                                    currentIndex = Qt.binding(() => contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1);
+                                    composer.focusInput();
+                                }
                             }
                         }
 
@@ -2019,7 +2037,7 @@ Rectangle {
                             implicitHeight: Theme.control.sm
                             iconSize: Theme.icon.sm
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             hoverFill: composer.chipFill
                             iconName: contextStrip.envModeIcon
@@ -2178,7 +2196,7 @@ Rectangle {
                             tint: branchButton.hovered ? Theme.palette.color("inkSecondary", "#b8bdc7") : composer.branchColor
                             chevron: contextStrip.wsReady && contextStrip.ws.branchChangeable
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             text: contextStrip.wsReady ? (contextStrip.ws.branch ?? qsTr("Pick branch")) : ""
                             // Begins with the text it shows, so someone who
@@ -2450,7 +2468,7 @@ Rectangle {
                             implicitHeight: Theme.control.sm
                             iconSize: Theme.icon.sm
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             hoverFill: composer.chipFill
                             iconName: current >= 0 ? composer.permissionModes[current].icon : "lock"

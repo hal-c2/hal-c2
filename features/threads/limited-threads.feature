@@ -225,7 +225,7 @@ Feature: Threads stopped by a usage limit
       | during a tool    |
 
   # Upstream #21114: a stopped usage-limit thread no longer auto-resumes, so resuming it is an explicit choice.
-  @shared @mc @backlog-desktop @backlog-mobile
+  @shared @mc @backlog-mobile
   Scenario: A stopped limited thread can be set to resume at the reset again
     Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
     When the user chooses to resume at the reset
@@ -233,7 +233,7 @@ Feature: Threads stopped by a usage limit
 
   # The way back out of the scenario above: the scheduled line is the control that cancels it.
   # The MC side is "Cancelling a scheduled resume" above, so this one is not tagged @mc.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: A stopped limited thread's scheduled resume can be cancelled
     Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
     And the user chose to resume at the reset
@@ -475,6 +475,15 @@ Feature: Threads stopped by a usage limit
     When the user turns off snoozing until the reset for "Port tests"
     Then "Port tests" stays snoozed until 18:00
 
+  # Turning on "Snooze limited threads" moved every such snooze to the limit's reset.
+  @mc
+  Scenario: Snoozing limited threads by default leaves a snooze the user set by hand
+    Given "Port tests" stopped on a usage limit that resets at 14:00
+    And the user then snoozed "Port tests" until 18:00
+    When the user turns on auto-resume and snoozing for limited threads
+    Then "Port tests" is scheduled to resume at 14:00
+    And "Port tests" stays snoozed until 18:00
+
   # The other option is forgotten only when the choice is for a different stop, reset time or
   # agent.
   @mc
@@ -499,6 +508,15 @@ Feature: Threads stopped by a usage limit
   Scenario: Scheduling a resume for the agent switched to ends the snooze set for the first
     Given "Port tests" was snoozed until its limit resets at 14:00
     And the user switched "Port tests" to another agent before 14:00
+    When the user chooses to resume at the reset
+    Then "Port tests" is scheduled to resume at 14:00
+    And "Port tests" is no longer snoozed
+
+  # The wake left the recovery's snooze on, so the next choice brought the snooze back.
+  @mc
+  Scenario: Scheduling a resume after waking a limited thread does not snooze it again
+    Given "Port tests" was snoozed until its limit resets at 14:00
+    And the user woke "Port tests"
     When the user chooses to resume at the reset
     Then "Port tests" is scheduled to resume at 14:00
     And "Port tests" is no longer snoozed
