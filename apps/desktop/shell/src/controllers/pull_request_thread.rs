@@ -6,8 +6,8 @@
 //! Publishes `pullRequestThread`: null while closed, else {step ("ask",
 //! "resolving", "choose" or "starting"), text (the field's), reference (what
 //! the text names, [`parse_reference`]), error, mode (what is being prepared
-//! while starting), pullRequest: {number, title, headBranch, baseBranch,
-//! branches ("feature/tax › main"), state} | null}.
+//! while starting), pullRequest: {number, title, url, headBranch,
+//! baseBranch, branches ("feature/tax › main"), state} | null}.
 //!
 //! Actions: `pullRequestThread.open` (also the palette's "Start a thread on
 //! a pull request…"; with {reference, environmentId, projectId}, as the
@@ -37,6 +37,7 @@ use crate::controllers::workspace;
 use crate::json::Json;
 use crate::mc::Mc;
 use crate::store;
+use crate::thread_view::pull_requests::sigil;
 
 const KEY: &str = "pullRequestThread";
 const OPEN: &str = "pullRequestThread.open";
@@ -499,7 +500,11 @@ impl PullRequestThread {
             "creationSource": "web",
             "threadId": thread_id,
             "projectId": self.project,
-            "title": format!("#{number} {}", text(&self.pull_request, "title")),
+            "title": format!(
+                "{}{number} {}",
+                sigil(text(&self.pull_request, "url")),
+                text(&self.pull_request, "title")
+            ),
             "runtimeMode": "full-access",
             "interactionMode": "default",
             "workspaceStrategy": strategy,
@@ -526,6 +531,7 @@ impl PullRequestThread {
             Some(p) if !p.is_empty() => json!({
                 "number": self.pull_request.get("number").and_then(Json::as_i64).unwrap_or(0),
                 "title": text(&self.pull_request, "title"),
+                "url": text(&self.pull_request, "url"),
                 "headBranch": text(&self.pull_request, "headBranch"),
                 "baseBranch": text(&self.pull_request, "baseBranch"),
                 "branches": format!(

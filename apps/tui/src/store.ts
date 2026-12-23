@@ -20,6 +20,7 @@ import {
   type Selection,
   selectionEquals,
 } from "./sidebar.logic.ts";
+import { sigil } from "./linkNames.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -450,7 +451,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
                       ? [
                           {
                             kind: "output" as const,
-                            text: `PR${result.pr.number ? ` #${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
+                            text: `PR${result.pr.number ? ` ${sigil(result.pr.url ?? result.toast.cta.url)}${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
                           },
                         ]
                       : []),

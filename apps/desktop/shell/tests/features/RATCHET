@@ -3054,6 +3054,7 @@ source-control/git-actions.feature: Opening the pull request of the branch
 source-control/git-actions.feature: Publishing pushes the branch to the new repository
 source-control/git-actions.feature: The actions use the host's own name for a pull request [GitHub, Create PR]
 source-control/git-actions.feature: The actions use the host's own name for a pull request [GitLab, Create MR]
+source-control/git-actions.feature: The badge of a GitLab merge request is named as GitLab writes it
 source-control/git-actions.feature: The recommended action follows the checkout [has commits on a feature branch with no upstream, Push & create PR]
 source-control/git-actions.feature: The recommended action follows the checkout [has uncommitted changes and no remote, Commit]
 source-control/git-actions.feature: The recommended action follows the checkout [has uncommitted changes on a branch with an open pull request, Commit & push]
@@ -3104,7 +3105,9 @@ source-control/pull-request-list.feature: The page follows changes made from HAL
 source-control/pull-request-list.feature: The page's filters narrow the list [drafts hidden, non-draft]
 source-control/pull-request-list.feature: The page's filters narrow the list [drafts only, draft]
 source-control/pull-request-list.feature: The page's filters narrow the list [merged ones, merged]
+source-control/pull-request-list.feature: The pull requests page names a GitLab merge request as GitLab writes it
 source-control/pull-request-list.feature: The pull requests page with its filters
+source-control/pull-request-review.feature: A GitLab merge request's number is copied as GitLab writes it
 source-control/pull-request-review.feature: A viewed mark the host refuses is taken back
 source-control/pull-request-review.feature: Commenting and reviewing from the review page
 source-control/pull-request-review.feature: Copying the number of the reviewed pull request
@@ -3114,6 +3117,7 @@ source-control/pull-request-review.feature: The review page
 source-control/pull-request-review.feature: The review page refuses what cannot be sent
 source-control/pull-request-review.feature: The review page while the environment is unreachable
 source-control/pull-request-review.feature: Unmarking a viewed file on the review page
+source-control/pull-request-threads.feature: A GitLab merge request to start a thread on is named as GitLab writes it
 source-control/pull-request-threads.feature: A bare number needs the thread's own project to be understood
 source-control/pull-request-threads.feature: A bare number on a host with no pull request address
 source-control/pull-request-threads.feature: A click with the modifier key opens a pull request link in the browser

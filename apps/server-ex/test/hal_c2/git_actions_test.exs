@@ -896,6 +896,20 @@ defmodule HalC2.GitActionsTest do
     refute File.read!(log) =~ "pr create"
   end
 
+  test "the toast for a GitLab merge request names it with !", %{repo: repo} do
+    mr =
+      ~s([{"number":12,"title":"Tax","url":"https://gitlab.example.com/acme/shop/-/merge_requests/12","baseRefName":"main","headRefName":"feature/tax","headRepositoryOwner":{"login":"acme"}}])
+
+    fake_gh!(Path.dirname(repo), mr)
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m tax))
+
+    assert {{:ok, %{"toast" => %{"title" => "Opened PR !12"}}}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+  end
+
   # Review of #1837, then upstream #24047: a branch in sync with its origin
   # upstream whose `pushRemote` lacks it is published there first, and the
   # origin's open pull request is still found and reused.
