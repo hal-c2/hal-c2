@@ -547,7 +547,12 @@ fn a_click_done_by_script_is_counted_once() {
             assert_eq!(waiting["pointer"], json!({"x": 10.0, "y": 20.0}));
             assert_eq!(waiting["clicks"], Json::Null, "not seen yet");
         }
-        sut.window.advance(3_000).unwrap();
+        // Looked at as it is answered: the entry fades soon after.
+        for _ in 0..60 {
+            if sut.answer().is_none() {
+                sut.window.advance(50).unwrap();
+            }
+        }
         assert!(sut.answer().is_some());
         assert!(sut.asked("clickScript"));
         let clicked = sut.activity();
