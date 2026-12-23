@@ -163,9 +163,9 @@ ListView {
             Rectangle {
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: 2
-                implicitWidth: 24
-                implicitHeight: 24
-                radius: 12
+                implicitWidth: Math.round(24 * Math.max(1, Theme.fontScale))
+                implicitHeight: implicitWidth
+                radius: implicitWidth / 2
                 color: "transparent"
                 border.width: 2
                 border.color: row.modelData.status.length > 0 ? outline.statusColour(row.modelData.status) : outline.borderColor
@@ -184,9 +184,12 @@ ListView {
                 // A skipped node's words are dimmed; its buttons still work.
                 opacity: row.modelData.status === "skipped" ? 0.55 : 1
 
-                RowLayout {
+                // How it did goes under its title once large text leaves no room beside it.
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: Theme.fontScale > 1.3 ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 0
 
                     Label {
                         objectName: "flowOutlineTitle"
@@ -282,7 +285,11 @@ ListView {
             ShellButton {
                 objectName: "flowOutlineConnect"
                 Layout.alignment: Qt.AlignTop
+                Layout.topMargin: -8
+                implicitWidth: 44
+                implicitHeight: 44
                 visible: !outline.readOnly
+                subtle: true
                 iconName: "link"
                 toolTip: qsTr("Connect…")
                 Accessible.name: qsTr("Connect %1…").arg(row.modelData.title)
@@ -292,7 +299,12 @@ ListView {
             ShellButton {
                 objectName: "flowOutlineMenu"
                 Layout.alignment: Qt.AlignTop
+                Layout.topMargin: -8
+                Layout.leftMargin: -8
+                implicitWidth: 44
+                implicitHeight: 44
                 visible: !outline.readOnly
+                subtle: true
                 iconName: "ellipsis"
                 toolTip: qsTr("Actions")
                 Accessible.name: qsTr("Actions for %1").arg(row.modelData.title)

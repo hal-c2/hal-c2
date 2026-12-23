@@ -220,7 +220,7 @@ function toSidebarThread(
     projectKey: projectKey(thread.projectId),
     title: thread.title,
     status: sidebarStatus(thread),
-    statusLabel: status.key === "idle" ? null : status.label,
+    statusLabel: status.key === "idle" ? null : status.label || null,
     // The TUI keeps no per-thread visit history, so nothing reads as unseen.
     unread: false,
     branch: thread.branch,
@@ -436,7 +436,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       threadCount: threadCount.get(project.id) ?? 0,
       glyph: status?.glyph ?? null,
       glyphColor: status?.color ?? null,
-      statusLabel: status?.label ?? null,
+      statusLabel: status?.label || null,
     };
   });
 

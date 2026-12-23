@@ -81,7 +81,7 @@ Popup {
 
             objectName: "mobileMenuItem:" + modelData.id
             width: ListView.view.width
-            height: modelData.header === true ? 36 : (modelData.subtitle ?? "").length > 0 ? 60 : 48
+            height: Math.max(modelData.header === true ? 36 : (modelData.subtitle ?? "").length > 0 ? 60 : 48, words.implicitHeight + 12)
             enabled: usable
             Accessible.name: modelData.label
             onClicked: {
@@ -100,6 +100,8 @@ Popup {
                 }
 
                 ColumnLayout {
+                    id: words
+
                     Layout.fillWidth: true
                     spacing: 0
 

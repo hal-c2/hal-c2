@@ -60,93 +60,90 @@ FocusScope {
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
+    VideoOutput {
+        id: output
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: controls.top
+        anchors.bottomMargin: controls.spacing
+        visible: root.video
+        // The play button below does the same; this is the pointer shortcut.
+        Accessible.ignored: true
+
+        // ljos-allow(focus-pointer-only): the play button and Space do the same.
+        TapHandler {
+            onTapped: {
+                root.forceActiveFocus();
+                root.toggle();
+            }
+        }
+    }
+
+    // Under the picture, or in the middle where there is only sound.
+    RowLayout {
+        id: controls
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        y: Math.round((parent.height - height) / (root.video ? 1 : 2))
         spacing: 8
 
-        VideoOutput {
-            id: output
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: root.video
-            // The play button below does the same; this is the pointer shortcut.
-            Accessible.ignored: true
-
-            TapHandler {
-                onTapped: {
-                    root.forceActiveFocus();
-                    root.toggle();
-                }
+        ShellButton {
+            objectName: "mediaPlayerToggle"
+            subtle: true
+            text: root.playing ? qsTr("Pause") : qsTr("Play")
+            onClicked: {
+                root.forceActiveFocus();
+                root.toggle();
             }
         }
-        Item {
-            Layout.fillHeight: true
-            visible: !root.video
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
+        Rectangle {
+            id: track
 
-            ShellButton {
-                objectName: "mediaPlayerToggle"
-                subtle: true
-                text: root.playing ? qsTr("Pause") : qsTr("Play")
-                onClicked: {
-                    root.forceActiveFocus();
-                    root.toggle();
-                }
+            // Tab reaches it; the arrows seek as they do on the player, Home and End jump.
+            objectName: "mediaPlayerSeek"
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Slider
+            Accessible.name: qsTr("Seek")
+            Accessible.description: root.clock(player.position) + " / " + root.clock(player.duration)
+            Accessible.onIncreaseAction: root.seek(1)
+            Accessible.onDecreaseAction: root.seek(-1)
+            Keys.onPressed: event => {
+                const by = event.key === Qt.Key_Right ? 1 : event.key === Qt.Key_Left ? -1 : 0;
+                if (by !== 0)
+                    root.seek(by);
+                else if (event.key === Qt.Key_Home)
+                    player.position = 0;
+                else if (event.key === Qt.Key_End)
+                    player.position = player.duration;
+                else
+                    return;
+                event.accepted = true;
             }
+            Layout.fillWidth: true
+            implicitHeight: 4
+            radius: Theme.radiusPill
+            color: Theme.palette.color("border", "#3f3f46")
+            border.width: track.activeFocus ? 1 : 0
+            border.color: Theme.palette.color("focus", "#3b82f6")
+
             Rectangle {
-                id: track
-
-                // Tab reaches it; the arrows seek as they do on the player, Home and End jump.
-                objectName: "mediaPlayerSeek"
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Slider
-                Accessible.name: qsTr("Seek")
-                Accessible.description: root.clock(player.position) + " / " + root.clock(player.duration)
-                Accessible.onIncreaseAction: root.seek(1)
-                Accessible.onDecreaseAction: root.seek(-1)
-                Keys.onPressed: event => {
-                    const by = event.key === Qt.Key_Right ? 1 : event.key === Qt.Key_Left ? -1 : 0;
-                    if (by !== 0)
-                        root.seek(by);
-                    else if (event.key === Qt.Key_Home)
-                        player.position = 0;
-                    else if (event.key === Qt.Key_End)
-                        player.position = player.duration;
-                    else
-                        return;
-                    event.accepted = true;
-                }
-                Layout.fillWidth: true
-                implicitHeight: 4
+                width: player.duration > 0 ? parent.width * player.position / player.duration : 0
+                height: parent.height
                 radius: Theme.radiusPill
-                color: Theme.palette.color("border", "#3f3f46")
-                border.width: track.activeFocus ? 1 : 0
-                border.color: Theme.palette.color("focus", "#3b82f6")
-
-                Rectangle {
-                    width: player.duration > 0 ? parent.width * player.position / player.duration : 0
-                    height: parent.height
-                    radius: Theme.radiusPill
-                    color: Theme.palette.color("text", "#e4e4e7")
-                }
-                TapHandler {
-                    margin: 8
-                    onTapped: point => player.position = player.duration * point.position.x / track.width
-                }
+                color: Theme.palette.color("text", "#e4e4e7")
             }
-            Text {
-                text: root.clock(player.position) + " / " + root.clock(player.duration)
-                color: root.muted
-                font.pixelSize: Theme.type.meta.size
+            TapHandler {
+                margin: 8
+                onTapped: point => player.position = player.duration * point.position.x / track.width
             }
         }
-        Item {
-            Layout.fillHeight: true
-            visible: !root.video
+        Text {
+            text: root.clock(player.position) + " / " + root.clock(player.duration)
+            color: root.muted
+            font.pixelSize: Theme.type.meta.size
         }
     }
 }
