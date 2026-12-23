@@ -1729,8 +1729,7 @@ defmodule HalC2.TextGeneration do
   def branch_fragment(raw) do
     raw
     |> String.trim()
-    |> HalC2.TextFold.fold()
-    |> String.replace(~r/(?![a-z])\p{Latin}/u, "")
+    |> HalC2.TextFold.fold_name()
     |> String.replace(~r/['"`]/, "")
     |> String.replace(~r{^[./\s_-]+|[./\s_-]+$}, "")
     |> String.replace(~r{[^a-z0-9/_-]+}, "-")

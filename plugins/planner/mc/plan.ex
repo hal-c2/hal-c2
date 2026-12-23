@@ -880,6 +880,19 @@ defmodule HalC2Plugins.Planner.Plan do
 
   # --- prompts ------------------------------------------------------------------------------
 
+  @doc "The words of a branch for a task titled `title`: `add-limits`, or `task` when none are left."
+  def branch_slug(title) do
+    slug =
+      title
+      |> HalC2.TextFold.fold_name()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+      |> String.slice(0, 40)
+      |> String.trim("-")
+
+    if slug == "", do: "task", else: slug
+  end
+
   @doc "`template` with each `{{ name }}` of `values` filled in; other names are left as they are."
   def fill(template, values) do
     Regex.replace(~r/\{\{\s*([\w.]+)\s*\}\}/, template, fn whole, name ->
