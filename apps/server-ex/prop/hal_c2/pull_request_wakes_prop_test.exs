@@ -194,7 +194,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         {1, {:call, __MODULE__, if(state.auto, do: :auto_off, else: :auto_on), []}},
         {1, {:call, __MODULE__, if(state.plugin, do: :plugin_off, else: :plugin_on), []}},
         {2, run_call(state)},
-        {1, {:call, __MODULE__, :push, []}}
+        {if(push_holds?(state), do: 6, else: 1), {:call, __MODULE__, :push, []}}
       ] ++
         if(waits(state) in [[], :unknown],
           do: [],
@@ -215,6 +215,10 @@ defmodule HalC2.PullRequestWakesPropTest do
         end
     )
   end
+
+  # Whether a push now is what makes the thread wait.
+  defp push_holds?(state),
+    do: waits(state) != waits(next_state(state, nil, {:call, __MODULE__, :push, []}))
 
   defp run_call(%{busy: true} = state),
     do: {:call, __MODULE__, :finish, [state.runs, state.clock]}

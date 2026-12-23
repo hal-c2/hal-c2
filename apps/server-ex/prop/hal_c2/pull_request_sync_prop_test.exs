@@ -36,7 +36,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     the count over (upstream #29450);
   - a read of GitLab's merge request writes its head pipeline's checks to its links:
     failing with the failed job named, pending, passing, or none without a pipeline,
-    on the same links a read writes the rest of the snapshot to.
+    on the same links a read writes the rest of the snapshot to;
+  - an open link of a GitHub pull request shows the mergeability GitHub last worked out:
+    "unknown" while it works it out again leaves an unchanged one as it was (upstream
+    #22022).
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -60,6 +63,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   @refusal_limit 8
   # Failing twice as often: its failed job is what a wake names.
   @pipelines [:none, :failing, :failing, :pending, :passing]
+  # GitHub's `mergeable`; it is unknown again each time the base branch moves.
+  @mergeable ~w(MERGEABLE CONFLICTING UNKNOWN UNKNOWN)
 
   property "a sweep reads exactly the pull requests that are due",
     numtests: HalC2.Prop.numtests(40),
@@ -86,6 +91,7 @@ defmodule HalC2.PullRequestSyncPropTest do
                 fake_bitbucket()
                 Process.delete({__MODULE__, :said})
                 Process.delete({__MODULE__, :pipeline})
+                Process.delete({__MODULE__, :mergeable})
                 host(initial_state().host)
                 run_commands(__MODULE__, cmds)
               after
@@ -119,7 +125,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   # numbers a request asked for that no answered read has taken yet; ended: the
   # {thread, number} links marked refused; pipeline: GitLab's head pipeline for merge
   # request 4 now (:none, :failing, :pending or :passing); checks: %{thread => the
-  # pipeline its link to 4 was last written with}.
+  # pipeline its link to 4 was last written with}; mergeable: %{number => GitHub's
+  # `mergeable` now}; merges: %{{thread, number} => the mergeability its link shows}.
   def initial_state,
     do: %{
       linked: %{},
@@ -133,30 +140,44 @@ defmodule HalC2.PullRequestSyncPropTest do
       requested: MapSet.new(),
       ended: MapSet.new(),
       pipeline: :none,
-      checks: %{}
+      checks: %{},
+      mergeable: Map.new(@github, &{&1, "MERGEABLE"}),
+      merges: %{}
     }
 
-  def command(_state) do
-    frequency([
-      {4, {:call, __MODULE__, :link, [oneof(@threads), oneof(@numbers)]}},
-      {6, {:call, __MODULE__, :sweep, []}},
-      {4,
-       {:call, __MODULE__, :host_says,
-        [
-          oneof(@numbers),
-          oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
-        ]}},
-      {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
-      {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
-      {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
-      {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
-      {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
-      {3, {:call, __MODULE__, :minutes_pass, []}},
-      {2, {:call, __MODULE__, :restart, []}},
-      {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
-      {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
-      {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-    ])
+  # An open pull request whose mergeability GitHub had worked out goes unknown often:
+  # only the sweep after that says whether the link kept it.
+  def command(state) do
+    known =
+      for {{_, n}, :open} <- state.shown, n in @github, state.mergeable[n] != "UNKNOWN", do: n
+
+    frequency(
+      [
+        {4, {:call, __MODULE__, :link, [oneof(@threads), oneof(@numbers)]}},
+        {6, {:call, __MODULE__, :sweep, []}},
+        {4,
+         {:call, __MODULE__, :host_says,
+          [
+            oneof(@numbers),
+            oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
+          ]}},
+        {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
+        {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
+        {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
+        {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
+        {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
+        {4, {:call, __MODULE__, :mergeable_says, [oneof(@github), oneof(@mergeable)]}},
+        {3, {:call, __MODULE__, :minutes_pass, []}},
+        {2, {:call, __MODULE__, :restart, []}},
+        {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
+        {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
+        {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
+      ] ++
+        if(known == [],
+          do: [],
+          else: [{8, {:call, __MODULE__, :mergeable_says, [oneof(known), "UNKNOWN"]}}]
+        )
+    )
   end
 
   def precondition(state, {:call, _, :link, [thread, n]}),
@@ -184,6 +205,9 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def next_state(state, _result, {:call, _, :pipeline_says, [pipeline]}),
     do: %{state | pipeline: pipeline}
+
+  def next_state(state, _result, {:call, _, :mergeable_says, [n, mergeable]}),
+    do: %{state | mergeable: Map.put(state.mergeable, n, mergeable)}
 
   def next_state(state, _result, {:call, _, :comment, [n]}),
     do: %{state | said: Map.update(state.said, n, 1, &(&1 + 1))}
@@ -232,16 +256,25 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # What each thread's link to merge request 4 shows of its checks once a call is
-  # done: none before a read wrote it, else the pipeline that read saw. A call that
-  # reads nothing (nil) has nothing to show.
+  # done: none before a read wrote it, else the pipeline that read saw; and the
+  # mergeability each open link to a GitHub pull request shows. A call that reads
+  # nothing (nil) has nothing to show.
   defp checks_hold?(_state, nil), do: true
 
-  defp checks_hold?(state, checks),
-    do:
-      checks ==
-        Map.new(Map.get(state.linked, @gitlab, []), fn thread ->
-          {thread, checks_shown(Map.get(state.checks, thread, :none))}
-        end)
+  defp checks_hold?(state, {checks, merges}) do
+    pipelines =
+      Map.new(Map.get(state.linked, @gitlab, []), fn thread ->
+        {thread, checks_shown(Map.get(state.checks, thread, :none))}
+      end)
+
+    mergeability =
+      for {{_, n} = link, :open} <- state.shown,
+          n in @github,
+          into: %{},
+          do: {link, state.merges[link]}
+
+    checks == pipelines and merges == mergeability
+  end
 
   # The newest comment of each GitHub pull request in `reads` the host answers for,
   # unless a link to it holds it already.
@@ -324,6 +357,17 @@ defmodule HalC2.PullRequestSyncPropTest do
             if n != @gitlab or unmerges?(state.shown[{thread, n}], state.host[n]),
               do: checks,
               else: Map.put(checks, thread, state.pipeline)
+          end),
+        merges:
+          Enum.reduce(state.linked[n], state.merges, fn thread, merges ->
+            link = {thread, n}
+            says = state.mergeable[n]
+
+            cond do
+              n not in @github or unmerges?(state.shown[link], state.host[n]) -> merges
+              says == "UNKNOWN" and {state.shown[link], state.host[n]} == {:open, :open} -> merges
+              true -> Map.put(merges, link, String.downcase(says))
+            end
           end),
         held:
           Enum.reduce(state.linked[n], state.held, fn thread, held ->
@@ -420,20 +464,33 @@ defmodule HalC2.PullRequestSyncPropTest do
     {[], [], nil}
   end
 
-  # What each thread's link to merge request 4 shows of its checks,
-  # `{checksState, failedChecks}`, once the rows are up to date.
-  defp gitlab_checks do
+  # GitHub's `mergeable` for pull request `n` becomes `mergeable`, and nothing else of it
+  # changes.
+  def mergeable_says(n, mergeable) do
+    Process.put({__MODULE__, :mergeable}, Map.put(mergeable_now(), n, mergeable))
+    host(host_now())
+    {[], [], nil}
+  end
+
+  # Once the rows are up to date, what each thread's link to merge request 4 shows of its
+  # checks, `{checksState, failedChecks}`, and the mergeability each open link to a
+  # GitHub pull request shows, by `{thread, number}`.
+  defp shows do
     settle()
 
-    for thread <- @threads,
-        Process.get({__MODULE__, thread}),
-        stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread],
-        %{} = link <- HalC2.Projection.PullRequests.stored(stored),
-        link["number"] == @gitlab,
-        into: %{} do
-      snapshot = link["snapshot"] || %{}
-      {thread, {snapshot["checksState"], snapshot["failedChecks"]}}
-    end
+    links =
+      for thread <- @threads,
+          Process.get({__MODULE__, thread}),
+          stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread],
+          %{} = link <- HalC2.Projection.PullRequests.stored(stored),
+          do: {thread, link["number"], link["snapshot"] || %{}}
+
+    {for({thread, @gitlab, shown} <- links, into: %{}) do
+       {thread, {shown["checksState"], shown["failedChecks"]}}
+     end,
+     for({thread, n, %{"state" => "open"} = shown} <- links, n in @github, into: %{}) do
+       {{thread, n}, shown["mergeability"]}
+     end}
   end
 
   # A member comments on pull request `n`.
@@ -580,8 +637,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # The numbers the fake hosts were asked about while `fun` ran, in order, one per read,
-  # the comments whose text GitHub was asked for, in order, and what the links to
-  # merge request 4 show of its checks once it is done (`gitlab_checks/0`).
+  # the comments whose text GitHub was asked for, in order, and what the links show once
+  # it is done (`shows/0`).
   defp asked(fun) do
     before = File.stat!(log()).size
     served = length(HalC2.Test.FakeHttp.requests(http_log()))
@@ -619,7 +676,7 @@ defmodule HalC2.PullRequestSyncPropTest do
          do: request["variables"]["ids"],
          else: []
      end)
-     |> Enum.sort(), gitlab_checks()}
+     |> Enum.sort(), shows()}
   end
 
   defp comment_id(n, count), do: "IC_#{n}_#{count}"
@@ -747,6 +804,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp host_now, do: Process.get({__MODULE__, :host}) || initial_state().host
   defp said_now, do: Process.get({__MODULE__, :said}) || %{}
 
+  defp mergeable_now,
+    do: Process.get({__MODULE__, :mergeable}) || initial_state().mergeable
+
   # The hosts answer each pull request as `answers` says.
   defp host(answers) do
     Process.put({__MODULE__, :host}, answers)
@@ -762,7 +822,7 @@ defmodule HalC2.PullRequestSyncPropTest do
            "url" => "https://github.com/acme/app/pull/#{n}",
            "state" => state(answer),
            "isDraft" => false,
-           "mergeable" => "MERGEABLE",
+           "mergeable" => mergeable_now()[n],
            "headRefName" => "feature/#{n}",
            "baseRefName" => "main",
            "updatedAt" => "2030-01-01T00:00:00Z",

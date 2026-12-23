@@ -1030,8 +1030,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   # A second project, "forge" on codeberg.org, whose fake server (`Shared.forgejo_api/3`)
   # answers from `context.forge`'s Agent, the base branch's protection requiring
-  # `required` (none when nil).
-  defp forge(context, required) do
+  # `required` (none when nil), and from `routes` besides.
+  defp forge(context, required, routes \\ %{}) do
     context = World.create_project(context, "forge")
     root = World.project(context, "forge").root
 
@@ -1048,7 +1048,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
     context
     |> Map.put(:forge, pr)
-    |> HalC2.Steps.SourceControl.Shared.forgejo_api(forgejo_routes(pr), "codeberg.org")
+    |> HalC2.Steps.SourceControl.Shared.forgejo_api(
+      Map.merge(forgejo_routes(pr), routes),
+      "codeberg.org"
+    )
   end
 
   # A repository the server hides from this account answers 404, its collaborators and
@@ -1679,6 +1682,380 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- a host's rate limit ------------------------------------------------------------
+
+  @rate_limited %{
+    "args" => ["api graphql"],
+    "stderr" => "GraphQL: API rate limit exceeded for user ID 7.\n",
+    "exit" => 1,
+    "slow" => true
+  }
+
+  step "a watched pull request whose host refuses reads until a reset time", context do
+    ref = :atomics.new(1, signed: true)
+    :atomics.put(ref, 1, System.system_time(:millisecond))
+    World.put_app_env(:github_clock, fn -> :atomics.get(ref, 1) end)
+
+    context
+    |> Map.put(:github_time, ref)
+    |> watching("t1", "acme/shop#42")
+    |> rate_limited()
+  end
+
+  # Ten sweeps come due before the reset, the last of them a second ahead of it.
+  step "the watch comes due before the reset", context do
+    :atomics.put(context.github_time, 1, context.reset - 1_000)
+    asked = length(World.cli_calls(context))
+    for _ <- 1..10, do: :ok = HalC2.PullRequests.Sync.sweep()
+    Map.put(context, :asked, length(World.cli_calls(context)) - asked)
+  end
+
+  step "no read is made and the watch carries on", context do
+    assert context.asked == 0
+    context = check(context)
+    assert wakes(context, "t1") == []
+    assert [%{"snapshot" => %{"state" => "open"}} = link] = links(context, "t1")
+    assert link["accessRefused"] == nil
+
+    # The news that waited behind the reset is told once the host answers again.
+    context |> reset() |> read() |> woken_once("t1", "acme/shop#42")
+  end
+
+  # Ten more reads held back by a limit, then refused ones: it takes all eight of them.
+  step "reads that fail for another reason are the only ones that count toward giving up",
+       context do
+    context = rate_limited(context)
+    for _ <- 1..10, do: :ok = HalC2.PullRequests.Sync.sweep()
+    context = context |> reset() |> refuse("acme/shop#42")
+    assert [%{"accessRefused" => refused}] = links(context, "t1")
+    assert refused != nil
+    woken_once(context, "t1", "acme/shop#42")
+  end
+
+  # GitHub turns every read away until ten minutes from now, with news waiting; the read
+  # that learns it is made here.
+  defp rate_limited(context) do
+    reset = div(:atomics.get(context.github_time, 1), 1_000) + 600
+    budget = &%{"limit" => 5000, "remaining" => &1, "reset" => reset}
+
+    context =
+      context
+      |> change("acme/shop#42", "the owner comments")
+      |> World.cli_rules([
+        @rate_limited,
+        %{
+          "args" => ["api rate_limit"],
+          "stdout" => %{"resources" => %{"graphql" => budget.(0), "core" => budget.(4999)}},
+          "slow" => true
+        }
+      ])
+
+    before = length(World.cli_calls(context, "api graphql"))
+    :ok = HalC2.PullRequests.Sync.sweep()
+    assert length(World.cli_calls(context, "api graphql")) == before + 1
+    Map.put(context, :reset, reset * 1_000)
+  end
+
+  # The reset passes and GitHub answers again.
+  defp reset(context) do
+    :atomics.put(context.github_time, 1, context.reset + 1_000)
+    rules = context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["slow"])
+    File.write!(context.cli.rules, JSON.encode!(rules))
+    context
+  end
+
+  # --- what a read asks of the host -----------------------------------------------------
+
+  # The merge commit's list of files alone is larger than the MC takes from a host
+  # (`HalC2.SourceControl.Http`, 8 MB).
+  step "a watched Forgejo pull request with a merge commit that touches thousands of files",
+       context do
+    files = for n <- 1..60_000, do: %{"filename" => String.duplicate("d/", 70) <> "#{n}.ex"}
+    commits = [%{"sha" => "f00d", "files" => files}]
+    assert byte_size(JSON.encode!(commits)) > 8 * 1024 * 1024
+
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    Mc.ensure(HalC2.PullRequests.Wakes)
+
+    context =
+      context
+      |> Map.merge(%{prs: %{}, heard: MapSet.new(), clock: 0})
+      |> forge(nil, %{"/api/v1/repos/acme/forge/pulls/7/commits" => {200, commits}})
+      |> World.named_thread("fj", "forge")
+      |> link("fj", "acme/forge#7")
+      |> read()
+
+    assert %{"snapshot" => %{"title" => "Forge it"}} = forge_link(context)
+    context
+  end
+
+  step "the watch comes due", context do
+    Agent.update(context.forge, &%{&1 | title: "Retitled"})
+    asked = length(HalC2.Test.FakeHttp.requests(context.forgejo))
+    :ok = HalC2.PullRequests.Sync.sweep()
+    Map.put(context, :asked, Enum.drop(HalC2.Test.FakeHttp.requests(context.forgejo), asked))
+  end
+
+  step "the pull request is read", context do
+    assert "/api/v1/repos/acme/forge/pulls/7" in Enum.map(context.asked, & &1["path"])
+    assert %{"snapshot" => %{"title" => "Retitled"}} = forge_link(context)
+    context
+  end
+
+  # Nothing asks for the commits, and the watch goes on past the reads that would end it.
+  step "the watch does not fail because the host's answer was too large", context do
+    refute Enum.any?(context.asked, &(&1["path"] =~ "/pulls/7/commits"))
+    for _ <- 1..8, do: :ok = HalC2.PullRequests.Sync.sweep()
+    assert forge_link(context)["accessRefused"] == nil
+    context = report(context, [{"ci/build", "failure"}])
+    assert [_] = wakes(context, "fj")
+    context
+  end
+
+  step "two threads in one project watch the same pull request", context do
+    context = context |> watching("t1", "acme/shop#42") |> World.named_thread("t2", "acme/shop")
+    context = context |> link("t2", "acme/shop#42") |> read()
+    change(context, "acme/shop#42", "its checks start failing")
+  end
+
+  step "the watches are checked", context do
+    asked = length(summary_reads(context))
+    :ok = HalC2.PullRequests.Sync.sweep()
+    context |> check() |> Map.put(:asked, Enum.drop(summary_reads(context), asked))
+  end
+
+  step "the pull request is read once for both", context do
+    assert [read] = context.asked
+    assert [_] = Regex.scan(~r/pullRequest\(number: 42\)/, read["stdin"])
+    context |> woken_once("t1", "acme/shop#42") |> woken_once("t2", "acme/shop#42")
+  end
+
+  # The batched questions the MC asked GitHub about its linked pull requests.
+  defp summary_reads(context),
+    do:
+      context
+      |> World.cli_calls("api graphql")
+      |> Enum.filter(&(&1["stdin"] =~ "PullRequestSummaries"))
+
+  step "a watched open GitHub pull request is mergeable", context do
+    context = watching(context, "t1", "acme/shop#42")
+    assert [%{"snapshot" => %{"mergeability" => "mergeable"}}] = links(context, "t1")
+    context
+  end
+
+  step "GitHub reports its mergeability as unknown and then mergeable again, and the pull request was not updated",
+       context do
+    id = World.thread_id(context, "t1")
+    before = HalC2.Streams.sequence(id)
+
+    seen =
+      for says <- ~w(UNKNOWN MERGEABLE) do
+        context |> put_in([:prs, "acme/shop#42", "mergeable"], says) |> serve() |> read()
+        [link] = links(context, "t1")
+        link["snapshot"]["mergeability"]
+      end
+
+    Map.merge(context, %{seen: seen, recorded: HalC2.Streams.sequence(id) - before})
+  end
+
+  step "the pull request is still shown as mergeable", context do
+    assert context.seen == ~w(mergeable mergeable)
+    context
+  end
+
+  step "no change to it is recorded", context do
+    assert context.recorded == 0
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  # --- an edited comment ----------------------------------------------------------------
+
+  step "a watched pull request with a bot's summary comment the agent has already seen",
+       context do
+    context
+    |> watching("t1", "acme/shop#42")
+    |> change("acme/shop#42", "CodeRabbit comments")
+    |> read()
+    |> woken_once("t1", "acme/shop#42")
+  end
+
+  step "the bot edits that comment, which keeps its id and creation time", context do
+    kept = fn context ->
+      for node <- context.prs["acme/shop#42"]["comments"]["nodes"],
+          do: Map.take(node, ~w(id createdAt))
+    end
+
+    edited = change(context, "acme/shop#42", "CodeRabbit edits its summary comment")
+    assert [_] = kept.(edited)
+    assert kept.(edited) == kept.(context)
+    read(edited)
+  end
+
+  step "the agent is woken once for the edit", context do
+    context = context |> woken_once("t1", "acme/shop#42") |> read()
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  step "a reaction on the comment wakes nothing", context do
+    context = context |> change("acme/shop#42", "someone reacts to the comment") |> read()
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  # --- a thread put away ----------------------------------------------------------------
+
+  step "a thread watching a pull request", context do
+    context =
+      context
+      |> watching("t1", "acme/shop#42")
+      |> World.add_run("t1", "completed", World.iso_from_now(-World.days(4)))
+      |> change("acme/shop#42", "its checks start running")
+      |> read()
+
+    assert_waits(context, "t1", [42])
+    Map.merge(context, %{thread: "t1", runs: run_ids(context)})
+  end
+
+  step "the thread is settled by the user", context do
+    assert {:ok, _} = command(context, "thread.settle")
+    context
+  end
+
+  # Checks still running keep a thread from settling by itself, so they finish first.
+  step "the thread is settled automatically", context do
+    context = context |> change("acme/shop#42", "its checks pass without having failed") |> read()
+    Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "sidebarAutoSettleAfterDays", 3), version)
+
+    at = World.iso_from_now(-World.days(4))
+
+    context =
+      context
+      |> World.patch_thread("t1", %{"createdAt" => at})
+      |> World.add_message("t1", "user", "Ship it", at)
+
+    flush(context)
+    :ok = HalC2.Orchestration.Settlement.sweep()
+
+    World.await_row(World.thread_id(context, "t1"), &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "every watch stops and the pull request links stay", context do
+    context = context |> change("acme/shop#42", "its checks start running") |> read()
+    assert_waits(context, "t1", [])
+    context = news_for_all(context)
+    assert wakes(context, "t1") == []
+    assert run_ids(context) == context.runs
+    assert [%{"number" => 42}] = Links.visible(links(context, "t1"))
+    context
+  end
+
+  # A pull request the agent asks to watch meanwhile is linked and nothing more; its news
+  # is told from when the thread is back.
+  step "no new watch can start until the thread is brought back", context do
+    context = open(context, "acme/shop#43")
+
+    World.mcp_tool(context, "t1", "subscribe_pull_request", %{"url" => url("acme/shop#43")})
+    context = context |> read() |> change("acme/shop#43", "its checks start running") |> read()
+    assert_waits(context, "t1", [])
+    context = context |> change("acme/shop#43", "the owner comments") |> read()
+    assert wakes(context, "t1") == []
+    row = World.thread(context, "t1")
+    assert row["archivedAt"] != nil or row["settledAt"] != nil
+
+    back = if row["archivedAt"], do: "thread.unarchive", else: "thread.unsettle"
+    assert {:ok, _} = command(context, back)
+    context = read(context)
+
+    context =
+      update_in(
+        context.heard,
+        &MapSet.union(&1, MapSet.new(wakes(context, "t1"), fn w -> w["id"] end))
+      )
+
+    assert_waits(context, "t1", [43])
+    context = context |> change("acme/shop#43", "its checks start failing") |> read()
+    woken_once(context, "t1", "acme/shop#43")
+  end
+
+  defp command(context, type) do
+    reply =
+      HalC2.Orchestration.dispatch(%{
+        "type" => type,
+        "commandId" => "steps:#{type}:#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, "t1"),
+        "reason" => "user"
+      })
+
+    flush(context)
+    reply
+  end
+
+  # --- a new subagent -------------------------------------------------------------------
+
+  step "a parent thread linked to pull request {int}", %{args: [number]} = context do
+    context
+    |> World.running_turn("t1")
+    |> then(&Map.put(&1, :working, [&1.running]))
+    |> watching("t1", "acme/shop##{number}")
+  end
+
+  step "it delegates a task", context do
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(context, "t1", "delegate_task", %{
+               "mode" => "async",
+               "title" => "child",
+               "task" => "wait for it"
+             })
+
+    child = StreamState.get(World.state(context, "t1"), "subagent")[task]["childThreadId"]
+    context = put_in(context, [:threads, "child"], child)
+    run = World.await_latest_run(context, "child", "running")
+    context |> Map.update!(:working, &[run["id"] | &1]) |> read()
+  end
+
+  step "the child thread starts with no pull request links", context do
+    assert [%{"number" => 123}] = links(context, "t1")
+    assert links(context, "child") == []
+    {_, row} = HalC2.Shell.row(node(), World.thread_id(context, "child"))
+    assert (row["pullRequests"] || []) == []
+    assert row["linkedPullRequest"] == nil
+    context
+  end
+
+  # --- a host whose command is missing --------------------------------------------------
+
+  step "the MC has no glab command", context do
+    World.put_app_env(:glab_command, Path.join(context.cli.bin, "no-glab-here"))
+    context
+  end
+
+  step "an agent asks to watch a GitLab merge request", context do
+    context = World.named_thread(context, "t1", "acme/shop")
+
+    Map.put(
+      context,
+      :reply,
+      World.mcp_tool(context, "t1", "subscribe_pull_request", %{
+        "url" => "https://gitlab.com/acme/app/-/merge_requests/12"
+      })
+    )
+  end
+
+  step "the request names the missing command and saves no watch", context do
+    assert {:error, "invalid_request", message} = context.reply
+    assert message =~ "glab is not installed"
+    assert links(context, "t1") == []
+    context
+  end
+
   # Thread `thread` of the background's project watches `pr`, which the MC has read once.
   defp watching(context, thread, pr) do
     context =
@@ -2191,6 +2568,18 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
                 else: node
             end)
           end)
+
+        # The comment itself is as it was: neither edited nor new.
+        "someone reacts to the comment" ->
+          update_in(
+            pr_state,
+            ["comments", "nodes"],
+            &Enum.map(&1, fn node ->
+              Map.put(node, "reactionGroups", [
+                %{"content" => "THUMBS_UP", "reactors" => %{"totalCount" => 1}}
+              ])
+            end)
+          )
 
         "a contributor from outside the repository comments" ->
           comment(pr_state, at, "outsider", "User", "CONTRIBUTOR")

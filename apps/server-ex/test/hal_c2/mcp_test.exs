@@ -733,6 +733,7 @@ defmodule HalC2.McpTest do
   end
 
   test "an agent subscribes to some of a pull request's news, on GitHub or Forgejo" do
+    command!(:gh_command, System.find_executable("true"))
     {caller, tool} = caller("wait for it")
     forgejo = "https://codeberg.org/acme/shop/pulls/3"
     github = "https://github.com/acme/app/pull/7"
@@ -791,6 +792,38 @@ defmodule HalC2.McpTest do
 
       assert text =~ "host must be a string"
     end
+  end
+
+  # Nothing would ever wake the thread (upstream #33389).
+  test "a subscription names the command its host is read with when it is missing" do
+    for command <- [:gh_command, :glab_command, :az_command],
+        do: command!(command, "/nonexistent/cli")
+
+    {_caller, tool} = caller("wait for it")
+
+    for {command, url} <- [
+          {"gh", "https://github.com/acme/app/pull/7"},
+          {"glab", "https://gitlab.com/acme/app/-/merge_requests/7"},
+          {"glab", "https://code.acme.example/acme/app/-/merge_requests/7"},
+          {"az", "https://dev.azure.com/acme/shop/_git/shop/pullrequest/7"}
+        ] do
+      assert {:error, text} = tool.("subscribe_pull_request", %{"url" => url})
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+      assert message =~ "#{command} is not installed"
+    end
+
+    assert {:ok, %{"pullRequests" => []}} = tool.("list_thread_pull_requests", %{})
+
+    # Read over their API, with no command.
+    for url <- [
+          "https://codeberg.org/acme/shop/pulls/3",
+          "https://bitbucket.org/acme/shop/pull-requests/4"
+        ],
+        do: assert({:ok, _} = tool.("subscribe_pull_request", %{"url" => url}))
+
+    # A link only shows the pull request, so it is made all the same.
+    url = "https://github.com/acme/app/pull/7"
+    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", %{"url" => url})
   end
 
   test "a new subscription is one write, and drops are made from what the link has then" do
@@ -1259,6 +1292,11 @@ defmodule HalC2.McpTest do
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 
   # A running thread of the project and a function calling tools as its agent.
+  defp command!(key, path) do
+    Application.put_env(:hal_c2, key, path)
+    on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+  end
+
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
     await_statuses(thread_id, ["running"])

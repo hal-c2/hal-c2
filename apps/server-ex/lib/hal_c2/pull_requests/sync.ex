@@ -570,8 +570,9 @@ defmodule HalC2.PullRequests.Sync do
 
   # What a read says once the link's stored snapshot is weighed in: a read that could
   # not see the comments and reviews has no activity fields, so the stored ones stand
-  # and that read is no news of its own (upstream #33452); and how long the head has
-  # gone without checks.
+  # and that read is no news of its own (upstream #33452); one GitHub made while it was
+  # working out whether an unchanged pull request merges keeps what it said before; and
+  # how long the head has gone without checks.
   defp carried(fields, link, now) do
     previous = link["snapshot"] || %{}
 
@@ -581,9 +582,21 @@ defmodule HalC2.PullRequests.Sync do
         else: Map.merge(fields, Map.take(previous, @activity_fields))
 
     if HalC2.PullRequests.host_kind(Links.normalize(link)["host"]) == "github",
-      do: without_checks(fields, previous, now),
+      do: fields |> kept_mergeability(previous) |> without_checks(previous, now),
       else: fields
   end
+
+  # GitHub answers "unknown" while it works mergeability out again, as it does each time
+  # the base branch moves: an unchanged pull request going unknown and back is not a
+  # change to it, twice (upstream #22022).
+  defp kept_mergeability(%{"state" => "open", "mergeability" => "unknown"} = fields, previous) do
+    if previous["mergeability"] != nil and
+         Enum.all?(~w(state headSha updatedAt), &(fields[&1] == previous[&1])),
+       do: Map.put(fields, "mergeability", previous["mergeability"]),
+       else: fields
+  end
+
+  defp kept_mergeability(fields, _previous), do: fields
 
   @no_checks_after 15 * 60_000
 

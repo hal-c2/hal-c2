@@ -1790,6 +1790,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   movedTo: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /** The plugin that started the thread, as `OrchestrationV2AppThread.plugin`. */
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
+  /** When the user's Stop ended the thread's pull request watches, until its next run. */
+  watchesStoppedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
