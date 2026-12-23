@@ -277,6 +277,21 @@ def prompt(pid, sid, text):
     if m and "<conversation_history>" not in text:
         say(sid, "x" * int(m.group(1)), "long-%s" % pid)
         return finish(pid, sid, "")
+    # "stop because REASON": some text, then the prompt ends with that stop reason.
+    m = re.search(r"stop because (\w+)", text)
+    if m and "<conversation_history>" not in text:
+        return finish(pid, sid, "as far as it got", m.group(1))
+    # "print [...]": writes each string to the output as it is, then ends the turn, or
+    # holds it as a "wait" prompt does when the text says "then hold".
+    m = re.search(r"print (\[.*\])", text)
+    if m and "<conversation_history>" not in text:
+        for raw in json.loads(m.group(1)):
+            sys.stdout.write(raw + "\n")
+        sys.stdout.flush()
+        if "then hold" in text:
+            held = (pid, sid)
+            return
+        return finish(pid, sid, "printed")
     # "updates [...]": sends each session update as given, then ends the turn.
     m = re.search(r"updates (\[.*\])", text)
     if m and "<conversation_history>" not in text:

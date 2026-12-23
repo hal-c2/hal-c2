@@ -409,6 +409,11 @@ for line in sys.stdin:
             set_title(sid, "OpenCode's own title")
         if "never answered" in text:
             continue
+        # Output that is not a protocol message.
+        if "stray output" in text:
+            with LOCK:
+                sys.stdout.write("stray\n")
+                sys.stdout.flush()
         if waiting and waiting[1] == sid and waiting[2]:
             # The loop ended (or failed) as the prompt landed: OpenCode answers it in a
             # loop of its own, after the first one's answer.

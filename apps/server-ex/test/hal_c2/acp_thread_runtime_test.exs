@@ -106,6 +106,22 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  test "output that is not a protocol message fails the turn, and the next one runs",
+       %{work: work} do
+    for {instance, model, label} <- [
+          {"grok", "grok-4", "Grok"},
+          {"opencode", "gpt-5.4", "OpenCode"}
+        ] do
+      thread_id = create_thread(work, instance, model)
+      {:ok, _} = send_message(thread_id, "m1", "wait for me, stray output")
+      [run] = await_statuses(thread_id, ["failed"])
+      assert run["failure"] == "#{label} sent output that is not a protocol message"
+
+      {:ok, _} = send_message(thread_id, "m2", "say done")
+      await_statuses(thread_id, ["failed", "completed"])
+    end
+  end
+
   # A crashed runtime fails its turn from `terminate/2`, still stopping its agent: the
   # queued message that failure lets start went to the dying runtime and failed to
   # start, and its error replaced the crash's (main check 50702864003).

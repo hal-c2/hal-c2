@@ -1036,6 +1036,32 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, released(%{state | conn: nil, session_id: nil, prompt: nil, server: nil})}
   end
 
+  # Output that is not a protocol message ends the session, as Codex's does: the turn
+  # fails rather than waits on an answer that may have been lost. A blank line never
+  # gets here, and neither does JSON that is not a message HAL-C2 knows (a map).
+  # Antigravity's sign-in link arrives this way too (`Connection`'s `:stderr_prefix`)
+  # and ends nothing.
+  def handle_info({:json_rpc, conn, {:invalid, line}}, %{conn: conn} = state)
+      when is_binary(line) do
+    if String.starts_with?(line, HalC2.Acp.Antigravity.auth_prefix()) do
+      {:noreply, state}
+    else
+      failure = "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+      Process.unlink(conn)
+      Connection.stop(conn)
+      state = if state.turn, do: end_turn(state, "failed", failure), else: state
+
+      {:noreply,
+       released(%{
+         end_work(state, "failed")
+         | conn: nil,
+           session_id: nil,
+           prompt: nil,
+           server: nil
+       })}
+    end
+  end
+
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
@@ -1227,6 +1253,22 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: message
   end
 
+  # The stop reasons ACP ends an unfinished turn with, and what the thread says of each.
+  @unfinished %{
+    "refusal" =>
+      "The agent refused this request. The agent's next turn won't include this message or its reply.",
+    "max_tokens" => "The agent stopped because its reply reached the output token limit.",
+    "max_turn_requests" => "The agent stopped because it reached its request limit for this turn."
+  }
+
+  defp unfinished(reason),
+    do: %{
+      "class" => "provider_error",
+      "message" => @unfinished[reason],
+      "code" => reason,
+      "retryable" => nil
+    }
+
   defp answered(state, result) do
     result = own_words(state, result)
 
@@ -1237,6 +1279,10 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         {:ok, %{"stopReason" => "cancelled"}} ->
           {"interrupted", nil}
+
+        # The agent ended without finishing (upstream #28797).
+        {:ok, %{"stopReason" => reason}} when is_map_key(@unfinished, reason) ->
+          {"failed", unfinished(reason)}
 
         {:ok, %{"stopReason" => _}} ->
           {"completed", nil}

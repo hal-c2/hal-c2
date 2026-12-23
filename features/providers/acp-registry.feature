@@ -3180,7 +3180,7 @@ Feature: ACP registry agents
 
   # Upstream #28851: an empty or whitespace-only line on stdout from an ACP agent threw
   # AcpProtocolParseError and ended the session.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: A blank line on stdout from an ACP agent is ignored without ending the session
     Given an ACP agent session is running a turn
     When the agent writes a blank or whitespace-only line between JSON-RPC messages on stdout
@@ -3189,7 +3189,7 @@ Feature: ACP registry agents
 
   # Upstream #28797: ACP turns ending with stop reasons refusal, max_tokens or max_turn_requests
   # were recorded as completed instead of failed.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario Outline: ACP turns stopped by refusal or limits fail instead of showing as completed
     Given an ACP turn is running
     When the agent ends the prompt with stop reason "<reason>"

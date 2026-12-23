@@ -1051,6 +1051,63 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  defp failures(ctx) do
+    for %{"type" => "error", "failure" => %{} = failure} <-
+          HalC2.StreamState.list(Acp.stream(thread(ctx)), "turn-item"),
+        do: failure
+  end
+
+  # A turn is on its way to the prompt: which one, the agent's own next words say.
+  step ~r/^an ACP (?:turn is running|agent session is running a turn)$/, context do
+    context |> acme() |> Map.put(:thread, "Acme")
+  end
+
+  step "the agent ends the prompt with stop reason {string}", %{args: [reason]} = context do
+    run_on_acme(context, "stop because #{reason}")
+  end
+
+  step "the turn fails with code {string} and an explanation instead of showing as completed",
+       %{args: [reason]} = context do
+    assert [%{"status" => "failed"}] = Acp.await_runs(thread(context), 1)
+
+    assert [%{"message" => message}] =
+             for(%{"code" => ^reason} = failure <- failures(context), do: failure)
+
+    assert message =~ "The agent"
+    # What it wrote before it stopped is kept.
+    assert Acp.assistant_text(thread(context)) =~ "as far as it got"
+    context
+  end
+
+  step "the agent writes a blank or whitespace-only line between JSON-RPC messages on stdout",
+       context do
+    run_on_acme(context, ~s(print ["", " \\t", "\\r"]))
+  end
+
+  step "the blank line is skipped and the session continues normally", context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert Acp.assistant_text(thread(context)) =~ "printed"
+    Acp.follow_up(context, context.thread, "hello")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert [_] = Acp.launches(context, "acme")
+    context
+  end
+
+  step "a malformed non-blank line still fails the session", context do
+    Acp.follow_up(context, context.thread, ~s(print ["{not json"] then hold))
+
+    assert [_, _, %{"status" => "failed", "failure" => failure}] =
+             Acp.await_runs(thread(context), 3)
+
+    assert failure =~ "sent output that is not a protocol message"
+
+    # The next message runs on a new process.
+    Acp.follow_up(context, context.thread, "hello again")
+    assert [_, _, _, %{"status" => "completed"}] = Acp.await_runs(thread(context), 4)
+    assert [_, _] = Acp.launches(context, "acme")
+    context
+  end
+
   step "{string} is told to cancel the turn", %{args: [_]} = context do
     [run] = Acp.await_runs(thread(context), 1)
     assert run["status"] in ["interrupted", "cancelled"]
