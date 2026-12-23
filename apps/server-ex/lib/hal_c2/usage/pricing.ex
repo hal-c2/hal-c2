@@ -73,7 +73,9 @@ defmodule HalC2.Usage.Pricing do
 
   # `rates` with the table saved on disk when none has been loaded.
   defp restore(%{fetched_at_ms: nil} = rates) do
-    with {:ok, text} <- File.read(snapshot_path()),
+    path = snapshot_path()
+
+    with {:ok, text} <- File.read(path),
          {:ok, %{"fetchedAtMs" => at, "document" => document}} when is_number(at) <-
            JSON.decode(text),
          table when map_size(table) > 0 <- parse(document) do
