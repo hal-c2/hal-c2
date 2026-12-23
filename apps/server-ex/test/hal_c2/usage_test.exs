@@ -295,7 +295,7 @@ defmodule HalC2.UsageTest do
 
     # This release saved its own cache and left the older one's as it was.
     assert File.read!(older) == saved
-    assert %{version: 4} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    assert %{version: 5} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
   end
 
   test "a fast or ultrafast request is priced at its tier's rate" do
@@ -712,6 +712,138 @@ defmodule HalC2.UsageTest do
     start(ctx.home, ctx.settings)
 
     assert output_tokens(summary()) == 36
+  end
+
+  # Each `{input, cached, output}`: the request a count reports, and the running total.
+  defp codex_count(second, last, total) do
+    usage = fn {input, cached, output} ->
+      %{"input_tokens" => input, "cached_input_tokens" => cached, "output_tokens" => output}
+    end
+
+    %{
+      "type" => "event_msg",
+      "timestamp" => "2026-08-01T10:00:#{String.pad_leading("#{second}", 2, "0")}Z",
+      "payload" => %{
+        "type" => "token_count",
+        "info" => %{
+          "last_token_usage" => usage.(last),
+          "total_token_usage" => usage.(total)
+        }
+      }
+    }
+  end
+
+  defp codex_rollout(events) do
+    meta = %{"type" => "session_meta", "payload" => %{"id" => "counters"}}
+    context = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    Enum.map_join([meta, context | events], &(JSON.encode!(&1) <> "\n"))
+  end
+
+  # The output tokens of each request read, in order.
+  defp codex_requests(ctx, events) do
+    path = Path.join(ctx.codex, "counters.jsonl")
+    File.write!(path, codex_rollout(events))
+    read = HalC2.Usage.Transcripts.read(path, "codex")
+    assert read.malformed == 0
+    for record <- read.records ++ read.tail, do: record |> elem(3) |> elem(3)
+  end
+
+  # Upstream #22558: the new process's totals start again from zero.
+  test "a Codex session resumed in a new process counts its first request", ctx do
+    first = codex_count(0, {100, 40, 10}, {100, 40, 10})
+
+    before = [first, codex_count(1, {200, 50, 20}, {300, 90, 30})]
+    # Larger than all before it, so its total is no lower than the last one.
+    resumed = codex_count(2, {900, 400, 50}, {900, 400, 50})
+    assert codex_requests(ctx, before ++ [resumed]) == [10, 20, 50]
+
+    smaller = codex_count(2, {50, 0, 5}, {50, 0, 5})
+    next = codex_count(3, {60, 0, 6}, {110, 0, 11})
+    assert codex_requests(ctx, before ++ [smaller, next]) == [10, 20, 5, 6]
+    # Events from before the resume written again are not requests.
+    assert codex_requests(ctx, before ++ [smaller, first, next, smaller]) == [10, 20, 5, 6]
+  end
+
+  # Upstream #29366: the totals go on from an earlier snapshot, below the last one but
+  # above the request itself.
+  test "a Codex request whose totals rewound to an earlier snapshot counts as made", ctx do
+    before = [
+      codex_count(0, {100, 0, 10}, {100, 0, 10}),
+      codex_count(1, {200, 0, 20}, {300, 0, 30}),
+      codex_count(2, {400, 0, 40}, {700, 0, 70})
+    ]
+
+    rewound = codex_count(3, {50, 0, 5}, {350, 0, 35})
+    next = codex_count(4, {60, 0, 6}, {410, 0, 41})
+    assert codex_requests(ctx, before ++ [rewound, next]) == [10, 20, 40, 5, 6]
+
+    # So large that its total passes the last one: how far the total moved is not it.
+    large = codex_count(3, {900, 0, 90}, {1200, 0, 120})
+    assert codex_requests(ctx, before ++ [large]) == [10, 20, 40, 90]
+
+    # After a process that counted from zero, the earlier snapshot is above the last total.
+    resumed = codex_count(3, {50, 0, 5}, {50, 0, 5})
+    rewound = codex_count(4, {60, 0, 6}, {360, 0, 36})
+    assert codex_requests(ctx, before ++ [resumed, rewound]) == [10, 20, 40, 5, 6]
+  end
+
+  # An interrupted turn writes its request only as a record of its own.
+  test "an interrupted Codex request is counted when a total takes it in", ctx do
+    record = %{
+      "type" => "token_usage_record",
+      "timestamp" => "2026-08-01T10:00:01Z",
+      "payload" => %{"usage" => %{"input_tokens" => 50, "output_tokens" => 5}}
+    }
+
+    first = codex_count(0, {100, 0, 10}, {100, 0, 10})
+    # The context's size, at a total the record's request moved, or a new process's.
+    for total <- [{150, 0, 15}, {50, 0, 5}] do
+      assert codex_requests(ctx, [first, record, codex_count(2, {0, 0, 0}, total)]) == [10, 5]
+    end
+  end
+
+  # Upstream #22558: compacting reports the context's new size with no input or output.
+  test "a Codex compaction is neither a request nor a bad record", ctx do
+    request = codex_count(0, {100, 40, 10}, {100, 40, 10})
+    marker = &codex_count(&1, {0, 0, 0}, &2)
+
+    for total <- [{100, 40, 10}, {0, 0, 0}] do
+      {input, cached, output} = total
+      next = codex_count(2, {30, 0, 3}, {input + 30, cached, output + 3})
+      assert codex_requests(ctx, [request, marker.(1, total), next]) == [10, 3]
+    end
+  end
+
+  test "a cache from before Codex counters that went back reads its rollouts again", ctx do
+    path = Path.join(ctx.codex, "r.jsonl")
+
+    File.write!(
+      path,
+      codex_rollout([
+        codex_count(0, {200, 0, 20}, {200, 0, 20}),
+        codex_count(1, {50, 0, 5}, {50, 0, 5})
+      ])
+    )
+
+    gone = Path.join(ctx.codex, "gone.jsonl")
+    File.write!(gone, codex_lines("gone", [100]))
+    File.write!(Path.join(ctx.claude, "a.jsonl"), claude_line(1, 1000))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 1125
+
+    # As the release before saved it: without the request after the counter went back.
+    :ok = stop_supervised(HalC2.Usage)
+    cache = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    short = &%{&1 | records: Enum.take(&1.records, 1)}
+    files = Map.new(cache.files, fn {path, entry} -> {path, short.(entry)} end)
+    older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.v4.bin")
+    File.write!(older, :erlang.term_to_binary(%{cache | version: 4, files: files}))
+    File.rm!(HalC2.Usage.cache_path())
+
+    # A rollout Codex deleted since keeps what the old cache counted.
+    File.rm!(gone)
+    start_supervised!(HalC2.Usage)
+    assert output_tokens(summary()) == 1125
   end
 
   test "a compressed rollout and one with an over-long line count like plain ones", ctx do

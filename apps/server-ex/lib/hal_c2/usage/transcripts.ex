@@ -408,7 +408,7 @@ defmodule HalC2.Usage.Transcripts do
       anchor: 0,
       total: nil,
       pending: [],
-      start: nil,
+      seen: %{},
       tier: nil,
       turn: nil
     }
@@ -417,16 +417,34 @@ defmodule HalC2.Usage.Transcripts do
   Feeds one Codex rollout line into `state`, returning `{records, state}`.
   `token_count` events carry no model, so it comes from the last `turn_context`.
 
-  A `token_count` carrying the running total (`total_token_usage`) is counted by how
-  far that total moved since the last one, so a request is counted once however Codex
-  repeats it: an unchanged or earlier total adds nothing, and the requests of an
-  interrupted turn, written only as `token_usage_record`s, are counted when the next
-  total takes them in. A total that equals its own request starts a new sequence (a
-  session resumed by a new Codex process), unless it is the same event as the last
-  such start or the total already counted. With no running total yet, the first one's request is all that is new,
-  so totals a fork inherited are not counted. Without totals, unchanged consecutive
-  events are re-emissions. A forked rollout's leading burst of copied parent history
-  only sets the baseline (the parent's own file counts it).
+  A `token_count` carrying the running total (`total_token_usage`) also carries its own
+  request (`last_token_usage`), so the total less the request is the total the request
+  was added to. That tells apart what a total can do:
+
+    * It was added to the total read before it, or to a later one: the ordinary case. The
+      total moved by the request, and by any request of an interrupted turn, written
+      only as a `token_usage_record`, which is counted here.
+    * It was added to less than the total read before it, or to one read earlier still:
+      Codex's counter went back. A session resumed by a new process starts again from
+      zero, so the total is the request itself; one that went on from an earlier
+      snapshot starts from that snapshot. How far the total moved says nothing then,
+      and the request is counted.
+    * There is no request in it (no input and no output): Codex says how large the
+      context is, which it does after compacting. It is not a request, and the next one
+      is added to the total it gives.
+    * It is the total read before it, or an event read before (the same time and total):
+      Codex wrote it again. It counts nothing and moves nothing, so an old event written
+      again after the counter went back is not taken for a new request.
+
+  A counter that went back and lands on exactly the total read before it cannot be told
+  from that total written again, and is not counted. A request written only as its own
+  record is counted once a total takes it in, going on from the total read before it or
+  from zero, and not when the counter goes back in some other way first.
+
+  With no running total yet, the first one's request is all that is new, so totals a
+  fork inherited are not counted. Without totals, unchanged consecutive events are
+  re-emissions. A forked rollout's leading burst of copied parent history only sets the
+  baseline (the parent's own file counts it).
   """
   def codex(%{"type" => "session_meta", "payload" => %{} = payload} = line, %{meta: false} = s) do
     s = %{s | meta: true}
@@ -487,8 +505,16 @@ defmodule HalC2.Usage.Transcripts do
       last = counts(signature)
       running = if is_map(info["total_token_usage"]), do: counts(info["total_token_usage"])
       {copy?, state} = fork_copy(state, ts)
-      {records, state} = count(state, ts, last, running, signature, copy?)
-      {records, %{state | pending: []}}
+
+      if running && ts in Map.get(state.seen, total_key(running), []) do
+        {[], state}
+      else
+        {records, counted} = count(state, ts, last, running, signature, copy?)
+        # A total that did not move took in none of the requests waiting for one.
+        pending = if running && running == state.total, do: state.pending, else: []
+        seen = if running, do: seen(state.seen, ts, running), else: state.seen
+        {records, %{counted | pending: pending, seen: seen}}
+      end
     else
       _ -> {[], state}
     end
@@ -496,14 +522,24 @@ defmodule HalC2.Usage.Transcripts do
 
   def codex(_line, state), do: {[], state}
 
+  # When each running total was read. A rollout has thousands, and every rollout's are
+  # kept between scans, so a total is kept as a hash.
+  defp seen(seen, ts, running), do: Map.update(seen, total_key(running), [ts], &[ts | &1])
+  defp total_key(running), do: :erlang.phash2(running, 4_294_967_296)
+
   defp count(state, _ts, last, running, signature, true),
     do:
       {[],
        %{state | total: running || (state.total && plus(state.total, last)), signature: signature}}
 
-  # Codex reports the context's size with an empty request (also after compacting).
-  defp count(state, _ts, {0, _, _, 0, _}, running, _signature, false),
-    do: {[], %{state | total: running || state.total, signature: nil}}
+  # Codex reports the context's size with an empty request (also after compacting). An
+  # interrupted turn's requests its total took in are counted: no later one will.
+  defp count(state, _ts, {0, _, _, 0, _} = last, running, _signature, false) do
+    taken? = running && taken_in?(state.pending, previous(state, running, last), running)
+
+    {if(taken?, do: records(state.pending, state), else: []),
+     %{state | total: running || state.total, signature: nil}}
+  end
 
   defp count(state, ts, last, nil, signature, false) do
     if signature == state.signature,
@@ -513,31 +549,50 @@ defmodule HalC2.Usage.Transcripts do
          %{state | signature: signature, total: state.total && plus(state.total, last)}}
   end
 
-  defp count(state, ts, last, last, signature, false) do
-    if state.start == {ts, last} or state.total == last,
-      do: {[], state},
-      else:
-        {records([{ts, state.model, last, speed(state)}], state),
-         %{state | total: last, start: {ts, last}, signature: signature}}
-  end
+  # The same total written again.
+  defp count(%{total: total} = state, _ts, _last, total, _signature, false), do: {[], state}
 
   defp count(state, ts, last, running, signature, false) do
-    previous = state.total || baseline(running, last, state.pending)
+    previous = previous(state, running, last)
+    request = {ts, state.model, last, speed(state)}
 
-    if running == previous or lower?(running, previous) do
-      {[], state}
-    else
-      delta = minus(running, previous)
+    requests =
+      cond do
+        taken_in?(state.pending, previous, running) ->
+          state.pending
 
-      requests =
-        if state.pending != [] and
-             Enum.reduce(state.pending, zero(), &plus(elem(&1, 2), &2)) == delta,
-           do: state.pending,
-           else: [{ts, state.model, delta, speed(state)}]
+        # The counter went back, to zero or to an earlier total, which is above the last
+        # one when that was counted from zero.
+        not lower?(running, last) and
+            (lower?(minus(running, last), previous) or
+               (minus(running, last) != previous and
+                  is_map_key(state.seen, total_key(minus(running, last))))) ->
+          [request]
 
-      {records(requests, state), %{state | total: running, signature: signature}}
-    end
+        # Below the last total without holding even its own request: not usage.
+        lower?(running, previous) ->
+          nil
+
+        true ->
+          [put_elem(request, 2, minus(running, previous))]
+      end
+
+    if requests,
+      do: {records(requests, state), %{state | total: running, signature: signature}},
+      else: {[], state}
   end
+
+  # Whether the requests written as their own records are all `running` counts since
+  # `previous`, or since zero in a new process.
+  defp taken_in?([], _previous, _running), do: false
+
+  defp taken_in?(pending, previous, running) do
+    sum = Enum.reduce(pending, zero(), &plus(elem(&1, 2), &2))
+    running in [plus(previous, sum), sum]
+  end
+
+  defp previous(state, running, last),
+    do: state.total || baseline(running, last, state.pending)
 
   # The total before the first one seen: the requests recorded since, the last of
   # which is this event's own, are what it added.

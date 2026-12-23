@@ -93,7 +93,7 @@ Feature: Usage and limits
 
     # Upstream #22558: a Codex session resumed in a new process starts its counters again;
     # its first request was dropped as inconsistent and its cost lost.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: A Codex session resumed in a new process counts its first request
       Given a Codex session was resumed later in a new Codex process
       When a client asks for the usage summary
@@ -102,7 +102,7 @@ Feature: Usage and limits
 
     # Upstream #22558: after a context compaction Codex records the new context size with no
     # input or output; that is not a request and not a malformed record.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: A Codex compaction is not counted as a request or a bad record
       Given a Codex session compacted its context
       When a client asks for the usage summary
@@ -154,7 +154,7 @@ Feature: Usage and limits
       And a folder both instances share is counted once
 
     # Upstream #29366: Codex rollout entries whose cumulative counters rewound to an earlier snapshot were dropped as negative deltas and left a permanent missing-usage warning.
-    @backlog @mc
+    @mc
     Scenario: Codex usage bills a request whose cumulative counters rewind to an earlier snapshot
       Given a Codex rollout records a request whose cumulative token total is lower than the previous snapshot and differs from its last-turn total
       When the MC summarises usage from session history

@@ -10,6 +10,12 @@ defmodule HalC2.UsagePropTest do
   limit, with and without usage in them, and the turns and service tiers each request
   ran under.
 
+  A Codex session whose counter goes back is read as the requests its model made, each
+  once, whole or as it grew: `codex_session/0` plays the session itself, with new
+  processes counting from zero, processes going on from an earlier total, compactions,
+  interrupted requests a later total takes in, and events written again. The expected
+  requests are the ones it made, never worked out from the totals it wrote.
+
   Each request carries the tier it ran under, a request written only as its own record
   included when a later total takes it in.
 
@@ -98,6 +104,191 @@ defmodule HalC2.UsagePropTest do
       )
       |> aggregate(Enum.map(events, &elem(&1, 0)))
     end
+  end
+
+  property "a Codex session counts every request its model made, whatever its counter does",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {steps, cuts} <- {codex_session(), cuts()} do
+      HalC2.Prop.scratch_home("usage-counter")
+      path = Path.join(HalC2.Paths.data_dir(), "rollout-prop.jsonl")
+      File.mkdir_p!(Path.dirname(path))
+      {lines, made} = play(steps)
+      bytes = codex_bytes(lines)
+
+      File.write!(path, bytes)
+      whole = Transcripts.read(path, "codex")
+      {grown, malformed} = grow(path, bytes, cuts)
+      read = for record <- whole.records, do: {elem(record, 0), elem(record, 3)}
+
+      (read == made and grown == whole.records and malformed == 0 and whole.malformed == 0)
+      |> when_fail(
+        IO.puts("""
+        Steps: #{inspect(steps)}
+        Cuts: #{inspect(cuts)}
+        Made: #{inspect(made)}
+        Read: #{inspect(read)}
+        Grown: #{inspect(grown)}
+        """)
+      )
+      |> aggregate(Enum.map(steps, &elem(&1, 0)))
+    end
+  end
+
+  # What a Codex session does: `:request` one the model answered, `:interrupted` one cut
+  # off (written only as its own record, and taken in by the next total), `:resume` a new
+  # process, which counts from zero, `:rewind` a process going on from the total some
+  # events back, `:compact` a compaction, `:again` an event some way back written again.
+  defp codex_session do
+    resize(
+      30,
+      list(
+        frequency([
+          {8, {:request, usage()}},
+          {2, {:interrupted, usage()}},
+          {2, {:resume}},
+          {2, {:rewind, integer(1, 6)}},
+          {2, {:compact}},
+          {2, {:again, integer(0, 6)}}
+        ])
+      )
+    )
+  end
+
+  # Input, the cached and the written part of it, output, and the reasoning part of it.
+  defp usage do
+    let {uncached, cached, written, output, reasoning} <-
+          {integer(0, 90), integer(0, 90), integer(0, 9), integer(1, 90), integer(0, 90)} do
+      {uncached + cached + written, cached, written, output, min(output, reasoning)}
+    end
+  end
+
+  # The lines the session wrote, and `{time, tokens}` of each request it made, in order.
+  # `counter` is the process's own running total, `written` the totals it could go on
+  # from, newest first, and `waiting` the requests no total has taken in yet. A request
+  # interrupted right after a rewind is left out: nothing written says which total it
+  # was added to (`Transcripts.codex/2`).
+  defp play(steps) do
+    none = {0, 0, 0, 0, 0}
+
+    start = %{
+      at: @t0,
+      counter: none,
+      written: [],
+      waiting: [],
+      events: [],
+      made: [],
+      rewound: false
+    }
+
+    {lines, s} =
+      Enum.flat_map_reduce(steps, start, fn step, s -> play(step, %{s | at: s.at + 1000}) end)
+
+    {lines, Enum.reverse(s.made)}
+  end
+
+  defp play({:request, usage}, s) do
+    # What was interrupted before it and never written as a total of its own is taken in
+    # by a total written for it first, as Codex does when the next turn starts.
+    {taken, s} = settle(s)
+    s = %{s | at: s.at + 1}
+    total = add(s.counter, usage)
+
+    # A total that lands on the last one written is that total again to any reader.
+    if total == List.first(s.written) do
+      {taken, s}
+    else
+      line = codex_event(s.at, usage, total)
+
+      {taken ++ [line],
+       %{
+         s
+         | counter: total,
+           rewound: false,
+           written: [total | s.written],
+           events: [line | s.events],
+           made: [{s.at, tokens(usage)} | s.made]
+       }}
+    end
+  end
+
+  defp play({:interrupted, _usage}, %{rewound: true} = s), do: {[], s}
+
+  defp play({:interrupted, usage}, s) do
+    line = %{
+      "type" => "token_usage_record",
+      "timestamp" => iso(s.at),
+      "payload" => %{"usage" => usage_json(usage)}
+    }
+
+    {[line], %{s | counter: add(s.counter, usage), waiting: [{s.at, usage} | s.waiting]}}
+  end
+
+  defp play({:resume}, s) do
+    {taken, s} = settle(s)
+    {taken, %{s | counter: {0, 0, 0, 0, 0}, rewound: false}}
+  end
+
+  defp play({:rewind, back}, s) do
+    {taken, s} = settle(s)
+    {taken, %{s | counter: Enum.at(s.written, back, s.counter), rewound: true}}
+  end
+
+  # The context's new size: a request of nothing, at the total so far.
+  defp play({:compact}, s), do: size(s)
+
+  defp play({:again, back}, s), do: {s.events |> Enum.at(back) |> List.wrap(), s}
+
+  defp settle(%{waiting: []} = s), do: {[], s}
+  defp settle(s), do: size(s)
+
+  defp size(s) do
+    line = codex_event(s.at, {0, 0, 0, 0, 0}, s.counter)
+    made = for {at, usage} <- s.waiting, do: {at, tokens(usage)}
+
+    {[line],
+     %{
+       s
+       | rewound: false,
+         written: [s.counter | s.written],
+         events: [line | s.events],
+         waiting: [],
+         made: made ++ s.made
+     }}
+  end
+
+  # As the usage page counts a request: input without its cached and written parts.
+  defp tokens({input, cached, written, output, reasoning}),
+    do: {input - cached - written, cached, written, output, reasoning}
+
+  defp add(a, b),
+    do: Enum.zip_with(Tuple.to_list(a), Tuple.to_list(b), &+/2) |> List.to_tuple()
+
+  defp codex_event(at, last, total),
+    do: %{
+      "type" => "event_msg",
+      "timestamp" => iso(at),
+      "payload" => %{
+        "type" => "token_count",
+        "info" => %{
+          "last_token_usage" => usage_json(last),
+          "total_token_usage" => usage_json(total)
+        }
+      }
+    }
+
+  defp usage_json({input, cached, written, output, reasoning}),
+    do: %{
+      "input_tokens" => input,
+      "cached_input_tokens" => cached,
+      "cache_write_input_tokens" => written,
+      "output_tokens" => output,
+      "reasoning_output_tokens" => reasoning
+    }
+
+  defp codex_bytes(lines) do
+    meta = %{"type" => "session_meta", "payload" => %{"id" => "prop"}}
+    turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-prop"}}
+    Enum.map_join([meta, turn | lines], &line_bytes/1)
   end
 
   property "a request written only as its own record keeps the tier it ran under",
