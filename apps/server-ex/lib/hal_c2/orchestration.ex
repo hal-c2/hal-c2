@@ -3252,6 +3252,8 @@ defmodule HalC2.Orchestration do
   cannot set it. `start: :background` answers once the thread and its first run are
   recorded, the run `starting`, and leaves its provider to start the turn after, as a
   delegated task does so its caller is not held by a slow or stuck provider start.
+  `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
+  which is otherwise asked here.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3267,9 +3269,32 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
   end
+
+  # Only a launch that prepares a worktree now fetches, for its first message; one that
+  # finds its thread made is answered with it.
+  defp check_remote_base(%{"initialMessage" => %{}} = input) do
+    id = input["threadId"]
+
+    made? =
+      id not in [nil, ""] and input["reuseExistingThread"] != true and
+        StreamState.get(HalC2.Streams.state(id), "thread")[id] != nil
+
+    with %{"type" => "worktree", "startFromOrigin" => true} = strategy <-
+           input["workspaceStrategy"],
+         false <- made?,
+         {"project", %{"workspaceRoot" => root}} <-
+           HalC2.Shell.row(node(), input["projectId"]) do
+      HalC2.WorktreeSetup.check_remote_base(root, strategy)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp check_remote_base(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))

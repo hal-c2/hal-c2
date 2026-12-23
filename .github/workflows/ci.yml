@@ -871,7 +871,10 @@ jobs:
           MIX_ENV: test
         run: mix compile
 
+      # Usually 7 to 10 minutes. The runner's per-scenario timeout cannot stop a
+      # scenario that never yields; this can, and the last (start) line names it.
       - name: "@tui and @shared scenarios"
+        timeout-minutes: 15
         working-directory: apps/tui
         env:
           MISE_CONFIG_ROOT: ${{ github.workspace }}

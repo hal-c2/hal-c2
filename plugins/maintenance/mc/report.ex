@@ -21,6 +21,8 @@ defmodule HalC2Plugins.Maintenance.Report do
   # A field longer than this is summary enough; the body stays under GitHub's limit.
   @field_limit 4_000
   @body_limit 60_000
+  @named_commits 5
+  @subject_limit 200
   @redacted "[redacted]"
 
   # Each pattern and what its match becomes. A private key block goes whole; a
@@ -254,6 +256,73 @@ defmodule HalC2Plugins.Maintenance.Report do
     (header ++ sections ++ gate_lines)
     |> Enum.join("\n")
     |> cut(@body_limit)
+  end
+
+  @doc """
+  The pull request description of a run: its report's `body`, under a note of what its
+  branch got `since` (`HalC2Plugins.Maintenance.AfterReport.since/4`). The note goes
+  first, as a code fence the report leaves open would swallow one after it.
+  """
+  def described(body, :none), do: body
+  def described(body, since), do: note(since) <> "\n\n" <> body
+
+  defp note({:commits, commits}) do
+    {shown, rest} = Enum.split(commits, @named_commits)
+
+    intro =
+      if match?([_], commits),
+        do: "This commit came after the report below, and the report's checks did not cover it:",
+        else:
+          "These commits came after the report below, and the report's checks did not cover them:"
+
+    more = if rest == [], do: [], else: ["- and #{length(rest)} more"]
+    Enum.join([intro, "" | Enum.map(shown, &named/1)] ++ more, "\n")
+  end
+
+  defp note(:rewritten),
+    do:
+      "This branch was rewritten after the report below, so the commits the report names and the checks it ran may not match what is here."
+
+  defp note(:unknown),
+    do:
+      "HAL-C2 could not tell whether commits came after the report below, so this branch may hold some that its checks did not cover."
+
+  defp named({id, subject}) do
+    case one_line(subject) do
+      "" -> "- #{id}"
+      text -> "- #{id} #{code_span(text)}"
+    end
+  end
+
+  # Invisible characters go before the redaction, so none hides a token from it.
+  defp one_line(subject) do
+    text =
+      subject
+      |> String.replace_invalid()
+      |> String.replace(~r/\p{Cf}+/u, "")
+      |> String.replace(~r/[\p{Cc}\p{Zl}\p{Zp}\s]+/u, " ")
+      |> String.trim()
+      |> redact()
+
+    # Codepoints, as one grapheme can be any length.
+    case text |> String.codepoints() |> Enum.split(@subject_limit) do
+      {_all, []} -> text
+      {kept, _cut} -> Enum.join(kept) <> "…"
+    end
+  end
+
+  # `text` as Markdown code, where mentions, references and markup are only text: its
+  # fence is longer than any run of backticks in it.
+  defp code_span(text) do
+    longest =
+      ~r/`+/
+      |> Regex.scan(text)
+      |> Enum.map(fn [run] -> byte_size(run) end)
+      |> Enum.max(fn -> 0 end)
+
+    fence = String.duplicate("`", longest + 1)
+    pad = if longest == 0, do: "", else: " "
+    fence <> pad <> text <> pad <> fence
   end
 
   defp section(entry) do

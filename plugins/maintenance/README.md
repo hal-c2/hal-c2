@@ -29,7 +29,8 @@ plugin API: copy the folder into an MC's `plugins` folder to install it.
   requests; `run_due_node.ex` is the `maintenance.runDue` flow step; `runs.ex`
   is how a run moves, `report.ex` what a report must hold, how it is redacted
   and the pull request body made of it, and `schedule.ex` when a run is due and
-  how schedule settings map to `trigger.schedule`, all as plain functions.
+  how schedule settings map to `trigger.schedule`, all as plain functions;
+  `after_report.ex` asks git what a branch got after its report.
 - `ui/`: one QML file per part. `MaintenancePage.qml` is the **Maintenance**
   page, `MaintenanceSettings.qml` its settings page, and `MaintenanceHeader.ljos`
   and `MaintenanceRowMark.ljos` show a run above and beside its thread.
