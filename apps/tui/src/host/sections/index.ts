@@ -1,5 +1,6 @@
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
+import { agentImportSection } from "./agentImport.ts";
 import { awsSection } from "./aws.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
@@ -20,6 +21,7 @@ import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
 import { secretsSection } from "./secrets.ts";
 import { slackSection } from "./slack.ts";
+import { snoozeOptionsSection } from "./snoozeOptions.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 import { textGenerationSection } from "./textGeneration.ts";
 
@@ -65,6 +67,7 @@ export function registerSettingsSections(
       openFile: options.openFile,
     }),
   );
+  sections.register("agentImport", agentImportSection);
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
   sections.register("secrets", secretsSection);
@@ -77,6 +80,7 @@ export function registerSettingsSections(
   sections.register("idleCompaction", idleCompactionSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("snoozeOptions", snoozeOptionsSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);

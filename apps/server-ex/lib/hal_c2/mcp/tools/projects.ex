@@ -16,6 +16,11 @@ defmodule HalC2.Mcp.Tools.Projects do
     ]
 
   alias HalC2.Orchestration
+  alias HalC2.Orchestration.Wake
+
+  # When an agent's clone gives up. A clone that hangs ends some time, and before the
+  # hour a Claude or Codex tool call may last, so its agent still gets the answer.
+  @clone_timeout :timer.minutes(50)
 
   @tools ~w(hal_c2_project_create hal_c2_project_update hal_c2_project_delete hal_c2_project_clone
             hal_c2_worktree_list hal_c2_worktree_status hal_c2_worktree_handoff)
@@ -73,16 +78,6 @@ defmodule HalC2.Mcp.Tools.Projects do
         %{"type" => "project.delete", "projectId" => id, "force" => true}
         |> HalC2.Projects.mutate()
         |> project_result()
-      end
-    end
-  end
-
-  def run("hal_c2_project_clone", args, caller) do
-    with :ok <- mutation(caller) do
-      case HalC2.SourceControl.clone(args) do
-        {:ok, result} -> {:ok, result}
-        {:error, %{"detail" => detail}} -> {:error, "orchestration_error", detail}
-        {:error, other} -> {:error, "orchestration_error", inspect(other)}
       end
     end
   end
@@ -163,7 +158,91 @@ defmodule HalC2.Mcp.Tools.Projects do
     end
   end
 
+  @doc """
+  Starts `hal_c2_project_clone`, whose wait runs on `HalC2.Pump` (`step_clone/2`). An
+  agent whose provider drops the tool call sooner is told the clone goes on, and woken
+  with how it ended.
+  """
+  def begin_clone(args, caller) do
+    with :ok <- mutation(caller) do
+      timeout = Application.get_env(:hal_c2, :agent_clone_timeout, @clone_timeout)
+      dest = Path.expand(args["destinationPath"])
+      run_id = (thread(caller.row["id"]) || caller.row)["activeRunId"]
+      from = %{thread_id: caller.row["id"], instance: caller.instance, run_id: run_id}
+
+      {:receive, tags, wait, work} =
+        Wake.begin_work(
+          {HalC2.SourceControl, :clone, [args, timeout]},
+          {__MODULE__, :clone_ended, [from, dest]},
+          HalC2.Mcp.max_wait_ms(caller.instance)
+        )
+
+      {:receive, tags, wait, %{work: work, dest: dest}}
+    else
+      refused -> {:done, refused}
+    end
+  end
+
+  @doc false
+  def step_clone(%{work: work, dest: dest} = clone, event) do
+    case Wake.step_work(work, event) do
+      {:receive, tags, wait, work} ->
+        {:receive, tags, wait, %{clone | work: work}}
+
+      {:done, :late} ->
+        {:done,
+         {:ok,
+          %{
+            "status" => "running",
+            "cwd" => dest,
+            "note" =>
+              "The clone is still running and goes on after this call. A message in this thread says when it has finished or failed: do not use or register the folder before then, and do not clone again. If HAL-C2 restarts first, the clone stops and no message comes."
+          }}}
+
+      {:done, ended} ->
+        {:done, clone_result(ended)}
+    end
+  end
+
+  @doc "Wakes the thread whose clone outlasted the call that started it."
+  def clone_ended(from, dest, ended) do
+    {text, outcome, summary, detail} =
+      case clone_result(ended) do
+        {:ok, %{"remoteUrl" => url}} ->
+          {"The clone of #{url} you started has finished. It is in #{dest}; register it with hal_c2_project_create if it should be a project.",
+           "completed", "Repository cloned", dest}
+
+        {:error, _code, reason} ->
+          {"The clone into #{dest} you started has failed: #{reason}", "failed",
+           "Repository clone failed", reason}
+      end
+
+    Wake.deliver(
+      from.thread_id,
+      %{
+        "text" => text,
+        "createdBy" => "system",
+        "creationSource" => "server",
+        "notification" => %{
+          "source" => %{"kind" => "background_task"},
+          "outcome" => outcome,
+          "summary" => summary,
+          "detail" => detail
+        }
+      },
+      instance: from.instance,
+      origin_run_id: from.run_id
+    )
+  end
+
   # --- helpers ----------------------------------------------------------------------------
+
+  defp clone_result({:ok, {:ok, result}}), do: {:ok, result}
+
+  defp clone_result({:ok, {:error, %{"detail" => detail}}}),
+    do: {:error, "orchestration_error", detail}
+
+  defp clone_result({_, other}), do: {:error, "orchestration_error", inspect(other)}
 
   defp mutation(caller) do
     with :ok <- live(caller),

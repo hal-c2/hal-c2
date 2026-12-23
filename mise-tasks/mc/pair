@@ -3,4 +3,7 @@
 #MISE dir="{{config_root}}/apps/server-ex"
 #MISE depends=["install:mc-deps"]
 set -euo pipefail
+# A script that captures the link gets the link alone: Mix would print a first build's
+# progress there before the task runs.
+[ -t 1 ] || mix compile >&2
 exec mix hal_c2.pair "$@"

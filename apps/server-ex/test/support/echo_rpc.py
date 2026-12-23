@@ -1,5 +1,6 @@
 # Fake JSON-RPC peer for tests. Echoes requests; "ask" round-trips a server->client
-# request first; "notify_me" emits a notification before replying; "stderr" writes
+# request first; "notify_me" emits a notification before replying; "stdout" writes
+# params["raw"] to stdout as it is before replying; "stderr" writes
 # params["lines"] to stderr before replying; the "exit" notification writes params["said"]
 # to stderr and exits with params["code"]; the "die" request does the same, but closes its
 # stdin and answers first, exiting a moment later, as a dying program does: what is
@@ -27,6 +28,9 @@ for line in sys.stdin:
         continue
     if method == "notify_me":
         send({"method": "progress", "params": params})
+    if method == "stdout":
+        sys.stdout.write(params["raw"])
+        sys.stdout.flush()
     if method == "stderr":
         sys.stderr.write("".join(l + "\n" for l in params["lines"]))
         sys.stderr.flush()

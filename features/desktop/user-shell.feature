@@ -2,6 +2,8 @@
 #   apps/desktop/qml/Main.ljos (a ShellLoader: the user's shell.ljos or shell.qml, else DefaultShell built ahead)
 #   ljos-ui docs/DIALECT.md §4.23 (`.ljos` is Ljós's API, `.qml` Qt's QML; a run reads the `.ljos` of the two)
 #   apps/desktop/shell/src/runtime.rs (the user's shell, its error and its fallback, from the ShellLoader)
+#   apps/desktop/shell/src/controllers/shell_layouts.rs (trying and keeping a layout; the preference naming it)
+#   apps/desktop/examples (the layouts the app ships)
 #   apps/desktop/shell/src/main.rs (the shell's QML built ahead, the user's files over it while it runs)
 #   apps/desktop/shell/build.rs, src/assets.rs (the fonts, pictures and models beside the QML, built in)
 #   apps/desktop/shell/tests/features (runs these scenarios against a fake MC)
@@ -15,6 +17,9 @@ Feature: The desktop's shell layout follows the user's file while it runs
   and says why, and removing the file gives the window back to the built-in layout, working as it
   does at start. The built-in layout is built with the app, with the fonts, pictures and models
   it loads, so a start without the user's file compiles no QML and finds every file it loads.
+
+  The app also ships layouts to choose from. Choosing one never touches the user's file: it is
+  tried, then kept by name or left again, and the user's own stays one of the choices.
 
   Background:
     Given the desktop's MC "mc-a" serves the environment "env-a"
@@ -73,6 +78,60 @@ Feature: The desktop's shell layout follows the user's file while it runs
       And the user's shell layout is written in Ljós's API beside it
       When the released app starts
       Then the window shows the layout written in Ljós's API
+
+  Rule: A layout can be chosen in the app
+
+    @desktop
+    Scenario: Trying a shipped layout leaves the user's own alone and is undone from the keyboard
+      Given the app is using the user's own shell layout
+      When the user tries the "Minimal" layout
+      Then the window shows the "Minimal" layout
+      And the user's shell layout file is as they wrote it
+      When the user presses mod+alt+shift+b
+      Then the window still shows the user's layout as it was
+
+    @desktop
+    Scenario: A layout that was kept is used from then on, and the user's own can be chosen again
+      Given the app is using the user's own shell layout
+      When the user tries the "Minimal" layout
+      And the user keeps the layout
+      And the user opens the app anew
+      Then the window shows the "Minimal" layout
+      And the user's shell layout file is as they wrote it
+      When the user tries the "Your layout" layout
+      Then the window still shows the user's layout as it was
+
+    @desktop
+    Scenario: A layout that was only tried is gone at the next start
+      Given the app is using the user's own shell layout
+      When the user tries the "Minimal" layout
+      And the user opens the app anew
+      Then the window still shows the user's layout as it was
+
+    @desktop
+    Scenario: A layout that does not load gives back the one before it and says why
+      Given the app is using the user's own shell layout
+      And the user tried the "Minimal" layout and kept it
+      And the user's shell layout file no longer loads
+      When the user tries the "Your layout" layout
+      Then the user sees an "error" toast "Your layout did not load"
+      And the window shows the "Minimal" layout
+
+    @desktop
+    Scenario Outline: Every layout the app ships loads
+      Given the HAL-C2 home has no shell layout of the user's
+      And the released app starts
+      When the user tries the "<layout>" layout
+      Then the window shows the "<layout>" layout
+      And no layout is said not to have loaded
+
+      Examples:
+        | layout    |
+        | Minimal   |
+        | Terminal  |
+        | Dashboard |
+        | Folders   |
+        | Glass     |
 
   Rule: The built-in layout is built with the app
 

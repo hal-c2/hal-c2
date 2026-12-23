@@ -148,7 +148,8 @@ run. A task ends only once its child is quiet: no run active or queued and no
 background work owed (the child's sidebar Waiting pill), so a turn that left a
 command or task running is not its end. Nor is one a usage limit stopped, while its
 resume at the reset is armed (by the settings or the user): the task reports the
-resumed run's end, and ends with the limit once nothing resumes it. `workState` is `preparing` while the
+resumed run's end, and ends with the limit once nothing resumes it. `status` is
+`queued` while a follow-up waits behind another turn of the child. `workState` is `preparing` while the
 child's first turn waits on its workspace, with `preparation` naming the stage and
 since when, `working` while the child has a run, `waiting_for_children` while it
 has none but still owes work, `waiting_for_usage_limit` while it waits for its limit
@@ -163,7 +164,8 @@ assembled in [`delegation.ex`](../../apps/server-ex/lib/hal_c2/orchestration/del
 ### `task_cancel`
 
 Cancels what the child thread has queued, including messages a user sent it, then
-interrupts the currently active task run through the normal `run.interrupt` command. Native background work between turns currently has no interruptible run. A task that already ended is refused with `task_not_cancellable`. It accepts an
+interrupts the currently active task run through the normal `run.interrupt` command. A follow-up still queued behind
+another turn is only taken out of the queue. Native background work between turns currently has no interruptible run. A task that already ended is refused with `task_not_cancellable`. It accepts an
 optional cancellation reason. A child the interrupt did not stop keeps working, and `interruptFailed` says
 why. Use `hal_c2_thread_interrupt` to interrupt a later follow-up run.
 

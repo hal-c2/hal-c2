@@ -1,5 +1,8 @@
 defmodule HalC2.ScheduledTasksFileTest do
-  @moduledoc "What the scheduler does with a scheduled-tasks.json it cannot read (#3199, #3200)."
+  @moduledoc """
+  What the scheduler does with a scheduled-tasks.json it cannot read (#3199, #3200) or
+  cannot write (#3741).
+  """
 
   use ExUnit.Case, async: false
 
@@ -83,6 +86,15 @@ defmodule HalC2.ScheduledTasksFileTest do
     start_supervised!(ScheduledTasks)
     {:ok, _} = ScheduledTasks.subscribe(self())
   end
+
+  # Nothing can be written beside the file until `writable/1`, or the test ends.
+  defp unwritable(path) do
+    dir = Path.dirname(path)
+    on_exit(fn -> File.chmod!(dir, 0o755) end)
+    File.chmod!(dir, 0o555)
+  end
+
+  defp writable(path), do: path |> Path.dirname() |> File.chmod!(0o755)
 
   defp records(path), do: path |> File.read!() |> JSON.decode!()
 
@@ -206,6 +218,163 @@ defmodule HalC2.ScheduledTasksFileTest do
     assert schedule.() == nil
   end
 
+  test "a file that cannot be written loses nothing, and is written once it can be", ctx do
+    {:ok, _} = interval_task("t1")
+    scheduler = Process.whereis(ScheduledTasks)
+    unwritable(ctx.path)
+
+    # The change that finds it out is saved with its flow, so it is made, and says why.
+    assert {:ok, %{"task" => %{"triggerError" => refused}}} =
+             ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => false})
+
+    assert refused =~ "could not write #{ctx.path} (permission denied)"
+    refute task("t1")["enabled"]
+    writable(ctx.path)
+    {:ok, %{"task" => back}} = ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => true})
+    refute back["triggerError"]
+    unwritable(ctx.path)
+    advance(60_000)
+    ran("t1", 1)
+    before = task("t1")
+    assert before["triggerError"] == refused
+
+    # Those after it are refused, with the same reason, and made nowhere.
+    for change <- [
+          fn -> interval_task("t2") end,
+          fn -> interval_task("t1") end,
+          fn -> ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => false}) end,
+          fn -> ScheduledTasks.delete(%{"id" => "t1"}) end
+        ],
+        do: assert(message(change.()) == refused)
+
+    assert HalC2.Flows.get("t2") == nil
+    assert {:ok, %{"tasks" => [shown]}} = ScheduledTasks.list()
+    assert shown == before
+
+    # It runs on, keeps what it ran, and says why until a save works.
+    advance(60_000)
+    ran("t1", 2)
+
+    assert task("t1")["triggerError"] == refused
+    assert Process.whereis(ScheduledTasks) == scheduler
+    assert [%{"runCount" => 0}] = records(ctx.path)
+    refute File.exists?(ctx.path <> ".tmp")
+
+    writable(ctx.path)
+    advance(0)
+    refute task("t1")["triggerError"]
+    assert [%{"runCount" => 2, "lastRunStatus" => "succeeded"}] = records(ctx.path)
+  end
+
+  test "a run finds the file cannot be written, and a user's change writes it again", ctx do
+    {:ok, _} = interval_task("t1")
+    unwritable(ctx.path)
+    advance(60_000)
+    assert_receive {:hal_c2_scheduled_tasks, _, [%{"triggerError" => why}]}, @wait
+    assert why =~ "could not write"
+    ran("t1", 1)
+
+    # Tried again before a change is refused: no tick, no restart.
+    writable(ctx.path)
+    assert {:ok, _} = interval_task("t2")
+    refute task("t1")["triggerError"]
+    assert ctx.path |> records() |> Enum.map(& &1["runCount"]) |> Enum.sort() == [0, 1]
+  end
+
+  test "a reason is logged once, not on every tick", ctx do
+    {:ok, _} = interval_task("t1")
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        unwritable(ctx.path)
+        advance(60_000)
+        ran("t1", 1)
+        for _ <- 1..3, do: advance(0)
+        interval_task("t2")
+        writable(ctx.path)
+        for _ <- 1..3, do: advance(0)
+      end)
+
+    assert [_, _] = String.split(log, "could not write #{ctx.path}")
+  end
+
+  test "a file that reads but cannot be written as the MC starts holds its tasks", ctx do
+    {:ok, _} = interval_task("t1")
+    advance(60_000)
+    ran("t1", 1)
+    saved = File.read!(ctx.path)
+
+    # A record nobody can read has the start itself save, too.
+    for extra <- [[], [%{"id" => "x", "enabled" => "yes"}]] do
+      restart(ctx.path, fn path ->
+        File.write!(path, JSON.encode!(JSON.decode!(saved) ++ extra))
+        unwritable(path)
+      end)
+
+      :sys.get_state(ScheduledTasks)
+      assert %{"runCount" => 1, "triggerError" => why} = task("t1")
+      assert why =~ "could not write"
+      assert length(records(ctx.path)) == 1 + length(extra)
+      writable(ctx.path)
+    end
+
+    advance(60_000)
+    ran("t1", 2)
+    refute task("t1")["triggerError"]
+  end
+
+  test "a directory in the way of the write is no reason to stop either", ctx do
+    {:ok, _} = interval_task("t1")
+    File.mkdir!(ctx.path <> ".tmp")
+    advance(60_000)
+    ran("t1", 1)
+    assert message(interval_task("t2")) =~ "illegal operation on a directory"
+    File.rmdir!(ctx.path <> ".tmp")
+    assert {:ok, _} = interval_task("t2")
+  end
+
+  test "a page's update is not changed while the file cannot be written", ctx do
+    {:ok, space} = Space.create("Work")
+    {:ok, page} = Space.create_page(space["id"], "Status")
+    {:ok, other} = Space.create_page(space["id"], "Other")
+    cadence = %{"type" => "interval", "everyMs" => 7_200_000}
+    {:ok, _} = Schedule.set(space["id"], page["id"], "Summarise", cadence)
+    schedule = fn page -> elem(Space.page(space["id"], page["id"]), 1).page["schedule"] end
+    before = schedule.(page)
+    [record] = ScheduledTasks.page_tasks()
+
+    for change <- [
+          fn -> Schedule.set(space["id"], page["id"], "Else", cadence) end,
+          fn -> Schedule.set(space["id"], other["id"], "New", cadence) end,
+          fn -> Schedule.set_enabled(space["id"], page["id"], false) end,
+          fn -> Schedule.remove(space["id"], page["id"]) end,
+          fn -> ScheduledTasks.delete(%{"id" => record["id"]}) end
+        ] do
+      # Each finds the failure itself: the one before it ended with a save.
+      unwritable(ctx.path)
+
+      why =
+        case change.() do
+          {:error, _, why} -> why
+          {:error, %{"message" => why}} -> why
+        end
+
+      assert why =~ "could not write #{ctx.path}"
+      assert ScheduledTasks.page_tasks() == [record]
+      assert schedule.(page) == before
+      assert schedule.(other) == nil
+      writable(ctx.path)
+      advance(0)
+      assert records(ctx.path) == [record]
+    end
+
+    assert {:ok, %{"schedule" => %{"enabled" => false}}} =
+             Schedule.set_enabled(space["id"], page["id"], false)
+
+    assert {:ok, _} = Schedule.remove(space["id"], page["id"])
+    assert records(ctx.path) == []
+  end
+
   describe "a flow's task armed afresh over a record that cannot be read" do
     setup ctx do
       {:ok, _} = interval_task("t1")
@@ -238,6 +407,14 @@ defmodule HalC2.ScheduledTasksFileTest do
     test "keeps why its last run failed", ctx do
       failed = %{"nextRunAt" => 42, "lastRunStatus" => "failed", "lastRunError" => "no"}
       assert %{"lastRunStatus" => "failed", "lastRunError" => "no"} = healed(ctx.path, failed)
+    end
+
+    test "still hears that its last run was stopped after it reported success", ctx do
+      assert %{"lastRunStatus" => "succeeded"} = healed(ctx.path, %{"nextRunAt" => 42})
+      sent = HalC2.Orchestration.Entities.now()
+      GenServer.cast(ScheduledTasks, {:outcome, "t1", sent, "The run was stopped."})
+      :sys.get_state(ScheduledTasks)
+      assert %{"lastRunStatus" => "failed", "lastRunError" => "The run was stopped."} = task("t1")
     end
 
     test "shows a run the stop cut off as failed", ctx do

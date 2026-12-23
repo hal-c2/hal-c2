@@ -100,7 +100,7 @@ Feature: Approvals, questions and plans from the keyboard
     And the primary action reads "▸ Submit answer ⏎"
 
   @tui
-  Scenario: A multiple-choice question asks for a pick instead of a typed answer
+  Scenario: A multiple-choice question asks for a pick, or an answer of one's own
     Given the agent asks "Which checks?" allowing several of "lint", "test" and "build"
     Then the composer reads:
       """
@@ -111,7 +111,7 @@ Feature: Approvals, questions and plans from the keyboard
         [ ] build
       ↑/↓ move · Space toggle · Enter submit · Esc defer
 
-      pick an option above, then Enter to submit
+      pick an option above, or type your own, then Enter
       """
 
   @tui

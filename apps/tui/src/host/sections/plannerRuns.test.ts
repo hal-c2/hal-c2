@@ -47,6 +47,7 @@ describe("runs", () => {
       ),
     ).toBe("Status update");
     expect(runLabel(run({ status: "applied" }))).toBe("Applied");
+    expect(runLabel(run({ status: "running" }))).toBe("Working");
   });
 
   test("a proposal of only a status update can be applied; a run that proposes nothing cannot", () => {
@@ -62,6 +63,20 @@ describe("runs", () => {
     ).toBe("Rollout: due 2026-10-30 → 2026-11-06");
     expect(changeText({ op: "remove", itemId: "api" }, items)).toBe("Remove API");
     expect(runTasks(run({ itemIds: ["rollout", "gone"] }), items)).toEqual(["Rollout", "gone"]);
+  });
+
+  test("a proposed link is named as its host writes it", () => {
+    const link = (url: string) =>
+      changeText(
+        {
+          op: "link",
+          itemId: "api",
+          fields: { pullRequest: { repository: "acme/app", number: 12, url } },
+        },
+        [item("api", "API", "2026-11-06")],
+      );
+    expect(link("https://gitlab.com/acme/app/-/merge_requests/12")).toBe("Link API to acme/app!12");
+    expect(link("https://github.com/acme/app/pull/12")).toBe("Link API to acme/app#12");
   });
 
   test("an action is offered on the task or the plan it acts on", () => {

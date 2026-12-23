@@ -13,6 +13,11 @@ MAUDE_PATH=/opt/maude/maude mix proof             # a Maude of your own
 `mix proof` installs Maude into `_build/maude` the first time, unless `MAUDE_PATH`
 names one. `mise run proof [files]` does the same from anywhere in the repository.
 
+On Linux each Maude dies with the run that started it, a `kill -KILL` included
+(`HalC2.Proof.pool_spec/1`, `maude_process_proof_test.exs`). Without a `setpriv` that
+has `--pdeathsig` (macOS, a slim image) a killed run can leave its Maude searching on;
+stop it by hand.
+
 Some searches are large: `provider_handoff_proof_test.exs` peaks above 7 GB. Under a
 memory cap below what a search needs, the kernel kills Maude and its test fails. A run
 stopped by SIGTERM (a `timeout`, or a systemd scope stopped once something in it was

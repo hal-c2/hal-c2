@@ -46,6 +46,7 @@ defmodule HalC2.Orchestration do
                      thread.active.reorder thread.visit thread.mark-unread thread.metadata.update
                      thread.runtime-mode.set thread.interaction-mode.set thread.model-selection.set
                      provider.switch thread.pull-request.link thread.pull-request.unlink
+                     thread.pull-requests.link thread.pull-requests.unlink
                      thread.title.regeneration.complete thread.auto-settle.set)
   # The refusals whose code reaches the client (`handle/2`), for it to act on.
   @coded ~w(selection-stale)
@@ -404,6 +405,10 @@ defmodule HalC2.Orchestration do
   end
 
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
+    # Before the message is decided, so what another provider is handed leaves out the
+    # turns a rewind dropped.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
+
     # The message's id from here on, so what follows its send finds the message.
     command =
       if command["messageId"],
@@ -413,46 +418,17 @@ defmodule HalC2.Orchestration do
     # A resend of a message the thread already has was delivered, plan and all.
     ref = command["sourcePlanRef"]
     plan = unless ref == nil or delivered?(thread_id, command["messageId"]), do: ref
-    uploads = command["attachments"] || []
 
     with :ok <- claim_plan(thread_id, command["messageId"], plan) do
-      # Uploads join the thread before the message names them.
-      case HalC2.Attachments.claim(thread_id, uploads) do
-        {:ok, attachments} ->
-          case claimed(thread_id, command, attachments) do
-            {:ok, claimed_command} ->
-              sent = dispatch_message(thread_id, claimed_command)
-              # The file a long text was folded into goes unless the message names it.
-              drop_unnamed(thread_id, claimed_command["attachments"] -- attachments)
-
-              case sent do
-                # A resend names its first copies, so the copies this claim made go.
-                {:sent, reply} ->
-                  HalC2.Attachments.release(uploads, attachments)
-                  reply
-
-                # A message refused for good gives its uploads and its plan back. One
-                # refused only for now (the same message is still being sent) leaves
-                # the plan with the send under way; the copies this claim made
-                # are its own, never the first send's, so they go either way.
-                {:error, reason} = refused ->
-                  HalC2.Attachments.release(uploads, attachments)
-                  unless still_sending?(reason), do: reopen_plan(command["messageId"], plan)
-                  refused
-
-                sent ->
-                  sent
-              end
-
-            # The text could not be folded into a file (`claimed/3` gave the copies back).
-            {:error, _} = refused ->
-              reopen_plan(command["messageId"], plan)
-              refused
-          end
-
-        {:error, _} = refused ->
-          reopen_plan(command["messageId"], plan)
+      case send_claimed(thread_id, command) do
+        # A message refused for good gives its plan back. One refused only for now (the
+        # same message is still being sent) leaves it with the send under way.
+        {:error, reason} = refused ->
+          unless still_sending?(reason), do: reopen_plan(command["messageId"], plan)
           refused
+
+        sent ->
+          sent
       end
     end
   end
@@ -579,7 +555,7 @@ defmodule HalC2.Orchestration do
            HalC2.Orchestration.Effects.run_now(
              thread_id,
              "provider-thread.rollback",
-             %{"command" => command},
+             HalC2.Orchestration.Rollback.args(command),
              nil
            ),
          do: {:ok, %{"sequence" => sequence(thread_id)}}
@@ -617,19 +593,21 @@ defmodule HalC2.Orchestration do
   # the MC stopping a turn to clean up after itself passes `"holdQueue" => false`.
   # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
   # stops the subagents still working on what the thread delegated, from any turn, even
-  # when nothing on the thread itself is left to stop. Any other interrupt (an agent's
+  # when nothing on the thread itself is left to stop, and ends its pull request watches
+  # until its next run (`watches_stopped/3`). Any other interrupt (an agent's
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      {limited?, before_start, target, target_active?} =
+      {limited?, before_start, target, target_active?, only_watched?} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
           {ended, before_start} = interrupt_preparing(state, command)
           target = stop_target(state, command["runId"])
+          {watches, only_watched?} = watches_stopped(state, thread_id, command)
 
-          {stop_request(state, command) ++ resume ++ ended,
+          {stop_request(state, command) ++ resume ++ ended ++ watches,
            {limited?, before_start, target && target["id"],
-            (target || %{})["status"] in @active_statuses}}
+            (target || %{})["status"] in @active_statuses, only_watched?}}
         end)
 
       # A run ended before its start is heard first, by the turn triggers armed as it
@@ -657,15 +635,16 @@ defmodule HalC2.Orchestration do
         |> StreamState.list("run")
         |> Enum.any?(&(&1["status"] in @active_statuses))
 
-      # A limited thread has no turn to stop; stopping it only gives up its resume. A
-      # run still waiting for its workspace ended above, its provider never asked.
+      # A limited thread has no turn to stop; stopping it only gives up its resume, and
+      # one that only waits on its pull requests' checks gives up the wait. A run still
+      # waiting for its workspace ended above, its provider never asked.
       interrupted =
         cond do
           before_start != nil ->
             {run_id, _finished_at} = before_start
             interrupted_before_start(thread_id, run_id)
 
-          limited? and not active? ->
+          (limited? or only_watched?) and not active? ->
             :ok
 
           true ->
@@ -849,7 +828,8 @@ defmodule HalC2.Orchestration do
             do:
               link
               |> Map.merge(%{"snapshot" => command["snapshot"], "stack" => command["stack"]})
-              |> with_refusal(command["accessRefused"]),
+              |> with_refusal(command["accessRefused"])
+              |> with_push(command["readAt"]),
             else: link
         end)
         |> then(&pull_request_fields(thread, &1))
@@ -1070,6 +1050,7 @@ defmodule HalC2.Orchestration do
         HalC2.Preview.close_thread(thread_id)
         HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
+        HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -1086,10 +1067,18 @@ defmodule HalC2.Orchestration do
       # running turn keeps its session until it ends). The terminals close before the
       # reply, on their own lane rather than behind provider work, and only while the
       # archive this command made stands (`at`, not the thread as read now, which an
-      # unarchive may already have cleared).
+      # unarchive may already have cleared). Its devices are released behind the reply,
+      # which a device host that does not answer would hold up.
       if type == "thread.archive" do
         for run_id <- cancelled_runs, do: cancelled_before_start(thread_id, run_id)
         Enum.each(heard, &notify_again/1)
+
+        HalC2.Orchestration.Effects.enqueue(
+          thread_id,
+          "device.cleanup",
+          %{"archivedAt" => at},
+          "device"
+        )
 
         HalC2.Orchestration.Effects.run_now(
           thread_id,
@@ -1239,11 +1228,16 @@ defmodule HalC2.Orchestration do
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
-        with {:ok, response} <- response(thread_id, command) do
+        with :ok <- answer_within_limits(command),
+             {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
             {:error, _} = refused ->
-              release_answers(command, response)
+              release_answers(
+                command["attachmentsByQuestionId"] || %{},
+                response["questionAnswer"]["attachmentsByQuestionId"] || %{}
+              )
+
               refused
 
             # The user is back in the thread: answering ends its snooze, as a message
@@ -1855,14 +1849,27 @@ defmodule HalC2.Orchestration do
     |> Enum.filter(&is_tuple/1)
   end
 
+  # A provider gets every question's files in one answer, so its limits are on them all.
+  defp answer_within_limits(command) do
+    command["attachmentsByQuestionId"]
+    |> Kernel.||(%{})
+    |> Enum.flat_map(fn {_question, attachments} -> List.wrap(attachments) end)
+    |> HalC2.Attachments.within_limits()
+  end
+
   defp response(thread_id, %{"answers" => %{} = answers} = command) do
     by_question = command["attachmentsByQuestionId"] || %{}
 
     claimed =
       Enum.reduce_while(by_question, {:ok, %{}}, fn {question, attachments}, {:ok, acc} ->
         case HalC2.Attachments.claim(thread_id, attachments) do
-          {:ok, claimed} -> {:cont, {:ok, Map.put(acc, question, claimed)}}
-          {:error, message} -> {:halt, {:error, message <> " Attach it again."}}
+          {:ok, claimed} ->
+            {:cont, {:ok, Map.put(acc, question, claimed)}}
+
+          # None of the answer's uploads stay claimed, whichever question held them.
+          {:error, message} ->
+            release_answers(by_question, acc)
+            {:halt, {:error, message <> " Attach it again."}}
         end
       end)
 
@@ -1891,16 +1898,12 @@ defmodule HalC2.Orchestration do
 
   defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
 
-  defp release_answers(%{"attachmentsByQuestionId" => by_question}, %{
-         "questionAnswer" => %{"attachmentsByQuestionId" => claimed}
-       }) do
-    for {question, attachments} <- by_question,
-        do: HalC2.Attachments.release(attachments, claimed[question] || [])
+  defp release_answers(by_question, claimed) do
+    for {question, copies} <- claimed,
+        do: HalC2.Attachments.release(by_question[question], copies)
 
     :ok
   end
-
-  defp release_answers(_command, _response), do: :ok
 
   # The records an answer's context links point at (`context`, as a message carries
   # them), or nil for none.
@@ -2056,6 +2059,8 @@ defmodule HalC2.Orchestration do
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
   # with no runtime left has nothing to stop, only work a dead one left listed.
   defp release_settled(thread_id) do
+    close_settled_terminals(thread_id)
+
     if runtime_pids(thread_id) != [],
       do: release_session(thread_id, "Thread settled."),
       else: end_left_work(thread_id)
@@ -2290,9 +2295,9 @@ defmodule HalC2.Orchestration do
   # runtime never unregisters itself (only `:release` does), so its entry can
   # outlive it until the Registry handles its own DOWN: only a live pid counts,
   # or a dead session would keep its credential from being revoked above.
-  defp session_running?(thread_id) do
-    Enum.any?(@session_registries, fn registry ->
-      Process.whereis(registry) != nil and
+  defp session_running?(thread_id, registries \\ @session_registries) do
+    Enum.any?(registries, fn registry ->
+      registry != nil and Process.whereis(registry) != nil and
         Enum.any?(Registry.lookup(registry, thread_id), fn {pid, _} -> Process.alive?(pid) end)
     end)
   end
@@ -2409,9 +2414,21 @@ defmodule HalC2.Orchestration do
   # starts no turn: the run fails and says why. So does a run the handoff refused.
   # Files a restore is putting back in this checkout (or one overlapping it) would
   # change under the provider's work, so the turn first waits for it, and what it
-  # checks next holds for after the wait (a provider turned off meanwhile).
+  # checks next holds for after the wait (a provider turned off meanwhile). An update
+  # replacing the provider's CLI is waited for the same way when the turn has to start one.
+  # With no runtime for the thread it has to; a runtime that is there says so itself as it
+  # takes the turn (`:provider_updating`), and the turn begins again after the wait. The
+  # wait is always this process's, which a stop cancels (`interrupt_any/2`).
   defp begin_turn_now(thread_id, turn) do
+    # The provider's conversation may already be at a rewind the thread does not show yet.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
     HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
+
+    # An ACP agent's `ids.driver` is its instance.
+    driver = HalC2.TextGeneration.driver(turn.ids.instance)
+
+    unless session_running?(thread_id, [session_registry(runtime(turn.ids.instance))]),
+      do: HalC2.ProviderUpdates.await(driver)
 
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
@@ -2460,8 +2477,11 @@ defmodule HalC2.Orchestration do
 
       true ->
         case contain(turn) do
-          {:ok, turn} ->
-            start_turn_now(thread_id, turn)
+          {:ok, contained} ->
+            with :provider_updating <- start_turn_now(thread_id, contained) do
+              HalC2.ProviderUpdates.await(driver)
+              begin_turn_now(thread_id, turn)
+            end
 
           # The project runs its agents in a sandbox this machine cannot make: the turn
           # fails rather than run the agent bare.
@@ -2684,6 +2704,9 @@ defmodule HalC2.Orchestration do
              :ok <- open_and_start(thread_id, turn) do
           :ok
         else
+          :provider_updating ->
+            :provider_updating
+
           {:error, {:open_session, error}} ->
             HalC2.Orchestration.TurnWriter.abandon(
               thread_id,
@@ -2737,10 +2760,11 @@ defmodule HalC2.Orchestration do
 
   # The provider's runtime starting the turn: a runtime that could not be started (the
   # provider's session refused, or crashed opening) is `{:open_session, error}`. One that
-  # stopped on the way exits, as before.
+  # stopped on the way exits, as before. `:provider_updating` is its answer when it would
+  # start a CLI an update is replacing.
   defp open_and_start(thread_id, turn) do
     case start_turn_unless_deleted(thread_id, turn) do
-      :ok -> :ok
+      taken when taken in [:ok, :provider_updating] -> taken
       other -> {:error, {:open_session, other}}
     end
   rescue
@@ -2930,12 +2954,32 @@ defmodule HalC2.Orchestration do
   Brings back a thread's worktree the storage sweep (or the user) removed, at the same
   path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the
   turn does not start, and the error says so without git's own output. A send that
-  would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`).
+  would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`). It holds the
+  worktree's lease, so it waits for a sweep removing the worktree, and for a terminal
+  making it again (`recreate_worktree/2`).
   """
   @spec restore_worktree(String.t()) :: :ok | {:error, map}
   def restore_worktree(thread_id) do
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", %{"worktreePath" => path}} when is_binary(path) ->
+        HalC2.WorkspaceLease.with_lease(path, fn -> recreate_worktree(thread_id, path) end)
+
+      _ ->
+        :ok
+    end
+  end
+
+  @doc """
+  `restore_worktree/1` for a caller that holds the lease of `folder`
+  (`HalC2.WorkspaceLease`) and starts something in it: does nothing unless `folder` is
+  the thread's worktree or inside it. Whoever asks first makes the worktree, and the
+  rest find it.
+  """
+  @spec recreate_worktree(String.t(), String.t()) :: :ok | {:error, map}
+  def recreate_worktree(thread_id, folder) do
     with {"thread", %{"worktreePath" => path, "branch" => branch} = row}
          when is_binary(path) and is_binary(branch) <- HalC2.Shell.row(node(), thread_id),
+         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
          false <- File.exists?(path),
          root when is_binary(root) <- project_root(row["projectId"]) do
       require Logger
@@ -2970,6 +3014,11 @@ defmodule HalC2.Orchestration do
   """
   @spec organize_plugin_thread(String.t(), String.t(), map) :: :ok | {:error, String.t()}
   def organize_plugin_thread(thread_id, plugin_id, changes) do
+    with :ok <- organize_fields_of(thread_id, plugin_id, changes),
+         do: if(changes["settled"] == true, do: close_settled_terminals(thread_id), else: :ok)
+  end
+
+  defp organize_fields_of(thread_id, plugin_id, changes) do
     at = Entities.now()
 
     HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -3183,6 +3232,8 @@ defmodule HalC2.Orchestration do
   cannot set it. `start: :background` answers once the thread and its first run are
   recorded, the run `starting`, and leaves its provider to start the turn after, as a
   delegated task does so its caller is not held by a slow or stuck provider start.
+  `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
+  which is otherwise asked here.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3198,9 +3249,32 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
   end
+
+  # Only a launch that prepares a worktree now fetches, for its first message; one that
+  # finds its thread made is answered with it.
+  defp check_remote_base(%{"initialMessage" => %{}} = input) do
+    id = input["threadId"]
+
+    made? =
+      id not in [nil, ""] and input["reuseExistingThread"] != true and
+        StreamState.get(HalC2.Streams.state(id), "thread")[id] != nil
+
+    with %{"type" => "worktree", "startFromOrigin" => true} = strategy <-
+           input["workspaceStrategy"],
+         false <- made?,
+         {"project", %{"workspaceRoot" => root}} <-
+           HalC2.Shell.row(node(), input["projectId"]) do
+      HalC2.WorktreeSetup.check_remote_base(root, strategy)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp check_remote_base(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))
@@ -3233,8 +3307,19 @@ defmodule HalC2.Orchestration do
       |> then(&if(mark = opts[:plugin], do: Map.put(&1, "plugin", mark), else: &1))
       |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
-    reuse? = input["reuseExistingThread"] == true
     command = message && first_message(thread_id, input, message)
+
+    recorded =
+      one_send(command, fn ->
+        record_launch(thread_id, strategy, input, thread, command, titling)
+      end)
+
+    with {:ok, created, first} <- recorded,
+         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+  end
+
+  defp record_launch(thread_id, strategy, input, thread, command, titling) do
+    reuse? = input["reuseExistingThread"] == true
 
     # The first message is recorded with the thread, so a client never sees the thread
     # without its run, and a message refused leaves no empty thread behind. A new
@@ -3293,9 +3378,7 @@ defmodule HalC2.Orchestration do
       end)
 
     release_unused_worktree_claims(in_worktree, transacted)
-
-    with {:ok, created, first} <- transacted,
-         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+    transacted
   end
 
   # Releases uploads claimed and long text folded for a worktree launch whenever the
@@ -3310,27 +3393,17 @@ defmodule HalC2.Orchestration do
   # A first message sent in place keeps what it claimed, but for a long text's file the
   # message does not name (`drop_unnamed/2`); a resend names its first copies.
   defp release_unused_worktree_claims(
-         {:ok, :in_place, _command, {_uploads, _attachments, folded}},
+         {:ok, :in_place, _command, {_copies, folded}},
          {:ok, _created, {:in_place, command, {:ok, decided}}}
        )
        when decided != :sent,
        do: drop_unnamed(command["threadId"], folded)
 
-  # The folded files come from `HalC2.Attachments.path/1`: `safe_id?` ids created by this
-  # launch inside the attachments directory.
-  # sobelow_skip ["Traversal.FileModule"]
   defp release_unused_worktree_claims(
-         {:ok, _project, _command, {uploads, attachments, folded}},
+         {:ok, _project, command, {copies, folded}},
          _transacted
-       ) do
-    HalC2.Attachments.release(uploads, attachments)
-
-    for file <- folded,
-        path = HalC2.Attachments.path(file),
-        do: File.rm(path)
-
-    :ok
-  end
+       ),
+       do: drop_unnamed(command["threadId"], copies ++ folded)
 
   defp release_unused_worktree_claims(_in_worktree, _transacted), do: :ok
 
@@ -3490,7 +3563,8 @@ defmodule HalC2.Orchestration do
     uploads = command["attachments"] || []
 
     with %{"workspaceRoot" => _} <- project || {:error, "The project is not on this MC."},
-         {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
+         {:ok, attachments} <-
+           HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
          {:ok, command} <- claimed(thread_id, command, attachments) do
       folded = (command["attachments"] || []) -- attachments
 
@@ -3499,7 +3573,7 @@ defmodule HalC2.Orchestration do
         |> Map.put("dispatchMode", %{"type" => "defer_start"})
         |> Map.put("workspacePreparation", %{"type" => "worktree"})
 
-      {:ok, project, command, {uploads, attachments, folded}}
+      {:ok, project, command, {copies(uploads, attachments), folded}}
     end
   end
 
@@ -3516,10 +3590,11 @@ defmodule HalC2.Orchestration do
     command = Map.put_new_lazy(command, "messageId", fn -> Entities.new_id("message") end)
     uploads = command["attachments"] || []
 
-    with {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
+    with {:ok, attachments} <-
+           HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
          {:ok, command} <- claimed(thread_id, command, attachments) do
       folded = (command["attachments"] || []) -- attachments
-      {:ok, :in_place, command, {uploads, attachments, folded}}
+      {:ok, :in_place, command, {copies(uploads, attachments), folded}}
     end
   end
 
@@ -4297,10 +4372,24 @@ defmodule HalC2.Orchestration do
            %{"runId" => run_id, "instanceId" => active && run_instance(active)},
            {thread_id, run_id}
          ) do
-      {:ok, :ok} -> :ok
+      :ok -> stop_unstarted(thread_id, active)
+      {:ok, :held} -> :ok
       other -> other
     end
   end
+
+  # A runtime that stopped the work an earlier turn left running answers the stop though it
+  # never heard of the run the stop is for, whose start was cancelled before it got there
+  # (while it waited for a provider update, say). That run ends here.
+  defp stop_unstarted(thread_id, %{"id" => run_id}) do
+    run = StreamState.get(HalC2.Streams.state(thread_id), "run")[run_id]
+
+    if run["status"] == "starting" and not HalC2.Orchestration.TurnWatch.driven?(run_id),
+      do: HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil),
+      else: :ok
+  end
+
+  defp stop_unstarted(_thread_id, _no_run), do: :ok
 
   # `active` is the runtime of the turn the stop is for (`active_runtime/2`), nil
   # between turns.
@@ -4325,6 +4414,9 @@ defmodule HalC2.Orchestration do
     cond do
       :ok in results ->
         :ok
+
+      :held in results ->
+        {:ok, :held}
 
       # Between turns, a runtime whose background work would not stop (a Codex
       # terminal still listed after it was ended) says why.
@@ -4363,14 +4455,14 @@ defmodule HalC2.Orchestration do
   defp stop_reached?({:error, message} = refusal) when is_binary(message), do: no_turn?(refusal)
   defp stop_reached?(_refusal), do: false
 
-  # A runtime's answer to a stop: `:ok`, its `{:error, message}`, or `:gone` for
+  # A runtime's answer to a stop: `:ok`, `:held`, its `{:error, message}`, or `:gone` for
   # one that died as it was asked (its turn is `interrupt_undriven/2`'s to end).
   defp interrupt_result(runtime, thread_id, run_id) do
     case runtime.interrupt(thread_id, run_id) do
       :ok -> :ok
       # The runtime has the stop and takes it in turn (`HalC2.RuntimeStop`): the run is
       # stopping, not gone, so the answer is not "no running turn" (#648).
-      :held -> :ok
+      :held -> :held
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> :gone
     end
@@ -4538,30 +4630,80 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  defp dispatch_message(thread_id, command) do
-    decide = fn state ->
+  # A message sent with its uploads joining the thread before it names them. The copies
+  # and the folded text no message then names go: a refused message's, so its uploads can
+  # be sent again, or those of a resend that names others than the message has. A send
+  # that fails without saying whether the message was taken keeps its copies, which the
+  # message finds when it is sent again (`HalC2.Attachments.claim/3`).
+  defp send_claimed(thread_id, command) do
+    uploads = command["attachments"] || []
+
+    recorded =
+      one_send(command, fn ->
+        with {:ok, attachments} <-
+               HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
+             {:ok, command} <- claimed(thread_id, command, attachments) do
+          {decided, _moved, _titling} = recorded = record_message(thread_id, command)
+          copies = copies(uploads, attachments)
+          folded = command["attachments"] -- attachments
+          kept? = match?({:ok, _}, decided) and decided != {:ok, :sent}
+          drop_unnamed(thread_id, if(kept?, do: folded, else: copies ++ folded))
+          {:recorded, command, recorded, if(kept?, do: copies ++ folded, else: [])}
+        end
+      end)
+
+    with {:recorded, claimed, recorded, files} <- recorded do
+      sent = send_recorded(thread_id, claimed, recorded)
+
+      # Taken into the thread, then refused by the provider.
+      if match?({:error, _}, sent),
+        do: one_send(command, fn -> drop_unnamed(thread_id, files) end)
+
+      sent
+    end
+  end
+
+  # One send of a message at a time claims its uploads and records it, so a send that is
+  # refused cannot remove the copies another is about to name.
+  defp one_send(command, fun) do
+    if pending_upload?(command) do
+      key = {__MODULE__, :send, command["threadId"], command["messageId"]}
+      :global.trans({key, self()}, fun, [node()])
+    else
+      fun.()
+    end
+  end
+
+  # The copies claiming `uploads` made or found, without what the thread already had.
+  defp copies(uploads, claimed) do
+    for {%{"id" => from}, %{"id" => id} = copy} <- Enum.zip(uploads, claimed),
+        from != id,
+        do: copy
+  end
+
+  defp record_message(thread_id, command) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
       {changes, result} = decide_dispatch(state, thread_id, command)
       titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
       changes = Enum.reject(changes ++ [titling], &is_nil/1)
       {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}
-    end
+    end)
+  end
 
-    case HalC2.Streams.transact(thread_id, :thread, decide) do
-      {{:ok, :sent} = decided, _moved, _titling} ->
-        {:sent, dispatched(thread_id, command, decided)}
+  defp send_recorded(thread_id, command, {{:ok, :sent} = decided, _moved, _titling}),
+    do: dispatched(thread_id, command, decided)
 
-      {{:ok, _} = decided, moved, titling} ->
-        if titling, do: regenerate_title(thread_id)
+  defp send_recorded(thread_id, command, {{:ok, _} = decided, moved, titling}) do
+    if titling, do: regenerate_title(thread_id)
 
-        case dispatched(thread_id, command, decided) do
-          {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
-          other -> other
-        end
-
-      {{:error, _} = error, _moved, _titling} ->
-        error
+    case dispatched(thread_id, command, decided) do
+      {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
+      other -> other
     end
   end
+
+  defp send_recorded(_thread_id, _command, {{:error, _} = refused, _moved, _titling}),
+    do: refused
 
   # A thread an agent named before its first message (an MCP launch that tracks an
   # issue, say) keeps that name when the user's first message arrives, and has it
@@ -4642,7 +4784,7 @@ defmodule HalC2.Orchestration do
         :ok
 
       "provider-thread.rollback" ->
-        HalC2.Orchestration.Rollback.run(args["command"])
+        HalC2.Orchestration.Rollback.run(effect)
 
       # A page's agent keeps working for the continuation a restart promised it
       # (`HalC2.Space.PageAgent.reconcile/1`), so it hears when that cannot happen: on a
@@ -4718,6 +4860,20 @@ defmodule HalC2.Orchestration do
 
       "attachment.cleanup" ->
         HalC2.Attachments.delete_thread(thread_id)
+
+      # An archive's clean-up leaves the devices an unarchived thread has, or opens: it
+      # holds no lease, which an unarchive would wait on for as long as a release takes.
+      "device.cleanup" ->
+        at = args["archivedAt"]
+
+        if at != nil and at != archived_at(thread_id) do
+          :ok
+        else
+          case HalC2.Devices.release_thread(thread_id, at) do
+            {:ok, _} -> :ok
+            {:error, error} -> {:retry, "#{error["message"]} (#{error["cause"]})"}
+          end
+        end
 
       "thread-title.generate" ->
         title_effect(effect, will_retry)
@@ -4976,6 +5132,23 @@ defmodule HalC2.Orchestration do
 
     Enum.reject(requested ++ held, &is_nil/1)
   end
+
+  # The user's Stop of thread `thread_id` ends its pull request watches
+  # (`HalC2.PullRequests.Wakes.stopped?/2`) when it has a turn, or work it waits on, to
+  # stop: `{changes, only_watched?}`, whether those watches are all it waited on.
+  defp watches_stopped(state, thread_id, %{"stopDelegated" => true}) do
+    row = HalC2.Projection.Shell.thread_shell(state) || %{}
+    waits = row["pendingBackgroundTasks"] || []
+
+    if row["activityRunStatus"] != nil or waits != [] do
+      mark = upsert(state, "thread", thread_id, &Map.put(&1, "watchesStoppedAt", Entities.now()))
+      {List.wrap(mark), waits != [] and HalC2.Projection.BackgroundWork.own(waits) == []}
+    else
+      {[], false}
+    end
+  end
+
+  defp watches_stopped(_state, _thread_id, _command), do: {[], false}
 
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
@@ -5290,18 +5463,16 @@ defmodule HalC2.Orchestration do
         command = Map.put(command, "attachments", uploads)
 
         # The message's own attachments stay as it has them, marks and all
-        # (`HalC2.Attachments.claim/2` drops a fold's mark), whatever a client sends back.
+        # (`HalC2.Attachments.claim/3` drops a fold's mark), whatever a client sends back.
         with {:ok, claimed} <- HalC2.Attachments.claim(thread_id, uploads),
              claimed =
                Enum.map(claimed, &(Enum.find(kept, fn a -> a["id"] == &1["id"] end) || &1)),
              {:ok, command} <- claimed(thread_id, command, claimed) do
-          new_claims =
-            for {%{"id" => from}, %{"id" => to} = copy} <- Enum.zip(uploads, claimed),
-                from != to,
-                do: copy
-
           folded = command["attachments"] -- claimed
-          candidates = Enum.uniq_by(new_claims ++ folded ++ stale ++ removed, & &1["id"])
+
+          candidates =
+            Enum.uniq_by(copies(uploads, claimed) ++ folded ++ stale ++ removed, & &1["id"])
+
           {:ok, command, candidates}
         end
 
@@ -5451,7 +5622,7 @@ defmodule HalC2.Orchestration do
         {:ok, if(is_binary(text), do: Map.put(command, "text", text), else: command)}
 
       {:error, _} = refused ->
-        HalC2.Attachments.release(uploads, attachments)
+        drop_unnamed(thread_id, copies(uploads, attachments))
         refused
     end
   end
@@ -5774,6 +5945,26 @@ defmodule HalC2.Orchestration do
 
   defp archive_lease(_type, _thread_id, fun), do: fun.()
 
+  @doc """
+  Closes the idle terminals of a thread that is settled (`HalC2.Terminal.close_idle/2`),
+  whichever way it was; does nothing for one that is not. Unsettling it before they
+  close keeps them. With `at`, only if it was settled then: a turn that ends in a thread
+  settled before is no reason to close what the user opened in it since.
+  """
+  @spec close_settled_terminals(String.t(), String.t() | nil) :: :ok
+  def close_settled_terminals(thread_id, at \\ nil),
+    do: HalC2.Terminal.close_idle(thread_id, fn -> settled?(thread_id, at) end)
+
+  # A thread that can't be read is not known to be settled.
+  defp settled?(thread_id, at) do
+    thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
+
+    is_map(thread) and thread["settledOverride"] == "settled" and
+      (at == nil or thread["settledAt"] == at)
+  catch
+    :exit, _ -> false
+  end
+
   defp archived_at(thread_id) do
     thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
     thread && thread["archivedAt"]
@@ -5905,7 +6096,7 @@ defmodule HalC2.Orchestration do
             |> new_link(command["url"], source, at)
             |> Map.merge(
               if(command["automatic"] == true,
-                do: Map.take(command, ~w(heard snapshot stack notify)),
+                do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
                 else: %{}
               )
             )
@@ -5975,7 +6166,8 @@ defmodule HalC2.Orchestration do
         links
         |> Enum.map(fn link ->
           if link == existing,
-            do: link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify)),
+            do:
+              link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify pushedAt)),
             else: link
         end)
         |> then(&Map.put(pull_request_fields(thread, &1), "updatedAt", at))
@@ -5985,6 +6177,19 @@ defmodule HalC2.Orchestration do
         |> List.delete(existing)
         |> then(&Map.put(pull_request_fields(thread, &1), "updatedAt", at))
     end
+  end
+
+  # Several links in one write, each as `thread.pull-request.link` makes an agent's.
+  defp thread_fields("thread.pull-requests.link", %{"links" => links}, thread, at) do
+    each_link(links, "thread.pull-request.link", %{"source" => "agent"}, thread, at)
+  end
+
+  # Every shown link last read in one of `states`, each as `thread.pull-request.unlink`
+  # drops it.
+  defp thread_fields("thread.pull-requests.unlink", command, thread, at) do
+    command
+    |> links_in_states(thread)
+    |> each_link("thread.pull-request.unlink", %{}, thread, at)
   end
 
   # A legacy client's single link replaces the previous one among the thread's links.
@@ -6039,6 +6244,23 @@ defmodule HalC2.Orchestration do
          |> Map.take(~w(title))
          |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
        else: %{}
+  end
+
+  # What `type` changes in `thread` for each of `links` in turn.
+  defp each_link(links, type, extra, thread, at) do
+    Enum.reduce(links, %{}, fn link, fields ->
+      Map.merge(
+        fields,
+        thread_fields(type, Map.merge(link, extra), Map.merge(thread, fields), at)
+      )
+    end)
+  end
+
+  # The links a `thread.pull-requests.unlink` names. One never read has no state.
+  defp links_in_states(%{"states" => states}, thread) do
+    for link <- PullRequests.visible(PullRequests.of(thread)),
+        (link["snapshot"] || %{})["state"] in states,
+        do: link
   end
 
   # A pull request the user or the agent starts watching (a link or a subscription that
@@ -6431,6 +6653,7 @@ defmodule HalC2.Orchestration do
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
+            changes = changes ++ links_notice(type, state, command, extra, at)
 
             cancelled_runs =
               case type do
@@ -6607,7 +6830,69 @@ defmodule HalC2.Orchestration do
   defp link_reply("thread.pull-request.unlink", _command, _thread, changes, _at),
     do: %{"wasLinked" => changes != []}
 
+  defp link_reply("thread.pull-requests.link", command, thread, _changes, _at) do
+    shown = MapSet.new(PullRequests.visible(PullRequests.of(thread)), &PullRequests.key/1)
+
+    {already, linked} =
+      command["links"]
+      |> Enum.map(&PullRequests.normalize/1)
+      |> Enum.uniq()
+      |> Enum.split_with(&(PullRequests.key(&1) in shown))
+
+    %{"linked" => linked, "alreadyLinked" => already}
+  end
+
+  defp link_reply("thread.pull-requests.unlink", command, thread, _changes, _at) do
+    unlinked =
+      for link <- links_in_states(command, thread),
+          do: Map.put(PullRequests.normalize(link), "state", link["snapshot"]["state"])
+
+    shown = length(PullRequests.visible(PullRequests.of(thread)))
+    %{"unlinked" => unlinked, "remaining" => shown - length(unlinked)}
+  end
+
   defp link_reply(_type, _command, _thread, _changes, _at), do: %{}
+
+  # The work log's line for a command that changed several links, written with them: how
+  # many really changed, on the thread's running turn or else its latest. A thread that
+  # never ran has no work log.
+  defp links_notice("thread.pull-requests." <> _, state, command, extra, at) do
+    {verb, changed} =
+      case extra do
+        %{"linked" => linked} -> {"Linked", length(linked)}
+        %{"unlinked" => unlinked} -> {"Unlinked", length(unlinked)}
+      end
+
+    run =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(& &1["startedAt"])
+      |> Enum.max_by(&{&1["status"] in @active_statuses, &1["ordinal"]}, fn -> nil end)
+
+    if changed == 0 or run == nil do
+      []
+    else
+      message = "#{verb} #{changed} pull request#{if changed != 1, do: "s"}"
+      id = "turn-item:pull-requests:#{command["commandId"]}"
+
+      ids = %{
+        thread: command["threadId"],
+        run: run["id"],
+        root_node: run["rootNodeId"],
+        provider_thread: run["providerThreadId"]
+      }
+
+      item =
+        Entities.turn_item(ids, id, "system_notice", next_ordinal(state), "completed", at, %{
+          "title" => message,
+          "message" => message
+        })
+
+      [create("turn-item", id, item)]
+    end
+  end
+
+  defp links_notice(_type, _state, _command, _extra, _at), do: []
 
   # An ACP agent's session switches models only when it offers a way to (a `model`
   # config option or a model list); its runtime records whether it did on the provider
@@ -6971,6 +7256,14 @@ defmodule HalC2.Orchestration do
   defp settled_refusal(_thread), do: nil
 
   # A link's `accessRefused` as a `thread.pull-request-link.sync` sets it: absent clears it.
+  # A push the agent made (`HalC2.PullRequests.Opened.pushed/4`) is over once a read that
+  # began after it lands: an earlier one may still show the commit before.
+  defp with_push(link, read_at) do
+    if PullRequests.push_read?(link, JS.epoch_ms(read_at)),
+      do: Map.delete(link, "pushedAt"),
+      else: link
+  end
+
   defp with_refusal(link, nil), do: Map.delete(link, "accessRefused")
   defp with_refusal(link, at), do: Map.put(link, "accessRefused", at)
 

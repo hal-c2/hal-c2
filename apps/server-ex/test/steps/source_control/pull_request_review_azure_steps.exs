@@ -25,6 +25,22 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
 
   # --- the pull request -----------------------------------------------------------------
 
+  @merges %{
+    "the merge succeeded" => "succeeded",
+    "the merge has conflicts" => "conflicts",
+    "the merge failed" => "failure",
+    "a policy rejected it" => "rejectedByPolicy",
+    "the merge is queued or not set" => "queued"
+  }
+
+  step ~r/^a Azure DevOps pull request whose host says (?<answer>.+)$/,
+       %{args: [answer]} = context do
+    context
+    |> azure_pull_request(42)
+    |> put_in([:azure, :pr, "mergeStatus"], Map.fetch!(@merges, answer))
+    |> answer()
+  end
+
   step "an Azure DevOps comment on pull request {int} is pinned to the path {string}",
        %{args: [number, path]} = context do
     context

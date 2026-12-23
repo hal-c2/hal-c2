@@ -169,6 +169,113 @@ defmodule HalC2.PortableSessionsTest do
     end
   end
 
+  # #3087: Claude names a session's folder after its working directory with links followed.
+  describe "a project reached through a symlink" do
+    setup do
+      # Short: `tmp_dir` would make the folder names longer than a file name may be.
+      root = Path.join(System.tmp_dir!(), "ps-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(root, "real/shop"))
+      File.ln_s!(Path.join(root, "real"), Path.join(root, "link"))
+      on_exit(fn -> File.rm_rf!(root) end)
+      # The temporary directory may itself be behind a link.
+      {real, 0} = System.cmd("pwd", ["-P"], cd: Path.join(root, "real/shop"))
+      %{link: Path.join(root, "link/shop"), real: String.trim_trailing(real)}
+    end
+
+    test "names the folder Claude writes to", %{link: link, real: real} do
+      assert PortableSessions.claude_folder(link) == dashed(real)
+    end
+
+    test "resumes the session Claude wrote, not one under the link's name",
+         %{tmp_dir: dir, link: link, real: real} do
+      _stale = write(dir, dashed(link), [%{"type" => "user"}])
+      own = write(dir, dashed(real), [%{"type" => "user"}])
+
+      assert PortableSessions.claude_transcript("claudeAgent", "s1", link) == own
+    end
+
+    test "still resumes a session kept under the link's name",
+         %{tmp_dir: dir, link: link} do
+      own = write(dir, dashed(link), [%{"type" => "user"}])
+
+      assert PortableSessions.claude_transcript("claudeAgent", "s1", link) == own
+    end
+
+    test "gets a moved session where Claude looks for it",
+         %{tmp_dir: dir, from: from, link: link, real: real} do
+      files = [{"s1.jsonl", [%{"cwd" => from <> "/lib"}]}]
+
+      assert {%{"carriedSession" => %{"path" => path}}, []} =
+               PortableSessions.place(session("claudeAgent", "s1", files, from), link, %{})
+
+      assert path == Path.join([dir, "claude", "projects", dashed(real), "s1.jsonl"])
+      assert read(path) == [%{"cwd" => real <> "/lib"}]
+    end
+
+    test "sends a session away with both spellings of its folder rewritten",
+         %{tmp_dir: dir, link: link, real: real} do
+      # Claude records the real path; a copy carried here earlier can hold the link's.
+      write(dir, dashed(real), [%{"cwd" => real <> "/lib"}, %{"cwd" => link}])
+
+      provider_thread = %{
+        "id" => "pt1",
+        "driver" => "claudeAgent",
+        "nativeThreadRef" => %{"nativeId" => "s1"}
+      }
+
+      state = %HalC2.StreamState{entities: %{"provider-thread" => %{"pt1" => provider_thread}}}
+      thread = %{"id" => "t1", "activeProviderThreadId" => "pt1"}
+
+      exported = PortableSessions.export(state, thread, link)
+
+      files =
+        for {name, path} <- exported["files"],
+            do: %{"fileName" => name, "data" => File.read!(path)}
+
+      to = Path.join(Path.dirname(real), "elsewhere")
+
+      assert {%{"carriedSession" => %{"path" => placed}}, []} =
+               PortableSessions.place(%{exported | "files" => files}, to, %{})
+
+      assert read(placed) == [%{"cwd" => to <> "/lib"}, %{"cwd" => to}]
+    end
+
+    test "moves a Pi session into the folder and directory Pi itself would use",
+         %{tmp_dir: dir, link: link, real: real} do
+      # Pi recorded the source's real path; the project there is spelled another way.
+      name = "2026-09-26T10-00-00-000Z_p1.jsonl"
+      lines = [%{"type" => "session", "id" => "p1", "cwd" => "/real/src"}]
+
+      moved =
+        "pi"
+        |> session("p1", [{name, lines}], "/link/src")
+        |> Map.put("realCwd", "/real/src")
+
+      assert {%{"carriedSession" => %{"path" => path}}, []} =
+               PortableSessions.place(moved, link, %{})
+
+      folder = "--" <> (real |> String.trim_leading("/") |> String.replace("/", "-")) <> "--"
+      assert path == Path.join([dir, "pi", "sessions", folder, name])
+      assert [%{"cwd" => ^real}] = read(path)
+    end
+
+    defp dashed(path), do: String.replace(path, ~r/[^A-Za-z0-9]/, "-")
+
+    defp write(dir, folder, lines) do
+      path = Path.join([dir, "claude", "projects", folder, "s1.jsonl"])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, jsonl(lines))
+      path
+    end
+  end
+
+  # Claude dashes each character of the composed (NFC) path, not each byte of it.
+  test "a folder name has one dash for each non-ASCII UTF-16 unit" do
+    assert PortableSessions.claude_folder("/x/caf\u00E9") == "-x-caf-"
+    assert PortableSessions.claude_folder("/x/cafe\u0301") == "-x-caf-"
+    assert PortableSessions.claude_folder("/x/\u{1F600}") == "-x---"
+  end
+
   test "a Pi session's header moves, and Pi finds the copy by its path",
        %{tmp_dir: dir, from: from, to: to} do
     name = "2026-09-26T10-00-00-000Z_p1.jsonl"

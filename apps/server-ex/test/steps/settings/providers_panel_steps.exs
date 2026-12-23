@@ -65,7 +65,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   step "the MC reads each provider's installation, sign-in and models again", context do
     assert {:ok, %{"providers" => providers}} = context.reply
-    assert %{"version" => "9.9", "models" => [_ | _]} = gemini(providers)
+    assert %{"version" => "1.18.0", "models" => [_ | _]} = gemini(providers)
     assert %{"auth" => %{"status" => "authenticated"}} = gemini(providers)
 
     # The agent was started again, initialized (installation and version) and
@@ -78,8 +78,12 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   step "every connected client receives the new provider list", context do
     Enum.reduce(["default", "other"], context, fn name, context ->
-      {frame, client} = Mc.await(World.client(context, name), &providers_frame?/1)
-      assert %{"models" => [_ | _]} = gemini(frame["providers"])
+      # A frame sent while the agent is still read lists no models yet.
+      {_frame, client} =
+        Mc.await(World.client(context, name), fn frame ->
+          providers_frame?(frame) and match?(%{"models" => [_ | _]}, gemini(frame["providers"]))
+        end)
+
       World.put_client(context, name, client)
     end)
   end

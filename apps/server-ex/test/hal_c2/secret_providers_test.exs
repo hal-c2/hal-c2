@@ -30,6 +30,20 @@ defmodule HalC2.SecretProvidersTest do
              [{"ag", @ref}, {"claudeAgent", @ref}, {"opencode", @ref}]
   end
 
+  test "a plugin's references are its own, read while it is on" do
+    settings = %{
+      "plugins" => %{
+        "hubs" => %{"secretReferences" => %{"a" => @ref, "b" => "op://not/a/reference"}},
+        "off" => %{"enabled" => false, "secretReferences" => %{"a" => @ref}},
+        "bare" => %{"enabled" => true}
+      }
+    }
+
+    assert SecretProviders.references(settings) == [{{:plugin, "hubs"}, @ref}]
+    # No provider instance starts again for a plugin's.
+    assert SecretProviders.readers(settings, [@ref]) == []
+  end
+
   test "the readers of a reference include instances that inherit their driver's field" do
     other = %{"provider" => "work", "reference" => "op://vault/other/field"}
 
@@ -80,7 +94,11 @@ defmodule HalC2.SecretProvidersTest do
           %{"name" => "A", "value" => "", "secret" => @ref},
           %{"name" => "B", "value" => "", "secret" => personal}
         ]),
-      "providers" => %{"opencode" => %{"serverPassword" => @ref, "serverUrl" => "http://x"}}
+      "providers" => %{"opencode" => %{"serverPassword" => @ref, "serverUrl" => "http://x"}},
+      "plugins" => %{
+        "hubs" => %{"secretReferences" => %{"a" => @ref, "b" => personal}},
+        "off" => %{"enabled" => false, "secretReferences" => %{"a" => @ref}}
+      }
     }
 
     next =
@@ -88,6 +106,12 @@ defmodule HalC2.SecretProvidersTest do
 
     assert [%{"name" => "B"}] = next["providerInstances"]["claudeAgent"]["environment"]
     assert next["providers"]["opencode"] == %{"serverUrl" => "http://x"}
+
+    # A plugin's too, whether or not it is on.
+    assert next["plugins"] == %{
+             "hubs" => %{"secretReferences" => %{"b" => personal}},
+             "off" => %{"enabled" => false, "secretReferences" => %{}}
+           }
   end
 
   describe "validate/2" do
