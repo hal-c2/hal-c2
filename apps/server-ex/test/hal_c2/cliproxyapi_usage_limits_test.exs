@@ -717,7 +717,8 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert error == ~s(Still reading the credential from the secret provider "Work".)
 
     FakeOp.lock(op)
-    File.write!(Path.join(op, "gate"), "go\n")
+    # From outside the VM: opening the pipe here would hold the file server `op` starts with.
+    {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo go > "$0"), Path.join(op, "gate")])
     HalC2.SecretResolver.await_idle()
     File.rm!(Path.join(op, "gate"))
 

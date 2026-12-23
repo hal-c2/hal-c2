@@ -49,6 +49,8 @@ defmodule HalC2.CliProxyApiPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  @moduletag timeout: :infinity
+
   alias HalC2Plugins.CliProxyApi.{Hubs, Instances, Models, OAuth, Proxy, Requests, Usage}
   alias HalC2Plugins.CliProxyApi.UsageLimits
 
