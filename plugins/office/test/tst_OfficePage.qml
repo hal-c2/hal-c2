@@ -3056,6 +3056,18 @@ Item {
             verify(onScreen.width >= 23.99 && onScreen.height >= 23.99, onScreen.width + " by " + onScreen.height);
         }
 
+        function test_a_person_in_an_office_drawn_small_keeps_clear_of_its_neighbours() {
+            plugin.publish([person("t", "Fix the parser", "working", "testing")]);
+            tryVerify(() => page.settled);
+            loader.height = 200;
+            tryVerify(() => page.game.pixelScale < 0.9, 1000, "the whole office is drawn below full size");
+            const hit = find("officePerson:t");
+            // 24 of the office's own pixels, not 24 on screen, which would
+            // reach over the empty floor around the person.
+            compare(hit.width, 24);
+            compare(hit.height, 24);
+        }
+
         // Two people a tile apart, whose targets reach over each other, in an
         // office `height` pixels tall.
         function sideBySide(height) {
