@@ -98,6 +98,18 @@ Feature: Threads settle on their own
     When another pull request of the thread closes after the user last worked in it
     Then the thread stays active
 
+  # hal-c2#3226: that the pull request is done is enough, whatever its checks said.
+  @mc
+  Scenario Outline: A thread whose Azure DevOps pull request <outcome> settles although its checks cannot be read
+    Given a thread linked to an Azure DevOps pull request whose checks cannot be read
+    When Azure DevOps reports the pull request <outcome>
+    Then the thread settles, judged by the time Azure DevOps recorded the pull request closing
+
+    Examples:
+      | outcome |
+      | merged  |
+      | closed  |
+
   @mc
   Scenario: A merged pull request does not settle the thread when settle-on-merge is off
     Given auto-settle on merge is off

@@ -116,7 +116,9 @@ defmodule HalC2.ProjectRepositoryPropTest do
     end
   end
 
+  # Every project, as the MC starts, or this one, as it is published.
   defp pass, do: oneof([:all, :one])
+
   defp identify(:all), do: HalC2.Projects.identify_repositories()
   defp identify(:one), do: HalC2.Projects.identify_repository("p1")
 

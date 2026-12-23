@@ -225,8 +225,8 @@ Feature: The HAL-C2 MCP server agents receive
     And a query of "codex" still names the provider and lists its models
 
   # Upstream #22889: the capabilities list the models worth choosing and say how many were left
-  # out. Replaces the two scenarios above once the MC carries it.
-  @backlog @mc
+  # out. The 25 of the scenarios above is still the most any provider lists.
+  @mc
   Scenario: The capabilities list current models and count the rest
     Given provider "opencode" offers 40 current models, legacy models and hidden models
     And the user marked one legacy OpenCode model as a favourite
@@ -271,7 +271,7 @@ Feature: The HAL-C2 MCP server agents receive
     And searching "codex gpt 5" lists only its models whose id or label has "gpt" and "5"
 
   # Upstream #22889: delegating is not limited to the models the short list shows.
-  @backlog @mc
+  @mc
   Scenario: A task can be delegated to a model the capabilities left out
     Given the capabilities left the OpenCode model "glm-4.5" out of the list
     When the agent of "caller" delegates a task to OpenCode with "glm-4.5"
@@ -581,7 +581,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the call used a fresh authenticated MCP session
 
   # Upstream #23755: a terminal call printed structured JSON twice, once more as its text fallback.
-  @mc @backlog
+  @mc
   Scenario: A terminal tool call prints structured JSON once
     Given a tool answers with a structured result and the same JSON as its text, plus the text "The command failed."
     When the tool is called from a terminal
@@ -674,7 +674,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #24560: the guidance forbade follow-ups to the same child although the thread send
   # tool supports them.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The agent is told when to reuse a delegated child and when to delegate afresh
     Given the "hal-c2" server is attached to "caller"
     When a run of "caller" starts
@@ -685,7 +685,7 @@ Feature: The HAL-C2 MCP server agents receive
   # the agent decides, and these rules changed.
   # Upstream #26503: the preview rule also forbade checking an edit the user asked to see in the browser.
   # Upstream #26681: the no-sleep rule had lost its pull request scope, so agents stopped waiting on deploys.
-  @backlog @mc
+  @mc
   Scenario Outline: The agent's instructions say when to use each HAL-C2 tool
     Given the "hal-c2" server is attached to "caller"
     When a run of "caller" starts
@@ -693,12 +693,18 @@ Feature: The HAL-C2 MCP server agents receive
 
     Examples:
       | rule                                                                                                          |
-      | the provider's own subagent is for same-provider work with no extra settings that ends within the turn        |
       | delegate_task is for another provider's model, settings the user asked for, a worktree, or work past the turn |
       | to link a pull request it creates, takes over or pushes to, and not one it only reads or reviews              |
-      | to watch a pull request only when asked to, or when the asked work waits on its checks or reviews             |
       | to open the browser preview only when the current request asks for browser work                               |
       | to check and record its own edit in the browser preview when the current request asks for browser work        |
+
+    # The first contradicts "Agents are told work asked for in the background goes to delegate_task"
+    # in mcp-thread-tools.feature. The other two need `watch_pull_request`, which the MC lacks.
+    @backlog
+    Examples:
+      | rule                                                                                                          |
+      | the provider's own subagent is for same-provider work with no extra settings that ends within the turn        |
+      | to watch a pull request only when asked to, or when the asked work waits on its checks or reviews             |
       | to wait on a pull request only through watch_pull_request, while a wait such as a deploy is allowed           |
 
   @mc
@@ -880,7 +886,7 @@ Feature: The HAL-C2 MCP server agents receive
     Then the card's field takes the typing and a paste
     But a click that ends selecting the reason keeps that selection
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A delegation to a provider whose probe failed tries it again once
     Given the cached state of a provider says it was not found
     And the user has since fixed it
@@ -1012,7 +1018,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the user can reveal and hide it again without losing the text
 
   # Upstream #37031: MCP tools no longer advertise non-string enums that Gemini rejects.
-  @backlog @mc
+  @mc
   Scenario: MCP tools omit enumerations containing non-string values
     Given a tool accepts a numeric version with a fixed set of choices
     When a client requests the tool definitions
@@ -1054,7 +1060,7 @@ Feature: The HAL-C2 MCP server agents receive
     Then it returns HTTP 400 with "invalid_client_metadata" and a description of the mistake
 
   # Upstream #28683: clients speaking only MCP 2026-07-28 opened with server/discover and received HTTP 400.
-  @backlog @mc
+  @mc
   Scenario: The MCP endpoint negotiates protocol 2026-07-28 alongside 2025-06-18
     Given an authenticated MCP client speaks only protocol version "2026-07-28"
     When the client sends a "server/discover" request to "/mcp"

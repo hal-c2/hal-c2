@@ -328,7 +328,7 @@ defmodule HalC2.PiSteerPropTest do
   ]
   @finished ~w(completed failed interrupted cancelled rolled_back)
   @active ~w(preparing starting running waiting)
-  @wait_ms 10_000
+  @wait_ms HalC2.Test.Wait.ms()
   @answer_ms 2_000
 
   property "a Pi thread records every steer's answer in the turn it steered",

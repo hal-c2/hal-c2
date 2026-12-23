@@ -171,7 +171,7 @@ defmodule HalC2.Orchestration.Settlement do
         else:
           Map.merge(
             merged,
-            guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(asked) end)
+            guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(asked, checks: false) end)
           )
 
     projects =

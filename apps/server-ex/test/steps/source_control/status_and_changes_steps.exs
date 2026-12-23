@@ -722,6 +722,20 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  step "the host answers again, with an open pull request for {string}",
+       %{args: [branch]} = context do
+    head_prs(context, branch, [pr(42, branch, "OPEN", false)])
+  end
+
+  step "the status's automatic fetch still waits before it asks about {string}",
+       %{args: [branch]} = context do
+    asks = asked(context, branch)
+    assert asks > 0
+    assert fetch_now(context) == nil
+    assert asked(context, branch) == asks
+    Map.put(context, :asked_before, asks)
+  end
+
   step "the status's automatic fetch runs over the next minutes", context do
     fetch_now(context)
     assert asked(context, context.pr_branch) == 1
@@ -2281,6 +2295,40 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     # Git prints the resolved path (the tmp folder sits behind a link).
     assert Path.basename(Path.dirname(String.trim(out))) == Path.basename(context.decoy)
     context
+  end
+
+  # The fake Claude runs the git it is told to as a child, as Claude runs a shell command.
+  step "an agent commits its work in {string}", %{args: [project]} = context do
+    root = World.project(context, project).root
+    heads = Map.new([root, context.decoy], &{&1, head(&1)})
+    context = World.fake_providers(context)
+    text = "run git commit --allow-empty -m Agent-work"
+    context = World.launch_on(context, "Agent commits", "claudeAgent", text)
+    World.await_runs(context, "Agent commits", ["completed"])
+    Map.put(context, :heads_before, heads)
+  end
+
+  step "the commit is on the branch of {string}", %{args: [project]} = context do
+    root = World.project(context, project).root
+
+    # The agent's reply is what its git printed, which says why when it failed.
+    assert subject(root) == "Agent-work", inspect(World.replies(context, "Agent commits"))
+    assert head(root, "HEAD~1") == context.heads_before[root]
+    context
+  end
+
+  step "the other repository has no new commit", context do
+    assert head(context.decoy) == context.heads_before[context.decoy]
+    context
+  end
+
+  # Read as the MC reads a repository: the test's own git sees the decoy variables too.
+  defp head(root, rev \\ "HEAD"), do: read_git(root, ["rev-parse", rev])
+  defp subject(root), do: read_git(root, ~w(log -1 --format=%s))
+
+  defp read_git(root, args) do
+    assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(root, args)
+    String.trim(out)
   end
 
   # --- how often status reads git (upstream #34460, #33423, #29155, #36870, #23134) ------

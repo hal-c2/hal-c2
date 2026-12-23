@@ -14,11 +14,13 @@ import type { QmlObject } from "opentui-qml";
 import { testQml, type QmlTestApp } from "opentui-qml/testing";
 
 import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
+import { drawnTypes } from "../../src/host/drawnTypes.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
 import { movePromptCursorToEnd } from "../../src/host/promptCursor.ts";
 import type { StepContext } from "../steps.ts";
 import { fakeClient } from "./fakeClient.ts";
+import { TerminalBytes } from "./terminalBytes.ts";
 
 export const QML_DIR = NodePath.resolve(import.meta.dir, "../../qml");
 export const DEFAULT_SHELL = NodePath.join(QML_DIR, "HalC2/Tui/DefaultShell.qml");
@@ -69,6 +71,9 @@ export interface World extends StepContext {
    * Shift+Enter and Ctrl+Shift+M differ from Enter and Ctrl+M. Set before boot.
    */
   kittyKeyboard?: boolean;
+  /** Set before boot to read the bytes the terminal gets, not only the screen's cells. */
+  readsTerminal?: boolean;
+  terminal?: TerminalBytes;
   /** The current step's kind (the runner sets it): Given is "Context", Then is "Outcome". */
   stepType?: "Context" | "Action" | "Outcome" | "Unknown";
   /**
@@ -138,13 +143,18 @@ export async function boot(
   ctx.cleanups.push(() => host.destroy());
   await host.ready;
   const { shellSource, ...runOptions } = ctx.qml ?? {};
+  if (ctx.readsTerminal) ctx.terminal = new TerminalBytes(columns, rows);
   const app = await testQml(shellSource ?? { file: DEFAULT_SHELL }, {
     ...runOptions,
     width: columns,
     height: rows,
     importPaths: [QML_DIR],
-    ...(ctx.kittyKeyboard ? { renderer: { kittyKeyboard: true } } : {}),
+    renderer: {
+      ...(ctx.kittyKeyboard ? { kittyKeyboard: true } : {}),
+      ...(ctx.terminal ? { stdout: ctx.terminal, bufferedOutput: "stdout" as const } : {}),
+    },
     singletons: { ...runOptions.singletons, Shell: host.Shell, Theme: host.Theme },
+    types: drawnTypes,
     onError: host.reportError,
     onWarning: host.reportWarning,
   });

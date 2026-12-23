@@ -567,7 +567,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And the result says the remote was added without pushing
 
   # Upstream #26770: the Forgejo CLI's sign-in check read the empty repository and failed before reaching the server.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A repository with no commits can be published to Forgejo
     Given the project "notes" is a git repository with no commits
     And the Forgejo CLI is signed in to "codeberg.org"
@@ -577,7 +577,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #19219: a publish whose first push failed said only that it could not be completed,
   # and publishing again failed too.
-  @backlog @mc
+  @mc
   Scenario: A publish whose first push fails says what to do next
     Given the user publishes "notes" to GitHub over SSH
     And GitHub refuses the user's SSH key
@@ -588,7 +588,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #30142: a publish that chose SSH itself left an SSH remote the machine's key could not
   # use, so every later fetch failed too.
-  @backlog @mc
+  @mc
   Scenario Outline: A publish over SSH the host refuses falls back to HTTPS unless the user chose SSH
     Given the user publishes "notes" to GitHub <choice>
     And GitHub refuses the user's SSH key
@@ -602,7 +602,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #29688: status refreshed only when the whole publish succeeded, so Git actions still
   # offered Publish, which would create the repository again.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A publish whose first push fails still shows the new remote
     Given the user publishes "notes" to GitHub over SSH
     When the repository is created and added as "origin" but the first push fails
@@ -622,7 +622,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | ssh      |
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (ensureRemote), SourceControlRepositoryService.ts (publishRepository)
-  @mc @backlog
+  @mc
   Scenario Outline: A published repository is added under the remote name the user chose
     Given the project "notes" is a git repository with commits
     And <existing>
@@ -636,7 +636,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | it already has the remote "mirror" that points at the new repository | "mirror" is used and no remote is added                          |
 
   # Legacy: apps/server/src/sourceControl/SourceControlRepositoryService.ts (publishRepository: createRepository fails first)
-  @mc @backlog
+  @mc
   Scenario: A repository the host refuses to create leaves the checkout as it was
     Given the project "notes" is a git repository with commits and no remote
     And GitHub refuses the repository name
@@ -646,7 +646,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Legacy: apps/server/src/sourceControl/GitLabCli.ts (createRepository, parseRepositoryPath)
   # Legacy: apps/server/src/sourceControl/AzureDevOpsCli.ts (createRepository, parseRepositorySpecifier)
-  @mc @backlog
+  @mc
   Scenario Outline: A repository is published into the group or project named before its name
     Given the project "notes" is a git repository with commits and no remote
     When the user publishes "notes" to <host> as "<repository>"
@@ -660,7 +660,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | Azure DevOps | notes                  | in the project the checkout's tool defaults to |
 
   # Legacy: apps/server/src/sourceControl/GitLabCli.ts (createRepository: namespace lookup fails)
-  @mc @backlog
+  @mc
   Scenario: Publishing into a group that cannot be found creates nothing
     Given the project "notes" is a git repository with commits and no remote
     And GitLab has no group "acme/tools"
@@ -677,7 +677,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And it is as visible as its Azure DevOps project is
 
   # Legacy: apps/server/src/sourceControl/ForgejoSourceControlProvider.ts (createRepository)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo repository is created under the account or the organization named before its name
     Given the Forgejo CLI is signed in to "codeberg.org" as "ada"
     And the project "notes" is a git repository with commits and no remote
@@ -691,7 +691,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | public     | acme/notes  | in the organization "acme"         |
 
   # Legacy: apps/server/src/sourceControl/BitbucketApi.ts (createRepository, parseBitbucketRepositorySlug)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A Bitbucket repository is published as workspace and repository
     Given the project "notes" is a git repository with commits and no remote
     When the user publishes "notes" to Bitbucket as a <visibility> repository named "<repository>"
@@ -728,7 +728,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the user is told that no Bitbucket repository remote was detected for the checkout
 
   # Legacy: apps/server/src/sourceControl/GitHubCli.ts (deriveRepositoryCloneUrlsFromCreateOutput)
-  @mc @backlog
+  @mc
   Scenario: A repository created a moment ago is not looked up before it is used
     Given the project "notes" is a git repository with commits and no remote
     And GitHub has not yet made the new repository visible to lookups
@@ -761,7 +761,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then both are taken as the repository and the destination
     And the clone does not fail with a git option error
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket repository must be written as workspace and repository
     When the user names the Bitbucket repository "myrepo"
     Then the MC says to use "workspace/repository"

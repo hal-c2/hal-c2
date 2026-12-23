@@ -135,4 +135,26 @@ defmodule HalC2.Mcp.SchemaTest do
       assert Schema.validate(schema, %{}) == :ok, "#{name} should accept %{}"
     end
   end
+
+  test "only enumerations of strings are advertised, at any depth" do
+    version = %{"type" => "number", "enum" => [1, 2], "description" => "The version."}
+    mode = %{"type" => "string", "enum" => ["a", "b"]}
+
+    tool = fn version ->
+      %{
+        "name" => "publish",
+        "inputSchema" => %{
+          "type" => "object",
+          # An argument that is itself called "enum" is not an enumeration.
+          "properties" => %{"version" => version, "mode" => mode, "enum" => mode},
+          "anyOf" => [%{"properties" => %{"versions" => %{"items" => version}}}],
+          "required" => ["version"]
+        }
+      }
+    end
+
+    assert Schema.advertised(tool.(version)) == tool.(Map.delete(version, "enum"))
+    assert Schema.advertised(tool.(mode)) == tool.(mode)
+    assert Schema.advertised(%{"enum" => ["a", nil]}) == %{}
+  end
 end
