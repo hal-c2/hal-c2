@@ -403,10 +403,12 @@ defmodule HalC2.Steps.Threads do
 
     woke.(23)
     :ok = Settlement.sweep()
+    drain_settlement(World.thread_id(context, thread))
     assert World.row(context, thread)["settledOverride"] == nil
 
     woke.(25)
     :ok = Settlement.sweep()
+    drain_settlement(World.thread_id(context, thread))
     assert World.row(context, thread)["settledOverride"] == "settled"
     context
   end

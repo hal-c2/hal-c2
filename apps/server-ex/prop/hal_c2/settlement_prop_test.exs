@@ -12,8 +12,8 @@ defmodule HalC2.SettlementPropTest do
   - **no thread settles on its own while anything holds it**, above all a run, a request,
     background work or an owed result, whatever its parent did and however long it sat;
   - a subagent's thread settles once its parent has settled, or is archived or deleted,
-    and nothing holds it, with the settings' rules off too, and not before;
-  - one the provider runs in its parent's session waits for its parent's background work;
+    and nothing holds it, with the settings' rules off too, and not before, one the
+    provider runs in its parent's session as well;
   - the parent settles once it has been quiet for the settings' days, counted from its
     last wake when it was snoozed, and never by them while they are off;
   - each does so by itself, with no sweep, once the last of its work, or its parent,
@@ -38,7 +38,7 @@ defmodule HalC2.SettlementPropTest do
 
   @parent "parent"
   # The provider runs the second inside the parent's session: its thread has a prompt and
-  # never a run, and the parent's background work may be its own.
+  # never a run.
   @native "child-2"
   @children ["child-1", @native]
   @threads [@parent | @children]
@@ -98,7 +98,12 @@ defmodule HalC2.SettlementPropTest do
     %{rules: false, threads: Map.new(@threads, &{&1, thread})}
   end
 
-  def command(_state) do
+  # A thread that is snoozed is mostly woken next: only a wake with the rules on, before
+  # its quiet days pass again, shows that the wake counts.
+  def command(state) do
+    snoozed = for {id, %{snoozed: true}} <- state.threads, do: id
+    wake = if snoozed != [], do: [{12, {:call, __MODULE__, :wake, [oneof(snoozed)]}}], else: []
+
     frequency([
       {8, {:call, __MODULE__, :start, [oneof(@threads), oneof(@work)]}},
       {8, {:call, __MODULE__, :finish, [oneof(@threads), oneof(@work)]}},
@@ -109,12 +114,12 @@ defmodule HalC2.SettlementPropTest do
       {1, {:call, __MODULE__, :delete, [oneof(@threads)]}},
       {2, {:call, __MODULE__, :pin, [oneof(@threads)]}},
       {2, {:call, __MODULE__, :unpin, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :snooze, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :wake, [oneof(@threads)]}},
+      {6, {:call, __MODULE__, :snooze, [oneof([@parent | @threads])]}},
       {2, {:call, __MODULE__, :age, [oneof(@threads)]}},
       {2, {:call, __MODULE__, :auto_settle, [oneof(@threads), bool()]}},
-      {2, {:call, __MODULE__, :rules, [bool()]}},
+      {4, {:call, __MODULE__, :rules, [bool()]}},
       {5, {:call, __MODULE__, :sweep, []}}
+      | wake
     ])
   end
 
@@ -133,8 +138,8 @@ defmodule HalC2.SettlementPropTest do
     do: not t.settled and not t.archived and kind not in t.work
 
   defp allowed?(:finish, [kind], t), do: kind in t.work
-  # A settle by hand leaves background work and owed results be. What it, an archive or a
-  # snooze does to other work is other suites' matter.
+  # A settle by hand ends the background work and leaves an owed result be. What it, an
+  # archive or a snooze does to other work is other suites' matter.
   defp allowed?(:settle, [], t),
     do: not t.settled and not t.archived and :run not in t.work and :request not in t.work
 
@@ -166,7 +171,7 @@ defmodule HalC2.SettlementPropTest do
 
   defp change(:start, [kind], t), do: %{t | work: MapSet.put(t.work, kind)}
   defp change(:finish, [kind], t), do: %{t | work: MapSet.delete(t.work, kind)}
-  defp change(:settle, [], t), do: settled(t)
+  defp change(:settle, [], t), do: settled(%{t | work: MapSet.delete(t.work, :background)})
   defp change(:unsettle, [], t), do: %{t | settled: false, kept: true}
   defp change(:archive, [], t), do: %{t | archived: true}
   defp change(:unarchive, [], t), do: %{t | archived: false}
@@ -214,10 +219,7 @@ defmodule HalC2.SettlementPropTest do
     over? =
       if id == @parent,
         do: state.rules and t.quiet,
-        else:
-          parent.deleted or
-            ((parent.settled or parent.archived) and
-               not (id == @native and :background in parent.work))
+        else: parent.deleted or parent.settled or parent.archived
 
     not held? and over?
   end

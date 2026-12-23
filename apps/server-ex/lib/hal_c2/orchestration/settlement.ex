@@ -25,10 +25,10 @@ defmodule HalC2.Orchestration.Settlement do
 
   A subagent's thread follows its parent instead: it settles once the parent has settled,
   or is archived or deleted, and it is idle itself, whatever the settings say and with no
-  pull request looked up. What blocks any thread (`blocker/2`) still holds it, and one the
-  provider runs inside its parent's session, whose own thread never shows a run, waits
-  for the work its parent still has. One whose parent has no row on this MC is judged as
-  any other thread.
+  pull request looked up. What blocks any thread (`blocker/2`) still holds it; the work of
+  one the provider runs inside its parent's session, whose own thread never shows a run,
+  ends with that session as the parent settles. One whose parent has no row on this MC is
+  judged as any other thread.
 
   Threads are swept every minute, when the settlement settings change, and one at a
   time when a run or the background work it waits on ends, or their pull requests
@@ -185,7 +185,7 @@ defmodule HalC2.Orchestration.Settlement do
       )
       |> Enum.split_with(&Map.has_key?(by_id, parent_id(&1)))
 
-    children = Enum.filter(children, &released?(&1, by_id[parent_id(&1)]))
+    children = Enum.filter(children, &(ended_at(by_id[parent_id(&1)]) != nil))
     children = if only == nil, do: Enum.take_random(children, @children_per_sweep), else: children
 
     for row <- children,
@@ -229,16 +229,8 @@ defmodule HalC2.Orchestration.Settlement do
     end
   end
 
-  # Whether the subagent of `row` may settle for its parent's sake: that has ended, and
-  # has no work left that could be this subagent's (`run_by_provider?/1`).
-  defp released?(row, parent) do
-    ended_at(parent) != nil and
-      (parent["deletedAt"] != nil or not run_by_provider?(row) or
-         (parent["activityRunStatus"] == nil and (parent["pendingBackgroundTasks"] || []) == []))
-  end
-
-  # A subagent the provider started itself (`HalC2.Orchestration.NativeSubagent`): while it
-  # works, only its parent's row says so.
+  # A subagent the provider started itself (`HalC2.Orchestration.NativeSubagent`): its
+  # thread has a prompt and never a run.
   defp run_by_provider?(row), do: row["creationSource"] == "provider"
 
   defp settled?(row), do: row["settledOverride"] == "settled"

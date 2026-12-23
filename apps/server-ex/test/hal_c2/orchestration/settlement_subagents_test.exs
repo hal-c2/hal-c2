@@ -78,30 +78,27 @@ defmodule HalC2.Orchestration.SettlementSubagentsTest do
     refute settled?("busy")
   end
 
-  # Its thread has a prompt and never a run: only its parent's row says it still works.
-  test "a subagent the provider runs waits for its parent's background work" do
+  # Its thread has a prompt and never a run, so the prompt waits for none; the work it did
+  # in its parent's session ends as the parent settles.
+  test "a subagent the provider runs settles with its parent, its work ended" do
     create("parent")
     create("native", "parent")
-    create("delegated", "parent")
     commit("native", %{"creationSource" => "provider"})
     now = DateTime.to_iso8601(DateTime.utc_now())
 
     prompt = %{"id" => "m", "role" => "user", "text" => "Look", "createdBy" => "agent"}
-    prompt = Map.merge(prompt, %{"createdAt" => now, "updatedAt" => now})
-    put("native", "message", prompt)
+    put("native", "message", Map.merge(prompt, %{"createdAt" => now, "updatedAt" => now}))
 
     put("parent", "run", %{"id" => "run", "ordinal" => 1, "status" => "completed"})
-    task = %{"id" => "task", "runId" => "run", "type" => "subagent", "status" => "running"}
-    put("parent", "turn-item", task)
+    task = %{"id" => "task", "threadId" => "parent", "runId" => "run", "type" => "subagent"}
+    put("parent", "turn-item", Map.put(task, "status", "running"))
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    refute settled?("native")
 
     {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => "parent"})
     sync("parent")
-    start_supervised!({Settlement, interval: nil})
-    :ok = Settlement.sweep()
-    assert settled?("delegated")
-    refute settled?("native")
-
-    put("parent", "turn-item", %{task | "status" => "completed"})
+    assert HalC2.Streams.get("parent", "turn-item", "task")["status"] == "interrupted"
     :ok = Settlement.sweep()
     assert settled?("native")
   end
