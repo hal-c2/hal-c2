@@ -1547,14 +1547,17 @@ defmodule HalC2.PullRequests.GitHub do
 
   # --- one pull request ----------------------------------------------------------------
 
+  @doc "`PullRequestSummary`'s host fields: `summary/1`'s, which `summaries/3` has too."
+  def summary_fields,
+    do:
+      ~w(number title url state isDraft headBranch baseBranch updatedAt additions deletions reviewDecision checksState mergeability closedAt mergedAt author changedFiles)
+
   @doc "`PullRequestSummary`'s host fields, from `gh pr view`."
   def summary(ctx) do
     with {:ok, %{} = raw} <- view(ctx, @detail_fields), [item] <- list_item(raw) do
       {:ok,
        item
-       |> Map.take(
-         ~w(number title url state isDraft headBranch baseBranch updatedAt additions deletions reviewDecision checksState mergeability)
-       )
+       |> Map.take(summary_fields())
        |> Map.merge(%{
          "closedAt" => trimmed(raw["closedAt"]),
          "mergedAt" => trimmed(raw["mergedAt"]),
@@ -1587,7 +1590,7 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   The detail read: `PullRequestDetail`'s host fields, with fork workflows waiting on
   approval added to the checks. `{:ok, detail, head}`, where `head` is what an
-  approval is checked against.
+  approval is checked against, with the `"summary"` fields the detail does not have.
   """
   def detail(ctx) do
     variables = Map.put(vars(ctx), "headRef", "refs/pull/#{ctx.number}/head")
@@ -1654,7 +1657,12 @@ defmodule HalC2.PullRequests.GitHub do
           )
         )
 
-      {:ok, detail, pr}
+      summary = %{
+        "reviewDecision" => item["reviewDecision"],
+        "checksState" => rollup(raw_checks)
+      }
+
+      {:ok, detail, Map.put(pr, "summary", summary)}
     else
       {:error, _} = error -> error
       _ -> not_found(ctx)

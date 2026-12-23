@@ -286,18 +286,17 @@ defmodule HalC2.Paths do
   defp flag_home(flag, dir, rest) do
     {kind, name} = if flag == :home_dir, do: {:mc, "--home-dir"}, else: {:root, "--base-dir"}
 
-    case String.trim(dir) do
-      "" ->
-        {:error, "#{name} needs a directory."}
+    # A name may end in a space, so only a blank one is trimmed away.
+    if String.trim(dir) == "" do
+      {:error, "#{name} needs a directory."}
+    else
+      dir = Path.expand(dir)
 
-      dir ->
-        dir = Path.expand(dir)
-
-        if root?(dir, kind, user_home()),
-          do: {:ok, {kind, dir}, rest},
-          else:
-            {:error,
-             "#{name} #{dir} is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory."}
+      if root?(dir, kind, user_home()),
+        do: {:ok, {kind, dir}, rest},
+        else:
+          {:error,
+           "#{name} #{dir} is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory."}
     end
   end
 
@@ -309,13 +308,13 @@ defmodule HalC2.Paths do
   @doc """
   `dir` with a leading `~` meaning `user_home`, as a shell reads it: `~` and `~/rest`
   (`~\\rest` too). `~name`, another user's home, stays as written, so it is relative.
+  A `rest` that ends in a space keeps it.
   """
   def expand_home(dir, user_home) when is_binary(dir) do
-    case String.trim(dir) do
-      "~" -> user_home
+    case String.trim_leading(dir) do
       "~/" <> rest -> Path.join(user_home, rest)
       "~\\" <> rest -> Path.join(user_home, rest)
-      _ -> dir
+      _ -> if String.trim(dir) == "~", do: user_home, else: dir
     end
   end
 

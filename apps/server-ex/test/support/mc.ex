@@ -467,9 +467,15 @@ defmodule HalC2.Test.Mc do
 
   @doc """
   Runs a Mix task (`Mix.Tasks.HalC2.Pair`, say) in the MC's home as an operator
-  would and returns the lines it printed. A `Mix.raise` comes back as `{:error, message}`.
+  would and returns the lines it printed on standard output, dropping what it said on
+  standard error. A `Mix.raise` comes back as `{:error, message}`.
   """
   def run_task(task, args) do
+    {lines, _said} = ExUnit.CaptureIO.with_io(:stderr, fn -> task_lines(task, args) end)
+    lines
+  end
+
+  defp task_lines(task, args) do
     previous = Mix.shell()
     Mix.shell(Mix.Shell.Process)
 
@@ -980,7 +986,7 @@ defmodule HalC2.Test.Mc.World do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Mc, StateWait}
 
   @doc "Creates a project rooted at a fresh git repository; `title` is also its id."
   def create_project(context, title, fields \\ %{}) do
@@ -1655,6 +1661,7 @@ defmodule HalC2.Test.Mc.World do
 
     Mc.ensure(HalC2.PullRequests.Refreshes)
     Mc.ensure(HalC2.PullRequests.Held)
+    Mc.ensure(HalC2.PullRequests.Reads)
     Mc.ensure(HalC2.GitHub.Limits)
     HalC2.PullRequests.invalidate(%{})
     %{bin: bin, rules: rules, log: log}
@@ -4205,6 +4212,26 @@ defmodule HalC2.Test.Mc.World do
       0 -> :ok
     end
   end
+
+  @doc """
+  Waits until `fun` returns a truthy value for the state of the thread's Claude runtime,
+  and returns it. For what only the runtime knows: `await_value/4` re-checks when the
+  thread's stream changes, which it need not do after that.
+  """
+  def await_claude(context, title, fun, timeout \\ 5_000) do
+    id = thread_id(context, title)
+
+    runtime = fn _ ->
+      with [{pid, _}] <- Registry.lookup(HalC2.Claude.Registry, id), do: pid, else: (_ -> nil)
+    end
+
+    context
+    |> await_value(title, runtime, timeout)
+    |> StateWait.until(fun, timeout)
+  end
+
+  @doc "Whether Claude said it started the prompt of the turn a runtime `state` is at."
+  def prompt_started?(state), do: match?(%{turn: %{prompt: %{started: true}}}, state)
 
   @doc "Waits for the thread's pending provider request (approval or question)."
   def await_request(context, title) do

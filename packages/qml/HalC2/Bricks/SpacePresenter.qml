@@ -140,6 +140,7 @@ Item {
                         objectName: "spacePresenterCount"
                         Layout.fillWidth: true
                         text: qsTr("%1 / %2").arg(Spaces.slideNumber).arg(Spaces.slideCount)
+                        elide: Text.ElideRight
                         color: presenter.muted
                         font.pixelSize: Theme.type.body.size
                     }

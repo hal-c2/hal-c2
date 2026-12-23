@@ -31,7 +31,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   - A wake settled before its run came may never get one (the user can cancel it from
     the queue, which the runtime does not hear). Pi starting by itself again adds that
     work, less the old settle, to the same wake with a delivery of its own.
-  - Pi exiting cuts an open wake short: an `:exited` mark closes its part so far, and
+  - Pi exiting cuts an open wake short: an exit mark closes its part so far, and
     a new Pi's work after it is the next part.
   - A run of a pending delivery takes the wake's oldest part, up to the first mark (and
     ends failed there) or all of it (and follows Pi to its settle), and its id leaves
@@ -56,6 +56,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, UnreadSteers}
@@ -330,7 +331,8 @@ defmodule HalC2.Pi.ThreadRuntime do
              handler: self(),
              dialect: :pi,
              log: snapshot.state.thread_id,
-             program: "pi"
+             program: "pi",
+             stderr_tail: true
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # A stop of a turn the store failed keeps its deadline across the move.
@@ -784,18 +786,13 @@ defmodule HalC2.Pi.ThreadRuntime do
     # without one there should be none, but answer any left rather than drop them.
     # The MC ending Pi on the way down leaves the run for the next boot's recovery
     # (`HalC2.Orchestration.Recovery.stopping?/0`).
+    stopped? = state.turn != nil and state.interrupted
+    if not stopped?, do: ProviderEnding.log("pi", state.thread_id, state.turn != nil, reason)
+    failure = ProviderEnding.exited("Pi", reason) || "Pi process exited unexpectedly."
+
     state =
       if state.turn && not HalC2.Orchestration.Recovery.stopping?(),
-        do:
-          end_turn(
-            state,
-            "failed",
-            cond do
-              state.interrupted -> "Pi process was stopped."
-              failure = Connection.oom_failure(reason) -> failure
-              true -> "Pi process exited unexpectedly."
-            end
-          ),
+        do: end_turn(state, "failed", if(stopped?, do: "Pi process was stopped.", else: failure)),
         else: %{state | steers: unanswered(state.steers, "failed")}
 
     if state.compact_steer, do: GenServer.reply(state.compact_steer, {:error, "Pi exited"})
@@ -804,7 +801,7 @@ defmodule HalC2.Pi.ThreadRuntime do
      %{
        forget_late(state)
        | conn: nil,
-         wake: exited_wake(state.wake),
+         wake: exited_wake(state.wake, failure),
          compact: nil,
          compact_steer: nil,
          abandoned_compacts: MapSet.new(),
@@ -2136,25 +2133,31 @@ defmodule HalC2.Pi.ThreadRuntime do
         }
     }
 
-  # Pi exited: a wake it was at is cut short there; one with nothing for a run to show
-  # is gone.
-  defp exited_wake(%{open: true, buffer: [_ | _] = buffer} = wake),
-    do: %{wake | open: false, buffer: [:exited | buffer]}
+  # Pi exited: a wake it was at is cut short there, by a mark with the `failure` its run
+  # ends with; one with nothing for a run to show is gone.
+  defp exited_wake(%{open: true, buffer: [_ | _] = buffer} = wake, failure),
+    do: %{wake | open: false, buffer: [{:exited, failure} | buffer]}
 
-  defp exited_wake(%{buffer: [_ | _]} = wake), do: wake
-  defp exited_wake(_wake), do: nil
+  defp exited_wake(%{buffer: [_ | _]} = wake, _failure), do: wake
+  defp exited_wake(_wake, _failure), do: nil
+
+  defp cut_by({:exited, failure}), do: failure
+  # The mark an MC from before hal-c2#3706 left in the checkpoint this one took over.
+  defp cut_by(:exited), do: "Pi process exited unexpectedly."
+  defp cut_by(_event), do: nil
 
   # The part of the wake delivery `id`'s run takes: `%{events, open, cut}`, the oldest
-  # events up to the first `:exited` mark (`cut`) or all of them, or nil for a run no
-  # wake waits on. Returns it with the wake left for the other deliveries, if any.
+  # events up to the first exit mark (whose failure is `cut`) or all of them, or nil for
+  # a run no wake waits on. Returns it with the wake left for the other deliveries, if any.
   defp wake_part(%{ids: ids, buffer: [_ | _] = buffer} = wake, id) do
     if id in ids do
-      {events, rest} = buffer |> Enum.reverse() |> Enum.split_while(&(&1 != :exited))
-      part = %{events: events, open: wake.open and rest == [], cut: rest != []}
+      {events, rest} = buffer |> Enum.reverse() |> Enum.split_while(&(cut_by(&1) == nil))
+      cut = if rest != [], do: cut_by(hd(rest))
+      part = %{events: events, open: wake.open and rest == [], cut: cut}
 
       case rest do
-        [:exited, _ | _] ->
-          {part, %{wake | buffer: Enum.reverse(tl(rest)), ids: List.delete(ids, id)}}
+        [_mark | [_ | _] = later] ->
+          {part, %{wake | buffer: Enum.reverse(later), ids: List.delete(ids, id)}}
 
         _ ->
           {part, nil}
@@ -2177,7 +2180,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # Shows the run's part of the wake (nothing, for a run no wake waits on): to its
   # settle, or to where Pi exited, which fails the run, or Pi is still at it.
   defp replay_wake(state, part) do
-    part = part || %{events: [], open: false, cut: false}
+    part = part || %{events: [], open: false, cut: nil}
 
     state =
       Enum.reduce(part.events, state, fn {type, event}, state ->
@@ -2186,7 +2189,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     cond do
       state.turn == nil -> state
-      part.cut -> end_turn(state, "failed", "Pi process exited unexpectedly.")
+      part.cut -> end_turn(state, "failed", part.cut)
       part.open and state.conn != nil -> state
       true -> end_turn(state, "completed", nil)
     end
@@ -2198,7 +2201,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # wake is gone, its runs show nothing, and work Pi starts by itself after the turn is
   # a wake of its own. A settled wake is left alone.
   defp take_wake(%{wake: %{open: true} = wake} = state) do
-    {taken, cut} = Enum.split_while(wake.buffer || [], &(&1 != :exited))
+    {taken, cut} = Enum.split_while(wake.buffer || [], &(cut_by(&1) == nil))
 
     # What Pi did by itself is not Pi taking the prompt: it confirms no handoff.
     replaying = Map.merge(state, %{turn_active: true, replaying: true})
@@ -3281,14 +3284,13 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   catch
     :exit, _ ->
-      end_turn(
-        state,
-        "failed",
-        if(state.interrupted,
-          do: "Pi process was stopped.",
-          else: "Pi process exited unexpectedly."
-        )
-      )
+      # A Pi that is gone leaves the turn to its connection's exit, already on its way
+      # here, which says how it ended (`:EXIT`).
+      cond do
+        is_pid(state.conn) and not Process.alive?(state.conn) -> state
+        state.interrupted -> end_turn(state, "failed", "Pi process was stopped.")
+        true -> end_turn(state, "failed", "Pi process exited unexpectedly.")
+      end
   end
 
   defp end_turn(state, status, failure) do

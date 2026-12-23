@@ -459,7 +459,8 @@ defmodule HalC2.Test.Storage do
     case "$2" in
       show-environment) [ -f "$state/no-user-manager" ] && exit 1; exit 0 ;;
       is-enabled) [ -f "$state/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
-      is-active) [ -f "$state/active" ] && { echo active; exit 0; }
+      is-active) [ -f "$state/no-user-manager" ] && exit 1
+                 [ -f "$state/active" ] && { echo active; exit 0; }
                  [ -f "$state/activating" ] && { echo activating; exit 3; }; echo inactive; exit 3 ;;
     esac
     # The user's Podman: its unit is installed with `podman-unit`, runs while

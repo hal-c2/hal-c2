@@ -1175,7 +1175,9 @@ defmodule HalC2.Web.Socket do
 
         windows =
           if match?(%{acks: true}, resume) do
-            {:send, window} = OutputWindow.offer(OutputWindow.new(), frame)
+            {:send, window} =
+              OutputWindow.offer(OutputWindow.new(input["maxHistoryBytes"]), frame)
+
             Map.put(state.terminal_windows, id, window)
           else
             Map.delete(state.terminal_windows, id)
@@ -2152,7 +2154,11 @@ defmodule HalC2.Web.Socket do
     with %{^id => window} <- state.terminal_windows,
          {:caught_up, window} <- OutputWindow.ack(window, sequence),
          %{^id => {:terminal, mc, {thread_id, terminal_id} = key}} <- state.subs,
-         input = %{"threadId" => thread_id, "terminalId" => terminal_id},
+         input = %{
+           "threadId" => thread_id,
+           "terminalId" => terminal_id,
+           "maxHistoryBytes" => OutputWindow.max_history(window)
+         },
          {:ok, {:ok, snapshot}} <- remote(mc, HalC2.Terminal, :attach, [input, self()]) do
       frame = %{"type" => "snapshot", "snapshot" => snapshot}
       {:send, window} = OutputWindow.offer(window, frame)

@@ -405,6 +405,32 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["completed"])
   end
 
+  # The agent's own way to settle its thread closes its idle terminals as the user's
+  # does, once the turn has ended. This process stands for the terminal.
+  test "a turn that settles its thread as it ends closes the idle terminals", %{
+    thread_id: thread_id,
+    dir: dir
+  } do
+    codex = ["env", "FAKE_CODEX_GATE=#{dir}", "python3", "-u", @fake_codex]
+    Application.put_env(:hal_c2, :codex_command, codex)
+    start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+    {:ok, _} = Registry.register(HalC2.Terminal.Registry, {thread_id, "term-1"}, nil)
+    {:ok, _} = send_message(thread_id, "m1", "answer from gate")
+    await_statuses(thread_id, ["running"])
+
+    {:ok, %{"settlesWhenTurnEnds" => true}} =
+      Orchestration.dispatch(%{
+        "type" => "thread.settle",
+        "threadId" => thread_id,
+        "whenTurnEnds" => true
+      })
+
+    refute_received {:close_idle, _}
+    File.write!(Path.join(dir, "answer"), "Done.")
+    assert_receive {:close_idle, wanted?}, 5_000
+    assert wanted?.()
+  end
+
   # An interrupt pinned to a run stops that run's turn only: its caller read the
   # run as active, and a newer turn can have taken the thread's session before
   # the interrupt reaches it (#403).

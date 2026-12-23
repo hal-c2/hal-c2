@@ -244,7 +244,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    */
   const dismissedErrors = new Map<string, string>();
   /** The error the timeline last drew, to redraw when the shell row says another. */
-  let shownError = "null";
+  let shownRow = "";
   /** The code block or table just copied, and the timer that clears the mark. */
   let copied: string | null = null;
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -333,6 +333,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  const waitingOnBackground = () =>
+    detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
+  /** What the timeline shows from the shell row, to tell when it changed. */
+  const rowFacts = () => JSON.stringify([threadError(), waitingOnBackground()]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
     (timeline?.items ?? []).flatMap((item) =>
@@ -357,6 +361,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       loadingOlderTurns: page?.loadingOlder ?? false,
       unreachable: page?.unreachable ?? null,
       approvalCount: approvals.length,
+      questionCount: questions.length,
+      waitingOnBackground: waitingOnBackground(),
       view,
       openTurns: interruptedTurns,
       copied,
@@ -1397,17 +1403,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
 
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
-      // The error comes from the shell row, which changes without the thread.
-      const error = JSON.stringify(threadError());
-      if (error !== shownError) {
-        shownError = error;
+      // The error and Waiting come from the shell row, which changes without the thread.
+      const facts = rowFacts();
+      if (facts !== shownRow) {
+        shownRow = facts;
         publishTimeline();
       }
       return;
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
     detail = next.detail;
-    shownError = JSON.stringify(threadError());
+    shownRow = rowFacts();
     page = next.threadPage;
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;

@@ -908,7 +908,7 @@ defmodule HalC2.PullRequests.Wakes do
   def wake(thread_id, news) do
     summary =
       Enum.map_join(news, "; ", fn {link, changes} ->
-        "#{name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
+        "#{Links.name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
       end)
 
     {stopped, watched} = Enum.split_with(news, fn {_link, changes} -> :refused in changes end)
@@ -954,7 +954,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp footer([], _says), do: ""
 
   defp footer(news, says) do
-    names = Enum.map(news, fn {link, _} -> name(link) end)
+    names = Enum.map(news, fn {link, _} -> Links.name(link) end)
     {stays, them} = if length(names) == 1, do: {"stays", "it"}, else: {"stay", "them"}
     "#{Enum.join(names, ", ")} #{stays} " <> String.replace(says, "~s", them)
   end
@@ -966,7 +966,7 @@ defmodule HalC2.PullRequests.Wakes do
     cond do
       forgejo?(host, url) -> describe_forgejo(link, changes)
       host == "dev.azure.com" -> describe_azure(link, changes, repository, number)
-      gitlab?(host, url) -> describe_gitlab(link, changes, host, repository, number)
+      Links.gitlab?(link) -> describe_gitlab(link, changes, host, repository, number)
       HalC2.PullRequests.host_kind(host) == "bitbucket" -> describe_bitbucket(link, changes)
       true -> describe_github(link, changes, host, repository, number, url)
     end
@@ -976,12 +976,6 @@ defmodule HalC2.PullRequests.Wakes do
     do:
       HalC2.PullRequests.host_kind(host) == "forgejo" or
         String.match?(url || "", ~r{/pulls/\d+(?:[/?#]|$)})
-
-  # A self-managed GitLab is known by its merge request's link.
-  defp gitlab?(host, url),
-    do:
-      HalC2.PullRequests.host_kind(host) == "gitlab" or
-        String.match?(url || "", ~r{/-/merge_requests/\d+(?:[/?#]|$)})
 
   defp describe_github(link, changes, host, repository, number, url) do
     api = if host == "github.com", do: "gh api", else: "gh api --hostname #{host}"
@@ -1017,7 +1011,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{url} needs your attention:
+    Pull request #{Links.name(link)} #{url} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
     `#{api} repos/#{repository}/pulls/#{number}/comments` and \
@@ -1066,7 +1060,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
     to #{host} with as `Authorization: token <token>`, read its reviews at \
@@ -1095,7 +1089,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Merge request #{name(link)} #{link["url"]} needs your attention:
+    Merge request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Read it with `#{glab} mr view #{number} -R #{repository}`, its \
     discussions with `#{glab} api #{mr}/discussions` and its notes with \
@@ -1119,7 +1113,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them. Over Bitbucket's REST API, \
     signed in with a Bitbucket API token, read it at `#{pull}`, its comments at \
@@ -1168,7 +1162,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them.#{az_reads(repository, number)}\
     """
@@ -1392,8 +1386,6 @@ defmodule HalC2.PullRequests.Wakes do
 
   defp word_byte?(byte),
     do: byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte == ?_
-
-  defp name(link), do: "#{link["repository"]}##{link["number"]}"
 
   defp label(:checks_failing), do: "checks failing"
   defp label(:no_checks), do: "no checks reported"

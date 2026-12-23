@@ -1,6 +1,6 @@
-//! `--audit --load`: an MC that keeps the shell busy the way a working day
-//! does, so the audit judges the shell loaded rather than empty. It serves
-//! one environment of [`PROJECTS`] projects and [`THREADS`] threads (some
+//! `--load`: an MC that keeps the shell busy the way a working day does, so
+//! an audit judges, and a picture shows, the shell loaded rather than empty.
+//! It serves one environment of [`PROJECTS`] projects and [`THREADS`] threads (some
 //! pinned, some running, one waiting on a question) and the code-review
 //! plugin, read from the checkout's `plugins/code-review`, and, for a
 //! thread that is opened, one finished turn ([`timeline`]); then, every
@@ -12,7 +12,7 @@
 //!
 //! Everything it sends is made from the tick's number, and it runs on the
 //! engine's clock, so the load is the same on every run and on every
-//! machine; it ends when the audit stops letting time pass.
+//! machine; it ends when the run stops letting time pass.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};

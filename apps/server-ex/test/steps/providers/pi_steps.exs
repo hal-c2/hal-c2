@@ -1982,12 +1982,13 @@ defmodule HalC2.Steps.Providers.Pi do
     context
   end
 
-  step "the turn fails saying Pi exited unexpectedly", context do
+  step "the turn fails saying Pi was terminated by SIGKILL", context do
     state = FakeAcp.await_run(context, "failed")
 
     assert Enum.any?(
              StreamState.list(state, "provider-session"),
-             &(&1["lastError"] == "Pi process exited unexpectedly.")
+             &(&1["lastError"] ==
+                 "Pi was terminated by SIGKILL. Retry the turn; if it keeps failing, check the provider and server logs.")
            )
 
     context

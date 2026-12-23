@@ -17,6 +17,12 @@
 # started that has not exited yet: once git is gone the gate says "gone" and waits
 # for the test to close the connection. It leaves git's process group, so killing
 # that does not end it.
+#
+# "leave DIR" first has a held gate leave a helper behind: a process in a session of its
+# own, with DIR as its working directory, holding none of git's pipes, which git's end
+# does not end. It connects as the gate "helper", says its pid, and writes a file for
+# each line "write PATH", saying when it is done. It ends with its connection, or when
+# killed. The gate goes on as before.
 import os
 import select
 import shutil
@@ -35,7 +41,7 @@ conn = socket.create_connection(("127.0.0.1", port))
 conn.sendall((token + "\n").encode())
 
 
-def line():
+def line(conn=conn):
     # Unbuffered, so a line the test sent next is still there for poll to see.
     got = b""
     while not got.endswith(b"\n"):
@@ -44,6 +50,21 @@ def line():
             break
         got += byte
     return got.decode().strip()
+
+
+def helper(dir):
+    os.setsid()
+    os.chdir(dir)
+    conn.close()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    test = socket.create_connection(("127.0.0.1", port))
+    test.sendall(b"helper\n%d\n" % os.getpid())
+    while order := line(test):
+        with open(order.removeprefix("write "), "w") as file:
+            file.write("a helper's")
+        test.sendall(b"done\n")
 
 
 # git gone: nothing reads stdout any more (POLLERR), or, as a transport behind
@@ -64,6 +85,13 @@ while True:
             line()
         sys.exit(1)
     verdict = line()
+    if verdict.startswith("leave "):
+        if os.fork() == 0:
+            try:
+                helper(verdict.removeprefix("leave "))
+            finally:
+                os._exit(0)
+        continue
     if verdict != "hold":
         break
     # Out of git's process group, which a stopped clone is killed with, as a
