@@ -363,7 +363,7 @@ Feature: Terminal sessions
 
     # Upstream #24574: legacy terminal history filename lookup could match a hashed "terminal_"
     # filename belonging to another thread, allowing cross-thread history reads or deletes.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Legacy terminal history lookups cannot collide across threads
       Given two threads store terminal history in the same history directory
       When a terminal lookup or cleanup resolves a legacy history name starting with "terminal_" in any letter case

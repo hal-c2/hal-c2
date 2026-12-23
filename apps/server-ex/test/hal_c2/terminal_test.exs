@@ -99,7 +99,10 @@ defmodule HalC2.TerminalTest do
       # Other ids share these names: `thread/x`, or a launch key of `a/b`.
       shared = %{
         "thread:x" => "thread_x.log",
-        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log"
+        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log",
+        # The current layout's own prefix, in any case a disk may fold.
+        "terminal_#{uuid}" => "terminal_#{uuid}.log",
+        "Terminal:#{uuid}:fork" => "Terminal_#{uuid}_fork.log"
       }
 
       for {id, name} <- Map.merge(owned, shared) do
@@ -196,6 +199,15 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"history" => history}} = Terminal.open(%{input | "threadId" => "thread:x"})
       refute history =~ "theirs"
       assert File.read!(terminals_dir("thread_x.log")) == "theirs\n"
+
+      # A name in the current layout's own prefix is never looked up as an older one.
+      File.write!(terminals_dir("TERMINAL_#{uuid}.log"), "theirs\n")
+
+      assert {:ok, %{"history" => history}} =
+               Terminal.open(%{input | "threadId" => "TERMINAL:#{uuid}"})
+
+      refute history =~ "theirs"
+      assert File.read!(terminals_dir("TERMINAL_#{uuid}.log")) == "theirs\n"
     end
 
     test "a replay window cut inside a character starts on a character boundary" do

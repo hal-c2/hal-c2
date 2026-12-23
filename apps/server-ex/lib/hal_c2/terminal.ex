@@ -1201,10 +1201,13 @@ defmodule HalC2.Terminal do
   # caller's text beside a parent's UUID (`thread:mcp:<parent>:launch:<key>`) are of
   # that kind; only the MC mints them, and it never wrote this layout. A name too
   # long for a file was never written either, and asking the disk for it fails.
+  # A name with the current layout's own prefix (`history_path/2`), in any letter case
+  # since a disk may fold it, can be the log of a terminal some other thread has.
   defp legacy_log(thread_id) do
     name = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log"
 
-    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name,
+    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name and
+         not String.starts_with?(String.downcase(name), "terminal_"),
       do: terminals_path(name)
   end
 
