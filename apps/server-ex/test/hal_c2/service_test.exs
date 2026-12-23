@@ -16,6 +16,8 @@ defmodule HalC2.ServiceTest do
     env =
       [
         home: Path.join(dir, "mc"),
+        # Tests that start an MC leave the port it took behind.
+        port: 3790,
         service_platform: {:unix, :linux},
         service_user_home: Path.join(dir, "user"),
         systemctl_command: Path.join(bin, "systemctl"),
