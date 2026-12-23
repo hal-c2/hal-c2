@@ -35,6 +35,11 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { chunk, styled } from "./styledText.ts";
+import type { AssistantCitation } from "@hal-c2/contracts";
+import { locateCitation, renderedReply, type CitedPlace } from "../citation.ts";
+import { deriveTimelineEntries } from "../timeline.ts";
+import { parseThreadLink } from "../threadLinks.ts";
+import { threadLinkLabels } from "./linkedThread.ts";
 import {
   nextThreadAlerts,
   OPEN_THREAD_ACTION,
@@ -59,6 +64,8 @@ import {
 
 /** Options a question panel shows at once, scrolled around the highlight. */
 export const USER_INPUT_OPTION_WINDOW = 8;
+/** The most pages of earlier turns a followed citation asks for. */
+const CITATION_PAGES = 20;
 /** How long a copied code block or table shows that it was copied. */
 const COPIED_MARK_MS = 2000;
 
@@ -72,6 +79,8 @@ export interface ThreadViewOptions {
   readonly nowMs: () => number;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: () => TimestampFormat;
+  /** The MC's own environment id, once its config has said. */
+  readonly environmentId?: () => string | null;
   readonly palette?: Palette;
   /** The terminal draws inline images: load previews for image attachments. */
   readonly inlineImages?: boolean;
@@ -207,6 +216,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
+  // A citation being followed, while earlier turns are asked for until its reply is held.
+  let following: {
+    readonly citation: AssistantCitation;
+    pages: number;
+    /** The page state when the last page was asked for: until it moves, that one is out. */
+    asked: StoreState["threadPage"];
+  } | null = null;
+  let cited: { readonly messageId: string; readonly place: CitedPlace | null } | null = null;
   // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
   let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
@@ -276,6 +293,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  /** Thread links as they read now, looked up once per list the MC sends. */
+  let labelled: {
+    readonly shell: StoreState["shell"];
+    readonly own: string | null;
+    readonly label: (url: string) => string | null;
+  } | null = null;
+  /** The thread links on screen: a rename of one of those redraws. */
+  const linkedUrls = new Set<string>();
+  const linkLabel = (url: string) => {
+    const shell = store.getState().shell;
+    const own = options.environmentId?.() ?? null;
+    if (labelled?.shell !== shell || labelled.own !== own) {
+      labelled = { shell, own, label: threadLinkLabels(shell, own) };
+    }
+    return labelled.label(url);
+  };
   const threadEffort = (threadId: string) => {
     const value = shellThread(threadId)?.modelSelection?.options?.find(
       (option) => option.id === "reasoning_effort",
@@ -336,7 +369,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const waitingOnBackground = () =>
     detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
   /** What the timeline shows from the shell row, to tell when it changed. */
-  const rowFacts = () => JSON.stringify([threadError(), waitingOnBackground()]);
+  const rowFacts = () =>
+    JSON.stringify([threadError(), waitingOnBackground(), [...linkedUrls].map(linkLabel)]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
     (timeline?.items ?? []).flatMap((item) =>
@@ -355,6 +389,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const publishTimeline = () => {
+    linkedUrls.clear();
     timeline = buildTimelineState({
       detail,
       hasOlderTurns: page?.hasMore ?? false,
@@ -367,6 +402,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      linkLabels: (url) => {
+        const label = linkLabel(url);
+        if (parseThreadLink(url)) linkedUrls.add(url);
+        return label;
+      },
+      cited,
       threadEffort,
       parent: parentThread(),
       paneWidth,
@@ -392,6 +433,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         null,
     });
     state.set("timeline", timeline);
+    shownRow = rowFacts();
   };
 
   // --- image viewer --------------------------------------------------------
@@ -503,11 +545,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   ];
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
-  const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
-    // Any scroll the user makes cancels a Ctrl+Home still waiting on pages.
+  const requestScroll = (
+    to: "top" | "bottom" | null,
+    by = 0,
+    page = 0,
+    reveal: { readonly key: string; readonly line: number } | null = null,
+  ) => {
+    // Any scroll the user makes cancels a Ctrl+Home or a citation still waiting on pages.
     pendingStart = null;
+    following = null;
     scrollSeq += 1;
-    state.set("timelineScroll", { seq: scrollSeq, to, by, page });
+    state.set("timelineScroll", { seq: scrollSeq, to, by, page, reveal });
   };
 
   // --- command output -----------------------------------------------------
@@ -629,6 +677,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Back to the newest rows and the bottom, from wherever the window and scroll are. */
   const showEnd = () => {
+    cited = null;
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
   };
@@ -678,6 +727,75 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       pendingStart = null;
       scrollToFirstRows();
     }
+  };
+
+  const followCitation = (citation: AssistantCitation) => {
+    following = { citation, pages: 0, asked: null };
+    pendingStart = null;
+    pendingOlder = null;
+    settleCitation();
+  };
+
+  /** Asks for earlier pages until the cited reply is held, then shows it. */
+  const settleCitation = () => {
+    if (!following) return;
+    const { citation } = following;
+    const selected = store.getState().selection;
+    if (selected?.kind !== "thread" || selected.id !== citation.threadId) {
+      following = null;
+      return;
+    }
+    // The cited thread is still opening.
+    if (detail?.id !== citation.threadId) return;
+    const reply = detail.messages.find(
+      (message) => message.id === citation.messageId && message.role === "assistant",
+    );
+    if (reply)
+      return showCited(reply.id as string, locateCitation(renderedReply(reply.text), citation));
+    if (page?.loadingOlder || (following.pages > 0 && page === following.asked)) return;
+    if (following.pages > 0 && page?.error) {
+      store.setStatus("Could not load the cited response", "error");
+    } else if (page?.hasMore && following.pages < CITATION_PAGES) {
+      following.pages += 1;
+      following.asked = page;
+      client.loadOlderThreadTurns(detail.id as never);
+      return;
+    } else {
+      store.setStatus("Could not open the cited response", "warning");
+    }
+    following = null;
+  };
+
+  /** Mounts the rows around the cited reply, opens the fold over it, and scrolls to the quote. */
+  const showCited = (messageId: string, place: CitedPlace | null) => {
+    following = null;
+    if (!detail) return;
+    const rows = deriveTimelineEntries(
+      detail.messages,
+      detail.activities,
+      detail.latestTurn ?? null,
+    );
+    const index = rows.findIndex((row) =>
+      (row.kind === "turn-fold" ? row.hiddenRows : [row]).some(
+        (held) => held.kind === "message" && held.message.id === messageId,
+      ),
+    );
+    const row = rows[index];
+    if (!row) return store.setStatus("Could not open the cited response", "warning");
+    const expandedFolds = new Set(view.expandedFolds);
+    if (row.kind === "turn-fold") {
+      const startsOpen =
+        interruptedTurns.has(row.turnId) ||
+        (detail.latestTurn?.state === "error" && detail.latestTurn.turnId === row.turnId);
+      if (startsOpen) expandedFolds.delete(row.id);
+      else expandedFolds.add(row.id);
+    }
+    const end = Math.min(rows.length, index + TIMELINE_WINDOW_SIZE / 2);
+    cited = { messageId, place };
+    setView({ expandedFolds, windowEnd: end === rows.length ? null : end });
+    const item = timeline?.items.find((entry) => entry.cited !== undefined);
+    if (item) requestScroll(null, 0, 0, { key: item.key, line: item.cited! });
+    if (!place) store.setStatus("The quoted text has changed", "warning");
   };
 
   const showNewer = () => {
@@ -1406,17 +1524,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       // The error and Waiting come from the shell row, which changes without the thread.
       const facts = rowFacts();
       if (facts !== shownRow) {
-        shownRow = facts;
         publishTimeline();
       }
       return;
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
     detail = next.detail;
-    shownRow = rowFacts();
     page = next.threadPage;
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
+      cited = null;
       pendingOlder = null;
       approvalIndex = 0;
       if (diff.open) closeDiff();
@@ -1447,6 +1564,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishTimeline();
     settleOlderPage();
     settleStart();
+    settleCitation();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -1545,6 +1663,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.tick":
         publishTimeline();
+        return true;
+      case "citation.follow": {
+        const citation = field(payload, "citation") as AssistantCitation | undefined;
+        if (citation) followCitation(citation);
+        return true;
+      }
+      case "citation.cancel":
+        following = null;
         return true;
       case "timeline.showOlder":
         showOlder();
