@@ -52,6 +52,45 @@ defmodule HalC2.ProviderUpdatesTest do
     assert HalC2.ProviderUpdates.advisory("codex", npm, "0.1.0")["latestVersion"] == "9.9.9"
   end
 
+  # The advisory is read with every provider list, and an unreachable channel used to be
+  # asked again each time.
+  test "a release channel that does not answer is asked once an hour, keeping what it said",
+       %{tmp_dir: dir} do
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    mark = Tuple.insert_at(key, 3, :reading)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    {url, channel} = HalC2.Test.FakeHttp.start(%{"/latest" => {503, %{}}})
+    HalC2.Test.Env.put_app(:codex_channels_url, url)
+    HalC2.Test.Env.put_app(:provider_update_checks, true)
+    HalC2.Test.CallTrace.calls({HalC2.PersistentTerm, :put, 2}, [[mark, :_]])
+    own = install(dir, ".codex/packages/standalone/current/bin/codex", "own/codex")
+
+    # In a process of its own: the test's own calls are not traced.
+    latest = fn ->
+      Task.await(
+        Task.async(fn ->
+          HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["latestVersion"]
+        end)
+      )
+    end
+
+    # An hour and a second after "8.8.8" was read, and with nothing read before.
+    an_hour_ago = System.monotonic_time(:millisecond) - :timer.seconds(3601)
+
+    for {before, asked} <- [{nil, 1}, {"8.8.8", 2}] do
+      :persistent_term.erase(key)
+      if before, do: :persistent_term.put(key, {before, an_hour_ago})
+      assert latest.() == before
+      assert_receive {:trace, _, :call, {_, :put, [^mark, true]}}
+      assert_receive {:trace, _, :call, {_, :put, [^mark, false]}}, HalC2.Test.Wait.ms()
+
+      assert latest.() == before
+      HalC2.Test.CallTrace.delivered()
+      refute_received {:trace, _, :call, _}
+      assert length(HalC2.Test.FakeHttp.requests(channel)) == asked
+    end
+  end
+
   test "a global npm install updates its own prefix", %{tmp_dir: dir} do
     path = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
     advisory = HalC2.ProviderUpdates.advisory("codex", path, "9.9.9")

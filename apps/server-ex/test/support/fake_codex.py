@@ -516,7 +516,8 @@ for line in sys.stdin:
                 continue
             thread_id = params["threadId"]
         start_mcp_servers()
-        mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", 1000)
+        own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
+        mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})

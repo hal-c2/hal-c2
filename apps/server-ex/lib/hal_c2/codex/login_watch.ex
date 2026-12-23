@@ -97,10 +97,18 @@ defmodule HalC2.Codex.LoginWatch do
     end
   end
 
-  # The account and limits, then the models that account may use.
+  # The account and limits, then the models that account may use, which are read also when
+  # the limits could not be: this change is not looked at again.
   defp check(ids) do
-    HalC2.ProviderUsageLimits.refresh(ids)
+    refresh_limits(ids)
     HalC2.Codex.Provider.load(ids)
     HalC2.Settings.notify_providers()
+  end
+
+  defp refresh_limits(ids) do
+    HalC2.ProviderUsageLimits.refresh(ids)
+  catch
+    :exit, reason ->
+      Logger.warning("reading Codex's limits after its login changed failed: #{inspect(reason)}")
   end
 end

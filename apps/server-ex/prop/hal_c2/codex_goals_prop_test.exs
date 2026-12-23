@@ -44,8 +44,9 @@ defmodule HalC2.CodexGoalsPropTest do
   still to come ends the run with the goal paused at once, rather than waiting for
   Codex's next turn, and a turn Codex starts for it then is stopped (upstream #34898).
   The next turn that is not a goal command resumes a goal paused so, and pauses it again
-  while the result is still out; looking at the goal with `/goal` leaves it waiting. A
-  goal that was not paused for the task is left as it is.
+  while the result is still out; looking at the goal with `/goal` leaves it waiting. One
+  Codex refuses to take up again waits for the turn after. A goal that was not paused for
+  the task is left as it is.
 
   Or Codex has already worked the goal to its end, in turns of its own, by the time
   the runtime reads its answer to the activation (FAKE_CODEX_GOAL_ANSWER_LAST): what
@@ -86,7 +87,7 @@ defmodule HalC2.CodexGoalsPropTest do
                   do: Application.delete_env(:hal_c2, key)
 
               for key <-
-                    ~w(FAKE_CODEX_TRACE FAKE_CODEX_KEEP_TURN FAKE_CODEX_PROCESS_TURN_IDS FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_BACKGROUND FAKE_CODEX_GOAL_ANSWER_LAST),
+                    ~w(FAKE_CODEX_TRACE FAKE_CODEX_KEEP_TURN FAKE_CODEX_PROCESS_TURN_IDS FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_BACKGROUND FAKE_CODEX_GOAL_ANSWER_LAST FAKE_CODEX_GOAL_REFUSE),
                   do: System.delete_env(key)
 
               (started == started(answered_last) and result == :ok)
@@ -114,6 +115,9 @@ defmodule HalC2.CodexGoalsPropTest do
     keep_turn = Path.join(home, "keep-turn")
     File.touch!(keep_turn)
     System.put_env("FAKE_CODEX_KEEP_TURN", keep_turn)
+    refuse = Path.join(home, "refuse-goal")
+    Process.put(:refuse_goal, refuse)
+    System.put_env("FAKE_CODEX_GOAL_REFUSE", refuse)
     # A run after the app-server exits gets a new one, whose turns must not take the
     # names of the old one's, as a real Codex's never do.
     System.put_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
@@ -236,7 +240,7 @@ defmodule HalC2.CodexGoalsPropTest do
   # goal's turn started, `:running` in it, `:left` running in the background after
   # it, or `:pending`, finished between the goal's turns with its result not yet told.
   # steers: the turn/steers Codex was sent. wakes: the runs a background command's
-  # result was delivered in, after the goal's. stopped: whether the user is stopping the
+  # result was delivered in and those of the user's messages, after the goal's. stopped: whether the user is stopping the
   # command `bg` is of. task: whether a delegated task's result is still to come. waits:
   # whether the goal is paused for it. shows: the runs of a `/goal` that looked at it.
   # `:resumed`: the task's result came to a goal that waited, and its run holds for
@@ -310,22 +314,26 @@ defmodule HalC2.CodexGoalsPropTest do
       frequency([
         {1, {:call, __MODULE__, :late_turn, []}},
         {1, report_usage(state)},
-        {1, {:call, __MODULE__, :show_goal, []}}
+        {1, {:call, __MODULE__, :show_goal, []}},
+        {if(state.waits and not state.task, do: 12, else: 1),
+         {:call, __MODULE__, :send_message, []}}
         | background(state) ++
-            if(state.task, do: [{6, {:call, __MODULE__, :finish_task, []}}], else: [])
+            if(state.task, do: [{6, {:call, __MODULE__, :finish_task, [boolean()]}}], else: [])
       ])
 
   def command(%{phase: :resumed} = state), do: report_usage(state)
 
   def command(%{phase: :exited}), do: {:call, __MODULE__, :stale_grace, []}
 
-  def precondition(state, {:call, _, call, []}) when call in [:late_turn, :show_goal],
-    do: state.phase == :ended
+  def precondition(state, {:call, _, call, []})
+      when call in [:late_turn, :show_goal, :send_message],
+      do: state.phase == :ended
 
   def precondition(state, {:call, _, :delegate_task, []}),
     do: state.phase == :turn and not state.task
 
-  def precondition(state, {:call, _, :finish_task, []}), do: state.phase == :ended and state.task
+  def precondition(state, {:call, _, :finish_task, [_taken]}),
+    do: state.phase == :ended and state.task
 
   def precondition(state, {:call, _, :start_command, []}),
     do: state.phase == :turn and state.bg == nil
@@ -363,15 +371,10 @@ defmodule HalC2.CodexGoalsPropTest do
   def next_state(%{phase: :held} = state, _result, {:call, _, :finish_command, []}),
     do: %{state | bg: :pending}
 
-  # The goal that waits for the task goes on in this turn, and waits again after it.
-  def next_state(%{waits: true} = state, _result, {:call, _, :finish_command, []}),
-    do: %{state | bg: nil, wakes: state.wakes + 1, turns: state.turns + 1, stops: true}
-
-  # Its run's one provider turn is the run's own, not the goal's. A turn Codex starts
-  # for the goal after that run is not one it started before it heard of the pause,
-  # so it is left as it is.
   def next_state(state, _result, {:call, _, :finish_command, []}),
-    do: %{state | bg: nil, wakes: state.wakes + 1, turns: state.turns + 1, stops: false}
+    do: next_turn(%{state | bg: nil}, true)
+
+  def next_state(state, _result, {:call, _, :send_message, []}), do: next_turn(state, true)
 
   # A result that waited for the turn is steered into it as it starts.
   def next_state(%{bg: :pending} = state, _result, {:call, _, :continue_goal, []}),
@@ -401,13 +404,8 @@ defmodule HalC2.CodexGoalsPropTest do
   def next_state(state, _result, {:call, _, :show_goal, []}),
     do: %{state | shows: state.shows + 1, stops: false}
 
-  def next_state(state, _result, {:call, _, :finish_task, []}) do
-    state = %{state | task: false, wakes: state.wakes + 1, turns: state.turns + 1, stops: false}
-
-    if state.waits,
-      do: %{state | phase: :resumed, goal: "active", waits: false},
-      else: state
-  end
+  def next_state(state, _result, {:call, _, :finish_task, [taken]}),
+    do: next_turn(%{state | task: false}, taken)
 
   # The task's result is what the goal goes on with.
   def next_state(%{goal: "active", task: true} = state, _result, {:call, _, :finish_turn, []}),
@@ -440,6 +438,20 @@ defmodule HalC2.CodexGoalsPropTest do
   def next_state(state, _result, {:call, _, :report_usage, [_foreign, _used]}), do: state
 
   def next_state(state, _result, _call), do: state
+
+  # A turn after the goal's run, in a run whose one provider turn it is. A goal that waited
+  # goes on in it when Codex takes it up again (`taken`), and waits again after it while the
+  # task's result is still out. A turn Codex starts for the goal after any other such run is
+  # not one it started before it heard of the pause, so it is left as it is.
+  defp next_turn(state, taken) do
+    state = %{state | wakes: state.wakes + 1, turns: state.turns + 1, stops: false}
+
+    cond do
+      not (state.waits and taken) -> state
+      state.task -> %{state | stops: true}
+      true -> %{state | phase: :resumed, goal: "active", waits: false}
+    end
+  end
 
   defp ended(state, run, goal, stops),
     do: %{state | phase: :ended, run: run, goal: goal, stops: stops, late: nil}
@@ -567,15 +579,21 @@ defmodule HalC2.CodexGoalsPropTest do
     observed()
   end
 
-  # The task ends, and its result wakes the thread.
-  def finish_task do
+  # The task ends, and its result wakes the thread. `taken`: whether Codex takes up a goal
+  # again in that turn, or refuses to.
+  def finish_task(taken) do
     commit_task(%{
       "status" => "completed",
       "completionDelivery" => %{"state" => "delivered", "observedByRunId" => nil}
     })
 
-    say("The worker is done")
+    if not taken, do: File.touch!(Process.get(:refuse_goal))
+    seen = say("The worker is done")
+    File.rm(Process.get(:refuse_goal))
+    seen
   end
+
+  def send_message, do: say("Carry on")
 
   # The user looks at the goal.
   def show_goal, do: say("/goal")

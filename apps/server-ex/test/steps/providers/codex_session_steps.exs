@@ -160,6 +160,13 @@ defmodule HalC2.Steps.Providers.CodexSession do
     context = World.launch_on(context, title, "codex", "which MCP servers do you have")
     World.await_runs(context, title, ["completed"])
     assert answers(context, title) == ["docs archive"]
+
+    # Also when Codex could not tell the MC what it sets: the thread then names no wait.
+    title = "Unreadable wait"
+    configure(context, "mcp_optional_startup_grace_ms = 60000\nmodel_reasoning_summary =\n")
+    context = World.launch_on(context, title, "codex", "which MCP servers do you have")
+    World.await_runs(context, title, ["completed"])
+    assert answers(context, title) == ["docs archive"]
     File.rm!(config_path(context))
     context
   end

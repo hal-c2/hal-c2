@@ -134,6 +134,31 @@ defmodule HalC2.Codex.LoginWatchTest do
     refute_received {:check, _, _}
   end
 
+  # The change is looked at once, so the models read with it were left the old account's.
+  test "the models are read also when the limits could not be",
+       %{homes: homes, watch: watch} do
+    HalC2.Test.Env.put_app(:codex_command, ["/nonexistent/codex"])
+    test = self()
+
+    limits =
+      spawn_link(fn ->
+        Process.register(self(), HalC2.ProviderUsageLimits)
+        send(test, :registered)
+
+        receive do
+          {:"$gen_call", _from, {:refresh, ["codex"]}} -> exit(:shutdown)
+        end
+      end)
+
+    assert_receive :registered
+    Process.unlink(limits)
+    HalC2.Test.CallTrace.calls({HalC2.Codex.Provider, :load, 1}, [[["codex"]]])
+    start_supervised!({LoginWatch, Keyword.delete(watch, :check)})
+    sign_in(homes["codex"], "one")
+    look()
+    assert_receive {:trace, _, :call, {_, :load, [["codex"]]}}, HalC2.Test.Wait.ms()
+  end
+
   test "it does not run without an interval", %{watch: watch} do
     assert LoginWatch.start_link(Keyword.put(watch, :interval, false)) == :ignore
   end

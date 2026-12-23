@@ -219,16 +219,15 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # Reads the channel now and keeps what it found; answers it, or nil.
+  # Reads the channel now and keeps what it found; answers it, or nil when the read found
+  # nothing (which keeps what an earlier read found, and when this one tried).
   defp read_channel({provider, name} = channel) do
-    if version = channel_version(channel) do
-      HalC2.PersistentTerm.put(
-        {__MODULE__, provider, name},
-        {version, System.monotonic_time(:millisecond)}
-      )
-
-      version
-    end
+    key = {__MODULE__, provider, name}
+    now = System.monotonic_time(:millisecond)
+    version = channel_version(channel)
+    {last, _} = :persistent_term.get(key, {nil, now})
+    HalC2.PersistentTerm.put(key, {version || last, now})
+    version
   end
 
   # Claude's channel file is the version it currently offers, as plain text; Codex's is

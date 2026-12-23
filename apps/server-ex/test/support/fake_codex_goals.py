@@ -10,6 +10,7 @@
 # FAKE_CODEX_GOAL_DONE_BEFORE_STOP: clearing or pausing the goal reports it complete
 # before the answer, as a Codex that finished it just before the user's command would
 # (a clear's own report then comes ahead of the answer too).
+# FAKE_CODEX_GOAL_REFUSE: while this file exists, setting the goal active is refused.
 # FAKE_CODEX_GOAL_GATED: the goal's first turn starts a command left running in the
 # background (cmd-goal-bg) and ends once the gate file "goal-first-turn" exists; each
 # turn Codex then starts for the goal waits for the gate file "goal-turn-N" before it
@@ -71,6 +72,10 @@ def request(mid, method, params):
         objective = params.get("objective")
         if objective is not None and len(objective) > MAX_OBJECTIVE:
             _send({"id": mid, "error": {"code": -32600, "message": f"goal objective must be at most {MAX_OBJECTIVE} characters"}})
+            return
+        refuse = os.environ.get("FAKE_CODEX_GOAL_REFUSE")
+        if params.get("status") == "active" and refuse and os.path.exists(refuse):
+            _send({"id": mid, "error": {"code": -32603, "message": "failed to update the goal"}})
             return
         if objective is not None:
             goal = _goal(objective, params.get("status") or "active")

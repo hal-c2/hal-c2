@@ -2522,15 +2522,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: %{},
         else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
 
-    # What the thread names wins over the configuration, so a wait set there is named again.
+    # What the thread names wins over the configuration, so a wait set there is named again,
+    # and none is named when the configuration could not be read.
     grace =
       case configured(state.conn, turn.cwd, "mcp_optional_startup_grace_ms") do
-        ms when is_integer(ms) -> ms
-        _ -> @mcp_startup_grace_ms
+        {:ok, ms} when is_integer(ms) -> %{"mcp_optional_startup_grace_ms" => ms}
+        {:ok, _unset} -> %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
+        :error -> %{}
       end
 
     config =
-      %{"mcp_optional_startup_grace_ms" => grace}
+      grace
       |> Map.merge(mcp)
       |> Map.merge(toggles)
       |> Map.merge(trust)
@@ -2637,23 +2639,23 @@ defmodule HalC2.Codex.ThreadRuntime do
   # one, and what it names wins over the configuration.
   defp reasoning_summary(conn, cwd) do
     case configured(conn, cwd, "model_reasoning_summary") do
-      summary when is_binary(summary) -> summary
+      {:ok, summary} when is_binary(summary) -> summary
       _ -> "auto"
     end
   end
 
-  # What Codex's configuration, as it stands in `cwd`, sets `key` to; nil when it sets
-  # nothing or cannot be read.
+  # What Codex's configuration, as it stands in `cwd`, sets `key` to: `{:ok, value}`, nil
+  # when it sets nothing, or `:error` when it could not be read.
   defp configured(conn, cwd, key) do
     params = %{"cwd" => cwd, "includeLayers" => false}
 
     case Connection.call(conn, "config/read", params, @config_read_ms) do
-      {:ok, %{"config" => %{^key => value}}} -> value
-      _ -> nil
+      {:ok, %{"config" => %{} = config}} -> {:ok, config[key]}
+      _ -> :error
     end
   catch
     # Too slow, or the app-server is gone, which the call after this one then says.
-    :exit, _ -> nil
+    :exit, _ -> :error
   end
 
   # HAL-C2's instructions for a default turn with the `hal-c2` server
@@ -4121,16 +4123,20 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # The turn that just started is the one a goal paused by `pause_for_wake/1` waited
-  # for, unless the goal is no longer paused or is another conversation's.
+  # for, unless the goal is no longer paused or is another conversation's. A goal Codex
+  # did not take up again waits for the next turn.
   defp resume_waiting_goal(state) do
     waiting = Map.get(state, :goal_waits)
-    state = Map.put(state, :goal_waits, nil)
 
-    if waiting != nil and waiting == state.native_thread_id and
-         match?(%{"status" => "paused"}, state.goal),
-       do: activate_goal(state),
-       else: {:ok, state}
+    if waiting != nil and waiting == state.native_thread_id and paused?(state.goal) do
+      {:ok, state} = activate_goal(state)
+      {:ok, if(paused?(state.goal), do: state, else: Map.put(state, :goal_waits, nil))}
+    else
+      {:ok, Map.put(state, :goal_waits, nil)}
+    end
   end
+
+  defp paused?(goal), do: match?(%{"status" => "paused"}, goal)
 
   defp goal_call(state, method, params) do
     case Connection.call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do

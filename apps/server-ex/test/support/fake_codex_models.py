@@ -26,6 +26,16 @@ def refresh(models):
     with open(cache_path(), "w") as f:
         json.dump({"fetched_at": datetime.now(timezone.utc).isoformat(), "models": fresh}, f)
 
+def config_path(cwd):
+    return os.path.join(cwd or "/nonexistent", ".codex", "config.toml")
+
+# How long Codex waits for MCP servers when its thread names no wait: what that directory's
+# config.toml sets, or a second.
+def startup_grace_ms(cwd):
+    text = open(config_path(cwd)).read() if os.path.isfile(config_path(cwd)) else ""
+    found = re.search(r"^mcp_optional_startup_grace_ms *= *(\d+)$", text, re.M)
+    return int(found[1]) if found else 1000
+
 def handle(method, mid, params, send):
     global refreshed
     if method == "initialize" and os.environ.get("FAKE_CODEX_PROBE_DELAY_MS"):
@@ -44,7 +54,7 @@ def handle(method, mid, params, send):
     if method == "config/read":
         tier = os.environ.get("FAKE_CODEX_SERVICE_TIER")
         config = {"service_tier": tier} if tier else {}
-        path = os.path.join(params.get("cwd") or "/nonexistent", ".codex", "config.toml")
+        path = config_path(params.get("cwd"))
         if os.path.isfile(path):
             for key in ("model_reasoning_summary", "mcp_optional_startup_grace_ms"):
                 found = re.search(rf"^{key} *= *(.*)$", open(path).read(), re.M)
