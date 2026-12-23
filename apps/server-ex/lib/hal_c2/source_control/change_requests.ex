@@ -26,7 +26,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
   while the host limits requests.
 
   Forgejo options: `fresh: true` asks past the list held for the repository, and
-  `fresh: :hand` past a failure's wait too (a hand refresh); `deadline:`, a
+  `fresh: :hand` past a failure's wait too (a hand refresh) unless the server said to
+  slow down; `deadline:`, a
   `System.monotonic_time(:millisecond)`, stops its list read with what it has.
   """
   def for_branch(cwd, remote, branch, opts \\ [])

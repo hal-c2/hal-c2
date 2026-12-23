@@ -722,6 +722,20 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  step "the host answers again, with an open pull request for {string}",
+       %{args: [branch]} = context do
+    head_prs(context, branch, [pr(42, branch, "OPEN", false)])
+  end
+
+  step "the status's automatic fetch still waits before it asks about {string}",
+       %{args: [branch]} = context do
+    asks = asked(context, branch)
+    assert asks > 0
+    assert fetch_now(context) == nil
+    assert asked(context, branch) == asks
+    Map.put(context, :asked_before, asks)
+  end
+
   step "the status's automatic fetch runs over the next minutes", context do
     fetch_now(context)
     assert asked(context, context.pr_branch) == 1

@@ -506,6 +506,17 @@ Feature: Delegating tasks to subagents
     Then "parent" hears once that the subagent's queue is held, and how to resume it
     And the task is still "running"
 
+  # A thread that is moving to another machine takes no message (hal-c2#3759).
+  @mc
+  Scenario: An agent whose thread was moving hears of its subagent's held queue once the move is called off
+    Given the agent in "parent" delegated a task
+    And "parent" is moving to another machine
+    When the subagent's turn ends with its queue held
+    Then "parent" hears nothing of the subagent's queue
+    When the move of "parent" is called off
+    Then "parent" hears once that the subagent's queue is held, and how to resume it
+    And the task is still "running"
+
   # A restart holds a queue behind a turn it ends; with the turn not continued, no run
   # of the subagent ends to tell its caller.
   @mc
@@ -611,6 +622,19 @@ Feature: Delegating tasks to subagents
   Scenario: A task whose end never reached its caller settles when the MC starts
     Given the agent in "parent" delegated a task that completed
     And the caller was never told the task ended
+    When the MC restarts
+    Then the task, its node and its turn item are "completed"
+    And the task summary is "Done"
+    And the task ended when its child's turn did
+    And the task delivery is "disposed"
+
+  # With that turn gone, nothing the caller's thread shows says it has a task to settle
+  # (hal-c2#3760).
+  @mc
+  Scenario: A task whose end never reached its caller settles when the MC starts, the turn that delegated it rolled back
+    Given the agent in "parent" delegated a task that completed
+    And the caller was never told the task ended
+    And the turn that delegated the task was rolled back since
     When the MC restarts
     Then the task, its node and its turn item are "completed"
     And the task summary is "Done"
@@ -1223,6 +1247,19 @@ Feature: Delegating tasks to subagents
       | gone                      |
       | archived by an earlier MC |
       | deleted                   |
+
+  # The turn the result starts fails, so the agent never read it (hal-c2#3759).
+  @mc
+  Scenario: A task result that came while the caller's provider was turned off is delivered once it is on again
+    Given the agent in "parent" delegated a task that takes a while
+    And the turn of "parent" ended
+    And "Codex" is turned off for the project of "parent"
+    When the subagent finishes its turn
+    Then the turn the result started in "parent" fails, as "Codex" is turned off
+    And the agent of "parent" is not given the result
+    When "Codex" is turned on again for the project of "parent"
+    Then the agent of "parent" is given the result once
+    And the task delivery is "delivered"
 
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later

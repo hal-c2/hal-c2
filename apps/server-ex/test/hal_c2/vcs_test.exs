@@ -142,6 +142,27 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  # Upstream #36716: staged and unstaged counts were added together before the first commit.
+  test "before the first commit a file counts what it holds, not each edit of it", %{
+    tmp_dir: dir
+  } do
+    repo = Path.join(dir, "unborn")
+    git!(dir, ["init", "-q", "-b", "main", repo])
+
+    for name <- ~w(edited.txt staged.txt deleted.txt),
+        do: File.write!(Path.join(repo, name), "one\n")
+
+    git!(repo, ~w(add .))
+    File.write!(Path.join(repo, "edited.txt"), "two\nthree\n")
+    File.rm!(Path.join(repo, "deleted.txt"))
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 3, "deletions" => 0}} =
+             Vcs.local_status(repo)
+
+    assert %{"edited.txt" => {2, 0}, "staged.txt" => {1, 0}, "deleted.txt" => {0, 0}} ==
+             Map.new(files, &{&1["path"], {&1["insertions"], &1["deletions"]}})
+  end
+
   test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
        %{repo: repo} do
     sub = Path.join(repo, "sub")
@@ -1292,6 +1313,169 @@ defmodule HalC2.VcsTest do
     pr_list_calls = gh_calls(log, &(Enum.join(&1["args"], " ") =~ "pr list"))
     assert length(pr_list_calls) == 1
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
+  end
+
+  describe "asking GitHub again after a failure" do
+    setup %{repo: repo} do
+      git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+      git!(repo, ~w(checkout -q -b feature/x))
+      publish!(repo, "feature/x")
+
+      clock = :atomics.new(1, signed: true)
+      put_app_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+      %{pass: &:atomics.add(clock, 1, &1)}
+    end
+
+    # hal-c2#3201: the refresh was answered by the failure held for the automatic readers.
+    test "a refresh by hand passes a held failure, an automatic read waits it out", %{
+      repo: repo,
+      pass: pass
+    } do
+      test = self()
+      up = :atomics.new(1, [])
+
+      read = fn answer ->
+        send(test, :asked)
+        if :atomics.get(up, 1) == 1, do: answer, else: {:error, {:failed, "offline"}}
+      end
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch -> read.({:ok, open_pull(7, "feature/x")}) end,
+         fetch_open: fn _cwd, _host, _repository ->
+           read.({:ok, %{pulls: [open_pull(7, "feature/x")], complete: true}})
+         end}
+      )
+
+      # The branch's own read fails and is held, as a turn's end (`pr: :fresh`) finds it.
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+
+      :atomics.put(up, 1, 1)
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      refute_received :asked
+
+      # Refreshes that fail late in the wait leave the automatic reads due when they were:
+      # 20 seconds after the first failure, however often the refresh is pressed.
+      :atomics.put(up, 1, 0)
+      assert {:ok, _} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      pass.(19_000)
+      for _ <- 1..4, do: assert({:ok, _} = Vcs.refresh_status(%{"cwd" => repo}))
+      for _ <- 1..4, do: assert_received(:asked)
+
+      :atomics.put(up, 1, 1)
+      pass.(999)
+      Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+      pass.(1)
+      assert %{"pr" => %{"number" => 7}} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+    end
+
+    test "refreshes asked for while one is read share its read", %{repo: repo} do
+      test = self()
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch ->
+           send(test, {:reading, self()})
+           receive do: (:answer -> {:ok, open_pull(7, "feature/x")})
+         end}
+      )
+
+      refreshes = for _ <- 1..3, do: Task.async(fn -> Vcs.refresh_status(%{"cwd" => repo}) end)
+      assert_receive {:reading, reader}, 10_000
+      wait_for_readers(3)
+      send(reader, :answer)
+
+      for refresh <- refreshes,
+          do: assert({:ok, %{"pr" => %{"number" => 7}}} = Task.await(refresh))
+
+      refute_received {:reading, _}
+    end
+
+    test "a refresh by hand sends nothing while GitHub's rate limit is waited out", %{
+      repo: repo,
+      tmp_dir: dir,
+      pass: pass
+    } do
+      rules = Path.join(dir, "gh-rules.json")
+      log = Path.join(dir, "gh.log")
+      put_app_env(:gh_command, @fake_gh)
+      put_os_env("FAKE_GH_RULES", rules)
+      put_os_env("FAKE_GH_LOG", log)
+      start_supervised!(HalC2.GitHub.Limits)
+      start_supervised!(HalC2.PullRequests.Branches)
+
+      limited = %{"args" => [], "stderr" => "HTTP 429: API rate limit exceeded", "exit" => 1}
+      File.write!(rules, JSON.encode!([limited]))
+
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      sent = gh_calls(log, fn _ -> true end)
+      assert sent != []
+
+      merged = %{
+        "number" => 7,
+        "title" => "PR 7",
+        "url" => "https://github.com/acme/app/pull/7",
+        "baseRefName" => "main",
+        "headRefName" => "feature/x",
+        "state" => "MERGED",
+        "isDraft" => false,
+        "isCrossRepository" => false,
+        "updatedAt" => "2026-08-24T00:00:00Z"
+      }
+
+      File.write!(rules, JSON.encode!([%{"args" => ["pr list"], "stdout" => [merged]}]))
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert gh_calls(log, fn _ -> true end) == sent
+
+      # Once GitHub may be asked again, the refresh asks it, whatever is held here.
+      pass.(900_000)
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+    end
+  end
+
+  defp open_pull(number, branch) do
+    %{
+      "number" => number,
+      "title" => "PR #{number}",
+      "url" => "https://github.com/acme/app/pull/#{number}",
+      "baseRef" => "main",
+      "headRef" => branch,
+      "state" => "open"
+    }
+  end
+
+  # Until `n` callers wait on the one read under way.
+  defp wait_for_readers(n) do
+    waiting =
+      :sys.get_state(HalC2.PullRequests.Branches).readers |> Map.values() |> List.flatten()
+
+    if length(waiting) < n, do: wait_for_readers(n)
+  end
+
+  defp put_app_env(key, value) do
+    prior = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case prior do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
+  end
+
+  defp put_os_env(name, value) do
+    prior = System.get_env(name)
+    System.put_env(name, value)
+    on_exit(fn -> if prior, do: System.put_env(name, prior), else: System.delete_env(name) end)
   end
 
   defp gh_calls(log, pred) do
