@@ -46,7 +46,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "it says how to pair a client, since that token is not a pairing code", context do
-    assert context.pairing_hint =~ "mise run mc:pair"
+    line = HalC2.Pair.command_line(Application.get_env(:hal_c2, :home))
+    assert context.pairing_hint =~ "run `#{line}`"
     assert context.pairing_hint =~ "not a pairing code"
     context
   end
@@ -278,7 +279,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "its pairing links use that address", context do
-    [link, _expires] = World.mix_output(Mix.Tasks.HalC2.Pair, :run, [[]])
+    [link] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
     base = "http://#{context.lan_host}:#{context.mc.port}/pair#token="
     assert String.starts_with?(link, base), link
 
@@ -484,7 +485,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
     unset =
       for name <- ~w(NOTIFY_SOCKET HAL_C2_SERVICE HAL_C2_WAIT_FOR_HOME HAL_C2_BOOTSTRAP_STDIN
-                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT),
+                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT MISE_TASK_NAME),
           do: {name, nil}
 
     env = [{"HOME", user} | xdg] ++ unset
@@ -2216,7 +2217,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
         Mc.run_task(Mix.Tasks.HalC2.Pair, args)
       end)
 
-    assert [link, "Expires " <> _] = lines
+    assert [link] = lines
     assert link =~ ~r{^http://127\.0\.0\.1:49997/pair#token=\S+$}
     kill_holder(context.holder)
     context

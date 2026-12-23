@@ -56,7 +56,7 @@ defmodule Mix.Tasks.HalC2.Server do
     )
 
     Mix.shell().info(
-      "To pair a client, run `mise run mc:pair` (`--tailscale` to reach it from other devices); the token above is not a pairing code."
+      "To pair a client, run `#{HalC2.Pair.command_line(Application.get_env(:hal_c2, :home))}` (add `--tailscale` to reach it from other devices); the token above is not a pairing code."
     )
   end
 end
