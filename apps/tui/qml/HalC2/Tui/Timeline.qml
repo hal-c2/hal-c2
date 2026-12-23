@@ -14,10 +14,11 @@ ScrollView {
     onScrollSeqChanged: {
         // A jump the host asked for wins over keeping the row being read in place.
         heightBefore = -1
-        if (scrollRequest.reveal) {
+        // It also ends a citation's jump that still waits for its row.
+        seeking = !!scrollRequest.reveal
+        if (seeking) {
             // A followed citation wins over the thread's own opening scroll.
             opening = false
-            seeking = true
             Qt.callLater(seek)
         }
         else if (scrollRequest.to === "top") scroller.scrollToTop()
@@ -32,7 +33,7 @@ ScrollView {
         if (!seeking) return
         const reveal = scrollRequest.reveal
         const top = rowTop(reveal.key)
-        if (top === 0 && timeline.items[0].key !== reveal.key) return
+        if (top === 0 && timeline.items[0]?.key !== reveal.key) return
         seeking = false
         scrollBy(top + reveal.line - 1 - contentY)
     }
@@ -46,6 +47,7 @@ ScrollView {
     readonly property var pageKey: Shell.state.page.key ?? null
     property bool opening: true
     onPageKeyChanged: {
+        seeking = false
         opening = true
         openingHeight = -1
     }
