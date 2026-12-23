@@ -233,7 +233,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/devices.ex
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/diagnostics.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/environment.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/environment/machine.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/environment_themes.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/git.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/git.ex | file
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/github.ex | Elixir.Path

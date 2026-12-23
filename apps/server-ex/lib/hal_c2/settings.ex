@@ -708,8 +708,12 @@ defmodule HalC2.Settings do
 
       case read(path) do
         {:ok, settings} ->
-          write!(path, fun.(settings))
-          :ok
+          try do
+            write!(path, fun.(settings))
+            :ok
+          rescue
+            error in File.Error -> {:error, Exception.message(error)}
+          end
 
         {:error, reason} ->
           {:error,
@@ -1312,9 +1316,23 @@ defmodule HalC2.Settings do
     end
   end
 
+  # A default that names a theme file written a moment ago (`mix hal_c2.theme`) must
+  # not reach a watcher before the theme does, and the two are checked on their own
+  # timers, so a change of default reads the themes folder first.
+  defp tell_themes_first(state, settings) do
+    keys = ~w(defaultTheme defaultThemeSetAt)
+
+    with true <- Map.take(settings, keys) != Map.take(state.settings, keys),
+         {:changed, themes} <- HalC2.EnvironmentThemes.refresh() do
+      HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
+    end
+  end
+
   # `shared` is what the records are before this document's shared keys are compared
   # with them: a member's newer records, saved together with the keys they change.
   defp save(state, settings, write?, shared \\ nil) do
+    tell_themes_first(state, settings)
+
     # A record trimmed here is written even when adopting a hand edit: a later save
     # starts from the file (`disk/1`), and a stale record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)

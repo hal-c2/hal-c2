@@ -67,6 +67,18 @@ reapply it, even if the name is unchanged. The terminal client follows the serve
 not other machines in the cluster, and only for a theme that server publishes: a default naming a
 built-in theme changes nothing there.
 
+To publish a theme file and set it as the default in one step, pass the file instead of an ID:
+
+```bash
+hal-c2 theme set ./nightfall.json
+hal-c2 theme set ~/Downloads/draft.json --id nightfall
+```
+
+The file's name is the ID unless `--id` names another; publishing an ID again replaces its file. An
+argument is read as a file when it contains a `/`, starts with `~` or ends in `.json`. A file the
+server would not publish is refused, and nothing changes. If the command is interrupted partway, the
+theme can be left published without becoming the default; run it again.
+
 `hal-c2 theme clear` removes the default without changing anyone's current theme. `hal-c2 theme show` lists
 the default and published themes.
 
@@ -98,4 +110,5 @@ generates the rest. The optional `colors` overrides use the names in the theme e
 view.
 
 Write updates to a temporary file and rename it into place so clients never read a partial theme.
-Invalid files are not published.
+Invalid files are not published. The server publishes up to 32 files of at most 32 KB each, and at
+most 192 KB of themes in all.
