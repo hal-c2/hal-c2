@@ -31,21 +31,28 @@ type Answer = (payload: any, environmentId: string | undefined) => unknown;
 /** The page over a scripted MC: `answers` are its replies by method. */
 function setup(
   answers: Record<string, Answer>,
-  options: { machines?: Machine[]; scopes?: string[] } = {},
+  options: {
+    machines?: Machine[] | (() => Promise<Machine[]>);
+    scopes?: string[] | (() => Promise<string[]>);
+  } = {},
 ) {
   const calls: Array<{ method: string; payload: any; environmentId: string | undefined }> = [];
   const pending: Array<Promise<unknown>> = [];
+  const statuses: Array<{ text: string; tone: unknown }> = [];
+  const { machines = [machine("a", "desk", true)], scopes } = options;
   const host = {
     client: {
       mcCall: async (method: string, payload: unknown, environmentId?: string) => {
         calls.push({ method, payload, environmentId });
         return answers[method]?.(payload, environmentId);
       },
-      ...(options.scopes ? { getSessionScopes: async () => options.scopes } : {}),
+      ...(scopes
+        ? { getSessionScopes: typeof scopes === "function" ? scopes : async () => scopes }
+        : {}),
     },
-    machines: async () => options.machines ?? [machine("a", "desk", true)],
+    machines: typeof machines === "function" ? machines : async () => machines,
     refresh: () => {},
-    status: () => {},
+    status: (text: string, tone: unknown) => statuses.push({ text, tone }),
     now: () => NOW,
     track: <T>(promise: Promise<T>) => {
       pending.push(promise);
@@ -85,7 +92,17 @@ function setup(
   const count = (method: string) => calls.filter((call) => call.method === method).length;
   const imported = () =>
     calls.filter((call) => call.method === "agentSessions.import").map((c) => c.payload.projectId);
-  return { open, run, text, calls, count, imported, machinesChanged, answers };
+  return { section, open, run, text, calls, count, imported, machinesChanged, answers, statuses };
+}
+
+/** Lets what is already answered be heard, without waiting for what is not. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Reads that answer only when the test says, in the order they were asked. */
+function held<T>() {
+  const answers: Array<(value: T) => void> = [];
+  const read = () => new Promise<T>((resolve) => answers.push(resolve));
+  return { read, answers };
 }
 
 const scanOf =
@@ -349,4 +366,210 @@ describe("agent session import page", () => {
     expect(page.text()).toContain("desk is offline.");
     expect(page.count("agentSessions.scan")).toBe(0);
   });
+
+  test("does not call threads new or already imported when the MC does not say", async () => {
+    const page = setup({
+      "agentSessions.scan": scanOf(project("/app", { projectId: "p1" })),
+      "agentSessions.import": () => ({ importedCount: 3, skippedCount: 0 }),
+    });
+    await page.open();
+    await page.run("Import 1 project");
+    expect(page.text()).toContain("3 sessions are threads in HAL-C2.");
+    expect(page.text()).not.toContain("new thread");
+    expect(page.text()).not.toContain("already imported");
+    expect(page.statuses.at(-1)).toEqual({
+      text: "3 sessions are threads in HAL-C2.",
+      tone: "success",
+    });
+  });
+
+  test("counts apart the projects whose MC says which threads are new", async () => {
+    const page = setup({
+      "agentSessions.scan": scanOf(
+        project("/one", { projectId: "p1" }),
+        project("/two", { projectId: "p2" }),
+      ),
+      "agentSessions.import": ({ projectId }) =>
+        projectId === "p1"
+          ? { importedCount: 2, createdCount: 0, skippedCount: 0 }
+          : { importedCount: 3, skippedCount: 0 },
+    });
+    await page.open();
+    await page.run("Import 2 projects");
+    expect(page.text()).toContain("2 sessions were already imported.");
+    expect(page.text()).toContain("3 other sessions are threads in HAL-C2.");
+    expect(page.text()).not.toContain("Everything was already imported");
+  });
+
+  /** A drop during the first of two imports, then a scan that returns only the first. */
+  const lostSight = async (truncated: boolean) => {
+    const link = { down: false };
+    let found = [project("/one", { projectId: "p1" }), project("/two", { projectId: "p2" })];
+    const page = setup({
+      "agentSessions.scan": () => ({ candidates: found, truncated }),
+      "agentSessions.import": () => {
+        if (link.down) throw new Error("disconnected");
+        return { importedCount: 1, createdCount: 1, skippedCount: 0 };
+      },
+    });
+    await page.open();
+    link.down = true;
+    await page.run("Import 2 projects");
+    link.down = false;
+    const all = found;
+    found = all.slice(0, 1);
+    await page.run("Try again");
+    const comeBack = () => (found = all);
+    return { page, comeBack };
+  };
+
+  test("keeps a project a truncated scan left out among what a retry covers", async () => {
+    const { page, comeBack } = await lostSight(true);
+    expect(page.text()).toContain("two: not found, and the scan stopped at its limit.");
+    expect(page.statuses.at(-1)?.tone).toBe("error");
+    // Still left out: nothing to run, and nothing claimed.
+    await page.run("Try again");
+    expect(page.text()).toContain("two: not found, and the scan stopped at its limit.");
+    expect(page.text()).not.toContain("There were no sessions to import.");
+    expect(page.statuses.at(-1)?.tone).toBe("error");
+    comeBack();
+    await page.run("Try again");
+    expect(page.imported()).toEqual(["p1", "p1", "p2"]);
+  });
+
+  test("says a project a complete scan does not list was not found, with no retry", async () => {
+    const { page } = await lostSight(false);
+    expect(page.text()).toContain("two: not found on desk.");
+    expect(page.text()).toContain("Imported 1 new thread.");
+    expect(page.text()).not.toContain("Try again");
+    expect(page.statuses.at(-1)?.tone).toBe("error");
+    await page.run("Scan again");
+    expect(page.text()).not.toContain("two");
+  });
+
+  test("shows the machines and scans without waiting for the scopes", async () => {
+    const scopes = held<string[]>();
+    const page = setup(
+      {
+        "agentSessions.scan": scanOf(
+          project("/new"),
+          project("/old", { projectId: "p1" }),
+          project("/kept", { projectId: "p2" }),
+        ),
+      },
+      { scopes: scopes.read },
+    );
+    page.section.open(undefined);
+    await flush();
+    expect(page.text()).toContain("[x] new");
+    const untick = page.section
+      .page()
+      .items.find((item) => item.kind === "row" && item.label === "[x] old");
+    if (untick?.kind === "row") untick.run!();
+
+    scopes.answers[0]!(["orchestration:read", "orchestration:operate"]);
+    await flush();
+    expect(page.text()).toContain("Import 1 project");
+    expect(page.text()).toContain("[ ] old");
+    expect(page.text()).toContain("[x] kept");
+  });
+
+  test("keeps the newer machine list and scopes when an older read answers last", async () => {
+    const machines = held<Machine[]>();
+    const scopes = held<string[]>();
+    const page = setup(
+      { "agentSessions.scan": scanOf(project("/app", { projectId: "p1" })) },
+      { machines: machines.read, scopes: scopes.read },
+    );
+    page.section.open(undefined);
+    page.section.open(undefined);
+    page.section.machinesChanged!();
+    machines.answers[2]!([machine("a", "newest", true)]);
+    scopes.answers[1]!(["orchestration:read"]);
+    await flush();
+    machines.answers[0]!([machine("a", "oldest", true)]);
+    machines.answers[1]!([machine("a", "older", true)]);
+    scopes.answers[0]!(["orchestration:operate"]);
+    await flush();
+    expect(page.text()).toContain("Machine newest");
+    expect(page.text()).toContain("Read only");
+  });
+
+  const runnable = (page: ReturnType<typeof setup>) =>
+    page.section.page().items.flatMap((item) => (item.kind === "row" && item.run ? [item.id] : []));
+
+  test("keeps the report on screen when the machine goes offline", async () => {
+    const machines = [machine("a", "desk", true)];
+    const page = setup(
+      {
+        "agentSessions.scan": scanOf(
+          project("/one", { projectId: "p1" }),
+          project("/two", { projectId: "p2" }),
+        ),
+        "agentSessions.import": ({ projectId }) => {
+          if (projectId === "p2") throw new Error("disconnected");
+          return { importedCount: 1, createdCount: 1, skippedCount: 0 };
+        },
+      },
+      { machines },
+    );
+    await page.open();
+    await page.run("Import 2 projects");
+    machines[0] = { ...machines[0]!, online: false };
+    await page.machinesChanged();
+    expect(page.text()).toContain("desk is offline.");
+    expect(page.text()).toContain("does not know whether that import finished");
+    expect(page.text()).toContain("Imported 1 new thread.");
+    expect(page.text()).toContain("Try again");
+    expect(page.text()).toContain("Scan again");
+    expect(runnable(page)).toEqual([]);
+    machines[0] = { ...machines[0]!, online: true };
+    await page.machinesChanged();
+    expect(runnable(page)).toContain("retry");
+  });
+
+  test("does not say a running import goes on while its machine is offline", async () => {
+    const machines = [machine("a", "desk", true)];
+    const page = setup(
+      {
+        "agentSessions.scan": scanOf(project("/app", { projectId: "p1" })),
+        "agentSessions.import": () => new Promise(() => {}),
+      },
+      { machines },
+    );
+    await page.open();
+    void page.run("Import 1 project");
+    machines[0] = { ...machines[0]!, online: false };
+    page.section.machinesChanged!();
+    await flush();
+    expect(page.text()).toContain("desk is offline.");
+    expect(page.text()).toContain("Still waiting to hear about app, 1 of 1.");
+    expect(page.text()).not.toContain("the import goes on");
+  });
+
+  for (const method of ["projects.mutate", "agentSessions.import"]) {
+    test(`does not know how it went when ${method} times out`, async () => {
+      let late = true;
+      const answer =
+        (result: unknown): Answer =>
+        () => {
+          if (late) throw new Error(`${method} timed out`);
+          return result;
+        };
+      const page = setup({
+        "agentSessions.scan": scanOf(project("/one"), project("/two")),
+        "projects.mutate": () => ({}),
+        "agentSessions.import": () => ({ importedCount: 1, createdCount: 1, skippedCount: 0 }),
+      });
+      page.answers[method] = answer({ importedCount: 1, createdCount: 1, skippedCount: 0 });
+      await page.open();
+      await page.run("Import 2 projects");
+      expect(page.text()).toContain("desk did not answer in time while importing one.");
+      expect(page.text()).toContain("does not know whether that import finished");
+      expect(page.count(method)).toBe(1);
+      late = false;
+      await page.run("Try again");
+      expect(page.text()).toContain("Imported 2 new threads.");
+    });
+  }
 });

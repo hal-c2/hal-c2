@@ -28,22 +28,30 @@ const MIN_THREADS = 3;
 
 const AGENTS: Readonly<Record<string, string>> = { claudeAgent: "Claude Code", codex: "Codex" };
 
-interface Failure {
+interface Project {
   readonly path: string;
   readonly title: string;
+}
+
+interface Failure extends Project {
   readonly reason: string;
 }
 
 interface Run {
-  /** `lost`: the connection dropped mid-call, so how the rest went is not known. */
+  /** `lost`: a call got no answer, so how it and the rest went is not known. */
   status: "running" | "done" | "lost";
   /** The projects being imported, in the order they are. */
-  readonly paths: ReadonlyArray<string>;
+  readonly projects: ReadonlyArray<Project>;
+  /** Ones it was to import that its scan did not return, and whether that scan was cut short. */
+  readonly missing: ReadonlyArray<Project>;
+  readonly truncated: boolean;
   done: number;
   title: string;
   /** Threads the import made, sessions that were threads already, and ones it could not read. */
   created: number;
   existing: number;
+  /** Threads an MC that does not say which of them it created answered with. */
+  uncounted: number;
   skipped: number;
   readonly failures: Failure[];
 }
@@ -56,12 +64,16 @@ interface MachineState {
   readonly selected: Set<string>;
   run: Run | null;
   /** What a retried run has left, kept until the scan it needs first gets through. */
-  unfinished: ReadonlyArray<string> | null;
+  unfinished: ReadonlyArray<Project> | null;
 }
 
-/** The connection went while a call was out: the MC may or may not have done it. */
-export const connectionLost = (reason: string): boolean =>
-  /^(Error: )?(disconnected|not connected)$|noconnection/.test(reason);
+/** The MC gave up waiting on a call it forwarded, which may still be at work. */
+const timedOut = (reason: string): boolean =>
+  /^(projects\.mutate|agentSessions\.import) timed out$/.test(reason);
+
+/** A call that got no answer: the MC may or may not have done it. */
+const outcomeUnknown = (reason: string): boolean =>
+  /^(Error: )?(disconnected|not connected)$|noconnection/.test(reason) || timedOut(reason);
 
 export function selectedByDefault(candidate: AgentSessionProjectCandidate, now: number): boolean {
   if (candidate.git === null || candidate.threadCount < MIN_THREADS) return false;
@@ -73,15 +85,22 @@ export function selectedByDefault(candidate: AgentSessionProjectCandidate, now: 
 export function runSummary(run: {
   readonly created: number;
   readonly existing: number;
+  readonly uncounted: number;
   readonly skipped: number;
 }): string[] {
   const words: string[] = [];
   if (run.created > 0) words.push(`Imported ${plural(run.created, "new thread")}.`);
   if (run.existing > 0) {
     words.push(
-      run.created === 0 && run.skipped === 0
+      run.created === 0 && run.uncounted === 0 && run.skipped === 0
         ? `Everything was already imported: ${plural(run.existing, "session")}.`
         : `${plural(run.existing, "session was", "sessions were")} already imported.`,
+    );
+  }
+  if (run.uncounted > 0) {
+    const other = run.created + run.existing > 0 ? "other " : "";
+    words.push(
+      `${plural(run.uncounted, `${other}session is a thread`, `${other}sessions are threads`)} in HAL-C2.`,
     );
   }
   if (run.skipped > 0) {
@@ -170,16 +189,21 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     return projectId;
   };
 
-  const importAll = async (on: Machine, paths: ReadonlyArray<string>) => {
+  const importAll = async (on: Machine, wanted: ReadonlyArray<Project>) => {
     const state = stateOf(on.id);
-    const candidates = (state.candidates ?? []).filter((each) => paths.includes(each.path));
+    const paths = new Set(wanted.map((each) => each.path));
+    const candidates = (state.candidates ?? []).filter((each) => paths.has(each.path));
+    const found = new Set(candidates.map((each) => each.path));
     const run: Run = {
       status: "running",
-      paths: candidates.map((each) => each.path),
+      projects: candidates,
+      missing: wanted.filter((each) => !found.has(each.path)),
+      truncated: state.truncated,
       done: 0,
       title: "",
       created: 0,
       existing: 0,
+      uncounted: 0,
       skipped: 0,
       failures: [],
     };
@@ -193,14 +217,17 @@ export function agentImportSection(host: SectionHost): SettingsSection {
           projectId,
           expectedWorkspaceRoot: candidate.path,
         });
-        const created = result.createdCount ?? result.importedCount;
-        run.created += created;
-        run.existing += result.importedCount - created;
+        const created = result.createdCount;
+        if (created === undefined) run.uncounted += result.importedCount;
+        else {
+          run.created += created;
+          run.existing += result.importedCount - created;
+        }
         run.skipped += result.skippedCount;
       } catch (cause) {
         const reason = errorText(cause);
         run.failures.push({ path: candidate.path, title: candidate.title, reason });
-        if (connectionLost(reason)) {
+        if (outcomeUnknown(reason)) {
           run.status = "lost";
           break;
         }
@@ -208,18 +235,19 @@ export function agentImportSection(host: SectionHost): SettingsSection {
       run.done += 1;
     }
     if (run.status === "running") run.status = "done";
+    const clean = run.status === "done" && run.failures.length === 0 && run.missing.length === 0;
     host.status(
-      run.status === "done" && run.failures.length === 0
+      clean
         ? runSummary(run).join(" ") || "There were no sessions to import."
         : `Importing from ${on.label} did not finish; open Import agent sessions.`,
-      run.status === "done" && run.failures.length === 0 ? "success" : "error",
+      clean ? "success" : "error",
     );
     host.refresh();
   };
 
-  const start = (on: Machine, paths: ReadonlyArray<string>) => {
+  const start = (on: Machine, projects: ReadonlyArray<Project>) => {
     if (stateOf(on.id).run?.status === "running") return;
-    void host.track(importAll(on, paths));
+    void host.track(importAll(on, projects));
   };
 
   // What did not finish is scanned again first: a project made before the failure
@@ -228,23 +256,28 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     const state = stateOf(on.id);
     void host.track(
       scan(on).then((read) => {
-        const paths = state.unfinished;
-        if (!read || !paths) return;
+        const left = state.unfinished;
+        if (!read || !left) return;
         state.unfinished = null;
         state.selected.clear();
-        for (const path of paths) state.selected.add(path);
-        return importAll(on, paths);
+        for (const project of left) state.selected.add(project.path);
+        return importAll(on, left);
       }),
     );
   };
 
   const retry = (on: Machine, run: Run) => {
     const state = stateOf(on.id);
-    const paths = new Set(run.failures.map((failure) => failure.path));
-    if (run.status === "lost") {
-      for (const path of run.paths.slice(run.done)) paths.add(path);
+    const left = new Map<string, Project>();
+    for (const project of [
+      ...run.failures,
+      ...(run.status === "lost" ? run.projects.slice(run.done) : []),
+      // A complete scan that left one out is the answer; a cut short one is not.
+      ...(run.truncated ? run.missing : []),
+    ]) {
+      left.set(project.path, project);
     }
-    state.unfinished = [...paths];
+    state.unfinished = [...left.values()];
     state.run = null;
     resume(on);
   };
@@ -271,18 +304,44 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     void host.track(scan(on));
   };
 
-  const load = () => {
-    void host.track(
-      Promise.all([
-        host.machines(),
-        client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null),
-      ]).then(([next, granted]) => {
-        machines = next;
-        scopes = granted ? effectiveScopes(granted) : null;
-        look();
-      }),
-    );
+  /** Reads whose answers can arrive out of order: one older than the last taken is dropped. */
+  const newest = <T>(read: () => Promise<T>, take: (value: T) => void) => {
+    let asked = 0;
+    let taken = 0;
+    return () => {
+      const at = ++asked;
+      void host.track(
+        read().then((value) => {
+          if (at <= taken) return;
+          taken = at;
+          take(value);
+        }),
+      );
+    };
   };
+
+  const readMachines = newest(
+    () => host.machines(),
+    (next) => {
+      machines = next;
+      look();
+    },
+  );
+
+  // Apart from the machines: an MC can be slow to describe the session.
+  const readScopes = newest(
+    () => client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null),
+    (granted) => {
+      scopes = granted ? effectiveScopes(granted) : null;
+      // A scan that got in first ticked what this session may not import.
+      for (const state of states.values()) {
+        for (const candidate of state.candidates ?? []) {
+          if (!importable(candidate)) state.selected.delete(candidate.path);
+        }
+      }
+      host.refresh();
+    },
+  );
 
   const machineItem = (on: Machine): SectionItem => ({
     kind: "row",
@@ -316,26 +375,33 @@ export function agentImportSection(host: SectionHost): SettingsSection {
   const runItems = (on: Machine, run: Run): SectionItem[] => {
     const items: SectionItem[] = [];
     if (run.status === "running") {
-      items.push(
-        note(`Importing ${run.done + 1} of ${run.paths.length} from ${on.label}: ${run.title}…`),
-        note("You can leave this page; the import goes on."),
-      );
+      const of = `${run.done + 1} of ${run.projects.length}`;
+      if (on.online) {
+        items.push(
+          note(`Importing ${of} from ${on.label}: ${run.title}…`),
+          note("You can leave this page; the import goes on."),
+        );
+      } else {
+        items.push(note(`Still waiting to hear about ${run.title}, ${of}.`));
+      }
     } else if (run.status === "lost") {
+      const cut = timedOut(run.failures.at(-1)!.reason)
+        ? `${on.label} did not answer in time`
+        : `The connection to ${on.label} dropped`;
       items.push(
         note(
-          `The connection to ${on.label} dropped while importing ${run.title}. HAL-C2 does not know whether that import finished; importing it again adds nothing twice.`,
+          `${cut} while importing ${run.title}. HAL-C2 does not know whether that import finished; importing it again adds nothing twice.`,
           "warning",
         ),
       );
     }
     const words = runSummary(run);
-    if (run.status === "done" && words.length === 0 && run.failures.length === 0) {
+    const short = run.failures.length > 0 || run.missing.length > 0;
+    if (run.status === "done" && words.length === 0 && !short) {
       words.push("There were no sessions to import.");
     }
     items.push(
-      ...words.map((text) =>
-        note(text, run.skipped > 0 || run.failures.length > 0 ? "warning" : "success"),
-      ),
+      ...words.map((text) => note(text, run.skipped > 0 || short ? "warning" : "success")),
     );
     if (run.status === "running") return items;
     if (run.skipped > 0) {
@@ -345,9 +411,21 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     for (const failure of run.failures.slice(0, run.status === "lost" ? -1 : undefined)) {
       items.push(note(`${failure.title}: ${failure.reason}`, "error"));
     }
+    for (const project of run.missing) {
+      items.push(
+        run.truncated
+          ? note(`${project.title}: not found, and the scan stopped at its limit.`, "warning")
+          : note(`${project.title}: not found on ${on.label}.`, "error"),
+      );
+    }
     items.push({ kind: "blank" });
-    if (run.failures.length > 0) items.push(row("retry", "Try again", () => retry(on, run)));
-    items.push(row("rescan", "Scan again", () => scanAgain(on)));
+    // An offline machine keeps the report, with nothing to run against it.
+    const act = (id: string, label: string, run: () => void) =>
+      row(id, label, on.online ? run : undefined);
+    if (run.failures.length > 0 || (run.truncated && run.missing.length > 0)) {
+      items.push(act("retry", "Try again", () => retry(on, run)));
+    }
+    items.push(act("rescan", "Scan again", () => scanAgain(on)));
     return items;
   };
 
@@ -379,7 +457,13 @@ export function agentImportSection(host: SectionHost): SettingsSection {
         row(
           "import",
           count === 0 ? "Select projects to import" : `Import ${plural(count, "project")}`,
-          count === 0 ? undefined : () => start(on, [...state.selected]),
+          count === 0
+            ? undefined
+            : () =>
+                start(
+                  on,
+                  candidates.filter((each) => state.selected.has(each.path)),
+                ),
         ),
         row("all", "Select all", () => {
           for (const each of candidates) if (importable(each)) state.selected.add(each.path);
@@ -431,10 +515,11 @@ export function agentImportSection(host: SectionHost): SettingsSection {
       { kind: "blank" },
     ];
     const state = stateOf(on.id);
-    if (!on.online) {
-      items.push(note(`${on.label} is offline.`, "warning"));
-    } else if (state.run !== null) {
+    if (!on.online) items.push(note(`${on.label} is offline.`, "warning"));
+    if (state.run !== null) {
       items.push(...runItems(on, state.run));
+    } else if (!on.online) {
+      // Nothing else of it is worth showing until it is back.
     } else if (state.scanning) {
       items.push(note(`Looking for Claude Code and Codex projects on ${on.label}…`));
     } else if (state.scanError !== null) {
@@ -467,15 +552,11 @@ export function agentImportSection(host: SectionHost): SettingsSection {
   return {
     id: "agentImport",
     commands,
-    open: load,
-    page,
-    machinesChanged: () => {
-      void host.track(
-        host.machines().then((next) => {
-          machines = next;
-          look();
-        }),
-      );
+    open: () => {
+      readScopes();
+      readMachines();
     },
+    page,
+    machinesChanged: readMachines,
   };
 }
