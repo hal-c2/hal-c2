@@ -26,7 +26,8 @@ defmodule HalC2.Test.StateWait do
     :ok = :sys.install(process, {hook, told, :told})
     deadline = System.monotonic_time(:millisecond) + timeout
     result = look(process, hook, fun, deadline)
-    :sys.remove(process, hook)
+    :ok = :sys.remove(process, hook)
+    drain(hook)
     result
   end
 
@@ -40,5 +41,15 @@ defmodule HalC2.Test.StateWait do
         max(deadline - System.monotonic_time(:millisecond), 0) ->
           raise "#{inspect(process)} never got there; its state: #{inspect(state, limit: 40)}"
       end
+  end
+
+  # What came in after `fun` held. The process sent all of it before it answered the
+  # hook's removal, so nothing is left to come.
+  defp drain(hook) do
+    receive do
+      ^hook -> drain(hook)
+    after
+      0 -> :ok
+    end
   end
 end
