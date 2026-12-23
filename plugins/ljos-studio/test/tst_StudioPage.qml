@@ -6,6 +6,7 @@
 //     -input plugins/ljos-studio/test/tst_StudioPage.qml
 import QtQuick
 import QtTest
+import HalC2.Shell
 import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
@@ -299,6 +300,72 @@ Item {
             verify(!find("studioProblem").visible);
             // The tokens and exports are read from the folder all the same.
             compare(find("studioTokenValues:Colors.primary").text, "#4f46e5");
+        }
+
+        // What of the page lies outside it, has its words cut, or is written over what
+        // is beside it.
+        function cut() {
+            const found = [];
+            const walk = (item, control) => {
+                if (!item.visible)
+                    return;
+                const name = item.objectName || control;
+                const left = item.mapToItem(loader.item, 0, 0).x;
+                if (item.width > 0 && (left < -0.5 || left + item.width > loader.item.width + 0.5))
+                    found.push(name + " from " + Math.round(left) + " to " + Math.round(left + item.width));
+                else if (item.truncated !== undefined && item.text.length > 0 && (item.truncated || item.contentWidth > item.width + 1))
+                    found.push(name + " has " + Math.round(item.width) + " px for \"" + item.text + "\"");
+                const inside = item.clicked !== undefined || item.activated !== undefined ? name || "a control" : control;
+                for (const child of item.children)
+                    walk(child, inside);
+            };
+            walk(loader.item, "");
+            return found;
+        }
+
+        function widths() {
+            const rows = [];
+            for (const scale of [1, 2])
+                for (const width of [360, 420, 480, 640])
+                    rows.push({
+                        tag: width + " px, text x" + scale,
+                        width: width,
+                        scale: scale
+                    });
+            return rows;
+        }
+
+        function cleanup() {
+            Theme.fontScale = 1;
+            loader.width = test.width;
+        }
+
+        // hal-c2/hal-c2#3906: at the width of a phone or a side panel, at the normal and
+        // at twice the text size, nothing of the page is cut at an edge.
+        function test_nothing_is_cut_in_a_narrow_window_data() {
+            return widths();
+        }
+
+        function test_nothing_is_cut_in_a_narrow_window(data) {
+            loader.width = data.width;
+            Theme.fontScale = data.scale;
+            for (const environments of [["local"], ["local", "a-machine-elsewhere"]]) {
+                plugin.environments = environments;
+                for (const installed of [true, false]) {
+                    plugin.installed = installed;
+                    load();
+                    tryVerify(() => cut().length === 0, 1000, cut().join("; "));
+                }
+            }
+        }
+
+        // With room beside it, the title keeps its controls on its line, and the deck its own.
+        function test_a_wide_page_keeps_the_controls_on_one_line() {
+            const button = find("studioRefresh");
+            compare(Math.round(button.mapToItem(loader.item, button.width, 0).x), loader.item.width - 16);
+            compare(button.mapToItem(loader.item, 0, 0).y, find("studioProject").mapToItem(loader.item, 0, 0).y);
+            compare(find("studioHandPins").text, "Hand the open pin to an agent");
+            verify(find("studioExportDeck").mapToItem(loader.item, 0, 0).y < find("studioDeckEntry").mapToItem(loader.item, 0, find("studioDeckEntry").height).y);
         }
     }
 }

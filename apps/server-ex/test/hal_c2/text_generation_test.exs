@@ -2,7 +2,10 @@ defmodule HalC2.TextGenerationTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Settings, TextGeneration}
+  alias HalC2.Test.Env, as: TestEnv
+  alias HalC2.Test.Loaderless
   alias HalC2.TextGeneration.{Prompts, Style}
+  import HalC2.Subprocess.Priority, only: [binary_hint: 1]
 
   @moduletag :tmp_dir
   @fake Path.expand("../support/fake_text_cli.py", __DIR__)
@@ -90,6 +93,61 @@ defmodule HalC2.TextGenerationTest do
   end
 
   defp after_flag(argv, flag), do: Enum.at(argv, Enum.find_index(argv, &(&1 == flag)) + 1)
+
+  # The writer runs `claude` behind `env -u` in an MC started from a Claude Code session,
+  # and says the same as without (hal-c2/hal-c2#3840).
+  for {from, inside?} <- [{"on its own", false}, {"from a Claude Code session", true}] do
+    describe "a Claude writer, the MC started #{from}," do
+      setup do
+        if unquote(inside?),
+          do: TestEnv.put_system("CLAUDECODE", "1"),
+          else: TestEnv.delete_system("CLAUDECODE")
+      end
+
+      @tag skip: Loaderless.unavailable()
+      test "that cannot be exec'd says where to fix it", %{repo: repo, tmp_dir: dir} do
+        claude = Loaderless.copy(Path.join(dir, "claude"))
+        assert title_failure(repo, claude) =~ "Claude could not start: #{binary_hint("Claude")}"
+      end
+
+      test "that exits with a status of its own says what it printed", %{repo: repo, tmp_dir: dir} do
+        claude = Path.join(dir, "claude")
+
+        for status <- [125, 126, 127] do
+          File.write!(claude, "#!/bin/sh\ncat >/dev/null\nexit #{status}\n")
+          File.chmod!(claude, 0o755)
+          assert title_failure(repo, claude) =~ "Claude CLI command failed with code #{status}."
+
+          File.write!(
+            claude,
+            "#!/bin/sh\ncat >/dev/null\necho its own words >&2\nexit #{status}\n"
+          )
+
+          assert title_failure(repo, claude) =~ "Claude CLI command failed: its own words"
+        end
+      end
+
+      test "gets its prompt and none of the session's variables", %{repo: repo, log: log} do
+        install([:claude])
+        assert {:ok, %{"title" => _}} = TextGeneration.thread_title(repo, "Fix the login page")
+        assert [%{"prompt" => prompt} = call] = calls(log)
+        assert prompt =~ "Fix the login page"
+        assert call["claudecode"] == nil
+      end
+    end
+  end
+
+  defp title_failure(repo, claude) do
+    install([])
+    Application.put_env(:hal_c2, :text_claude_command, claude)
+
+    settings!(%{
+      "textGenerationModelSelection" => %{"instanceId" => "claudeAgent", "model" => "x"}
+    })
+
+    assert {:error, message} = TextGeneration.thread_title(repo, "Fix it")
+    message
+  end
 
   describe "model routing" do
     test "commits use the source control writer and titles the text generation model", %{
@@ -503,6 +561,48 @@ defmodule HalC2.TextGenerationTest do
       assert [%{"argv" => argv}] = calls(log)
       assert "mcp_servers.instance.enabled=false" in argv
       refute "mcp_servers.ambient.enabled=false" in argv
+    end
+
+    test "a Codex with MCP servers in its launch arguments runs with every server off",
+         %{repo: repo, log: log} do
+      install([:codex])
+      System.put_env("FAKE_CODEX_MCP", ~s([{"name":"docs"},{"name":"my.server"},{"name":"a b"}]))
+      System.put_env("FAKE_CODEX_MCP_CHECK", ~s(["docs","my.server","a b"]))
+
+      on_exit(fn ->
+        System.delete_env("FAKE_CODEX_MCP")
+        System.delete_env("FAKE_CODEX_MCP_CHECK")
+      end)
+
+      # A table, a server of its own, one that turns a configured server on, and the flag
+      # `codex mcp` refuses.
+      for args <- [
+            ~s(-c 'mcp_servers={"my.server"={command="echo",enabled=true}}'),
+            ~s(-c 'mcp_servers.search.command="npx"' -c mcp_servers.search.enabled=true),
+            ~s(--config=mcp_servers.docs.enabled=true),
+            ~s(--strict-config)
+          ] do
+        settings!(%{
+          "textGenerationModelSelection" => %{"instanceId" => "codex", "model" => "gpt-text"},
+          "providers" => %{"codex" => %{"launchArgs" => args}}
+        })
+
+        assert {:ok, %{"title" => "codex title"}} = TextGeneration.thread_title(repo, "Fix it")
+        # It ran in the instance's own home, not the scratch one of a failed listing.
+        refute Map.has_key?(List.last(calls(log))["codexFiles"], "config.toml")
+      end
+    end
+
+    test "Codex exec takes the overrides, the local provider and the profile alone" do
+      args = &HalC2.Codex.Provider.exec_args(OptionParser.split(&1))
+
+      assert args.("--listen stdio:// --oss --local-provider ollama --profile local") ==
+               ~w(--oss --local-provider ollama --profile local)
+
+      assert args.("--local-provider=ollama -p local --analytics-default-enabled -p=x") ==
+               ~w(--local-provider=ollama -p local -p=x)
+
+      assert args.("--profile --oss -c a=b --strict-config") == ~w(--oss -c a=b --strict-config)
     end
 
     test "a connected ChatGPT account whose MCP servers cannot be listed keeps its own login",

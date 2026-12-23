@@ -5,6 +5,58 @@ defmodule HalC2.WebAddressTest do
 
   defp up(ip), do: {"if", [flags: [:up, :running], addr: ip]}
 
+  describe "an address a link can be built on" do
+    test "is http or https with a host, and a port and trailing slash if any" do
+      for url <- [
+            "http://box",
+            "http://box:3780/",
+            "HTTPS://Box.Tail5e3a.TS.net",
+            "http://192.168.1.20:3780",
+            "http://[::1]:3780",
+            "https://[fd7a:115c::1]/"
+          ] do
+        assert Web.link_base?(url), url
+        assert Web.link_base?(url, path: :root), url
+      end
+    end
+
+    test "is nothing a link cannot be built on" do
+      for url <- [
+            "",
+            "box",
+            "box:3780",
+            "//box:3780",
+            "ftp://box",
+            "ws://box:3780",
+            "http://",
+            "http://:3780",
+            "http://box:0",
+            "http://box:70000",
+            "http://box:",
+            "http://ana@box",
+            "http://ana:secret@box",
+            "http://box/?",
+            "http://box?a=1",
+            "http://box/#",
+            "http://box#top",
+            " http://box",
+            "http://box:3780 ",
+            "http://my box",
+            <<"http://", 0xFF>>
+          ] do
+        refute Web.link_base?(url), inspect(url)
+        refute Web.link_base?(url, path: :root), inspect(url)
+      end
+    end
+
+    test "may have a path unless only the scheme, host and port are kept" do
+      for url <- ["http://box/hal-c2", "http://box:3780//", "http://box/%2F"] do
+        assert Web.link_base?(url), url
+        refute Web.link_base?(url, path: :root), url
+      end
+    end
+  end
+
   describe "the network address of an MC listening on every interface" do
     test "a home or office network comes before the rest of the private ranges, and those before anything else" do
       assert Web.network_ip({:ok, [up({100, 64, 0, 1}), up({192, 168, 1, 20})]}) == "192.168.1.20"

@@ -372,6 +372,20 @@ Feature: Scheduled tasks
     And a client can save a new task "b"
 
   @mc
+  Scenario: Tasks run on while their file cannot be written, and are saved once it can be
+    Given task "a" exists
+    And the file of saved tasks cannot be written
+    When task "a" runs on its schedule
+    Then task "a" says the saved tasks could not be written
+    When a client saves a new task "b", pauses task "a" and deletes task "a"
+    Then each is refused, saying the saved tasks could not be written
+    And task "a" is the only task, still on
+    When the file of saved tasks can be written again
+    And the MC checks its schedule
+    Then task "a" is saved with its run and says nothing is wrong
+    And a client can save a new task "b"
+
+  @mc
   Scenario: Tasks survive a restart
     Given task "a" exists
     When the MC restarts

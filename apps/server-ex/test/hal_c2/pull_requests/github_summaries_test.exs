@@ -157,6 +157,59 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
            ]
   end
 
+  # What a summary says of its checks when the head's rollup is `state` over `runs`, each
+  # `{status, conclusion}`.
+  defp checks_read(dir, state, runs) do
+    host = "ghes-running-#{System.unique_integer([:positive])}.test"
+
+    contexts =
+      for {{status, conclusion}, index} <- Enum.with_index(runs) do
+        %{
+          "__typename" => "CheckRun",
+          "name" => "ci/#{index}",
+          "status" => status,
+          "conclusion" => conclusion,
+          "startedAt" => "2030-01-01T00:00:00Z",
+          "completedAt" => if(conclusion, do: "2030-01-01T00:01:00Z"),
+          "detailsUrl" => "https://ghes.test/acme/app/actions/runs/#{index}",
+          "checkSuite" => %{"workflowRun" => nil}
+        }
+      end
+
+    rollup = %{"state" => state, "contexts" => %{"nodes" => contexts}}
+
+    node =
+      pr_node(%{"commits" => %{"nodes" => [%{"commit" => %{"statusCheckRollup" => rollup}}]}})
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{"acme/app#12" => node}
+      }
+    ])
+
+    %{{"acme/app", 12} => summary} =
+      GitHub.summaries(%{cwd: dir, host: host}, [{"acme/app", 12}])
+
+    {summary["checksState"], summary["checksRunning"]}
+  end
+
+  test "the summary says when a check still runs beside a failed one", %{dir: dir} do
+    failed = {"COMPLETED", "FAILURE"}
+
+    assert checks_read(dir, "FAILURE", [failed, {"IN_PROGRESS", nil}]) == {"failing", true}
+    assert checks_read(dir, "FAILURE", [failed, {"COMPLETED", "SUCCESS"}]) == {"failing", nil}
+  end
+
+  test "a job held for a deployment's approval is not one still running", %{dir: dir} do
+    held = {"WAITING", nil}
+
+    assert checks_read(dir, "PENDING", [held, {"COMPLETED", "SUCCESS"}]) == {"pending", false}
+    assert checks_read(dir, "PENDING", [held, {"QUEUED", nil}]) == {"pending", nil}
+  end
+
   test "a host with no merge queue in its schema is read again without the queue fields",
        %{dir: dir} do
     host = "ghes-old-#{System.unique_integer([:positive])}.test"

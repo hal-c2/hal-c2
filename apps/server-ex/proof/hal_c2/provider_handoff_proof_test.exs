@@ -3,6 +3,9 @@ defmodule HalC2.ProviderHandoffProofTest do
   # conversation, through every interleaving of prompts, confirmations, usage reports,
   # failed runs and crashed runtimes, with one prompt or confirmation lost on the way.
   # prop/hal_c2/provider_handoff_prop_test.exs runs the code itself.
+  # No run here is a `/clear` or is rewound: where a rewind past a `/clear` leaves each
+  # provider's place is decided inside the stream, from what it recorded, and
+  # prop/hal_c2/handoff_legacy_prop_test.exs checks it.
   #
   # Each part of the design is a switch in the model, and turning one off finds the
   # flaw it closes (the searches take about a second each):
@@ -81,6 +84,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
+        "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.latest_run?/2" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.TurnWriter.started/1" =>
         "the provider turn a run starts; resume and restart write it with the run",

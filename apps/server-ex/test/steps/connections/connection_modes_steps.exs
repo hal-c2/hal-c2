@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.TailnetFront
 
   @tailnet_name "box.tail5e3a.ts.net"
 
@@ -54,7 +55,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
   end
 
   step "clients on the LAN can pair with it", context do
-    assert [link, _expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [context.lan_base])
+    assert [link] = Mc.run_task(Mix.Tasks.HalC2.Pair, [context.lan_base])
     token = token_after(link, "#{context.lan_base}/pair#token=")
 
     assert {200, %{"access_token" => access}} = Mc.pair_http(context.lan_base, token)
@@ -234,20 +235,9 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
 
   # Points `tailscale` at the fake with this machine on a tailnet and `serve` mappings.
   defp on_tailnet(context, serve \\ %{}) do
-    state = Path.join(Mc.tmp_dir(context.mc, "tailscale"), "state.json")
-
-    File.write!(
-      state,
-      JSON.encode!(%{
-        "self" => %{"DNSName" => @tailnet_name <> ".", "TailscaleIPs" => ["100.64.0.7"]},
-        "peers" => %{},
-        "serve" => serve
-      })
-    )
-
-    Application.put_env(:hal_c2, :tailscale_command, HalC2.Test.FakeTailscale.command(state))
-
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :tailscale_command) end)
+    machine = %{"TailscaleIPs" => ["100.64.0.7"]}
+    dir = Mc.tmp_dir(context.mc, "tailscale")
+    state = TailnetFront.join(dir, @tailnet_name, %{"self" => machine, "serve" => serve})
     Map.put(context, :tailscale_state, state)
   end
 

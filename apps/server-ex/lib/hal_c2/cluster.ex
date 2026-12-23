@@ -223,10 +223,12 @@ defmodule HalC2.Cluster do
   minutes. Its token, its id and this MC's fingerprint are in the fragment, which a
   browser never sends, so opening the link leaves them in no server's or proxy's log.
   Its address comes from `HalC2.Web.address/1`, so LAN, Tailscale and explicit `baseUrl`
-  invites all use the same authenticated, encrypted join protocol.
+  invites all use the same authenticated, encrypted join protocol. A `baseUrl` no link
+  can be built on is `{:error, :invalid_address}`, and no invite is made.
   """
   def invite(input \\ %{}) do
-    with {:ok, %{"address" => base, "localOnly" => local_only}} <- HalC2.Web.address(input),
+    with :ok <- check_invite_address(input["baseUrl"]),
+         {:ok, %{"address" => base, "localOnly" => local_only}} <- HalC2.Web.address(input),
          {:ok, %{"id" => id, "credential" => token, "expiresAt" => expires}} <-
            HalC2.Auth.create_cluster_invite() do
       fingerprint = GenServer.call(__MODULE__, :fingerprint)
@@ -238,6 +240,16 @@ defmodule HalC2.Cluster do
          "localOnly" => local_only
        }}
     end
+  end
+
+  # The joining machine keeps only the scheme, host and port of the link.
+  # "" names no address, as for `HalC2.Web.address/1`.
+  defp check_invite_address(base) when base in [nil, ""], do: :ok
+
+  defp check_invite_address(base) do
+    if is_binary(base) and HalC2.Web.link_base?(base, path: :root),
+      do: :ok,
+      else: {:error, :invalid_address}
   end
 
   @doc """
@@ -282,6 +294,11 @@ defmodule HalC2.Cluster do
 
   def describe(:link_invalid), do: "The pairing link was used already or has expired."
   def describe(:invalid_link), do: "That is not a pairing link."
+
+  def describe(:invalid_address),
+    do:
+      "The invite's address must be http or https with a host, a port from 1 to 65535 if any, " <>
+        "and no user name, spaces, path, query or #, such as http://192.168.1.20:3780."
 
   def describe(:conflicting_link),
     do: "That link holds two different invites; copy it again from the other machine."

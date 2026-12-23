@@ -86,4 +86,28 @@ defmodule HalC2.Prop.PatchGenerators do
       entity -> Map.put(models, key, entity)
     end
   end
+
+  @doc """
+  A JSON object no patch ever is, of every shape there is: one part of a patch with
+  another type's value or a part no patch has, beside any whole ones.
+  """
+  def damaged_patch do
+    let {{part, value}, rest} <- {damaged_part(), Generators.patch()} do
+      Map.put(rest, part, value)
+    end
+  end
+
+  defp damaged_part do
+    not_text = oneof([nil, true, 7, 1.5, [], ["x"], %{}])
+
+    oneof([
+      {"s", oneof([false, 7, "text", ["x"]])},
+      {"a", oneof([nil, true, 7, "text", ["x"]])},
+      {"a", let({field, value} <- {Generators.field(), not_text}, do: %{field => value})},
+      {"u", oneof([nil, true, 7, "text", %{"text" => true}])},
+      {"u", let(value <- not_text, do: ["text", value])},
+      {oneof(["d", "q"]), oneof([nil, false, 1, "true", %{}])},
+      {oneof(["", "x", "S", "text"]), Generators.json_value()}
+    ])
+  end
 end

@@ -62,6 +62,8 @@
 #   docs/internals/providers.md (OpenCode server per thread, full-access replies once)
 #   apps/server-ex/lib/hal_c2/acp.ex (opencode acp, models split into subProvider)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex, apps/server-ex/lib/hal_c2/acp/opencode.ex (rewind, fork)
+#   https://github.com/hal-c2/hal-c2/issues/3914 (OpenCode 2; its source: anomalyco/opencode v2.4.5,
+#   packages/cli/src/commands/commands.ts, packages/cli/src/acp/service.ts)
 #   apps/server/src/provider/Layers/OpenCodeProvider.ts, apps/server/src/provider/Drivers/OpenCodeDriver.ts
 #   apps/server/src/provider/opencodeRuntime.ts, apps/server/src/provider/OpenCodeServerOwner.ts
 #   apps/server/src/orchestration-v2/Adapters/OpenCodeAdapterV2.ts
@@ -552,6 +554,39 @@ Feature: OpenCode
     When the user reverts to the end of the first turn
     Then OpenCode's session is rewound to that point
 
+  # hal-c2#3914: OpenCode 2's `opencode acp` has no server beside it and refuses to start when
+  # asked for one, so no thread could start on it.
+  @priority-high
+  Scenario: A thread on OpenCode 2 goes on in its session after the MC restarts
+    Given a thread on OpenCode 2 with three turns
+    When the MC restarts
+    Then the thread's next message goes on in the same OpenCode session
+
+  # OpenCode 2 cannot cut a session at a message.
+  @priority-high
+  Scenario: Reverting a thread on OpenCode 2 starts a new session with the turns kept
+    Given a thread on OpenCode 2 with three turns
+    When the user reverts to the end of the first turn
+    Then the thread's next message starts a new OpenCode session that is told only the first turn
+
+  Scenario: Forking a thread on OpenCode 2 from its latest turn forks OpenCode's session
+    Given a thread on OpenCode 2 with three turns
+    When the user forks from the latest turn
+    Then the new thread continues in a copy of the whole OpenCode session
+
+  Scenario: Forking a thread on OpenCode 2 from an earlier turn starts from the thread's history
+    Given a thread on OpenCode 2 with three turns
+    When the user forks from the second turn
+    Then the new thread starts a new OpenCode session that is told only the first two turns
+    And the new thread's timeline shows that it was handed the history
+
+  @priority-high
+  Scenario: A thread begun on OpenCode 1 goes on in its session after an update to OpenCode 2
+    Given an OpenCode thread with three turns
+    And OpenCode is updated to version 2
+    When the MC restarts
+    Then the thread's next message goes on in the same OpenCode session
+
   Scenario: OpenCode Go limits are shown for a local OpenCode
     Given OpenCode is signed in to OpenCode Go and runs locally
     When the user opens the limits view
@@ -660,14 +695,16 @@ Feature: OpenCode
     Then OpenCode is reported as a known broken version for this HAL-C2 release
     And the user is told to use OpenCode 1.14.19 or newer
 
-  @backlog @priority-low
+  # #3914: threads run on OpenCode 2, so it is not reported as broken and nobody is told to downgrade.
+  @dropped @priority-low
   Scenario: An OpenCode 2 or later is flagged as known broken with 1.14.19 to downgrade to
     Given OpenCode 2.0.3 is installed
     When the MC checks its providers
     Then OpenCode is reported as a known broken version for this HAL-C2 release
     And the user is told to downgrade to OpenCode 1.14.19
 
-  @backlog @shared @priority-low
+  # #3914: OpenCode 2 is supported, so there is no downgrade notice to show before the error.
+  @dropped @shared @priority-low
   Scenario: A broken OpenCode version's notice is shown even when OpenCode also reports an error
     Given OpenCode 2.0.3 is installed and its inventory times out
     When the user opens the provider settings

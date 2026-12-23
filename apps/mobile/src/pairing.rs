@@ -395,6 +395,23 @@ pub fn load(path: &std::path::Path) -> Option<Environment> {
     (host && !environment.token.is_empty()).then_some(environment)
 }
 
+/// [`save`], but never in the place of a session with another MC, nor of a
+/// file that cannot be read as one.
+pub fn save_unless_paired(path: &std::path::Path, environment: &Environment) -> Result<(), String> {
+    let file = path.display();
+    match path.try_exists() {
+        Ok(false) => {}
+        Ok(true) if load(path).is_some_and(|kept| kept.origin == environment.origin) => {}
+        Ok(true) => return Err(format!("{file} holds another pairing")),
+        Err(e) => return Err(format!("{file}: {e}")),
+    }
+    if save(path, environment) {
+        Ok(())
+    } else {
+        Err(format!("{file} was not written"))
+    }
+}
+
 /// Writes `environment` as the session the device keeps, in the place of
 /// the one it kept; false, with that one still there, when it cannot.
 /// The token is the session: nobody else on the device reads it.
@@ -1113,6 +1130,27 @@ mod tests {
         assert_eq!(load(&path), Some(environment("env-1")));
         std::fs::write(&path, "{}").unwrap();
         assert!(load(&path).is_none());
+    }
+
+    #[test]
+    fn a_pairing_with_another_mc_is_never_replaced_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairing.json");
+        let own = Environment {
+            origin: "http://audit.invalid".into(),
+            ..environment("env-audit")
+        };
+        // A home of its own, the first time and again.
+        assert_eq!(save_unless_paired(&path, &own), Ok(()));
+        assert_eq!(save_unless_paired(&path, &own), Ok(()));
+        assert_eq!(load(&path), Some(own.clone()));
+        // The user's.
+        assert!(save(&path, &environment("env-1")));
+        assert!(save_unless_paired(&path, &own).is_err());
+        assert_eq!(load(&path), Some(environment("env-1")));
+        std::fs::write(&path, "{}").unwrap();
+        assert!(save_unless_paired(&path, &own).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
     }
 
     #[test]

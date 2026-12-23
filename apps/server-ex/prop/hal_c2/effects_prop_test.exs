@@ -5,6 +5,10 @@ defmodule HalC2.EffectsPropTest do
   one settles, and a worker that starts over work a lost server process left
   behind cancels what was tied to its provider processes — with the reason
   recorded, its tries untouched — and runs what is safe to repeat again.
+
+  What an effect notes of how far it got (`Effects.note/2`) is its own: its later
+  tries find it, the last note winning, over restarts too, and an effect that gave up
+  with one is unfinished until it is finished, cancelled or run again by a boot.
   """
 
   use ExUnit.Case, async: false
@@ -18,7 +22,7 @@ defmodule HalC2.EffectsPropTest do
   @bound ~w(provider-turn.start provider-turn.interrupt provider-turn.steer
             provider-turn.restart runtime-request.respond)
   @safe ~w(provider-runtime.continue provider-session.detach provider-thread.rollback
-           checkpoint.capture terminal.cleanup attachment.cleanup thread-title.generate)
+           checkpoint.capture terminal.cleanup attachment.cleanup device.cleanup thread-title.generate)
   @process_ended "Cancelled because the server process ended before the effect completed."
 
   # The effects hook: what ran, in the order it ran.
@@ -371,7 +375,8 @@ defmodule HalC2.EffectsPropTest do
   def hang(test, :execute, %{"type" => "provider-turn.interrupt"} = record) do
     if record["attempts"] <= hangs(record["args"]["hangs"]) do
       send(test, {:hung, record["id"], record["attempts"]})
-      Process.sleep(:infinity)
+      # Longer than any case: the time limit the test fires, or the restart, ends it.
+      Process.sleep(60_000)
     end
 
     :ok
@@ -436,7 +441,12 @@ defmodule HalC2.EffectsPropTest do
   defp drive(ref, hangs, limits) do
     receive do
       {:hung, id, attempt} when hangs == :restart ->
-        receive do: ({:timer, _, {:attempt_timeout, ^id, ^attempt}, _} -> :ok)
+        receive do
+          {:timer, _, {:attempt_timeout, ^id, ^attempt}, _} -> :ok
+        after
+          30_000 -> raise "the try that hangs has no time limit"
+        end
+
         sup = Process.get({HalC2.Prop, :services})
         :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
         {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
@@ -447,6 +457,8 @@ defmodule HalC2.EffectsPropTest do
           {:timer, ms, {:attempt_timeout, ^id, ^attempt} = message, worker} ->
             send(worker, message)
             drive(ref, hangs, [ms | limits])
+        after
+          30_000 -> raise "the try that hangs has no time limit"
         end
 
       {:stopped, ^ref, result} ->
@@ -475,6 +487,299 @@ defmodule HalC2.EffectsPropTest do
       {:executed, ^id} -> true
     after
       0 -> false
+    end
+  end
+
+  # Effects that note how far they got (#3738). Every try runs held, and the case says
+  # what it does: note something, fail, or end. The model is each thread's effects in the
+  # order they were recorded; the first that is `:live` is the one running. After every
+  # step the worker and its rows agree with it: who is unfinished, with which note, and
+  # how the rest settled. Each try must see its own effect's last note, or none, and
+  # `"interrupted"` exactly when a restart queued it again.
+  property "what an effect notes is its own, and says who is unfinished, over restarts",
+    numtests: HalC2.Prop.numtests(60) do
+    forall ops <- list(noting_op()) do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            _home = services()
+            HalC2.Prop.put_env(:effects_hook, {__MODULE__, :play, [self()]})
+            HalC2.Prop.put_env(:effects_timer, {__MODULE__, :clock, [self()]})
+
+            model =
+              Enum.reduce(ops, %{"t1" => [], "t2" => []}, fn op, model ->
+                op |> noting(model) |> agreed!(op)
+              end)
+
+            # What still runs ends, and nothing else ever ran.
+            model = Enum.reduce(@threads, model, &agreed!(ended(&2, &1), {:end_all, &1}))
+            :ok = Effects.drain(nil, 30_000)
+            quiet = not_running?()
+            HalC2.Prop.stop_services()
+
+            quiet
+            |> when_fail(IO.puts("an effect ran that should not have: #{inspect(model)}"))
+            |> aggregate(Enum.map(ops, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+          end,
+          fn -> %{ops: ops} end
+        )
+      end
+    end
+  end
+
+  defp noting_op do
+    thread = oneof(Enum.map(@threads, &exactly/1))
+
+    # One that ends done, one that ends refused, one tied to its provider process.
+    type =
+      oneof(Enum.map(~w(terminal.cleanup unknown.kind provider-turn.start), &exactly/1))
+
+    frequency([
+      {4, {:enqueue, thread, type}},
+      {5, {:note, thread, integer(1, 9)}},
+      {2, {:fail, thread}},
+      {4, {:give_up, thread}},
+      {2, {:end, thread}},
+      {1, {:finish, thread, integer(0, 3)}},
+      {1, {:cancel, thread}},
+      {3, exactly(:restart)}
+    ])
+  end
+
+  @doc false
+  def play(test, :execute, record) do
+    send(test, {:playing, record["threadId"], record, self()})
+    played(test, record["id"])
+  end
+
+  defp played(test, id) do
+    receive do
+      {:note, progress} ->
+        :ok = Effects.note(id, progress)
+        send(test, {:noted, id})
+        played(test, id)
+
+      :fail ->
+        raise "it broke"
+
+      :end ->
+        :ok
+    after
+      60_000 -> raise "nobody said what the effect does"
+    end
+  end
+
+  defp noting({:enqueue, thread, type}, model) do
+    {:ok, id} = Effects.enqueue(thread, type, %{"runId" => "run-x"})
+
+    effect = %{
+      id: id,
+      type: type,
+      status: :live,
+      attempts: 0,
+      note: nil,
+      interrupted: nil,
+      pid: nil
+    }
+
+    model |> Map.update!(thread, &(&1 ++ [effect])) |> runs(thread)
+  end
+
+  defp noting({:note, thread, step}, model) do
+    with_running(model, thread, fn %{id: id} = effect ->
+      send(effect.pid, {:note, %{"step" => step}})
+      receive do: ({:noted, ^id} -> :ok), after: (10_000 -> raise("the note was not taken"))
+      %{effect | note: %{"step" => step}}
+    end)
+  end
+
+  defp noting({:fail, thread}, model), do: failed(model, thread)
+
+  defp noting({:give_up, thread}, model) do
+    case running(model[thread]) do
+      nil -> model
+      %{id: id} -> give_up(model, thread, id)
+    end
+  end
+
+  defp noting({:end, thread}, model) do
+    model
+    |> with_running(thread, fn effect ->
+      send(effect.pid, :end)
+      # A refusal is settled: nothing of it is left to do, whatever it noted.
+      if effect.type == "unknown.kind",
+        do: %{effect | status: :failed, note: nil, pid: nil},
+        else: %{effect | status: :done, pid: nil}
+    end)
+    |> runs(thread)
+  end
+
+  defp noting({:finish, thread, index}, model) do
+    case Enum.at(unfinished(model[thread]), index) do
+      nil ->
+        model
+
+      effect ->
+        :ok = Effects.finished(effect.id)
+        update(model, thread, effect.id, &%{&1 | status: :done})
+    end
+  end
+
+  defp noting({:cancel, thread}, model) do
+    :ok = Effects.cancel_thread(thread)
+
+    Map.update!(model, thread, fn effects ->
+      left = unfinished(effects)
+
+      for effect <- effects,
+          do:
+            if(effect.status == :live or effect in left,
+              do: %{effect | status: :cancelled, pid: nil},
+              else: effect
+            )
+    end)
+  end
+
+  # What waited, ran or was unfinished runs again in its order; what was tied to the
+  # provider's process is cancelled.
+  defp noting(:restart, model) do
+    HalC2.Prop.restart_service(Effects)
+
+    Enum.reduce(@threads, model, fn thread, model ->
+      model
+      |> Map.update!(thread, fn effects ->
+        left = unfinished(effects)
+
+        for effect <- effects do
+          cond do
+            effect.status != :live and effect not in left -> effect
+            effect.type in @bound -> %{effect | status: :ended, pid: nil}
+            true -> %{effect | status: :live, interrupted: true, pid: nil}
+          end
+        end
+      end)
+      |> runs(thread)
+    end)
+  end
+
+  defp give_up(model, thread, id) do
+    model = failed(model, thread)
+
+    case Enum.find(model[thread], &(&1.id == id)) do
+      %{status: :live} -> give_up(model, thread, id)
+      _ -> model
+    end
+  end
+
+  # The running try breaks: it is tried again at once, five times in all, or it failed.
+  defp failed(model, thread) do
+    model
+    |> with_running(thread, fn effect ->
+      send(effect.pid, :fail)
+      %{effect | status: if(effect.attempts < 5, do: :live, else: :failed), pid: nil}
+    end)
+    |> runs(thread)
+  end
+
+  defp ended(model, thread) do
+    case running(model[thread]) do
+      nil -> model
+      _ -> {:end, thread} |> noting(model) |> ended(thread)
+    end
+  end
+
+  # The thread's first live effect starts, unless it runs already: its try sees what the
+  # model says it does.
+  defp runs(model, thread) do
+    case running(model[thread]) do
+      %{pid: nil, id: id} = effect ->
+        {record, pid} =
+          receive do
+            {:playing, ^thread, record, pid} -> {record, pid}
+          after
+            10_000 -> raise "#{inspect(effect)} never ran"
+          end
+
+        effect = %{effect | attempts: effect.attempts + 1, pid: pid}
+
+        same!(
+          "the try",
+          {record["id"], record["attempts"], record["progress"], record["interrupted"]},
+          {id, effect.attempts, effect.note, effect.interrupted}
+        )
+
+        update(model, thread, id, fn _ -> effect end)
+
+      nil ->
+        # What ran last has settled.
+        :ok = Effects.drain(thread, 30_000)
+        model
+
+      _ ->
+        model
+    end
+  end
+
+  defp running(effects), do: Enum.find(effects, &(&1.status == :live))
+  defp unfinished(effects), do: Enum.filter(effects, &(&1.status == :failed and &1.note != nil))
+
+  defp with_running(model, thread, fun) do
+    case running(model[thread]) do
+      nil -> model
+      effect -> update(model, thread, effect.id, fn _ -> fun.(effect) end)
+    end
+  end
+
+  defp update(model, thread, id, fun),
+    do:
+      Map.update!(model, thread, fn effects ->
+        Enum.map(effects, &if(&1.id == id, do: fun.(&1), else: &1))
+      end)
+
+  defp agreed!(model, op) do
+    for thread <- @threads do
+      effects = model[thread]
+
+      same!(
+        "#{thread} unfinished after #{inspect(op)}",
+        for(record <- Effects.unfinished(thread), do: {record["id"], record["progress"]}),
+        for(effect <- unfinished(effects), do: {effect.id, effect.note})
+      )
+
+      same!(
+        "#{thread} recorded after #{inspect(op)}",
+        for(record <- Effects.effects(thread), do: recorded(record)),
+        for(%{status: status} = effect <- effects, status != :done, do: recorded(effect))
+      )
+    end
+
+    model
+  end
+
+  # How an effect's row and the model's effect both read.
+  defp recorded(%{"id" => id, "status" => status} = row) do
+    status =
+      case status do
+        "cancelled" -> if row["error"] == @process_ended, do: :ended, else: :cancelled
+        "failed" -> :failed
+        _ -> :live
+      end
+
+    {id, status, row["attempts"], row["progress"]}
+  end
+
+  defp recorded(effect), do: {effect.id, effect.status, effect.attempts, effect.note}
+
+  defp same!(_what, same, same), do: :ok
+
+  defp same!(what, seen, want),
+    do: raise("#{what}: #{inspect(seen)}, where the model has #{inspect(want)}")
+
+  defp not_running? do
+    receive do
+      {:playing, _, _, _} -> false
+    after
+      0 -> true
     end
   end
 

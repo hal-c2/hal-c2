@@ -2,7 +2,10 @@ defmodule HalC2.DelegationFollowUpPropTest do
   @moduledoc """
   A state machine over a follow-up (`Delegation.follow_up/5`): a caller with a turn
   running sends its finished subagent more work, and that message is a task of its own
-  (upstream #17696). Its send lands at once, is still on its way, or is refused; the
+  (upstream #17696), as is one sent from a shell, outside any thread, with the caller's
+  turn running or over (upstream #33446). Its send lands at once, is still on its way, or
+  is refused; behind a turn the user started on the child its run is queued, until it
+  starts, the user cancels it, or it is promoted into that turn (upstream #21487); the
   run it starts and the wakes after it start and end, with an answer or without a word;
   the child's runs leave background commands running and delegate tasks of their own,
   whose ends wake the child (upstream #34958, #36411); the caller cancels the
@@ -11,8 +14,9 @@ defmodule HalC2.DelegationFollowUpPropTest do
   follow-up to a finished one settles.
 
   The child's runs are written to its stream as the turn writer leaves them, with no
-  provider behind them; the caller's turn keeps running, so the result message waits
-  in its queue. After each command the test reads both tasks back and checks:
+  provider behind them; the caller has a turn running after the send, so the result
+  message waits in its queue. After each command the test reads both tasks back and
+  checks:
 
   - the first task is never touched again;
   - the follow-up, its node and its turn item agree on how it ended, and once settled
@@ -22,14 +26,17 @@ defmodule HalC2.DelegationFollowUpPropTest do
     background command or a delegate of its own still running, or a delegate's result
     still to reach it;
   - settled by the child, it ended as and when the child's last run did, with the last
-    answer of the runs since its message, never the first task's answer;
+    answer of the runs since its message, never the first task's answer nor that of the
+    user's turn before it; one the user cancelled in the queue ended cancelled;
   - a check for a quiet child, a run's end, or a restart settles it once the child is
     quiet and its run is in;
   - one that could not be sent fails with why, and one the MC stopped before sending
     fails at boot; neither waits on the child;
   - cancelling it while it is open cancels it, disposes of its delivery and leaves the
-    child nothing active, whatever the child holds; cancelling one that ended is
-    refused and changes nothing;
+    child nothing active, whatever the child holds, but for one still queued (or
+    cancelled there), whose cancel leaves the user's turn alone; cancelling one that
+    ended is refused and changes nothing;
+  - the child's runs are where the commands left them: none is stopped besides;
   - the caller gets at most one result.
   """
 
@@ -51,7 +58,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
   @owed_types ~w(command_execution subagent)
 
   property "a follow-up to a finished subagent settles once, after its own run, when the child is quiet",
-    numtests: HalC2.Prop.numtests(100),
+    numtests: HalC2.Prop.numtests(200),
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -86,11 +93,14 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
   # sent: nil until the follow-up is sent; :in_flight while its message has not
   # landed, :begun once its run is in, :refused or :lost when it never reached the
-  # child; runs: the child's runs since the follow-up's message, %{id, status};
+  # child; own: the run its message is in; over: whether the caller cancelled it; runs:
+  # the child's runs since the first task, the user's before the follow-up's,
+  # %{id, status};
   # commands: background commands, %{id, run, open}; delegates: the child's own
   # tasks, %{id, run, state} with state :running, :pending (ended, its result still to
   # reach the child) or :delivered.
-  def initial_state, do: %{sent: nil, runs: [], commands: [], delegates: []}
+  def initial_state,
+    do: %{sent: nil, own: nil, over: false, runs: [], commands: [], delegates: []}
 
   def command(state) do
     running = for %{status: "running", id: id} <- state.runs, do: id
@@ -107,12 +117,29 @@ defmodule HalC2.DelegationFollowUpPropTest do
           do: [
             {6,
              {:call, __MODULE__, :follow_up,
-              [frequency([{4, :sent}, {2, :in_flight}, {1, :refused}])]}}
+              [
+                frequency([{4, :sent}, {2, :in_flight}, {1, :refused}]),
+                oneof([:caller, :shell, :shell_after_turn]),
+                next(state),
+                arrives(state)
+              ]}}
           ],
           else: [{1, {:call, __MODULE__, :cancel, []}}]
         ) ++
+        if(state.sent == nil and state.runs == [],
+          do: [{12, {:call, __MODULE__, :user_turn, [next(state)]}}],
+          else: []
+        ) ++
         if(state.sent == :in_flight,
-          do: [{4, {:call, __MODULE__, :arrive, [next(state)]}}],
+          do: [{4, {:call, __MODULE__, :arrive, [next(state), arrives(state)]}}],
+          else: []
+        ) ++
+        if(queued?(state),
+          do:
+            if(running == [],
+              do: [{8, {:call, __MODULE__, :start, [state.own]}}],
+              else: [{3, {:call, __MODULE__, :promote, [state.own, hd(running)]}}]
+            ) ++ [{2, {:call, __MODULE__, :unqueue, [state.own]}}],
           else: []
         ) ++
         if(running == [],
@@ -135,7 +162,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
           do: [],
           else: [{5, {:call, __MODULE__, :end_delegate, [oneof(delegating)]}}]
         ) ++
-        if(pending == [] or working?(state),
+        if(pending == [] or working?(state) or queued?(state),
           do: [],
           else: [{6, {:call, __MODULE__, :deliver, [hd(pending), next(state)]}}]
         )
@@ -146,9 +173,26 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
   defp working?(state), do: Enum.any?(state.runs, &(&1.status == "running"))
 
-  def precondition(state, {:call, _, :follow_up, _}), do: state.sent == nil
+  # The follow-up's run waits in the child's queue, which goes before any wake.
+  defp queued?(state), do: Enum.any?(state.runs, &(&1.status == "queued"))
+
+  # What the follow-up's run is once its message lands.
+  defp arrives(state), do: if(working?(state), do: "queued", else: "running")
+
+  def precondition(state, {:call, _, :follow_up, [_how, _from, id, status]}),
+    do: state.sent == nil and id == next(state) and status == arrives(state)
+
+  def precondition(state, {:call, _, :user_turn, _}), do: state.sent == nil and state.runs == []
+  def precondition(state, {:call, _, :start, _}), do: queued?(state) and not working?(state)
+  def precondition(state, {:call, _, :unqueue, _}), do: queued?(state)
+
+  def precondition(state, {:call, _, :promote, [_id, into]}),
+    do: queued?(state) and Enum.any?(state.runs, &(&1.id == into and &1.status == "running"))
+
   def precondition(state, {:call, _, :cancel, _}), do: state.sent != nil
-  def precondition(state, {:call, _, :arrive, _}), do: state.sent == :in_flight
+
+  def precondition(state, {:call, _, :arrive, [id, status]}),
+    do: state.sent == :in_flight and id == next(state) and status == arrives(state)
 
   def precondition(state, {:call, _, call, [run | _]}) when call in [:finish],
     do: Enum.any?(state.runs, &(&1.id == run and &1.status == "running"))
@@ -161,30 +205,39 @@ defmodule HalC2.DelegationFollowUpPropTest do
   def precondition(state, {:call, _, :end_background, [id, how]}),
     do:
       Enum.any?(state.commands, &(&1.id == id and &1.open)) and
-        (how == :quiet or not working?(state))
+        (how == :quiet or not (working?(state) or queued?(state)))
 
   def precondition(state, {:call, _, :end_delegate, [id]}),
     do: Enum.any?(state.delegates, &(&1.id == id and &1.state == :running))
 
   def precondition(state, {:call, _, :deliver, [id, _run]}),
     do:
-      not working?(state) and Enum.any?(state.delegates, &(&1.id == id and &1.state == :pending))
+      not working?(state) and not queued?(state) and
+        Enum.any?(state.delegates, &(&1.id == id and &1.state == :pending))
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :follow_up, [:sent]}),
-    do: %{state | sent: :begun, runs: [%{id: "run-2", status: "running"}]}
+  def next_state(state, _result, {:call, _, :follow_up, [:sent, _from, id, status]}),
+    do: landed(state, id, status)
 
-  def next_state(state, _result, {:call, _, :follow_up, [how]}), do: %{state | sent: how}
+  def next_state(state, _result, {:call, _, :follow_up, [how | _]}), do: %{state | sent: how}
 
-  def next_state(state, _result, {:call, _, :arrive, [id]}),
-    do: %{state | sent: :begun, runs: state.runs ++ [%{id: id, status: "running"}]}
+  def next_state(state, _result, {:call, _, :arrive, [id, status]}),
+    do: landed(state, id, status)
+
+  def next_state(state, _result, {:call, _, :user_turn, [id]}),
+    do: %{state | runs: [%{id: id, status: "running"}]}
+
+  def next_state(state, _result, {:call, _, :start, [id]}), do: run_state(state, id, "running")
+
+  def next_state(state, _result, {:call, _, :unqueue, [id]}),
+    do: run_state(state, id, "cancelled")
+
+  def next_state(state, _result, {:call, _, :promote, [id, into]}),
+    do: %{run_state(state, id, "cancelled") | own: into}
 
   def next_state(state, _result, {:call, _, :finish, [id, _said]}),
-    do: %{
-      state
-      | runs: Enum.map(state.runs, &if(&1.id == id, do: %{&1 | status: "completed"}, else: &1))
-    }
+    do: run_state(state, id, "completed")
 
   def next_state(state, _result, {:call, _, :background, [id, run]}),
     do: %{state | commands: state.commands ++ [%{id: id, run: run, open: true}]}
@@ -212,11 +265,39 @@ defmodule HalC2.DelegationFollowUpPropTest do
     %{state | runs: state.runs ++ [%{id: run, status: "running"}]}
   end
 
-  # The cancel interrupts the child's running run, ending it with the commands it left
+  # One that ended is refused, the first cancel's included.
+  def next_state(%{over: true} = state, _result, {:call, _, :cancel, []}), do: state
+
+  # The cancel of a follow-up in the queue, or cancelled there, takes only its run out.
+  # Any other interrupts the child's running run, ending it with the commands it left
   # (no provider drives it, hal-c2#2108), and stops the tasks the child delegated and
   # the wakes for those that ended: none is owed any more.
   def next_state(%{sent: sent} = state, _result, {:call, _, :cancel, []})
       when sent in [:in_flight, :begun] do
+    state = %{state | over: true}
+    own = Enum.find(state.runs, &(&1.id == state.own))
+
+    if own != nil and own.status in ~w(queued cancelled),
+      do: run_state(state, own.id, "cancelled"),
+      else: stopped(state)
+  end
+
+  # A follow-up whose message the MC stopped before sending fails at boot.
+  def next_state(%{sent: :in_flight, over: false} = state, _result, {:call, _, :restart, []}),
+    do: %{state | sent: :lost}
+
+  def next_state(state, _result, _call), do: state
+
+  defp landed(state, id, status),
+    do: %{state | sent: :begun, own: id, runs: state.runs ++ [%{id: id, status: status}]}
+
+  defp run_state(state, id, status),
+    do: %{
+      state
+      | runs: Enum.map(state.runs, &if(&1.id == id, do: %{&1 | status: status}, else: &1))
+    }
+
+  defp stopped(state) do
     interrupted = for %{status: "running", id: id} <- state.runs, do: id
 
     %{
@@ -236,12 +317,6 @@ defmodule HalC2.DelegationFollowUpPropTest do
     }
   end
 
-  # A follow-up whose message the MC stopped before sending fails at boot.
-  def next_state(%{sent: :in_flight} = state, _result, {:call, _, :restart, []}),
-    do: %{state | sent: :lost}
-
-  def next_state(state, _result, _call), do: state
-
   defp delegate_state(state, id, to),
     do: %{
       state
@@ -249,8 +324,9 @@ defmodule HalC2.DelegationFollowUpPropTest do
     }
 
   # Every command returns the follow-up before and after it, and the child after.
-  def postcondition(state, {:call, _, call, args}, {before, after_, child}) do
-    first_kept?() and delivered_once?() and agree?(after_) and kept?(before, after_) and
+  def postcondition(state, {:call, _, call, args} = did, {before, after_, child} = result) do
+    first_kept?() and runs_kept?(next_state(state, result, did), child) and delivered_once?() and
+      agree?(after_) and kept?(before, after_) and
       settles_right?(state, call, args, before, after_, child) and
       expected?(state, call, before, after_, child)
   end
@@ -259,6 +335,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
   defp settled?(task), do: task["subagent"]["status"] in @ended
 
   defp first_kept?, do: first() == Process.get(:first)
+
+  defp runs_kept?(%{runs: runs}, child) do
+    [_first | since] = runs(child)
+    Enum.map(since, &{&1["id"], &1["status"]}) == Enum.map(runs, &{&1.id, &1.status})
+  end
 
   defp agree?(nil), do: true
 
@@ -295,9 +376,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
           task["subagent"]["result"] =~ "never reached the subagent"
 
       true ->
-        last = List.last(follow_up_runs(child))
+        [own | _] = since = follow_up_runs(child)
+        ran = Enum.reject(since, &(&1["status"] == "cancelled"))
+        last = if own["status"] == "cancelled", do: own, else: List.last(ran)
 
-        last != nil and quiet?(child) and task["subagent"]["status"] == last["status"] and
+        quiet?(child) and task["subagent"]["status"] == last["status"] and
           task["subagent"]["completedAt"] == last["completedAt"] and
           task["subagent"]["result"] == (last_answer(child) || no_answer(last["status"]))
     end
@@ -315,7 +398,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
           else:
             task["subagent"]["status"] == "cancelled" and
               task["subagent"]["completionDelivery"]["state"] == "disposed" and
-              not Enum.any?(runs(child), &(&1["status"] in ~w(queued starting running waiting)))
+              (own_status(state) in ~w(queued cancelled) or
+                 not Enum.any?(
+                   runs(child),
+                   &(&1["status"] in ~w(queued starting running waiting))
+                 ))
 
       call when call in [:check, :finish, :restart] ->
         settled?(before) or not begun or not quiet?(child) or settled?(task)
@@ -325,15 +412,20 @@ defmodule HalC2.DelegationFollowUpPropTest do
     end
   end
 
+  # The status of the run the follow-up's message was in.
+  defp own_status(state),
+    do: Enum.find_value(state.runs, &if(&1.id == state.own, do: &1.status))
+
   defp no_answer("completed"), do: "Child task completed without an assistant result."
   defp no_answer("interrupted"), do: "Child task ended with status interrupted."
   defp no_answer(_status), do: nil
 
   defp runs(child), do: StreamState.list(child, "run") |> Enum.sort_by(& &1["ordinal"])
 
-  # The runs since the follow-up's message, its own run first.
+  # The runs since the follow-up's message, the one it is in first.
   defp follow_up_runs(child) do
-    runs(child) |> Enum.drop_while(&(&1["userMessageId"] != @message))
+    own = StreamState.get(child, "message")[@message]["runId"]
+    runs(child) |> Enum.drop_while(&(&1["id"] != own))
   end
 
   defp last_answer(child) do
@@ -425,14 +517,17 @@ defmodule HalC2.DelegationFollowUpPropTest do
     Process.put(:first, first())
   end
 
-  # `hal_c2_thread_send` to the finished child: its message lands (starting its run), is
-  # still on its way, or is refused.
-  def follow_up(how) do
+  # `hal_c2_thread_send` to the finished child, by its caller or from a shell while the
+  # caller has a turn running or none: its message lands (starting its run, or queueing it
+  # behind the user's), is still on its way, or is refused.
+  def follow_up(how, from, run_id, status) do
     observe(fn ->
+      if from == :shell_after_turn, do: caller_run("parent-run", 1, "completed")
+
       send = fn ->
         case how do
           :sent ->
-            arrived("run-2")
+            arrived(run_id, status)
             {:ok, %{}}
 
           :in_flight ->
@@ -443,19 +538,57 @@ defmodule HalC2.DelegationFollowUpPropTest do
         end
       end
 
-      {_sent, id} = Delegation.follow_up(@parent, @child, @message, "Now fix them.", send)
+      sender = if from == :caller, do: @parent
+      {_sent, id} = Delegation.follow_up(sender, @child, @message, "Now fix them.", send)
       assert is_binary(id) and id != @first
       Process.put(:follow_up, id)
+      if from == :shell_after_turn, do: caller_run("parent-run-2", 2, "running")
     end)
   end
 
-  def arrive(id), do: observe(fn -> arrived(id) end)
+  defp caller_run(id, ordinal, status),
+    do: commit(@parent, [{"run", id, %{"id" => id, "ordinal" => ordinal, "status" => status}}])
 
-  defp arrived(id) do
+  def arrive(id, status), do: observe(fn -> arrived(id, status) end)
+
+  # The user writes to the finished child.
+  def user_turn(id) do
+    observe(fn ->
+      commit(@child, [{"run", id, Map.put(run(id, "running"), "userMessageId", "users")}])
+    end)
+  end
+
+  # The queue's head starts, as the end of the turn before it does.
+  def start(id), do: observe(fn -> commit(@child, [{"run", id, run(id, "running")}]) end)
+
+  # The user takes the follow-up's message out of the queue.
+  def unqueue(id) do
+    observe(fn ->
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "queued-run.cancel",
+                 "threadId" => @child,
+                 "runId" => id
+               })
+    end)
+  end
+
+  # The user has the running turn take the queued message, as `queued-message.promote-to-steer`
+  # leaves it once the provider has.
+  def promote(id, into) do
+    observe(fn ->
+      commit(@child, [
+        {"message", @message, %{"runId" => into}},
+        {"run", id, ended(id, "cancelled")}
+      ])
+    end)
+  end
+
+  defp arrived(id, status) do
     commit(@child, [
       {"message", @message,
        %{"id" => @message, "runId" => id, "role" => "user", "text" => "Now fix them."}},
-      {"run", id, Map.put(run(id, "running"), "userMessageId", @message)}
+      {"run", id, Map.put(run(id, status), "userMessageId", @message)}
     ])
   end
 
@@ -604,7 +737,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
   defp run(id, status) do
     ordinal = id |> String.trim_leading("run-") |> String.to_integer()
-    %{"id" => id, "ordinal" => ordinal, "status" => status, "updatedAt" => at(ordinal, 0)}
+    run = %{"id" => id, "ordinal" => ordinal, "status" => status, "updatedAt" => at(ordinal, 0)}
+    if status in ~w(queued cancelled), do: run, else: Map.put(run, "startedAt", at(ordinal, 0))
   end
 
   defp ended(id, status) do

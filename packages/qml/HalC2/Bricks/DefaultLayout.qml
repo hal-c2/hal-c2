@@ -46,6 +46,9 @@ Item {
     // starting clear of them.
     readonly property real titleBarHeight: framesWindow ? SafeArea.margins.top : 0
     readonly property bool titleBand: titleBarHeight > 0
+    // The title band over a page without a header of its own, with room for
+    // the connection's chip at any text size.
+    readonly property real bandHeight: Math.max(36, titleBarHeight, Theme.type.meta.lineHeight + Theme.space.md + Theme.space.sm)
     // TODO(hal-c2/ljos-ui#1352): SafeArea's left margin once Ljós reports
     // the lights there; until then where they end, with a margin.
     readonly property real lightsInset: !titleBand ? 0 : SafeArea.margins.left > 0 ? SafeArea.margins.left : 80
@@ -284,7 +287,7 @@ Item {
                             id: chromeBand
                             objectName: "chromeBand"
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(36, layout.titleBarHeight)
+                            Layout.preferredHeight: layout.bandHeight
                             visible: layout.framesWindow && (Theme.frameless || layout.titleBand) && !workspaceView.visible && !tabsView.visible && !layout.centreTitleBar
                             color: Theme.palette.color("canvas", "#0f0f12")
                             Accessible.role: Accessible.TitleBar
@@ -503,7 +506,7 @@ Item {
         buttonHeight: 28
         anchors.right: parent.right
         anchors.rightMargin: 4
-        y: layout.corner === "centre" && (workspaceView.visible || layout.centreTitleBar) || layout.corner === "panel" ? (Theme.headerHeight - buttonHeight) / 2 : layout.corner === "details" ? 8 : 4
+        y: layout.corner === "centre" && (workspaceView.visible || layout.centreTitleBar) || layout.corner === "panel" ? (Theme.headerHeight - buttonHeight) / 2 : layout.corner === "details" ? 8 : ((layout.corner === "tabs" ? tabsView.implicitHeight : layout.bandHeight) - buttonHeight) / 2
     }
 
     ProjectFolderDrop {

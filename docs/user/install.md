@@ -121,7 +121,9 @@ To bring over threads you made in T3 Code after that, run
 `./hal-c2-mc-<version>-<platform> threads import` in a terminal while HAL-C2 is
 running. It lists the threads of T3 Code and of an earlier HAL-C2 on this machine;
 mark the ones you want with Space and press Enter. Each comes with its subagent
-threads, attachments and terminal scrollback, and the old install is only read.
+threads, attachments and terminal scrollback, and the old install is only read. If
+some of a thread's records are damaged, the rest still comes, and the command tells you
+how many it left out and names the first of them.
 
 Worktrees your threads already use stay where they are, such as under
 `~/.t3/worktrees`, and keep working. New worktrees go to HAL-C2's data
@@ -187,8 +189,9 @@ When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** appears only when HAL-C2 can tell which
 installer owns the CLI (its own update command, Homebrew, or a global npm, pnpm,
 bun, or Vite+ install) and runs that installer. Otherwise update the CLI the same
-way you installed it. Homebrew installs compare against the version Homebrew
-offers, which can trail the npm release by a few hours.
+way you installed it: a CLI from Nix through Nix, and one from MacPorts with the
+`sudo port upgrade` command HAL-C2 shows. Homebrew installs compare against the
+version Homebrew offers, which can trail the npm release by a few hours.
 
 Add another provider instance for a separate account or configuration. Each
 instance can have its own environment variables, such as API keys or a custom

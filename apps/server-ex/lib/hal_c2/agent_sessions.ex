@@ -676,9 +676,11 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # A folder with every link in its path followed, so different spellings of one
-  # folder are one. A path that cannot be followed stays as spelled.
-  defp real_path(path), do: path |> Path.expand() |> Path.split() |> follow([], 0)
+  @doc """
+  A folder with every link in its path followed, so different spellings of one
+  folder are one. A path that cannot be followed stays as spelled.
+  """
+  def real_path(path), do: path |> Path.expand() |> Path.split() |> follow([], 0)
 
   defp follow(parts, acc, depth) when depth > 40, do: Path.join(Enum.reverse(acc) ++ parts)
   defp follow([], acc, _depth), do: acc |> Enum.reverse() |> Path.join()

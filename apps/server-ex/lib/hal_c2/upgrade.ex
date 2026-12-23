@@ -769,17 +769,26 @@ defmodule HalC2.Upgrade do
 
   # The launchers of a bundle this MC checked, into its own release root.
   # sobelow_skip ["Traversal.FileModule"]
-  defp copy_bin(bundle, root) do
-    for file <- Path.wildcard(Path.join([bundle, "bin", "*"])) do
-      target = Path.join([root, "bin", Path.basename(file)])
-      File.mkdir_p!(Path.dirname(target))
-      File.cp!(file, target <> ".new")
-      File.rename!(target <> ".new", target)
-    end
+  # `commit` runs once they are all beside the ones they replace; when it or a copy fails,
+  # the ones there stay.
+  defp copy_bin(bundle, root, commit \\ fn -> :ok end) do
+    bin = Path.join(root, "bin")
 
-    :ok
-  rescue
-    error -> {:error, Exception.message(error)}
+    files =
+      for file <- Path.wildcard(Path.join([bundle, "bin", "*"])),
+          do: {file, Path.join(bin, Path.basename(file))}
+
+    try do
+      File.mkdir_p!(bin)
+      for {file, target} <- files, do: File.cp!(file, target <> ".new")
+      commit.()
+      for {_file, target} <- files, do: File.rename!(target <> ".new", target)
+      :ok
+    rescue
+      error ->
+        for {_file, target} <- files, do: File.rm(target <> ".new")
+        {:error, Exception.message(error)}
+    end
   end
 
   defp set_start_version(root, target) do
@@ -796,25 +805,61 @@ defmodule HalC2.Upgrade do
   end
 
   @doc """
-  For an `install` of this version that was refused: the next start runs `version`, when
-  this release root has it. A single-file MC (`rel/hal-c2-mc.sh`) unpacks itself and
-  names its own version as the one to start before the command it was given runs; its
-  marker goes too, so running the file again does the same again. `{:error, reason}` when
-  that could not be undone, and the next start may run this version.
+  Makes this version the one the release starts, with its own launchers, for a service
+  install that goes ahead. A single-file MC (`rel/hal-c2-mc.sh`) runs `install` as its own
+  version beside the one that starts, and keeps its launchers in `releases/<version>/bin`;
+  one cut off here has its launchers put right by the next run of any single file. The files
+  of newer versions count as never started again, so one of them moves the MC back up.
+  Nothing to do for a version that came another way. `{:error, reason}` when the next start
+  would still run another version; what else could not be put right is only a warning.
   """
-  # Paths under the MC's own release root, for a version its own files name.
+  # Paths under the MC's own release root, for the version its own files name.
   # sobelow_skip ["Traversal.FileModule"]
-  def keep_start(version) do
+  def take_start do
     root = release_root()
+    release = root && Path.join([root, "releases", version()])
 
-    if root && version != version() && File.dir?(Path.join([root, "releases", version])) do
-      File.rm(Path.join([root, "releases", version() <> ".installed"]))
-      set_start_version(root, version)
+    if release && File.dir?(Path.join(release, "bin")) do
+      with {:error, reason} <- take_start(root, release) do
+        if starts?(root, version()),
+          do:
+            Logger.warning("#{version()} starts from now on, but not all is in place: #{reason}"),
+          else: {:error, reason}
+      end
+    else
+      :ok
     end
+  end
 
-    :ok
+  # sobelow_skip ["Traversal.FileModule"]
+  defp take_start(root, release) do
+    with :ok <- copy_bin(release, root, fn -> set_start_version(root, version()) end) do
+      File.write!(release <> ".installed", "")
+
+      for marker <- Path.wildcard(Path.join([root, "releases", "*.installed"])),
+          newer?(Path.basename(marker, ".installed"), version()),
+          do: File.rm!(marker)
+
+      :ok
+    end
   rescue
     error -> {:error, Exception.message(error)}
+  end
+
+  # A fixed file under the MC's own release root.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp starts?(root, version) do
+    case File.read(start_data(root)) do
+      {:ok, text} -> match?([_erts, ^version], String.split(text))
+      {:error, _} -> false
+    end
+  end
+
+  defp newer?(version, than) do
+    with {:ok, version} <- Version.parse(version),
+         {:ok, than} <- Version.parse(than),
+         do: Version.compare(version, than) == :gt,
+         else: (_ -> false)
   end
 
   defp start_data(root), do: Path.join([root, "releases", "start_erl.data"])

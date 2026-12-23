@@ -479,6 +479,110 @@ defmodule HalC2.McpTest do
     assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
   end
 
+  # hal-c2/hal-c2#3152 (upstream #19491): the lapse deleted the credential, and Codex keeps
+  # its session, so the next turn's agent still held a token nothing honoured.
+  test "a lapsed credential answers again while its thread's next turn runs" do
+    start_supervised!(HalC2.Settings)
+    {thread_id, _tool} = caller("wait for it")
+    auth = HalC2.Mcp.current(thread_id, "codex").authorization
+    finish(thread_id, ["completed"])
+    lapse(auth)
+
+    send_turn(thread_id, "wait for it")
+    await_statuses(thread_id, ["completed", "running"])
+    # Codex keeps the session, and with it the token that session was given.
+    assert HalC2.Mcp.prepared?(thread_id, "codex")
+    assert {200, _} = HalC2.Mcp.handle(auth, ping_body())
+    assert HalC2.Mcp.current(thread_id, "codex").authorization == auth
+
+    # Its idle day starts over: it still answers once the turn is over.
+    finish(thread_id, ["completed", "completed"])
+    assert {200, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
+  test "a revoked credential stays refused in its thread's next turn, lapsed or not" do
+    start_supervised!(HalC2.Settings)
+
+    for lapsed <- [true, false] do
+      {thread_id, _tool} = caller("wait for it")
+      auth = HalC2.Mcp.current(thread_id, "codex").authorization
+      finish(thread_id, ["completed"])
+      if lapsed, do: lapse(auth)
+      :ok = HalC2.Mcp.revoke(thread_id)
+
+      send_turn(thread_id, "wait for it")
+      await_statuses(thread_id, ["completed", "running"])
+      assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+    end
+  end
+
+  test "a lapsed credential is not brought back by another thread's turn" do
+    start_supervised!(HalC2.Settings)
+    {idle, _tool} = caller("wait for it")
+    auth = HalC2.Mcp.current(idle, "codex").authorization
+    finish(idle, ["completed"])
+    lapse(auth)
+
+    {_running, _tool} = caller("wait for it")
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
+  # What the user turned off while it had lapsed would have rotated it, had it lived.
+  test "a lapsed credential whose access changed since stays refused" do
+    start_supervised!(HalC2.Settings)
+    {thread_id, _tool} = caller("wait for it")
+    auth = HalC2.Mcp.current(thread_id, "codex").authorization
+    finish(thread_id, ["completed"])
+    lapse(auth)
+
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "enableAgentDeviceAccess", true), version)
+    refute HalC2.Mcp.prepared?(thread_id, "codex")
+
+    send_turn(thread_id, "wait for it")
+    await_statuses(thread_id, ["completed", "running"])
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+    # The session was opened again, with a credential that carries the change.
+    assert %{authorization: new} = HalC2.Mcp.current(thread_id, "codex")
+    assert new != auth
+    assert {200, _} = HalC2.Mcp.handle(new, ping_body())
+  end
+
+  # The session was kept for the turn before the change, so nothing has replaced its token.
+  test "a lapsed credential stays refused while its access differs from the user's" do
+    start_supervised!(HalC2.Settings)
+    {thread_id, _tool} = caller("wait for it")
+    auth = HalC2.Mcp.current(thread_id, "codex").authorization
+    finish(thread_id, ["completed"])
+    lapse(auth)
+    send_turn(thread_id, "wait for it")
+    await_statuses(thread_id, ["completed", "running"])
+
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, version} =
+      HalC2.Settings.put(Map.put(settings, "enableAgentDeviceAccess", true), version)
+
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+    assert HalC2.Mcp.current(thread_id, "codex").authorization == auth
+
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "enableAgentDeviceAccess", false), version)
+    assert {200, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
+  test "a session prepared after a lapse gets a new credential" do
+    start_supervised!(HalC2.Settings)
+    {thread_id, _tool} = caller("wait for it")
+    auth = HalC2.Mcp.current(thread_id, "codex").authorization
+    finish(thread_id, ["completed"])
+    lapse(auth)
+
+    assert %{authorization: new} = HalC2.Mcp.for_agent(thread_id, "codex")
+    assert new != auth
+    assert {200, _} = HalC2.Mcp.handle(new, ping_body())
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
   # hal-c2/hal-c2#2729: text that was not UTF-8 in an answer failed the request as
   # an empty HTTP 500, and every call reading it with it.
   test "an answer holding text that is not UTF-8 is repaired, not failed" do
@@ -997,6 +1101,7 @@ defmodule HalC2.McpTest do
   end
 
   test "an agent subscribes to some of a pull request's news, on GitHub or Forgejo" do
+    command!(:gh_command, System.find_executable("true"))
     {caller, tool} = caller("wait for it")
     forgejo = "https://codeberg.org/acme/shop/pulls/3"
     github = "https://github.com/acme/app/pull/7"
@@ -1055,6 +1160,38 @@ defmodule HalC2.McpTest do
 
       assert text =~ "host must be a string"
     end
+  end
+
+  # Nothing would ever wake the thread (upstream #33389).
+  test "a subscription names the command its host is read with when it is missing" do
+    for command <- [:gh_command, :glab_command, :az_command],
+        do: command!(command, "/nonexistent/cli")
+
+    {_caller, tool} = caller("wait for it")
+
+    for {command, url} <- [
+          {"gh", "https://github.com/acme/app/pull/7"},
+          {"glab", "https://gitlab.com/acme/app/-/merge_requests/7"},
+          {"glab", "https://code.acme.example/acme/app/-/merge_requests/7"},
+          {"az", "https://dev.azure.com/acme/shop/_git/shop/pullrequest/7"}
+        ] do
+      assert {:error, text} = tool.("subscribe_pull_request", %{"url" => url})
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+      assert message =~ "#{command} is not installed"
+    end
+
+    assert {:ok, %{"pullRequests" => []}} = tool.("list_thread_pull_requests", %{})
+
+    # Read over their API, with no command.
+    for url <- [
+          "https://codeberg.org/acme/shop/pulls/3",
+          "https://bitbucket.org/acme/shop/pull-requests/4"
+        ],
+        do: assert({:ok, _} = tool.("subscribe_pull_request", %{"url" => url}))
+
+    # A link only shows the pull request, so it is made all the same.
+    url = "https://github.com/acme/app/pull/7"
+    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", %{"url" => url})
   end
 
   test "a new subscription is one write, and drops are made from what the link has then" do
@@ -1418,6 +1555,63 @@ defmodule HalC2.McpTest do
     assert {:ok, _} = launch.("origin/HEAD")
   end
 
+  # The checkout's copy of the branch outlives it (hal-c2#3146).
+  test "a launch that fetches first from a branch the remote deleted is refused",
+       %{work: work, dir: dir} do
+    start_supervised!(HalC2.WorktreeSetup)
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
+    remote = Path.join(dir, "origin.git")
+    {_, 0} = git.(["init", "-q", "--bare", remote])
+    {_, 0} = git.(["remote", "add", "origin", remote])
+    {_, 0} = git.(~w(push -q origin HEAD:refs/heads/feature/old HEAD:refs/heads/feature/kept))
+    {_, 0} = git.(~w(fetch -q origin))
+    {_, 0} = git.(["-C", remote, "update-ref", "-d", "refs/heads/feature/old"])
+
+    launch = fn base, extra ->
+      strategy = %{"type" => "worktree", "baseRef" => base, "startFromOrigin" => true}
+      args = %{"title" => "Worktree", "message" => "Hello", "workspaceStrategy" => strategy}
+      tool.("hal_c2_thread_launch", Map.merge(args, extra))
+    end
+
+    threads = fn -> for {_, {"thread", _}} <- HalC2.Shell.rows(), do: :thread end
+    before = length(threads.())
+
+    for base <- ["feature/old", "origin/feature/old"] do
+      assert {:error, text} = launch.(base, %{})
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+      assert message =~ ~s("origin/feature/old", a branch the remote "origin" has deleted.)
+    end
+
+    assert length(threads.()) == before
+
+    # A repeat of a launch is answered with its thread though its base is gone now.
+    key = %{"clientRequestId" => "kept"}
+    asked = count_questions(dir)
+    assert {:ok, %{"threadId" => id}} = launch.("feature/kept", key)
+    assert asked.() == 1
+    {_, 0} = git.(["-C", remote, "update-ref", "-d", "refs/heads/feature/kept"])
+    assert {:ok, %{"threadId" => ^id}} = launch.("feature/kept", key)
+    assert asked.() == 1
+  end
+
+  # How often git has asked a remote for its refs since.
+  defp count_questions(dir) do
+    [asked, stub] = for name <- ~w(asked git-asks), do: Path.join(dir, name)
+    File.write!(asked, "")
+
+    File.write!(stub, """
+    #!/bin/sh
+    case "$*" in *"ls-remote "*) echo asked >> #{HalC2.Test.Shell.sh(asked)};; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(stub, 0o755)
+    Application.put_env(:hal_c2, :git_command, stub)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+    fn -> asked |> File.read!() |> String.split("\n", trim: true) |> length() end
+  end
+
   describe "an agent settling its own thread during its turn" do
     setup %{dir: dir} do
       gate = Path.join(dir, "gate")
@@ -1520,6 +1714,34 @@ defmodule HalC2.McpTest do
 
   defp ping_body, do: JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
 
+  # A day and a minute since its last use, then presented while its thread is idle.
+  defp lapse("Bearer " <> token = auth) do
+    idle_since = System.monotonic_time(:millisecond) - (24 * 60 + 1) * 60 * 1_000
+    assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
+    assert {401, %{"error" => "invalid_mcp_credential"}} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
+  defp send_turn(thread_id, text) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => thread_id,
+        "messageId" => "msg-#{System.unique_integer([:positive])}",
+        "text" => text,
+        "attachments" => [],
+        "createdBy" => "user",
+        "creationSource" => "desktop",
+        "mode" => "auto"
+      })
+  end
+
+  # Ends the thread's held turn: the fake Codex answers a steer saying "say".
+  defp finish(thread_id, statuses) do
+    send_turn(thread_id, "say done")
+    await_statuses(thread_id, statuses)
+  end
+
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 
   defp thread_row(id), do: StreamState.get(current(id), "thread")[id]
@@ -1615,6 +1837,11 @@ defmodule HalC2.McpTest do
   end
 
   # A running thread of the project and a function calling tools as its agent.
+  defp command!(key, path) do
+    Application.put_env(:hal_c2, key, path)
+    on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+  end
+
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
     await_statuses(thread_id, ["running"])

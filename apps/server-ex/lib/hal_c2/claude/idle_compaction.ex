@@ -25,7 +25,7 @@ defmodule HalC2.Claude.IdleCompaction do
 
   require Logger
 
-  alias HalC2.Projection.Shell
+  alias HalC2.Projection.{BackgroundWork, Shell}
   alias HalC2.StreamState
 
   import HalC2.Projection.JS, only: [epoch_ms: 1]
@@ -222,13 +222,13 @@ defmodule HalC2.Claude.IdleCompaction do
   end
 
   # Not put away, on its own (a delegated task's subagent is its caller's business), and
-  # not waiting on the user or on background work.
+  # not waiting on the user or on background work of its own.
   defp quiet?(thread, now_ms) do
     thread["archivedAt"] == nil and thread["deletedAt"] == nil and
       thread["settledOverride"] != "settled" and
       (epoch_ms(thread["snoozedUntil"]) || 0) <= now_ms and
       thread["pendingRuntimeRequest"] == nil and
-      Enum.empty?(thread["pendingBackgroundTasks"] || []) and
+      BackgroundWork.own(thread["pendingBackgroundTasks"]) == [] and
       get_in(thread, ["lineage", "relationshipToParent"]) != "subagent" and
       thread["moving"] == nil and thread["movedTo"] == nil
   end

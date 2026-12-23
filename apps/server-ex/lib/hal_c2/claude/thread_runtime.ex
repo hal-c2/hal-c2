@@ -161,7 +161,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def driver, do: "claudeAgent"
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
@@ -530,10 +530,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  def handle_call({:start_turn, turn}, _from, state) do
+  def handle_call({:start_turn, turn}, from, state) do
     turn = HalC2.OpenShell.Review.in_sandbox(turn)
-    # The user's run holds the thread working now.
-    state = release_notices(state)
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:claudeAgent:#{turn.ids.run}")
     # The CLI also takes its MCP server at launch: a credential renewed since (the old
     # one lapsed, or the project's agent access changed) needs a new process to reach it.
@@ -559,6 +557,16 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> Map.put(:resumed_at, Map.get(turn, :head))
       |> bypass_policy()
 
+    # A turn that needs a new process while an update replaces Claude Code is not taken;
+    # the caller waits and sends it again (`HalC2.ProviderUpdates.running?/1`).
+    if HalC2.ProviderUpdates.running?(driver()) and not keeps_session?(state, turn),
+      do: {:reply, :provider_updating, state},
+      else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, %{ids: ids} = turn}, _from, state) do
+    # The user's run holds the thread working now.
+    state = release_notices(state)
     last_ids = state.last_ids
 
     state = %{
@@ -2440,6 +2448,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     ensure_session(%{state | session: nil}, turn)
   end
 
+  # Whether the running session takes `turn`, unless it refuses the change (`retune/2`).
+  defp keeps_session?(%{session: nil}, _turn), do: false
+
+  defp keeps_session?(state, turn),
+    do: LiveSettings.change(state.launch, turn.launch) != :restart
+
   # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
   # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
   # so the next change sends the model, effort and toggles whole), `:restart` when it needs a
@@ -3286,7 +3300,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       # Claude took the prompt.
       "started" ->
-        commit(state, &[confirmed(&1, state.turn.ids)])
+        commit(state, &confirmed(&1, state.turn.ids))
         put_in(state.turn.prompt, %{prompt | started: true})
 
       # Claude ended the prompt without running it; a cancelled one is a stop, which

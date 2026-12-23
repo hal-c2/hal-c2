@@ -38,7 +38,7 @@ export interface Run {
 
 const STATUS_LABELS: Record<string, string> = {
   queued: "Queued",
-  running: "Running",
+  running: "Working",
   failed: "Failed",
   proposed: "Waiting for you",
   applied: "Applied",

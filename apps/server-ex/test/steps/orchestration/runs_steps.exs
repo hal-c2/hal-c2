@@ -1722,10 +1722,12 @@ defmodule HalC2.Steps.Orchestration.Runs do
     Map.merge(context, %{running: run["id"], run: run["id"]}) |> Map.delete(:reply)
   end
 
+  # The Stop a client's Stop button sends.
   step "the user stops the thread", context do
     World.command(context, %{
       "type" => "run.interrupt",
-      "threadId" => World.thread_id(context, context.thread)
+      "threadId" => World.thread_id(context, context.thread),
+      "stopDelegated" => true
     })
   end
 

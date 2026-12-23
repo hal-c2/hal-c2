@@ -213,6 +213,8 @@ defmodule HalC2.Streams.Server do
     case GenServer.call(server, {:commit, stream_kind, changes, receipt}, :infinity) do
       {:ok, last, carried?} -> {{:ok, last}, carried?}
       {:error, {:receipt_taken, taken}} -> throw({:hal_c2_receipt_taken, taken})
+      # Changes that do not apply are the caller's own bug, never a store to try again.
+      {:error, {:misfit, error}} -> raise(error)
       # A store that could not record the changes recorded none of them: the
       # failure is the caller's, and the stream stays as it was.
       {:error, error} -> raise_commit(error)
@@ -321,10 +323,19 @@ defmodule HalC2.Streams.Server do
   @spec flush_shell(GenServer.server()) :: :ok
   def flush_shell(server), do: GenServer.call(server, :flush_shell, :infinity)
 
+  @doc """
+  Puts the stream's sidebar row from its state, whether or not a write is due: the stored
+  row is missing or behind the log (`HalC2.Store.stale_shell/1`). The stream writes it, so
+  it never lands over a newer one.
+  """
+  @spec remake_shell(GenServer.server()) :: :ok
+  def remake_shell(server), do: GenServer.call(server, :remake_shell, :infinity)
+
   @impl true
   def init(stream_id) do
     # An MC stopping still writes the pending sidebar row (`terminate/2`), which is
-    # what boot recovery reads to find the turns it cut off.
+    # what boot recovery reads to find the turns it cut off. One killed cannot, and its
+    # next boot makes the row first (`remake_shell/1`).
     Process.flag(:trap_exit, true)
     path = Store.path()
     state = StreamState.load(path, stream_id, store: Store)
@@ -422,6 +433,9 @@ defmodule HalC2.Streams.Server do
           {:reply, {:error, {:receipt_taken, taken}}, state, _} ->
             {:reply, {:raised, :throw, {:hal_c2_receipt_taken, taken}, []}, state, timeout(state)}
 
+          {:reply, {:error, {:misfit, error}}, state, _} ->
+            {:reply, {:raised, :error, error, []}, state, timeout(state)}
+
           {:reply, {:error, error}, state, _} ->
             {:reply, {:raised, :error, HalC2.Streams.Unrecorded.of(error), []}, state,
              timeout(state)}
@@ -469,9 +483,17 @@ defmodule HalC2.Streams.Server do
     {:reply, StreamState.fetch(state.stream, kind, id), state, timeout(state)}
   end
 
-  def handle_call(:flush_shell, _from, state) do
-    {:noreply, state, _} =
-      if state.shell_scheduled, do: handle_info(:shell, state), else: {:noreply, state, nil}
+  def handle_call(:flush_shell, from, %{shell_scheduled: scheduled} = state) do
+    if scheduled do
+      handle_call(:remake_shell, from, state)
+    else
+      HalC2.Shell.sync()
+      {:reply, :ok, state, timeout(state)}
+    end
+  end
+
+  def handle_call(:remake_shell, _from, state) do
+    {:noreply, state, _} = handle_info(:shell, state)
 
     # The row went to the shell from this process, so this call is handled after it:
     # the caller can read the row back.
@@ -479,7 +501,27 @@ defmodule HalC2.Streams.Server do
     {:reply, :ok, state, timeout(state)}
   end
 
+  # Changes that do not apply are a bug of whoever made them: refused before the log has
+  # them, where every later load would meet them.
   defp commit_changes(stream_kind, changes, state, receipt) do
+    state = ensure_migrating(state)
+
+    case StreamState.misfit(state.stream, changes) do
+      nil ->
+        append_changes(stream_kind, changes, state, receipt)
+
+      {kind, id} ->
+        error =
+          ArgumentError.exception(
+            "a change to #{kind} #{id} of stream #{state.id} does not apply to it"
+          )
+
+        Logger.error("refused a commit, nothing of it was stored: #{Exception.message(error)}")
+        {:reply, {:error, {:misfit, error}}, state, timeout(state)}
+    end
+  end
+
+  defp append_changes(stream_kind, changes, state, receipt) do
     # One time for the log and this process, so a restart reads back the same `at`.
     at = System.os_time(:millisecond)
 
@@ -660,15 +702,14 @@ defmodule HalC2.Streams.Server do
   # Writes the row now. A timer set before its ref was sent this.
   def handle_info(:shell, state) do
     with {_kind, _row} = kind_row <- HalC2.Projection.row(state.path, state.id, state.stream) do
-      case Store.put_shell(state.id, state.stream.seq, kind_row) do
-        :ok ->
-          HalC2.Shell.put_row(state.id, kind_row)
-
-        {:error, reason} ->
-          Logger.warning(
-            "HalC2.Streams.Server skipped shell row for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
-          )
+      with {:error, reason} <- Store.put_shell(state.id, state.stream.seq, kind_row) do
+        Logger.warning(
+          "HalC2.Streams.Server skipped shell row for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
+        )
       end
+
+      # A refused write costs the stored copy only, which the next boot makes again.
+      HalC2.Shell.put_row(state.id, kind_row)
     end
 
     state = %{state | shell_scheduled: false}
@@ -888,7 +929,8 @@ defmodule HalC2.Streams.Server do
     do: {:watch, fn stream -> send(pid, {:hal_c2_stream, id, {:live, stream.seq}}) end}
 
   defp initial(%{id: id} = state, pid, offset, :plain) do
-    replay = replay(state, offset)
+    # It names no log, as below.
+    replay = if state.stream.damaged == [], do: replay(state, offset), else: :too_many
 
     {:plain,
      fn stream ->
@@ -912,9 +954,14 @@ defmodule HalC2.Streams.Server do
 
   defp initial(%{stream: stream} = state, pid, offset, client) do
     id = name(state.id, client)
-    handle = handle(client[:kinds])
+    handle = handle_of(stream, client[:kinds])
+    # A client that names no log is taken to have this one, unless rows of it were damaged:
+    # it may hold what they said.
+    same_log? =
+      client[:handle] == handle or (client[:handle] == nil and stream.damaged == [])
+
     # An offset from another log, or a window that was never set, resumes nothing.
-    resumes? = client[:handle] in [nil, handle] and not match?({:items, _}, client[:window])
+    resumes? = same_log? and not match?({:items, _}, client[:window])
 
     window =
       case client[:window] do
@@ -988,15 +1035,26 @@ defmodule HalC2.Streams.Server do
      end}
   end
 
+  # The handle of a copy of `stream`. One whose log lost rows to damage is no copy of the
+  # log as it was with them, nor as it is once they are restored.
+  defp handle_of(%{damaged: []}, kinds), do: handle(kinds)
+  defp handle_of(%{damaged: damaged}, kinds), do: "#{handle(kinds)}.damaged-#{digest(damaged)}"
+
   # The log's events after `offset`, oldest first, or `:too_many` when there are more
-  # than a replay carries or `offset` is not one this stream reached.
+  # than a replay carries or `offset` is not one this stream reached. Events with a damaged
+  # row among them are no replay either: it was damaged since the stream loaded (a client
+  # that was here before a load met one has another handle), and the state has what it said.
   defp replay(state, offset) when is_integer(offset) and offset <= state.stream.seq do
     events =
-      Store.reduce_stream(state.path, state.id, offset, [], &[&1 | &2], limit: @max_replay + 1)
+      state.path
+      |> Store.reduce_stream(state.id, offset, [], &[&1 | &2], limit: @max_replay + 1)
+      |> Enum.reverse()
 
     # Counted before the events that change nothing are left out, or a replay cut
     # short by the limit could pass for a whole one.
-    if length(events) <= @max_replay, do: Enum.reverse(events), else: :too_many
+    if length(events) > @max_replay or StreamState.damaged?(events),
+      do: :too_many,
+      else: events
   end
 
   defp replay(_state, _offset), do: :too_many

@@ -7,7 +7,8 @@ defmodule Mix.Tasks.HalC2.Import do
 
   Threads an earlier install never migrated to orchestration v2 are imported from their
   version 1 events (`HalC2.Import.V1Thread`). An event whose payload cannot be read is
-  left out and named, and the rest goes on.
+  left out and named, and one whose time cannot be read is kept with another and named
+  (`HalC2.Import.V2`); the rest goes on.
 
   The source is opened read-only, but it must not be a database a running server has
   open for writing: snapshot it first with `VACUUM INTO` (see AGENTS.md, Test data).
@@ -40,6 +41,10 @@ defmodule Mix.Tasks.HalC2.Import do
 
     for left_out <- report.unreadable do
       Mix.shell().error("Left out #{HalC2.Import.V2.describe(left_out)}")
+    end
+
+    for kept <- report.retimed do
+      Mix.shell().error("Kept with another time #{HalC2.Import.V2.describe(kept)}")
     end
   end
 
