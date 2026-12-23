@@ -362,6 +362,107 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
   end
 
+  # hal-c2#3658. A merge resolved to HEAD's tree leaves the working tree clean, so
+  # only the merge itself says there is something to commit first.
+  test "a pull request waits for a merge to be committed; push and commit_push_pr do not", %{
+    repo: repo,
+    origin: origin
+  } do
+    log = fake_gh!(Path.dirname(repo), "[]")
+    git!(repo, ~w(checkout -q -b topic))
+    commit!(repo, "t.txt", "topic")
+    git!(repo, ~w(push -q -u origin topic))
+    commit!(repo, "u.txt", "unpushed")
+    pushed = git!(origin, ~w(rev-parse topic))
+
+    # Started just before the click.
+    merge_to_head!(repo)
+    assert git!(repo, ~w(status --porcelain)) == ""
+
+    assert {{:error, "Commit the merge before creating a PR."}, events} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+
+    assert [%{"kind" => "action_failed", "phase" => nil}] = events
+    assert git!(origin, ~w(rev-parse topic)) == pushed
+    refute File.exists?(log)
+
+    # With changed files too, the merge is what is said.
+    File.write!(Path.join(repo, "d.txt"), "d\n")
+
+    assert {{:error, "Commit the merge before creating a PR."}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+
+    File.rm!(Path.join(repo, "d.txt"))
+
+    # A plain push sends the commits there are, and leaves the merge waiting.
+    assert {{:ok, %{"push" => %{"status" => "pushed"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push"})
+
+    assert git!(origin, ~w(log -1 --format=%s topic)) == "unpushed\n"
+    assert git!(repo, ~w(rev-parse -q --verify MERGE_HEAD)) != ""
+
+    # Committed just before the click.
+    git!(repo, ~w(commit -q --no-edit))
+
+    assert {{:ok, %{"push" => %{"status" => "pushed"}, "pr" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+  end
+
+  test "commit_push_pr commits the waiting merge and opens the pull request", %{
+    repo: repo,
+    origin: origin
+  } do
+    fake_gh!(Path.dirname(repo), "[]")
+    git!(repo, ~w(checkout -q -b topic))
+    commit!(repo, "t.txt", "topic")
+    merge_to_head!(repo)
+
+    assert {{:ok, result}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit_push_pr",
+               "commitMessage" => "Merge theirs"
+             })
+
+    assert %{
+             "commit" => %{"status" => "created", "commitSha" => sha},
+             "push" => %{"status" => "pushed"},
+             "pr" => %{"status" => "created"}
+           } = result
+
+    assert git!(origin, ~w(rev-parse topic)) == sha <> "\n"
+    assert [_, _, _] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+  end
+
+  # `rev-parse --git-path` answers relative to the physical folder, which expands to
+  # somewhere else from a subfolder reached through a symlink.
+  test "a merge is seen from a project opened through a symlink to a subfolder", %{repo: repo} do
+    git!(repo, ~w(checkout -q -b topic))
+    File.mkdir!(Path.join(repo, "web"))
+    commit!(repo, "web/w.txt", "web")
+    link = Path.join(Path.dirname(repo), "web-link")
+    File.ln_s!(Path.join(repo, "web"), link)
+    merge_to_head!(repo)
+
+    assert {{:error, "Commit the merge before creating a PR."}, _} =
+             run(%{"cwd" => link, "action" => "create_pr"})
+  end
+
+  defp commit!(repo, file, subject) do
+    File.write!(Path.join(repo, file), subject <> "\n")
+    git!(repo, ["add", file])
+    git!(repo, ["commit", "-q", "-m", subject])
+  end
+
+  # A merge waiting on its commit whose tree is HEAD's.
+  defp merge_to_head!(repo) do
+    branch = String.trim(git!(repo, ~w(branch --show-current)))
+    git!(repo, ~w(checkout -q -b theirs))
+    commit!(repo, "theirs.txt", "theirs")
+    git!(repo, ["checkout", "-q", branch])
+    git!(repo, ~w(merge -q --no-commit --no-ff -s ours theirs))
+  end
+
   # `rev-parse --verify MERGE_HEAD` also finds a branch of that name, which read as a
   # merge in progress and refused every partial commit.
   test "a branch named like a pseudoref is not an operation in progress", %{repo: repo} do
@@ -793,6 +894,20 @@ defmodule HalC2.GitActionsTest do
            } = result
 
     refute File.read!(log) =~ "pr create"
+  end
+
+  test "the toast for a GitLab merge request names it with !", %{repo: repo} do
+    mr =
+      ~s([{"number":12,"title":"Tax","url":"https://gitlab.example.com/acme/shop/-/merge_requests/12","baseRefName":"main","headRefName":"feature/tax","headRepositoryOwner":{"login":"acme"}}])
+
+    fake_gh!(Path.dirname(repo), mr)
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m tax))
+
+    assert {{:ok, %{"toast" => %{"title" => "Opened PR !12"}}}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
   end
 
   # Review of #1837, then upstream #24047: a branch in sync with its origin
@@ -1239,6 +1354,99 @@ defmodule HalC2.GitActionsTest do
 
   # Leaves `main` mid-merge of a branch adding b.txt, with an untracked d.txt beside
   # it; returns both sides of the merge.
+  # Review of #3764: status lists a rename as its new path, and picking that one alone
+  # committed a copy: the old file stayed in HEAD beside it.
+  for {how, message} <- [{"the user's", "Move a"}, {"a generated", ""}] do
+    test "a picked rename is committed as a move with #{how} message", %{repo: repo} do
+      git!(repo, ~w(mv a.txt moved.txt))
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+
+      assert %{"path" => "moved.txt", "previousPath" => "a.txt"} =
+               HalC2.Vcs.local_status(repo)["workingTree"]["files"]
+               |> Enum.find(&(&1["path"] == "moved.txt"))
+
+      assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => unquote(message),
+                 "filePaths" => ["moved.txt"]
+               })
+
+      assert git!(repo, ~w(ls-tree --name-only HEAD)) == "moved.txt\n"
+      assert git!(repo, ~w(status --porcelain)) == "?? b.txt\n"
+    end
+  end
+
+  test "a file made again under a picked rename's old name stays out", %{repo: repo} do
+    git!(repo, ~w(mv a.txt moved.txt))
+    File.write!(Path.join(repo, "a.txt"), "secret\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Move a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(ls-tree --name-only HEAD)) == "moved.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == "?? a.txt\n"
+  end
+
+  test "a picked rename leaves out the folder that took its old name", %{repo: repo} do
+    git!(repo, ~w(mv a.txt moved.txt))
+    File.mkdir!(Path.join(repo, "a.txt"))
+    File.write!(Path.join(repo, "a.txt/left.txt"), "secret\n")
+    # From a folder of the repository: paths are still from its top.
+    sub = Path.join(repo, "sub")
+    File.mkdir!(sub)
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => sub,
+               "action" => "commit",
+               "commitMessage" => "Move a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(ls-tree -r --name-only HEAD)) == "moved.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == "?? a.txt/\n"
+  end
+
+  test "a merge with its rename picked by the new name is committed whole", %{repo: repo} do
+    {_head, merge_head} = merge_in_progress!(repo)
+    # The new name is staged and the old file only deleted: still one row.
+    File.rename!(Path.join(repo, "a.txt"), Path.join(repo, "moved.txt"))
+    git!(repo, ~w(add moved.txt))
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt", "moved.txt"]
+             })
+
+    assert String.trim(git!(repo, ~w(rev-parse HEAD^2))) == merge_head
+    assert git!(repo, ~w(status --porcelain)) == ""
+  end
+
+  test "a rename the user's git lists as two files is picked as two", %{repo: repo} do
+    git!(repo, ~w(config diff.renames false))
+    git!(repo, ~w(mv a.txt moved.txt))
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Copy a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(status --porcelain)) == " D a.txt\n"
+  end
+
   # Review of #3293: status lists a folder of untracked files as `new/` when their
   # listing runs past its bound, and that pick covered none of them.
   test "a merge with a folder picked as status collapses it is committed whole", %{repo: repo} do

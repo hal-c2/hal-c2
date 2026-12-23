@@ -184,6 +184,19 @@ Feature: Recommended git action and the git menu
     When the user chooses to view the pull request
     Then the pull request opens on its host
 
+  # hal-c2 #3476: GitLab writes a merge request `!42`, not `#42`.
+  @desktop
+  Scenario: The badge of a GitLab merge request is named as GitLab writes it
+    Given the checkout's branch has an open merge request on GitLab
+    Then the composer's pull request badge reads "!42"
+
+  # hal-c2 #3476.
+  @tui
+  Scenario: The terminal client names a GitLab merge request as GitLab writes it
+    Given the checkout's branch has an open merge request on GitLab
+    When the user looks at the source control panel
+    Then the panel names it "PR !42"
+
   @tui
   Scenario: The terminal client copies the pull request link
     Given the checkout's branch has an open pull request
