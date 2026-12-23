@@ -269,7 +269,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
         visible: live > 0 && !view.draft
-        height: visible ? 32 : 0
+        height: visible ? Theme.control.lg : 0
         color: Theme.palette.color("surface", "#141417")
 
         RowLayout {
@@ -286,17 +286,18 @@ Item {
             }
             Label {
                 objectName: "agentsBannerTitle"
+                readonly property int blocked: Panel.agents.blockedAgentCount
                 Layout.fillWidth: true
-                text: agentsBanner.live === 1 ? qsTr("1 agent working") : qsTr("%1 agents working").arg(agentsBanner.live)
+                text: blocked === 1 ? qsTr("1 agent needs you") : blocked > 1 ? qsTr("%1 agents need you").arg(blocked) : agentsBanner.live === 1 ? qsTr("1 agent working") : qsTr("%1 agents working").arg(agentsBanner.live)
                 color: Theme.palette.color("ink", "#e5e5e5")
                 font.pixelSize: Theme.type.meta.size
                 elide: Text.ElideRight
             }
-            Button {
+            ShellButton {
                 objectName: "agentsBannerView"
                 visible: view.hasAgentsTab && !agentsBanner.agentsShown
                 text: qsTr("View")
-                flat: true
+                subtle: true
                 Accessible.name: qsTr("View agents")
                 onClicked: Shell.dispatch("rightPanel.add", {
                         kind: "agents"

@@ -128,7 +128,7 @@ fn reach_comment(world: &mut World, words: &str) -> Outcome<(f64, f64)> {
     Ok(prose_point(world, words).unwrap_or_default())
 }
 
-fn panel_open(world: &World) -> bool {
+pub fn panel_open(world: &World) -> bool {
     world
         .find("pullRequestsPanel")
         .is_some_and(|panel| world.flag(panel, "visible"))
@@ -157,7 +157,7 @@ pub fn register(steps: &mut Steps) {
                 |w| !panel_open(w) && w.find("composer").is_some(),
                 |w| format!("the thread; the screen says: {}", w.texts().join(" | ")),
             )?;
-            world.touch("openPullRequests")?;
+            crate::phone::thread::open_panel(world, "pull-requests")?;
             world.wait_until(panel_open, |w| {
                 format!(
                     "the Pull requests screen; the screen says: {}",

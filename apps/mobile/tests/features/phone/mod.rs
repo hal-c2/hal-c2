@@ -30,7 +30,7 @@ pub mod space;
 mod streaming;
 mod tablet;
 mod terminal;
-mod thread;
+pub mod thread;
 mod timeline;
 mod worktree;
 

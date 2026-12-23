@@ -621,13 +621,13 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
-        "it announces Working, Awaiting input or Pending approval",
+        "it announces Working, Needs answer or Needs approval",
         |world, _, _| {
             let brick = thread_list(world)?;
             for (title, name) in [
                 ("Build", "Working"),
-                ("Ask", "Awaiting input"),
-                ("Approve", "Pending approval"),
+                ("Ask", "Needs answer"),
+                ("Approve", "Needs approval"),
             ] {
                 let key = key_of(world, title)?;
                 let mut spoken = String::new();

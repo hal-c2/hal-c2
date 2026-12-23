@@ -4541,7 +4541,7 @@ Red"} <- StreamState.get(state, "message")[message],
     World.put_os_env("FAKE_CODEX_SKILLS_HANG", "1")
     # The read's 20-second bound, shortened; "{int} seconds pass" runs the read.
     World.put_app_env(:codex_skills_timeout_ms, 300)
-    Map.put(context, :codex_skills_read, World.project(context).root)
+    Map.put(context, :skills_read_on, {"codex", World.project(context).root})
   end
 
   step "reading the skills fails naming the project folder", context do
