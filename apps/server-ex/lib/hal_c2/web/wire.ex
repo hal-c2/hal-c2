@@ -8,6 +8,9 @@ defmodule HalC2.Web.Wire do
   Subagent text and dynamic tool values past their limits are cut or summarized.
   Subagent text that grows by appends is cut to the same text, so what a client folds
   from patches is what a snapshot of the same stream shows it.
+  A turn's changed files go as the first 200 of them, with what all of them come to in
+  `filesTotal` when there are more: a turn can change tens of thousands. The turn's diff
+  is read from its checkpoint's git refs, never from this list.
 
   Events carry patches, not entities, so a patch is trimmed by the type of the turn
   item it changes, which the stream that owns the item knows.
@@ -18,11 +21,12 @@ defmodule HalC2.Web.Wire do
   rules starts over.
   """
 
-  @version 6
+  @version 7
   @max_detail 32_768
   @truncated "\n… output truncated for transport"
   @cut_keys ~w(prompt progress result)
   @max_dynamic 16_384
+  @max_files 200
   @dropped %{
     "command_execution" => ~w(output),
     "file_change" => ~w(diffStr oldStr newStr)
@@ -34,6 +38,7 @@ defmodule HalC2.Web.Wire do
   @doc "A snapshot row's entity, trimmed."
   def entity("turn-item", item), do: turn_item(item)
   def entity("context-handoff", handoff), do: handoff(handoff)
+  def entity("checkpoint", checkpoint), do: changed_files(checkpoint)
   def entity(_kind, entity), do: entity
 
   @doc """
@@ -54,6 +59,7 @@ defmodule HalC2.Web.Wire do
   def patch("context-handoff", patch, _type, _was),
     do: patch |> drop(~w(history delivery)) |> set("summaryText", "") |> nonempty()
 
+  def patch("checkpoint", patch, _type, _was), do: changed_files_patch(patch)
   def patch(_kind, patch, _type, _was), do: patch
 
   # Whether `patch` appends to a subagent text that `entity`, the item as it is now,
@@ -209,6 +215,7 @@ defmodule HalC2.Web.Wire do
     end
   end
 
+  defp turn_item_type(%{"type" => "checkpoint"} = item), do: changed_files(item)
   defp turn_item_type(item), do: item
 
   defp turn_item_patch(type, patch, _was) when is_map_key(@dropped, type) do
@@ -236,7 +243,43 @@ defmodule HalC2.Web.Wire do
     |> map_set(["mcpApp"], &app_result_field/1)
   end
 
+  defp turn_item_patch("checkpoint", patch, _was), do: changed_files_patch(patch)
   defp turn_item_patch(_type, patch, _was), do: map_set(patch, ["mcpApp"], &app_result_field/1)
+
+  defp changed_files(%{"files" => files} = entity) when is_list(files) do
+    case Enum.split(files, @max_files) do
+      {_all, []} -> entity
+      {sent, _rest} -> Map.merge(entity, %{"files" => sent, "filesTotal" => files_total(files)})
+    end
+  end
+
+  defp changed_files(entity), do: entity
+
+  # A list that fits carries no totals, so a patch that sets one, or unsets the list,
+  # takes away those the client may hold for the list before it.
+  defp changed_files_patch(%{"s" => %{"files" => _} = set} = patch) do
+    set = changed_files(set)
+    patch = %{patch | "s" => set}
+
+    if is_map_key(set, "filesTotal") or patch["d"] == true,
+      do: patch,
+      else: unset(patch, "filesTotal")
+  end
+
+  defp changed_files_patch(%{"u" => unset} = patch),
+    do: if("files" in unset, do: unset(patch, "filesTotal"), else: patch)
+
+  defp changed_files_patch(patch), do: patch
+
+  defp files_total(files) do
+    sum = fn key -> files |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
+
+    %{
+      "count" => length(files),
+      "additions" => sum.("additions"),
+      "deletions" => sum.("deletions")
+    }
+  end
 
   # The output a patch leaves the tool with, set or grown, goes as its compact form:
   # set when there is one, unset when the result names nothing.
@@ -250,7 +293,7 @@ defmodule HalC2.Web.Wire do
       patch = patch |> drop(["output"]) |> keep("output")
 
       case compact_output(output) do
-        nil -> Map.update(patch, "u", ["output"], &Enum.uniq(["output" | &1]))
+        nil -> unset(patch, "output")
         compact -> set(patch, "output", compact)
       end
     else
@@ -535,6 +578,8 @@ defmodule HalC2.Web.Wire do
 
   defp set(patch, key, value),
     do: Map.update(patch, "s", %{key => value}, &Map.put(&1, key, value))
+
+  defp unset(patch, key), do: Map.update(patch, "u", [key], &Enum.uniq([key | &1]))
 
   defp map_set(%{"s" => set} = patch, keys, fun) do
     %{

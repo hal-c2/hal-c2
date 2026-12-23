@@ -121,8 +121,11 @@ pub enum Role {
     HiddenCount,
     Expanded,
     /// The files an assistant reply's turn changed: [{path, additions,
-    /// deletions}].
+    /// deletions}]. Only the first of them when it changed very many.
     Files,
+    /// How many files that turn changed and their lines, counting the ones
+    /// `Files` leaves out: {count, additions, deletions}.
+    FilesTotal,
     /// When the row happened, in the device's timestampFormat.
     Time,
     /// The lucide icon of a marker, error or subagent row.
@@ -179,7 +182,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 38] = [
+    pub const ALL: [Role; 39] = [
         Role::Id,
         Role::Kind,
         Role::Author,
@@ -193,6 +196,7 @@ impl Role {
         Role::HiddenCount,
         Role::Expanded,
         Role::Files,
+        Role::FilesTotal,
         Role::Time,
         Role::Icon,
         Role::Intent,
@@ -235,6 +239,7 @@ impl Role {
             Role::HiddenCount => "hiddenCount",
             Role::Expanded => "expanded",
             Role::Files => "files",
+            Role::FilesTotal => "filesTotal",
             Role::Time => "time",
             Role::Icon => "icon",
             Role::Intent => "intent",
@@ -4582,6 +4587,23 @@ impl Timeline {
                         })
                         .collect(),
                 )
+            }
+            Role::FilesTotal => {
+                let checkpoint = self.entity("turn-item", &row.checkpoint);
+                match checkpoint.get("filesTotal") {
+                    Some(total) => total.clone(),
+                    None => {
+                        let files = array(checkpoint, "files");
+                        let sum = |key| -> i64 {
+                            files.iter().map(|file| int(as_object(file), key)).sum()
+                        };
+                        serde_json::json!({
+                            "count": files.len(),
+                            "additions": sum("additions"),
+                            "deletions": sum("deletions"),
+                        })
+                    }
+                }
             }
             Role::Expanded => {
                 return Some(Json::from(match row.kind {

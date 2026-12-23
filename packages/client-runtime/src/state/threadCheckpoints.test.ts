@@ -12,7 +12,11 @@ import {
 import { describe, expect, it } from "@hal-c2/shared/testing";
 
 import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { deriveThreadCheckpointSummaries, diffCheckpoints } from "./threadCheckpoints.ts";
+import {
+  checkpointFileTotals,
+  deriveThreadCheckpointSummaries,
+  diffCheckpoints,
+} from "./threadCheckpoints.ts";
 
 function run(ordinal: number, status: OrchestrationV2Run["status"]): OrchestrationV2Run {
   return {
@@ -93,5 +97,31 @@ describe("checkpoint turn counts", () => {
       ["run-4", 2],
       ["run-6", 3],
     ]);
+  });
+});
+
+describe("checkpoint file totals", () => {
+  const file = (path: string, additions: number, deletions: number) => ({
+    path,
+    kind: "modified",
+    additions,
+    deletions,
+  });
+  const summary = (entity: OrchestrationV2Checkpoint) =>
+    deriveThreadCheckpointSummaries({
+      ...v2Projection,
+      runs: [run(1, "completed")],
+      checkpoints: [entity],
+    })[0]!;
+
+  it("sums the files of a checkpoint sent whole", () => {
+    const whole = summary({ ...checkpoint(1), files: [file("a", 3, 1), file("b", 4, 2)] });
+    expect(checkpointFileTotals(whole)).toEqual({ count: 2, additions: 7, deletions: 3 });
+  });
+
+  it("counts the files the MC did not send", () => {
+    const filesTotal = { count: 15_000, additions: 14_999, deletions: 1 };
+    const cut = summary({ ...checkpoint(1), files: [file("a", 3, 1)], filesTotal });
+    expect(checkpointFileTotals(cut)).toEqual(filesTotal);
   });
 });

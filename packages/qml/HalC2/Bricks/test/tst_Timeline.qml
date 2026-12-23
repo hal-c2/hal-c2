@@ -173,6 +173,34 @@ Item {
             verify(covered > 0, "nothing scrolled under the band");
         }
 
+        function texts(item) {
+            const own = item.visible && typeof item.text === "string" ? [item.text] : [];
+            return own.concat(...Array.from(item.children, child => texts(child)));
+        }
+
+        function changed(more) {
+            rows.clear();
+            rows.append(row("assistant", "answer", Object.assign({
+                text: "Done.",
+                files: [{ path: "a.txt", additions: 3, deletions: 1 }, { path: "b.txt", additions: 4, deletions: 2 }]
+            }, more)));
+        }
+
+        function test_changed_files_are_counted_from_the_list() {
+            changed({});
+            tryVerify(() => texts(timeline).includes("2 changed files"));
+            verify(texts(timeline).includes("+7"));
+            verify(texts(timeline).includes("-3"));
+        }
+
+        // The MC lists only the first files of a turn that changed very many.
+        function test_changed_files_count_the_ones_not_listed() {
+            changed({ filesTotal: { count: 15000, additions: 14999, deletions: 1 } });
+            tryVerify(() => texts(timeline).includes("15000 changed files"));
+            verify(texts(timeline).includes("+14999"));
+            verify(texts(timeline).includes("-1"));
+        }
+
         function test_a_click_in_the_conversation_does_not_show_every_action() {
             keyClick(Qt.Key_Tab);
             before.forceActiveFocus(Qt.TabFocusReason);

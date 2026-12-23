@@ -945,7 +945,7 @@ Feature: Tool calls and file changes
 
   # Upstream #27110: a checkpoint over a vendored or generated tree listed every file in each
   # snapshot and live event, up to 1.9 MB for one checkpoint.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A turn that changed thousands of files sends clients at most 200 of them
     Given a turn changed 15000 files
     When a client receives the turn's checkpoint
@@ -1601,7 +1601,7 @@ Feature: Tool calls and file changes
 
   # Upstream #33832: the one-line summary of a tool's oversized input or output could end in half
   # an emoji.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A summary of a tool's oversized output ends on a whole character
     Given a tool's output is too large to send and an emoji falls at the summary's limit
     When the user looks at the tool call
@@ -1675,7 +1675,7 @@ Feature: Tool calls and file changes
     Then the fallback text colour gives at least 3:1 contrast against each background
 
   # Upstream #30290: file changes with an empty list keep their file name.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An empty change list keeps the reported filename
     Given the provider reports a file change for "report.md" with an empty list of changes
     Then the work log and handoff history both name "report.md"
@@ -1728,7 +1728,7 @@ Feature: Tool calls and file changes
 
   # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
   # lost their braces, keys, extra fields and trailing newline when expanded.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Command output that happens to be a JSON object stays literal when expanded
     Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
     When the user expands that command's output in the work log

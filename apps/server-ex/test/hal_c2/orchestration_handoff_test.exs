@@ -750,6 +750,43 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert String.ends_with?(rest, "lib/f10.ex +10 -0 and 2 more")
   end
 
+  test "a change reported with an empty list of changes is handed over by its file's name" do
+    change = fn id, name, extra ->
+      item(
+        1,
+        id,
+        Map.merge(%{"type" => "file_change", "status" => "completed", "fileName" => name}, extra)
+      )
+    end
+
+    checkpoint =
+      item(1, "cp", %{
+        "type" => "checkpoint",
+        "files" => [%{"path" => "lib/a.ex", "additions" => 2, "deletions" => 1}]
+      })
+
+    reported = [
+      change.("f1", "report.md", %{"changes" => []}),
+      change.("f2", "report.md", %{}),
+      # The checkpoint found these, whichever way the agent named them.
+      change.("f3", "/work/app/lib/a.ex", %{"changes" => []}),
+      change.("f4", "lib/a.ex", %{}),
+      # Not one that failed, nor one whose list the checkpoint answers for.
+      change.("f5", "failed.md", %{"changes" => [], "status" => "failed"}),
+      change.("f6", "undone.md", %{"changes" => [%{"path" => "undone.md"}]})
+    ]
+
+    files = fn items ->
+      state(turn(1, "write it", "done") ++ items)
+      |> Handoff.transcript(2)
+      |> String.split("\n\n")
+      |> List.last()
+    end
+
+    assert files.(reported ++ [checkpoint]) == "Files changed: lib/a.ex +2 -1, report.md"
+    assert files.([hd(reported)]) == "Files changed: report.md"
+  end
+
   # The source of a fork at run 1, with run 2 after it on one provider thread.
   # `first` is run 1's native turn id (nil: none was recorded; :gone: its
   # provider turn is not recorded at all).

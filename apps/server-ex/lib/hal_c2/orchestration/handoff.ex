@@ -1191,7 +1191,7 @@ defmodule HalC2.Orchestration.Handoff do
         provider: run["providerInstanceId"],
         status: run["status"],
         entries: entries,
-        files: Enum.flat_map(files, &elem(&1, 1))
+        files: files |> Enum.flat_map(&elem(&1, 1)) |> changed()
       }
     end)
     |> Enum.reject(&(&1.entries == [] and &1.files == []))
@@ -1264,7 +1264,34 @@ defmodule HalC2.Orchestration.Handoff do
   defp entry({"turn-item", _, %{"type" => "checkpoint", "files" => [_ | _] = files} = item}),
     do: [{item["runId"], item["completedAt"] || item["startedAt"] || "", :files, files}]
 
+  # A change its agent reported without listing what changed: all it says is the name.
+  defp entry({"turn-item", _, %{"type" => "file_change", "fileName" => name} = item})
+       when is_binary(name) and name != "" do
+    if item["status"] == "completed" and item["changes"] in [nil, []],
+      do: [
+        {item["runId"], item["startedAt"] || "", :files, [%{"path" => name, "reported" => true}]}
+      ],
+      else: []
+  end
+
   defp entry(_row), do: []
+
+  # The files a run's checkpoint found, then those only its agent named: outside the
+  # repository or ignored by it, say. An agent may name a file by its absolute path.
+  defp changed(files) do
+    {reported, found} = Enum.split_with(files, & &1["reported"])
+    paths = MapSet.new(found, & &1["path"])
+    found ++ (reported |> Enum.uniq() |> Enum.reject(&found?(&1["path"], paths)))
+  end
+
+  # Whether `name`, or what follows one of its slashes, is among `paths`.
+  defp found?(name, paths) do
+    MapSet.member?(paths, name) or
+      case String.split(name, "/", parts: 2) do
+        [_, rest] -> found?(rest, paths)
+        [_] -> false
+      end
+  end
 
   defp maintenance?(%{"role" => "user", "text" => text} = message) when is_binary(text),
     do:
@@ -1382,7 +1409,8 @@ defmodule HalC2.Orchestration.Handoff do
   the order they happened: `:user` and `:answer` (what the user said, a message and
   answers to the agent's questions), `:agent` (what another agent sent), `:notice`
   (`%{text, line}`, what the MC said happened), `:assistant` and `:command`
-  (`%{text, input, ended}`); `files` are what its checkpoint found it changed. The
+  (`%{text, input, ended}`); `files` are what its checkpoint found it changed, and what
+  only its agent reported (`"reported" => true`, a path without counts). The
   message that opened the thread counts as the user's whoever sent it.
 
   Every run is whole, under its heading, when they all fit. Otherwise each run is shown
@@ -1832,9 +1860,13 @@ defmodule HalC2.Orchestration.Handoff do
     more = length(files) - length(shown)
 
     listed =
-      Enum.map_join(shown, ", ", fn file ->
-        kind = if file["kind"] in [nil, "modified"], do: "", else: " (#{file["kind"]})"
-        "#{file["path"]}#{kind} +#{file["additions"] || 0} -#{file["deletions"] || 0}"
+      Enum.map_join(shown, ", ", fn
+        %{"reported" => true, "path" => name} ->
+          name
+
+        file ->
+          kind = if file["kind"] in [nil, "modified"], do: "", else: " (#{file["kind"]})"
+          "#{file["path"]}#{kind} +#{file["additions"] || 0} -#{file["deletions"] || 0}"
       end)
 
     "Files changed: " <> listed <> if(more > 0, do: " and #{more} more", else: "")

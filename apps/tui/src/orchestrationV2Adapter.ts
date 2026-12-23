@@ -1256,6 +1256,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               checkpointRef: checkpoint.checkpointRef,
               status: checkpoint.status,
               files: checkpoint.files,
+              ...(checkpoint.filesTotal === undefined ? {} : { filesTotal: checkpoint.filesTotal }),
               assistantMessageId: checkpoint.assistantMessageId,
               completedAt: checkpoint.completedAt,
             },

@@ -9,7 +9,8 @@ defmodule HalC2.HandoffTranscriptPropTest do
   `legacy_summary/1` too); a record its payload cannot read is unavailable, not a crash;
   a quote's words, a link among them, are left as they are; and the PR writer's
   transcript (`captured: false`) has the markers without what they captured; the history
-  starts after the latest native `/clear`, unless the reader asks to reach past it. How a history too long for its budget gives way is
+  starts after the latest native `/clear`, unless the reader asks to reach past it; and a
+  run's files are its checkpoint's, then each one only its agent named, once. How a history too long for its budget gives way is
   `HalC2.HandoffHistoryPropTest`'s. A plain `forall`: the transcript is pure over the
   thread's state.
   """
@@ -171,6 +172,70 @@ defmodule HalC2.HandoffTranscriptPropTest do
         |> when_fail(IO.puts("failed #{inspect(failed)} since #{since}:\n#{transcript}"))
         |> aggregate(cleared: since > 0)
       end
+    end
+  end
+
+  # Changes an agent reported, by a path of the repository or the same one made absolute,
+  # with or without a list of what changed, next to what the checkpoint found. A pool of
+  # few paths has them meet; the line names at most ten files.
+  property "a run's files are its checkpoint's, then those only its agent named",
+    numtests: HalC2.Prop.numtests(300) do
+    path = oneof(~w(a.md lib/a.md b.md))
+
+    forall {found, reported} <-
+             {list(path),
+              list(
+                {path, boolean(), oneof([nil, [], [%{"path" => "x"}]]),
+                 frequency([{4, "completed"}, {1, "failed"}])}
+              )} do
+      found = Enum.uniq(found)
+
+      changes =
+        for {{path, absolute?, changes, status}, i} <- Enum.with_index(reported) do
+          {"turn-item",
+           %{
+             "id" => "change-#{i}",
+             "runId" => "run-1",
+             "type" => "file_change",
+             "status" => status,
+             "fileName" => if(absolute?, do: "/w/" <> path, else: path),
+             "changes" => changes,
+             "startedAt" => at(i)
+           }}
+        end
+
+      checkpoint =
+        {"turn-item",
+         %{
+           "id" => "cp",
+           "runId" => "run-1",
+           "type" => "checkpoint",
+           "files" => for(path <- found, do: %{"path" => path, "additions" => 1}),
+           "completedAt" => at(59)
+         }}
+
+      # A name is the checkpoint's when it is one of its paths or ends in one.
+      only_named =
+        for {_, %{"status" => "completed", "changes" => none, "fileName" => name}} <- changes,
+            none in [nil, []],
+            not Enum.any?(found, &(name == &1 or String.ends_with?(name, "/" <> &1))),
+            uniq: true,
+            do: name
+
+      expected = Enum.map(found, &(&1 <> " +1 -0")) ++ only_named
+
+      run = {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}
+      transcript = Handoff.transcript(state([run, checkpoint], changes), 2)
+
+      files =
+        case String.split(transcript || "", "Files changed: ") do
+          [_, files] -> String.split(files, ", ")
+          _ -> []
+        end
+
+      (files == expected)
+      |> when_fail(IO.puts("expected #{inspect(expected)}, got #{inspect(transcript)}"))
+      |> aggregate(only_named: only_named != [])
     end
   end
 

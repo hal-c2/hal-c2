@@ -3,6 +3,7 @@ import type {
   CheckpointRef,
   CheckpointScopeId,
   MessageId,
+  OrchestrationCheckpointFilesTotal,
   OrchestrationV2ThreadProjection,
   RunId,
 } from "@hal-c2/contracts";
@@ -21,8 +22,27 @@ export interface ThreadCheckpointSummary {
     readonly additions: number;
     readonly deletions: number;
   }>;
+  readonly filesTotal?: OrchestrationCheckpointFilesTotal;
   readonly assistantMessageId: MessageId | null;
   readonly completedAt: string;
+}
+
+/**
+ * How many files a checkpoint's turn changed and their lines. The MC sends only the
+ * first files of a turn that changed very many, with the totals of all of them, so a
+ * count or a sum comes from here and never from the list.
+ */
+export function checkpointFileTotals(
+  checkpoint: Pick<ThreadCheckpointSummary, "files" | "filesTotal">,
+): OrchestrationCheckpointFilesTotal {
+  if (checkpoint.filesTotal !== undefined) return checkpoint.filesTotal;
+  let additions = 0;
+  let deletions = 0;
+  for (const file of checkpoint.files) {
+    additions += file.additions;
+    deletions += file.deletions;
+  }
+  return { count: checkpoint.files.length, additions, deletions };
 }
 
 /**
@@ -72,6 +92,7 @@ export function deriveThreadCheckpointSummaries(
         checkpointRef: checkpoint.ref,
         status: checkpoint.status,
         files: checkpoint.files,
+        ...(checkpoint.filesTotal === undefined ? {} : { filesTotal: checkpoint.filesTotal }),
         assistantMessageId,
         completedAt: DateTime.formatIso(checkpoint.capturedAt),
       },

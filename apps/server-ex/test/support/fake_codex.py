@@ -682,6 +682,15 @@ for line in sys.stdin:
         if text.startswith("write-all "):
             for name in text.split()[1:]:
                 open(name, "w").write(text + "\n")
+        # "swap NAME for N files" removes NAME and writes N new files of one line each, the
+        # same line, so git keeps one blob for all of them.
+        swap = re.fullmatch(r"swap (\S+) for (\d+) files", text)
+        if swap:
+            os.remove(swap.group(1))
+            for n in range(int(swap.group(2))):
+                os.makedirs(f"many/{n // 100}", exist_ok=True)
+                with open(f"many/{n // 100}/{n}.txt", "w") as file:
+                    file.write("new\n")
         # 'put NAME "text"' writes exactly the JSON string given to NAME; "remove NAME" deletes it.
         if text.startswith("put "):
             _, name, contents = text.split(" ", 2)
