@@ -164,6 +164,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.Settlement,
       # A delegated task's item in its parent says what its child waits on.
       HalC2.Orchestration.SubagentWaits,
+      # What a caller could not take reaches it once it can.
+      HalC2.Orchestration.OwedResults,
       # Agent alerts: registrations and which are due; delivery is a channel plugin's.
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.

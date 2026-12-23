@@ -19,7 +19,7 @@ defmodule HalC2.GitActions do
   """
 
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.{Git, GitHub, PullRequests, Scratch, TextGeneration, Vcs}
+  alias HalC2.{Git, GitHub, Paths, PullRequests, Scratch, TextGeneration, Vcs}
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
   alias HalC2.TextGeneration.Style
@@ -634,14 +634,18 @@ defmodule HalC2.GitActions do
       (String.contains?(path, "/") and covered?(Path.dirname(path), picked))
   end
 
+  # What the writer reads covers the whole repository: a user's `diff.relative` would
+  # leave out what changed outside a project's subfolder.
+  @whole_diff ~w(-c diff.relative=false diff)
+
   defp staged_summary(cwd, env) do
-    {:ok, summary} = Git.ok(cwd, ~w(diff --cached --name-status), env: env)
+    {:ok, summary} = Git.ok(cwd, @whole_diff ++ ~w(--cached --name-status), env: env)
     String.trim(summary)
   end
 
   defp write_message(cwd, branch, summary, include_branch, env) do
     {:ok, %{out: patch}} =
-      Git.run(cwd, ~w(diff --no-ext-diff --no-textconv --cached --patch --minimal),
+      Git.run(cwd, @whole_diff ++ ~w(--no-ext-diff --no-textconv --cached --patch --minimal),
         max_bytes: 200_000,
         env: env
       )
@@ -1172,11 +1176,14 @@ defmodule HalC2.GitActions do
 
         head = if fork_owner, do: "#{fork_owner}:#{head_branch}", else: head_branch
 
-        args =
-          ["pr", "create", "--base", base, "--head", head, "--title", title] ++
-            ["--body-file", "-"]
+        args = ["pr", "create", "--base", base, "--head", head, "--title", title]
 
-        case GitHub.gh(cwd, args, input: body, timeout: 120_000) do
+        created =
+          with_body_file(body, fn path ->
+            GitHub.gh(cwd, args ++ ["--body-file", path], timeout: 120_000)
+          end)
+
+        case created do
           {:ok, out} ->
             case Regex.run(~r{https://\S+/pull/(\d+)}, out) do
               [url, number] ->
@@ -1200,6 +1207,20 @@ defmodule HalC2.GitActions do
             end
         end
     end
+  end
+
+  # Runs `fun` with a file that holds the written description, readable by its owner
+  # alone, in a folder of the MC's scratch that is removed afterwards whatever happens.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_body_file(body, fun) do
+    Scratch.with_dir("pr-body", fn dir ->
+      path = Path.join(dir, "body.md")
+      Paths.create_private!(path)
+      File.write!(path, body)
+      fun.(path)
+    end)
+  rescue
+    File.Error -> fail!("Failed to write pull request body temp file.")
   end
 
   # The head owners an existing pull request may be from, in the order to
@@ -1532,24 +1553,22 @@ defmodule HalC2.GitActions do
     base_ref = base_ref(cwd, base_qualified)
     range = "#{base_ref}...HEAD"
 
+    # A user's `log.showSignature` would put gpg's lines among the commits.
     {:ok, commits} =
-      Git.ok(cwd, ["log", "--oneline", "--end-of-options", String.replace(range, "...", "..")])
+      Git.ok(
+        cwd,
+        ~w(log --oneline --no-decorate --no-show-signature --end-of-options) ++
+          ["#{base_ref}..HEAD"]
+      )
 
     {:ok, %{out: stat}} =
-      Git.run(cwd, ["diff", "--stat", "--end-of-options", range], max_bytes: 100_000)
+      Git.run(cwd, @whole_diff ++ ["--stat", "--end-of-options", range], max_bytes: 100_000)
 
     {:ok, %{out: patch}} =
       Git.run(
         cwd,
-        [
-          "diff",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--patch",
-          "--minimal",
-          "--end-of-options",
-          range
-        ],
+        @whole_diff ++
+          ~w(--no-ext-diff --no-textconv --patch --minimal --end-of-options) ++ [range],
         max_bytes: 200_000
       )
 

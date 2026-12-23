@@ -159,6 +159,118 @@ fn statuses_by_runtime() {
 }
 
 #[test]
+fn the_tally_counts_every_projects_threads_in_any_layout() {
+    let thread = |env: &str, id: &str, extra: Value| thread_from_row(env, &with(row(id), extra));
+    let running = json!({"latestRunId": "r", "activeRunId": "r", "status": "running"});
+    let failed = json!({"latestRunId": "r", "status": "failed"});
+    let threads = [
+        thread("e", "t1", running.clone()),
+        thread("e", "t2", running.clone()),
+        thread(
+            "e",
+            "t3",
+            json!({"projectId": "p2", "updatedAt": "2026-09-23T08:00:00Z",
+                "pendingRuntimeRequest": {"kind": "user_input"}}),
+        ),
+        thread(
+            "e",
+            "t4",
+            json!({"updatedAt": "2026-09-23T07:00:00Z",
+                "pendingRuntimeRequest": {"kind": "command_approval"}}),
+        ),
+        thread("e", "t5", failed.clone()),
+        // Put away, a failure is dealt with.
+        thread(
+            "e",
+            "t6",
+            json!({"latestRunId": "r", "status": "failed", "settledOverride": "settled"}),
+        ),
+        // A subagent's work is its parent's, and an archived thread shows nowhere.
+        thread(
+            "e",
+            "t7",
+            json!({"latestRunId": "r", "status": "running",
+            "lineage": {"relationshipToParent": "subagent"}}),
+        ),
+        thread(
+            "e",
+            "t8",
+            json!({"latestRunId": "r", "status": "running", "archivedAt": AT}),
+        ),
+        // Out of reach: what it last said may no longer hold.
+        thread("away", "t9", running),
+        thread("e", "t10", json!({})),
+        // Its run ended, its background work goes on: in the Working section too.
+        thread(
+            "e",
+            "t11",
+            json!({"latestRunId": "r", "status": "idle", "latestRunCompletedAt": AT,
+                "pendingBackgroundTasks": [{"id": "b1"}]}),
+        ),
+    ];
+    let counted = json!({"working": 3, "needsYou": 2, "needsYouNext": "e:t4", "failed": 1, "failedNext": "e:t5"});
+    let projects = ["p1", "p2"].map(|id| project("e", id, &format!("/w/{id}"), json!({})));
+    let input = |tree: Option<Tree>| Input {
+        projects: group_projects(&projects, &GroupingSettings::default(), "e", &threads),
+        offline_environments: ["away".to_owned()].into(),
+        tree,
+        ..Input::default()
+    };
+    // As the inbox, as the tree, and with the list on one project.
+    for tree in [None, Some(Tree::default())] {
+        for scope in [None, Some("e:/w/p2".to_owned())] {
+            let view = build(&threads, &input(tree.clone()), &scope, &|_| all(), now());
+            assert_eq!(view.state["tally"], counted, "scoped to {scope:?}");
+        }
+    }
+    // Going there from one of them visits the next, and round again; the only
+    // one there is leads nowhere while it is open.
+    for (open, needs_you, failed) in [
+        ("e:t4", json!("e:t3"), json!("e:t5")),
+        ("e:t3", json!("e:t4"), json!("e:t5")),
+        ("e:t5", json!("e:t4"), Value::Null),
+    ] {
+        let at = Input {
+            active_thread_key: Some(open.to_owned()),
+            ..input(None)
+        };
+        let view = build(&threads, &at, &None, &|_| all(), now());
+        assert_eq!(view.state["tally"]["needsYouNext"], needs_you, "at {open}");
+        assert_eq!(view.state["tally"]["failedNext"], failed, "at {open}");
+    }
+    assert_eq!(
+        build_all(&[]).state["tally"],
+        json!({"working": 0, "needsYou": 0, "needsYouNext": null, "failed": 0, "failedNext": null})
+    );
+}
+
+// The section keeps a thread for a moment after it stops; a count beside it
+// that dropped the thread at once said another number.
+#[test]
+fn the_tally_counts_as_working_what_the_working_section_lists() {
+    let thread = |id: &str, extra: Value| thread_from_row("e", &with(row(id), extra));
+    let running = json!({"latestRunId": "r", "activeRunId": "r", "status": "running"});
+    let stopped = json!({"latestRunId": "r", "status": "idle", "latestRunCompletedAt": AT});
+    let before = [thread("t1", running.clone()), thread("t2", running.clone())];
+    let after = [thread("t1", running), thread("t2", stopped)];
+    let mut tracker = WorkingTracker::default();
+    for (threads, at, count) in [
+        (&before, now(), 2),
+        (&after, now() + 1, 2),
+        (&after, now() + 1 + WORKING_EXIT_GRACE_MS, 1),
+    ] {
+        tracker.observe(threads, at);
+        let input = Input {
+            working: Some(&tracker),
+            ..Input::default()
+        };
+        let view = build(threads, &input, &None, &|_| all(), at);
+        assert_eq!(view.state["working"].as_array().unwrap().len(), count);
+        assert_eq!(view.state["tally"]["working"], count);
+    }
+}
+
+#[test]
 fn completed_is_unread_only_after_a_visit_before_it() {
     let base = json!({"latestRunId": "r", "latestRunCompletedAt": "2026-09-23T08:00:00Z"});
     let visited = |at: Value| {
@@ -1231,6 +1343,7 @@ mod working_tracker {
                     environment_id: "e".into(),
                     id: format!("t{i}"),
                     created_at: AT.into(),
+                    listed: true,
                     pending_background_tasks: usize::from(busy),
                     has_pending_approvals: asking,
                     latest_run: failed.then(|| RunSummary {
@@ -1268,6 +1381,13 @@ mod working_tracker {
                     tracker.next_deadline(),
                     reference.states.values().filter_map(|s| s.1).min()
                 );
+                let input = Input {
+                    working: Some(&tracker),
+                    ..Input::default()
+                };
+                let view = build(&threads, &input, &None, &|_| all(), now);
+                let at_work = threads.iter().filter(|t| reference.is_working(t)).count();
+                prop_assert_eq!(&view.state["tally"]["working"], &json!(at_work));
             }
         }
     }

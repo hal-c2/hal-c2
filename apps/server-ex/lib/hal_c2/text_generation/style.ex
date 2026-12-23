@@ -55,7 +55,7 @@ defmodule HalC2.TextGeneration.Style do
       "Follow the repository's established change request title and body style when examples are available."
 
     subjects =
-      case Git.ok(cwd, ~w(log -n 20 --no-merges --pretty=format:%s)) do
+      case Git.ok(cwd, ~w(log -n 20 --no-merges --no-show-signature --pretty=format:%s)) do
         {:ok, out} ->
           out |> String.split("\n") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
