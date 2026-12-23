@@ -39,6 +39,13 @@ defmodule HalC2.ScheduledTasks do
   shows the same as its `triggerError`, and flows arm and run from memory. What the
   file held is then taken in, under what was armed and ran meanwhile (`adopted/2`).
 
+  A file that cannot be written keeps what it last held, and the tasks go on from
+  memory, showing and refusing the same way until a save works; each tick and each
+  change a user asks for tries one. The change that finds it out is made if it is a
+  flow's, which is saved with the flow, and refused if it is a page's (`kept/5`). A
+  restart before a save works starts from the old file, so a run made meanwhile may
+  run again and is missing from the task's history.
+
   A run gets an hour. For a flow that hour ends when the flow's run does
   (`HalC2.Flows.scheduled/2` waits for it). One that has not finished by then
   is stopped, its flow run is cancelled — which stops the turn its prompt
@@ -122,7 +129,8 @@ defmodule HalC2.ScheduledTasks do
 
   @doc """
   Whether a change to a task can be saved: `:ok`, or the error saying why the saved
-  tasks could not be read. The file is looked at again on each call.
+  tasks could not be read or written. The file is read again on each call, and
+  written again if that failed last.
   """
   def changeable, do: GenServer.call(__MODULE__, :changeable)
 
@@ -217,7 +225,7 @@ defmodule HalC2.ScheduledTasks do
                  do: delete_webhook_secrets(id),
                  else: :ok
                ) do
-          {:ok, %{"task" => view_entry(id)}}
+          {:ok, %{"task" => id |> view_entry() |> unsaved(file_error())}}
         end
     end
   end
@@ -460,7 +468,7 @@ defmodule HalC2.ScheduledTasks do
                  do: {:error, @past_run},
                  else: Flows.set_enabled(id, enabled)
                ) do
-            {:ok, _} -> {:ok, %{"task" => view_entry(id)}}
+            {:ok, _} -> {:ok, %{"task" => id |> view_entry() |> unsaved(file_error())}}
             {:error, message} when is_binary(message) -> error(message, id)
             other -> other
           end
@@ -1235,8 +1243,8 @@ defmodule HalC2.ScheduledTasks do
     state = %{
       path: path,
       tasks: %{},
-      # Why the file cannot be read, while it cannot, and whether the records it held
-      # are in `tasks` yet: a file unreadable as the MC starts is taken in later.
+      # Why the file cannot be read or written, while it cannot, and whether the records
+      # it held are in `tasks` yet: a file unreadable as the MC starts is taken in later.
       file_error: nil,
       loaded: false,
       runs: %{},
@@ -1259,7 +1267,7 @@ defmodule HalC2.ScheduledTasks do
       unreadable: []
     }
 
-    state = checked(state)
+    {_, state} = checked(state)
     {:ok, if(state.unreadable == [], do: state, else: save(state)), {:continue, :pages}}
   end
 
@@ -1270,7 +1278,7 @@ defmodule HalC2.ScheduledTasks do
     # The view is rebuilt in a process of its own (it reads flows' streams),
     # so a timer restarted without the flows tells watchers the tasks again;
     # the flows' boot does the same when the whole MC starts.
-    if state.file_error, do: rejoin_flows(), else: spawn(fn -> refresh_all() end)
+    if state.loaded, do: spawn(fn -> refresh_all() end), else: rejoin_flows()
     {:noreply, state |> reconcile(page_tasks(state)) |> changed()}
   end
 
@@ -1407,9 +1415,6 @@ defmodule HalC2.ScheduledTasks do
     existing = state.tasks[input["id"]]
 
     cond do
-      state.file_error != nil ->
-        {:reply, error(state.file_error, input["id"]), state}
-
       invalid_schedule?(input["schedule"]) ->
         {:reply, error("The schedule is not valid.", input["id"]), state}
 
@@ -1426,8 +1431,8 @@ defmodule HalC2.ScheduledTasks do
           |> build(existing, now())
           |> Map.put("page", input["page"])
 
-        state = state |> heard(task) |> put(task) |> healed(task["id"]) |> changed()
-        {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
+        next = state |> heard(task) |> put(task) |> healed(task["id"])
+        kept(state, next, task["id"], %{"task" => next.tasks[task["id"]]})
     end
   end
 
@@ -1456,7 +1461,7 @@ defmodule HalC2.ScheduledTasks do
   end
 
   # A flow's own record follows its flow, whose change is already saved: only a
-  # page's, kept nowhere but in the file, waits until the file can be read.
+  # page's, kept nowhere but in the file, waits until the file can be read and written.
   def handle_call({:delete, id}, _from, state) do
     state = if flow_record?(state, id), do: state, else: rechecked(state)
 
@@ -1464,19 +1469,16 @@ defmodule HalC2.ScheduledTasks do
       {nil, _} ->
         {:reply, not_found(state, id), state}
 
-      {%{"page" => %{}}, _} when state.file_error != nil ->
-        {:reply, error(state.file_error, id), state}
-
       {_, tasks} ->
         # Its webhook request counts go with it: a task made again gets a new timer id.
-        state = %{
+        next = %{
           state
           | tasks: tasks,
             webhook_hits: Map.delete(state.webhook_hits, id),
             webhook_logged: Map.delete(state.webhook_logged, id)
         }
 
-        {:reply, {:ok, %{"id" => id}}, changed(stop_runs(state, id))}
+        kept(state, next, id, %{"id" => id}, &stop_runs(&1, id))
     end
   end
 
@@ -1486,9 +1488,6 @@ defmodule HalC2.ScheduledTasks do
     case state.tasks[id] do
       nil ->
         {:reply, not_found(state, id), state}
-
-      %{"page" => %{}} when state.file_error != nil ->
-        {:reply, error(state.file_error, id), state}
 
       task ->
         apply_set_enabled(task, enabled, state)
@@ -1646,7 +1645,7 @@ defmodule HalC2.ScheduledTasks do
   def handle_info(:tick, state) do
     at = now()
     %{tasks: before, file_error: file_error} = state
-    state = if file_error, do: checked(state), else: state
+    state = if file_error, do: save(state), else: state
     state = settle_unanswered(%{state | timer: nil, silent: MapSet.new()})
 
     state =
@@ -2719,9 +2718,9 @@ defmodule HalC2.ScheduledTasks do
     end)
   end
 
-  # A task while the saved ones cannot be read (`message` says why): shown where a
+  # A task while the saved ones cannot be read or written (`message` says why): shown where a
   # client shows why a task could not arm, unless its flow already says that.
-  defp unsaved(task, nil), do: task
+  defp unsaved(task, message) when task == nil or message == nil, do: task
   defp unsaved(task, message), do: Map.put_new(task, "triggerError", message)
 
   # A paused task's flow is saved before its timer record is turned off with
@@ -2746,7 +2745,24 @@ defmodule HalC2.ScheduledTasks do
       })
       |> then(&if(enabled, do: &1, else: Map.delete(&1, "flowEnablePending")))
 
-    {:reply, {:ok, %{"task" => task}}, state |> heard(task) |> put(task) |> changed()}
+    kept(state, state |> heard(task) |> put(task), task["id"], %{"task" => task})
+  end
+
+  # Answers a change to record `id` that makes `state` into `next`. A flow's record
+  # follows a flow already saved, so it is made even if the file cannot be written. Any
+  # other is only in the file: it is refused then, and `state` stays. `after_save` is
+  # what cannot be taken back.
+  defp kept(state, next, id, reply, after_save \\ & &1) do
+    saved = save(next)
+
+    if saved.file_error == nil or flow_record?(state, id) do
+      {:reply, {:ok, reply}, saved |> after_save.() |> announced()}
+    else
+      # Its page is shown again: a removal took the update off it first.
+      state = Map.update(state, :shown, %{}, &Map.delete(&1, id))
+      state = announced(%{state | file_error: saved.file_error})
+      {:reply, error(state.file_error, id), state}
+    end
   end
 
   # A converted record still marked is a move about to turn its flow on (and
@@ -2759,8 +2775,9 @@ defmodule HalC2.ScheduledTasks do
       HalC2.Watchers.notify(state.watchers, {:hal_c2_scheduled_tasks, node(), merged_view(state)})
 
   # Saves, tells watchers, shows page tasks on their pages, and re-arms the timer.
-  defp changed(state) do
-    state = save(state)
+  defp changed(state), do: state |> save() |> announced()
+
+  defp announced(state) do
     tell(state)
     state |> show_pages() |> schedule()
   end
@@ -2932,33 +2949,36 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
-  # The state with what the file is now: unreadable, with why, or readable, its
-  # records taken in if they never were.
+  # Reads the file: `:ok` with its records taken in if they never were, or `:error`
+  # with why it cannot be read.
   defp checked(state) do
     case read(state.path) do
       {:ok, records} ->
-        if state.file_error,
-          do: Logger.info("#{state.path} can be read again: scheduled tasks are saved")
-
         # Unreadable since this process started: flows went on without its records.
         if state.file_error && !state.loaded, do: rejoin_flows()
-        state = if state.loaded, do: state, else: adopted(state, records)
-        %{state | file_error: nil}
+        {:ok, if(state.loaded, do: state, else: adopted(state, records))}
 
       {:error, reason} ->
-        message =
-          "HAL-C2 could not read #{state.path} (#{reason}), so changes to scheduled tasks are not saved. " <>
-            "Fix the file, or move it elsewhere to start without the tasks in it."
-
-        if message != state.file_error, do: Logger.error(message)
-        %{state | file_error: message}
+        {:error,
+         failing(
+           state,
+           "HAL-C2 could not read #{state.path} (#{reason}), so changes to scheduled tasks are not saved. " <>
+             "Fix the file, or move it elsewhere to start without the tasks in it."
+         )}
     end
   end
 
-  # `checked/1` for a user's change, telling the watchers if the file's state changed.
+  # Logged once for each reason, however often it is met again.
+  defp failing(state, message) do
+    if message != state.file_error, do: Logger.error(message)
+    %{state | file_error: message}
+  end
+
+  # The file looked at again for a user's change, and saved if it could not be last,
+  # telling the watchers if that changed.
   defp rechecked(state) do
-    now = checked(state)
-    if now.file_error == state.file_error, do: now, else: changed(now)
+    now = if state.file_error, do: save(state), else: elem(checked(state), 1)
+    if now.file_error == state.file_error, do: now, else: announced(now)
   end
 
   # Takes in the file's records under those already armed, which keep their schedule
@@ -3041,13 +3061,15 @@ defmodule HalC2.ScheduledTasks do
     count = record["runCount"]
     at = record["lastRunAt"]
     error = record["lastRunError"]
+    sent = record["lastRunSentAfter"]
 
     last =
       if record["lastRunStatus"] in ~w(succeeded failed) and (at == nil or iso?(at)),
         do: %{
           "lastRunAt" => at,
           "lastRunStatus" => record["lastRunStatus"],
-          "lastRunError" => if(is_binary(error), do: error)
+          "lastRunError" => if(is_binary(error), do: error),
+          "lastRunSentAfter" => if(iso?(sent), do: sent)
         },
         else: %{}
 
@@ -3071,7 +3093,9 @@ defmodule HalC2.ScheduledTasks do
   defp flow_record?(state, id), do: match?(%{"flow" => %{}}, state.tasks[id])
 
   # A task not among those held, which while the file cannot be read may be in it.
-  defp not_found(state, id), do: error(state.file_error || "Schedule task not found.", id)
+  defp not_found(state, id), do: error(unread(state) || "Schedule task not found.", id)
+
+  defp unread(state), do: if(!state.loaded, do: state.file_error)
 
   # A record whose fields the scheduler cannot work with: hand-edited, or written by
   # a broken build. One such record must not take the others down with it.
@@ -3102,17 +3126,39 @@ defmodule HalC2.ScheduledTasks do
 
   # The readable records, then each unreadable one that no readable record has
   # replaced (`healed/2`). Nothing is written over a file that cannot be read.
+  # What was last saved stays whole when a write fails; the next save tries again.
   defp save(state) do
-    state = checked(state)
-    if state.file_error == nil, do: save(state.path, sorted(state) ++ state.unreadable)
-    state
+    case checked(state) do
+      {:ok, state} -> written(state, write(state.path, sorted(state) ++ state.unreadable))
+      {:error, state} -> state
+    end
   end
 
-  defp save(path, tasks) do
+  defp written(state, :ok) do
+    if state.file_error, do: Logger.info("#{state.path} is saved again")
+    %{state | file_error: nil}
+  end
+
+  defp written(state, {:error, reason}) do
+    failing(
+      state,
+      "HAL-C2 could not write #{state.path} (#{:file.format_error(reason)}), so changes to scheduled tasks are not saved. " <>
+        "Check that its folder can be written to and that the disk is not full."
+    )
+  end
+
+  defp write(path, tasks) do
     tmp = path <> ".tmp"
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(tmp, JSON.encode!(tasks))
-    File.rename!(tmp, path)
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(tmp, JSON.encode!(tasks)),
+         :ok <- File.rename(tmp, path) do
+      :ok
+    else
+      error ->
+        File.rm(tmp)
+        error
+    end
   end
 
   defp error(message, id),

@@ -32,6 +32,20 @@ defmodule HalC2.Search do
     :ok
   end
 
+  @doc """
+  Indexes the messages `ids` as `state` has them, and forgets those it has no finished text
+  of: for a stream that lost changes the index was made with (`HalC2.StreamState.load/3`).
+  """
+  @spec reindex(String.t(), [String.t()], StreamState.t(), GenServer.server()) :: :ok
+  def reindex(_stream_id, [], _state, _store), do: :ok
+
+  def reindex(stream_id, ids, state, store) do
+    messages = StreamState.get(state, "message")
+    thread = StreamState.get(state, "thread")[stream_id]
+    entries = for id <- ids, do: entry(id, messages[id], thread) || {id, :deleted}
+    Store.index_messages(store, stream_id, entries)
+  end
+
   @doc "Indexes every thread's messages, for what an older MC or an offline import wrote."
   def backfill do
     path = Store.path()
@@ -100,7 +114,7 @@ defmodule HalC2.Search do
   end
 
   @doc "Indexes all of a thread's messages from its loaded `state`, as an import needs."
-  def index_thread(id, state) do
+  def index_thread(id, state, store \\ Store) do
     thread = StreamState.get(state, "thread")[id]
 
     entries =
@@ -108,7 +122,7 @@ defmodule HalC2.Search do
           entry = entry(message["id"], message, thread),
           do: entry
 
-    if entries != [], do: Store.index_messages(id, entries)
+    if entries != [], do: Store.index_messages(store, id, entries)
     :ok
   end
 
@@ -125,10 +139,13 @@ defmodule HalC2.Search do
 
   defp entry(id, %{"role" => role} = message, thread) when role in @roles do
     if message["streaming"] != true,
-      do: {id, role, message["text"] || "", message["createdAt"], typed?(message, thread)}
+      do: {id, role, text(message), message["createdAt"], typed?(message, thread)}
   end
 
   defp entry(_id, _message, _thread), do: nil
+
+  defp text(%{"text" => text}) when is_binary(text), do: text
+  defp text(_message), do: ""
 
   @doc """
   Whether the user typed `message` in `thread`. What an agent, a schedule or the MC sent has
@@ -167,7 +184,7 @@ defmodule HalC2.Search do
     end
   end
 
-  defp matches(query, limit) do
+  defp matches(query, limit, checked \\ []) do
     patterns =
       for word <- words(query), do: "%" <> String.replace(word, ~r/[!%_]/, "!\\0") <> "%"
 
@@ -179,14 +196,14 @@ defmodule HalC2.Search do
 
     Store.path()
     |> Store.search_messages(patterns, 2_000)
-    |> Enum.filter(fn {thread_id, _, _, _} -> Map.has_key?(active, thread_id) end)
+    |> Enum.filter(fn {thread_id, _, _, _, _} -> Map.has_key?(active, thread_id) end)
     |> Enum.group_by(&elem(&1, 0))
     |> Enum.map(fn {thread_id, found} ->
       # Newest first already; a user message wins over an assistant one.
-      {_, role, text, at} = Enum.find(found, &(elem(&1, 1) == "user")) || hd(found)
+      {_, id, role, text, at} = Enum.find(found, &(elem(&1, 2) == "user")) || hd(found)
       thread = active[thread_id]
 
-      {thread["updatedAt"] || "", text,
+      {thread["updatedAt"] || "", {thread_id, id, text},
        %{
          "threadId" => thread_id,
          "projectId" => thread["projectId"],
@@ -196,8 +213,46 @@ defmodule HalC2.Search do
     end)
     |> Enum.sort_by(&elem(&1, 0), :desc)
     |> Enum.take(limit)
-    # Only the kept matches pay for a snippet.
-    |> Enum.map(fn {_, text, match} -> Map.put(match, "snippet", snippet(text, query)) end)
+    |> current(query, limit, checked)
+  end
+
+  # The index follows commits, so it still has a message as it was before its rows were
+  # damaged, until its thread is loaded (`HalC2.StreamState.load/3`). A thread no stream
+  # has open is loaded now if the message found in it has such a row, and then searched
+  # again: `checked` threads are not looked at twice.
+  defp current(found, query, limit, checked) do
+    asked = for {_, {thread_id, id, _}, _} <- found, thread_id not in checked, do: {thread_id, id}
+
+    case stale(asked) do
+      [] ->
+        # Only the kept matches pay for a snippet.
+        for {_, {_, _, text}, match} <- found, do: Map.put(match, "snippet", snippet(text, query))
+
+      stale ->
+        Enum.each(stale, &HalC2.Streams.read(&1, fn _ -> :ok end))
+        matches(query, limit, Enum.map(asked, &elem(&1, 0)) ++ checked)
+    end
+  end
+
+  defp stale(asked) do
+    closed =
+      for {id, _} = one <- asked, Registry.lookup(HalC2.Streams.Registry, id) == [], do: one
+
+    path = Store.path()
+
+    for {thread_id, id} <- closed,
+        path
+        |> Store.reduce_stream(
+          thread_id,
+          Store.snapshot_seq(path, thread_id),
+          [],
+          &[&1 | &2],
+          kinds: ["message"],
+          entities: [id]
+        )
+        |> Enum.reverse()
+        |> StreamState.damaged?(),
+        do: thread_id
   end
 
   # The words of a query, folded: a message matches when it holds every one, in any order,

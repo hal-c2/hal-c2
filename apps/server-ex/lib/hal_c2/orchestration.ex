@@ -405,6 +405,10 @@ defmodule HalC2.Orchestration do
   end
 
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
+    # Before the message is decided, so what another provider is handed leaves out the
+    # turns a rewind dropped.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
+
     # The message's id from here on, so what follows its send finds the message.
     command =
       if command["messageId"],
@@ -551,7 +555,7 @@ defmodule HalC2.Orchestration do
            HalC2.Orchestration.Effects.run_now(
              thread_id,
              "provider-thread.rollback",
-             %{"command" => command},
+             HalC2.Orchestration.Rollback.args(command),
              nil
            ),
          do: {:ok, %{"sequence" => sequence(thread_id)}}
@@ -2411,6 +2415,8 @@ defmodule HalC2.Orchestration do
   # takes the turn (`:provider_updating`), and the turn begins again after the wait. The
   # wait is always this process's, which a stop cancels (`interrupt_any/2`).
   defp begin_turn_now(thread_id, turn) do
+    # The provider's conversation may already be at a rewind the thread does not show yet.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
     HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
 
     # An ACP agent's `ids.driver` is its instance.
@@ -3221,6 +3227,8 @@ defmodule HalC2.Orchestration do
   cannot set it. `start: :background` answers once the thread and its first run are
   recorded, the run `starting`, and leaves its provider to start the turn after, as a
   delegated task does so its caller is not held by a slow or stuck provider start.
+  `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
+  which is otherwise asked here.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3236,9 +3244,32 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
   end
+
+  # Only a launch that prepares a worktree now fetches, for its first message; one that
+  # finds its thread made is answered with it.
+  defp check_remote_base(%{"initialMessage" => %{}} = input) do
+    id = input["threadId"]
+
+    made? =
+      id not in [nil, ""] and input["reuseExistingThread"] != true and
+        StreamState.get(HalC2.Streams.state(id), "thread")[id] != nil
+
+    with %{"type" => "worktree", "startFromOrigin" => true} = strategy <-
+           input["workspaceStrategy"],
+         false <- made?,
+         {"project", %{"workspaceRoot" => root}} <-
+           HalC2.Shell.row(node(), input["projectId"]) do
+      HalC2.WorktreeSetup.check_remote_base(root, strategy)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp check_remote_base(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))
@@ -4748,7 +4779,7 @@ defmodule HalC2.Orchestration do
         :ok
 
       "provider-thread.rollback" ->
-        HalC2.Orchestration.Rollback.run(args["command"])
+        HalC2.Orchestration.Rollback.run(effect)
 
       # A page's agent keeps working for the continuation a restart promised it
       # (`HalC2.Space.PageAgent.reconcile/1`), so it hears when that cannot happen: on a

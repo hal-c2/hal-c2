@@ -41,6 +41,9 @@ export interface QmlObject {
   destroy(): void;
 }
 
+/** The class behind every QML object (tests patch its prototype). */
+export const QmlObject: { readonly prototype: QmlObject };
+
 export interface QmlEngine {
   readonly renderer: CliRenderer;
   readonly isDestroyed: boolean;

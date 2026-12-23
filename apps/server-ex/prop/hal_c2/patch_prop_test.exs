@@ -1,14 +1,16 @@
 defmodule HalC2.PatchPropTest do
   @moduledoc """
   The laws of `HalC2.Patch`: composing two patches is applying them in turn, composition
-  is associative, a diff leads from its start to its end, and the empty patch is the
-  identity. The module holds no state, so these are plain `forall`s.
+  is associative, a diff leads from its start to its end, the empty patch is the
+  identity, and a patch that is damaged or does not fit its entity is told before it is
+  applied (hal-c2/hal-c2#3082). The module holds no state, so these are plain `forall`s.
   """
 
   use ExUnit.Case, async: true
   use PropCheck
 
-  import HalC2.Prop.PatchGenerators, only: [patch_raw: 0, update_raw: 0, valid_patch: 2]
+  import HalC2.Prop.PatchGenerators,
+    only: [damaged_patch: 0, patch_raw: 0, update_raw: 0, valid_patch: 2]
 
   alias HalC2.Patch
   alias HalC2.Prop.Generators
@@ -78,6 +80,33 @@ defmodule HalC2.PatchPropTest do
           Map.get(left, "q") == Map.get(p, "q") and Map.get(right, "q") == Map.get(p, "q")
       end
     end
+  end
+
+  property "a patch is told to apply exactly when it does",
+    numtests: HalC2.Prop.numtests(300),
+    max_size: 40 do
+    # `Generators.patch/0` appends to a field whatever the entity holds there.
+    forall {e, patch, raw} <- {oneof([nil, Generators.entity()]), Generators.patch(), patch_raw()} do
+      fits = valid_patch(e, raw)
+
+      Patch.valid?(patch) and Patch.applies?(e, patch) == applied?(e, patch) and
+        Patch.valid?(fits) and Patch.applies?(e, fits)
+    end
+  end
+
+  property "a damaged patch is never taken for one",
+    numtests: HalC2.Prop.numtests(300),
+    max_size: 40 do
+    forall patch <- oneof([damaged_patch(), Generators.json_scalar(), [Generators.patch()]]) do
+      not Patch.valid?(patch)
+    end
+  end
+
+  defp applied?(entity, patch) do
+    result = Patch.apply(entity, patch)
+    result == nil or is_map(result)
+  rescue
+    ArgumentError -> false
   end
 
   # Applies `p1`'s and `p2`'s chain from `e`, returning the patches and the final entity.

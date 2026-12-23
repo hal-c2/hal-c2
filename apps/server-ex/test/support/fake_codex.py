@@ -995,10 +995,10 @@ for line in sys.stdin:
     elif method == "thread/revert" and paginated and page_size and int(params["beforeTurnId"].rsplit("-", 1)[1]) <= turns - page_size:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
-        # FAKE_CODEX_HOLD_REVERT names a folder with the fifos "notify" and "gate": the
-        # revert says "held" down notify and waits for a line on gate before it answers.
+        # FAKE_CODEX_HOLD_REVERT names a folder: while it has the fifos "notify" and "gate",
+        # the revert says "held" down notify and waits for a line on gate before it answers.
         hold = os.environ.get("FAKE_CODEX_HOLD_REVERT")
-        if hold:
+        if hold and os.path.exists(os.path.join(hold, "notify")):
             with open(os.path.join(hold, "notify"), "w") as notify:
                 notify.write("held\n")
             with open(os.path.join(hold, "gate")) as gate:

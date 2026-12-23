@@ -18,6 +18,7 @@ defmodule HalC2.Steps.Connections.Cluster do
 
   @tailnet_name "box.tail5e3a.ts.net"
   @other_version "999.0.0"
+  @valid_address "such as http://192.168.1.20:3780"
 
   @simulator %{
     "id" => "SIM-1",
@@ -410,6 +411,45 @@ defmodule HalC2.Steps.Connections.Cluster do
     assert {:ok, invite} = client_call(a, :admin, "cluster.invite", %{})
     assert invite["link"] =~ "#{origin(a)}/#token="
     Map.put(context, :invite, invite)
+  end
+
+  step "the user asks the first for a cluster invite at each of these addresses:", context do
+    refusals =
+      for [address] <- context.datatable.raw do
+        {address, command(context.machines.a, ["invite", address])}
+      end
+
+    Map.put(context, :refusals, refusals)
+  end
+
+  step "each is refused, saying what a valid address looks like", context do
+    assert context.refusals != []
+
+    for {address, outcome} <- context.refusals do
+      assert {:error, message} = outcome, "#{address} was accepted: #{inspect(outcome)}"
+      assert message =~ @valid_address, address
+    end
+
+    context
+  end
+
+  step "a client of the first asks it for a cluster invite at {string}",
+       %{args: [address]} = context do
+    a = context.machines.a
+    Map.put(context, :invited, client_call(a, :admin, "cluster.invite", %{"baseUrl" => address}))
+  end
+
+  step "the client is told what a valid address looks like", context do
+    assert {:error, message, %{"_tag" => "ClusterError", "reason" => "invalid_address"}} =
+             context.invited
+
+    assert message =~ @valid_address
+    context
+  end
+
+  step "the first has made no invite", context do
+    assert cluster_invites(context.machines.a) == 0
+    context
   end
 
   step "a client of the second joins it with that invite", context do
@@ -1844,6 +1884,18 @@ defmodule HalC2.Steps.Connections.Cluster do
   end
 
   defp auth(machine, fun, args), do: :peer.call(machine.peer, HalC2.Auth, fun, args)
+
+  # The unused cluster invites in the machine's store.
+  defp cluster_invites(machine) do
+    path = Path.join(:peer.call(machine.peer, HalC2.Paths, :data_dir, []), "hal-c2.sqlite")
+    {:ok, db} = Exqlite.Sqlite3.open(path, [:readonly])
+    count = "SELECT COUNT(*) FROM auth_pairing WHERE kind = 'cluster-invite'"
+    {:ok, statement} = Exqlite.Sqlite3.prepare(db, count)
+    {:row, [n]} = Exqlite.Sqlite3.step(db, statement)
+    :ok = Exqlite.Sqlite3.release(db, statement)
+    :ok = Exqlite.Sqlite3.close(db)
+    n
+  end
 
   # A link from `hal_c2.cluster invite` on the machine.
   defp invite(machine) do

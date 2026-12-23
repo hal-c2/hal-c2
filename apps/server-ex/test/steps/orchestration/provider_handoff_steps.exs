@@ -743,6 +743,23 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # The fakes report no usage, and a run without a report keeps a quarter of the window: a
+  # few of them fill it, and the next run would start a new conversation instead.
+  step "{string} and {string} report room to spare in their conversations in {string}",
+       %{args: [one, other, thread]} = context do
+    Enum.reduce([one, other], context, &report(&2, thread, &1, 10_000, 200_000))
+  end
+
+  # The one message the user sent that the transcript has, whoever's conversation it is for.
+  step "{string} is handed {string} once and nothing else",
+       %{args: [instance, text]} = context do
+    run = World.await_latest_run(context, context.thread, "completed")
+    assert run["providerInstanceId"] == instance
+    prompt = if instance == "codex", do: prompt(context), else: context.prompt
+    assert [["User: " <> ^text]] = Regex.scan(~r/^User: .*/m, transcript(prompt))
+    context
+  end
+
   step "the handoff gives the MC's message as a notice and the other agent's as theirs",
        context do
     transcript = transcript(context.prompt)

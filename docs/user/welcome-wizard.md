@@ -85,3 +85,7 @@ your own, and a shell file of your own can replace the [layout](appearance.md#la
 
 You can continue without configuring agents or importing projects, or return to an earlier step
 using the setup progress bar. Navigation pauses while an import is running.
+
+In the terminal client, run "Import agent sessions" from the command palette, or
+open Settings and press `i`. With several connected machines, the Machine row
+picks which one to import from. You can leave the page while an import runs.

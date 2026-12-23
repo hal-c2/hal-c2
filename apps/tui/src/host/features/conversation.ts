@@ -1,5 +1,7 @@
-import { citationOf, renderedReply, replyParts } from "../../citation.ts";
-import { clip } from "../../format.ts";
+import type { AssistantCitation } from "@hal-c2/contracts";
+
+import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
+import { clip, oneLine, plainLines } from "../../format.ts";
 import { parseThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -198,16 +200,78 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       label: "thread link",
       placeholder: "hal-c2://thread/…",
       onSubmit: (text) => {
+        kit.dispatch("citation.cancel");
         if (text !== "" && !openThreadLink(text))
           kit.status("That is not a thread link.", "warning");
       },
     });
 
   const openLink = (url: string) => {
+    // The user is going elsewhere: a quote still waiting for its reply is dropped.
+    kit.dispatch("citation.cancel");
     if (openThreadLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");
+  };
+
+  /** The quotes the user's sent messages carry, newest first. */
+  const sentQuotes = () =>
+    messages()
+      .toReversed()
+      .filter((message) => message.role === "user")
+      .flatMap((message) =>
+        splitCitations(message.text).citations.map((citation, index) => ({
+          messageId: message.id as string,
+          index,
+          citation,
+        })),
+      );
+
+  /** A sent quote in full, with the user's comment, and the way to the reply it came from. */
+  const showQuote = (citation: AssistantCitation) =>
+    kit.menu({
+      title: "quote",
+      options: [
+        {
+          label: "Go to the quoted reply",
+          value: "go",
+          description: "",
+          detail: [`“${plainLines(citation.text)}”`, plainLines(citation.comment?.trim() ?? "")]
+            .filter(Boolean)
+            .join("\n\n"),
+        },
+      ],
+      onChoose: () => {
+        if (kit.store.getState().detail?.id !== citation.threadId) {
+          openThreadLink(
+            `hal-c2://thread/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
+          );
+        }
+        kit.dispatch("citation.follow", { citation });
+      },
+    });
+
+  /** The quote a row of the conversation names; from the palette, one of all of them. */
+  const openQuote = (messageId: unknown, index: unknown) => {
+    const quotes = sentQuotes();
+    const clicked = quotes.find((quote) => quote.messageId === messageId && quote.index === index);
+    const only = clicked ?? (quotes.length === 1 ? quotes[0] : undefined);
+    if (only) showQuote(only.citation);
+    else if (quotes.length === 0) kit.status("No quote to open.", "info");
+    else
+      kit.menu({
+        title: "open a quote",
+        searchable: true,
+        options: quotes.map((quote, at) => ({
+          label: clip(oneLine(plainLines(quote.citation.comment || quote.citation.text)), 120),
+          value: String(at),
+        })),
+        onChoose: (at) => {
+          const quote = quotes[Number(at)];
+          if (quote) showQuote(quote.citation);
+        },
+      });
   };
 
   const openReference = () => {
@@ -283,6 +347,16 @@ export function createConversationFeature(kit: FeatureKit): Feature {
               keywords: "cite citation selection comment",
               action: "reply.cite",
             },
+            ...(sentQuotes().length === 0
+              ? []
+              : [
+                  {
+                    id: "citation.open",
+                    title: "Open a quote in the conversation…",
+                    keywords: "cite citation source reply follow",
+                    action: "citation.open",
+                  },
+                ]),
             // The quote chips' click targets, for the keyboard: they act on the last chip.
             ...(kit.citations().length === 0
               ? []
@@ -336,6 +410,9 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           if (typeof id === "string") commentOnCitation(id);
           return true;
         }
+        case "citation.open":
+          openQuote(payloadField(payload, "messageId"), payloadField(payload, "index"));
+          return true;
         case "reference.open":
           openReference();
           return true;

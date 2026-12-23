@@ -33,7 +33,7 @@ defmodule HalC2.Space.History do
   """
 
   alias HalC2.Orchestration.Entities
-  alias HalC2.{Patch, Store}
+  alias HalC2.{Patch, Store, StreamState}
   alias HalC2.Space
   alias HalC2.Space.{Order, Pages}
 
@@ -244,8 +244,25 @@ defmodule HalC2.Space.History do
   defp fold(space_id, page_id, through \\ nil) do
     opts = [kinds: ["page", "block"]] ++ if(through, do: [through: through], else: [])
     new = %{id: page_id, page: nil, blocks: %{}, versions: [], at: nil}
-    Store.reduce_stream(Store.path(), Space.stream_id(space_id), 0, new, &step/2, opts)
+    path = Store.path()
+    stream_id = Space.stream_id(space_id)
+
+    Store.reduce_stream(
+      path,
+      stream_id,
+      0,
+      new,
+      fn event, acc ->
+        event = Store.readable(event, held(acc, event), path, stream_id)
+        if StreamState.void?(event), do: acc, else: step(event, acc)
+      end,
+      opts
+    )
   end
+
+  defp held(%{id: id, page: page}, %{kind: "page", entity: id}), do: page
+  defp held(acc, %{kind: "block", entity: id}), do: acc.blocks[id]
+  defp held(_acc, _event), do: nil
 
   # The threads named are looked up once each, as they stand now.
   defp with_titles(versions) do

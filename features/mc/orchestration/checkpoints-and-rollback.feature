@@ -607,6 +607,41 @@ Feature: Checkpoints, diffs and rewinding
     Then run 2 is rolled back
     And the user's uncommitted work is untouched
 
+  # #3738: a rewind whose last step failed ran again from the start, asked the agent to
+  # drop its turns again, and never said that the user's files were saved.
+  @mc @priority-high
+  Scenario: A rewind that cannot be recorded says so and is finished with the next message
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And the user has uncommitted work in the worktree of "t1"
+    And the MC cannot store changes to "t1"
+    When the user rewinds "t1" to run 1 and restores the files
+    Then the rewind ends with an error saying what was rewound and how to get the uncommitted work back
+    And the thread still shows run 2
+    When storage takes changes to "t1" again and the user sends "Next"
+    Then run 2 is hidden and "Next" continues after run 1
+    And the agent was asked to rewind once
+    And the saved copy of the uncommitted work is removed
+
+  @mc @priority-high
+  Scenario: A rewind the MC stopped before recording is finished when it starts again
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And the MC stopped after rewinding "t1" to run 1 but before recording it
+    And the user edited the files since
+    When the MC starts again
+    Then run 2 is hidden and the user's newer edits are untouched
+    And the agent was asked to rewind once
+    And the saved copy of the uncommitted work is removed
+
+  @mc @priority-high
+  Scenario: A rewind cut short while the agent was rewinding says what is not known
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And the MC stopped while the agent was rewinding "t1" to run 1
+    And the user edited the files since
+    When the MC starts again
+    Then the thread says it cannot tell whether the conversation was rewound and how to get the uncommitted work back
+    And the thread still shows run 2 and the user's newer edits are untouched
+    And the agent was asked to rewind once
+
   @mc
   Scenario: Editing from a message after a stopped run starts from that message
     Given run 2 of "t1" was stopped by the user after an assistant message

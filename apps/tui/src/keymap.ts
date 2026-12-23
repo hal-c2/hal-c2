@@ -195,7 +195,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "s · i · o",
         description:
-          "File: rendered / source, edit, open in the environment's editor · Spaces: i imports a Markdown file",
+          "File: rendered / source, edit, open in the environment's editor · i: Settings imports agent sessions, Spaces a Markdown file",
         chords: ["s", "i", "o"],
       },
       {
@@ -515,6 +515,7 @@ export const KEYMAP_LAYERS = {
     "down, pagedown": "settings.scrollDown",
     "escape, ctrl+p": "settings.close",
     r: "keymap.rebind.open",
+    i: "settings.importSessions",
   },
   /** A settings page: its rows, then its one-line field and its yes / no question. */
   section: {
