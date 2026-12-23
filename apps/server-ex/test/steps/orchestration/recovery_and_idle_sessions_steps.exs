@@ -685,6 +685,51 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  step "thread {string} started a turn and the MC was killed while its sidebar row still showed it idle",
+       %{args: [thread]} = context do
+    context = idle_turn(context, thread)
+    hold_row(context, thread)
+    context = World.running_turn(context, thread) |> kill_provider(thread)
+    kill_streams()
+    assert %{"status" => "completed", "activeRunId" => nil} = stored_row(context, thread)
+    context
+  end
+
+  step "thread {string} was renamed to {string} and the MC was killed while its sidebar row still had the old title",
+       %{args: [thread, title]} = context do
+    context = World.named_thread(context, thread)
+    %{"title" => old} = hold_row(context, thread)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, thread),
+        "title" => title
+      })
+
+    assert {:ok, _} = reply
+    kill_streams()
+    assert %{"title" => ^old} = stored_row(context, thread)
+    assert old != title
+    context
+  end
+
+  step "the turn of {string} is ended as interrupted", %{args: [thread]} = context do
+    assert %{"status" => "interrupted", "completedAt" => completed} =
+             World.state(context, thread).entities["run"][context.running]
+
+    assert is_binary(completed)
+    context
+  end
+
+  step "the first sidebar row the client gets for {string} is titled {string}",
+       %{args: [thread, title]} = context do
+    id = World.thread_id(context, thread)
+    assert [row] = for([_mc, ^id, "thread", row] <- context.shell["rows"], do: row)
+    assert row["title"] == title
+    context
+  end
+
   step "only {string} is settled", %{args: [thread]} = context do
     # The idle thread's stream was never opened at boot.
     for {title, _} <- context.threads, title != thread do
@@ -3126,6 +3171,32 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   # By the registry, not `World.codex_runtime/2`: a runtime waiting on a turn/start
   # Codex holds does not answer `:sys.get_state/1`.
+  # Leaves the thread's sidebar row as it is now, its next write forever due, and returns
+  # it: a kill then falls between a change and its row however long the change took.
+  defp hold_row(context, thread) do
+    id = World.thread_id(context, thread)
+    :ok = HalC2.Streams.flush_shell(id)
+    :sys.replace_state(HalC2.Streams.ensure(id), &%{&1 | shell_scheduled: make_ref()})
+    stored_row(context, thread)
+  end
+
+  # Every stream as SIGKILL or a power cut leaves it: what it committed is in the log, and
+  # the row it had still to write is not.
+  defp kill_streams do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(HalC2.Streams.Supervisor) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+    end
+  end
+
+  # The thread's sidebar row in the store, which is all of it the next boot has.
+  defp stored_row(context, thread) do
+    id = World.thread_id(context, thread)
+    {^id, "thread", row} = List.keyfind(HalC2.Store.list_shell(HalC2.Store.path()), id, 0)
+    row
+  end
+
   defp kill_provider(context, thread) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread))
     ref = Process.monitor(pid)
