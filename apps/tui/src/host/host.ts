@@ -329,6 +329,7 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "thread.new",
   "section.open",
   "settings.open",
+  "settings.importSessions",
   "files.open",
   "space.open",
   "flows.open",
@@ -1607,6 +1608,8 @@ export function createHost(options: HostOptions): Host {
         files.close();
         space.close();
         return sections!.dispatch(action, payload);
+      case "settings.importSessions":
+        return dispatch("section.open", { id: "agentImport" });
       case "settings.open":
         if (mode === "diff") dispatch("diff.close");
         sections!.close();
