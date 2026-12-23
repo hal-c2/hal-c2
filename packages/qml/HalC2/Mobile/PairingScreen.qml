@@ -117,15 +117,12 @@ Flickable {
             onClicked: Shell.dispatch("scanner.open")
         }
 
-        TextField {
+        MobileTextField {
             id: link
 
             objectName: "pairingLink"
-            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Pairing link")
-            // Material's hint colour is too faint to read on the theme's fields.
-            placeholderTextColor: Theme.palette.color("placeholder", "#71717a")
             text: screen.published
             enabled: !screen.busy
             inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
