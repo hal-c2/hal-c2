@@ -11,8 +11,8 @@ defmodule HalC2.PortableSessions do
 
   Where each provider keeps its sessions:
 
-    * Claude Code: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd, every other
-      character a dash>/<id>.jsonl`, with sub-agent transcripts and saved tool results
+    * Claude Code: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<the cwd's real path, every
+      other character a dash>/<id>.jsonl`, with sub-agent transcripts and saved tool results
       in `<id>/`. Its file history (`file-history/<id>`) is not carried.
     * Codex: `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
       whose `session_meta` and `turn_context` records carry the cwd.
@@ -44,7 +44,8 @@ defmodule HalC2.PortableSessions do
 
   @doc """
   The session a thread carries: `%{driver, instanceId, providerThreadId, nativeId,
-  cwd, files}` with each file as `{name, path on this machine}`, or `{name, {:data,
+  cwd, realCwd, files}` (`realCwd` is `cwd` with links followed, which a Claude
+  session records) with each file as `{name, path on this machine}`, or `{name, {:data,
   bytes}}` for what a provider's own export printed, or nil when the thread's agent
   has no session this machine can carry.
   """
@@ -61,6 +62,7 @@ defmodule HalC2.PortableSessions do
         "providerThreadId" => provider_thread["id"],
         "nativeId" => native_id,
         "cwd" => recorded_cwd(provider_thread, cwd),
+        "realCwd" => cwd && HalC2.AgentSessions.real_path(cwd),
         "files" => Enum.filter(found, fn {_name, source} -> held?(source) end)
       }
     else
@@ -337,10 +339,10 @@ defmodule HalC2.PortableSessions do
 
   defp place_own(%{"driver" => driver, "files" => files} = session, root, archive) do
     instance = session["instanceId"] || driver
-    from = session["cwd"]
     {base, main_name} = target(driver, instance, root, session)
+    {from, to} = cwds(driver, session, root)
 
-    {written, placed} = write_own(files, base, driver, from, root)
+    {written, placed} = write_own(files, base, driver, from, to)
 
     case written && List.keyfind(written, main_name, 0) do
       {_, path} ->
@@ -362,6 +364,20 @@ defmodule HalC2.PortableSessions do
         unplace(%{"placed" => placed})
         {nil, []}
     end
+  end
+
+  # The working directories the session was recorded under, and the one the copy's
+  # records name instead. An agent may record the real path of the folder it is
+  # started in: Claude and Pi always do, so their copies name the destination's.
+  # A copy carried here before may still hold the project root as spelled.
+  defp cwds(driver, session, root) do
+    from =
+      for key <- ["cwd", "realCwd"], path = session[key], is_binary(path), uniq: true, do: path
+
+    to =
+      if driver in ~w(claudeAgent pi), do: HalC2.AgentSessions.real_path(root), else: root
+
+    {from, to}
   end
 
   # Writes the session's files under `base`: `{[{name, path}], placed}` for `unplace/1`.
@@ -552,18 +568,21 @@ defmodule HalC2.PortableSessions do
       {Path.join([claude_home(instance, root), "projects", claude_folder(root)]),
        main_name(session)}
 
-  defp target("pi", instance, root, session),
-    do: {Path.join(pi_sessions(instance), pi_folder(root)), main_name(session)}
+  # Pi names the folder by the real path of the directory it runs in.
+  defp target("pi", instance, root, session) do
+    folder = pi_folder(HalC2.AgentSessions.real_path(root))
+    {Path.join(pi_sessions(instance), folder), main_name(session)}
+  end
 
   defp main_name(%{"files" => [%{"fileName" => name} | _]}), do: name
 
   defp safe?(name),
     do: Path.type(name) == :relative and ".." not in Path.split(name) and name != ""
 
-  # Writes a carried file to `path`, every recorded working directory under `from`
-  # now pointing under `to`. A file on disk is copied a line at a time.
+  # Writes a carried file to `path`, every recorded working directory under one of
+  # `from` now pointing under `to`. A file on disk is copied a line at a time.
   defp copy(%{"fileName" => name} = file, path, driver, from, to) do
-    lines? = String.ends_with?(name, ".jsonl") and is_binary(from) and from != to
+    lines? = String.ends_with?(name, ".jsonl") and from not in [[], [to]]
 
     case file do
       %{"data" => data} when lines? ->
@@ -611,10 +630,11 @@ defmodule HalC2.PortableSessions do
   defp rewrite_record(_driver, record, _from, _to), do: record
 
   defp moved(path, from, to) when is_binary(path) do
-    cond do
-      path == from -> to
-      String.starts_with?(path, from <> "/") -> to <> String.replace_prefix(path, from, "")
-      true -> path
+    under? = &(path == &1 or String.starts_with?(path, &1 <> "/"))
+
+    case Enum.find(List.wrap(from), under?) do
+      nil -> path
+      found -> to <> String.replace_prefix(path, found, "")
     end
   end
 
@@ -651,8 +671,20 @@ defmodule HalC2.PortableSessions do
   """
   def claude_transcript(instance, id, cwd), do: locate("claudeAgent", instance, id, cwd)
 
-  @doc "Claude Code's folder for sessions run in `cwd`."
-  def claude_folder(cwd), do: String.replace(cwd, ~r/[^A-Za-z0-9]/, "-")
+  @doc """
+  Claude Code's folder for sessions run in `cwd`. As Claude does, it names the
+  directory `cwd` leads to, links followed, in composed (NFC) characters.
+  """
+  def claude_folder(cwd) do
+    cwd
+    |> HalC2.AgentSessions.real_path()
+    |> String.normalize(:nfc)
+    # Claude counts UTF-16 units, so a character past the BMP is two dashes.
+    |> String.replace(~r/[^A-Za-z0-9]/u, fn
+      <<char::utf8>> when char > 0xFFFF -> "--"
+      _ -> "-"
+    end)
+  end
 
   @doc "Pi's folder for sessions run in `cwd`."
   def pi_folder(cwd),
