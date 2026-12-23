@@ -531,6 +531,21 @@ defmodule HalC2.Steps.Files.Search do
     Map.merge(context, %{looked_in: roots, visible: ["src/seen-1.txt", "src/seen-2.txt"]})
   end
 
+  step "a repository ignores the folder of a project in it, which has tracked and untracked files and a {string}",
+       %{args: [dependencies]} = context do
+    World.put_os_env("GIT_CONFIG_GLOBAL", "/dev/null")
+    context = World.create_project(context, "home")
+    home = World.project(context, "home").root
+    root = Path.join(home, "site")
+    write(root, "src/tracked.txt", "needle\n")
+    commit(home)
+    write(home, ".gitignore", "*\n")
+    write(root, "src/untracked.txt", "needle\n")
+    for n <- 1..20, do: write(root, "src/#{dependencies}/dep/#{n}.txt", "needle\n")
+    context = World.create_project(context, "site", %{"workspaceRoot" => root})
+    Map.merge(context, %{looked_in: [root], visible: ["src/tracked.txt", "src/untracked.txt"]})
+  end
+
   step "a repository on Linux or macOS contains a file or directory whose name includes a literal backslash",
        context do
     # One of its own: the files "shop" holds would share the page.
@@ -575,6 +590,16 @@ defmodule HalC2.Steps.Files.Search do
   step "those ignored untracked files are excluded and do not crowd out visible results when paging",
        context do
     assert length(context.answers) == 12
+
+    for {asked, paths, truncated} <- context.answers,
+        do: assert({asked, paths, truncated} == {asked, context.visible, false})
+
+    context
+  end
+
+  # A page is just large enough for them, so one of the others would take the place of one.
+  step "the project's tracked and untracked files are all found, and none in {string}", context do
+    assert length(context.answers) == 4
 
     for {asked, paths, truncated} <- context.answers,
         do: assert({asked, paths, truncated} == {asked, context.visible, false})

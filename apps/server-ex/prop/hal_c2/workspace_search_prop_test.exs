@@ -7,7 +7,8 @@ defmodule HalC2.WorkspaceSearchPropTest do
   project or in `.git`.
 
   The project is a repository, a folder of one at its top or further down, a linked
-  worktree or a plain folder. One difference stands: ripgrep does not read hidden files,
+  worktree or a plain folder; one that the repository around it ignores is read as a plain
+  folder. One difference stands: ripgrep does not read hidden files,
   which the others find, but for one a rule says to keep. A file git tracks is listed
   after it is deleted, until that is committed too.
 
@@ -62,6 +63,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
     File.mkdir_p!(home)
     HalC2.Prop.put_system_env("HOME", home)
     HalC2.Prop.put_system_env("GIT_CONFIG_GLOBAL", Path.join(home, "config"))
+    HalC2.Prop.put_system_env("GIT_CONFIG_NOSYSTEM", "1")
 
     File.write!(Path.join(home, "config"), """
     [user]
@@ -191,7 +193,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
       when layout != :plain do
     tracked =
       for {entry, _} <- state.entries,
-          entry in state.tracked or not ignored?(state, entry),
+          entry in state.tracked or not (project_ignored?(state) or ignored?(state, entry)),
           into: MapSet.new(),
           do: entry
 
@@ -214,6 +216,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
   def postcondition(_state, _call, _result), do: true
 
   defp expected(state) do
+    state = if project_ignored?(state), do: plain(state), else: state
     deleted = for entry <- state.tracked, not is_map_key(state.entries, entry), do: {entry, :file}
 
     listed =
@@ -236,6 +239,9 @@ defmodule HalC2.WorkspaceSearchPropTest do
     }
   end
 
+  # The same files in no repository.
+  defp plain(state), do: %{state | layout: :plain, tracked: MapSet.new()}
+
   defp kept?(%{layout: :plain}, _entry), do: false
   defp kept?(state, entry), do: verdict(state, entry) == :keep
 
@@ -245,9 +251,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
 
   # Nothing in an ignored folder can be kept.
   defp ignored?(state, {folder, _name} = entry),
-    do:
-      verdict(state, [{:folder, folder}]) == :hide or verdict(state, entry) == :hide or
-        project_ignored?(state)
+    do: verdict(state, [{:folder, folder}]) == :hide or verdict(state, entry) == :hide
 
   # The project's own rules are not read for the folder it is.
   defp project_ignored?(%{layout: layout} = state) do

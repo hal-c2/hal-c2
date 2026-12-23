@@ -21,6 +21,7 @@ defmodule HalC2.WorkspaceSearchTest do
     put_system("HOME", home)
     put_system("XDG_CONFIG_HOME", Path.join(home, ".config"))
     put_system("GIT_CONFIG_GLOBAL", Path.join(home, ".gitconfig"))
+    put_system("GIT_CONFIG_NOSYSTEM", "1")
     git(dir, ["init", "-q", "-b", "main", root])
     start_supervised!(Workspace)
     %{root: root, home: home, dir: dir}
@@ -104,13 +105,91 @@ defmodule HalC2.WorkspaceSearchTest do
       assert_finds(Path.join(root, project), found)
     end
 
-    test "nothing is found in a project that is itself ignored", %{root: root, home: home} do
-      write(root, "pkg/web/one.txt", "needle\n")
-      git(root, ~w(add -A))
-      write(root, "pkg/web/deep/two.txt", "needle\n")
-      assert_finds(Path.join(root, "pkg/web"), ["deep/two.txt", "one.txt"])
-      ignore(:gitignore, root, home, "pkg/\n")
-      assert_finds(Path.join(root, "pkg/web"), [])
+    # `*` is what a home folder kept in git has.
+    for {rule, pattern} <- [gitignore: "/pkg/", gitignore: "*", exclude: "web/", user: "web"] do
+      test "a project #{pattern} in the #{rule} rules covers is read as a plain folder",
+           context do
+        %{root: root, home: home} = context
+        project = Path.join(root, "pkg/web")
+        write(project, "tracked.txt", "needle\n")
+        commit(root)
+        ignore(unquote(rule), root, home, unquote(pattern) <> "\n")
+        write(project, ".gitignore", "notes.txt\n")
+        write(project, "deep/notes.txt", "needle\n")
+        write(project, "node_modules/dep/index.txt", "needle\n")
+
+        assert_finds(project, ["deep/notes.txt", "tracked.txt"])
+
+        # Its folders are listed one at a time too, with nothing in them greyed out.
+        assert [".gitignore", "deep", "node_modules", "tracked.txt"] = unmarked(project, "")
+        assert ["deep/notes.txt"] = unmarked(project, "deep")
+
+        # `files/1` is given a folder as it is, through a link too.
+        link = Path.join(context.dir, "link")
+        File.ln_s!(project, link)
+        files = [".gitignore", "deep/notes.txt", "tracked.txt"]
+        for folder <- [project, link], do: assert(Enum.sort(Workspace.files(folder)) == files)
+
+        # The repository's own project still leaves it out.
+        assert_finds(root, [])
+      end
+    end
+
+    test "a repository in an ignored folder goes by its own rules", context do
+      %{root: root, home: home, dir: dir} = context
+      ignore(:gitignore, root, home, "/trees/\n")
+      commit(root)
+      git(root, ["worktree", "add", "-q", "-b", "linked", "trees/linked"])
+      git(dir, ["init", "-q", "-b", "main", Path.join(root, "trees/nested")])
+
+      for name <- ["linked", "nested"] do
+        top = Path.join(root, "trees/#{name}")
+        write(top, ".gitignore", "*.log\n")
+        for file <- ["seen.txt", "a.log"], do: write(top, "app/#{file}", "needle\n")
+        assert_finds(top, ["app/seen.txt"])
+        assert_finds(Path.join(top, "app"), ["seen.txt"])
+        assert ["app/seen.txt"] = unmarked(top, "app")
+      end
+    end
+
+    @tag skip: not @posix
+    test "git is asked once whether it ignores a project, and not for one at the top", context do
+      %{root: root, home: home, dir: dir} = context
+      ignore(:gitignore, root, home, "/ignored/\n")
+      for folder <- ["app", "ignored"], do: write(root, "#{folder}/a.txt", "needle\n")
+      log = Path.join(dir, "asked")
+      put_app(:git_command, script(dir, "git", asked_if_ignored("echo >> '#{log}'")))
+
+      asked = fn project, look ->
+        File.write!(log, "")
+        Workspace.invalidate(project)
+        look.(project)
+        log |> File.read!() |> byte_size()
+      end
+
+      # A folder is listed without asking when nothing in it is ignored.
+      for {project, folder, others} <- [{root, 0, 0}, {"app", 0, 1}, {"ignored", 1, 1}] do
+        project = Path.join(root, Path.relative_to(project, root))
+        assert {project, asked.(project, &unmarked(&1, ""))} == {project, folder}
+
+        for look <- [&entries/1, &holding(&1, "rg"), &holding(&1, nil)],
+            do: assert({project, asked.(project, look)} == {project, others})
+      end
+    end
+
+    # The project is then in a repository like any other, and git's rules hold in it.
+    @tag skip: not @posix
+    test "a git that cannot say whether a project is ignored has not said it is", context do
+      %{root: root, dir: dir} = context
+      write(root, ".gitignore", "*.log\n")
+      for file <- ["seen.txt", "a.log"], do: write(root, "app/#{file}", "needle\n")
+      put_app(:git_command, script(dir, "git", asked_if_ignored("exit 128")))
+      assert_finds(Path.join(root, "app"), ["seen.txt"])
+
+      put_app(:git_command, script(dir, "git", asked_if_ignored("sleep 60")))
+      put_app(:content_search_ms, 200)
+      Workspace.invalidate(Path.join(root, "app"))
+      assert [{"seen.txt", "file"}] = entries(Path.join(root, "app"))
     end
 
     test "the repository's own rules win over the user's", %{root: root, home: home} do
@@ -568,6 +647,14 @@ defmodule HalC2.WorkspaceSearchTest do
     for entry <- entries, do: {entry["path"], entry["kind"]}
   end
 
+  # The entries of one folder that are not marked as ignored.
+  defp unmarked(root, folder) do
+    assert {:ok, %{"entries" => entries}} =
+             Workspace.list_entries(%{"cwd" => root, "directoryPath" => folder})
+
+    for entry <- entries, not is_map_key(entry, "ignored"), do: entry["path"]
+  end
+
   defp named(root, query, limit \\ 50) do
     assert {:ok, %{"entries" => entries, "truncated" => truncated}} =
              Workspace.search_entries(%{
@@ -642,6 +729,9 @@ defmodule HalC2.WorkspaceSearchTest do
   defp gated(pattern, body),
     do:
       "case \"$*\" in #{pattern}) #{body} ;; esac\nexec '#{System.find_executable("git")}' \"$@\""
+
+  # Git, with `body` when it is asked whether the project is itself ignored.
+  defp asked_if_ignored(body), do: gated("*check-ignore\\ --no-index*", body)
 
   # The git that has come to the gate, once one has; `open/1` lets it through.
   defp started(dir) do

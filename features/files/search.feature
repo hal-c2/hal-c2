@@ -186,6 +186,14 @@ Feature: Searching project files
       When a client lists files, searches filenames, or searches file contents
       Then those ignored untracked files are excluded and do not crowd out visible results when paging
 
+    # Whoever opens an ignored folder as a project wants its files: a folder of a home
+    # folder kept in git with "*" in its .gitignore, say.
+    @mc
+    Scenario: A project in a folder its repository ignores still lists and searches its files
+      Given a repository ignores the folder of a project in it, which has tracked and untracked files and a "node_modules"
+      When a client lists files, searches filenames, or searches file contents
+      Then the project's tracked and untracked files are all found, and none in "node_modules"
+
     # Upstream #35672: on POSIX hosts, workspace search rewrote literal backslashes in filenames to forward slashes, making such files unopenable.
     @mc
     Scenario: Workspace file listing and search preserve literal backslashes in POSIX filenames

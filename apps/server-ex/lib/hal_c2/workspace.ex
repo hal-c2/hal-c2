@@ -4,12 +4,13 @@ defmodule HalC2.Workspace do
   `searchContents`, `writeFile`): the composer's @-mentions, the file tree and
   viewer, and search.
 
-  Entries come from git where the root is a repository (tracked and untracked files
-  that are not ignored), else from a bounded walk; at most 25,000, kept a few seconds
-  (`invalidate/1` ends that when a turn ends). A link is an entry of its target's kind,
-  and neither the entries nor a content search go through one. This process has one task
-  at a time list a root, however many callers wait for it; a caller waits a few seconds for a
-  newer list than the last good one, then takes that. Content search runs ripgrep, and
+  Entries come from git where the root is in a repository (tracked and untracked files
+  that are not ignored), else from a bounded walk, as for a root the repository around it
+  ignores; at most 25,000, kept a few seconds (`invalidate/1` ends that when a turn
+  ends). A link is an entry of its target's kind, and neither the entries nor a content
+  search go through one. This process has one task at a time list a root, however many
+  callers wait for it; a caller waits a few seconds for a newer list than the last good
+  one, then takes that. Content search runs ripgrep, and
   answers with what it found once its time is up. Literal
   search falls back to git grep where ripgrep is missing; regex search then explains
   that it needs ripgrep. Writes, and reads by a relative path, stay inside
@@ -566,7 +567,10 @@ defmodule HalC2.Workspace do
   # fails the scan. Without one the walk is better than nothing.
   defp scan(root, keep? \\ false) do
     names =
-      case ls_files(root, ~w(--cached --others)) do
+      case git_sees?(root) && ls_files(root, ~w(--cached --others)) do
+        false ->
+          walk(root)
+
         {:ok, %{status: 0, out: out}} ->
           ignored = tracked_ignored(root)
           out |> String.split(<<0>>, trim: true) |> Enum.reject(&(&1 in ignored))
@@ -829,6 +833,24 @@ defmodule HalC2.Workspace do
     end
   end
 
+  # Whether git answers for the project at `root`. Not outside a repository, nor where the
+  # one around it ignores the project's own folder: someone who opened that folder wants its
+  # files, so it is taken for one without git. A folder with a `.git` is the top of its own
+  # repository, which no rule above it covers. When git cannot say, the project is seen.
+  defp git_sees?(root) do
+    # Asked by its name from the folder above, as git never calls `.` ignored, and without
+    # the index, as a file tracked in it would make it not ignored.
+    args = ~w(-c core.fsmonitor=false check-ignore --no-index -q --)
+    opts = [timeout: content_search_ms(), stop_children: {__MODULE__, make_ref()}]
+
+    kind(:file.read_link_info(Path.join(root, ".git"), [:raw, time: :posix])) != nil or
+      case HalC2.Git.run(root, args ++ ["../" <> Path.basename(real(root))], opts) do
+        {:ok, %{status: 0}} -> false
+        {:ok, %{err: err}} -> not (err =~ "not a git repository")
+        {:error, _} -> true
+      end
+  end
+
   # Tracked files an ignore rule has since come to cover (`--cached --ignored`);
   # untracked ones are already left out by the scan's own `--exclude-standard`.
   defp tracked_ignored(root) do
@@ -847,15 +869,18 @@ defmodule HalC2.Workspace do
     )
   end
 
-  # What git would ignore; nothing outside a repository.
+  # What git would ignore; nothing in a project it does not see, which is only asked when
+  # there is something to mark.
   defp ignored(_root, []), do: MapSet.new()
 
   defp ignored(root, paths) do
     input = Enum.map_join(paths, "", &(&1 <> <<0>>))
 
     case HalC2.Git.run(root, ~w(-c core.fsmonitor=false check-ignore -z --stdin), input: input) do
-      {:ok, %{status: status, out: out}} when status in [0, 1] ->
-        out |> String.split(<<0>>, trim: true) |> MapSet.new()
+      {:ok, %{status: 0, out: out}} ->
+        if git_sees?(root),
+          do: out |> String.split(<<0>>, trim: true) |> MapSet.new(),
+          else: MapSet.new()
 
       _ ->
         MapSet.new()
@@ -918,18 +943,18 @@ defmodule HalC2.Workspace do
   # some: not a `core.excludesFile` the repository sets, say. So it is given the files git
   # reads, which count from the top of the repository.
   defp ripgrep_rules(root) do
-    case HalC2.Git.ok(root, ~w(rev-parse --show-cdup --git-path info/exclude)) do
-      {:ok, out} ->
-        [up, exclude] = String.split(out, "\n", parts: 2)
-        top = Path.expand(up, root)
-        exclude = Path.expand(String.replace_suffix(exclude, "\n", ""), root)
-        # The last one wins, as `info/exclude` does for git.
-        files = [global_ignore_file(root, top), exclude]
+    with true <- git_sees?(root),
+         {:ok, out} <- HalC2.Git.ok(root, ~w(rev-parse --show-cdup --git-path info/exclude)) do
+      [up, exclude] = String.split(out, "\n", parts: 2)
+      top = Path.expand(up, root)
+      exclude = Path.expand(String.replace_suffix(exclude, "\n", ""), root)
+      # The last one wins, as `info/exclude` does for git.
+      files = [global_ignore_file(root, top), exclude]
 
-        if top == root,
-          do: {top, "./", ignore_files(files), ""},
-          else: ripgrep_rules_below(top, Path.relative_to(root, top), files)
-
+      if top == root,
+        do: {top, "./", ignore_files(files), ""},
+        else: ripgrep_rules_below(top, Path.relative_to(root, top), files)
+    else
       _ ->
         # ripgrep takes any `.git` above for a repository, one git refuses too, and would
         # go by the `.gitignore` files the walk does not read.
@@ -942,19 +967,11 @@ defmodule HalC2.Workspace do
   # ripgrep 14 also holds a rule anchored to the top (`/app/a.txt`) to the folder it is
   # asked to search, so that `app/app/a.txt` is missed, and 13 leaves such a rule out.
   defp ripgrep_rules_below(top, below, files) do
-    prefix = "./#{below}/"
+    rules = ["--no-ignore-parent", "--no-ignore-exclude"]
+    between = below |> Path.dirname() |> ancestors() |> Enum.reverse()
 
-    if match?({:ok, _}, HalC2.Git.ok(top, ~w(check-ignore --no-index -q --) ++ ["./" <> below])) do
-      # The folder is itself ignored, and all in it. ripgrep searches a folder it is given
-      # whatever the rules say of it.
-      {top, prefix, ["--glob", "!*"], ""}
-    else
-      rules = ["--no-ignore-parent", "--no-ignore-exclude"]
-      between = below |> Path.dirname() |> ancestors() |> Enum.reverse()
-
-      {top, prefix, rules ++ ignore_files(files ++ [gitignore(top)]),
-       Enum.map_join(between, "", &rules_from_top(top, &1))}
-    end
+    {top, "./#{below}/", rules ++ ignore_files(files ++ [gitignore(top)]),
+     Enum.map_join(between, "", &rules_from_top(top, &1))}
   end
 
   defp ignore_files(files) do
@@ -1078,10 +1095,10 @@ defmodule HalC2.Workspace do
     do: {:error, "Regex search needs ripgrep installed on this environment."}
 
   defp git_grep(root, query, false, input) do
-    in_repo = match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir)))
+    in_repo = git_sees?(root) and match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir)))
     limit = input["limit"] || 100
 
-    # Outside a repository, the folders the walk skips.
+    # Where git does not see the project, the folders the walk skips.
     skipped = for name <- @walk_skip, tail <- ["", "/**"], do: ":(exclude,glob)**/#{name}#{tail}"
 
     args =
