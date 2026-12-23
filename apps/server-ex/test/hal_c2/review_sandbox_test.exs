@@ -439,9 +439,17 @@ defmodule HalC2.ReviewSandboxTest do
                })
 
       env =
-        [{"ANTHROPIC_BASE_URL", "https://api.anthropic.com"}, {"OPENAI_API_KEY", "sk-host"}]
+        %{review_sandbox: true}
+        |> HalC2.Claude.ThreadRuntime.session_env()
+        |> Enum.concat([
+          {"ANTHROPIC_BASE_URL", "https://api.anthropic.com"},
+          {"OPENAI_API_KEY", "sk-host"}
+        ])
         |> AgentSandbox.env(spec)
         |> Map.new()
+
+      # Claude says when it is idle, as it does outside a sandbox (hal-c2#3719).
+      assert env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] == "1"
 
       assert env["ANTHROPIC_BASE_URL"] == gateway
       assert env["ANTHROPIC_AUTH_TOKEN"] == "tok"

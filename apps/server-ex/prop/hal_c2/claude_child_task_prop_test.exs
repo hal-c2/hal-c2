@@ -3,7 +3,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   A state machine over one delegated task whose child runs on Claude
   (`HalC2.Claude.ThreadRuntime`), on the fake CLI in `test/support/fake_claude.py`,
   which the driver speaks for as Claude Code 2.1.355 does. In a turn, the child starts
-  background commands, waiting on them (`hal_c2_background_wait`) or not. A command may
+  background commands and subagents of Claude's own, waiting on them
+  (`hal_c2_background_wait`) or not; what follows says "command" for either. A command may
   end at any time, and its notice is due until the turn's next model request hears it;
   one still due when the turn ends gets a turn of Claude's own right after. Of several
   due, all but the last get an empty turn, and the last one's is answered or empty too.
@@ -16,7 +17,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   The promise (hal-c2#3649): the task runs while a turn of its child runs, is owed for a
   notice, or waits on a command, and across a restart that continues the child; it ends
   once none of that is so, with the last answer the child gave, as its last turn did when
-  that failed or was cut short, or interrupted when nothing continued the child. Its caller is told once, and nothing changes it after.
+  that failed or was cut short, or interrupted when nothing continued the child. Its caller
+  is told once, and nothing changes it after, nor does a check whether the child is done
+  end it early (hal-c2#3719).
   """
 
   use ExUnit.Case, async: false
@@ -106,7 +109,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   defp calls(state) do
     [
       {if(length(state.open ++ state.due) < 2, do: 20, else: 2),
-       {:call, __MODULE__, :launch, [state.n, oneof([true, true, false])]}},
+       {:call, __MODULE__, :launch,
+        [state.n, oneof([:command, :subagent]), oneof([true, true, false])]}},
       {3, {:call, __MODULE__, :request, []}},
       {if(state.open == [] and state.due == [] and not state.held, do: 1, else: 12),
        {:call, __MODULE__, :answer, [state.n, state.turn, ending(state)]}},
@@ -118,7 +122,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
        {:call, __MODULE__, :own_turn, [oneof([true, false, false])]}},
       {4, {:call, __MODULE__, :idle, []}},
       {1, {:call, __MODULE__, :restart, [state.restarts, oneof([true, true, false])]}},
-      {1, {:call, __MODULE__, :look, []}}
+      {1, {:call, __MODULE__, :look, []}},
+      {if(state.due == [], do: 2, else: 8), {:call, __MODULE__, :check, []}}
     ] ++
       Enum.flat_map(state.open, fn id ->
         [
@@ -135,7 +140,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     frequency([{12, :said}, {if(state.said, do: 0, else: 24), :result_only}] ++ unfinished)
   end
 
-  def precondition(state, {:call, _, :launch, [n, _waits]}),
+  def precondition(state, {:call, _, :launch, [n, _kind, _waits]}),
     do: state.turn != nil and n == state.n
 
   def precondition(state, {:call, _, :request, []}), do: state.turn != nil
@@ -167,9 +172,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     do: restarts == state.restarts and restarts < @max_restarts
 
   def precondition(state, {:call, _, :command_ends, [id]}), do: id in state.open
-  def precondition(_state, {:call, _, :look, []}), do: true
+  def precondition(_state, {:call, _, look, []}) when look in [:look, :check], do: true
 
-  def next_state(state, _result, {:call, _, :launch, [n, _waits]}),
+  def next_state(state, _result, {:call, _, :launch, [n, _kind, _waits]}),
     do: %{state | n: n + 1, open: state.open ++ [n]}
 
   def next_state(state, _result, {:call, _, :command_ends, [id]}),
@@ -222,7 +227,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   def next_state(state, _result, {:call, _, :restart, [restarts, _continue]}),
     do: %{state | restarts: restarts + 1, idle: true}
 
-  def next_state(state, _result, {:call, _, :look, []}), do: state
+  def next_state(state, _result, {:call, _, look, []}) when look in [:look, :check], do: state
 
   defp unfinished(state, how) do
     {_, status} = @unfinished[how]
@@ -262,10 +267,10 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  # The child starts a background command, and says it waits on it
+  # The child starts a command or a subagent in the background, and says it waits on it
   # (`hal_c2_background_wait`) or does not.
-  def launch(n, waits) do
-    seen = says(launched(n))
+  def launch(n, kind, waits) do
+    seen = says(launched(n, kind))
     task = "task-#{n}"
 
     if waits,
@@ -363,11 +368,18 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     Recovery.continue()
 
     if working and continue do
-      await(@child, &prompt_started?/0)
+      await_prompt()
       says([activity("running")])
     else
       look()
     end
+  end
+
+  # Whether the child is done is looked at anew, as `HalC2.Orchestration.IdleSessions`
+  # does at any time: a task that still runs goes on.
+  def check do
+    Orchestration.Delegation.settle_if_quiet(@child)
+    look()
   end
 
   # The task once everything asked for so far is done.
@@ -394,7 +406,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     child = stream(@child)
 
     running =
-      for %{"status" => "running"} = item <- StreamState.list(child, "turn-item"), do: item
+      for kind <- ["turn-item", "subagent"],
+          %{"status" => "running"} = item <- StreamState.list(child, kind),
+          do: item
 
     runs = for run <- StreamState.list(child, "run"), run["completedAt"] == nil, do: run
 
@@ -477,7 +491,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
         "dispatchMode" => %{"type" => "queue_after_active"}
       })
 
-    await(@child, &prompt_started?/0)
+    await_prompt()
     says([activity("running"), requesting()])
     :ok
   end
@@ -569,9 +583,30 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     if refs != [] or waiting, do: quiesce(deadline), else: :ok
   end
 
-  defp prompt_started? do
-    pid = runtime_pid()
-    pid != nil and match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
+  # Until Claude started the turn's prompt, looked at again on each message the runtime
+  # takes: the start need not change the thread's stream.
+  defp await_prompt do
+    pid = await(@child, &runtime_pid/0)
+
+    took = fn driver, _event, _state ->
+      send(driver, {:runtime_took, pid})
+      driver
+    end
+
+    :ok = :sys.install(pid, {took, self()})
+    await_prompt(pid, System.monotonic_time(:millisecond) + @wait_ms)
+    :sys.remove(pid, took)
+  end
+
+  defp await_prompt(pid, deadline) do
+    unless match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid)) do
+      receive do
+        {:runtime_took, ^pid} -> await_prompt(pid, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          raise "the prompt never started: #{inspect(whereabouts(@child))}"
+      end
+    end
   end
 
   defp runtime, do: :sys.get_state(runtime_pid())
@@ -622,21 +657,32 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   defp init, do: %{"type" => "system", "subtype" => "init", "session_id" => "s-1"}
   defp requesting, do: %{"type" => "system", "subtype" => "status", "status" => "requesting"}
 
-  defp launched(n) do
+  defp launched(n, kind) do
+    {name, input, type, launched} =
+      case kind do
+        :command ->
+          {"Bash", %{"command" => "run #{n}"}, "local_bash",
+           "Command running in background with ID: task-#{n}"}
+
+        :subagent ->
+          {"Agent", %{"description" => "run #{n}", "prompt" => "run #{n}"}, "local_agent",
+           "Async agent launched"}
+      end
+
     [
       assistant(%{
         "type" => "tool_use",
-        "id" => "bash-#{n}",
-        "name" => "Bash",
-        "input" => %{"command" => "run #{n}", "run_in_background" => true}
+        "id" => "tool-#{n}",
+        "name" => name,
+        "input" => Map.put(input, "run_in_background", true)
       }),
       %{
         "type" => "system",
         "subtype" => "task_started",
         "task_id" => "task-#{n}",
-        "tool_use_id" => "bash-#{n}",
+        "tool_use_id" => "tool-#{n}",
         "description" => "run #{n}",
-        "task_type" => "local_bash",
+        "task_type" => type,
         "is_backgrounded" => true
       },
       %{
@@ -645,8 +691,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
           "content" => [
             %{
               "type" => "tool_result",
-              "tool_use_id" => "bash-#{n}",
-              "content" => "Command running in background with ID: task-#{n}"
+              "tool_use_id" => "tool-#{n}",
+              "content" => launched
             }
           ]
         }
@@ -659,7 +705,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       "type" => "system",
       "subtype" => "task_notification",
       "task_id" => "task-#{n}",
-      "tool_use_id" => "bash-#{n}",
+      "tool_use_id" => "tool-#{n}",
       "status" => "completed",
       "summary" => "run #{n} completed (exit code 0)"
     }

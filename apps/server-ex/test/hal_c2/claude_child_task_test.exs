@@ -35,14 +35,14 @@ defmodule HalC2.ClaudeChildTaskTest do
   # continuation's prompt.
   test "a restart's continuation runs to its own answer", %{context: context} do
     context = delegate(context, "start and wait")
-    World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+    await_runtime(context, fn _ -> prompt_started?(context) end)
 
     World.put_os_env("FAKE_CLAUDE_ORPHANED", "task-old-1")
     World.put_os_env("FAKE_CLAUDE_ORPHANED_SILENT", "1")
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     # The continuation's turn started, or its run is over already.
-    World.await_value(context, "child", fn state ->
+    await_runtime(context, fn state ->
       run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
       run != nil and (run["completedAt"] != nil or prompt_started?(context))
     end)
@@ -60,7 +60,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "background commands that end together" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_runtime(context, fn _ -> prompt_started?(context) end)
       says(context, launch("build") ++ launch("tests"))
       says(context, [text("They are running"), own_result(context, "They are running")])
       World.await_runs(context, "child", ["completed"])
@@ -155,7 +155,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a background command that ends as the turn does" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_runtime(context, fn _ -> prompt_started?(context) end)
 
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build"), text("The build is running")])
@@ -190,7 +190,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a turn that ends with its command's notice due" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_runtime(context, fn _ -> prompt_started?(context) end)
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build")])
       {:ok, context: context}
@@ -262,6 +262,130 @@ defmodule HalC2.ClaudeChildTaskTest do
     end
   end
 
+  # Claude's own background subagents report as its background commands do, and Claude
+  # answers them in a turn of its own (hal-c2#3719).
+  describe "a background subagent that ends between turns" do
+    setup %{context: context} do
+      context = delegate(context, "start and wait")
+      await_runtime(context, fn _ -> prompt_started?(context) end)
+      says(context, subagent("survey") ++ launch("build"))
+      says(context, [text("They are running"), own_result(context, "They are running")])
+      World.await_runs(context, "child", ["completed"])
+      says(context, [notice("build"), init(), text("Built"), notice_result("Built")])
+      World.await_runs(context, "child", ["completed", "completed"])
+      {:ok, context: context}
+    end
+
+    for {cli, says_idle?} <- [{"that says when it is idle", true}, {"that does not", false}] do
+      test "leaves the task to the turn that answers it, on a CLI #{cli}", %{context: context} do
+        if unquote(says_idle?),
+          do: says(context, [activity("running"), activity("idle")]),
+          else: await_background(context, ["task-survey-1"])
+
+        says(context, [notice("survey")])
+        assert_held(context)
+
+        says(context, [init(), requesting(), text("Found it"), notice_result("Found it")])
+        assert_one_answer(context, "Found it")
+        World.await_runs(context, "child", ["completed", "completed", "completed"])
+        assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
+      end
+    end
+
+    test "ends the task when Claude goes idle without answering", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      says(context, [activity("running"), init(), empty_turn()])
+      assert_held(context)
+      says(context, [activity("idle")])
+      assert_one_answer(context, "Built")
+      assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
+    end
+
+    test "ends the task when no turn comes in the time it is held", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      assert_held(context)
+      send(runtime_pid(context), {:release_notices, "task-survey-1"})
+      assert_one_answer(context, "Built")
+      assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
+    end
+
+    test "ends the task when the thread is stopped", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      assert_held(context)
+
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "run.interrupt",
+                 "threadId" => World.thread_id(context, "child")
+               })
+
+      await_task_end(context)
+      assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
+      assert %{notices: [], work: work} = runtime(context)
+      assert work == %{}
+    end
+
+    test "ends the task when the CLI crashes", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      assert_held(context)
+      Process.exit(runtime(context).session, :kill)
+      await_task_end(context)
+      assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
+    end
+
+    test "ends the task when the MC restarts", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      assert_held(context)
+      context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+      await_task_end(context)
+      assert [{status, _}] = subagents(context)
+      assert status != "running"
+    end
+
+    # The notice is of the subagent's last piece of work, not of the one it does now.
+    test "goes on when it is resumed before its notice is answered", %{context: context} do
+      says(context, [activity("running"), activity("idle"), notice("survey")])
+      assert_held(context)
+
+      says(context, [
+        %{
+          "type" => "system",
+          "subtype" => "task_started",
+          "task_id" => "task-survey-1",
+          "tool_use_id" => "survey-2",
+          "description" => "survey",
+          "task_type" => "local_agent",
+          "is_backgrounded" => true
+        }
+      ])
+
+      send(runtime_pid(context), {:release_notices, "task-survey-1"})
+      assert %{notices: [], work: %{"survey-2" => _}} = runtime(context)
+      assert_held(context)
+
+      ended = Map.put(notice("survey"), "tool_use_id", "survey-2")
+      says(context, [ended, init(), requesting(), text("Found it"), notice_result("Found it")])
+      assert_one_answer(context, "Found it")
+    end
+  end
+
+  # The child still works on its task, whoever checks: its subagent runs.
+  defp assert_held(context) do
+    HalC2.Orchestration.Delegation.settle_if_quiet(World.thread_id(context, "child"))
+    assert [{"running", _}] = subagents(context)
+    assert task(context)["status"] == "running"
+  end
+
+  defp await_task_end(context),
+    do: World.await_value(context, "parent", fn _ -> task(context)["status"] != "running" end)
+
+  # The status and result of the child's own subagents.
+  defp subagents(context) do
+    for %{"origin" => "provider_native"} = sub <-
+          StreamState.list(World.state(context, "child"), "subagent"),
+        do: {sub["status"], sub["result"]}
+  end
+
   # The task ends once, with `answer`, and its parent is told once.
   defp assert_one_answer(context, answer) do
     World.await_value(context, "parent", fn state ->
@@ -327,8 +451,16 @@ defmodule HalC2.ClaudeChildTaskTest do
   defp runtime(context), do: :sys.get_state(runtime_pid(context))
 
   defp runtime_pid(context) do
-    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child"))
+    pid = find_runtime(context)
+    assert is_pid(pid)
     pid
+  end
+
+  defp find_runtime(context) do
+    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child")) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
   end
 
   # The child's CLI sends `messages`, which its runtime has handled on return.
@@ -376,6 +508,34 @@ defmodule HalC2.ClaudeChildTaskTest do
     [assistant(call), started, %{"type" => "user", "message" => %{"content" => [running]}}]
   end
 
+  # One of Claude's own subagents, started in the background.
+  defp subagent(name) do
+    call = %{
+      "type" => "tool_use",
+      "id" => "#{name}-1",
+      "name" => "Agent",
+      "input" => %{"description" => name, "prompt" => name, "run_in_background" => true}
+    }
+
+    started = %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-#{name}-1",
+      "tool_use_id" => "#{name}-1",
+      "description" => name,
+      "task_type" => "local_agent",
+      "is_backgrounded" => true
+    }
+
+    launched = %{
+      "type" => "tool_result",
+      "tool_use_id" => "#{name}-1",
+      "content" => "Async agent launched"
+    }
+
+    [assistant(call), started, %{"type" => "user", "message" => %{"content" => [launched]}}]
+  end
+
   defp notice(name) do
     %{
       "type" => "system",
@@ -412,10 +572,29 @@ defmodule HalC2.ClaudeChildTaskTest do
     }
   end
 
-  defp prompt_started?(context) do
-    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child")) do
-      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
-      [] -> false
+  # Waits until `fun` holds for the child's stream, checked again on each message its
+  # runtime takes: not every one of them (the prompt's start, say) changes the stream.
+  defp await_runtime(context, fun) do
+    pid = World.await_value(context, "child", fn _ -> find_runtime(context) end)
+
+    took = fn test, _event, _state ->
+      send(test, {:runtime_took, pid})
+      test
     end
+
+    :ok = :sys.install(pid, {took, self()})
+    check_runtime(context, pid, fun)
+  end
+
+  defp check_runtime(context, pid, fun) do
+    unless fun.(World.state(context, "child")) do
+      assert_receive {:runtime_took, ^pid}, 5_000
+      check_runtime(context, pid, fun)
+    end
+  end
+
+  defp prompt_started?(context) do
+    pid = find_runtime(context)
+    pid != nil and match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
   end
 end

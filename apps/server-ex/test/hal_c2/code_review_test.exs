@@ -5679,6 +5679,8 @@ defmodule HalC2.CodeReviewTest do
                      Wait.ms()
 
       refute Map.has_key?(env, "ANTHROPIC_API_KEY")
+      # It says when it is idle, as Claude outside a sandbox does (hal-c2#3719).
+      assert env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] == "1"
       assert ["--allowedTools", "mcp__hal-c2"] in Enum.chunk_every(args, 2, 1)
       assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
