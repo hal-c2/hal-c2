@@ -9,9 +9,13 @@ defmodule HalC2.Usage.Pricing do
   `%{standard: rate, fast: rate | nil, ultrafast: rate | nil}`, the tiers a record's
   speed (`HalC2.Usage.Transcripts`) is priced at. The table URL is
   `config :hal_c2, :usage_rates_url`; a value that is not an http(s) URL is read as a file.
+  When it gives no usable table, the same file is asked of GitHub's API: some networks
+  block the one host and not the other. `:usage_rates_fallback_url` sets that address; a
+  table URL of one's own has no fallback unless it is set.
   """
 
   @litellm "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+  @litellm_api "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main"
   @ttl_ms 24 * 60 * 60 * 1000
   @refresh_floor_ms 60 * 1000
 
@@ -22,7 +26,7 @@ defmodule HalC2.Usage.Pricing do
   @makers MapSet.new(~w(anthropic deepseek gemini meta mistral openai xai))
 
   @doc "No rates yet."
-  def empty, do: %{table: %{}, fetched_at_ms: nil, status: "unavailable"}
+  def empty, do: %{table: %{}, fetched_at_ms: nil, failed_at_ms: nil, status: "unavailable"}
 
   @doc "The contract's `UsagePricing` for `rates`."
   def describe(rates) do
@@ -41,57 +45,110 @@ defmodule HalC2.Usage.Pricing do
   @doc """
   Loads the table when it is older than the TTL (or than a minute, when `force`d),
   preferring a fresh copy and falling back to the snapshot on disk. With neither,
-  every model reports as unpriced.
+  every model reports as unpriced. A fetch that failed is not tried again for a minute,
+  `force`d or not.
   """
   def load(rates, force) do
     now = System.system_time(:millisecond)
+    rates = restore(rates)
     max_age = if force, do: @refresh_floor_ms, else: @ttl_ms
-    path = snapshot_path()
 
-    rates =
-      with nil <- rates.fetched_at_ms,
-           {:ok, text} <- File.read(path),
-           {:ok, %{"fetchedAtMs" => at, "document" => document}} when is_number(at) <-
-             JSON.decode(text),
-           table when map_size(table) > 0 <- parse(document) do
-        %{table: table, fetched_at_ms: at, status: "cached"}
-      else
-        _ -> rates
-      end
-
-    if rates.fetched_at_ms != nil and now - rates.fetched_at_ms < max_age do
+    if within?(rates.fetched_at_ms, now, max_age) or
+         within?(rates.failed_at_ms, now, @refresh_floor_ms) do
       rates
     else
-      with {:ok, document} <- fetch(),
-           table when map_size(table) > 0 <- parse(document) do
-        snapshot = JSON.encode_to_iodata!(%{"fetchedAtMs" => now, "document" => document})
-        _ = File.mkdir_p(Path.dirname(path))
-        _ = File.write(path, snapshot)
-        %{table: table, fetched_at_ms: now, status: "fresh"}
-      else
-        # What we serve is now past its TTL and must not claim to be fresh.
-        _ -> if map_size(rates.table) > 0, do: %{rates | status: "cached"}, else: rates
+      case fetch() do
+        {:ok, document, table} ->
+          path = snapshot_path()
+          snapshot = JSON.encode_to_iodata!(%{"fetchedAtMs" => now, "document" => document})
+          _ = File.mkdir_p(Path.dirname(path))
+          _ = File.write(path, snapshot)
+          %{table: table, fetched_at_ms: now, failed_at_ms: nil, status: "fresh"}
+
+        :error ->
+          failed(rates)
       end
     end
   end
 
+  # `rates` with the table saved on disk when none has been loaded.
+  defp restore(%{fetched_at_ms: nil} = rates) do
+    with {:ok, text} <- File.read(snapshot_path()),
+         {:ok, %{"fetchedAtMs" => at, "document" => document}} when is_number(at) <-
+           JSON.decode(text),
+         table when map_size(table) > 0 <- parse(document) do
+      %{rates | table: table, fetched_at_ms: at, status: "cached"}
+    else
+      _ -> rates
+    end
+  end
+
+  defp restore(rates), do: rates
+
+  @doc "`rates`, or the saved table, after a fetch that failed or was given up on just now."
+  def failed(rates) do
+    rates = restore(rates)
+    # What we serve is now past its TTL and must not claim to be fresh.
+    status = if map_size(rates.table) > 0, do: "cached", else: rates.status
+    %{rates | failed_at_ms: System.system_time(:millisecond), status: status}
+  end
+
+  defp within?(at, now, age), do: at != nil and now - at < age
+
+  @doc false
+  def github_api_url, do: @litellm_api
+
   defp url, do: Application.get_env(:hal_c2, :usage_rates_url, @litellm)
+
+  defp fallback_url do
+    default = if url() == @litellm, do: @litellm_api
+    Application.get_env(:hal_c2, :usage_rates_fallback_url, default)
+  end
 
   defp fetch do
     # Tests stand a fetch they control in for the table.
     case Application.get_env(:hal_c2, :usage_rates_fetch) do
-      fetch when is_function(fetch, 0) -> fetch.()
-      nil -> fetch(url())
+      fetch when is_function(fetch, 0) ->
+        usable(fetch.())
+
+      nil ->
+        with :error <- usable(fetch(url())),
+             fallback when is_binary(fallback) <- fallback_url() do
+          usable(fetch(fallback))
+        else
+          nil -> :error
+          found -> found
+        end
     end
   end
+
+  defp usable({:ok, document}) do
+    table = parse(document)
+    if map_size(table) > 0, do: {:ok, document, table}, else: :error
+  end
+
+  defp usable(_), do: :error
 
   defp fetch(url) do
     case url do
       "http" <> _ = url ->
+        # GitHub's API wants a user agent, and gives a file this size only as `raw`.
+        headers = [
+          {~c"accept", ~c"application/vnd.github.raw+json, application/json"},
+          {~c"user-agent", ~c"hal-c2"}
+        ]
+
+        # A host that never answers is given up on in time for the fallback to be asked
+        # within the 10 seconds a scan waits. A redirect would ask yet another host.
         case :httpc.request(
                :get,
-               {String.to_charlist(url), []},
-               [timeout: 10_000, ssl: :httpc.ssl_verify_host_options(true)],
+               {String.to_charlist(url), headers},
+               [
+                 timeout: 10_000,
+                 connect_timeout: 4_000,
+                 autoredirect: false,
+                 ssl: :httpc.ssl_verify_host_options(true)
+               ],
                body_format: :binary
              ) do
           {:ok, {{_, 200, _}, _, body}} -> JSON.decode(body)
@@ -110,7 +167,8 @@ defmodule HalC2.Usage.Pricing do
   an input and an output rate are dropped (half-pricing would under-report). A bare
   name (`gpt-5` for `openai/gpt-5`) is added when no entry has it: at the model maker's
   rate when a maker lists it (a reseller's markup does not count), else at the rate
-  every reseller agrees on. Entries of the same kind that disagree leave it unpriced.
+  every reseller agrees on. Entries of the same kind that disagree leave it unpriced; one
+  that leaves out a faster tier does not disagree with one that has it.
   """
   def parse(%{} = document) do
     table =
@@ -138,25 +196,36 @@ defmodule HalC2.Usage.Pricing do
       end
 
     aliases =
-      for {key, rate} <- table,
+      for {key, entry} <- table,
           alias = bare(key),
           alias != "" and alias != key and not Map.has_key?(table, alias),
           reduce: %{} do
         aliases ->
           rank = if maker?(key), do: :maker, else: :reseller
 
-          Map.update(aliases, alias, %{rank => MapSet.new([rate])}, fn ranks ->
-            Map.update(ranks, rank, MapSet.new([rate]), &MapSet.put(&1, rate))
+          Map.update(aliases, alias, %{rank => [entry]}, fn ranks ->
+            Map.update(ranks, rank, [entry], &[entry | &1])
           end)
       end
 
     for {alias, ranks} <- aliases,
-        [rate] <- [MapSet.to_list(ranks[:maker] || ranks[:reseller])],
+        entry = agreed(ranks[:maker] || ranks[:reseller]),
         into: table,
-        do: {alias, rate}
+        do: {alias, entry}
   end
 
   def parse(_), do: %{}
+
+  # The one entry `entries` agree on, each tier from whichever lists it, else nil.
+  defp agreed(entries) do
+    tiers =
+      for tier <- [:standard, :fast, :ultrafast] do
+        {tier, entries |> Enum.map(& &1[tier]) |> Enum.reject(&is_nil/1) |> Enum.uniq()}
+      end
+
+    if Enum.all?(tiers, fn {_, rates} -> length(rates) < 2 end),
+      do: Map.new(tiers, fn {tier, rates} -> {tier, List.first(rates)} end)
+  end
 
   # A tier's rate from the entry's fields ending in `suffix`, nil without both an input
   # and an output rate. A cache rate the tier leaves out keeps the standard tier's ratio
@@ -196,12 +265,21 @@ defmodule HalC2.Usage.Pricing do
     end
   end
 
-  @doc "The rate for `model`, if it is priceable."
+  @doc """
+  The rate for `model`, if it is priceable. Antigravity names a Gemini model with its
+  thinking level (`gemini-4-argon-high`), which costs the same at every level, so a level
+  the table does not list itself takes the model's own rate.
+  """
   def lookup(table, model) do
     key = model |> normalize() |> String.split("[", parts: 2) |> hd()
     bare = bare(key)
-    if bare != "" and not MapSet.member?(@unpriceable, bare), do: Map.get(table, key)
+
+    if bare != "" and not MapSet.member?(@unpriceable, bare),
+      do: Map.get(table, key) || Map.get(table, without_level(key, bare))
   end
+
+  defp without_level(key, "gemini-" <> _), do: String.replace(key, ~r/-(low|medium|high)$/, "")
+  defp without_level(key, _bare), do: key
 
   @doc """
   `{cost_usd, cost_source, cache_savings_usd}` for one record at `speed` ("fast" or

@@ -21,7 +21,9 @@ defmodule HalC2.UsagePropTest do
 
   Pricing: a request is priced at the rate of the tier that served it, the one its
   rollout recorded or else the one HAL-C2 asked for its turn, and at the standard rate
-  when the model has no rate for that tier.
+  when the model has no rate for that tier. A bare name its resellers list takes each
+  tier from whichever has it, and no price when two differ. The table is asked for when
+  it is a day old (a minute, on a refresh), never within a minute of a failed ask.
 
   Scanning: requests that wait on a scan under way are answered once each, by a scan
   of their own window under their own settings; identical ones share one scan, and a
@@ -608,6 +610,114 @@ defmodule HalC2.UsagePropTest do
       (abs(cost - expected) <= 1.0e-9 * max(1, abs(expected)))
       |> when_fail(IO.puts("Cost #{cost}, modelled #{expected}"))
     end
+  end
+
+  property "a bare name takes the tiers its resellers list, unless two list different ones",
+    numtests: HalC2.Prop.numtests(200) do
+    tier = oneof([nil, 1, 2])
+
+    forall listings <- resize(5, non_empty(list({oneof([1, 1, 1, 2]), tier, tier}))) do
+      document =
+        for {{base, fast, ultrafast}, i} <- Enum.with_index(listings), into: %{} do
+          rates = [{"", base}, {"_priority", fast}, {"_ultrafast", ultrafast}]
+
+          {"reseller#{i}/m",
+           for({suffix, rate} when rate != nil <- rates, field <- ~w(input output), into: %{}) do
+             {"#{field}_cost_per_token#{suffix}", rate}
+           end}
+        end
+
+      listed = fn at -> listings |> Enum.map(&elem(&1, at)) |> Enum.reject(&is_nil/1) end
+      agree? = Enum.all?(0..2, fn at -> listed.(at) == [] or same?(listed.(at)) end)
+
+      expected =
+        if agree?, do: for(at <- 0..2, do: List.first(listed.(at)))
+
+      got =
+        with %{standard: s, fast: f, ultrafast: u} <-
+               Pricing.lookup(Pricing.parse(document), "m"),
+             do: Enum.map([s, f, u], &(&1 && elem(&1, 0)))
+
+      (got == expected)
+      |> when_fail(IO.puts("Priced #{inspect(got)}, expected #{inspect(expected)}"))
+    end
+  end
+
+  defp same?(values), do: Enum.min(values) == Enum.max(values)
+
+  # Time is moved by making the loaded rates older. The model is when prices last arrived
+  # and when asking for them last failed, in seconds ago.
+  property "prices are asked for when they are old, but not within a minute of a failure",
+    numtests: HalC2.Prop.numtests(100) do
+    minute = 60
+    day = 24 * 60 * 60
+    wait = oneof([0, 1, minute - 5, minute, day - minute, day])
+    load = {boolean(), oneof([:prices, :no_prices, :error]), wait}
+
+    forall loads <- list(load) do
+      HalC2.Prop.explain(
+        fn ->
+          HalC2.Prop.scratch_home("usage-rates")
+          test = self()
+
+          {_, _, ok?} =
+            Enum.reduce(loads, {Pricing.empty(), {nil, nil}, true}, fn
+              {force?, outcome, wait}, {rates, {fetched, failed}, ok?} ->
+                rates = older(rates, wait)
+                fetched = fetched && fetched + wait
+                failed = failed && failed + wait
+
+                HalC2.Prop.put_env(:usage_rates_fetch, fn ->
+                  send(test, :asked)
+
+                  case outcome do
+                    :prices -> {:ok, %{"openai/gpt-prop" => price(1)}}
+                    :no_prices -> {:ok, %{}}
+                    :error -> {:error, :down}
+                  end
+                end)
+
+                old? = fetched == nil or fetched >= if(force?, do: minute, else: day)
+                ask? = old? and (failed == nil or failed >= minute)
+                rates = Pricing.load(rates, force?)
+
+                asked? =
+                  receive do
+                    :asked -> true
+                  after
+                    0 -> false
+                  end
+
+                model =
+                  cond do
+                    not ask? -> {fetched, failed}
+                    outcome == :prices -> {0, nil}
+                    true -> {fetched, 0}
+                  end
+
+                status =
+                  cond do
+                    ask? and outcome == :prices -> "fresh"
+                    ask? and fetched != nil -> "cached"
+                    fetched == nil -> "unavailable"
+                    true -> rates.status
+                  end
+
+                held? = map_size(rates.table) > 0 == (elem(model, 0) != nil)
+                {rates, model, ok? and asked? == ask? and held? and rates.status == status}
+            end)
+
+          HalC2.Prop.restore_env()
+          ok?
+        end,
+        fn -> "Loads #{inspect(loads)}" end
+      )
+    end
+  end
+
+  defp older(rates, seconds) do
+    back = &(&1 && &1 - seconds * 1000)
+    %{rates | fetched_at_ms: back.(rates.fetched_at_ms), failed_at_ms: back.(rates.failed_at_ms)}
   end
 
   # A model's rates: the standard tier's `{input, output, cache_read, cache_creation}`,

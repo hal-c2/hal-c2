@@ -1,6 +1,9 @@
 defmodule HalC2.UsageTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.FakePriceHosts
+  alias HalC2.Usage.Pricing
+
   @moduletag :tmp_dir
 
   @window %{"sinceDay" => "2026-07-31", "untilDay" => "2026-08-02", "timeZone" => "UTC"}
@@ -299,8 +302,6 @@ defmodule HalC2.UsageTest do
   end
 
   test "a fast or ultrafast request is priced at its tier's rate" do
-    alias HalC2.Usage.Pricing
-
     table =
       Pricing.parse(%{
         # Claude's fast mode bills a multiple of every rate.
@@ -349,6 +350,172 @@ defmodule HalC2.UsageTest do
     assert_in_delta elem(Pricing.price(table, overrides, "gpt-5.5", totals, nil, "fast"), 0),
                     2200 * 1.0e-6,
                     1.0e-12
+  end
+
+  @priced %{"openai/gpt-x" => %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}}
+
+  # Two price hosts of the test's own, neither answering.
+  defp price_hosts do
+    for key <- [:usage_rates_url, :usage_rates_fallback_url] do
+      previous = Application.fetch_env(:hal_c2, key)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
+      end)
+    end
+
+    FakePriceHosts.start(&Application.put_env(:hal_c2, &1, &2))
+  end
+
+  test "prices come from GitHub's API when the usual address gives no usable table" do
+    price_hosts()
+    FakePriceHosts.answer("/api", 200, @priced)
+
+    # An error, a page that is not JSON, a table with no prices, and a redirect.
+    for {status, body} <- [{503, "down"}, {200, "<html>"}, {200, %{}}, {302, ""}] do
+      FakePriceHosts.answer("/raw", status, body)
+      File.rm(Pricing.snapshot_path())
+      before = length(FakePriceHosts.asked())
+
+      assert %{status: "fresh", failed_at_ms: nil, table: table} =
+               Pricing.load(Pricing.empty(), true)
+
+      assert %{"gpt-x" => %{standard: {1.0, 2.0, 1.0, 1.0}}} = table
+      assert [{"/raw", raw}, {"/api", api}] = Enum.drop(FakePriceHosts.asked(), before)
+
+      # Nothing of the user's goes with either request.
+      for headers <- [raw, api] do
+        assert headers["accept"] =~ "application/vnd.github.raw+json"
+        assert headers["user-agent"] == "hal-c2"
+        assert headers |> Map.keys() |> Enum.sort() == ~w(accept connection host user-agent)
+      end
+
+      # And they price the next start, which asks no one.
+      asked = length(FakePriceHosts.asked())
+      assert %{status: "cached", table: ^table} = Pricing.load(Pricing.empty(), false)
+      assert length(FakePriceHosts.asked()) == asked
+    end
+  end
+
+  test "a price table of one's own is not looked for at GitHub" do
+    price_hosts()
+    Application.delete_env(:hal_c2, :usage_rates_fallback_url)
+    FakePriceHosts.answer("/api", 200, @priced)
+    assert %{status: "unavailable", table: table} = Pricing.load(Pricing.empty(), true)
+    assert table == %{}
+    assert [{"/raw", _}] = FakePriceHosts.asked()
+  end
+
+  test "failed prices keep the saved ones and are not asked for again for a minute" do
+    price_hosts()
+    FakePriceHosts.answer("/raw", 200, @priced)
+    assert %{status: "fresh"} = saved = Pricing.load(Pricing.empty(), true)
+
+    FakePriceHosts.answer("/raw", 503, "")
+    FakePriceHosts.answer("/api", 503, "")
+    stale = %{saved | fetched_at_ms: saved.fetched_at_ms - 25 * 60 * 60 * 1000}
+    failed = Pricing.load(stale, false)
+    assert %{status: "cached", table: table} = failed
+    assert table == saved.table
+    assert failed.fetched_at_ms == stale.fetched_at_ms
+    assert length(FakePriceHosts.asked()) == 3
+
+    FakePriceHosts.answer("/api", 200, @priced)
+    assert Pricing.load(failed, false) == failed
+    assert Pricing.load(failed, true) == failed
+    assert length(FakePriceHosts.asked()) == 3
+
+    later = %{failed | failed_at_ms: failed.failed_at_ms - 60_000}
+    assert %{status: "fresh", failed_at_ms: nil} = Pricing.load(later, true)
+  end
+
+  test "a scan that gives up on the price fetch uses the saved prices and waits a minute", ctx do
+    price_hosts()
+    FakePriceHosts.answer("/raw", 200, @priced)
+    Pricing.load(Pricing.empty(), true)
+    snapshot = Pricing.snapshot_path() |> File.read!() |> JSON.decode!()
+    old = %{snapshot | "fetchedAtMs" => snapshot["fetchedAtMs"] - 25 * 60 * 60 * 1000}
+    File.write!(Pricing.snapshot_path(), JSON.encode!(old))
+    test = self()
+
+    Application.put_env(:hal_c2, :usage_rates_timeout_ms, 0)
+
+    Application.put_env(:hal_c2, :usage_rates_fetch, fn ->
+      send(test, :fetching)
+      receive do: (:never -> :error)
+    end)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :usage_rates_timeout_ms)
+      Application.delete_env(:hal_c2, :usage_rates_fetch)
+    end)
+
+    start(ctx.home, ctx.settings)
+    assert %{"status" => "cached", "knownModels" => 2} = summary()["pricing"]
+
+    # The next scan and a refresh both leave the address alone.
+    drain_fetches()
+    assert %{"status" => "cached"} = summary()["pricing"]
+    assert {:ok, %{"status" => "cached"}} = HalC2.Usage.refresh_rates(%{})
+    refute_received :fetching
+  end
+
+  defp drain_fetches do
+    receive do
+      :fetching -> drain_fetches()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "a model some list without a faster tier takes that tier from the ones that have it" do
+    base = %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}
+
+    fast =
+      Map.merge(base, %{
+        "input_cost_per_token_priority" => 3.0,
+        "output_cost_per_token_priority" => 6.0
+      })
+
+    ultrafast =
+      Map.merge(base, %{
+        "input_cost_per_token_ultrafast" => 5.0,
+        "output_cost_per_token_ultrafast" => 10.0
+      })
+
+    table = Pricing.parse(%{"a/m" => base, "b/m" => fast, "c/m" => ultrafast})
+    assert %{standard: {1.0, 2.0, _, _}, fast: {3.0, 6.0, _, _}} = table["m"]
+    assert {5.0, 10.0, _, _} = table["m"].ultrafast
+
+    # A real difference in any tier leaves the bare name without a price.
+    dearer = Map.put(fast, "input_cost_per_token_priority", 4.0)
+    refute Map.has_key?(Pricing.parse(%{"a/m" => fast, "b/m" => dearer, "c/m" => base}), "m")
+    dearer = Map.put(base, "input_cost_per_token", 1.5)
+    refute Map.has_key?(Pricing.parse(%{"a/m" => fast, "b/m" => dearer}), "m")
+  end
+
+  test "a Gemini model named with its thinking level is priced as its model" do
+    base = %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}
+    own = %{"input_cost_per_token" => 7.0, "output_cost_per_token" => 8.0}
+
+    table =
+      Pricing.parse(%{
+        "gemini/gemini-4-argon" => base,
+        "gemini/gemini-5-high" => own,
+        "gemini/gemini-5" => base,
+        "mistral/mistral" => base
+      })
+
+    for level <- ~w(low medium high),
+        do: assert(Pricing.lookup(table, "gemini-4-argon-#{level}") == table["gemini-4-argon"])
+
+    # A level listed at its own price keeps it, and another maker's `-medium` is a model.
+    assert Pricing.lookup(table, "gemini-5-high") == table["gemini-5-high"]
+    assert Pricing.lookup(table, "gemini-4-argon-flash") == nil
+    assert Pricing.lookup(table, "mistral-medium") == nil
   end
 
   test "a Codex request carries the tier its rollout recorded, else the turn's" do

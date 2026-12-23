@@ -323,7 +323,7 @@ Feature: Usage and limits
       Then the user is asked to select an environment to see and change its model prices
 
     # Upstream #21055: model prices fall back to GitHub's API.
-    @backlog @mc
+    @mc
     Scenario: Prices are fetched another way when the usual address cannot be reached
       Given the address the MC fetches model prices from cannot be reached
       When the user refreshes usage prices
@@ -332,7 +332,7 @@ Feature: Usage and limits
 
     # Upstream #24834: Antigravity's Gemini 4 Argon usage was "Unpriced": a price source listing
     # the model under several providers, only some with a fast tier, was read as a conflict.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A model listed with and without a fast tier still has a price
       Given the price list has "gemini-4-argon" twice at one base rate, once with a fast tier
       When the MC reads usage of "gemini-4-argon"

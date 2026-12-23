@@ -178,7 +178,7 @@ defmodule HalC2.Usage do
         try do
           Pricing.load(previous, false)
         rescue
-          _ -> previous
+          _ -> Pricing.failed(previous)
         end
       end)
 
@@ -192,7 +192,7 @@ defmodule HalC2.Usage do
            ) ||
              Task.shutdown(rates, :brutal_kill) do
         {:ok, rates} -> rates
-        _ -> previous
+        _ -> Pricing.failed(previous)
       end
 
     state = %{state | rates: rates}

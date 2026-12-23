@@ -11,8 +11,10 @@ defmodule HalC2.Steps.Settings.Usage do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import ExUnit.Callbacks, only: [stop_supervised: 1]
 
   alias HalC2.ProviderUsageLimits, as: Limits
+  alias HalC2.Test.FakePriceHosts
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -396,6 +398,80 @@ defmodule HalC2.Steps.Settings.Usage do
 
     {reply, context} = World.call(context, "server.refreshUsageRates")
     Map.merge(context, %{reply: reply, stale_at: stale})
+  end
+
+  step "the address the MC fetches model prices from cannot be reached", context do
+    context = usage(context)
+    FakePriceHosts.start(&World.put_app_env/2)
+    # A port nothing listens on.
+    World.put_app_env(:usage_rates_url, "http://127.0.0.1:1/prices.json")
+    FakePriceHosts.answer("/api", 200, @rates)
+    context
+  end
+
+  step "the MC fetches the prices through GitHub's API", context do
+    assert {:ok, %{"status" => "fresh", "knownModels" => known}} = context.reply
+    assert known == map_size(@rates) + 2
+    assert [{"/api", %{"accept" => accept}}] = FakePriceHosts.asked()
+    assert accept =~ "application/vnd.github.raw+json"
+
+    # Where the MC looks when nothing stands in for GitHub.
+    assert %URI{scheme: "https", host: "api.github.com"} =
+             URI.parse(HalC2.Usage.Pricing.github_api_url())
+
+    context
+  end
+
+  step "if that fails too, costs keep using the saved prices", context do
+    FakePriceHosts.answer("/api", 503, "")
+    write(claude_dir(context), "a.jsonl", claude_line(1, 1000))
+    # The table on disk is a day old, and the MC starts on it.
+    path = HalC2.Usage.Pricing.snapshot_path()
+    saved = path |> File.read!() |> JSON.decode!()
+    old = saved["fetchedAtMs"] - 25 * 60 * 60 * 1000
+    File.write!(path, JSON.encode!(%{saved | "fetchedAtMs" => old}))
+    :ok = stop_supervised(HalC2.Usage)
+    Mc.ensure(HalC2.Usage)
+
+    context = summary(context)
+    assert length(FakePriceHosts.asked()) == 2
+    assert %{"status" => "cached"} = context.summary["pricing"]
+    bucket = Enum.find(context.summary["buckets"], &(&1["model"] == "claude-fable-5"))
+    assert bucket["costSource"] == "modelPriced"
+    assert_in_delta bucket["costUsd"], 10 * 0.000003 + 1000 * 0.000015, 1.0e-12
+    context
+  end
+
+  step "the price list has {string} twice at one base rate, once with a fast tier",
+       %{args: [model]} = context do
+    context = usage(context)
+    base = %{"input_cost_per_token" => 0.000002, "output_cost_per_token" => 0.00001}
+
+    fast = %{
+      "input_cost_per_token_priority" => 0.000004,
+      "output_cost_per_token_priority" => 0.00002
+    }
+
+    File.write!(
+      Path.join(context.mc.home, "rates.json"),
+      JSON.encode!(%{
+        "vertex_ai/#{model}" => base,
+        "openrouter/google/#{model}" => Map.merge(base, fast)
+      })
+    )
+
+    context
+  end
+
+  step "the MC reads usage of {string}", %{args: [model]} = context do
+    write(claude_dir(context), "a.jsonl", claude_line(1, 1000, model: model))
+    summary(context)
+  end
+
+  step "the usage is priced at that base rate", context do
+    assert [%{"costSource" => "modelPriced", "costUsd" => cost}] = context.summary["buckets"]
+    assert_in_delta cost, 10 * 0.000002 + 1000 * 0.00001, 1.0e-12
+    context
   end
 
   step "the MC fetches the latest model prices", context do
