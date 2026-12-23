@@ -78,5 +78,48 @@ ShellWindow {
             verify(notice.mapToItem(bar, 0, notice.height).y <= bar.height);
             verify(notice.mapToItem(bar, notice.width, 0).x <= bar.width);
         }
+
+        // The bar's buttons are icons on the bar itself, filled while pressed.
+        function test_a_button_is_clear_until_pressed() {
+            buttons.model = 1;
+            wait(0);
+            const button = buttons.itemAt(0);
+            verify(Qt.colorEqual(button.background.color, "transparent"));
+            compare(button.width, 48);
+            mousePress(button);
+            verify(!Qt.colorEqual(button.background.color, "transparent"));
+            mouseRelease(button);
+            verify(Qt.colorEqual(button.background.color, "transparent"));
+        }
+
+        function test_the_word_shows_only_where_it_reads_data() {
+            const rows = [];
+            for (const status of ["Connecting", "Reconnecting", "Offline", "Reconnecting to the workshop computer"])
+                for (const count of [0, 3, 4, 5, 6])
+                    rows.push({ tag: `${status}, ${count} buttons`, status: status, count: count });
+            return rows;
+        }
+
+        // A bar with too many buttons shows the icon, never "Co…".
+        function test_the_word_shows_only_where_it_reads(data) {
+            buttons.model = data.count;
+            Shell.state = {
+                connection: {
+                    phase: "connecting",
+                    state: "retrying",
+                    status: data.status,
+                    title: "Reconnecting to desk",
+                    detail: "",
+                    settling: false,
+                    versionWarning: null
+                }
+            };
+            wait(0);
+            const word = findChild(bar, "connectionNoticeStatus");
+            verify(findChild(bar, "connectionNoticeIcon").visible);
+            verify(!word.visible || word.width >= Math.min(word.implicitWidth, 6 * Theme.type.meta.size), `the word has ${word.width} of ${word.implicitWidth}`);
+            if (data.count === 0)
+                verify(word.visible);
+        }
     }
 }

@@ -60,11 +60,12 @@ Item {
     // line is thinner than a finger.
     property real reach: 0
     // For a place that is the window's only one in reach (a sheet over the
-    // rest): with no room for the word the chip is its icon alone, whose
-    // tooltip and accessible name still say it all.
+    // rest): with no room for the word, or for enough of a long one to read,
+    // the chip is its icon alone, whose tooltip and accessible name still say
+    // it all.
     property bool compact: false
     readonly property real wordWidth: (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + 2 * Theme.type.meta.size
-    readonly property bool bare: compact && maximumWidth < wordWidth
+    readonly property bool bare: compact && maximumWidth < (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + Math.min(status.implicitWidth, 6 * Theme.type.meta.size)
     readonly property real minimumWidth: compact ? (flat ? 4 : 10) + Theme.icon.md : wordWidth
     readonly property bool fits: maximumWidth >= minimumWidth
 
