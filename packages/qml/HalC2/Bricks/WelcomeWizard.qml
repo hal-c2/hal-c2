@@ -44,6 +44,8 @@ Item {
     readonly property color field: Theme.palette.color("canvas", "#09090b")
     // Whether it draws a frameless window's buttons (ShellWindow.framesWindow).
     property bool framesWindow: true
+    // Its window's top corner holds buttons: its own, or the ones macOS draws.
+    readonly property bool ownsFrame: framesWindow && Theme.frameless
     property bool pairingOpen: false
     property bool pairingHelpOpen: false
 
@@ -107,10 +109,15 @@ Item {
     ShellCard {
         id: card
 
+        // Clear of the window's buttons, whose corner a small window's card
+        // would reach.
+        readonly property real clearTop: wizard.ownsFrame ? windowButtons.y + windowButtons.height + Theme.space.xs : Theme.space.lg
+
         objectName: "onboardingWizard"
-        anchors.centerIn: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(clearTop, Math.round((parent.height - height) / 2))
         width: Math.min(parent.width - 2 * Theme.space.lg, 576)
-        height: Math.min(parent.height - 2 * Theme.space.lg, frame.implicitHeight + 2 * (Theme.space.xl + border.width))
+        height: Math.min(parent.height - clearTop - Theme.space.lg, frame.implicitHeight + 2 * (Theme.space.xl + border.width))
         visible: wizard.showWizard
         color: Theme.palette.color("surfaceOverlay", "#18181b")
 
@@ -1185,8 +1192,10 @@ Item {
     // in the same corner, over its cover; macOS draws its own, and so does a
     // system that frames the window (`framesWindow`, Android).
     WindowControls {
+        id: windowButtons
+
         objectName: "windowButtons"
-        visible: wizard.framesWindow && Theme.frameless && Qt.platform.os !== "osx"
+        visible: wizard.ownsFrame && Qt.platform.os !== "osx"
         window: wizard.Window.window
         buttonWidth: 32
         buttonHeight: 28

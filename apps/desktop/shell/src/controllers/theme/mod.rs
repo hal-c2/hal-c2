@@ -280,7 +280,7 @@ fn from_file(theme: &Map<String, Json>, source: &'static str) -> Option<Definiti
 }
 
 /// The roles a picture of the app draws (ThemePicture.qml).
-const PICTURE_ROLES: [&str; 15] = [
+const PICTURE_ROLES: [&str; 14] = [
     "canvas",
     "border",
     "ink",
@@ -289,7 +289,6 @@ const PICTURE_ROLES: [&str; 15] = [
     "sidebarBorder",
     "selectedContentBackground",
     "selectedText",
-    "info",
     "surface",
     "borderStrong",
     "messageSurface",

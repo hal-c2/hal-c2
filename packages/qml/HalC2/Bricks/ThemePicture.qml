@@ -9,8 +9,13 @@ Rectangle {
     id: picture
 
     property var colors: ({})
-    // The drawing is laid out 160 wide and scaled to the width it is given.
+    // The drawing is laid out 160 wide and scaled to the width it is given, on
+    // whole pixels (`px`): a mark this small is ragged between them.
     readonly property real unit: width / 160
+
+    function px(length) {
+        return length === 0 ? 0 : Math.max(1, Math.round(length * unit));
+    }
 
     function role(name) {
         return colors[name] ?? "transparent";
@@ -25,7 +30,7 @@ Rectangle {
 
     // A line of text.
     component Line: Rectangle {
-        height: 3 * picture.unit
+        height: picture.px(3)
         radius: height / 2
     }
 
@@ -36,70 +41,70 @@ Rectangle {
         property bool selected: false
         property real title: 26
 
-        x: 4 * picture.unit
-        width: 48 * picture.unit
-        height: 16 * picture.unit
-        radius: 3 * picture.unit
+        x: picture.px(4)
+        width: picture.px(48)
+        height: picture.px(16)
+        radius: picture.px(3)
         color: selected ? picture.role("selectedContentBackground") : "transparent"
 
         Line {
-            x: 15 * picture.unit
-            y: 4 * picture.unit
-            width: row.title * picture.unit
+            x: picture.px(15)
+            y: picture.px(4)
+            width: picture.px(row.title)
             color: picture.role(row.selected ? "selectedText" : "ink")
         }
         Line {
-            x: 15 * picture.unit
-            y: 10 * picture.unit
-            width: 16 * picture.unit
-            height: 2 * picture.unit
+            x: picture.px(15)
+            y: picture.px(10)
+            width: picture.px(16)
+            height: picture.px(2)
             color: picture.role(row.selected ? "selectedText" : "inkTertiary")
             opacity: row.selected ? 0.7 : 1
         }
     }
 
     Rectangle {
-        width: 56 * picture.unit
+        width: picture.px(56)
         height: parent.height
         topLeftRadius: picture.radius
         bottomLeftRadius: picture.radius
         color: picture.role("sidebar")
     }
     Rectangle {
-        x: 56 * picture.unit
+        x: picture.px(56)
         width: 1
         height: parent.height
         color: picture.role("sidebarBorder")
     }
 
     Line {
-        x: 8 * picture.unit
-        y: 9 * picture.unit
-        width: 20 * picture.unit
+        x: picture.px(8)
+        y: picture.px(9)
+        width: picture.px(20)
         color: picture.role("inkTertiary")
     }
 
     // At work: the open thread.
     ThreadRow {
-        y: 18 * picture.unit
+        y: picture.px(18)
         selected: true
 
         Rectangle {
             objectName: "working"
-            x: 4 * picture.unit
-            y: 4.5 * picture.unit
-            width: 7 * picture.unit
+            x: picture.px(4)
+            y: picture.px(4.5)
+            width: picture.px(7)
             height: width
             radius: width / 2
             color: "transparent"
             border.width: 1.5 * picture.unit
-            border.color: picture.role("info")
+            border.color: picture.role("selectedText")
         }
     }
 
     // Waiting.
     ThreadRow {
-        y: 36 * picture.unit
+        y: picture.px(36)
         title: 30
 
         Repeater {
@@ -108,10 +113,10 @@ Rectangle {
             delegate: Rectangle {
                 required property int index
 
-                x: (5 + 3.5 * index) * picture.unit
-                y: 5 * picture.unit
-                width: 1.5 * picture.unit
-                height: 6 * picture.unit
+                x: picture.px(5 + 3.5 * index)
+                y: picture.px(5)
+                width: picture.px(1.5)
+                height: picture.px(6)
                 color: picture.role("inkTertiary")
             }
         }
@@ -119,23 +124,23 @@ Rectangle {
 
     // At rest.
     ThreadRow {
-        y: 54 * picture.unit
+        y: picture.px(54)
         title: 22
     }
 
     // What was asked, and the answer.
     Rectangle {
-        x: 100 * picture.unit
-        y: 9 * picture.unit
-        width: 52 * picture.unit
-        height: 14 * picture.unit
-        radius: 4 * picture.unit
+        x: picture.px(100)
+        y: picture.px(9)
+        width: picture.px(52)
+        height: picture.px(14)
+        radius: picture.px(4)
         color: picture.role("messageSurface")
 
         Line {
-            x: 6 * picture.unit
-            y: 5.5 * picture.unit
-            width: 40 * picture.unit
+            x: picture.px(6)
+            y: picture.px(5.5)
+            width: picture.px(40)
             color: picture.role("messageForeground")
         }
     }
@@ -146,39 +151,39 @@ Rectangle {
             required property int modelData
             required property int index
 
-            x: 65 * picture.unit
-            y: (32 + 8 * index) * picture.unit
-            width: modelData * picture.unit
+            x: picture.px(65)
+            y: picture.px(32 + 8 * index)
+            width: picture.px(modelData)
             color: picture.role("ink")
         }
     }
 
     Rectangle {
-        x: 64 * picture.unit
-        y: 72 * picture.unit
-        width: 88 * picture.unit
-        height: 20 * picture.unit
-        radius: 5 * picture.unit
+        x: picture.px(64)
+        y: picture.px(72)
+        width: picture.px(88)
+        height: picture.px(20)
+        radius: picture.px(5)
         color: picture.role("surface")
         border.color: picture.role("borderStrong")
 
         Line {
-            x: 7 * picture.unit
-            y: 8.5 * picture.unit
-            width: 34 * picture.unit
+            x: picture.px(7)
+            y: picture.px(8.5)
+            width: picture.px(34)
             color: picture.role("inkTertiary")
         }
         Rectangle {
-            x: 71 * picture.unit
-            y: 4 * picture.unit
-            width: 12 * picture.unit
+            x: picture.px(71)
+            y: picture.px(4)
+            width: picture.px(12)
             height: width
             radius: width / 2
             color: picture.role("accent")
 
             Rectangle {
                 anchors.centerIn: parent
-                width: 4 * picture.unit
+                width: picture.px(4)
                 height: width
                 radius: picture.unit
                 color: picture.role("accentForeground")

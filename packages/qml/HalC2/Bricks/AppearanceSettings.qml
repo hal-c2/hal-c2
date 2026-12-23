@@ -68,10 +68,14 @@ SettingsPage {
             width: parent.width
             spacing: Theme.space.sm
 
-            RowLayout {
+            // The actions go under the title when both do not fit on a line,
+            // and wrap when they do not fit on one themselves.
+            GridLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.md
-                spacing: Theme.space.sm
+                columns: label.implicitWidth + columnSpacing + actions.wanted <= headingCol.width ? 2 : 1
+                columnSpacing: Theme.space.sm
+                rowSpacing: Theme.space.sm
 
                 Label {
                     id: label
@@ -82,9 +86,21 @@ SettingsPage {
                     font.weight: Font.DemiBold
                 }
 
-                RowLayout {
+                Flow {
                     id: actions
 
+                    // As wide as its shown actions are on one line.
+                    readonly property real wanted: {
+                        let sum = 0;
+                        for (const action of children) {
+                            if (action.visible) {
+                                sum += action.implicitWidth + (sum > 0 ? spacing : 0);
+                            }
+                        }
+                        return sum;
+                    }
+
+                    Layout.preferredWidth: Math.min(wanted, headingCol.width)
                     spacing: Theme.space.sm
                 }
             }
@@ -437,6 +453,7 @@ SettingsPage {
                 width: (modesRow.width - Math.max(0, page.modes.length - 1) * modesRow.spacing) / Math.max(1, page.modes.length)
                 readonly property bool chosen: Themes.mode === modelData.mode
 
+                iconName: chosen ? "check" : ""
                 text: modelData.label
                 hoverFill: chosen ? page.selectedFill : Qt.alpha(accentSurface, accentSurface.a * 0.5)
                 checked: chosen
