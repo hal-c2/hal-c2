@@ -92,6 +92,23 @@ Feature: Background activity and the background service
       When an agent begins preparing a turn with the default settings
       Then the MC keeps the computer awake through startup and execution
 
+    # Linux: a hold on `idle` tells the desktop that somebody is there, and hypridle and
+    # swayidle then never lock the screen. A hold on `sleep` leaves the screen alone.
+    @mc
+    Scenario: The screen may still turn off and lock while agents work
+      Given the user is logged in at the computer's screen
+      When an agent starts working there
+      Then the MC holds off sleep without telling the desktop that someone is active
+      And if the system refuses that, the MC holds nothing that would keep the screen unlocked
+
+    # Linux allows a hold on `sleep` only to a user with a session at the computer.
+    @mc
+    Scenario: A computer with nobody at its screen stays awake while agents work
+      Given nobody is logged in at the computer's screen and the system refuses to hold off sleep
+      When an agent starts working there
+      Then the MC keeps the system from counting as idle instead and reports no failure
+      And it holds off sleep again soon after the user logs in at the screen
+
     @mc
     Scenario Outline: Each profile sets how often background work runs
       Given the background profile is <profile>

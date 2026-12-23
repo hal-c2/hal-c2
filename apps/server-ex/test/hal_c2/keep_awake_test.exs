@@ -4,7 +4,7 @@ defmodule HalC2.KeepAwakeTest do
   import ExUnit.CaptureLog
 
   alias HalC2.{KeepAwake, Settings, Shell}
-  alias HalC2.Test.FakeKeepAwake
+  alias HalC2.Test.{FakeKeepAwake, Mc}
 
   @moduletag :tmp_dir
 
@@ -18,7 +18,7 @@ defmodule HalC2.KeepAwakeTest do
     start_supervised!(Shell)
 
     fake = FakeKeepAwake.new(Path.join(dir, "fake"))
-    Application.put_env(:hal_c2, :keep_awake, fake.command)
+    Application.put_env(:hal_c2, :keep_awake, fake.commands)
     %{fake: fake}
   end
 
@@ -33,15 +33,23 @@ defmodule HalC2.KeepAwakeTest do
     {:ok, _} = Settings.put(Map.put(settings, "keepAwakeWhileAgentsWork", on), version)
   end
 
-  test "the system's command holds off idle sleep and nothing else" do
-    linux = KeepAwake.host_command({:unix, :linux})
+  # The retry's timers of a try that `sleep` was refused in: the first is set when it
+  # goes on to `idle`.
+  defp fell_back do
+    assert_receive {:timer, {:retry, _} = again, 600_000}, 10_000
+    again
+  end
+
+  test "the system's command holds off sleep and leaves the screen alone" do
+    # `idle` would tell the desktop that somebody is there, and it would never lock.
+    assert [linux, _when_refused] = KeepAwake.host_commands({:unix, :linux})
     assert hd(linux) == "systemd-inhibit"
-    assert Enum.filter(linux, &(&1 =~ "--what")) == ["--what=idle"]
+    assert Enum.filter(linux, &(&1 =~ "--what")) == ["--what=sleep"]
     assert "--mode=block" in linux
     # caffeinate's -d, -s and -u would hold the display or the whole system awake.
-    assert ["caffeinate", "-i", "sh" | _] = KeepAwake.host_command({:unix, :darwin})
-    assert KeepAwake.host_command({:win32, :nt}) == nil
-    assert KeepAwake.host_command({:unix, :freebsd}) == nil
+    assert [["caffeinate", "-i", "sh" | _]] = KeepAwake.host_commands({:unix, :darwin})
+    assert KeepAwake.host_commands({:win32, :nt}) == []
+    assert KeepAwake.host_commands({:unix, :freebsd}) == []
   end
 
   test "tests run nothing unless they set a command", %{fake: fake} do
@@ -110,7 +118,7 @@ defmodule HalC2.KeepAwakeTest do
 
   test "a refused hold is logged once and tried again after a longer wait each time",
        %{fake: fake} do
-    FakeKeepAwake.refuse(fake, true)
+    FakeKeepAwake.refuse(fake, ~w(sleep idle))
     pid = start()
 
     log =
@@ -118,6 +126,7 @@ defmodule HalC2.KeepAwakeTest do
         row("t1", %{"activeRunId" => "r1"})
 
         for wait <- [5_000, 10_000, 20_000] do
+          fell_back()
           assert_receive {:timer, {:retry, _} = retry, ^wait}, 10_000
           refute KeepAwake.holding?()
           send(pid, retry)
@@ -128,6 +137,100 @@ defmodule HalC2.KeepAwakeTest do
 
     assert [_, _] = String.split(log, "could not keep the computer awake while agents work")
     assert log =~ "Access denied"
+    refute FakeKeepAwake.event?(fake)
+  end
+
+  test "refused sleep, the same try holds idle, and says nothing", %{fake: fake} do
+    FakeKeepAwake.refuse(fake, ~w(sleep))
+    pid = start()
+
+    log =
+      capture_log(fn ->
+        row("t1", %{"activeRunId" => "r1"})
+        fell_back()
+        assert KeepAwake.holding?()
+      end)
+
+    refute log =~ "could not keep the computer awake"
+    first = FakeKeepAwake.await(fake, :start)
+    assert FakeKeepAwake.running() == first
+    assert FakeKeepAwake.kind(fake, first) == "idle"
+    assert "--mode=block" in FakeKeepAwake.asked(fake, first)
+
+    # Let go like any other, and the next hold tries sleep first again.
+    row("t1", %{})
+    assert KeepAwake.holding?()
+    assert_received {:timer, {:grace, _} = minute, 60_000}
+    send(pid, minute)
+    refute KeepAwake.holding?()
+    assert FakeKeepAwake.await(fake, :end) == first
+
+    FakeKeepAwake.refuse(fake, [])
+    row("t1", %{"activeRunId" => "r2"})
+    assert KeepAwake.holding?()
+    second = FakeKeepAwake.await(fake, :start)
+    assert FakeKeepAwake.kind(fake, second) == "sleep"
+    refute_received {:timer, _, _}
+  end
+
+  test "a hold on idle gives way to one on sleep once that is allowed", %{fake: fake} do
+    FakeKeepAwake.refuse(fake, ~w(sleep))
+    pid = start()
+    row("t1", %{"activeRunId" => "r1"})
+    again = fell_back()
+    first = FakeKeepAwake.await(fake, :start)
+
+    # The user logged in at the computer while the agent worked.
+    FakeKeepAwake.refuse(fake, [])
+    send(pid, again)
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.await(fake, :end) == first
+    second = FakeKeepAwake.await(fake, :start)
+    assert FakeKeepAwake.running() == second
+    assert FakeKeepAwake.kind(fake, second) == "sleep"
+  end
+
+  for {where, session} <- [
+        {"at the screen", "Class=user\nState=online\nType=wayland\nSeat=seat0\n"},
+        {"at the screen from a console", "Class=user\nState=active\nType=tty\nSeat=seat0\n"},
+        {"to a remote desktop", "Class=user\nState=active\nType=x11\nSeat=\n"}
+      ] do
+    test "idle is never held while somebody is logged in #{where}", %{fake: fake} do
+      FakeKeepAwake.refuse(fake, ~w(sleep))
+      FakeKeepAwake.log_in(fake, "desktop", unquote(session))
+      pid = start()
+
+      log =
+        capture_log(fn ->
+          row("t1", %{"activeRunId" => "r1"})
+          assert_receive {:timer, {:retry, _} = retry, 5_000}, 10_000
+          refute KeepAwake.holding?()
+
+          # Logged out, though something of theirs still runs.
+          closing = String.replace(unquote(session), ~r/State=\w+/, "State=closing")
+          FakeKeepAwake.log_in(fake, "desktop", closing)
+          fell_back()
+          send(pid, retry)
+          fell_back()
+          assert KeepAwake.holding?()
+        end)
+
+      assert log =~ "Somebody is logged in at a screen"
+      program = FakeKeepAwake.await(fake, :start)
+      assert FakeKeepAwake.kind(fake, program) == "idle"
+    end
+  end
+
+  test "a hold on idle ends with an MC that is killed", %{fake: fake, tmp_dir: dir} do
+    FakeKeepAwake.refuse(fake, ~w(sleep))
+    mc = Mc.start_peer(%{home: dir}, stoppable: true, env: [keep_awake: fake.commands])
+    row = {"thread", %{"id" => "t1", "activeRunId" => "r1"}}
+    :erpc.call(mc, Shell, :put_row, ["t1", row])
+    program = FakeKeepAwake.await(fake, :start)
+    assert FakeKeepAwake.kind(fake, program) == "idle"
+
+    {_, 0} = System.cmd("kill", ["-KILL", :erpc.call(mc, System, :pid, [])])
+    assert FakeKeepAwake.await(fake, :end) == program
   end
 
   # Found by the property: the killed program's `cat` kept its output open, so the MC
@@ -150,7 +253,7 @@ defmodule HalC2.KeepAwakeTest do
   end
 
   test "a program that is not installed is a refusal" do
-    Application.put_env(:hal_c2, :keep_awake, ["hal-c2-no-such-program"])
+    Application.put_env(:hal_c2, :keep_awake, [["hal-c2-no-such-program"]])
     start()
 
     log =

@@ -10,15 +10,27 @@ defmodule HalC2.KeepAwake do
 
   The hold is a program that keeps the system awake for as long as the `cat` it runs
   does: `systemd-inhibit` on Linux, `caffeinate` on macOS. `cat` ends when its input
-  does, which is this MC's port, so the system lets go however the MC stops. Only idle
-  sleep is held off, never the display's, a closed lid's or one the user asks for.
-  Other systems have no hold.
+  does, which is this MC's port, so the system lets go however the MC stops. Other
+  systems have no hold.
+
+  On Linux the hold is on `sleep`, not on `idle`, which reads like the closer match and
+  is not. `idle` tells the desktop that someone is at the computer: hypridle and
+  swayidle then never lock the screen, and KDE keeps it on but suspends all the same.
+  `sleep` leaves dimming, blanking and locking alone. It also refuses a sleep the user
+  picks, until the setting is off or the hold is let go.
+
+  logind allows `sleep` only to a user with a session at the computer. Refused, the same
+  try goes on to `idle`, which is allowed to everyone and holds off logind's own
+  `IdleAction`, but only while nobody is logged in to a desktop: an MC started over SSH
+  is refused `sleep` even when the user is also logged in at the screen, which has to go
+  on locking. Somebody may log in later, so a hold on `idle` is let go and taken anew,
+  `sleep` first, every 10 minutes.
 
   A program that is missing or refused (a container, say) is logged once and tried
   again after a growing wait while agents work.
 
-  `config :hal_c2, keep_awake:` is the command to run instead of the system's, or
-  `false` for none, as in tests.
+  `config :hal_c2, keep_awake:` is the commands to run instead of the system's
+  (`host_commands/1`), or `false` for none, as in tests.
   """
 
   use GenServer
@@ -33,6 +45,28 @@ defmodule HalC2.KeepAwake do
   # program alone was killed, and its port would never say that it ended.
   @until_input_ends ["sh", "-c", "exec cat >/dev/null 2>&1"]
 
+  # Becomes the command in its arguments unless somebody is logged in to a desktop: a
+  # graphical session, or any on a seat, as a desktop started from a console login keeps
+  # the type `tty`. A session still `closing` is of somebody who logged out. `$0` is
+  # loginctl.
+  @unless_desktop """
+  sessions=$("$0" list-sessions --no-legend --no-pager) || exit 1
+  echo "$sessions" | while read -r id _; do
+    case $("$0" show-session "$id" -p Class -p State) in
+      *State=closing*) continue ;;
+      *Class=user*) ;;
+      *) continue ;;
+    esac
+    case $("$0" show-session "$id" -p Type -p Seat) in
+      *=x11* | *=wayland* | *=mir* | *=seat*)
+        echo "Somebody is logged in at a screen, which holding idle could keep from locking."
+        exit 1
+        ;;
+    esac
+  done || exit 1
+  exec "$@"
+  """
+
   @doc """
   Options: `schedule`, called with a message for this service and the milliseconds to
   send it after (tests drive the time with it).
@@ -46,15 +80,22 @@ defmodule HalC2.KeepAwake do
     GenServer.call(__MODULE__, :holding?)
   end
 
-  @doc "The command that holds off idle sleep on `os` (as `:os.type/0`), or nil."
-  @spec host_command({atom, atom}) :: [String.t()] | nil
-  def host_command({:unix, :linux}) do
-    ~w(systemd-inhibit --what=idle --mode=block --who=HAL-C2) ++
-      ["--why=Agents are working" | @until_input_ends]
+  @doc """
+  The commands that hold off idle sleep on `os` (as `:os.type/0`), best first: each is
+  for when the one before it was refused, which it says by exiting with status 1.
+  """
+  @spec host_commands({atom, atom}) :: [[String.t()]]
+  def host_commands({:unix, :linux}) do
+    [inhibit("sleep"), ["sh", "-c", @unless_desktop, "loginctl" | inhibit("idle")]]
   end
 
-  def host_command({:unix, :darwin}), do: ["caffeinate", "-i" | @until_input_ends]
-  def host_command(_os), do: nil
+  def host_commands({:unix, :darwin}), do: [["caffeinate", "-i" | @until_input_ends]]
+  def host_commands(_os), do: []
+
+  defp inhibit(what) do
+    ["systemd-inhibit", "--what=#{what}", "--mode=block", "--who=HAL-C2"] ++
+      ["--why=Agents are working" | @until_input_ends]
+  end
 
   @impl true
   def init(opts) do
@@ -66,12 +107,14 @@ defmodule HalC2.KeepAwake do
       on: on?(HalC2.Settings.settings()),
       working: working(),
       port: nil,
+      # The commands left to try should the running one be refused.
+      rest: [],
       # The timer that counts, by the ref in its message; one replaced is ignored.
       grace: nil,
       retry: nil,
       failures: 0,
       logged: false,
-      # What the program printed, for the log when it stops.
+      # What the programs of this try printed, for the log when it fails.
       said: ""
     }
 
@@ -99,12 +142,16 @@ defmodule HalC2.KeepAwake do
 
   def handle_info({:grace, ref}, %{grace: ref} = state), do: {:noreply, release(state)}
 
-  # Letting go forgets the retry, so one that comes is for a hold still wanted.
+  # Letting go forgets the retry, so one that comes is for a hold still wanted. What runs
+  # now is a second choice, and goes before the first is tried again.
   def handle_info({:retry, ref}, %{retry: ref} = state),
-    do: {:noreply, hold(%{state | retry: nil})}
+    do: {:noreply, hold(%{stop(state) | retry: nil})}
 
   def handle_info({port, {:data, data}}, %{port: port} = state),
     do: {:noreply, %{state | said: String.slice(state.said <> data, 0, 500)}}
+
+  def handle_info({port, {:exit_status, 1}}, %{port: port, rest: [_ | _]} = state),
+    do: {:noreply, %{state | port: nil} |> timer(:retry, @longest_retry) |> run(state.rest)}
 
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
     reason = "the program exited with status #{status} #{inspect(state.said)}"
@@ -126,24 +173,23 @@ defmodule HalC2.KeepAwake do
     end
   end
 
-  defp hold(%{port: nil, retry: nil} = state) do
-    case command() do
-      nil ->
-        state
+  defp hold(%{port: nil, retry: nil} = state), do: run(%{state | said: ""}, commands())
+  defp hold(state), do: state
 
-      [program | args] ->
-        case open(program, args) do
-          {:ok, port} -> %{state | port: port, said: ""}
-          {:error, reason} -> failed(state, reason)
-        end
+  defp run(state, []), do: state
+
+  defp run(state, [[program | args] | rest]) do
+    case open(program, args) do
+      {:ok, port} -> %{state | port: port, rest: rest}
+      {:error, reason} -> failed(state, reason)
     end
   end
 
-  defp hold(state), do: state
+  defp release(state), do: %{stop(state) | grace: nil, retry: nil, failures: 0}
 
-  defp release(state) do
+  defp stop(state) do
     if state.port, do: close(state.port)
-    %{state | port: nil, grace: nil, retry: nil, failures: 0}
+    %{state | port: nil}
   end
 
   defp failed(state, reason) do
@@ -190,11 +236,11 @@ defmodule HalC2.KeepAwake do
     :error, :badarg -> :ok
   end
 
-  defp command do
+  defp commands do
     case Application.get_env(:hal_c2, :keep_awake) do
-      nil -> host_command(:os.type())
-      false -> nil
-      command -> command
+      nil -> host_commands(:os.type())
+      false -> []
+      commands -> commands
     end
   end
 

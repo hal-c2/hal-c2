@@ -81,11 +81,23 @@ folder for temporary files is in Settings › Storage.
 
 While an agent works, HAL-C2 keeps the computer it runs on from going to sleep on its
 own, on Linux with systemd and on macOS. The computer may sleep again a minute after the
-last agent finishes or stops to wait for your answer. The screen still turns off, and
-closing a laptop's lid or choosing Sleep still puts it to sleep.
+last agent finishes or stops to wait for your answer. The screen still turns off and
+locks as you set it.
 
 To let it sleep during agent work, turn off **Settings › General › Keep awake while
 agents work**. The setting belongs to each machine.
+
+To put the computer to sleep yourself while agents work:
+
+- **On macOS**, choose Sleep or close the lid as usual.
+- **On Linux**, turn the setting off or stop the agents first. Until then the system
+  refuses, or asks for an administrator's password; `systemctl suspend` in a terminal
+  names HAL-C2 as the reason. Closing a laptop's lid still puts it to sleep where systemd
+  handles the lid, unless `LidSwitchIgnoreInhibited=no` is set in `logind.conf`. A desktop
+  that handles the lid itself, as KDE Plasma does, may refuse that too.
+
+On Linux, an MC you started over SSH cannot keep the computer awake while somebody is
+logged in at its screen. The background service can, when it runs as that person.
 
 ## Drive threads from a script
 

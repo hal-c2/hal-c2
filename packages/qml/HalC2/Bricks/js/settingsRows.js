@@ -110,8 +110,8 @@ var general = [
       description: "Gates background work such as Git refreshes and provider health probes on the selected environments. Advanced sets its own intervals.",
       keywords: "battery saver power profile pause" },
     { key: "keepAwakeWhileAgentsWork", kind: "switch", title: "Keep awake while agents work",
-      description: "Stop the computer from going to sleep on its own while agents work, and let it sleep once they finish or wait for you. Closing a laptop's lid still puts it to sleep. Works on Linux and macOS.",
-      keywords: "caffeinate sleep prevent stay awake power laptop lid inhibit" },
+      description: "Stop the computer from going to sleep on its own while agents work, and let it sleep once they finish or wait for you. The screen still turns off and locks. On Linux, turn this off or stop the agents before you choose Sleep yourself. Works on Linux and macOS.",
+      keywords: "caffeinate sleep prevent stay awake power laptop lid screen lock suspend inhibit" },
 
     { section: "Projects & threads" },
     { key: "newWorktreesStartFromOrigin", kind: "switch", title: "Start from origin",

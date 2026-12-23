@@ -2,7 +2,8 @@ defmodule HalC2.KeepAwakePropTest do
   @moduledoc """
   The one hold on idle sleep (`HalC2.KeepAwake`) while threads of this MC start runs,
   wait for the user, resume and finish, the setting flips, the program holding sleep off
-  dies or is refused, the service restarts and time passes, in any order.
+  dies, the system refuses one kind of hold or both, somebody logs in to a desktop, the
+  service restarts and time passes, in any order.
 
   With the setting on, sleep is held off from the moment a run works, by one program
   that stays the same until a minute after the last run ended or began waiting; the
@@ -10,6 +11,9 @@ defmodule HalC2.KeepAwakePropTest do
   after 5 seconds, twice as long each time up to 10 minutes, while a run works or the
   minute lasts. Nothing else runs one: the program the service had has ended whenever
   the service holds nothing or holds another.
+
+  The hold is on `sleep`. Where that is refused, the same try holds `idle`, unless
+  somebody is logged in to a desktop, and tries `sleep` again after 10 minutes.
 
   Time is the case's: the service hands its timers to a clock that `pass/1` moves.
   """
@@ -39,7 +43,7 @@ defmodule HalC2.KeepAwakePropTest do
           fn ->
             home = HalC2.Prop.scratch_home("keep_awake")
             fake = FakeKeepAwake.new(Path.join(home, "fake"))
-            HalC2.Prop.put_env(:keep_awake, fake.command)
+            HalC2.Prop.put_env(:keep_awake, fake.commands)
             Process.put(:fake, fake)
             Process.put(:clock, {0, []})
             Process.put(:program, nil)
@@ -68,13 +72,14 @@ defmodule HalC2.KeepAwakePropTest do
   # --- model ------------------------------------------------------------------
 
   # threads: each one's `:idle`, `:working` or `:waiting`; hold: the number of the
-  # program that runs, or nil; `programs` counts them. `let_go` and `retry` are when the
-  # minute and the wait after a failure end, or nil.
+  # program that runs and the kind of hold it asked for, or nil; `programs` counts them.
+  # `let_go` and `retry` are when the minute and the wait for the next try end, or nil.
   def initial_state do
     %{
       now: 0,
       on: true,
-      refused: false,
+      refused: [],
+      desktop: false,
       threads: Map.new(@threads, &{&1, :idle}),
       hold: nil,
       programs: 0,
@@ -92,7 +97,8 @@ defmodule HalC2.KeepAwakePropTest do
       {5, {:call, __MODULE__, :pass, [oneof([5_000, 20_000, 59_999, 60_000, 700_000])]}},
       {1, {:call, __MODULE__, :setting, [boolean()]}},
       {2, {:call, __MODULE__, :die, []}},
-      {1, {:call, __MODULE__, :refuse, [boolean()]}},
+      {2, {:call, __MODULE__, :refuse, [oneof([[], ~w(sleep), ~w(sleep idle)])]}},
+      {1, {:call, __MODULE__, :desktop, [boolean()]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -104,7 +110,8 @@ defmodule HalC2.KeepAwakePropTest do
     do: settle(put_in(state.threads[id], does))
 
   def next_state(state, _result, {:call, _, :setting, [on]}), do: settle(%{state | on: on})
-  def next_state(state, _result, {:call, _, :refuse, [on]}), do: %{state | refused: on}
+  def next_state(state, _result, {:call, _, :refuse, [kinds]}), do: %{state | refused: kinds}
+  def next_state(state, _result, {:call, _, :desktop, [open]}), do: %{state | desktop: open}
   def next_state(state, _result, {:call, _, :die, []}), do: fail(%{state | hold: nil})
 
   # A new service knows only the runs at work now.
@@ -127,12 +134,18 @@ defmodule HalC2.KeepAwakePropTest do
 
   defp free(state), do: %{state | hold: nil, let_go: nil, retry: nil, failures: 0}
 
-  defp start(%{hold: nil, retry: nil, refused: true} = state), do: fail(state)
-
-  defp start(%{hold: nil, retry: nil} = state),
-    do: %{state | hold: state.programs + 1, programs: state.programs + 1}
+  defp start(%{hold: nil, retry: nil} = state) do
+    cond do
+      "sleep" not in state.refused -> run(state, "sleep")
+      "idle" in state.refused or state.desktop -> fail(state)
+      true -> %{run(state, "idle") | retry: state.now + 600_000}
+    end
+  end
 
   defp start(state), do: state
+
+  defp run(state, kind),
+    do: %{state | hold: {state.programs + 1, kind}, programs: state.programs + 1}
 
   defp fail(state) do
     wait = min(5_000 * Integer.pow(2, state.failures), 600_000)
@@ -144,7 +157,7 @@ defmodule HalC2.KeepAwakePropTest do
   defp pass_to(state, to) do
     case Enum.min([state.let_go, state.retry, to]) do
       at when at == state.let_go -> pass_to(free(%{state | now: at}), to)
-      at when at == state.retry -> pass_to(start(%{state | now: at, retry: nil}), to)
+      at when at == state.retry -> pass_to(start(%{state | now: at, hold: nil, retry: nil}), to)
       _ -> %{state | now: to}
     end
   end
@@ -152,12 +165,14 @@ defmodule HalC2.KeepAwakePropTest do
   def postcondition(state, call, {before, held}) do
     model = next_state(state, nil, call)
 
-    cond do
-      model.hold == nil -> held == nil
-      model.hold == state.hold -> held != nil and held == before
-      true -> held != nil and held != before
+    case model.hold do
+      nil -> held == nil
+      {_, kind} -> kind(held) == kind and held == before == (model.hold == state.hold)
     end
   end
+
+  defp kind(nil), do: nil
+  defp kind(program), do: FakeKeepAwake.kind(Process.get(:fake), program)
 
   # --- commands ---------------------------------------------------------------
 
@@ -180,8 +195,19 @@ defmodule HalC2.KeepAwakePropTest do
     observe()
   end
 
-  def refuse(on) do
-    FakeKeepAwake.refuse(Process.get(:fake), on)
+  def refuse(kinds) do
+    FakeKeepAwake.refuse(Process.get(:fake), kinds)
+    observe()
+  end
+
+  def desktop(true) do
+    session = "Class=user\nState=active\nType=wayland\nSeat=seat0\n"
+    FakeKeepAwake.log_in(Process.get(:fake), "desktop", session)
+    observe()
+  end
+
+  def desktop(false) do
+    FakeKeepAwake.log_out(Process.get(:fake), "desktop")
     observe()
   end
 
@@ -225,16 +251,13 @@ defmodule HalC2.KeepAwakePropTest do
   end
 
   # What the service runs once it has taken in what came before, after the programs it
-  # started and stopped said so. A refused one says so to the service alone, whose timer
-  # for the next try is the receipt.
+  # started and stopped said so.
   defp observe do
     fake = Process.get(:fake)
     before = Process.get(:program)
-    holding? = KeepAwake.holding?()
-    refused? = holding? and FakeKeepAwake.refused?(fake) and FakeKeepAwake.running() != before
-    if refused?, do: await_timer(:retry)
+    KeepAwake.holding?()
+    now = settled(before)
     take_timers()
-    now = if holding? and not refused?, do: FakeKeepAwake.running()
 
     if now != before do
       if before, do: ^before = FakeKeepAwake.await(fake, :end)
@@ -244,6 +267,33 @@ defmodule HalC2.KeepAwakePropTest do
     if FakeKeepAwake.event?(fake), do: raise("a program ran that the service does not hold")
     Process.put(:program, now)
     {before, now}
+  end
+
+  # The program that stays, once each refused one is through. Those say so to the service
+  # alone, whose timer for the next try is the receipt.
+  defp settled(before) do
+    service = :sys.get_state(KeepAwake)
+    program = FakeKeepAwake.running()
+
+    cond do
+      service.port == nil ->
+        nil
+
+      (program == nil or program != before) and refused?(service.rest) ->
+        await_timer(:retry)
+        settled(before)
+
+      true ->
+        program
+    end
+  end
+
+  # Whether the machine refuses the command that has `rest` after it.
+  defp refused?([_idle]), do: FakeKeepAwake.refuses?(Process.get(:fake), "sleep")
+
+  defp refused?([]) do
+    fake = Process.get(:fake)
+    FakeKeepAwake.refuses?(fake, "idle") or FakeKeepAwake.logged_in?(fake, "desktop")
   end
 
   defp await_timer(name) do

@@ -197,11 +197,82 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  step "the user is logged in at the computer's screen", context do
+    context = keep_awake(context)
+    log_in_at_the_screen(context)
+    context
+  end
+
+  # As for a user with SSH logins only; the login screen itself is open.
+  step "nobody is logged in at the computer's screen and the system refuses to hold off sleep",
+       context do
+    context = keep_awake(context)
+    FakeKeepAwake.refuse(context.fake, ~w(sleep))
+    context
+  end
+
+  step "an agent starts working there", context do
+    {context, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        context = World.add_run(context, "Work", "running", nil, %{"id" => "run-work"})
+        assert KeepAwake.holding?()
+        Map.put(context, :program, FakeKeepAwake.await(context.fake, :start))
+      end)
+
+    Map.put(context, :log, log)
+  end
+
+  step "the MC holds off sleep without telling the desktop that someone is active", context do
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.running() == context.program
+    assert FakeKeepAwake.kind(context.fake, context.program) == "sleep"
+    refute FakeKeepAwake.event?(context.fake)
+    context
+  end
+
+  # As it does for an MC started over SSH, whoever sits at the screen.
+  step "if the system refuses that, the MC holds nothing that would keep the screen unlocked",
+       context do
+    context = World.update_settings(context, %{"keepAwakeWhileAgentsWork" => false})
+    assert FakeKeepAwake.await(context.fake, :end) == context.program
+    FakeKeepAwake.refuse(context.fake, ~w(sleep))
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      World.update_settings(context, %{"keepAwakeWhileAgentsWork" => true})
+      assert_receive {:timer, {:retry, _}, 5_000}, 10_000
+    end)
+
+    refute KeepAwake.holding?()
+    refute FakeKeepAwake.event?(context.fake)
+    context
+  end
+
+  step "the MC keeps the system from counting as idle instead and reports no failure", context do
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.running() == context.program
+    assert FakeKeepAwake.kind(context.fake, context.program) == "idle"
+    refute context.log =~ "could not keep the computer awake"
+    context
+  end
+
+  step "it holds off sleep again soon after the user logs in at the screen", context do
+    log_in_at_the_screen(context)
+    FakeKeepAwake.refuse(context.fake, [])
+    assert_received {:timer, {:retry, _} = again, 600_000}
+    send(KeepAwake, again)
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.await(context.fake, :end) == context.program
+    program = FakeKeepAwake.await(context.fake, :start)
+    assert FakeKeepAwake.running() == program
+    assert FakeKeepAwake.kind(context.fake, program) == "sleep"
+    context
+  end
+
   # An MC in a VM of its own, which the next step kills. Programs it starts for agents
   # may outlive it, and must not keep the computer awake for it.
   step "an agent is keeping the computer awake", context do
     fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
-    peer = Mc.start_peer(context.mc, stoppable: true, env: [keep_awake: fake.command])
+    peer = Mc.start_peer(context.mc, stoppable: true, env: [keep_awake: fake.commands])
     row = {"thread", %{"id" => "work", "activeRunId" => "run-work"}}
     :erpc.call(peer, HalC2.Shell, :put_row, ["work", row])
     assert :erpc.call(peer, KeepAwake, :holding?, [])
@@ -1183,7 +1254,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   # program and its timers in this process's mailbox.
   defp keep_awake(context) do
     fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
-    World.put_app_env(:keep_awake, fake.command)
+    World.put_app_env(:keep_awake, fake.commands)
     Mc.ensure(HalC2.Settings)
     Mc.ensure({KeepAwake, schedule: FakeKeepAwake.schedule()})
 
@@ -1191,6 +1262,11 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     |> World.create_project("shop")
     |> World.create_thread("Work", "shop")
     |> Map.put(:fake, fake)
+  end
+
+  defp log_in_at_the_screen(%{fake: fake}) do
+    session = "Class=user\nState=active\nType=wayland\nSeat=seat0\n"
+    FakeKeepAwake.log_in(fake, "desktop", session)
   end
 
   # The hold lasts the whole minute.
