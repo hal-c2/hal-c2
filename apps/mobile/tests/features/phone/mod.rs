@@ -399,17 +399,21 @@ impl PhoneWorld for World {
     /// falls in the instant the fade starts and reaches nothing.
     fn let_popups_settle(&mut self) -> Outcome {
         let on_its_way = |world: &World| {
-            world
-                .find_where(|engine, item| {
-                    let is = |name: &str, value: bool| {
-                        matches!(engine.read_by_name(item, name), Value::Bool(b) if b == value)
-                    };
-                    is("modal", true) && is("opened", false)
-                })
-                .is_some()
+            world.find_where(|engine, item| {
+                let is = |name: &str, value: bool| {
+                    matches!(engine.read_by_name(item, name), Value::Bool(b) if b == value)
+                };
+                is("modal", true) && is("opened", false)
+            })
         };
         let mut passed = 0;
-        while on_its_way(self) && passed < 1000 {
+        while let Some(popup) = on_its_way(self) {
+            expect!(
+                passed < 1000,
+                "the modal popup \"{}\" is still on its way in or out after {passed} ms, \
+                 and keeps every touch from what is behind it",
+                name_of(self.engine(), popup)
+            );
             self.advance(50)?;
             self.pump()?;
             passed += 50;
