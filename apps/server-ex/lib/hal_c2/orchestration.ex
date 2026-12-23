@@ -1044,6 +1044,7 @@ defmodule HalC2.Orchestration do
         HalC2.Preview.close_thread(thread_id)
         HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
+        HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -1060,10 +1061,18 @@ defmodule HalC2.Orchestration do
       # running turn keeps its session until it ends). The terminals close before the
       # reply, on their own lane rather than behind provider work, and only while the
       # archive this command made stands (`at`, not the thread as read now, which an
-      # unarchive may already have cleared).
+      # unarchive may already have cleared). Its devices are released behind the reply,
+      # which a device host that does not answer would hold up.
       if type == "thread.archive" do
         for run_id <- cancelled_runs, do: cancelled_before_start(thread_id, run_id)
         Enum.each(heard, &notify_again/1)
+
+        HalC2.Orchestration.Effects.enqueue(
+          thread_id,
+          "device.cleanup",
+          %{"archivedAt" => at},
+          "device"
+        )
 
         HalC2.Orchestration.Effects.run_now(
           thread_id,
@@ -4781,6 +4790,20 @@ defmodule HalC2.Orchestration do
 
       "attachment.cleanup" ->
         HalC2.Attachments.delete_thread(thread_id)
+
+      # An archive's clean-up leaves the devices an unarchived thread has, or opens: it
+      # holds no lease, which an unarchive would wait on for as long as a release takes.
+      "device.cleanup" ->
+        at = args["archivedAt"]
+
+        if at != nil and at != archived_at(thread_id) do
+          :ok
+        else
+          case HalC2.Devices.release_thread(thread_id, at) do
+            {:ok, _} -> :ok
+            {:error, error} -> {:retry, "#{error["message"]} (#{error["cause"]})"}
+          end
+        end
 
       "thread-title.generate" ->
         title_effect(effect, will_retry)

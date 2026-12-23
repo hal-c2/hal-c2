@@ -3,14 +3,14 @@ defmodule HalC2.Orchestration.Effects do
   The durable side effects of accepted commands: starting, steering,
   interrupting and restarting provider turns, answering a provider's
   requests, detaching its session, rewinding its conversation, capturing
-  checkpoints, cleaning up a deleted thread's terminals and attached files,
+  checkpoints, cleaning up a deleted thread's terminals, devices and attached files,
   continuing a thread after an update, and generating thread titles.
 
   Each effect is recorded before it runs (`effect:` rows in the store's meta
   table) and run by this worker: effects of one thread run in order on their
-  lane — the provider lane, and a separate title lane so generating a title
-  neither waits for nor delays the thread's provider work — while other
-  threads proceed. A failing effect is tried five times in all, waiting
+  lane — the provider lane, and separate ones for work that neither waits for
+  nor delays the thread's provider work: its title, an archive's terminals, and
+  its devices, whose release can take a while — while other threads proceed. A failing effect is tried five times in all, waiting
   100ms, then doubling, never more than 30s, and is then recorded as failed
   with its error. A stop (`provider-turn.interrupt`) whose try has not
   answered in 30 seconds gives up that try, so a provider that never answers
@@ -42,7 +42,7 @@ defmodule HalC2.Orchestration.Effects do
                     provider-turn.restart runtime-request.respond)
   @replay_safe ~w(provider-runtime.continue provider-session.detach
                   provider-thread.rollback checkpoint.capture terminal.cleanup
-                  attachment.cleanup thread-title.generate)
+                  attachment.cleanup device.cleanup thread-title.generate)
   @process_ended "Cancelled because the server process ended before the effect completed."
   @max_attempts 5
   @base_delay_ms 100
