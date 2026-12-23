@@ -1454,6 +1454,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       {thread_id, run_id} = {state.thread_id, ids.run}
       HalC2.Vcs.Watch.turn_ended(cwd, &own_branch?(thread_id, run_id, &1))
       HalC2.Workspace.invalidate(cwd)
+
+      # It may have given the project its first remote.
+      if project_id = state.turn[:project_id],
+        do: HalC2.Streams.Tasks.start(fn -> HalC2.Projects.identify_repository(project_id) end)
     end
 
     # The thread is idle now: its next queued message can start. Off this process,

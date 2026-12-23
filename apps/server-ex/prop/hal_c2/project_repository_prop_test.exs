@@ -5,8 +5,9 @@ defmodule HalC2.ProjectRepositoryPropTest do
   name, never one that is a folder; the grouping key ignores the capitals the remote
   writes while the repository's name and owner keep them. Pure over a scratch repo, so
   a plain `forall`. A project stored with another identity than its checkout has takes
-  the checkout's on `HalC2.Projects.identify_repositories/0`, whichever field differed,
-  and a second pass writes nothing.
+  the checkout's on `HalC2.Projects.identify_repositories/0`, or on `identify_repository/1`
+  for it alone, whichever field differed, also when the MC restarted in between, and a
+  second pass writes nothing.
   """
 
   use ExUnit.Case, async: false
@@ -59,7 +60,8 @@ defmodule HalC2.ProjectRepositoryPropTest do
   property "a stored identity converges to the checkout's and a second pass writes nothing",
     numtests: HalC2.Prop.numtests(30),
     max_size: 12 do
-    forall {remotes, stale} <- {hosted_remotes(), stale()} do
+    forall {remotes, stale, first, restart, second} <-
+             {hosted_remotes(), stale(), pass(), boolean(), pass()} do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -69,12 +71,14 @@ defmodule HalC2.ProjectRepositoryPropTest do
             git!(root, ~w(init -q))
             for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
 
-            HalC2.Prop.start_services([
+            services = [
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
               HalC2.Settings,
               HalC2.Streams,
               HalC2.Shell
-            ])
+            ]
+
+            HalC2.Prop.start_services(services)
 
             {:ok, _} =
               HalC2.Projects.mutate(%{
@@ -86,12 +90,17 @@ defmodule HalC2.ProjectRepositoryPropTest do
             computed = HalC2.Projects.repository_identity(root)
             :ok = store("p1", stale.(computed))
             HalC2.Streams.flush_shell("p1")
-            :ok = HalC2.Projects.identify_repositories()
+            :ok = identify(first)
             HalC2.Streams.flush_shell("p1")
             converged = stored("p1")["repositoryIdentity"]
             seq = seq("p1")
 
-            :ok = HalC2.Projects.identify_repositories()
+            if restart do
+              HalC2.Prop.stop_services()
+              HalC2.Prop.start_services(services)
+            end
+
+            :ok = identify(second)
             HalC2.Streams.flush_shell("p1")
             again = seq("p1")
             HalC2.Prop.stop_services()
@@ -99,11 +108,17 @@ defmodule HalC2.ProjectRepositoryPropTest do
             (converged == computed and again == seq)
             |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
           end,
-          fn -> %{stale: stale, remotes: remotes} end
+          fn ->
+            %{stale: stale, remotes: remotes, first: first, restart: restart, second: second}
+          end
         )
       end
     end
   end
+
+  defp pass, do: oneof([:all, :one])
+  defp identify(:all), do: HalC2.Projects.identify_repositories()
+  defp identify(:one), do: HalC2.Projects.identify_repository("p1")
 
   # Ways a stored identity differs from the computed one, or does not.
   defp stale do
