@@ -27,6 +27,8 @@
 #                      HAL-C2's instructions, else the whole prompt), never the
 #                      instructions themselves
 #   sessionId          session/new's sessionId (default: a fake one)
+#   deleteError        session/delete fails with this error object (it is answered at all
+#                      only when `capabilities` offers it)
 #   hangMethods        methods the agent never answers (it reads on regardless)
 #   die                methods the agent dies on: it writes dieStderr to its error
 #                      output and exits with dieExitCode (default 1)
@@ -504,5 +506,9 @@ while True:
     elif method == "session/prompt":
         text = "\n".join(b.get("text", "") for b in params.get("prompt") or [])
         run_turn(mid, params.get("sessionId"), text)
+    elif method == "session/delete" and "delete" in (
+            (cfg.get("capabilities") or {}).get("sessionCapabilities") or {}):
+        send({"id": mid, "error": cfg["deleteError"]} if cfg.get("deleteError") else
+             {"id": mid, "result": {}})
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": method}})

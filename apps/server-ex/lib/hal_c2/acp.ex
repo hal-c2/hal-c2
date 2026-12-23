@@ -2431,16 +2431,17 @@ defmodule HalC2.Acp do
   it ended and the last lines it printed (`"stderr"`, unredacted; show them with
   `HalC2.Acp.Stderr.last_words/2`), as a thread's runtime does, for a failure the
   user is shown; the caller traps exits meanwhile, as the connection then stops with
-  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default), and
-  `launch:` takes the command and environment and answers those to start instead. An
+  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default),
+  `launch:` takes the command and environment and answers those to start instead, and
+  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.for_turn/1`). An
   agent that dies before it answers `initialize` gives way to another installed copy
-  (`failover/3`).
+  (`failover/3`), but not in a sandbox.
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
 
     with {:ok, command, env} <- command(id, runtime_mode) do
-      started = starting(id, command)
+      started = if(opts[:contain] == nil, do: starting(id, command))
       launch = Keyword.get(opts, :launch, &{&1, &2})
       {command, env} = launch.(command, env)
 
@@ -2458,7 +2459,15 @@ defmodule HalC2.Acp do
 
   defp run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
     trapping(last_words, fn ->
-      conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, cli: started, dialect: :v2]
+      conn_opts = [
+        cmd: command,
+        handler: self(),
+        cd: cwd,
+        env: env,
+        cli: started,
+        contain: opts[:contain],
+        dialect: :v2
+      ]
 
       conn_opts =
         if last_words,
@@ -2664,33 +2673,57 @@ defmodule HalC2.Acp do
       forget_now(id)
       :persistent_term.erase({__MODULE__, id, :session_set})
       :persistent_term.erase({__MODULE__, id, :workspaces})
-      HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, workspaces_epoch(id) + 1)
+      :persistent_term.erase({__MODULE__, id, :workspace_reads})
+      HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, epoch(id) + 1)
       :ok
     end)
 
     HalC2.Acp.SavedModels.delete(id)
   end
 
+  @typedoc "A refresh of a workspace snapshot, as `workspace_read/1` started it."
+  @opaque workspace_read :: {epoch :: non_neg_integer, started :: integer}
+
   @doc """
-  The count of times `drop/1` has erased the instance's workspace snapshots. A refresh
-  reads it before scanning and hands it to `put_workspace/4`, so a scan that outlived
-  its instance cannot write a snapshot back.
+  Starts a refresh of one of the instance's workspace snapshots. A refresh takes this
+  before scanning and hands it to `put_workspace/4`, so a scan that outlived its instance
+  (`drop/1`) cannot write a snapshot back, nor one replace what a later scan found.
   """
-  def workspaces_epoch(id), do: :persistent_term.get({__MODULE__, id, :workspaces_epoch}, 0)
+  @spec workspace_read(String.t()) :: workspace_read
+  def workspace_read(id), do: {epoch(id), System.unique_integer([:monotonic])}
+
+  # How many times `drop/1` has erased the instance's workspace snapshots.
+  defp epoch(id), do: :persistent_term.get({__MODULE__, id, :workspaces_epoch}, 0)
 
   @doc """
   Keeps `snapshot` as the instance's snapshot for `cwd`, under the instance's lock so
   two refreshes of different folders both stay. `:dropped` (nothing kept) when the
-  instance was dropped since `epoch` was read. Callers scan and notify outside it.
+  instance was dropped since `read` started, `:superseded` when a refresh that started
+  after it is the one kept. Callers scan and notify outside it.
   """
-  def put_workspace(id, cwd, snapshot, epoch) do
+  @spec put_workspace(String.t(), String.t(), map, workspace_read) ::
+          :ok | :dropped | :superseded
+  def put_workspace(id, cwd, snapshot, {epoch, started}) do
     locked(id, fn ->
-      if workspaces_epoch(id) == epoch do
-        key = {__MODULE__, id, :workspaces}
-        HalC2.PersistentTerm.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
-        :ok
-      else
-        :dropped
+      reads = :persistent_term.get({__MODULE__, id, :workspace_reads}, %{})
+
+      cond do
+        epoch(id) != epoch ->
+          :dropped
+
+        is_map_key(reads, cwd) and reads[cwd] > started ->
+          :superseded
+
+        true ->
+          key = {__MODULE__, id, :workspaces}
+          HalC2.PersistentTerm.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
+
+          HalC2.PersistentTerm.put(
+            {__MODULE__, id, :workspace_reads},
+            Map.put(reads, cwd, started)
+          )
+
+          :ok
       end
     end)
   end
