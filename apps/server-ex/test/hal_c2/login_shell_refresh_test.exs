@@ -18,6 +18,8 @@ defmodule HalC2.LoginShell.RefreshTest do
       Application.delete_env(:hal_c2, :login_shell_timeout)
     end)
 
+    # Many machines' PATH names a folder twice; a failed read must not tidy it up.
+    HalC2.Test.Env.put_system("PATH", System.get_env("PATH") <> ":/usr/bin:/usr/bin")
     Application.put_env(:hal_c2, :login_shell, true)
     server = start_supervised!({Refresh, name: :login_shell_refresh_test, variable: @variable})
     System.put_env(@variable, "/keep")
@@ -60,6 +62,21 @@ defmodule HalC2.LoginShell.RefreshTest do
     assert Refresh.refresh(context.server) == :ok
     assert System.get_env(@variable) == "/keep"
     assert File.read!(context.runs) == "run\n"
+  end
+
+  test "on Windows the folders keep their drive letters" do
+    HalC2.Test.Env.put_app(:os_type, {:win32, :nt})
+    read = fn -> ~S(C:\tools;D:\new) end
+
+    server =
+      start_supervised!(
+        {Refresh, name: :login_shell_windows_test, variable: @variable, read: read},
+        id: :windows
+      )
+
+    System.put_env(@variable, ~S(C:\release;C:\tools))
+    assert Refresh.refresh(server) == :ok
+    assert System.get_env(@variable) == ~S(C:\tools;D:\new;C:\release)
   end
 
   test "rescans at once read the shell once", context do

@@ -83,17 +83,17 @@ defmodule HalC2.LoginShell do
     login =
       case ask(shell, env, timeout, retry) do
         {:ok, login} ->
-          login
+          merge(env, login)
 
         {:error, reason} ->
           Logger.warning(
             "could not read the environment of login shell #{shell}: #{describe(reason)}"
           )
 
-          %{}
+          []
       end
 
-    home_change ++ merge(env, login) ++ bus(env, platform)
+    home_change ++ login ++ bus(env, platform)
   end
 
   # A shell that ran out of time is asked once more with the longer limit.
@@ -153,6 +153,17 @@ defmodule HalC2.LoginShell do
     |> Enum.reject(&blank?/1)
     |> Enum.uniq()
     |> Enum.join(":")
+  end
+
+  @doc """
+  The search path naming `first`'s folders then `rest`'s, each once, as this OS writes
+  one: `merge_path/2`, or `merge_windows_path/1` on Windows, whose folders hold a `:`.
+  """
+  def join_path(first, rest) do
+    case platform() do
+      {:win32, _} -> merge_windows_path([first, rest])
+      _ -> merge_path(first, rest)
+    end
   end
 
   @doc """

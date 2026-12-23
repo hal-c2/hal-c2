@@ -59,7 +59,7 @@ defmodule HalC2.LoginShell.Refresh do
     spawn_monitor(fn ->
       if path = read.() do
         current = System.get_env(variable)
-        merged = LoginShell.merge_path(path, current)
+        merged = LoginShell.join_path(path, current)
         if merged != "" and merged != current, do: System.put_env(variable, merged)
       end
     end)
