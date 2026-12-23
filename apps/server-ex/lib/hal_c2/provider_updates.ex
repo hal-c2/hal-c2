@@ -1151,13 +1151,20 @@ defmodule HalC2.ProviderUpdates do
 
       # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself,
       # and refuses when it cannot tell for itself that its curl installer put it there.
+      # That installer leaves a program: it would write over a script of the user's, which
+      # may start an OpenCode something else installed.
       driver == "opencode" and String.contains?(real, "/.opencode/bin/") ->
-        [path, "upgrade", "--method", "curl"]
+        if script?(real), do: [path, "upgrade"], else: [path, "upgrade", "--method", "curl"]
 
       true ->
         nil
     end
   end
+
+  # Reads two bytes of the provider's own program.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp script?(real),
+    do: match?({:ok, "#!"}, File.open(real, [:read, :binary], &IO.binread(&1, 2)))
 
   # The scripts Volta generates for a package's command on Windows: a `.cmd` for
   # cmd.exe and a Bash script for Git Bash, each a line that hands the call to Volta.
