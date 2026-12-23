@@ -738,13 +738,22 @@ Rectangle {
                 const i = activeIndex();
                 if (i >= 0) {
                     cursorKey = sidebar.rows[i].rowKey;
-                    positionViewAtIndex(i, ListView.Contain);
+                    anchorActive();
+                }
+            }
+
+            // A list with no height yet (the app starts on a thread, or the
+            // sidebar opens) has no view to bring the row into.
+            readonly property bool laidOut: height > 0
+            onLaidOutChanged: {
+                if (laidOut) {
+                    Qt.callLater(() => list.anchorActive());
                 }
             }
 
             function anchorActive() {
                 const i = activeIndex();
-                if (i >= 0) {
+                if (i >= 0 && laidOut) {
                     // Lay the resized rows out first, or the index maps to old heights.
                     forceLayout();
                     positionViewAtIndex(i, ListView.Contain);

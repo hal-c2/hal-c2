@@ -270,6 +270,9 @@ Item {
         return Format.dateTime(value);
     }
 
+    // A phone or a side panel: the findings go under the list.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
+
     objectName: "codeReviewPage"
     implicitWidth: 900
     implicitHeight: 600
@@ -287,12 +290,29 @@ Item {
         }
     }
 
-    ColumnLayout {
+    // A bar that wrapped may leave too little under it on a phone or in a short
+    // window: the page scrolls then, and is as tall as the window otherwise.
+    Flickable {
+        id: pane
+
         anchors.fill: parent
+        contentHeight: Math.max(height, page.narrow ? top.implicitHeight + 360 : 0)
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        ScrollBar.vertical: ScrollBar {}
+    }
+
+    ColumnLayout {
+        parent: pane.contentItem
+        width: pane.width
+        height: pane.contentHeight
         spacing: 0
 
         // What is watched, how the watch went, and starting a review by hand.
         Rectangle {
+            id: top
+
             Layout.fillWidth: true
             implicitHeight: bar.implicitHeight + 20
             color: Theme.palette.color("surface", "#18181b")
@@ -316,9 +336,17 @@ Item {
                 anchors.rightMargin: 16
                 spacing: 6
 
-                RowLayout {
+                // What starts a review sits beside what is watched, or under it and
+                // wrapping where that would leave the words too little.
+                GridLayout {
+                    id: head
+
+                    readonly property bool stacked: bar.width < startControls.wanted + 240 * Math.max(1, Theme.fontScale)
+
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: stacked ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 6
 
                     Text {
                         objectName: "codeReviewWatching"
@@ -345,82 +373,100 @@ Item {
                             return parts.join("  ·  ");
                         }
                         color: page.muted
-                        elide: Text.ElideRight
+                        elide: head.stacked ? Text.ElideNone : Text.ElideRight
+                        wrapMode: head.stacked ? Text.Wrap : Text.NoWrap
                         font.pixelSize: Theme.type.meta.size
                     }
 
-                    ShellComboBox {
-                        id: startRepository
+                    Flow {
+                        id: startControls
 
-                        readonly property var choices: {
-                            const all = [];
-                            for (const environment of page.plugin.environments) {
-                                for (const repository of page.byEnvironment[environment]?.watching ?? [])
-                                    all.push({ environment: environment, repository: repository, label: page.several ? repository + " (" + page.environmentLabel(environment) + ")" : repository });
+                        // The width of all of them on one line.
+                        readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
+
+                        Layout.fillWidth: head.stacked
+                        Layout.preferredWidth: wanted
+                        spacing: 8
+
+                        ShellComboBox {
+                            id: startRepository
+
+                            readonly property var choices: {
+                                const all = [];
+                                for (const environment of page.plugin.environments) {
+                                    for (const repository of page.byEnvironment[environment]?.watching ?? [])
+                                        all.push({ environment: environment, repository: repository, label: page.several ? repository + " (" + page.environmentLabel(environment) + ")" : repository });
+                                }
+                                return all;
                             }
-                            return all;
+
+                            objectName: "codeReviewStartRepository"
+                            visible: choices.length > 0
+                            outline: true
+                            implicitWidth: Math.min(200 * Math.max(1, Theme.fontScale), bar.width)
+                            model: choices.map(choice => choice.label)
+                            Accessible.name: qsTr("Repository to review")
                         }
 
-                        objectName: "codeReviewStartRepository"
-                        visible: choices.length > 0
-                        outline: true
-                        implicitWidth: 200
-                        model: choices.map(choice => choice.label)
-                        Accessible.name: qsTr("Repository to review")
-                    }
+                        ShellTextField {
+                            id: startNumber
 
-                    ShellTextField {
-                        id: startNumber
-
-                        objectName: "codeReviewStartNumber"
-                        visible: startRepository.visible
-                        implicitWidth: 90
-                        placeholderText: qsTr("PR #")
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        validator: IntValidator {
-                            bottom: 1
+                            objectName: "codeReviewStartNumber"
+                            visible: startRepository.visible
+                            implicitWidth: 90 * Math.max(1, Theme.fontScale)
+                            placeholderText: qsTr("PR #")
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            validator: IntValidator {
+                                bottom: 1
+                            }
+                            Accessible.name: qsTr("Pull request number")
+                            onAccepted: startButton.clicked()
                         }
-                        Accessible.name: qsTr("Pull request number")
-                        onAccepted: startButton.clicked()
-                    }
 
-                    ShellButton {
-                        id: startButton
+                        ShellButton {
+                            id: startButton
 
-                        objectName: "codeReviewStart"
-                        visible: startRepository.visible
-                        enabled: startNumber.acceptableInput
-                        text: qsTr("Review")
-                        onClicked: {
-                            const choice = startRepository.choices[Math.max(0, startRepository.currentIndex)];
-                            const number = Number(startNumber.text);
-                            page.selected = choice.environment + "|" + choice.repository + "#" + number;
-                            page.ask("start", { repository: choice.repository, number: number }, choice.environment);
-                            startNumber.text = "";
+                            objectName: "codeReviewStart"
+                            visible: startRepository.visible
+                            enabled: startNumber.acceptableInput
+                            text: qsTr("Review")
+                            onClicked: {
+                                const choice = startRepository.choices[Math.max(0, startRepository.currentIndex)];
+                                const number = Number(startNumber.text);
+                                page.selected = choice.environment + "|" + choice.repository + "#" + number;
+                                page.ask("start", { repository: choice.repository, number: number }, choice.environment);
+                                startNumber.text = "";
+                            }
                         }
-                    }
 
-                    StatusIcon {
-                        visible: page.looking > 0
-                        name: "circle-dashed"
-                        motion: "spin"
-                        size: Theme.icon.sm
-                        color: page.muted
-                    }
+                        Item {
+                            width: Theme.icon.sm
+                            height: startButton.height
+                            visible: page.looking > 0
 
-                    ShellButton {
-                        objectName: "codeReviewRefresh"
-                        subtle: true
-                        enabled: page.busy === 0
-                        text: page.looking > 0 ? qsTr("Looking…") : qsTr("Look now")
-                        onClicked: page.look()
+                            StatusIcon {
+                                anchors.centerIn: parent
+                                name: "circle-dashed"
+                                motion: "spin"
+                                size: Theme.icon.sm
+                                color: page.muted
+                            }
+                        }
+
+                        ShellButton {
+                            objectName: "codeReviewRefresh"
+                            subtle: true
+                            enabled: page.busy === 0
+                            text: page.looking > 0 ? qsTr("Looking…") : qsTr("Look now")
+                            onClicked: page.look()
+                        }
                     }
                 }
 
                 Repeater {
                     model: page.plugin.environments
 
-                    delegate: RowLayout {
+                    delegate: GridLayout {
                         id: problemRow
 
                         required property string modelData
@@ -442,7 +488,9 @@ Item {
 
                         Layout.fillWidth: true
                         visible: problem.length > 0
-                        spacing: 8
+                        columns: page.narrow ? 1 : 2
+                        columnSpacing: 8
+                        rowSpacing: 6
 
                         Text {
                             objectName: "codeReviewProblem:" + problemRow.modelData
@@ -478,14 +526,21 @@ Item {
             }
         }
 
-        RowLayout {
+        GridLayout {
+            id: content
+
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            columns: page.narrow ? 1 : 3
+            columnSpacing: 0
+            rowSpacing: 0
 
             Item {
+                Layout.fillWidth: page.narrow
                 Layout.preferredWidth: Math.min(380, page.width * 0.4)
-                Layout.fillHeight: true
+                Layout.fillHeight: !page.narrow
+                // Over the findings: as tall as its rows, up to two fifths of the room.
+                Layout.preferredHeight: Math.min(content.height * 0.4, Math.max(120, search.height + 16 + list.contentHeight))
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -679,8 +734,10 @@ Item {
             }
 
             Rectangle {
+                Layout.fillWidth: page.narrow
+                Layout.fillHeight: !page.narrow
                 Layout.preferredWidth: 1
-                Layout.fillHeight: true
+                Layout.preferredHeight: 1
                 color: page.border
             }
 
@@ -815,12 +872,14 @@ Item {
                         font.pixelSize: Theme.type.meta.size
                     }
 
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 8
 
                         Text {
                             objectName: "codeReviewStatus"
+                            width: Math.min(implicitWidth, parent.width)
+                            wrapMode: Text.Wrap
                             textFormat: Text.PlainText
                             text: {
                                 const review = findings.review;
@@ -853,10 +912,6 @@ Item {
                             text: qsTr("In a sandbox")
                             color: page.muted
                             font.pixelSize: Theme.type.meta.size
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
                         }
                     }
 
@@ -894,7 +949,9 @@ Item {
                         Text {
                             objectName: "codeReviewPublishVerdict"
                             visible: findings.open && findings.confirming
-                            height: approve.height
+                            width: Math.min(implicitWidth, parent.width)
+                            height: Math.max(approve.height, implicitHeight)
+                            wrapMode: Text.Wrap
                             verticalAlignment: Text.AlignVCenter
                             textFormat: Text.PlainText
                             text: findings.preview ? qsTr("Posted as: %1").arg(page.verdictText(findings.preview.verdict)) : qsTr("Reading what will be posted…")
@@ -924,7 +981,7 @@ Item {
                             objectName: "codeReviewStop"
                             visible: findings.status === "running"
                             enabled: page.busy === 0
-                            text: findings.review?.sandboxed ? qsTr("Stop and delete the sandbox") : qsTr("Stop")
+                            text: !findings.review?.sandboxed ? qsTr("Stop") : page.narrow ? qsTr("Stop and delete sandbox") : qsTr("Stop and delete the sandbox")
                             onClicked: page.ask("stop", { key: findings.review.key }, findings.review.environment)
                         }
 
@@ -944,7 +1001,9 @@ Item {
                         Text {
                             objectName: "codeReviewApproveCommit"
                             visible: findings.approvable
-                            height: approve.height
+                            width: Math.min(implicitWidth, parent.width)
+                            height: Math.max(approve.height, implicitHeight)
+                            wrapMode: Text.Wrap
                             verticalAlignment: Text.AlignVCenter
                             textFormat: Text.PlainText
                             text: findings.pushed ? qsTr("Pushed since you opened it: now at %1, not %2").arg(findings.headSha.slice(0, 7)).arg(findings.seenSha.slice(0, 7)) : findings.retargeted ? qsTr("Retargeted since you opened it: now into %1, not %2").arg(findings.baseBranch).arg(findings.seenBase) : findings.seenBase ? qsTr("At commit %1 into %2").arg(findings.seenSha.slice(0, 7)).arg(findings.seenBase) : qsTr("At commit %1").arg(findings.seenSha.slice(0, 7))
@@ -1132,6 +1191,8 @@ Item {
 
                     Text {
                         visible: (findings.review?.comments ?? []).length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                         text: findings.open ? qsTr("Comments, posted on their lines when you publish") : qsTr("Comments")
                         color: page.muted
@@ -1209,6 +1270,8 @@ Item {
                     // rather than on their lines: each at its place, its words beneath.
                     Text {
                         visible: (findings.review?.general ?? []).length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                         text: qsTr("In the summary")
                         color: page.muted

@@ -1244,12 +1244,16 @@ pub fn register(steps: &mut Steps) {
                 |w| row_top(&brick, w, &key2).is_ok_and(|top| top == 0.0),
                 |_| format!("{} (row {index} of {total}) at the top of the list", c[0]),
             )?;
-            expect!(
-                brick.find(world, &format!("threadRow:{first}"))?.is_some(),
-                "the list keeps the rows above {} drawn",
-                c[0]
-            );
-            Ok(())
+            // After a jump the list makes the rows just outside its view again over
+            // the next frames.
+            world.wait_for_with(
+                |w| {
+                    brick
+                        .find(w, &format!("threadRow:{first}"))
+                        .is_ok_and(|row| row.is_some())
+                },
+                |_| format!("the list to keep the rows above {} drawn", c[0]),
+            )
         },
     );
     steps.step(&format!("the thread list shows {Q}"), |world, c, _| {

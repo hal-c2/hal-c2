@@ -5,7 +5,7 @@ defmodule HalC2.Attachments do
 
   A client asks the thread's MC for a signed upload URL, sends the bytes to it,
   and names the upload in its message; the message's MC then claims it into the
-  thread (`claim/2`), and providers read the file from `path/1`. Asset URLs are
+  thread (`claim/3`), and providers read the file from `path/1`. Asset URLs are
   signed the same way and serve an attachment or a project file.
 
   A client reaches every MC through one: signed URLs name the MC that issued
@@ -13,12 +13,16 @@ defmodule HalC2.Attachments do
   and only the issuing MC checks the signature, with its own key.
   """
 
-  alias HalC2.Attachments.DocumentText
+  alias HalC2.Attachments.{DocumentText, ImageSize}
 
   @upload_ttl_ms 10 * 60_000
   @asset_ttl_ms 60 * 60_000
   @max_image_bytes 10 * 1024 * 1024
   @max_file_bytes 50 * 1024 * 1024
+  # What a provider takes in one message, or one answer to its questions
+  # (`getProviderAttachmentLimitError` in packages/contracts).
+  @max_message_attachments 100
+  @max_message_image_bytes 80 * 1024 * 1024
   @chunk_bytes 64 * 1024
   @stream_timeout_ms 60_000
   @pending_max_age_s 24 * 60 * 60
@@ -36,7 +40,13 @@ defmodule HalC2.Attachments do
     "image/heif" => ".heif",
     "image/tiff" => ".tiff"
   }
+  # The images providers take as images.
+  @native_image_types ~w(image/gif image/jpeg image/png image/webp)
   @image_extensions ~w(.png .jpg .jpeg .gif .webp .svg .bmp .avif .ico)
+  @page_extensions ~w(.html .htm)
+  # What a page's URL serves from beside the page: what a page is made of.
+  @beside_extensions @page_extensions ++
+                       @image_extensions ++ ~w(.css .js .mjs .otf .ttf .woff .woff2)
   # What a media URL may serve from outside a project.
   @media_extensions ~w(.png .jpg .jpeg .gif .webp .svg .bmp .avif .ico .mp4 .webm .mov .m4v
                        .mp3 .wav .ogg .oga .opus .m4a .aac .flac .html .htm .pdf)
@@ -168,82 +178,123 @@ defmodule HalC2.Attachments do
   thread-scoped id of its own, which the message then names, so two messages naming
   one upload hold two copies. Attachments the thread already has pass through, without
   the mark only the MC's own folds carry; one naming another thread is refused, as is a
-  message naming one attachment twice.
+  message naming one attachment twice or more than a provider takes (`within_limits/1`).
+
+  With its `message_id`, a message claimed again names the copies its first claim made,
+  so one sent again after a failure that did not say whether it was taken stores its
+  files once.
   """
-  def claim(thread_id, attachments) when is_list(attachments) do
+  def claim(thread_id, attachments, message_id \\ nil)
+
+  def claim(thread_id, attachments, message_id) when is_list(attachments) do
     ids = for %{"id" => id} <- attachments, do: id
 
-    if length(Enum.uniq(ids)) == length(ids),
-      do: claim_all(thread_id, attachments),
-      else: {:error, "Duplicate attachment ids are not allowed."}
+    with :ok <- within_limits(attachments) do
+      if length(Enum.uniq(ids)) == length(ids),
+        do: claim_all(thread_id, attachments, message_id),
+        else: {:error, "Duplicate attachment ids are not allowed."}
+    end
   end
 
-  def claim(_thread_id, _attachments), do: {:ok, []}
+  def claim(_thread_id, _attachments, _message_id), do: {:ok, []}
 
-  defp claim_all(thread_id, attachments) do
-    Enum.reduce_while(attachments, {:ok, []}, fn attachment, {:ok, acc} ->
-      case claim_one(thread_id, attachment) do
-        {:ok, claimed} -> {:cont, {:ok, [claimed | acc]}}
-        {:error, _} = error -> {:halt, {error, acc}}
+  defp claim_all(thread_id, attachments, message_id) do
+    Enum.reduce_while(attachments, {:ok, [], []}, fn attachment, {:ok, claimed, made} ->
+      case claim_one(thread_id, attachment, message_id) do
+        {:ok, copy} -> {:cont, {:ok, [copy | claimed], made}}
+        {:made, copy} -> {:cont, {:ok, [copy | claimed], [copy | made]}}
+        {:error, _} = error -> {:halt, {error, made}}
       end
     end)
     |> case do
-      {:ok, claimed} ->
+      {:ok, claimed, _made} ->
         {:ok, Enum.reverse(claimed)}
 
-      # One that cannot be claimed leaves none of the message's uploads claimed.
-      {error, claimed} ->
-        release(attachments, Enum.reverse(claimed))
+      # One that cannot be claimed leaves none of the message's uploads claimed, and the
+      # copies an earlier send of it made as they were.
+      {error, made} ->
+        Enum.each(made, &remove/1)
         error
     end
   end
 
   @doc """
-  Gives back what `claim/2` returned for `attachments` when the MC then refuses the
-  message: the thread's copies go, and the pending uploads they were copied from stay,
-  so the client can send them again. Attachments the thread already had are not touched.
+  Whether a provider takes `attachments` in one message, or in one answer whatever
+  question each is attached to: at most 100 files, and images of 80 MiB together.
   """
-  # Removes only files named by a checked id in the attachments directory.
-  # sobelow_skip ["Traversal.FileModule"]
+  def within_limits(attachments) do
+    images =
+      for %{"sizeBytes" => size} = attachment when is_integer(size) <- attachments,
+          attachment["type"] == "image" or
+            String.downcase("#{attachment["mimeType"]}") in @native_image_types,
+          do: size
+
+    cond do
+      length(attachments) > @max_message_attachments ->
+        {:error,
+         "You can attach up to #{@max_message_attachments} files per message or question response."}
+
+      Enum.sum(images) > @max_message_image_bytes ->
+        {:error,
+         "Images can total up to #{div(@max_message_image_bytes, 1024 * 1024)} MiB per message or question response. Use smaller images or send fewer at once."}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  Gives back what `claim/3` returned for `attachments` when the MC then refuses what
+  named them: the thread's copies go, and the pending uploads they were copied from stay,
+  so the client can send them again. Attachments the thread already had are not touched.
+  Not for a message claimed by its id, whose copies an earlier send of it may name.
+  """
   def release(attachments, claimed) when is_list(attachments) and is_list(claimed) do
-    for {%{"id" => from}, %{"id" => id}} <- Enum.zip(attachments, claimed),
+    for {%{"id" => from}, %{"id" => id} = copy} <- Enum.zip(attachments, claimed),
         from != id,
-        safe_id?(id),
-        file <- Path.wildcard(Path.join(dir(), id <> ".*")),
-        do: File.rm(file)
+        do: remove(copy)
 
     :ok
   end
 
   def release(_attachments, _claimed), do: :ok
 
+  # Removes only files named by a checked id in the attachments directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove(%{"id" => id}) do
+    if safe_id?(id), do: Enum.each(Path.wildcard(Path.join(dir(), id <> ".*")), &File.rm/1)
+  end
+
   # The upload comes from `path/1` and its copy is named by a checked thread segment and
   # id, both inside `dir()`.
   # sobelow_skip ["Traversal.FileModule"]
-  defp claim_one(thread_id, %{"id" => "pending-" <> rest = id} = attachment) do
+  defp claim_one(thread_id, %{"id" => "pending-" <> rest = id} = attachment, message_id) do
+    # A copy for each message, so removing one the MC refused can never take a file
+    # another message names.
+    claimed_id = "#{thread_segment(thread_id)}-#{claim_tag(message_id)}-#{rest}"
+    claimed = attachment |> unmarked() |> Map.put("id", claimed_id)
+
     with true <- safe_id?(id) || {:error, "Attachment '#{attachment["name"]}' has a bad id."},
+         false <- if(message_id, do: whole?(claimed), else: false),
          # The upload's own file, not its document's text beside it (`path/1`).
          source when is_binary(source) <- path(attachment) || :not_uploaded,
-         {:ok, %File.Stat{size: size}} <- File.stat(source),
          true <-
-           size == attachment["sizeBytes"] ||
+           whole?(attachment) ||
              {:error, "Attachment '#{attachment["name"]}' does not match its upload."} do
-      # Each claim stores a copy of its own, so `release/2` of a message the MC refused
-      # can never take a file another message names (proof/models/asset_stream.maude).
-      claimed_id = "#{thread_segment(thread_id)}-#{copy_tag()}-#{rest}"
       target = Path.join(dir(), claimed_id <> Path.extname(source))
       File.cp!(source, target)
       copy_text(source, target)
-      {:ok, attachment |> unmarked() |> Map.put("id", claimed_id)}
+      {:made, claimed}
     else
+      # An earlier send of this message copied it.
+      true -> {:ok, claimed}
       :not_uploaded -> {:error, "Attachment '#{attachment["name"]}' was not uploaded."}
-      {:error, message} when is_binary(message) -> {:error, message}
-      _ -> {:error, "Attachment '#{attachment["name"]}' cannot be sent."}
+      {:error, message} -> {:error, message}
     end
   end
 
   # Another thread's copy is not this thread's to name: it was claimed once already.
-  defp claim_one(thread_id, %{"id" => "t_" <> _ = id} = attachment) do
+  defp claim_one(thread_id, %{"id" => "t_" <> _ = id} = attachment, _message_id) do
     own = thread_segment(thread_id) <> "-"
 
     if Regex.match?(~r/^t_[0-9a-f]{32}-/, id) and not String.starts_with?(id, own),
@@ -251,7 +302,22 @@ defmodule HalC2.Attachments do
       else: {:ok, unmarked(attachment)}
   end
 
-  defp claim_one(_thread_id, attachment), do: {:ok, unmarked(attachment)}
+  defp claim_one(_thread_id, attachment, _message_id), do: {:ok, unmarked(attachment)}
+
+  # Whether an attachment's file is stored, at the size the attachment gives.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp whole?(attachment) do
+    case File.stat(path(attachment) || "") do
+      {:ok, %File.Stat{size: size}} -> size == attachment["sizeBytes"]
+      _ -> false
+    end
+  end
+
+  defp claim_tag(nil), do: copy_tag()
+
+  defp claim_tag(message_id) do
+    :crypto.hash(:sha256, message_id) |> binary_part(0, 8) |> Base.encode16(case: :lower)
+  end
 
   @doc """
   Copies the stored attachment `id` into `thread_id` under an id of its own, so a thread
@@ -441,7 +507,7 @@ defmodule HalC2.Attachments do
   @doc """
   The files `fold_long_text/3` folded a message's `text` into, among its
   `attachments`: those the MC marked as its folds whose name a cut mark in `text`
-  names. Only the MC marks a file (`claim/2` drops a client's mark), so text quoting a cut mark, or a
+  names. Only the MC marks a file (`claim/3` drops a client's mark), so text quoting a cut mark, or a
   pasted text of the same name, never makes another file a fold.
   """
   def folded_into(text, attachments) when is_binary(text) and is_list(attachments) do
@@ -562,8 +628,6 @@ defmodule HalC2.Attachments do
 
   @doc "Whether an attachment id can name a stored upload at all."
   def valid_id?(id), do: safe_id?(id)
-
-  @native_image_types ~w(image/gif image/jpeg image/png image/webp)
 
   @doc """
   A turn's text with where each attachment is saved, so agents can open files (and
@@ -768,7 +832,9 @@ defmodule HalC2.Attachments do
   favicon, an application's icon or GitHub media. The URL ends in the file's name; a
   project without a favicon gets a URL ending in
   `project-favicon-missing`, which answers 404 and tells the client to draw its
-  default icon. `now` (epoch ms) is when the URL counts as issued.
+  default icon. An image's answer has its `imageDimensions` when its header gives them,
+  so a client leaves room for it before it fetches it. `now` (epoch ms) is when the URL
+  counts as issued.
   """
   def create_url(%{"resource" => resource}, now \\ now_ms()) do
     with {:ok, claims, name} <- asset_claims(resource, now),
@@ -780,13 +846,41 @@ defmodule HalC2.Attachments do
            }),
          {:ok, token} <- sign_asset(claims, resource) do
       {:ok,
-       %{
-         "relativeUrl" =>
-           "/api/assets/" <> token <> "/" <> URI.encode(name, &URI.char_unreserved?/1),
-         "expiresAt" => claims["expiresAt"]
-       }}
+       Map.merge(
+         %{
+           "relativeUrl" =>
+             "/api/assets/" <> token <> "/" <> URI.encode(name, &URI.char_unreserved?/1),
+           "expiresAt" => claims["expiresAt"]
+         },
+         if(resource["_tag"] == "project-favicon", do: %{}, else: image_dimensions(claims))
+       )}
     end
   end
+
+  # Of the file that was signed, as a URL serves it: read from the opened descriptor.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp image_dimensions(%{"path" => path, "mimeType" => mime} = claims)
+       when mime in @native_image_types do
+    # Only a regular file is opened: a pipe put in its place would wait for a writer.
+    with true <- File.regular?(path),
+         {:ok, file} <- :file.open(path, [:read, :binary, :raw]) do
+      try do
+        with {:ok, _size} <- opened_stat(file, path, claims),
+             {:ok, head} <- :file.read(file, ImageSize.head_bytes()),
+             {width, height} <- ImageSize.parse(head) do
+          %{"imageDimensions" => %{"width" => width, "height" => height}}
+        else
+          _ -> %{}
+        end
+      after
+        :file.close(file)
+      end
+    else
+      _ -> %{}
+    end
+  end
+
+  defp image_dimensions(_claims), do: %{}
 
   defp sign_asset(claims, resource) do
     case sign(claims) do
@@ -883,7 +977,7 @@ defmodule HalC2.Attachments do
         }
         |> attachment_cache(resource, mime)
 
-      claims = mcp_app_claims(claims, resource)
+      claims = claims |> mcp_app_claims(resource) |> page_claims(resource)
 
       # A file at a path is served only while it is the file that was signed:
       # one replaced under its name (a rename or a symlink over it) needs a
@@ -940,6 +1034,27 @@ defmodule HalC2.Attachments do
 
   defp mcp_app_claims(claims, _resource), do: claims
 
+  # A project's page shown inline is served with the files beside it (`serve_beside/3`).
+  defp page_claims(%{"disposition" => "inline", "path" => path} = claims, resource) do
+    root = page_root(resource)
+
+    if root && String.downcase(Path.extname(path)) in @page_extensions,
+      do: Map.merge(claims, %{"folder" => Path.dirname(path), "root" => root}),
+      else: claims
+  end
+
+  defp page_claims(claims, _resource), do: claims
+
+  # The project a page belongs to, as it resolves when the page is signed. A path from the
+  # user's home or the host's root is one file, whatever project asks for it.
+  defp page_root(%{"_tag" => tag, "path" => path} = resource)
+       when tag in ["workspace-file", "draft-workspace-file"] do
+    if Path.type(HalC2.Workspace.home_path(path)) == :relative,
+      do: HalC2.Workspace.real(resource["cwd"] || thread_root(resource["threadId"]))
+  end
+
+  defp page_root(_resource), do: nil
+
   # A favicon URL stays the same for half an hour, so clients cache one image.
   defp favicon_expiry(now), do: (div(now, 30 * 60_000) + 2) * 30 * 60_000
 
@@ -970,7 +1085,9 @@ defmodule HalC2.Attachments do
   @doc """
   Serves a signed asset on this MC for a request with `headers` (`range` and
   `if-range`, lower-case): `{:ok, status, headers, body}` or `{:error, status, message}`.
-  `name`, the URL's trailing segments, must be the signed file's name when given.
+  `name`, the URL's trailing segments, must be the signed file's name when given, or name
+  a file beside a project's page that a page is made of (a style, script, font, image or
+  another page).
   A successful file body is `{:stream, pid, ref}`; the consumer starts it with
   `{ref, :start, consumer_pid}` and acknowledges each `{ref, :chunk, bytes}` with
   `{ref, :ack}`. A single byte range is answered with 206, so a player seeks a
@@ -979,9 +1096,9 @@ defmodule HalC2.Attachments do
   def serve(token, headers \\ %{}, name \\ nil) do
     case verify(token) do
       # An exact-name URL answers only to its name: not to another, nor to none.
-      {:ok, %{"kind" => "asset", "exactName" => true, "fileName" => signed}}
+      {:ok, %{"kind" => "asset", "exactName" => true, "fileName" => signed} = claims}
       when name != signed ->
-        {:error, 404, "That name is not the signed file's."}
+        serve_beside(claims, name, headers)
 
       {:ok, %{"kind" => "asset"} = claims} ->
         serve_claims(claims, headers)
@@ -992,6 +1109,47 @@ defmodule HalC2.Attachments do
       {:error, message} ->
         {:error, 403, message}
     end
+  end
+
+  # A page's URL serves the files in and under the page's folder by name, each found
+  # again for every request: what it resolves to must be in the project, of a kind a page
+  # is made of, and none of the MC's own. `file_answer/5` looks once more when it is open.
+  defp serve_beside(%{"folder" => folder, "root" => root}, name, headers)
+       when is_binary(name) do
+    named = if beside_name?(name), do: Path.join(folder, name)
+    path = named && HalC2.Workspace.real(named)
+
+    with true <- path != nil and HalC2.Workspace.within?(root, path),
+         # A link must not lead to a hidden file, or to one of another kind, either. The
+         # page's own folder may be hidden.
+         base = if(HalC2.Workspace.within?(folder, path), do: folder, else: root),
+         true <- beside_name?(Path.relative_to(path, base)),
+         false <- HalC2.Workspace.mc_protected?(path) or HalC2.Workspace.mc_credential?(path),
+         _ = open_hook(path),
+         {:ok, %File.Stat{type: :regular} = stat} <- File.lstat(path) do
+      claims = %{
+        "named" => named,
+        "device" => stat.major_device,
+        "inode" => stat.inode,
+        "mimeType" => media_type(path),
+        "fileName" => Path.basename(name),
+        "disposition" => "inline"
+      }
+
+      serve_file(path, claims, headers)
+    else
+      _ -> {:error, 404, "That name is not a file this page may load."}
+    end
+  end
+
+  defp serve_beside(_claims, _name, _headers),
+    do: {:error, 404, "That name is not the signed file's."}
+
+  # A plain path down from the page's folder: no way up, no hidden file or folder.
+  defp beside_name?(name) do
+    String.valid?(name) and not String.contains?(name, <<0>>) and
+      Enum.all?(String.split(name, ["/", "\\"]), &(&1 != "" and not String.starts_with?(&1, "."))) and
+      String.downcase(Path.extname(name)) in @beside_extensions
   end
 
   @doc false
@@ -1065,10 +1223,12 @@ defmodule HalC2.Attachments do
   end
 
   defp file_answer(caller, ref, path, claims, headers) do
+    open_hook(path)
+
     case :file.open(path, [:read, :binary, :raw]) do
       {:ok, file} ->
         try do
-          case opened_stat(file, claims) do
+          case opened_stat(file, path, claims) do
             {:ok, size} -> send_file_answer(caller, ref, file, size, path, claims, headers)
             :error -> send(caller, {self(), ref, {:error, 404, "The file is gone."}})
           end
@@ -1082,16 +1242,29 @@ defmodule HalC2.Attachments do
   end
 
   # This stats the opened descriptor, not the path: after this point a rename or
-  # symlink swap cannot change which inode the stream reads.
-  defp opened_stat(file, claims) do
+  # symlink swap cannot change which inode the stream reads. A page's neighbour was
+  # looked up by name just before, so its name must still lead here too: a folder on the
+  # way swapped for a link while it was looked up and opened would match its inode.
+  defp opened_stat(file, path, claims) do
     with {:ok, info} <- :file.read_file_info(file, [:raw]),
          %File.Stat{type: :regular, size: size} = stat <- File.Stat.from_record(info),
          true <-
            claims["inode"] == nil or
-             {stat.major_device, stat.inode} == {claims["device"], claims["inode"]} do
+             {stat.major_device, stat.inode} == {claims["device"], claims["inode"]},
+         true <- claims["named"] == nil or HalC2.Workspace.real(claims["named"]) == path do
       {:ok, size}
     else
       _ -> :error
+    end
+  end
+
+  # `config :hal_c2, asset_open_hook: {mod, fun, args}` runs with a path that was just
+  # checked and is about to be opened, for tests that swap it in between. A page's
+  # neighbour gives two such moments: before its identity is noted, and after.
+  defp open_hook(path) do
+    case Application.get_env(:hal_c2, :asset_open_hook) do
+      {mod, fun, args} -> apply(mod, fun, args ++ [path])
+      nil -> :ok
     end
   end
 
@@ -1297,12 +1470,14 @@ defmodule HalC2.Attachments do
   defp resolve(%{"_tag" => "workspace-file", "threadId" => thread_id, "path" => relative} = r),
     do: project_file(r, thread_root(thread_id), relative)
 
-  # A draft's home-relative path (`~/` or `~\\`) is a file on the host, as a media file is.
-  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => relative} = r) do
-    case HalC2.Workspace.home_path(relative) do
-      ^relative -> project_file(r, cwd, relative)
-      home -> media_file(r, home, nil)
-    end
+  # A draft's absolute or home-relative path (`~/` or `~\\`) is a file on the host, as a
+  # media file is.
+  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => path} = r) do
+    full = HalC2.Workspace.home_path(path)
+
+    if Path.type(full) == :absolute,
+      do: media_file(r, full, nil),
+      else: project_file(r, cwd, path)
   end
 
   # A media file may be anywhere the MC can read, but only a media type: by

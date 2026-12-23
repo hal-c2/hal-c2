@@ -9,6 +9,7 @@ defmodule HalC2.AgentSandboxTest do
   alias HalC2.AgentSandbox.Bubblewrap
   alias HalC2.AgentSandbox.Proxy
   alias HalC2.AgentSandbox.Seatbelt
+  alias HalC2.Test.Loaderless
 
   @moduletag :tmp_dir
 
@@ -684,6 +685,27 @@ defmodule HalC2.AgentSandboxTest do
 
       for folder <- writable, do: assert(output =~ "wrote #{folder}\n")
       for folder <- read_only, do: refute(output =~ "wrote #{folder}\n")
+    end
+
+    # hal-c2/hal-c2#3840
+    @tag skip: @bwrap || Loaderless.unavailable()
+    test "in a real sandbox, a program behind `env` starts, and fails to, as it does without one",
+         %{home: home, spec: spec} do
+      run = fn argv ->
+        [bwrap | args] = Bubblewrap.wrap(argv, [{"HOME", home}], spec)
+        System.cmd(bwrap, args, env: [{"i", "kept"}, {"GONE", "x"}], stderr_to_stdout: true)
+      end
+
+      program = Loaderless.copy(Path.join(spec.workspace, "no-loader"))
+      report = ["/bin/sh", "-c", ~S(echo "i=$i gone=${GONE-unset}"; exit 127)]
+
+      assert {"i=kept gone=x\n", 127} = run.(report)
+      assert {"i=kept gone=unset\n", 127} = run.(["env", "-u", "GONE" | report])
+
+      for env <- [[], ["env", "-u", "GONE"]] do
+        assert {said, 125} = run.(env ++ [program])
+        assert said =~ "\n[spawner] execvp(): failed: cannot start '#{program}'\n"
+      end
     end
   end
 

@@ -250,6 +250,53 @@ pub fn register(steps: &mut Steps) {
             |w| format!("the status to say \"{}\"; it says \"{}\"", c[0], status(w)),
         )
     });
+    // The conversation's own count, which the desktop shows (agentsBanner).
+    steps.step(
+        "the conversation does not count them again",
+        |world, _, _| {
+            world.wait_until(
+                |w| w.find("agentsBanner").is_none(),
+                |w| {
+                    format!(
+                        "the count to be there once; the screen says: {}",
+                        w.texts().join(" | ")
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the agent started the subagent {Q} in an earlier turn and it still works"),
+        |world, c, _| {
+            start_run(world, 300, "running")?;
+            start_subagent(world, &c[0], json!({}), 290)?;
+            settle_run(world, "completed", 200)
+        },
+    );
+    steps.step(
+        "the agent starts a turn without subagents",
+        |world, _, _| {
+            start_run(world, 30, "running")?;
+            world.sync()
+        },
+    );
+    steps.step(&format!("the conversation counts {Q}"), |world, c, _| {
+        thread_screen(world)?;
+        world.wait_until(
+            |w| {
+                w.find("agentsBannerTitle")
+                    .is_some_and(|title| w.text_of(title, "text") == c[0])
+            },
+            |w| format!("\"{}\"; the screen says: {}", c[0], w.texts().join(" | ")),
+        )
+    });
+    steps.step("it offers no Agents tab", |world, _, _| {
+        expect!(
+            world.find("agentsBannerView").is_none(),
+            "the phone has no Agents tab, yet \"View\" offers it"
+        );
+        Ok(())
+    });
     steps.step(
         "the thread's status does not mention subagents",
         |world, _, _| {

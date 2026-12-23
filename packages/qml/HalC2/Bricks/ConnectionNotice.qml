@@ -222,8 +222,11 @@ Item {
     function escaped(text) {
         return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
+    // Text already, not a colour `faint` joins to text: the shells' compiled
+    // code throws on that (hal-c2/ljos-ui#1720).
+    readonly property string faintColor: Theme.palette.color("textMuted", "#a1a1aa")
     function faint(text) {
-        return "<font color=\"" + Theme.palette.color("textMuted", "#a1a1aa") + "\">" + escaped(text) + "</font>";
+        return "<font color=\"" + faintColor + "\">" + escaped(text) + "</font>";
     }
     // Every state that holds, in the chip's order: a title, its detail, and
     // further lines, each as rich text and plain.

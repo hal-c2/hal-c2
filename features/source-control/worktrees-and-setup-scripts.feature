@@ -276,7 +276,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #27778: git commands whose errors the MC reads forced the C locale on the hooks they
   # ran, so a hook that needs UTF-8 failed only inside HAL-C2.
-  @backlog @mc
+  @mc
   Scenario: A worktree's checkout hook runs in the user's locale
     Given "shop" has a post-checkout hook that fails unless the locale is UTF-8
     And the user's locale is UTF-8
@@ -343,7 +343,7 @@ Feature: Worktrees and setup scripts
     Then its folder name holds whole characters only
 
   # Upstream #32934: "feat/a" and "feat-a", or two repositories with the same folder name, got the same worktree folder.
-  @backlog @mc
+  @mc
   Scenario Outline: Worktrees whose folder names would match get folders of their own
     Given <first> and <second>
     When a worktree is created for each with no path given
@@ -941,7 +941,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #26601: git commands that timed out but ignored the stop signal held their slots,
   # and a worktree launch waited hours for an error git gives at once.
-  @backlog @mc
+  @mc
   Scenario: Git commands stuck past their time limit do not hold up other git work
     Given eight git commands on "shop" ignore being stopped after their time limit
     When the user sends the first message of a thread in a new worktree
@@ -949,7 +949,7 @@ Feature: Worktrees and setup scripts
   # Upstream #34889: worktree creation failed with a buffer-limit error when a git hook or
   # checkout filter wrote more than 1 MiB to stdout or stderr; output is now truncated in place
   # while still streaming progress lines.
-  @backlog @mc
+  @mc
   Scenario: Creating a worktree succeeds even when git hooks or filters write more than 1 MiB
     Given a repository has a git hook or checkout filter that emits more than 1 MiB of output
     When the MC creates a new worktree
@@ -967,7 +967,7 @@ Feature: Worktrees and setup scripts
     But creating a worktree at an explicit path that already exists still fails
   # Upstream #34774: on Windows, removing a watched worktree left fs.watch firing endless rename
   # events on the deleted git worktree directory, spinning the server until it hung.
-  @backlog @mc
+  @mc
   Scenario: Removing a watched worktree ends its HEAD watch cleanly instead of spinning
     Given a client is viewing a thread in a worktree whose git HEAD directory is being watched
     When that worktree is removed on Windows or another platform
@@ -982,28 +982,28 @@ Feature: Worktrees and setup scripts
     Then the temporary branch name still starts with "team/"
 
   # Upstream #35769: restored worktrees find pushed thread work on a non-origin remote.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Recreating a worktree recovers pushed work from the primary remote
     Given a thread's worktree and branch are gone and its only remote is "upstream"
     When the user restores the worktree
     Then the branch starts at its pushed tip on "upstream"
 
   # Upstream #25472: setup scripts complete with shell line editors.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A Bash line editor lets worktree setup finish
     Given the worktree uses Bash with a multiline command editor enabled
     When its multiline setup script succeeds
     Then setup reports success and the waiting agent starts
 
   # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Parallel launches get distinct generated branch names
     Given three new worktrees in one repository start together
     When all three generate the available name "feat/search"
     Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
 
   # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Setup output omits terminal control sequences
     Given a setup script uses cursor save and restore and curly underline formatting
     When the user reads its output
@@ -1019,7 +1019,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #24604: fetching a remote base branch while creating a worktree timed out too
   # quickly on slow connections or large repositories.
-  @backlog @mc
+  @mc
   Scenario: Slow remote base-branch fetches while creating a worktree have up to five minutes
     Given creating a worktree needs to fetch its remote base branch over a slow network
     When the fetch takes longer than a minute but finishes within five minutes

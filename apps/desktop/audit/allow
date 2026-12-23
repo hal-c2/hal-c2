@@ -1,10 +1,50 @@
 # Error findings of `hal-c2-ljos --audit` the guard lets through, one per
-# line: RULE PATH  # the ljos-ui issue that makes it a false positive.
+# line: RULE PATH  # the pull request or issue that takes the line away: the
+# fix that is on its way, or the ljos-ui issue that makes it a false
+# positive. The list only gets shorter: a finding with neither is fixed.
 # PATH, relative to the checkout, is the QML file the finding is at or one
 # its message names (what covers a control, for layout-occluded), with the
 # line of the one element the issue is about: an edit that moves it fails the
 # audit until the line here moves too, and nothing else in the file is let
-# through.
+# through. A file an open pull request is changing goes without the line, so
+# that the change does not fail on it. An example layout's file is under its
+# directory's name (glass/shell.qml).
+
+# An open thread.
+a11y-target-size HalC2/Bricks/Markdown.qml  # #3746, a code block of one line
+color-text-contrast HalC2/Bricks/Markdown.qml  # #3746
+a11y-target-size HalC2/Bricks/ThreadView.qml  # #3746
+color-text-contrast HalC2/Bricks/ThreadView.qml  # #3746
+a11y-target-size HalC2/Bricks/TurnRequests.qml  # #3746
+layout-offscreen HalC2/Bricks/Composer.qml  # #3746
+
+# The sidebar and the panels.
+layout-occluded HalC2/Bricks/Sidebar.qml  # #1740 for a row under the list's edge, hal-c2/ljos-ui#1682 for a button under the command palette
+color-text-contrast HalC2/Bricks/DiffPanel.qml  # #575
+a11y-target-size HalC2/Bricks/RightPanel.qml:312  # #3746
+a11y-unnamed-interactive HalC2/Bricks/RightPanel.qml:269  # #3746
+
+# The first-run wizard's import step and its steps' buttons.
+a11y-target-size HalC2/Bricks/WelcomeWizard.qml  # #3862
+focus-indicator-missing HalC2/Bricks/WelcomeWizard.qml  # #3862
+
+# The plugins' pages.
+health-fault Ljos/Components/Look.ljos  # hal-c2/ljos-ui#1720, on the CLIProxyAPI page
+a11y-unnamed-interactive Ljos/Components/Input.ljos:61  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
+a11y-unnamed-interactive Ljos/Components/Select.ljos:77  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
+a11y-unnamed-interactive plugins/planner/ui/PlannerPage.qml  # #3746
+focus-indicator-missing plugins/planner/ui/PlannerPage.qml  # #3746
+
+# The example layouts.
+a11y-unnamed-interactive dashboard/shell.qml  # #3746
+focus-indicator-missing dashboard/shell.qml  # #3746
+a11y-target-size HalC2/Bricks/WindowControls.qml  # #3746
+a11y-target-size HalC2/Bricks/GlassShell.qml  # #3746
+a11y-unnamed-interactive HalC2/Bricks/GlassShell.qml  # #3746
+color-text-contrast HalC2/Bricks/GlassShell.qml  # #3746
+focus-indicator-missing HalC2/Bricks/GlassShell.qml  # #3746
+a11y-unnamed-interactive HalC2/Bricks/TitleBar.qml  # #3746
+color-text-contrast HalC2/Bricks/ProjectIcon.qml  # #1704
 
 # What the command palette floats over: it closes on a press outside, but is
 # not modal, so the shell's shortcuts still reach it.

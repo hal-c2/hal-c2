@@ -50,6 +50,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   @steer_call_timeout_ms 30_000
   @steer_timeout_ms @steer_call_timeout_ms + 5_000
 
+  # How long after the user's stop of a command its end is that stop's doing.
+  @command_stop_ms 10_000
+
+  # How long Codex may take to read the workspace's configuration (`configured/3`).
+  @config_read_ms 5_000
+
+  # How long Codex waits, from a thread's opening, for its MCP servers to start, unless its
+  # configuration says; its own default is one second. A slower server's tools join a later turn.
+  @mcp_startup_grace_ms 10_000
+
   # runtimeMode -> {approvalPolicy, approvalsReviewer, sandboxPolicy type}. Auto lets Codex's own reviewer answer what it would ask the user.
   @runtime_policies %{
     "approval-required" => {"untrusted", "user", "readOnly"},
@@ -60,7 +70,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def driver, do: "codex"
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
@@ -228,6 +238,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   @doc """
+  The user is stopping the command with Codex's item id `command` by a signal to its
+  process (`stop` is `:sent`, told before the signal), or that signal did not reach it
+  (`:failed`). Codex is not woken with the end of a command the user stopped.
+  """
+  def command_stop(command, stop) when stop in [:sent, :failed] do
+    for pid <- Registry.select(HalC2.Codex.Registry, [{{:_, :"$1", :_}, [], [:"$1"]}]),
+        do: send(pid, {:command_stop, command, stop})
+
+    :ok
+  end
+
+  @doc """
   The thread's live connection, native thread and the instance the connection was
   opened for, for `HalC2.Codex.McpApps`, or nil when no session runs. Never starts one.
   """
@@ -341,6 +363,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        # Commands an earlier turn left running in the background: native item id ->
        # `%{item: turn item, process: process id | nil}`.
        background: %{},
+       # The commands of both the user is stopping: native item id -> when, by the
+       # system clock (a checkpoint outlives the MC and its monotonic time).
+       stopped_commands: %{},
        # The run the latest turn ran as, also one that failed to start: the run a
        # client names to stop the commands left running between turns.
        last_run: nil,
@@ -380,6 +405,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        goal_thread: nil,
        goal_hold: nil,
        goal_stop: false,
+       # The native thread whose goal is paused until a delegated task's result wakes the
+       # thread (`pause_for_wake/1`): its next turn that is no goal command resumes it.
+       goal_waits: nil,
        # Background results that came in while a goal's run waits for its next turn,
        # `{item, origin_run_id}` oldest first (`goal_wake/3`).
        goal_wakes: [],
@@ -439,8 +467,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # A turn that needs a new app-server while an update replaces Codex is not taken; the
+  # caller waits and sends it again (`HalC2.ProviderUpdates.running?/1`).
   @impl true
-  def handle_call({:start_turn, turn}, _from, state) do
+  def handle_call({:start_turn, turn}, from, state) do
+    if HalC2.ProviderUpdates.running?("codex") and not keeps_conn?(state, turn),
+      do: {:reply, :provider_updating, state},
+      else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, turn}, _from, state) do
     # A thread saved under an older model name runs on the model it names today.
     turn = %{turn | model: HalC2.Codex.Provider.current_slug(turn.model)}
     turn = HalC2.OpenShell.Review.in_sandbox(turn)
@@ -778,7 +814,22 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # The user is stopping the command `native` (`command_stop/2`). Every runtime hears of every
+  # stop: only the one whose command it is keeps it.
   @impl true
+  def handle_info({:command_stop, native, stop}, state) do
+    stopped = Map.get(state, :stopped_commands, %{})
+    ours? = is_map_key(state.background, native) or is_map_key(state.running, native)
+
+    stopped =
+      case stop do
+        :sent when ours? -> Map.put(stopped, native, System.system_time(:millisecond))
+        _ -> Map.delete(stopped, native)
+      end
+
+    {:noreply, Map.put(state, :stopped_commands, stopped)}
+  end
+
   def handle_info({:json_rpc, _conn, {:checkpoint, checkpoint}}, state),
     do: {:noreply, Durable.checkpoint(checkpoint, __MODULE__, state, &flush(&1, :timer))}
 
@@ -1214,6 +1265,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      state
      |> Map.put_new(:running, %{})
      |> Map.put_new(:background, %{})
+     |> Map.put_new(:stopped_commands, %{})
      |> Map.put_new(:last_run, nil)
      |> Map.put_new(:workers_only, false)
      # A thread opened before workspace trust was opened trusted.
@@ -1239,6 +1291,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:goal_hold, nil)
      |> Map.put_new(:goal_wakes, [])
      |> Map.put_new(:goal_stop, false)
+     |> Map.put_new(:goal_waits, nil)
      |> Map.put_new(:overload, nil)
      |> Map.put_new(:failure_code, nil)
      |> Map.put_new(:images, %{})
@@ -1447,8 +1500,9 @@ defmodule HalC2.Codex.ThreadRuntime do
          {:ok, state} <- connect(state, turn),
          {:ok, state, turn} <- open_thread(state, turn),
          :ok <- unstopped(state, turn),
-         {:ok, native_turn, state, turn} <- send_turn(state, turn) do
-      native_turn_started(state, turn, native_turn)
+         {:ok, native_turn, state, turn} <- send_turn(state, turn),
+         {:ok, %{turn: %{}} = state} <- native_turn_started(state, turn, native_turn) do
+      resume_waiting_goal(state)
     end
   end
 
@@ -1971,9 +2025,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   # each client version its own models, so an old app-server refuses models the
   # picker, read from the new Codex, offers.
   defp connect(state, %{ids: ids} = turn) do
-    if state.conn_instance == Entities.instance(ids) and current_binary?(state) do
+    if keeps_conn?(state, turn) do
       {:ok, state}
     else
+      if state.conn_instance == Entities.instance(ids), do: log_replaced(state)
+
       # Pending requests are a turn's: every request handler needs a running
       # turn and `end_turn/3` cancels and clears them, so none is live here.
       # Settle any that somehow remain anyway — their rpc ids belong to the
@@ -1994,33 +2050,30 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Whether `turn` runs on the open app-server (`connect/2`).
+  defp keeps_conn?(%{conn: conn} = state, %{ids: ids}) when conn != nil,
+    do: state.conn_instance == Entities.instance(ids) and current_binary?(state)
+
+  defp keeps_conn?(_state, _turn), do: false
+
   # A sandboxed review's app-server runs the sandbox's Codex, never this machine's.
   # One adopted from an earlier MC (`:unknown`) is checked like any other.
   defp current_binary?(%{sandboxed: true}), do: true
 
-  defp current_binary?(state) do
-    instance = state.conn_instance
+  defp current_binary?(state),
+    do: installed(state) in [nil, Map.get(state, :conn_binary, :unknown)]
 
-    current =
+  defp installed(%{conn_instance: instance}),
+    do:
       HalC2.Codex.Installation.fingerprint(
         instance,
         HalC2.Codex.Installation.command(instance)
       )
 
-    case Map.get(state, :conn_binary, :unknown) do
-      ^current ->
-        true
-
-      _ when current == nil ->
-        true
-
-      started ->
-        Logger.info(
-          "codex app-server restarts: started from #{inspect(started)}, now #{inspect(current)}"
-        )
-
-        false
-    end
+  defp log_replaced(state) do
+    started = inspect(Map.get(state, :conn_binary, :unknown))
+    now = inspect(installed(state))
+    Logger.info("codex app-server restarts: started from #{started}, now #{now}")
   end
 
   defp duration(ms) when ms < 1000, do: "#{ms} ms"
@@ -2224,8 +2277,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp ensure_native_thread(state, %{fork: %{thread: source, turn: last} = fork} = turn) do
     state = state |> workers_only(turn) |> trusted(turn)
 
+    opened = thread_params(state, turn)
+
     params =
-      thread_params(state, turn)
+      opened
       |> Map.put("threadId", source)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
       |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
@@ -2234,7 +2289,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
       {:error, reason} -> {:error, reason, state}
     end
-    |> opened_with(thread_params(state, turn))
+    |> opened_with(opened)
   end
 
   defp ensure_native_thread(state, turn) do
@@ -2252,7 +2307,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     result =
       if turn.native_thread_id,
         do: resume.(),
-        else: Connection.call(state.conn, "thread/start", params)
+        else: start_native(state, params)
 
     # A session Codex archived outside HAL-C2 is unarchived and resumed once:
     # the same session, not a fresh conversation. Any other resume error is
@@ -2279,6 +2334,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:error, step_failure(:open_session, reason), state}
     end
     |> opened_with(params)
+  end
+
+  # A new Codex conversation. A delegated child's says it is a subagent's, so Codex does
+  # not count it among the threads a user started (upstream #36525).
+  defp start_native(state, params) do
+    params =
+      if subagent_thread?(state),
+        do: Map.put(params, "threadSource", "subagent"),
+        else: params
+
+    Connection.call(state.conn, "thread/start", params)
   end
 
   defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
@@ -2308,7 +2374,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:error, @thread_in_use, state}
 
       recoverable_resume?(reason) ->
-        case Connection.call(state.conn, "thread/start", params) do
+        case start_native(state, params) do
           {:ok, %{"thread" => %{"id" => id}} = reply} ->
             {:ok, Map.put(opened(state, id, reply), :fresh_start, true)}
 
@@ -2441,17 +2507,13 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # The thread's settings, with HAL-C2's own MCP server for the agent when allowed.
   defp thread_params(state, turn) do
-    params = %{"cwd" => turn.cwd, "model" => turn.model}
-
-    case config(state, turn) do
-      config when config == %{} -> params
-      config -> Map.put(params, "config", config)
-    end
+    %{"cwd" => turn.cwd, "model" => turn.model, "config" => config(state, turn)}
   end
 
   # Codex's own config for the thread: HAL-C2's MCP server when allowed, the
-  # user's own connectors (`HalC2.Mcp.Connectors`) beside it, and its subagent
-  # tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
+  # user's own connectors (`HalC2.Mcp.Connectors`) beside it, how long to wait for them,
+  # and its subagent tools off when the user keeps agents to HAL-C2's workers
+  # (`nativeSubagents`).
   defp config(state, turn) do
     hal_c2 =
       case mcp(state, turn) do
@@ -2481,7 +2543,21 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: %{},
         else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
 
-    config = mcp |> Map.merge(toggles) |> Map.merge(trust)
+    # What the thread names wins over the configuration, so a wait set there is named again,
+    # and none is named when the configuration could not be read.
+    grace =
+      case configured(state.conn, turn.cwd, "mcp_optional_startup_grace_ms") do
+        {:ok, ms} when is_integer(ms) -> %{"mcp_optional_startup_grace_ms" => ms}
+        {:ok, _unset} -> %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
+        :error -> %{}
+      end
+
+    config =
+      grace
+      |> Map.merge(mcp)
+      |> Map.merge(toggles)
+      |> Map.merge(trust)
+
     if features == %{}, do: config, else: Map.put(config, "features", features)
   end
 
@@ -2549,7 +2625,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       "approvalPolicy" => approval,
       "approvalsReviewer" => reviewer,
       "sandboxPolicy" => %{"type" => sandbox},
-      "summary" => "detailed",
+      "summary" => reasoning_summary(state.conn, turn.cwd),
       # Always explicit: Codex keeps the last collaboration mode on a resumed thread.
       # No `developer_instructions`: Codex brings its own text for the mode (a model
       # catalog's over its bundled one), so a default turn always leaves plan mode.
@@ -2578,6 +2654,29 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason} ->
         {:error, step_failure(:turn_start, reason), state}
     end
+  end
+
+  # The reasoning summary the workspace's Codex configuration asks for. The turn has to name
+  # one, and what it names wins over the configuration.
+  defp reasoning_summary(conn, cwd) do
+    case configured(conn, cwd, "model_reasoning_summary") do
+      {:ok, summary} when is_binary(summary) -> summary
+      _ -> "auto"
+    end
+  end
+
+  # What Codex's configuration, as it stands in `cwd`, sets `key` to: `{:ok, value}`, nil
+  # when it sets nothing, or `:error` when it could not be read.
+  defp configured(conn, cwd, key) do
+    params = %{"cwd" => cwd, "includeLayers" => false}
+
+    case Connection.call(conn, "config/read", params, @config_read_ms) do
+      {:ok, %{"config" => %{} = config}} -> {:ok, config[key]}
+      _ -> :error
+    end
+  catch
+    # Too slow, or the app-server is gone, which the call after this one then says.
+    :exit, _ -> :error
   end
 
   # HAL-C2's instructions for a default turn with the `hal-c2` server
@@ -3961,6 +4060,8 @@ defmodule HalC2.Codex.ThreadRuntime do
          {:ok, state, turn} <- open_thread(state, turn),
          :ok <- unstopped(state, turn),
          {:ok, got} <- goal_call(state, "thread/goal/get", %{}) do
+      # Looking at a goal that waits for a delegated task leaves it waiting.
+      state = if command == :show, do: state, else: Map.put(state, :goal_waits, nil)
       run_goal(state, turn, command, Goals.from_codex(got["goal"]))
     end
   end
@@ -4024,18 +4125,39 @@ defmodule HalC2.Codex.ThreadRuntime do
          {:ok, native_turn, state, turn} <-
            send_turn(state, turn, &Goals.first_turn(&1, objective)),
          {:ok, %{turn: %{}} = state} <- native_turn_started(state, turn, native_turn) do
-      mark = goal_mark()
-
-      case goal_call(state, "thread/goal/set", %{"status" => "active"}) do
-        {:ok, got} ->
-          {:ok, state |> drop_goal_reports(mark) |> put_goal(Goals.from_codex(got["goal"]))}
-
-        {:error, reason, state} ->
-          Logger.warning("codex goal not activated: #{inspect(reason)}")
-          {:ok, state}
-      end
+      activate_goal(state)
     end
   end
+
+  # The running turn works toward the thread's goal from here.
+  defp activate_goal(state) do
+    mark = goal_mark()
+
+    case goal_call(state, "thread/goal/set", %{"status" => "active"}) do
+      {:ok, got} ->
+        {:ok, state |> drop_goal_reports(mark) |> put_goal(Goals.from_codex(got["goal"]))}
+
+      {:error, reason, state} ->
+        Logger.warning("codex goal not activated: #{inspect(reason)}")
+        {:ok, state}
+    end
+  end
+
+  # The turn that just started is the one a goal paused by `pause_for_wake/1` waited
+  # for, unless the goal is no longer paused or is another conversation's. A goal Codex
+  # did not take up again waits for the next turn.
+  defp resume_waiting_goal(state) do
+    waiting = Map.get(state, :goal_waits)
+
+    if waiting != nil and waiting == state.native_thread_id and paused?(state.goal) do
+      {:ok, state} = activate_goal(state)
+      {:ok, if(paused?(state.goal), do: state, else: Map.put(state, :goal_waits, nil))}
+    else
+      {:ok, Map.put(state, :goal_waits, nil)}
+    end
+  end
+
+  defp paused?(goal), do: match?(%{"status" => "paused"}, goal)
 
   defp goal_call(state, method, params) do
     case Connection.call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do
@@ -4198,8 +4320,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp turn_ended(state, status, failure) do
     if status == "completed" and failure == nil and Goals.active?(state.goal) and
          not state.stopped,
-       do: hold_for_goal(state),
+       do: state |> hold_for_goal() |> pause_for_wake(),
        else: end_turn(state, status, failure)
+  end
+
+  # A goal has nothing to go on with while a task the thread delegated works for it:
+  # Codex's next turn would only find it still running, and the result waits behind the
+  # goal's run. The run ends here, its goal paused, and the turn the result starts goes
+  # on with the goal (`resume_waiting_goal/1`; upstream #34898).
+  defp pause_for_wake(state) do
+    if Orchestration.Delegation.wake_due?(state.thread_id) do
+      state = goal_grace_over(state)
+      paused? = match?(%{"status" => "paused"}, state.goal)
+      Map.put(state, :goal_waits, if(paused?, do: state.native_thread_id))
+    else
+      state
+    end
   end
 
   # Settles the turn as `end_turn/3` would a completed one, but leaves its run
@@ -4784,8 +4920,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       Map.pop(state.background, native)
 
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
-    # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    goal_wake(%{state | background: background}, item, entry[:origin_run_id])
+    {stopped_at, stopped} = Map.pop(Map.get(state, :stopped_commands, %{}), native)
+    state = Map.put(%{state | background: background}, :stopped_commands, stopped)
+
+    # Codex does not hear of it by itself: the thread tells it, after any running turn. Not
+    # of one the user stopped, which would read as a crash to repair. The signal may have
+    # reached one process of a command that went on, so it explains only an end soon after.
+    if stopped_at && System.system_time(:millisecond) - stopped_at < @command_stop_ms,
+      do: state,
+      else: goal_wake(state, item, entry[:origin_run_id])
   end
 
   # Between a goal's turns there is no turn to steer a result into, and queued it would
@@ -5493,9 +5636,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp wakes?(state),
     do:
       Map.get(state, :last_turn_status) == "completed" and not Map.get(state, :stopped) and
-        not native_subagent_thread?(state)
+        not subagent_thread?(state)
 
-  defp native_subagent_thread?(state) do
+  defp subagent_thread?(state) do
     thread =
       state.thread_id
       |> HalC2.Streams.state()

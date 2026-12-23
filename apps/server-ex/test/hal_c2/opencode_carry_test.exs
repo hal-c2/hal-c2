@@ -1,0 +1,362 @@
+defmodule HalC2.OpenCodeCarryTest do
+  # OpenCode's own session carried between two machines (`HalC2.PortableSessions`), each
+  # with an OpenCode 1 or 2 of its own (`fake_opencode_cli.py`) and a store of its own.
+  use ExUnit.Case, async: false
+
+  alias HalC2.{PortableSessions, StreamState}
+
+  @moduletag :tmp_dir
+  @fake Path.expand("../support/fake_acp.py", __DIR__)
+  @id "ses_4afffffffffeABCDEFGHIJKLMN"
+  @messages for {role, text, n} <- [{"user", "first", 1}, {"assistant", "answer", 2}],
+                do: %{
+                  "info" => %{"id" => "msg_#{n}", "role" => role, "sessionID" => @id},
+                  "parts" => [%{"type" => "text", "text" => text}]
+                }
+
+  setup %{tmp_dir: dir} do
+    before = Application.get_env(:hal_c2, :acp_commands)
+    scratch = System.get_env("HAL_C2_TMPDIR")
+    System.put_env("HAL_C2_TMPDIR", Path.join(dir, "scratch"))
+
+    on_exit(fn ->
+      if before,
+        do: Application.put_env(:hal_c2, :acp_commands, before),
+        else: Application.delete_env(:hal_c2, :acp_commands)
+
+      if scratch,
+        do: System.put_env("HAL_C2_TMPDIR", scratch),
+        else: System.delete_env("HAL_C2_TMPDIR")
+    end)
+
+    :ok
+  end
+
+  # A machine with an OpenCode of `version`. `fault:` breaks a command of it
+  # (`FAKE_OPENCODE_FAULT`); `wrapper:` is a shell script that runs it as "$@".
+  defp machine(dir, name, version, opts \\ []) do
+    root = Path.join([dir, name, "shop"])
+    store = Path.join([dir, name, "store"])
+    File.mkdir_p!(root)
+    File.mkdir_p!(store)
+
+    env =
+      ["FAKE_ACP_SESSIONS=#{store}", "FAKE_ACP_VERSION=#{version}"] ++
+        if(opts[:fault], do: ["FAKE_OPENCODE_FAULT=#{opts[:fault]}"], else: [])
+
+    wrapper = if opts[:wrapper], do: ["sh", "-c", opts[:wrapper], "sh"], else: []
+    %{root: root, store: store, command: wrapper ++ ["env"] ++ env ++ ["python3", @fake]}
+  end
+
+  defp keep(machine, messages \\ @messages, root \\ nil) do
+    File.write!(Path.join(machine.store, "#{@id}.json"), JSON.encode!(messages))
+    File.write!(Path.join(machine.store, "#{@id}.dir"), root || machine.root)
+    machine
+  end
+
+  # The session `machine` holds: `{messages, folder}`, or nil.
+  defp held(machine) do
+    with {:ok, text} <- File.read(Path.join(machine.store, "#{@id}.json")),
+         do: {JSON.decode!(text), File.read!(Path.join(machine.store, "#{@id}.dir"))},
+         else: (_ -> nil)
+  end
+
+  defp log(machine, name) do
+    case File.read(Path.join(machine.store, name)) do
+      {:ok, text} -> for line <- String.split(text, "\n", trim: true), do: JSON.decode!(line)
+      _ -> []
+    end
+  end
+
+  defp commands(machine), do: for(%{"argv" => argv} <- log(machine, "commands.jsonl"), do: argv)
+
+  defp use_opencode(machine),
+    do: Application.put_env(:hal_c2, :acp_commands, %{"opencode" => machine.command})
+
+  # What `machine` exports, as the archive hands it to the destination.
+  defp export(machine) do
+    use_opencode(machine)
+
+    provider_thread = %{
+      "id" => "pt",
+      "appThreadId" => "t1",
+      "driver" => "opencode",
+      "nativeThreadRef" => %{"nativeId" => @id}
+    }
+
+    state = %{StreamState.new() | entities: %{"provider-thread" => %{"pt" => provider_thread}}}
+
+    with %{"files" => files} = session <-
+           PortableSessions.export(
+             state,
+             %{"id" => "t1", "activeProviderThreadId" => "pt"},
+             machine.root
+           ) do
+      files = for {name, {:data, data}} <- files, do: %{"fileName" => name, "data" => data}
+      %{session | "files" => files}
+    end
+  end
+
+  defp place(session, machine) do
+    use_opencode(machine)
+    PortableSessions.place(session, machine.root, %{"thread" => %{"machine" => "laptop"}})
+  end
+
+  defp carry(from, to), do: from |> export() |> place(to)
+
+  defp carried,
+    do:
+      {%{
+         "providerThreadId" => "pt",
+         "carriedSession" => %{
+           "driver" => "opencode",
+           "instanceId" => "opencode",
+           "nativeId" => @id,
+           "path" => nil,
+           "from" => "laptop"
+         }
+       }, []}
+
+  # The conversation is left nowhere in the MC's scratch folder.
+  defp assert_no_scratch(dir) do
+    for path <- Path.wildcard(Path.join(dir, "scratch/**"), match_dot: true),
+        do: refute(File.regular?(path), "left behind: #{path}")
+  end
+
+  test "OpenCode 2 to OpenCode 2: the session goes on in the destination's folder", %{
+    tmp_dir: dir
+  } do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    to = machine(dir, "desktop", "2.4.5")
+
+    assert carry(from, to) == carried()
+    assert held(to) == {@messages, to.root}
+    assert held(from) == {@messages, from.root}
+    assert [%{"directory" => directory, "cwd" => directory}] = log(to, "imports.jsonl")
+    assert directory == to.root
+    # Asked again once imported: what it said then is what is believed.
+    assert List.last(commands(to)) == ["session", "export", @id]
+    refute Enum.any?(commands(from) ++ commands(to), &("--sanitize" in &1))
+    assert_no_scratch(dir)
+  end
+
+  test "OpenCode 1 to OpenCode 1: the commands are only its export and its import", %{
+    tmp_dir: dir
+  } do
+    from = dir |> machine("laptop", "1.19.0") |> keep()
+    to = machine(dir, "desktop", "1.19.0")
+
+    assert carry(from, to) == carried()
+    assert held(to) == {@messages, to.root}
+    assert held(from) == {@messages, from.root}
+    assert commands(from) == [["export", @id]]
+    assert [["export", @id], ["import", _file]] = commands(to)
+    assert_no_scratch(dir)
+  end
+
+  for {here, there} <- [{"1.19.0", "2.4.5"}, {"2.4.5", "1.19.0"}] do
+    test "OpenCode #{here} to #{there}, which cannot read it: the handoff, and nothing left",
+         %{tmp_dir: dir} do
+      from = dir |> machine("laptop", unquote(here)) |> keep()
+      to = machine(dir, "desktop", unquote(there))
+
+      session = export(from)
+      assert %{"nativeId" => @id} = session
+      assert place(session, to) == {nil, []}
+      # It was offered, and refused.
+      assert [_] = log(to, "imports.jsonl")
+      assert held(to) == nil
+      assert held(from) == {@messages, from.root}
+      assert_no_scratch(dir)
+    end
+  end
+
+  for version <- ["1.19.0", "2.4.5"] do
+    describe "OpenCode #{version}" do
+      @describetag version: version
+
+      test "a session the destination already has is left as it is", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        elsewhere = Path.join(ctx.tmp_dir, "elsewhere")
+        older = Enum.take(@messages, 1)
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> keep(older, elsewhere)
+
+        session = export(from)
+        assert %{"nativeId" => @id} = session
+        assert place(session, to) == {nil, []}
+        assert held(to) == {older, elsewhere}
+        assert log(to, "imports.jsonl") == []
+        assert_no_scratch(ctx.tmp_dir)
+      end
+
+      test "an import that stops part way leaves no half of the session", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version, fault: "half")
+
+        assert carry(from, to) == {nil, []}
+        assert [_] = log(to, "imports.jsonl")
+        assert held(to) == nil
+        assert_no_scratch(ctx.tmp_dir)
+      end
+
+      test "a destination that cannot say whether it has the session is given none", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        older = Enum.take(@messages, 1)
+        to = ctx.tmp_dir |> machine("desktop", ctx.version, fault: "locked") |> keep(older)
+
+        session = export(from)
+        assert %{"nativeId" => @id} = session
+        assert place(session, to) == {nil, []}
+        assert held(to) == {older, to.root}
+        assert log(to, "imports.jsonl") == []
+      end
+
+      test "what a failed import is cleared by never takes the machine's own work", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+
+        own =
+          @messages ++
+            [
+              %{
+                "info" => %{"id" => "msg_3", "role" => "user", "sessionID" => @id},
+                "parts" => [%{"type" => "text", "text" => "said here"}]
+              }
+            ]
+
+        to = ctx.tmp_dir |> machine("desktop", ctx.version, fault: "forgets") |> keep(own)
+
+        assert carry(from, to) == {nil, []}
+        assert [_] = log(to, "imports.jsonl")
+        assert held(to) == {own, to.root}
+      end
+
+      test "a long conversation is carried whole", ctx do
+        long = put_in(@messages, [Access.at(0), "parts", Access.at(0), "text"], long_text())
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep(long)
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+
+        assert carry(from, to) == carried()
+        assert held(to) == {long, to.root}
+      end
+
+      test "a long session the destination already has is left as it is", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        long = put_in(@messages, [Access.at(0), "parts", Access.at(0), "text"], long_text())
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> keep(long)
+
+        session = export(from)
+        assert %{"nativeId" => @id} = session
+        assert place(session, to) == {nil, []}
+        assert held(to) == {long, to.root}
+        assert log(to, "imports.jsonl") == []
+      end
+
+      test "a wrapper that warns on stderr changes nothing", ctx do
+        warns = ~s(echo 'Session not found: a warning' >&2; exec "$@")
+        from = ctx.tmp_dir |> machine("laptop", ctx.version, wrapper: warns) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: warns)
+
+        assert carry(from, to) == carried()
+        assert held(to) == {@messages, to.root}
+      end
+
+      test "the conversation is only ever in files its owner alone can read", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+
+        assert carry(from, to) == carried()
+        assert [%{"file" => file, "mode" => 0o600}] = log(to, "imports.jsonl")
+        assert String.starts_with?(file, Path.join(ctx.tmp_dir, "scratch") <> "/")
+
+        for %{"out" => out} <- log(from, "commands.jsonl") ++ log(to, "commands.jsonl"),
+            do: assert(out == 0o600)
+
+        assert_no_scratch(ctx.tmp_dir)
+      end
+
+      test "a move killed during the import leaves no file of the conversation", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        ready = Path.join(ctx.tmp_dir, "ready")
+        {_, 0} = System.cmd("mkfifo", [ready])
+
+        hangs = """
+        case "$*" in *" import "*) for f; do :; done; echo "$f" > #{ready}; exec sleep 60;; esac
+        exec "$@"
+        """
+
+        to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: hangs)
+        session = export(from)
+        test = self()
+
+        mover =
+          spawn(fn ->
+            Process.put(:scratch_notify, test)
+            place(session, to)
+          end)
+
+        # The import's file, once the import runs.
+        assert {file, 0} = System.cmd("timeout", ["30", "cat", ready])
+        file = String.trim(file)
+        assert File.read!(file) =~ "first"
+
+        Process.exit(mover, :kill)
+        folder = Path.dirname(file)
+        assert_receive {:scratch_removed, ^folder}, 5_000
+        assert_no_scratch(ctx.tmp_dir)
+      end
+    end
+  end
+
+  test "OpenCode 2 saying a session exists that does not is not taken for carrying it",
+       %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    to = machine(dir, "desktop", "2.4.5", fault: "taken")
+
+    assert carry(from, to) == {nil, []}
+    assert [_] = log(to, "imports.jsonl")
+    assert held(to) == nil
+  end
+
+  test "a session OpenCode 2 first missed and then says it has is the machine's own, and stays",
+       %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    older = Enum.take(@messages, 1)
+    to = dir |> machine("desktop", "2.4.5", fault: "forgets") |> keep(older)
+
+    assert carry(from, to) == {nil, []}
+    assert [_] = log(to, "imports.jsonl")
+    assert held(to) == {older, to.root}
+  end
+
+  for {fault, what} <- [{"elsewhere", "put in another folder"}, {"short", "kept only part of"}] do
+    test "a session OpenCode 2 #{what} is not carried, and is taken back", %{tmp_dir: dir} do
+      from = dir |> machine("laptop", "2.4.5") |> keep()
+      to = machine(dir, "desktop", "2.4.5", fault: unquote(fault))
+
+      assert carry(from, to) == {nil, []}
+      assert [_] = log(to, "imports.jsonl")
+      assert held(to) == nil
+    end
+  end
+
+  test "a project reached through a link is the folder OpenCode 2 names", %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    to = machine(dir, "desktop", "2.4.5")
+    link = Path.join(dir, "link")
+    File.ln_s!(to.root, link)
+
+    assert carry(from, %{to | root: link}) == carried()
+    assert held(to) == {@messages, to.root}
+  end
+
+  test "an OpenCode that is not there carries nothing", %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    session = export(from)
+    gone = %{machine(dir, "desktop", "2.4.5") | command: [Path.join(dir, "no-opencode")]}
+
+    assert place(session, gone) == {nil, []}
+    assert export(%{from | command: gone.command}) == nil
+  end
+
+  defp long_text, do: String.duplicate("a long answer, ", 60_000) <> "to the end"
+end

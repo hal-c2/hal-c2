@@ -48,6 +48,8 @@ Item {
     readonly property int proposed: runs.filter(run => run.status === "proposed").length
     // "implement:<key>" → the thread last started for it.
     readonly property var threads: tracker?.threads ?? ({})
+    // Without room for an issue beside the list, it goes below it.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
@@ -247,11 +249,27 @@ Item {
         }
     }
 
-    ColumnLayout {
+    // Scrolls once the bar's wrapped rows leave too little height for the rest.
+    Flickable {
+        id: pane
+
         anchors.fill: parent
+        contentHeight: Math.max(height, page.narrow ? top.implicitHeight + 360 : 0)
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        ScrollBar.vertical: ScrollBar {}
+    }
+
+    ColumnLayout {
+        parent: pane.contentItem
+        width: pane.width
+        height: pane.contentHeight
         spacing: 0
 
         Rectangle {
+            id: top
+
             Layout.fillWidth: true
             implicitHeight: bar.implicitHeight + 20
             color: Theme.palette.color("surface", "#18181b")
@@ -275,99 +293,124 @@ Item {
                 anchors.rightMargin: 16
                 spacing: 6
 
-                RowLayout {
+                GridLayout {
+                    id: head
+
+                    // The controls go below what is followed once it has too little room beside them.
+                    readonly property bool stacked: bar.width < controls.wanted + 240 * Math.max(1, Theme.fontScale)
+
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: stacked ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 6
 
-                    StatusIcon {
-                        visible: page.tracker === null ? page.environment.length > 0 : page.tracker.looking === true
-                        name: "circle-dashed"
-                        motion: page.tracker === null ? "pulse" : "spin"
-                        size: Theme.icon.sm
-                        color: page.muted
-                    }
-
-                    Text {
-                        objectName: "issueTrackerFollowing"
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: {
-                            if (page.tracker === null)
-                                return qsTr("Waiting for the tracker…");
-                            const parts = [qsTr("%n open issue(s)", "", page.issues.length)];
-                            if (page.tracker.looking)
-                                parts.push(qsTr("looking…"));
-                            else if (page.tracker.checkedAt)
-                                parts.push(qsTr("looked %1").arg(page.date(page.tracker.checkedAt)));
-                            return parts.join("  ·  ");
+                        spacing: 8
+
+                        StatusIcon {
+                            visible: page.tracker === null ? page.environment.length > 0 : page.tracker.looking === true
+                            name: "circle-dashed"
+                            motion: page.tracker === null ? "pulse" : "spin"
+                            size: Theme.icon.sm
+                            color: page.muted
                         }
-                        color: page.muted
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.type.meta.size
+
+                        Text {
+                            objectName: "issueTrackerFollowing"
+                            Layout.fillWidth: true
+                            text: {
+                                if (page.tracker === null)
+                                    return qsTr("Waiting for the tracker…");
+                                const parts = [qsTr("%n open issue(s)", "", page.issues.length)];
+                                if (page.tracker.looking)
+                                    parts.push(qsTr("looking…"));
+                                else if (page.tracker.checkedAt)
+                                    parts.push(qsTr("looked %1").arg(page.date(page.tracker.checkedAt)));
+                                return parts.join("  ·  ");
+                            }
+                            color: page.muted
+                            elide: head.stacked ? Text.ElideNone : Text.ElideRight
+                            wrapMode: head.stacked ? Text.Wrap : Text.NoWrap
+                            font.pixelSize: Theme.type.meta.size
+                        }
                     }
 
-                    ShellComboBox {
-                        objectName: "issueTrackerRepository"
-                        visible: page.repositories.length > 1
-                        outline: true
-                        implicitWidth: 200
-                        model: [qsTr("All repositories")].concat(page.repositories.map(each => each.repository))
-                        currentIndex: page.repositories.findIndex(each => each.repository === page.repository) + 1
-                        Accessible.name: qsTr("Repository")
-                        onActivated: index => page.repository = index === 0 ? "" : page.repositories[index - 1].repository
-                    }
+                    Flow {
+                        id: controls
 
-                    ShellComboBox {
-                        visible: page.plugin.environments.length > 1
-                        outline: true
-                        implicitWidth: 180
-                        model: page.plugin.environments.map(environment => page.environmentLabel(environment))
-                        currentIndex: page.plugin.environments.indexOf(page.environment)
-                        Accessible.name: qsTr("Machine")
-                        onActivated: index => page.environment = page.plugin.environments[index]
-                    }
+                        readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
-                    ShellButton {
-                        objectName: "issueTrackerIssues"
-                        subtle: page.view !== "issues"
-                        text: qsTr("Issues")
-                        onClicked: page.view = "issues"
-                    }
+                        Layout.fillWidth: head.stacked
+                        Layout.preferredWidth: wanted
+                        spacing: 8
 
-                    ShellButton {
-                        objectName: "issueTrackerProposals"
-                        subtle: page.view !== "proposals"
-                        text: page.proposed > 0 ? qsTr("Proposals (%1)").arg(page.proposed) : qsTr("Proposals")
-                        onClicked: page.view = "proposals"
-                    }
+                        ShellComboBox {
+                            objectName: "issueTrackerRepository"
+                            visible: page.repositories.length > 1
+                            outline: true
+                            implicitWidth: Math.min(200 * Math.max(1, Theme.fontScale), bar.width)
+                            model: [qsTr("All repositories")].concat(page.repositories.map(each => each.repository))
+                            currentIndex: page.repositories.findIndex(each => each.repository === page.repository) + 1
+                            Accessible.name: qsTr("Repository")
+                            onActivated: index => page.repository = index === 0 ? "" : page.repositories[index - 1].repository
+                        }
 
-                    ShellButton {
-                        objectName: "issueTrackerRefresh"
-                        subtle: true
-                        enabled: page.tracker !== null && !page.tracker.looking
-                        text: qsTr("Look now")
-                        onClicked: page.start("refresh", {})
-                    }
+                        ShellComboBox {
+                            visible: page.plugin.environments.length > 1
+                            outline: true
+                            implicitWidth: Math.min(180 * Math.max(1, Theme.fontScale), bar.width)
+                            model: page.plugin.environments.map(environment => page.environmentLabel(environment))
+                            currentIndex: page.plugin.environments.indexOf(page.environment)
+                            Accessible.name: qsTr("Machine")
+                            onActivated: index => page.environment = page.plugin.environments[index]
+                        }
 
-                    ShellButton {
-                        objectName: "issueTrackerPrioritise"
-                        // The whole repository's queue, whatever the search shows.
-                        enabled: page.ranking !== "" && (page.tracker?.issues ?? []).some(issue => issue.repository === page.ranking)
-                        text: qsTr("Prioritise")
-                        Accessible.description: qsTr("Starts the prioritising agent on this repository's queue")
-                        onClicked: page.start("prioritise", {
-                            repository: page.ranking
-                        })
+                        ShellButton {
+                            objectName: "issueTrackerIssues"
+                            subtle: page.view !== "issues"
+                            text: qsTr("Issues")
+                            onClicked: page.view = "issues"
+                        }
+
+                        ShellButton {
+                            objectName: "issueTrackerProposals"
+                            subtle: page.view !== "proposals"
+                            text: page.proposed > 0 ? qsTr("Proposals (%1)").arg(page.proposed) : qsTr("Proposals")
+                            onClicked: page.view = "proposals"
+                        }
+
+                        ShellButton {
+                            objectName: "issueTrackerRefresh"
+                            subtle: true
+                            enabled: page.tracker !== null && !page.tracker.looking
+                            text: qsTr("Look now")
+                            onClicked: page.start("refresh", {})
+                        }
+
+                        ShellButton {
+                            objectName: "issueTrackerPrioritise"
+                            // The whole repository's queue, whatever the search shows.
+                            enabled: page.ranking !== "" && (page.tracker?.issues ?? []).some(issue => issue.repository === page.ranking)
+                            text: qsTr("Prioritise")
+                            Accessible.description: qsTr("Starts the prioritising agent on this repository's queue")
+                            onClicked: page.start("prioritise", {
+                                repository: page.ranking
+                            })
+                        }
                     }
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: page.narrow ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 6
 
                     ShellTextField {
                         objectName: "issueTrackerSearch"
                         Layout.fillWidth: true
-                        placeholderText: qsTr("Search by number, title, author or label")
+                        placeholderText: page.narrow ? qsTr("Search issues") : qsTr("Search by number, title, author or label")
                         text: page.search
                         Accessible.name: qsTr("Search issues")
                         onTextEdited: page.search = text
@@ -388,7 +431,7 @@ Item {
 
                         objectName: "issueTrackerOrder"
                         outline: true
-                        implicitWidth: 200
+                        implicitWidth: Math.min(200 * Math.max(1, Theme.fontScale), bar.width)
                         model: [qsTr("Priority"), qsTr("Recently updated"), qsTr("Newest"), qsTr("Oldest")]
                         currentIndex: orders.indexOf(page.order)
                         Accessible.name: qsTr("Sort by")
@@ -412,17 +455,24 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            RowLayout {
+            GridLayout {
+                id: content
+
                 anchors.fill: parent
                 visible: page.view === "issues"
-                spacing: 0
+                columns: page.narrow ? 1 : 3
+                columnSpacing: 0
+                rowSpacing: 0
 
                 ListView {
                     id: list
 
                     objectName: "issueTrackerList"
+                    Layout.fillWidth: page.narrow
                     Layout.preferredWidth: Math.min(400, page.width * 0.42)
-                    Layout.fillHeight: true
+                    Layout.fillHeight: !page.narrow
+                    // An empty list has the room to say why: there is no issue below it.
+                    Layout.preferredHeight: page.issues.length === 0 ? content.height : Math.min(content.height * 0.4, Math.max(120, contentHeight))
                     clip: true
                     model: page.issues
                     // Picked once the list has room to show it: a list without any would
@@ -518,8 +568,10 @@ Item {
                 }
 
                 Rectangle {
+                    Layout.fillWidth: page.narrow
+                    Layout.fillHeight: !page.narrow
                     Layout.preferredWidth: 1
-                    Layout.fillHeight: true
+                    Layout.preferredHeight: 1
                     color: page.border
                 }
 
@@ -557,9 +609,11 @@ Item {
                             font.weight: Font.Medium
                         }
 
-                        RowLayout {
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            columns: page.narrow ? 1 : 2
+                            columnSpacing: 8
+                            rowSpacing: 6
 
                             Text {
                                 Layout.fillWidth: true
@@ -590,7 +644,7 @@ Item {
                             }
                         }
 
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
                             spacing: 8
 
@@ -633,11 +687,6 @@ Item {
                                     repository: about.issue.repository,
                                     number: about.issue.number
                                 })
-                            }
-
-                            // The buttons stay together at the start.
-                            Item {
-                                Layout.fillWidth: true
                             }
                         }
 
@@ -713,15 +762,20 @@ Item {
                             width: parent.width - 40
                             spacing: 6
 
-                            RowLayout {
+                            // Narrow, the title has a row to itself, and so do the buttons.
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                columns: page.narrow ? 3 : 4
+                                columnSpacing: 8
+                                rowSpacing: 6
 
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.columnSpan: page.narrow ? 3 : 1
                                     text: page.runTitle(run.modelData)
                                     color: page.foreground
-                                    elide: Text.ElideRight
+                                    elide: page.narrow ? Text.ElideNone : Text.ElideRight
+                                    wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                     font.pixelSize: Theme.type.prose.size
                                     font.weight: Font.Medium
                                 }
@@ -734,36 +788,46 @@ Item {
                                 }
 
                                 Text {
+                                    Layout.fillWidth: page.narrow
                                     text: page.runStatus(run.modelData)
                                     color: run.modelData.status === "proposed" ? page.warningColor : run.modelData.status === "applied" ? page.successColor : page.muted
                                     font.pixelSize: Theme.type.meta.size
                                 }
 
-                                ShellButton {
-                                    subtle: true
-                                    text: qsTr("Thread")
-                                    Accessible.description: qsTr("Opens this run's thread")
-                                    onClicked: page.openThread(run.modelData.threadId)
-                                }
+                                Flow {
+                                    readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
-                                ShellButton {
-                                    objectName: "issueTrackerDiscard:" + run.modelData.id
-                                    visible: run.modelData.status === "proposed" || run.modelData.status === "done"
-                                    subtle: true
-                                    text: qsTr("Dismiss")
-                                    onClicked: page.start("discard", {
-                                        runId: run.modelData.id
-                                    })
-                                }
+                                    Layout.fillWidth: page.narrow
+                                    Layout.preferredWidth: wanted
+                                    Layout.columnSpan: page.narrow ? 3 : 1
+                                    spacing: 8
 
-                                ShellButton {
-                                    objectName: "issueTrackerApply:" + run.modelData.id
-                                    visible: run.modelData.status === "proposed"
-                                    text: qsTr("Apply")
-                                    Accessible.description: qsTr("Sends this proposal to GitHub: its labels and comments")
-                                    onClicked: page.start("apply", {
-                                        runId: run.modelData.id
-                                    })
+                                    ShellButton {
+                                        subtle: true
+                                        text: qsTr("Thread")
+                                        Accessible.description: qsTr("Opens this run's thread")
+                                        onClicked: page.openThread(run.modelData.threadId)
+                                    }
+
+                                    ShellButton {
+                                        objectName: "issueTrackerDiscard:" + run.modelData.id
+                                        visible: run.modelData.status === "proposed" || run.modelData.status === "done"
+                                        subtle: true
+                                        text: qsTr("Dismiss")
+                                        onClicked: page.start("discard", {
+                                            runId: run.modelData.id
+                                        })
+                                    }
+
+                                    ShellButton {
+                                        objectName: "issueTrackerApply:" + run.modelData.id
+                                        visible: run.modelData.status === "proposed"
+                                        text: qsTr("Apply")
+                                        Accessible.description: qsTr("Sends this proposal to GitHub: its labels and comments")
+                                        onClicked: page.start("apply", {
+                                            runId: run.modelData.id
+                                        })
+                                    }
                                 }
                             }
 

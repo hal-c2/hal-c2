@@ -76,13 +76,14 @@ const CYCLING: [&str; 3] = [
 
 /// What still runs while the command palette is open: the palette's own
 /// modes and theme commands, and what belongs to the window.
-pub const OVER_PALETTE: [&str; 11] = [
+pub const OVER_PALETTE: [&str; 12] = [
     "commandPalette.toggle",
     "filePicker.toggle",
     "projectSearch.toggle",
     "theme.select",
     "appearance.cycle",
     "themeEditor.toggle",
+    "shellLayout.back",
     "sidebar.toggle",
     "settings.open",
     "view.resetZoom",

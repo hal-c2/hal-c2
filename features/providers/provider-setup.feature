@@ -488,7 +488,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27992: an older provider list could be published after the update's final state,
   # and open clients stayed on "Updating Claude" until reloaded.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: Open clients see an update's final state
     Given a client is open on Settings while Claude updates
     When the update finishes without changing Claude's version
@@ -684,7 +684,7 @@ Feature: Provider setup, updates and sign-in
     Then mise downloads nothing
     And when the CLI's version check fails the provider shows no version
   # Upstream #33974: an update command that read its input waited until it timed out.
-  @backlog @mc
+  @mc
   Scenario: A provider update that asks for input fails at once
     Given a provider's update command stops to read an answer
     When the user updates the provider
@@ -698,7 +698,7 @@ Feature: Provider setup, updates and sign-in
     When the client that asked for it disconnects before it finishes
     Then the update ends as failed with "Update stopped before it finished."
   # Upstream #34485: applying provider settings returned a cached failed sign-in snapshot when the provider's own fields were unchanged.
-  @backlog @mc
+  @mc
   Scenario: Applying settings rechecks a provider whose previous sign-in failed
     Given a provider's last probe reported a sign-in failure
     And the user signs in externally without changing the provider's saved settings
@@ -706,14 +706,14 @@ Feature: Provider setup, updates and sign-in
     Then the MC re-probes that provider instead of reusing the failed sign-in snapshot
 
   # Upstream #31186: provider turns and text generation started while a one-click provider update was still installing.
-  @backlog @mc
+  @mc
   Scenario: Provider launches and text generation wait for an in-progress provider update
     Given a one-click update is currently installing for a provider
     When a thread launch or text generation request targets that provider
     Then it waits for the update to finish before starting the provider process
 
   # Upstream #27706: a provider CLI installed in the read-only Nix store offered an update that could never modify it.
-  @backlog @mc
+  @mc
   Scenario: A provider installed in the Nix store does not offer an in-app update
     Given a provider CLI binary resides in the read-only Nix store
     When HAL-C2 checks for updates to that provider
@@ -734,7 +734,7 @@ Feature: Provider setup, updates and sign-in
     Then one lookup does not reuse the cached version from the other environment
   # Upstream #34885: a single transient non-auth periodic status failure replaced a Ready snapshot
   # for a full 5-minute interval; periodic checks now defer one failure and recheck after 30 seconds.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: One transient periodic status check failure does not mark a ready provider unavailable
     Given an enabled provider is ready
     When a periodic status check returns a non-authentication error
@@ -775,7 +775,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #36229: agent CLIs installed via MacPorts under /opt/local were treated as
   # self-updating or npm-updatable instead of manual package-manager installs.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: MacPorts-owned agent CLIs are marked manual-only instead of auto-updating
     Given an agent CLI binary is owned by MacPorts under "/opt/local"
     When the MC checks how to update that provider
@@ -783,7 +783,7 @@ Feature: Provider setup, updates and sign-in
     And it reports the install as managed by MacPorts with "sudo port upgrade"
 
   # Upstream #24338: after a provider update finished as failed or unchanged, the stale message stayed on the provider row even after refreshing showed the provider was up to date.
-  @backlog @mc
+  @mc
   Scenario: Refreshing providers clears a stale update failure once the provider is current
     Given a provider's previous update ended as failed or unchanged
     And the provider is then updated outside HAL-C2 to the latest version
