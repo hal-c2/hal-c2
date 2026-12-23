@@ -77,9 +77,11 @@ defmodule HalC2.SourceControlNamesTest do
 
     File.chmod!(az, 0o755)
     Application.put_env(:hal_c2, :az_command, az)
+    cwd = Path.join(dir, "checkout")
+    {_, 0} = System.cmd("git", ["init", "-q", cwd])
 
     HalC2.SourceControl.publish(%{
-      "cwd" => dir,
+      "cwd" => cwd,
       "provider" => "azure-devops",
       "repository" => "shop/notes"
     })
@@ -90,6 +92,7 @@ defmodule HalC2.SourceControlNamesTest do
 
   test "an Azure repository name with no name, or a part az would read as an option, is refused",
        %{tmp_dir: dir} do
+    {_, 0} = System.cmd("git", ["init", "-q", dir])
     log = Path.join(dir, "az.log")
     az = Path.join(dir, "az-create")
     File.write!(az, "#!/bin/sh\necho \"$*\" >> #{log}\n")

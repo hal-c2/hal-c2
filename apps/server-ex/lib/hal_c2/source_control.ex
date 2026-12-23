@@ -2,16 +2,16 @@ defmodule HalC2.SourceControl do
   @moduledoc """
   Source control hosts through their own CLIs: which are installed and signed in
   (`server.discoverSourceControl`), and repository lookup, clone, and publish
-  (`sourceControl.*`) for GitHub (`gh`) and GitLab (`glab`). Forgejo / Gitea
-  (`fj` or `tea`, see `HalC2.SourceControl.Forgejo`), Azure DevOps (`az`) and
-  Bitbucket (its REST API) are discovered and looked up only.
+  (`sourceControl.*`, see `HalC2.SourceControl.Publish`) for GitHub (`gh`), GitLab
+  (`glab`), Forgejo / Gitea (`fj` or `tea`, see `HalC2.SourceControl.Forgejo`), Azure
+  DevOps (`az`) and Bitbucket (its REST API).
 
   `Option` fields travel in their JSON encoding: `%{"_tag" => "Some", "value" => v}`
   or `%{"_tag" => "None"}`.
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Http}
+  alias HalC2.SourceControl.{BitbucketGate, Http, Publish}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -152,10 +152,12 @@ defmodule HalC2.SourceControl do
   end
 
   @doc """
-  A Bitbucket API GET (`path` under the API base): `{:ok, object}`, or `{:error, {reason,
-  detail}}` with `reason` `:rate_limited`, `:timeout` (no whole answer within 30
-  seconds, or `:timeout` ms), `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a
-  private repository this account may not read), `:not_found` or `:failed`. It waits
+  A Bitbucket API request (`path` under the API base; a GET unless `:method` and `:body`
+  say otherwise): `{:ok, object}`, or `{:error, {reason, detail}}` with `reason`
+  `:rate_limited`, `:timeout` (no whole answer within 30 seconds, or `:timeout` ms),
+  `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a private repository this
+  account may not read), `:not_found` or `:failed`. What a request created is `{:ok,
+  %{}}` when Bitbucket's description of it cannot be read. It waits
   its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest.
@@ -169,7 +171,11 @@ defmodule HalC2.SourceControl do
 
     BitbucketGate.run(
       kind,
-      fn -> bitbucket_answer(Http.request(:get, url, headers, timeout: timeout), timeout) end,
+      fn ->
+        (opts[:method] || :get)
+        |> Http.request(url, headers, timeout: timeout, body: opts[:body])
+        |> bitbucket_answer(timeout)
+      end,
       &bitbucket_now/0
     )
     |> case do
@@ -190,9 +196,10 @@ defmodule HalC2.SourceControl do
     do: Application.get_env(:hal_c2, :bitbucket_probe_timeout, @bitbucket_probe_timeout)
 
   # `{outcome, result}` for the gate: what the answer tells it, and what the caller gets.
-  defp bitbucket_answer({:ok, 200, _headers, body}, _timeout) do
+  defp bitbucket_answer({:ok, status, _headers, body}, _timeout) when status in [200, 201] do
     case JSON.decode(body) do
       {:ok, %{} = object} -> {:answered, {:ok, object}}
+      _ when status == 201 -> {:answered, {:ok, %{}}}
       _ -> {:answered, {:error, {:failed, "Bitbucket answered in an unexpected shape."}}}
     end
   end
@@ -208,20 +215,16 @@ defmodule HalC2.SourceControl do
   # Bitbucket answers 403 for a private repository the account may not read, and 404
   # only for one that does not exist.
   defp bitbucket_answer({:ok, 403, _headers, body}, _timeout) do
-    detail =
-      case JSON.decode(body) do
-        {:ok, %{"error" => %{"message" => message}}} when is_binary(message) and message != "" ->
-          "Bitbucket refused this account access: " <> String.slice(String.trim(message), 0, 500)
-
-        _ ->
-          "Bitbucket refused this account access."
-      end
-
-    {:answered, {:error, {:forbidden, detail}}}
+    {:answered,
+     {:error, {:forbidden, bitbucket_said("Bitbucket refused this account access", body)}}}
   end
 
   defp bitbucket_answer({:ok, 404, _headers, _body}, _timeout),
     do: {:answered, {:error, {:not_found, "Bitbucket has no such repository or pull request."}}}
+
+  # A name already taken, or one it does not allow.
+  defp bitbucket_answer({:ok, 400, _headers, body}, _timeout),
+    do: {:answered, {:error, {:failed, bitbucket_said("Bitbucket answered with HTTP 400", body)}}}
 
   defp bitbucket_answer({:ok, status, _headers, _body}, _timeout),
     do: {:answered, {:error, {:failed, "Bitbucket answered with HTTP #{status}."}}}
@@ -232,6 +235,16 @@ defmodule HalC2.SourceControl do
   end
 
   defp bitbucket_answer({:error, detail}, _timeout), do: {:failed, {:error, {:failed, detail}}}
+
+  defp bitbucket_said(what, body) do
+    case JSON.decode(body) do
+      {:ok, %{"error" => %{"message" => message}}} when is_binary(message) and message != "" ->
+        "#{what}: #{String.slice(String.trim(message), 0, 500)}"
+
+      _ ->
+        "#{what}."
+    end
+  end
 
   # Retry-After in seconds, as Bitbucket gives it; a date or nothing leaves the backoff.
   defp retry_after(value) when is_binary(value) do
@@ -496,14 +509,9 @@ defmodule HalC2.SourceControl do
       "gitlab" ->
         with {:ok, out, _} <-
                cmd("glab", ["repo", "view", repository, "-F", "json"], cd: input["cwd"]),
-             {:ok, %{"path_with_namespace" => name} = info} <- JSON.decode(out) do
-          {:ok,
-           repo(
-             "gitlab",
-             name,
-             info["web_url"] || info["http_url_to_repo"],
-             info["ssh_url_to_repo"]
-           )}
+             {:ok, info} <- JSON.decode(out),
+             %{} = found <- repository("gitlab", info) do
+          {:ok, found}
         else
           error -> repository_error("gitlab", "lookupRepository", error)
         end
@@ -514,15 +522,9 @@ defmodule HalC2.SourceControl do
             [repository | ~w(--only-show-errors --output json)]
 
         with {:ok, out, _} <- cmd("az", args, cd: input["cwd"]),
-             {:ok, %{"name" => name, "remoteUrl" => url, "sshUrl" => ssh} = info} <-
-               JSON.decode(out) do
-          name =
-            case info["project"] do
-              %{"name" => project} when is_binary(project) -> project <> "/" <> name
-              _ -> name
-            end
-
-          {:ok, repo("azure-devops", name, url, ssh)}
+             {:ok, info} <- JSON.decode(out),
+             %{} = found <- repository("azure-devops", info) do
+          {:ok, found}
         else
           error -> repository_error("azure-devops", "lookupRepository", error)
         end
@@ -531,21 +533,14 @@ defmodule HalC2.SourceControl do
         forgejo_lookup(repository, input["cwd"])
 
       "bitbucket" ->
-        with [workspace, slug] <- String.split(repository, "/", parts: 2),
-             %{"full_name" => name, "links" => links} <-
-               bitbucket_get("/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}",
-                 user: true
-               ) do
-          clone = fn kind ->
-            Enum.find_value(
-              links["clone"] || [],
-              &(String.downcase(&1["name"] || "") == kind && &1["href"])
-            )
-          end
-
-          url = clone.("https") || get_in(links, ["html", "href"]) || name
-          {:ok, repo("bitbucket", name, url, clone.("ssh") || url)}
+        with {:ok, _workspace, path} <- bitbucket_repository(repository),
+             %{} = info <- bitbucket_get(path, user: true),
+             %{} = found <- repository("bitbucket", info) do
+          {:ok, found}
         else
+          {:error, _} = error ->
+            repository_error("bitbucket", "lookupRepository", error)
+
           _ ->
             repository_error(
               "bitbucket",
@@ -563,14 +558,68 @@ defmodule HalC2.SourceControl do
     end
   end
 
+  @doc """
+  `workspace/repository` as its workspace and its path under the Bitbucket API, or
+  `{:error, detail}` for any other name: Bitbucket has no repository outside a workspace.
+  """
+  def bitbucket_repository(name) do
+    parts = name |> String.trim() |> String.replace_suffix(".git", "") |> String.split("/")
+
+    with [workspace, slug] <- parts,
+         false <- Enum.any?(parts, &(&1 in ["", ".", ".."])) do
+      encode = &URI.encode(&1, fn char -> URI.char_unreserved?(char) end)
+      {:ok, workspace, "/repositories/#{encode.(workspace)}/#{encode.(slug)}"}
+    else
+      _ -> {:error, "Bitbucket repositories must be specified as workspace/repository."}
+    end
+  end
+
+  @doc """
+  The repository `info`, a host's own description of it, as clients get it, or nil when
+  it does not name the repository and its address. GitHub's is `%{"path", "url", "host"}`
+  of a web address.
+  """
+  def repository("github", %{"path" => path, "url" => url, "host" => host}),
+    do: repo("github", path, url, "git@#{host}:#{path}.git")
+
+  def repository("gitlab", %{"path_with_namespace" => name} = info),
+    do: repo("gitlab", name, info["web_url"] || info["http_url_to_repo"], info["ssh_url_to_repo"])
+
+  def repository("azure-devops", %{"name" => name, "remoteUrl" => url} = info) do
+    name =
+      case info["project"] do
+        %{"name" => project} when is_binary(project) -> project <> "/" <> name
+        _ -> name
+      end
+
+    repo("azure-devops", name, url, info["sshUrl"])
+  end
+
+  def repository("bitbucket", %{"full_name" => name, "links" => links}) do
+    clone = fn kind ->
+      Enum.find_value(
+        links["clone"] || [],
+        &(String.downcase(&1["name"] || "") == kind && &1["href"])
+      )
+    end
+
+    repo("bitbucket", name, clone.("https") || get_in(links, ["html", "href"]), clone.("ssh"))
+  end
+
+  def repository("forgejo", %{"full_name" => name} = info),
+    do: repo("forgejo", name, info["clone_url"], info["ssh_url"])
+
+  def repository(_provider, _info), do: nil
+
   # Through fj's token or `tea api` (`HalC2.SourceControl.Forgejo`).
   defp forgejo_lookup(repository, cwd) do
     alias HalC2.SourceControl.Forgejo
     path = "repos/" <> Forgejo.encode_repository(repository)
 
     with {:ok, out, _} <- Forgejo.api(cwd, [repository: repository], path),
-         {:ok, %{"full_name" => full_name} = info} <- JSON.decode(out) do
-      {:ok, repo("forgejo", full_name, info["clone_url"], info["ssh_url"])}
+         {:ok, info} <- JSON.decode(out),
+         %{} = found <- repository("forgejo", info) do
+      {:ok, found}
     else
       {:error, {_reason, detail}} ->
         repository_error("forgejo", "lookupRepository", {:error, detail})
@@ -603,10 +652,10 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  # `auto` follows gh's own git protocol setting.
-  defp protocol(%{"protocol" => protocol}) when protocol in ["ssh", "https"], do: protocol
+  @doc "The protocol the user chose; `auto`, or none, follows gh's own git protocol setting."
+  def protocol(%{"protocol" => protocol}) when protocol in ["ssh", "https"], do: protocol
 
-  defp protocol(_input) do
+  def protocol(_input) do
     case cmd("gh", ~w(config get git_protocol)) do
       {:ok, out, _} -> if String.trim(out) == "ssh", do: "ssh", else: "https"
       _ -> "https"
@@ -675,108 +724,25 @@ defmodule HalC2.SourceControl do
 
   @doc """
   `sourceControl.publishRepository`: creates the repository on the host, adds it
-  as a remote, and pushes the current branch when there is one to push.
+  as a remote, and pushes the current branch when there is one to push
+  (`HalC2.SourceControl.Publish`).
   """
-  def publish(%{"cwd" => cwd, "provider" => provider, "repository" => name} = input) do
-    remote_name = input["remoteName"] || "origin"
-
-    visibility =
-      "--" <>
-        if(input["visibility"] in ["private", "public", "internal"],
-          do: input["visibility"],
-          else: "private"
-        )
-
-    created =
-      case {safe_repository?(name), safe_repository?(remote_name), provider} do
-        {false, _, _} -> {:error, "invalid repository name"}
-        {_, false, _} -> {:error, "invalid remote name"}
-        {true, true, provider} -> create_on_host(provider, cwd, name, visibility)
-      end
-
+  def publish(%{"cwd" => _, "provider" => provider, "repository" => name} = input) do
     published =
-      with {:ok, _, _} <- created,
-           {:ok, repository} <-
-             lookup(%{"provider" => provider, "repository" => name, "cwd" => cwd}),
-           url = if(protocol(input) == "ssh", do: repository["sshUrl"], else: repository["url"]),
-           {:ok, _} <- HalC2.Git.ok(cwd, ["remote", "add", "--", remote_name, url]) do
-        branch = HalC2.Git.current_branch(cwd)
-
-        pushed =
-          branch &&
-            match?({:ok, _}, HalC2.Git.ok(cwd, ["push", "-u", "--", remote_name, branch]))
-
-        {:ok,
-         %{
-           "repository" => repository,
-           "remoteName" => remote_name,
-           "remoteUrl" => url,
-           "branch" => branch || "main",
-           "status" => if(pushed, do: "pushed", else: "remote_added")
-         }
-         |> then(
-           &if(pushed, do: Map.put(&1, "upstreamBranch", "#{remote_name}/#{branch}"), else: &1)
-         )}
-      else
-        {:error, %{"_tag" => _} = error} ->
-          {:error, error}
-
-        {:error, {_status, detail}} ->
-          repository_error(provider, "publishRepository", {:error, detail})
-
-        error ->
-          repository_error(provider, "publishRepository", error)
+      cond do
+        not safe_repository?(name) -> {:error, "invalid repository name"}
+        not safe_repository?(input["remoteName"] || "origin") -> {:error, "invalid remote name"}
+        true -> Publish.run(input)
       end
 
-    naming(published, nil, [name])
+    with {:error, _} <- published,
+         do:
+           published
+           |> then(&repository_error(provider, "publishRepository", &1))
+           |> naming(nil, [name])
   end
 
-  defp create_on_host("github", cwd, name, visibility) do
-    HalC2.GitHub.asked(fn ->
-      with {:ok, out} <- gh(cwd, ["repo", "create", name, visibility]), do: {:ok, out, ""}
-    end)
-  end
-
-  defp create_on_host("gitlab", cwd, name, visibility),
-    do: cmd("glab", ["repo", "create", name, visibility], cd: cwd)
-
-  # Azure Repos have no visibility of their own: a repository is as visible as its
-  # project, so none is asked. `project/name` names the project to create it in.
-  defp create_on_host("azure-devops", cwd, name, _visibility) do
-    case azure_repository(name) do
-      {:ok, project, name} ->
-        project = if project, do: ["--project", project], else: []
-
-        cmd(
-          "az",
-          ~w(repos create --detect true --name) ++
-            [name | project] ++ ~w(--only-show-errors --output json),
-          cd: cwd
-        )
-
-      :error ->
-        {:error, "invalid repository name"}
-    end
-  end
-
-  defp create_on_host(other, _cwd, _name, _visibility),
-    do: {:error, "#{other} repositories are not supported here yet."}
-
-  # `name` or `project/name` (an organization before them is the checkout's). Every part is
-  # a value after an `az` option, so none may be empty or read as an option itself.
-  defp azure_repository(spec) do
-    parts = String.split(spec, "/", trim: true)
-
-    case Enum.split(parts, -1) do
-      {project, [name]} ->
-        if Enum.any?(parts, &String.starts_with?(&1, "-")),
-          do: :error,
-          else: {:ok, List.last(project), name}
-
-      _ ->
-        :error
-    end
-  end
+  defp repo(_provider, _name, nil, _ssh), do: nil
 
   defp repo(provider, name, url, ssh),
     do: %{"provider" => provider, "nameWithOwner" => name, "url" => url, "sshUrl" => ssh || url}

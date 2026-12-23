@@ -5,8 +5,8 @@ defmodule HalC2.ProjectRepositoryPropTest do
   name, never one that is a folder; the grouping key ignores the capitals the remote
   writes while the repository's name and owner keep them. Pure over a scratch repo, so
   a plain `forall`. A project stored with another identity than its checkout has takes
-  the checkout's on `HalC2.Projects.identify_repositories/0`, whichever field differed,
-  and a second pass writes nothing.
+  the checkout's on `HalC2.Projects.identify_repositories/0`, or on `identify_repository/1`
+  for it alone, whichever field differed, and a second pass writes nothing.
   """
 
   use ExUnit.Case, async: false
@@ -59,7 +59,7 @@ defmodule HalC2.ProjectRepositoryPropTest do
   property "a stored identity converges to the checkout's and a second pass writes nothing",
     numtests: HalC2.Prop.numtests(30),
     max_size: 12 do
-    forall {remotes, stale} <- {hosted_remotes(), stale()} do
+    forall {remotes, stale, first, second} <- {hosted_remotes(), stale(), pass(), pass()} do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -86,12 +86,12 @@ defmodule HalC2.ProjectRepositoryPropTest do
             computed = HalC2.Projects.repository_identity(root)
             :ok = store("p1", stale.(computed))
             HalC2.Streams.flush_shell("p1")
-            :ok = HalC2.Projects.identify_repositories()
+            :ok = identify(first)
             HalC2.Streams.flush_shell("p1")
             converged = stored("p1")["repositoryIdentity"]
             seq = seq("p1")
 
-            :ok = HalC2.Projects.identify_repositories()
+            :ok = identify(second)
             HalC2.Streams.flush_shell("p1")
             again = seq("p1")
             HalC2.Prop.stop_services()
@@ -99,11 +99,17 @@ defmodule HalC2.ProjectRepositoryPropTest do
             (converged == computed and again == seq)
             |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
           end,
-          fn -> %{stale: stale, remotes: remotes} end
+          fn -> %{stale: stale, remotes: remotes, first: first, second: second} end
         )
       end
     end
   end
+
+  # Every project, as the MC starts, or this one, as it is published.
+  defp pass, do: oneof([:all, :one])
+
+  defp identify(:all), do: HalC2.Projects.identify_repositories()
+  defp identify(:one), do: HalC2.Projects.identify_repository("p1")
 
   # Ways a stored identity differs from the computed one, or does not.
   defp stale do

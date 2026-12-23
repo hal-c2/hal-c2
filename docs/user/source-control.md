@@ -85,6 +85,10 @@ For a local Git repository without a remote, **Publish Repository** creates a ho
 adds it as `origin`, and pushes your commits. If there are no commits yet, it creates the remote;
 make your first commit before pushing.
 
+Put an organization, a GitLab group, or an Azure DevOps project before the name to publish there,
+as in `acme/notes`. Bitbucket always needs `workspace/repository`. If the first push fails, the
+repository already exists and is your checkout's remote: push again rather than publishing again.
+
 Publishing asks for the host, then the repository name and its visibility, and shows a summary to
 confirm before anything is created. A host that is not installed or signed in says how to fix it
 and cannot be chosen until it is ready.

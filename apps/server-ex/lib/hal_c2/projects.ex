@@ -426,13 +426,37 @@ defmodule HalC2.Projects do
   """
   def identify_repositories do
     for {{_mc, id}, {"project", project}} <- HalC2.Shell.query(mc: :local, kind: "project"),
-        project["deletedAt"] == nil,
-        (identity = repository_identity(project["workspaceRoot"])) != nil,
-        identity != project["repositoryIdentity"],
-        do: update(id, identify(identity))
+        do: identify_checkout(id, project)
 
     :ok
   end
+
+  @doc """
+  `identify_repositories/0` for one project, whose checkout may just have got its remote:
+  it was published (`HalC2.SourceControl.Publish`). It is grouped with its other
+  checkouts, and offered on other machines, without waiting for a restart.
+  """
+  @spec identify_repository(String.t()) :: :ok
+  def identify_repository(id), do: identify_checkout(id, saved(id))
+
+  defp identify_checkout(id, %{} = project) do
+    root = project["workspaceRoot"]
+    identity = if project["deletedAt"] == nil, do: repository_identity(root)
+
+    if identity != nil and identity != project["repositoryIdentity"] do
+      # git was asked about `root`: a project moved meanwhile has its new folder's.
+      update(id, fn
+        %{"workspaceRoot" => ^root} = current -> identify(identity).(current)
+        moved -> moved
+      end)
+    end
+
+    :ok
+  end
+
+  defp identify_checkout(_id, nil), do: :ok
+
+  defp saved(id), do: StreamState.get(StreamState.load(HalC2.Store.path(), id), "project")[id]
 
   # The other live project whose workspace is `root`, if any.
   defp owner(root, id) do
