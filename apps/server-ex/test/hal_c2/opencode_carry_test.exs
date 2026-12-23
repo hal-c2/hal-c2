@@ -239,6 +239,18 @@ defmodule HalC2.OpenCodeCarryTest do
         assert held(to) == {long, to.root}
       end
 
+      test "a long session the destination already has is left as it is", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        long = put_in(@messages, [Access.at(0), "parts", Access.at(0), "text"], long_text())
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> keep(long)
+
+        session = export(from)
+        assert %{"nativeId" => @id} = session
+        assert place(session, to) == {nil, []}
+        assert held(to) == {long, to.root}
+        assert log(to, "imports.jsonl") == []
+      end
+
       test "a wrapper that warns on stderr changes nothing", ctx do
         warns = ~s(echo 'Session not found: a warning' >&2; exec "$@")
         from = ctx.tmp_dir |> machine("laptop", ctx.version, wrapper: warns) |> keep()
