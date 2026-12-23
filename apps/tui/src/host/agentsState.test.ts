@@ -101,7 +101,15 @@ describe("buildTuiAgentsState", () => {
       blocks: new Map([["child-b", { approval: true, question: false }]]),
       width: 60,
     });
-    expect(wide.summary).toBe("1 blocked · 1 working");
+    expect(wide.summary).toBe("1 needs you · 1 working");
+    const two = build([agent("a"), agent("b")], {
+      blocks: new Map([
+        ["child-a", { approval: false, question: true }],
+        ["child-b", { approval: true, question: false }],
+      ]),
+      width: 60,
+    });
+    expect(two.summary).toBe("2 need you");
     expect(state.blocked).toBe(1);
     expect(state.live).toBe(true);
   });

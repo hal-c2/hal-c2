@@ -50,7 +50,7 @@ export interface TuiAgentRow {
 }
 
 export interface TuiAgentsState {
-  /** "1 blocked · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
+  /** "1 needs you · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
   readonly summary: string;
   readonly rows: ReadonlyArray<TuiAgentRow>;
   /** Every worker's id in the panel's order, the window's and the rest. */
@@ -164,8 +164,7 @@ function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentSta
 
 /** The title line before the summary ("Agents · "), as AgentsPanel draws it. */
 const SUMMARY_LEAD = "Agents · ";
-const SUMMARY_WORDS: Record<AgentState, string> = {
-  blocked: "blocked",
+const SUMMARY_WORDS: Record<Exclude<AgentState, "blocked">, string> = {
   working: "working",
   queued: "queued",
   idle: "idle",
@@ -173,6 +172,10 @@ const SUMMARY_WORDS: Record<AgentState, string> = {
   failed: "failed",
   stopped: "stopped",
 };
+
+/** One count of the title line, in the words of the desktop's and the phone's summaries. */
+const summaryPart = (state: AgentState, n: number) =>
+  state === "blocked" ? `${n} ${n === 1 ? "needs" : "need"} you` : `${n} ${SUMMARY_WORDS[state]}`;
 
 /** The map's state for a row: a blocked worker waits on an approval or an answer. */
 const stateKey = (state: AgentState, block: AgentBlock | undefined): AgentStateKey =>
@@ -317,7 +320,7 @@ export function buildTuiAgentsState(input: {
   )
     .map((state) => [state, count(state)] as const)
     .filter(([, n]) => n > 0);
-  const words = counts.map(([state, n]) => `${n} ${SUMMARY_WORDS[state]}`).join(" · ");
+  const words = counts.map(([state, n]) => summaryPart(state, n)).join(" · ");
   // A narrow panel counts by glyph, as the rows show them: "!1 ●2 ✓3".
   const summary =
     Bun.stringWidth(`${SUMMARY_LEAD}${words}`) <= inner
