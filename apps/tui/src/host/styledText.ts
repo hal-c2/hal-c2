@@ -6,6 +6,7 @@ import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import type { Palette } from "../theme.ts";
+import { GONE_LINK, UNREACHABLE_LINK } from "./linkedThread.ts";
 
 // Styled text for `Shell.state`: a QML `Text { text: line }` renders any
 // object with a `chunks` array, so the host pre-styles timeline lines and the
@@ -178,6 +179,22 @@ function decodeEntities(text: string): string {
 
 const ESCAPABLE = `!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~`;
 
+/** What a link reads instead of its written label, by address; null keeps the label. */
+export type LinkLabels = (url: string) => string | null;
+
+let linkLabels: LinkLabels | null = null;
+
+/** Runs `draw` with the links it draws reading what `labels` says (a thread's title now). */
+export function withLinkLabels<T>(labels: LinkLabels | null, draw: () => T): T {
+  const before = linkLabels;
+  linkLabels = labels;
+  try {
+    return draw();
+  } finally {
+    linkLabels = before;
+  }
+}
+
 export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle = {}): TextChunk[] {
   const chunks: TextChunk[] = [];
   let last = 0;
@@ -241,7 +258,12 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       // Safe as written and as read: `\/host` and `&#47;/host` are network paths too.
       const safe = isSafeLink(authoredUrl) && isSafeLink(url);
       const label = span.label !== "" ? span.label! : span.image ? url : "";
-      if (label === "") push(match[0], {});
+      const now = safe ? (linkLabels?.(url) ?? null) : null;
+      // Pushed raw: the replacement is plain text, never read as Markdown. A link that can
+      // open nothing is no link.
+      if (now === UNREACHABLE_LINK || now === GONE_LINK) pushRaw(now, { fg: palette.dim });
+      else if (now !== null) pushRaw(now, { fg: palette.accent, underline: true, link: url });
+      else if (label === "") push(match[0], {});
       // An image with no alt text shows its address itself: plain, not reparsed.
       else if (safe && span.label === "") linked(label, url);
       else if (safe) pushInline(label, { fg: palette.accent, underline: true, link: url });
@@ -832,4 +854,60 @@ function alertColor(title: string, palette: Palette): RGBA {
     default:
       return palette.accent;
   }
+}
+
+/** Layout rather than text: whitespace, and the lines of tables and quote bars. */
+export const LAYOUT = /[\s\u2500-\u257f]/;
+
+/**
+ * `lines` with the `nth` occurrence of `needle` (text without its layout, matched across line
+ * breaks) drawn on `bg`, and the first line it is on; null when it is not there.
+ */
+export function highlightLines(
+  lines: ReadonlyArray<StyledText>,
+  needle: string,
+  nth: number,
+  bg: RGBA,
+): { readonly lines: ReadonlyArray<StyledText>; readonly first: number } | null {
+  let drawn = "";
+  // Where each code unit of `drawn` is.
+  const places: Array<{ line: number; part: number; at: number }> = [];
+  lines.forEach((text, line) =>
+    text.chunks.forEach((part, index) => {
+      for (let at = 0; at < part.text.length; at += 1) {
+        if (LAYOUT.test(part.text[at]!)) continue;
+        drawn += part.text[at];
+        places.push({ line, part: index, at });
+      }
+    }),
+  );
+  let start = drawn.indexOf(needle);
+  for (let i = 0; i < nth && start >= 0; i += 1) start = drawn.indexOf(needle, start + 1);
+  if (needle === "" || start < 0) return null;
+  const from = places[start]!;
+  const to = places[start + needle.length - 1]!;
+  const out = lines.map((text, line) => {
+    if (line < from.line || line > to.line) return text;
+    const chunks = text.chunks.flatMap((part, index) => {
+      const cells = part.text.length;
+      const before = line === from.line && index < from.part;
+      const after = line === to.line && index > to.part;
+      if (before || after) return [part];
+      const head = line === from.line && index === from.part ? from.at : 0;
+      const tail = line === to.line && index === to.part ? to.at + 1 : cells;
+      return [
+        { ...part, text: part.text.slice(0, head) },
+        // Underlined too: a theme's selection colour can be its background.
+        {
+          ...part,
+          text: part.text.slice(head, tail),
+          bg,
+          attributes: (part.attributes ?? 0) | TextAttributes.UNDERLINE,
+        },
+        { ...part, text: part.text.slice(tail) },
+      ].filter((piece) => piece.text !== "");
+    });
+    return { chunks };
+  });
+  return { lines: out, first: from.line };
 }

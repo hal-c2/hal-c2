@@ -58,6 +58,7 @@ mise run mobile                 # the window; pairs with the running MC the firs
 mise run mobile:check      # compile every phone QML file; fails when one does not
 mise run mobile:render     # .hal-c2/mobile.png without a window
 mise run mobile:render -- --size 412x915 --home-dir <dir>
+mise run mobile:audit      # Ljós's design audit, by a phone's rules, at each place in audit/places
 ```
 
 The phone pairs itself: no host and no MC of its own.

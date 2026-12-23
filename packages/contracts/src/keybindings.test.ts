@@ -89,6 +89,12 @@ it.effect("parses keybinding rules", () =>
     });
     assert.strictEqual(parsedThemeEditor.command, "themeEditor.toggle");
 
+    const parsedLayoutBack = yield* decode(KeybindingRule, {
+      key: "mod+alt+shift+b",
+      command: "shellLayout.back",
+    });
+    assert.strictEqual(parsedLayoutBack.command, "shellLayout.back");
+
     const parsedLocal = yield* decode(KeybindingRule, {
       key: "mod+shift+n",
       command: "chat.newLocal",

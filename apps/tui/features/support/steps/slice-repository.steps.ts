@@ -270,12 +270,12 @@ step("each provider is listed with whether it is installed and signed in", async
     { label: "GitHub", description: "installed 2.60.0 · signed in as sam" },
     {
       label: "GitLab",
-      description: "not installed: Install the GitLab CLI (glab) · sign-in unknown",
+      description: "unavailable: Install the GitLab CLI (glab) · sign-in unknown",
     },
   ]);
   const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
   expect(rows).toContain("installed 2.60.0 · signed in as sam");
-  expect(rows).toContain("not installed");
+  expect(rows).toContain("unavailable: Install the GitLab CLI");
 });
 
 step("the repository has no remote and a source provider is signed in", async (ctx: World) => {

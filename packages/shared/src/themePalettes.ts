@@ -250,7 +250,7 @@ export const HAL_C2_DARK_THEME_COLORS: StandardThemeColors = {
   secondaryForeground: "#f2f3f5",
   muted: "#1c1f24",
   mutedForeground: "#8b919e",
-  placeholder: "#6e7480",
+  placeholder: "#808693",
   secondaryLabel: "#b8bdc7",
   iconMuted: "#8b919e",
   error: "#f87171",

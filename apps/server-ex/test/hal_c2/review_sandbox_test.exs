@@ -34,6 +34,8 @@ defmodule HalC2.ReviewSandboxTest do
         "hal-c2-review-sandbox-test-#{System.unique_integer([:positive])}"
       )
 
+    # Where it leads, as the sandbox's mounts name it.
+    tmp = Paths.real(tmp)
     checkout = Path.join(tmp, "checkout")
     clone = Path.join(tmp, "clone.git")
     File.mkdir_p!(checkout)
@@ -198,6 +200,8 @@ defmodule HalC2.ReviewSandboxTest do
             {"XDG_RUNTIME_DIR", "/run/user/1"},
             {"LC_ALL", "C.UTF-8"},
             {"MISE_DATA_DIR", "/opt/mise"},
+            {"MISE_CONFIG_DIR", "/opt/mise-config"},
+            {"MISE_STATE_DIR", "/opt/mise-state"},
             {"MISE_GITHUB_TOKEN", "mise-secret"},
             {"NIX_ACCESS_TOKENS", "github.com=nix-secret"}
           ] do
@@ -227,6 +231,9 @@ defmodule HalC2.ReviewSandboxTest do
       assert launched["XDG_RUNTIME_DIR"] == ""
       # A runtime's own folder passes, a token under the same prefix does not.
       assert launched["MISE_GITHUB_TOKEN"] == ""
+      # Nor do the folders of mise's `[env]` and trust records.
+      assert launched["MISE_CONFIG_DIR"] == ""
+      assert launched["MISE_STATE_DIR"] == ""
       assert launched["NIX_ACCESS_TOKENS"] == ""
       refute Map.has_key?(launched, "LC_ALL")
       refute Map.has_key?(launched, "MISE_DATA_DIR")
@@ -269,6 +276,8 @@ defmodule HalC2.ReviewSandboxTest do
     end
 
     test "a review hides the MC's folders that sit outside the home folder", %{tmp: tmp} do
+      # A sandbox binds a folder where it leads, and TMPDIR may lead through a symlink.
+      tmp = Paths.real(tmp)
       thread_id = "review-hidden-#{System.unique_integer([:positive])}"
       on_exit(fn -> Proxy.close_thread(thread_id) end)
 
@@ -463,9 +472,29 @@ defmodule HalC2.ReviewSandboxTest do
              }) == nil
     end
 
-    test "Paths.readable_for_review/0 omits git config, providers, and attachments" do
-      paths = Paths.readable_for_review()
+    test "Paths.real/1 follows the links a link's target leads through", %{tmp: tmp} do
+      tmp = Paths.real(tmp)
+      File.mkdir_p!(Path.join(tmp, "a/checkout"))
+      File.ln_s!(Path.join(tmp, "a"), Path.join(tmp, "b"))
+      File.ln_s!(Path.join(tmp, "b/checkout"), Path.join(tmp, "c"))
+      assert Paths.real(Path.join(tmp, "c/tool")) == Path.join(tmp, "a/checkout/tool")
+
+      # One that leads back into itself ends.
+      File.ln_s!("loop/loop", Path.join(tmp, "loop"))
+      assert Paths.real(Path.join(tmp, "loop")) =~ "loop"
+    end
+
+    test "Paths.readable_for_review/0 omits mise's and git's config, providers, and attachments",
+         %{tmp: tmp} do
+      HalC2.Test.Env.put_system("HOME", tmp)
       home = HalC2.Paths.user_home()
+
+      for dir <- ~w(.config/mise .config/git .local/share/mise),
+          do: File.mkdir_p!(Path.join(home, dir))
+
+      paths = Paths.readable_for_review()
+      assert Path.join(home, ".local/share/mise") in paths
+      refute Path.join(home, ".config/mise") in paths
       refute Path.join(home, ".gitconfig") in paths
       refute Path.join(home, ".config/git") in paths
       refute HalC2.Attachments.dir() in paths

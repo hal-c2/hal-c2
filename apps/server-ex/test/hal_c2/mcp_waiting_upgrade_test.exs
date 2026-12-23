@@ -1,7 +1,7 @@
 defmodule HalC2.McpWaitingUpgradeTest do
   @moduledoc """
-  Verifies that long-lived MCP waits (`delegate_task` with `mode: "wait"` and
-  `hal_c2_thread_wait`) hold zero frames of `HalC2.Web.Entry`, `HalC2.Web.Router`,
+  Verifies that long-lived MCP waits (`delegate_task` with `mode: "wait"`,
+  `hal_c2_thread_wait` and `hal_c2_project_clone`) hold zero frames of `HalC2.Web.Entry`, `HalC2.Web.Router`,
   `HalC2.Mcp`, `HalC2.Mcp.Tools`, or `HalC2.Orchestration.Delegation` while waiting,
   so two consecutive code reloads can `soft_purge` every module without touching
   the in-flight HTTP request or direct caller.
@@ -13,6 +13,7 @@ defmodule HalC2.McpWaitingUpgradeTest do
   alias HalC2.Flows.Run
   alias HalC2.Orchestration.Delegation
   alias HalC2.Streams
+  alias HalC2.Test.CloneGate
   alias HalC2.Test.PeerEnv
 
   @moduletag :tmp_dir
@@ -190,6 +191,40 @@ defmodule HalC2.McpWaitingUpgradeTest do
     assert answer["status"] == "completed"
     assert answer["timedOut"] == false
     refute MapSet.member?(stream_subscribers(target), conn_pid)
+  end
+
+  test "POST /mcp hal_c2_project_clone survives two reloads and soft_purges what serves it",
+       %{url: url, work: work, tmp_dir: dir} do
+    on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+    port = CloneGate.listen()
+    bare = CloneGate.repo(dir, %{"README.md" => "hi\n"})
+    dest = Path.join(dir, "checkout")
+    caller = "thread-caller-#{System.unique_integer([:positive])}"
+    seed_thread(caller, work, "running")
+    %{authorization: auth} = HalC2.Mcp.server(caller, "codex")
+
+    request =
+      Task.async(fn ->
+        post_mcp(url, auth, %{
+          "jsonrpc" => "2.0",
+          "id" => 4,
+          "method" => "tools/call",
+          "params" => %{
+            "name" => "hal_c2_project_clone",
+            "arguments" => %{
+              "remoteUrl" => CloneGate.transport_url(port, "clone", bare),
+              "destinationPath" => dest
+            }
+          }
+        })
+      end)
+
+    gate = CloneGate.await("clone")
+    assert_two_reloads([HalC2.Mcp.Tools.Projects | @modules], nil, fn -> :ok end)
+    CloneGate.release(gate, "ok")
+
+    {200, _headers, body} = Task.await(request, @wait)
+    assert %{"cwd" => ^dest} = JSON.decode!(body)["result"]["structuredContent"]
   end
 
   test "direct Delegation.wait/3 survives two reloads and soft_purges Delegation",

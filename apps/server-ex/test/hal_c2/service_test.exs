@@ -2,6 +2,8 @@ defmodule HalC2.ServiceTest do
   # The service manager is chosen through the app env.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.Service
   alias HalC2.Test.Storage
   alias HalC2.Test.SystemdUnit
@@ -16,6 +18,8 @@ defmodule HalC2.ServiceTest do
     env =
       [
         home: Path.join(dir, "mc"),
+        # Tests that start an MC leave the port it took behind.
+        port: 3790,
         service_platform: {:unix, :linux},
         service_user_home: Path.join(dir, "user"),
         systemctl_command: Path.join(bin, "systemctl"),
@@ -146,6 +150,85 @@ defmodule HalC2.ServiceTest do
     assert %{"current" => true, "problems" => []} = Service.status()
   end
 
+  # hal-c2#3733: `status` finds a service from before the rename, and `restart` said none was
+  # installed.
+  describe "a service from before the rename" do
+    for {platform, dir, unit} <- [
+          {:linux, ".config/systemd/user", "t3code.service"},
+          {:darwin, "Library/LaunchAgents", "com.t3tools.t3code.service"},
+          {:darwin, "Library/LaunchAgents", "io.github.halc2.halc2.service"}
+        ] do
+      test "is named by restart, which leaves it alone, on #{platform}: #{unit}",
+           %{log: log, tmp_dir: tmp} do
+        path = older_unit(unquote(platform), unquote(dir), unquote(unit), log, tmp)
+
+        assert Service.status()["unitPath"] == path
+        assert {:error, message} = Service.command(["restart"])
+
+        assert message ==
+                 "The background service installed here, #{unquote(unit)} (#{path}), is from T3 Code " <>
+                   "or an earlier HAL-C2, so it was left alone. Run `hal-c2-mc install` to replace it."
+
+        assert Service.restart() == {:error, message}
+        assert Storage.service_calls(log) == []
+        assert File.read!(path) == "ExecStart=/usr/bin/t3 serve\n"
+
+        # Replacing it is what makes the next restart one of this MC's.
+        assert {:ok, "Background service updated." <> _} = Service.command(["install"])
+        refute File.exists?(path)
+        assert {:ok, "Background service restarted."} = Service.command(["restart"])
+      end
+    end
+
+    test "is replaced for the home the restart was given", %{log: log, tmp_dir: tmp} do
+      older_unit(:linux, ".config/systemd/user", "t3code.service", log, tmp)
+      home = Path.join(tmp, "a home")
+
+      assert {:error, message} = Service.command(["restart", "--home-dir", home])
+      assert message =~ "Run `hal-c2-mc install --home-dir '#{home}'` to replace it."
+    end
+
+    # systemd answers for each unit by its name.
+    test "is asked about by its own name in status", %{log: log, tmp_dir: tmp} do
+      older_unit(:linux, ".config/systemd/user", "t3code.service", log, tmp)
+      systemctl = Path.join(tmp, "systemctl-by-unit")
+
+      File.write!(systemctl, """
+      #!/bin/sh
+      case "$2 $3" in
+        "show-environment ") exit 0 ;;
+        "is-enabled t3code.service") echo enabled; exit 0 ;;
+        "is-active t3code.service") [ -f #{Path.join(tmp, "down")} ] || { echo active; exit 0; } ;;
+      esac
+      echo inactive; exit 3
+      """)
+
+      File.chmod!(systemctl, 0o755)
+      Application.put_env(:hal_c2, :systemctl_command, systemctl)
+      Storage.service_state(log, "linger", true)
+
+      assert %{"installed" => true, "current" => false, "problems" => []} = Service.status()
+
+      File.touch!(Path.join(tmp, "down"))
+      assert %{"problems" => ["service-stopped"]} = status = Service.status()
+      assert Service.format_status(status) =~ "`systemctl --user status t3code.service`"
+    end
+  end
+
+  # A unit this MC did not write, running under the service manager of `platform`.
+  defp older_unit(platform, dir, unit, log, tmp) do
+    Application.put_env(:hal_c2, :service_platform, {:unix, platform})
+    Application.put_env(:hal_c2, :launchctl_command, Path.join([tmp, "bin", "launchctl"]))
+    on_exit(fn -> Application.delete_env(:hal_c2, :launchctl_command) end)
+    Storage.service_state(log, if(platform == :darwin, do: "loaded", else: "active"), true)
+
+    file = if platform == :darwin, do: unit <> ".plist", else: unit
+    path = Path.join([tmp, "user", dir, file])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "ExecStart=/usr/bin/t3 serve\n")
+    path
+  end
+
   test "a start clears restart-pending only on the version it names or a later one" do
     pending = fn -> "restart-pending" in Service.status()["problems"] end
     {:ok, _} = Service.install()
@@ -187,6 +270,16 @@ defmodule HalC2.ServiceTest do
     refute File.read!(path) =~ "HAL_C2_MC_HOST"
   end
 
+  test "the port others can reach is the one service.env gives the service" do
+    {:ok, _} = Service.install(nil, lan: true)
+    assert Service.format_status(Service.status()) =~ "can reach port 3790."
+
+    file = HalC2.Service.Env.path(Application.get_env(:hal_c2, :home))
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "HAL_C2_MC_PORT=3800\n")
+    assert Service.format_status(Service.status()) =~ "can reach port 3800."
+  end
+
   # Upstream #36359: a unit systemd stopped restarting starts again once repaired.
   test "a restart starts a unit systemd throttled", %{log: log} do
     {:ok, _} = Service.install()
@@ -197,8 +290,208 @@ defmodule HalC2.ServiceTest do
     assert Service.status()["problems"] == []
   end
 
-  test "only install takes --lan and --no-start" do
-    for verb <- ~w(status restart uninstall), flag <- ~w(--lan --no-start) do
+  describe "an install over a newer version" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        :persistent_term.erase({HalC2.Upgrade, :version})
+        System.delete_env("RELEASE_ROOT")
+      end)
+
+      version("1.4.0")
+      {:ok, _} = Service.install()
+      version("1.3.0")
+      %{root: Path.join(dir, "release")}
+    end
+
+    test "is refused with the command that allows it, flags and home kept", %{tmp_dir: dir} do
+      home = Path.join(dir, "flagged")
+      Application.put_env(:hal_c2, :home, {:mc, home})
+      version("1.4.0")
+      {:ok, _} = Service.command(["install", "--home-dir", home])
+      version("1.3.0")
+
+      assert {:error, message} =
+               Service.command(["install", "--lan", "--no-start", "--home-dir", home])
+
+      assert message =~
+               "`hal-c2-mc install --home-dir #{home} --lan --no-start --allow-downgrade`"
+    end
+
+    # hal-c2#3734: the single-file MC only unpacks beside what is there (`HalC2.SingleFileTest`).
+    test "leaves the release as it was until it is allowed", %{root: root} do
+      release(root, "1.4.0", ["1.3.0", "1.4.0"])
+      before = files(root)
+
+      assert {:error, _} = Service.install()
+      assert files(root) == before
+
+      assert {:ok, _} = Service.install(nil, allow_downgrade: true)
+      assert File.read!(Path.join(root, "releases/start_erl.data")) == "16.0 1.3.0\n"
+      assert File.read!(Path.join(root, "bin/hal-c2-service")) == "1.3.0"
+      # The same file, run again, starts what the MC moves to from here.
+      assert File.exists?(Path.join(root, "releases/1.3.0.installed"))
+    end
+
+    test "is not half done when the launchers cannot go in", %{root: root} do
+      release(root, "1.4.0", ["1.3.0", "1.4.0"])
+      # A directory where a new launcher goes, which stops root too.
+      File.mkdir!(Path.join(root, "bin/hal-c2-service.new"))
+      before = files(root)
+
+      assert {:error, "1.3.0 was not installed: " <> _} =
+               Service.install(nil, allow_downgrade: true)
+
+      assert files(root) == before
+    end
+
+    # The release has moved by then, so "was not installed" would be false.
+    for {what, path} <- [
+          {"its own marker", "releases/1.3.0.installed"},
+          {"a newer version's marker", "releases/1.4.0.installed"},
+          {"a launcher", "bin/hal-c2-service"}
+        ] do
+      test "is done, with a warning, when #{what} cannot be put right after it", %{root: root} do
+        release(root, "1.4.0", ["1.3.0", "1.4.0"])
+        # A directory in the file's place, which stops root too.
+        path = Path.join(root, unquote(path))
+        File.rm_rf!(path)
+        File.mkdir_p!(path)
+
+        log =
+          capture_log(fn ->
+            assert {:ok, _} = Service.install(nil, allow_downgrade: true)
+          end)
+
+        assert log =~ "1.3.0 starts from now on, but not all is in place: "
+        assert File.read!(Path.join(root, "releases/start_erl.data")) == "16.0 1.3.0\n"
+      end
+    end
+
+    # Else the newer file's `install` would repair the older version, and say it installed.
+    test "lets the single file of the newer version move the MC back up", %{root: root} do
+      release(root, "1.4.0", ["1.2.0", "1.3.0", "1.4.0"])
+      for v <- ["1.2.0", "1.4.0"], do: File.write!(Path.join(root, "releases/#{v}.installed"), "")
+
+      assert {:ok, _} = Service.install(nil, allow_downgrade: true)
+      markers = root |> Path.join("releases/*.installed") |> Path.wildcard()
+      assert Enum.map(markers, &Path.basename/1) == ["1.2.0.installed", "1.3.0.installed"]
+    end
+
+    test "is refused for an update that is pending without touching the release",
+         %{root: root} do
+      release(root, "9.9.9", ["1.3.0", "1.4.0", "9.9.9"])
+      before = files(root)
+      outcome = Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+      File.mkdir_p!(Path.dirname(outcome))
+      File.write!(outcome, ~s({"status":"restarting","targetVersion":"9.9.9"}))
+
+      assert {:error, "A remote update to 9.9.9 is still pending" <> _} =
+               Service.install(nil, allow_downgrade: true)
+
+      assert files(root) == before
+    end
+
+    # The next start would run another version than the one the install speaks of.
+    for broken <- [:missing, :empty, :unwritable] do
+      test "says so when the release cannot start on it: start_erl.data #{broken}",
+           %{root: root, log: log} do
+        release(root, "1.4.0", ["1.3.0", "1.4.0"])
+        reason = break(unquote(broken), Path.join(root, "releases/start_erl.data"))
+        calls = Storage.service_calls(log)
+
+        assert {:error, message} = Service.install(nil, allow_downgrade: true)
+        assert message == "1.3.0 was not installed: #{reason}"
+        assert Storage.service_calls(log) == calls
+        refute File.exists?(Path.join(root, "releases/1.3.0.installed"))
+      end
+    end
+
+    test "goes ahead once the service ran the older version, or is removed" do
+      # A rollback: the service came up on 1.3.0.
+      Service.started("1.3.0")
+      assert {:ok, _} = Service.install()
+
+      Service.started("1.4.0")
+      assert {:error, _} = Service.install()
+      :ok = Service.uninstall()
+      assert {:ok, _} = Service.install()
+    end
+
+    test "is not refused for a home the service does not serve", %{tmp_dir: dir} do
+      other = Path.join(dir, "other")
+      Application.put_env(:hal_c2, :home, {:mc, other})
+      assert {:ok, _} = Service.install({:mc, other})
+    end
+  end
+
+  # An update nobody will finish must not stand in the way of the repair.
+  test "an install over an update a stopped service never finished goes ahead", %{log: log} do
+    {:ok, _} = Service.install()
+    outcome = Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+    File.mkdir_p!(Path.dirname(outcome))
+    File.write!(outcome, ~s({"status":"restarting","targetVersion":"9.9.9"}))
+
+    assert {:error, "A remote update to 9.9.9 is still pending" <> _} = Service.install()
+    Storage.service_state(log, "active", false)
+    assert {:ok, _} = Service.install()
+  end
+
+  # Breaks the file at `start`; what the install says of it.
+  defp break(:missing, start) do
+    File.rm!(start)
+    "could not read file #{inspect(start)}: no such file or directory"
+  end
+
+  defp break(:empty, start) do
+    File.write!(start, "")
+    "#{start} is empty"
+  end
+
+  # A directory where the new file goes, which stops root too.
+  defp break(:unwritable, start) do
+    File.mkdir!(start <> ".new")
+    "could not write to file #{inspect(start <> ".new")}: illegal operation on a directory"
+  end
+
+  test "a service from before it kept its version runs the version before this one" do
+    on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :version}) end)
+    version("1.4.0")
+    {:ok, _} = Service.install()
+
+    assert {:ok, %{"stillRunning" => "as it was before"}} = Service.install(nil, start: false)
+    File.rm!(Path.join(HalC2.Paths.state_dir(), ".service-version"))
+
+    assert {:ok, %{"stillRunning" => "the version before 1.4.0"}} =
+             Service.install(nil, start: false)
+  end
+
+  defp version(version), do: HalC2.PersistentTerm.put({HalC2.Upgrade, :version}, version)
+
+  # A release root on `start` with `versions` unpacked in it by their single files, each
+  # keeping its launchers, as this MC's own.
+  defp release(root, start, versions) do
+    for version <- versions do
+      bin = Path.join([root, "releases", version, "bin"])
+      File.mkdir_p!(bin)
+      File.write!(Path.join(bin, "hal-c2-service"), version)
+    end
+
+    File.mkdir_p!(Path.join(root, "bin"))
+    File.write!(Path.join(root, "bin/hal-c2-service"), start)
+    File.write!(Path.join(root, "releases/start_erl.data"), "16.0 #{start}\n")
+    System.put_env("RELEASE_ROOT", root)
+  end
+
+  defp files(root) do
+    for path <- Path.wildcard(Path.join(root, "**")),
+        File.regular?(path),
+        into: %{},
+        do: {path, File.read!(path)}
+  end
+
+  test "only install takes --lan, --no-start and --allow-downgrade" do
+    for verb <- ~w(status restart uninstall),
+        flag <- ~w(--lan --no-start --allow-downgrade) do
       assert {:error, "usage: " <> _} = Service.command([verb, flag])
     end
 
@@ -391,6 +684,7 @@ defmodule HalC2.ServiceTest do
         "installed" => true,
         "current" => false,
         "problems" => ["service-disabled", "service-stopped"],
+        "localNetwork" => false,
         "unitPath" => "unit",
         "logPath" => "log"
       }

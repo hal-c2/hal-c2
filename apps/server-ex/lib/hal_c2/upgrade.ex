@@ -336,22 +336,31 @@ defmodule HalC2.Upgrade do
   end
 
   # Whether the update this boot comes from asked the turns it cut off to continue.
+  defp pending_continue?, do: (restarting() || %{})[@continue] == true
+
+  # The outcome of an update whose restart has not said how it went yet, or nil.
   # The outcome file under the MC's own data directory.
   # sobelow_skip ["Traversal.FileModule"]
-  defp pending_continue? do
+  defp restarting do
     with {:ok, text} <- File.read(outcome_path()),
          {:ok, %{"status" => "restarting"} = pending} <- JSON.decode(text) do
-      pending[@continue] == true
+      pending
     else
-      _ -> false
+      _ -> nil
     end
   end
+
+  @doc """
+  The version an update is moving this home's MC to, until the MC says how that went;
+  nil when none is. Read from the home's files, so a command beside the MC can ask.
+  """
+  def restarting_into, do: (restarting() || %{})["targetVersion"]
 
   # A restart for an update ends here: the version that booted says how it went.
   @impl true
   def handle_continue(:outcome, state) do
     # A version installed while the service ran (`hal-c2 update`, answered no) runs now.
-    if HalC2.Service.wrapped?(), do: HalC2.Service.started(version())
+    if HalC2.Service.managed?(), do: HalC2.Service.started(version())
 
     with {:ok, text} <- File.read(outcome_path()),
          {:ok, %{"status" => "restarting"} = pending} <- JSON.decode(text) do
@@ -603,6 +612,7 @@ defmodule HalC2.Upgrade do
   # This MC runs `target`'s code now.
   defp moved(target, outcome, status) do
     HalC2.PersistentTerm.put({__MODULE__, :version}, target)
+    if HalC2.Service.managed?(), do: HalC2.Service.started(target)
     HalC2.Cluster.version_changed()
     HalC2.Shell.announce()
     record(Map.merge(outcome, status))
@@ -759,25 +769,97 @@ defmodule HalC2.Upgrade do
 
   # The launchers of a bundle this MC checked, into its own release root.
   # sobelow_skip ["Traversal.FileModule"]
-  defp copy_bin(bundle, root) do
-    for file <- Path.wildcard(Path.join([bundle, "bin", "*"])) do
-      target = Path.join([root, "bin", Path.basename(file)])
-      File.mkdir_p!(Path.dirname(target))
-      File.cp!(file, target <> ".new")
-      File.rename!(target <> ".new", target)
-    end
+  # `commit` runs once they are all beside the ones they replace; when it or a copy fails,
+  # the ones there stay.
+  defp copy_bin(bundle, root, commit \\ fn -> :ok end) do
+    bin = Path.join(root, "bin")
 
-    :ok
-  rescue
-    error -> {:error, Exception.message(error)}
+    files =
+      for file <- Path.wildcard(Path.join([bundle, "bin", "*"])),
+          do: {file, Path.join(bin, Path.basename(file))}
+
+    try do
+      File.mkdir_p!(bin)
+      for {file, target} <- files, do: File.cp!(file, target <> ".new")
+      commit.()
+      for {_file, target} <- files, do: File.rename!(target <> ".new", target)
+      :ok
+    rescue
+      error ->
+        for {_file, target} <- files, do: File.rm(target <> ".new")
+        {:error, Exception.message(error)}
+    end
   end
 
   defp set_start_version(root, target) do
     path = start_data(root)
-    [erts | _] = path |> File.read!() |> String.split()
-    erts = (manifest_of(root, target) || %{})["erts"] || erts
+
+    erts =
+      case path |> File.read!() |> String.split() do
+        [erts | _] -> (manifest_of(root, target) || %{})["erts"] || erts
+        [] -> raise "#{path} is empty"
+      end
+
     File.write!(path <> ".new", "#{erts} #{target}\n")
     File.rename!(path <> ".new", path)
+  end
+
+  @doc """
+  Makes this version the one the release starts, with its own launchers, for a service
+  install that goes ahead. A single-file MC (`rel/hal-c2-mc.sh`) runs `install` as its own
+  version beside the one that starts, and keeps its launchers in `releases/<version>/bin`;
+  one cut off here has its launchers put right by the next run of any single file. The files
+  of newer versions count as never started again, so one of them moves the MC back up.
+  Nothing to do for a version that came another way. `{:error, reason}` when the next start
+  would still run another version; what else could not be put right is only a warning.
+  """
+  # Paths under the MC's own release root, for the version its own files name.
+  # sobelow_skip ["Traversal.FileModule"]
+  def take_start do
+    root = release_root()
+    release = root && Path.join([root, "releases", version()])
+
+    if release && File.dir?(Path.join(release, "bin")) do
+      with {:error, reason} <- take_start(root, release) do
+        if starts?(root, version()),
+          do:
+            Logger.warning("#{version()} starts from now on, but not all is in place: #{reason}"),
+          else: {:error, reason}
+      end
+    else
+      :ok
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp take_start(root, release) do
+    with :ok <- copy_bin(release, root, fn -> set_start_version(root, version()) end) do
+      File.write!(release <> ".installed", "")
+
+      for marker <- Path.wildcard(Path.join([root, "releases", "*.installed"])),
+          newer?(Path.basename(marker, ".installed"), version()),
+          do: File.rm!(marker)
+
+      :ok
+    end
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  # A fixed file under the MC's own release root.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp starts?(root, version) do
+    case File.read(start_data(root)) do
+      {:ok, text} -> match?([_erts, ^version], String.split(text))
+      {:error, _} -> false
+    end
+  end
+
+  defp newer?(version, than) do
+    with {:ok, version} <- Version.parse(version),
+         {:ok, than} <- Version.parse(than),
+         do: Version.compare(version, than) == :gt,
+         else: (_ -> false)
   end
 
   defp start_data(root), do: Path.join([root, "releases", "start_erl.data"])

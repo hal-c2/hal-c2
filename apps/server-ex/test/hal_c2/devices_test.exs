@@ -427,6 +427,447 @@ defmodule HalC2.DevicesTest do
     assert {%{"echo" => %{"tap" => [10, 20]}}, _} = HalC2.Test.WsClient.recv(client, 5_000)
   end
 
+  describe "the agent's hold on a device" do
+    setup :two_emulators
+
+    test "ends when its thread closes the device, which another thread can then use" do
+      claim("t1", "emulator-1")
+      assert {output, 1} = drive("t2", "emulator-1")
+      assert output =~ "in use"
+
+      assert {:ok, nil} = HalC2.Devices.close(%{"threadId" => "t1"})
+      assert HalC2.Devices.state()["sessions"] == []
+      assert {_, 0} = drive("t2", "emulator-1")
+    end
+
+    test "that cannot be released keeps only that device in the thread, to close again" do
+      claim("t1", "emulator-1")
+      claim("t1", "emulator-2")
+      agent("/fake/config", %{"failRelease" => ["emulator-1"], "releaseError" => "stuck"})
+
+      assert {:error, error} = HalC2.Devices.close(%{"threadId" => "t1", "shutdown" => true})
+
+      assert %{
+               "_tag" => "DeviceOperationError",
+               "operation" => "close",
+               "cause" => "stuck",
+               "message" => "Device emulator-1 could not be released" <> _
+             } = error
+
+      assert [%{"deviceId" => "emulator-1"}] = HalC2.Devices.state()["sessions"]
+      # The device still held is not powered off either; the one let go is.
+      assert booted() == ["emulator-1"]
+
+      agent("/fake/config", %{"failRelease" => []})
+      assert {:ok, nil} = HalC2.Devices.close(%{"threadId" => "t1"})
+      assert HalC2.Devices.state()["sessions"] == []
+    end
+
+    test "ends with its thread, whose other devices a stuck one does not keep" do
+      claim("t1", "emulator-1")
+      claim("t1", "emulator-2")
+      claim("t2", "emulator-2", 1)
+      agent("/fake/config", %{"failRelease" => ["emulator-1"]})
+
+      assert {:error, %{"operation" => "close"}} = HalC2.Devices.release_thread("t1")
+
+      assert [%{"threadId" => "t1", "deviceId" => "emulator-1"}, %{"threadId" => "t2"}] =
+               Enum.sort_by(HalC2.Devices.state()["sessions"], & &1["threadId"])
+
+      assert {_, 0} = drive("t2", "emulator-2")
+      assert booted() == ["emulator-1", "emulator-2"]
+    end
+
+    test "ends when its thread is archived or deleted, though its terminals' clean-up fails" do
+      start_threads()
+
+      Application.put_env(
+        :hal_c2,
+        :effects_hook,
+        {__MODULE__, :fail_effect, ["terminal.cleanup"]}
+      )
+
+      for {thread, id, change} <- [
+            {"t1", "emulator-1", "archive"},
+            {"t2", "emulator-2", "delete"}
+          ] do
+        {:ok, _} = thread_command("create", thread, %{"projectId" => "p", "title" => thread})
+        claim(thread, id)
+        {:ok, _} = thread_command(change, thread)
+        :ok = HalC2.Orchestration.Effects.drain(thread)
+        assert failed_effects(thread) == ["terminal.cleanup"]
+      end
+
+      assert HalC2.Devices.state()["sessions"] == []
+      assert agent("/fake/sessions", nil) == %{}
+      assert booted() == ["emulator-1", "emulator-2"]
+    end
+
+    test "that cannot end with its thread leaves the thread's other clean-up to run" do
+      start_threads()
+      {:ok, _} = thread_command("create", "t1", %{"projectId" => "p", "title" => "t1"})
+      claim("t1", "emulator-1")
+      agent("/fake/config", %{"failRelease" => ["emulator-1"]})
+      {:ok, _} = thread_command("archive", "t1")
+      :ok = HalC2.Orchestration.Effects.drain("t1")
+
+      assert failed_effects("t1") == ["device.cleanup"]
+      assert [%{"deviceId" => "emulator-1"}] = HalC2.Devices.state()["sessions"]
+    end
+
+    test "outlives an archive that was undone when the device was opened since" do
+      claim("t1", "emulator-1")
+      [%{"openedAt" => at}] = HalC2.Devices.state()["sessions"]
+
+      before = at |> DateTime.from_iso8601() |> elem(1) |> DateTime.add(-1, :millisecond)
+      assert {:ok, nil} = HalC2.Devices.release_thread("t1", DateTime.to_iso8601(before))
+      assert [_] = HalC2.Devices.state()["sessions"]
+
+      assert {:ok, nil} = HalC2.Devices.release_thread("t1", at)
+      assert HalC2.Devices.state()["sessions"] == []
+    end
+
+    test "is gone with a daemon that exited, so the device closes" do
+      claim("t1", "emulator-1")
+      agent("/fake/exit", %{})
+
+      assert {:ok, nil} = HalC2.Devices.close(%{"threadId" => "t1"})
+      assert HalC2.Devices.state()["sessions"] == []
+    end
+
+    test "moves to a new daemon when the last one exited, and stays with a healthy one" do
+      claim("t1", "emulator-1")
+      exited = daemon()
+      agent("/fake/exit", %{})
+
+      claim("t1", "emulator-1")
+      started = daemon()
+      assert started != exited
+      assert Map.values(agent("/fake/sessions", nil)) == ["emulator-1"]
+
+      claim("t1", "emulator-1")
+      assert daemon() == started
+    end
+
+    # A daemon on a busy computer: replacing it would end every thread's hold.
+    test "stays with a daemon that is slow to say it is healthy" do
+      claim("t1", "emulator-1")
+      started = daemon()
+      agent("/fake/config", %{"hangHealth" => true})
+
+      claim("t2", "emulator-2")
+      assert daemon() == started
+
+      assert agent("/fake/sessions", nil) |> Map.values() |> Enum.sort() ==
+               ["emulator-1", "emulator-2"]
+    end
+
+    test "is gone with a daemon that exits as it is asked to release" do
+      claim("t1", "emulator-1")
+      agent("/fake/config", %{"exitOnRelease" => true})
+
+      assert {:ok, nil} = HalC2.Devices.close(%{"threadId" => "t1"})
+      assert HalC2.Devices.state()["sessions"] == []
+    end
+
+    test "ends for every thread before the device powers off" do
+      claim("t1", "emulator-1")
+
+      assert {:ok, nil} =
+               HalC2.Devices.shutdown(%{"deviceId" => "emulator-1", "platform" => "android"})
+
+      assert HalC2.Devices.state()["sessions"] == []
+      assert agent("/fake/sessions", nil) == %{}
+    end
+
+    # An MC that crashed leaves its daemon running, holding devices for sessions no
+    # thread lists any more.
+    test "left by an MC that crashed ends as the next one starts agent-device" do
+      claim("t1", "emulator-1")
+      killed = Process.monitor(HalC2.Devices)
+      Process.exit(Process.whereis(HalC2.Devices), :kill)
+      assert_receive {:DOWN, ^killed, :process, _, _}
+      {:ok, _} = wait_for_devices()
+
+      assert {:ok, %{"hostStatus" => "ready"}} = HalC2.Devices.list(%{})
+      assert {_, 0} = drive("t2", "emulator-1")
+    end
+  end
+
+  describe "an Android permission that stands for several" do
+    setup :enabled
+
+    test "is granted when one of them applies, and fails with the first error when none does",
+         %{tmp_dir: dir} do
+      log =
+        adb(dir, """
+          "shell pm grant shop android.permission.READ_EXTERNAL_STORAGE") exit 0 ;;
+          "shell pm "*) echo "Unknown permission: $5" >&2; exit 255 ;;
+        """)
+
+      grant =
+        &action(%{
+          "type" => "setPermission",
+          "decision" => "grant",
+          "permission" => &1,
+          "appId" => &2
+        })
+
+      assert {:ok, %{"settings" => _}} = grant.("photos", "shop")
+
+      assert {:error, %{"operation" => "permission", "exitCode" => 255, "cause" => cause}} =
+               grant.("photos", "missing")
+
+      assert cause == "Unknown permission: android.permission.READ_MEDIA_IMAGES\n"
+
+      # Every one of them is tried, whatever the ones before answered.
+      assert for("shell pm grant " <> call <- log.(), do: call) == [
+               "shop android.permission.READ_MEDIA_IMAGES",
+               "shop android.permission.READ_EXTERNAL_STORAGE",
+               "missing android.permission.READ_MEDIA_IMAGES",
+               "missing android.permission.READ_EXTERNAL_STORAGE"
+             ]
+    end
+  end
+
+  describe "an Android device's orientation" do
+    setup :enabled
+
+    # What the device is asked for, by the orientation a client chose.
+    @tall %{
+      "portrait" => {"0:9.81:0", "0"},
+      "landscape_left" => {"9.81:0:0", "1"},
+      "portrait_upside_down" => {"0:-9.81:0", "2"},
+      "landscape_right" => {"-9.81:0:0", "3"}
+    }
+    @wide %{
+      "portrait" => {"-9.81:0:0", "3"},
+      "landscape_left" => {"0:9.81:0", "0"},
+      "portrait_upside_down" => {"9.81:0:0", "1"},
+      "landscape_right" => {"0:-9.81:0", "2"}
+    }
+
+    for {screen, sizes, asked} <- [
+          {"tall by nature", "Physical size: 1080x2400", @tall},
+          {"wide by nature", "Physical size: 2560x1600", @wide},
+          {"wide by nature with a tall override",
+           "Physical size: 2560x1600\nOverride size: 1080x2400", @tall},
+          {"whose size cannot be read", "", @tall}
+        ] do
+      test "on a screen #{screen}", %{tmp_dir: dir} do
+        log = adb(dir, ~s|"shell wm size") printf '%s' '#{unquote(sizes)}' ;;|)
+
+        for {value, {gravity, rotation}} <- unquote(Macro.escape(asked)) do
+          for id <- ["emulator-5554", "R5CT"],
+              do: assert({:ok, _} = action(%{"type" => "setOrientation", "value" => value}, id))
+
+          assert "emu sensor set acceleration #{gravity}" in log.(), value
+          assert "shell cmd window user-rotation lock #{rotation}" in log.(), value
+          File.rm!(Path.join([dir, "sdk", "platform-tools", "adb.log"]))
+        end
+      end
+    end
+  end
+
+  test "a simulator's text size smaller than the default reads as small", %{tmp_dir: dir} do
+    bin = Path.join(dir, "bin")
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin <> ":" <> path)
+
+    for {category, size} <- [
+          {"extra-small", "small"},
+          {"medium", "small"},
+          {"large", "default"},
+          {"extra-large", "large"},
+          {"accessibility-extra-extra-large", "extra-large"}
+        ] do
+      script(Path.join(bin, "xcrun"), ~s|[ "$4" = content_size ] && echo #{category}|)
+
+      assert %{"settings" => %{"textSize" => ^size}} =
+               HalC2.Devices.Actions.read(%{}, "ios", "SIM")
+    end
+  end
+
+  test "Android virtual devices that cannot be listed are a warning until they can", %{
+    tmp_dir: dir
+  } do
+    emulator = Path.join([dir, "sdk", "emulator", "emulator"])
+    script(emulator, "echo 'token=s3cret' >&2; exit 7")
+    System.put_env("FAKE_HUB_EMULATORS", ~s([{"id":"R5CT","name":"Phone","booted":true}]))
+    on_exit(fn -> System.delete_env("FAKE_HUB_EMULATORS") end)
+
+    assert {:ok, %{"hostStatus" => "ready", "devices" => [%{"id" => "R5CT"}]} = state} =
+             HalC2.Devices.configure(%{"enabled" => true})
+
+    assert state["hostStatusDetail"] =~
+             "Could not list the Android virtual devices (emulator -list-avds, exit code 7)."
+
+    refute state["hostStatusDetail"] =~ "s3cret"
+
+    tool(emulator, "fake_emulator.sh")
+    assert {:ok, %{"devices" => [_, _, _]} = state} = HalC2.Devices.list(%{})
+    refute Map.has_key?(state, "hostStatusDetail")
+  end
+
+  test "a failed boot carries what the emulator printed, cut and without its tokens", %{
+    tmp_dir: dir
+  } do
+    script(Path.join([dir, "sdk", "emulator", "emulator"]), "echo Crash")
+    {:ok, _} = HalC2.Devices.configure(%{"enabled" => true})
+
+    assert {:error, %{"_tag" => "DeviceBootError", "reason" => "launch_failed"} = error} =
+             HalC2.Devices.open(%{
+               "threadId" => "t1",
+               "deviceId" => "Crash",
+               "platform" => "android"
+             })
+
+    assert String.starts_with?(error["cause"], "The emulator exited while booting.\n\n")
+    assert error["cause"] =~ "Bearer [REDACTED]"
+    assert error["cause"] =~ "PANIC: xxx"
+    assert String.length(error["cause"]) == 2_000
+    assert String.ends_with?(error["cause"], "…")
+    assert String.ends_with?(error["message"], "\n\n" <> error["cause"])
+  end
+
+  # Device support is on, with a running emulator and a phone.
+  defp enabled(_context) do
+    devices =
+      for id <- ["emulator-5554", "R5CT"],
+          do: %{"id" => id, "name" => id, "platform" => "android", "booted" => true}
+
+    System.put_env("FAKE_HUB_EMULATORS", JSON.encode!(devices))
+    on_exit(fn -> System.delete_env("FAKE_HUB_EMULATORS") end)
+    {:ok, _} = HalC2.Devices.configure(%{"enabled" => true})
+    :ok
+  end
+
+  defp action(input, id \\ "emulator-5554"),
+    do: HalC2.Devices.action(Map.put(input, "deviceId", id))
+
+  # An adb whose answers are the shell `case` branches given, over a device's arguments.
+  # Returns what reads the arguments of every call so far.
+  defp adb(dir, branches) do
+    tools = Path.join([dir, "sdk", "platform-tools"])
+    log = Path.join(tools, "adb.log")
+
+    script(Path.join(tools, "adb"), """
+    shift 2
+    echo "$*" >> "${0%/*}/adb.log"
+    case "$*" in
+    #{branches}
+    esac
+    """)
+
+    fn -> log |> File.read!() |> String.split("\n", trim: true) end
+  end
+
+  defp script(path, body) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n" <> body <> "\n")
+    File.chmod!(path, 0o755)
+  end
+
+  defp two_emulators(_context) do
+    emulators =
+      for n <- 1..2,
+          do: %{
+            "id" => "emulator-#{n}",
+            "name" => "Phone #{n}",
+            "platform" => "android",
+            "booted" => true
+          }
+
+    System.put_env("FAKE_HUB_EMULATORS", JSON.encode!(emulators))
+    on_exit(fn -> System.delete_env("FAKE_HUB_EMULATORS") end)
+    start_supervised!(HalC2.WorkspaceLease)
+    {:ok, _} = HalC2.Devices.configure(%{"enabled" => true, "agentAccessEnabled" => true})
+    :ok
+  end
+
+  # Opens the device in the thread and has the thread's agent drive it; `code` is what
+  # the agent's command ends with.
+  defp claim(thread, id, code \\ 0) do
+    {:ok, _} =
+      HalC2.Devices.open(%{"threadId" => thread, "deviceId" => id, "platform" => "android"})
+
+    assert {_, ^code} = drive(thread, id)
+  end
+
+  defp drive(thread, id) do
+    {:ok, args, command} = HalC2.Devices.agent_target(thread, "local", id)
+    System.cmd(command, ["snapshot", "--serial", id | args], stderr_to_stdout: true)
+  end
+
+  defp booted do
+    {:ok, 200, body} = http(:get, HalC2.Devices.hub_origin() <> "/api/devices", nil)
+    for %{"booted" => true, "id" => id} <- JSON.decode!(body)["emulators"], do: id
+  end
+
+  defp thread_command(name, thread, more \\ %{}) do
+    HalC2.Orchestration.dispatch(
+      Map.merge(more, %{"type" => "thread.#{name}", "threadId" => thread})
+    )
+  end
+
+  # What ran to done is not on record.
+  defp failed_effects(thread) do
+    records = HalC2.Orchestration.Effects.effects(thread)
+    assert Enum.all?(records, &(&1["status"] == "failed"))
+    Enum.map(records, & &1["type"])
+  end
+
+  # The services a thread's commands need, with an effect's retries at once.
+  defp start_threads do
+    start_supervised!({HalC2.Store, path: Path.join(HalC2.Paths.data_dir(), "hal-c2.sqlite")})
+
+    for service <- [HalC2.Streams, HalC2.Shell, HalC2.Orchestration.Effects],
+        do: start_supervised!(service)
+
+    Application.put_env(:hal_c2, :effect_retry_ms, 1)
+
+    on_exit(fn ->
+      for key <- [:effect_retry_ms, :effects_hook], do: Application.delete_env(:hal_c2, key)
+    end)
+  end
+
+  def fail_effect(type, :execute, %{"type" => type}), do: raise("no luck")
+  def fail_effect(_type, _stage, _record), do: :ok
+
+  # Asks the fake agent-device daemon.
+  defp agent(path, body) do
+    method = if body, do: :post, else: :get
+    {:ok, 200, answer} = http(method, daemon() <> path, body)
+    if path != "/fake/exit", do: JSON.decode!(answer)
+  end
+
+  # Where the running daemon listens.
+  defp daemon do
+    file = Path.join([HalC2.Paths.data_dir(), "device", "agent-device", "daemon.json"])
+    "http://127.0.0.1:#{file |> File.read!() |> JSON.decode!() |> Map.fetch!("httpPort")}"
+  end
+
+  defp http(method, url, body) do
+    request =
+      if method == :get,
+        do: {String.to_charlist(url), []},
+        else: {String.to_charlist(url), [], ~c"application/json", JSON.encode!(body)}
+
+    case :httpc.request(method, request, [timeout: 5_000], body_format: :binary) do
+      {:ok, {{_, status, _}, _, answer}} -> {:ok, status, answer}
+      error -> error
+    end
+  end
+
+  # The supervisor starts the killed server again.
+  defp wait_for_devices do
+    case GenServer.whereis(HalC2.Devices) do
+      nil -> wait_for_devices()
+      _pid -> HalC2.Devices.subscribe(self())
+    end
+  end
+
   test "an agent opens a device and sees its screen through the MCP server", %{tmp_dir: dir} do
     # A credential is scoped by its thread, so the streams it is read from run.
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
@@ -476,6 +917,79 @@ defmodule HalC2.DevicesTest do
 
     assert %{"structuredContent" => %{}} = tool(auth, "device_close", %{})
     assert %{"structuredContent" => %{"open" => []}} = tool(auth, "device_list", %{})
+  end
+
+  describe "a device host an agent names" do
+    setup %{tmp_dir: dir} do
+      # A credential is scoped by its thread, so the streams it is read from run.
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+
+      {settings, version} = HalC2.Settings.get()
+
+      hosts =
+        for {id, label} <- [{"mini", "Oliver's Mac"}, {"eas-1", "EAS"}, {"eas-2", "eas"}],
+            do: %{"id" => id, "label" => label, "target" => "me@secret-#{id}"}
+
+      {:ok, _} = HalC2.Settings.put(Map.put(settings, "deviceHosts", hosts), version)
+      {:ok, _} = HalC2.Devices.configure(%{"enabled" => true, "agentAccessEnabled" => true})
+      start_supervised!(HalC2.Mcp)
+      %{authorization: auth} = HalC2.Mcp.server("thread-1", "codex")
+      %{auth: auth}
+    end
+
+    test "is found by its id or its label, whatever the letter case", %{auth: auth} do
+      by_id = tool(auth, "device_list", %{"hostId" => "mini"})["structuredContent"]
+      assert %{"hosts" => [%{"id" => "mini"}], "devices" => []} = by_id
+
+      assert tool(auth, "device_list", %{"hostId" => " oliver's MAC "})["structuredContent"] ==
+               by_id
+
+      assert %{"hosts" => [%{"id" => "local"}], "devices" => [_ | _]} =
+               tool(auth, "device_list", %{"hostId" => "this machine"})["structuredContent"]
+    end
+
+    test "opens, captures and closes a device there", %{auth: auth} do
+      device = %{"hostId" => "this machine", "deviceId" => "emulator-5554"}
+
+      assert %{"structuredContent" => %{"device" => %{"id" => "emulator-5554"}}} =
+               tool(auth, "device_open", %{"hostId" => "this machine", "platform" => "android"})
+
+      assert %{"structuredContent" => %{"screenshot" => _}} =
+               tool(auth, "device_screenshot", device)
+
+      assert %{"structuredContent" => %{"screenshot" => _}} =
+               tool(auth, "device_screenshot", %{"hostId" => "this machine"})
+
+      refute tool(auth, "device_close", device)["isError"]
+      assert HalC2.Devices.state()["sessions"] == []
+    end
+
+    test "that is not there is answered with the hosts there are", %{auth: auth} do
+      for name <- ~w(device_list device_open device_screenshot device_close) do
+        assert refusal(auth, name, %{"hostId" => "Studio", "deviceId" => "emulator-5554"}) ==
+                 "No device host is called Studio. The hosts are This machine (local), " <>
+                   "Oliver's Mac (mini), EAS (eas-1), eas (eas-2)."
+      end
+    end
+
+    test "by a label two hosts share is answered with their ids", %{auth: auth} do
+      assert refusal(auth, "device_screenshot", %{"hostId" => "Eas"}) ==
+               "More than one device host is called Eas: EAS (eas-1), eas (eas-2). " <>
+                 "Pass the id of the one you mean as hostId."
+
+      assert %{"hosts" => [%{"id" => "eas-2"}]} =
+               tool(auth, "device_list", %{"hostId" => "eas-2"})["structuredContent"]
+    end
+  end
+
+  # A refused tool call's message, which its text and its structured result both carry.
+  defp refusal(auth, name, arguments) do
+    assert %{"isError" => true, "content" => [%{"text" => text}], "structuredContent" => failure} =
+             tool(auth, name, arguments)
+
+    assert JSON.decode!(text) == failure
+    failure["message"]
   end
 
   defp tool(auth, name, arguments) do

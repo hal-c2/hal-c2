@@ -18,9 +18,9 @@ import {
   type ThreadEnvMode,
   type VcsRef,
 } from "@hal-c2/contracts";
-import { selectionStaleRefusal } from "@hal-c2/client-runtime/operations";
+import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
-import { createModelSelection } from "@hal-c2/shared/model";
+import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
 import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
   collectLimitAccounts,
@@ -86,6 +86,7 @@ import {
   reasoningChoicesForSelection,
   resolveModelSelection,
   standingBase,
+  standAt,
   steppedEffort,
   withModelSelectionOption,
   withoutUltrathinkPrefix,
@@ -165,7 +166,12 @@ export interface ComposerOptions {
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
-  readonly question?: () => { readonly visibleOptions: number; readonly primary: string } | null;
+  readonly question?: () => {
+    readonly visibleOptions: number;
+    readonly primary: string;
+    /** Enter would answer the question shown; the button is dim otherwise. */
+    readonly ready: boolean;
+  } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -396,6 +402,23 @@ export interface DraftCitation {
   readonly citation: AssistantCitation;
 }
 
+interface Returned {
+  readonly text: string;
+  readonly contexts: ReadonlyArray<KnownComposerContextRecord>;
+}
+
+/**
+ * The draft an ended edit of a queued message leaves: `text`, then what was given
+ * to the draft meanwhile. Context chips stay, so none given back is lost.
+ */
+function afterEdit({ editing, contexts = [] }: Draft, text: string): Draft {
+  return {
+    text: promptAfter(text, editing?.returned?.text ?? ""),
+    images: [],
+    contexts: [...contexts, ...(editing?.returned?.contexts ?? [])],
+  };
+}
+
 interface Draft {
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
   readonly references?: ReadonlyArray<string>;
@@ -411,6 +434,8 @@ interface Draft {
     readonly stashed: string;
     /** The message as queued, to tell an untouched edit from a changed one. */
     readonly original: string;
+    /** Given to the draft while the edit was open; added when it ends. */
+    readonly returned?: Returned | undefined;
   };
 }
 
@@ -471,6 +496,8 @@ export interface PickRequest {
   readonly options: ReadonlyArray<
     Omit<SelectOption, "description"> & { readonly description?: string }
   >;
+  /** What Enter and Esc do, for the hint ("apply" and "cancel" unless given). */
+  readonly verbs?: { readonly enter: string; readonly escape: string };
   /** The option the cursor starts on (the first that can be chosen unless given). */
   readonly index?: number;
   /** Runs with the chosen option's value after the picker closed. */
@@ -493,7 +520,9 @@ export interface PickRequest {
 }
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
-export type PickUpdate = (next: Pick<PickRequest, "status" | "options">) => void;
+export type PickUpdate = (
+  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+) => void;
 
 let citationSeq = 0;
 
@@ -552,6 +581,15 @@ export interface Composer {
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
   } | null;
+  /**
+   * Add text and context to the end of a thread's draft. While a queued message
+   * of that thread is edited, they join the draft once the edit ends.
+   */
+  readonly giveBack: (
+    threadId: string,
+    text: string,
+    records: ReadonlyArray<KnownComposerContextRecord>,
+  ) => void;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -741,6 +779,27 @@ export function createComposer(options: ComposerOptions): Composer {
     savePick(detail.id);
   };
   /**
+   * Whether a stale refusal says the thread runs the pick held by now, whichever command
+   * was refused (another client chose it too, or an earlier send carried it). The pick
+   * then stays, from the revision the refusal names, as does a waiting send's; one made
+   * on a later row stands on its own. Call it before the refused change is answered
+   * (`ownModeAnswered`), which reads the row and would count the changes made elsewhere
+   * against the pick.
+   */
+  const standOnRefusal = (threadId: ThreadKey, stale: SelectionStale): boolean => {
+    const runs = stale.modelSelection;
+    const at = stale.selectionRevision;
+    const isRun = (pick: ThreadPick) => runs !== null && modelSelectionsEqual(pick.selection, runs);
+    const stood = (pick: ThreadPick) =>
+      at !== null && pick.base !== null && at >= pick.base ? standAt(pick, at) : pick;
+    if (sending?.threadId === threadId && sending.pick && isRun(sending.pick))
+      sending.pick = stood(sending.pick);
+    const pick = modelOverrides.get(threadId);
+    if (!pick || !isRun(pick)) return false;
+    modelOverrides.set(threadId, stood(pick));
+    return true;
+  };
+  /**
    * Saves the thread's latest pick once none of this client's own changes is on its
    * way, against the revision their replies moved the thread to (`standingBase`):
    * picks made in quick succession (an effort key held down) are coalesced into one
@@ -765,9 +824,11 @@ export function createComposer(options: ComposerOptions): Composer {
           const stale = selectionStaleRefusal(error);
           // A newer pick waiting to be saved speaks for itself once it is.
           const current = modelOverrides.get(threadId)?.selection === pick.selection;
+          // A thread already on the pick held by now refused nothing the user still wants.
+          const stands = stale !== null && standOnRefusal(threadId, stale);
           // Any other failure keeps the pick: the send still carries it.
-          if (stale && current) modelOverrides.delete(threadId);
-          if (stale && current) {
+          if (stale && current && !stands) {
+            modelOverrides.delete(threadId);
             const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
             store.setStatus(
               now
@@ -1382,7 +1443,9 @@ export function createComposer(options: ComposerOptions): Composer {
         showOptions,
         primary: answering
           ? styled(
-              chunk(`▸ ${question?.primary ?? "Submit answer"}`, { fg: palette.accent }),
+              chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
+                fg: question?.ready === false ? palette.dim : palette.accent,
+              }),
               chunk(" ⏎", { fg: palette.dim }),
             )
           : working
@@ -1533,11 +1596,11 @@ export function createComposer(options: ComposerOptions): Composer {
     return fitHint(
       [
         { text: "↑/↓ or click", rank: 0 },
-        { text: "Enter apply", rank: 2 },
+        { text: `Enter ${shown.request?.verbs?.enter ?? "apply"}`, rank: 2 },
         ...(shown.kind === "model"
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
-        { text: "Esc cancel", rank: 1 },
+        { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
     );
@@ -1826,6 +1889,7 @@ export function createComposer(options: ComposerOptions): Composer {
       picker = {
         ...picker,
         request: asked,
+        title: next.title ?? picker.title,
         status: next.status ?? (listed.length > 0 ? "ready" : "empty"),
         options: listed,
         index: kept >= 0 ? kept : firstChoosable(listed),
@@ -3018,12 +3082,14 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
           },
           (error) => {
+            const stale = selectionStaleRefusal(error);
+            const stands = stale !== null && standOnRefusal(detail.id, stale);
             sendAnswered(null);
             replyPending = false;
-            // The thread changed elsewhere first: the pick goes, and the words stay to check.
-            const stale = selectionStaleRefusal(error);
+            // The thread changed elsewhere first: the words stay to check, and the sent pick
+            // goes unless the thread runs what the user holds by now.
             if (stale) {
-              if (modelOverrides.get(detail.id)?.selection === sent?.selection)
+              if (!stands && modelOverrides.get(detail.id)?.selection === sent?.selection)
                 modelOverrides.delete(detail.id);
               const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
               const moved = now
@@ -3186,6 +3252,7 @@ export function createComposer(options: ComposerOptions): Composer {
           runId: picked.runId,
           stashed: draft.editing?.stashed ?? draft.text,
           original: picked.text,
+          returned: draft.editing?.returned,
         },
       }));
       store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
@@ -3227,7 +3294,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const draft = draftFor(key);
     if (!draft.editing) return false;
     const { stashed } = draft.editing;
-    setDraft(key, () => ({ text: stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, stashed));
     store.setStatus("Edit cancelled. The queued message is unchanged.", "info");
     return true;
   };
@@ -3246,7 +3313,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (stillQueued) return;
     const draft = draftFor(key);
     const keep = editing.stashed === "" && draft.text.trim() !== editing.original.trim();
-    setDraft(key, () => ({ text: keep ? draft.text : editing.stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, keep ? current.text : editing.stashed));
     store.setStatus(
       keep
         ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
@@ -3266,17 +3333,24 @@ export function createComposer(options: ComposerOptions): Composer {
     const editing = draft.editing!;
     const text = draft.text.trim();
     // The text is kept to be sent next, and the draft goes back to what it was.
-    setDraft(key, () => ({ text: editing.stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, editing.stashed));
     editSaves = editSaves.then(() =>
       track(
         client.editQueued(threadId, editing.runId, text).then(
           () => store.setStatus("Queued message saved.", "success"),
           (error: unknown) => {
             // Back in the prompt, still the edit, so nothing typed is lost.
+            // What was given to the draft goes back to waiting, out of the edit.
+            const contexts = editing.returned?.contexts ?? [];
             setDraft(key, (current) => ({
               ...current,
               text,
-              editing: { ...editing, stashed: current.text },
+              contexts: (current.contexts ?? []).filter((record) => !contexts.includes(record)),
+              editing: {
+                ...editing,
+                stashed: current.text,
+                returned: { text: "", contexts },
+              },
             }));
             store.setStatus(
               `Could not save the edited queued message. ${errorText(error)}`,
@@ -4214,6 +4288,22 @@ export function createComposer(options: ComposerOptions): Composer {
             hasContent: drafts.has(NEW_TARGET),
           }
         : null,
+    giveBack: (threadId, text, records) =>
+      setDraft(threadTarget(threadId), (draft) => {
+        const { editing } = draft;
+        if (!editing) {
+          return {
+            ...draft,
+            text: promptAfter(draft.text, text),
+            contexts: [...(draft.contexts ?? []), ...records],
+          };
+        }
+        const returned = {
+          text: promptAfter(editing.returned?.text ?? "", text),
+          contexts: [...(editing.returned?.contexts ?? []), ...records],
+        };
+        return { ...draft, editing: { ...editing, returned } };
+      }),
     rewind: {
       forgetsHistory: (instanceId) =>
         providers.some(

@@ -377,6 +377,45 @@ defmodule HalC2.OAuthCallbackTest do
     end
   end
 
+  describe "the port when the owner hears the wait ended" do
+    test "is free after its listener was killed" do
+      assert {:ok, %{ref: ref, port: port}} =
+               OAuthCallback.start(port: 0, state: "st-killed", nodes: [node()])
+
+      [{_, listener, _, _}] = DynamicSupervisor.which_children(HalC2.OAuthCallback.Listeners)
+      monitors = for socket <- :sys.get_state(listener).sockets, do: Port.monitor(socket)
+      assert monitors != []
+
+      Process.exit(listener, :kill)
+      assert_receive {:hal_c2_oauth_callback_closed, ^ref, :listeners_closed}, 5_000
+
+      # `:normal` is an explicit close, which the coordinator waited for. `:killed`
+      # is the VM's own, which nothing orders before the notice.
+      for monitor <- monitors do
+        assert_receive {:DOWN, ^monitor, :port, _, reason}, 5_000
+        assert reason == :normal
+      end
+
+      assert {:ok, socket} = :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
+      :gen_tcp.close(socket)
+    end
+
+    test "is free after the wait expired, even if its listener cannot stop" do
+      assert {:ok, %{ref: ref, port: port}} =
+               OAuthCallback.start(port: 0, state: "st-expired", nodes: [node()])
+
+      [{_, listener, _, _}] = DynamicSupervisor.which_children(HalC2.OAuthCallback.Listeners)
+      [{coordinator, _}] = Registry.lookup(HalC2.OAuthCallback.Registry, ref)
+      true = :erlang.suspend_process(listener)
+      send(coordinator, :ttl)
+
+      assert_receive {:hal_c2_oauth_callback_closed, ^ref, :expired}, 5_000
+      assert {:ok, socket} = :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
+      :gen_tcp.close(socket)
+      :erlang.resume_process(listener)
+    end
+  end
+
   describe "cluster delivery across MCs" do
     @describetag :tmp_dir
     @describetag :cluster

@@ -82,7 +82,8 @@ defmodule HalC2.Web.Protocol do
         sent of an MC's rows sent whole only the n newest settled threads of each
         project, and the pinned and snoozed ones; a terminal takes
         "acks": true, to answer with "ack" and have its output held back when it falls
-        behind)
+        behind, and "maxHistoryBytes": n in its shape's input, to be sent at most the
+        newest n bytes of its history)
       {"t": "more", "id": 1, "items": n}
         (a windowed stream: the runs before its floor holding n turn items, as a page)
       {"t": "ack", "id": 1, "sequence": n}

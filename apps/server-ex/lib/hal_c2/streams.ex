@@ -299,6 +299,9 @@ defmodule HalC2.Streams do
   @doc "See `HalC2.Streams.Server.flush_shell/1`."
   def flush_shell(stream_id), do: with_server(stream_id, &Server.flush_shell/1)
 
+  @doc "See `HalC2.Streams.Server.remake_shell/1`."
+  def remake_shell(stream_id), do: with_server(stream_id, &Server.remake_shell/1)
+
   @doc "Commits changes to a stream and fans them out to its subscribers."
   @spec commit(String.t(), HalC2.Store.stream_kind(), [HalC2.Store.change()]) ::
           {:ok, non_neg_integer}

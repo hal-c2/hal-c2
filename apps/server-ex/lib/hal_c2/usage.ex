@@ -32,7 +32,8 @@ defmodule HalC2.Usage do
   @retention_ms 90 * 24 * 60 * 60 * 1000
   # 3: Claude advisor calls are records of their own, which no older Claude entry holds.
   # 4: records carry the speed that served them, which no older entry read.
-  @cache_version 4
+  # 5: a Codex request whose counter went back counts, which older parses dropped.
+  @cache_version 5
   # The tier HAL-C2 asked Codex for, by Codex turn id (`asked_codex_tier/2`).
   @asked_tier "usage.codexTier:"
   # A price table not fetched by the time transcripts are read counts as failed.
@@ -177,7 +178,7 @@ defmodule HalC2.Usage do
         try do
           Pricing.load(previous, false)
         rescue
-          _ -> previous
+          _ -> Pricing.failed(previous)
         end
       end)
 
@@ -191,7 +192,7 @@ defmodule HalC2.Usage do
            ) ||
              Task.shutdown(rates, :brutal_kill) do
         {:ok, rates} -> rates
-        _ -> previous
+        _ -> Pricing.failed(previous)
       end
 
     state = %{state | rates: rates}
@@ -835,10 +836,11 @@ defmodule HalC2.Usage do
 
   defp valid_entry?(_path, _entry), do: false
 
-  # An entry from before a record kind it lacks (advisor calls, speeds) is read again
-  # from the start while its transcript is there; one the CLI deleted keeps counting
-  # what it held, at the standard speed.
-  defp upgrade_entry(entry, 4), do: entry
+  # An entry from before a record it lacks (advisor calls, speeds, a Codex request whose
+  # counter went back) is read again from the start while its transcript is there; one
+  # the CLI deleted keeps counting what it held, at the standard speed.
+  defp upgrade_entry(entry, @cache_version), do: entry
+  defp upgrade_entry(%{provider: provider} = entry, 4) when provider != "codex", do: entry
 
   defp upgrade_entry(%{provider: provider} = entry, _version) do
     entry = %{

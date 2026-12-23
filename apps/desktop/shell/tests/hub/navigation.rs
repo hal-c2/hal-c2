@@ -69,7 +69,7 @@ pub(crate) fn rows(hub: &Hub, mc: &str, rev: u32, rows: Vec<Json>) {
 }
 
 /// A shell over the MC and nothing kept.
-fn plain() -> Launch {
+pub(crate) fn plain() -> Launch {
     Launch {
         mc_origin: Some(ORIGIN.into()),
         ..Launch::default()
@@ -86,7 +86,7 @@ pub(crate) fn launch(state: &Path) -> Launch {
 
 /// A hub over `launch` whose MC has answered with env-1 holding project p1
 /// and the threads `(id, title)`.
-fn hub_with(launch: Launch, threads: &[(&str, &str)]) -> Hub {
+pub(crate) fn hub_with(launch: Launch, threads: &[(&str, &str)]) -> Hub {
     let hub = Hub::with(launch);
     hub.mc.set_ready(&hub.engine, true);
     let mut list = vec![project("a", "p1")];
@@ -453,7 +453,7 @@ fn pull_requests_are_listed_once_an_environment_supports_them() {
 
 // ---- Plugin pages ----------------------------------------------------------
 
-fn reviews(revision: &str, page: &str) -> Json {
+pub(crate) fn reviews(revision: &str, page: &str) -> Json {
     json!({"id": "reviews", "name": "Reviews", "revision": revision, "status": "running",
         "contributes": {"pages": [{"id": page, "title": "Inbox", "icon": "inbox",
             "qml": "Inbox.qml"}]}})
@@ -461,7 +461,7 @@ fn reviews(revision: &str, page: &str) -> Json {
 
 /// `list` is what `environment` runs now, at `revision`; its files come at
 /// once.
-fn plugins(hub: &Hub, environment: &str, revision: &str, list: Vec<Json>) {
+pub(crate) fn plugins(hub: &Hub, environment: &str, revision: &str, list: Vec<Json>) {
     hub.mc.frame(
         &hub.engine,
         "plugins",
@@ -521,6 +521,27 @@ fn a_plugin_page_is_a_tab_with_its_own_title_and_the_keys_step_through_them() {
     hub.dispatch("usage.open", json!({}));
     assert_eq!(tab(&hub), "threads");
     hub.dispatch("tabs.select", json!({"key": "no/such@page"}));
+    assert_eq!(tab(&hub), "threads");
+}
+
+#[test]
+fn a_page_is_selected_by_name_while_one_version_of_it_runs() {
+    let hub = hub_with(plain(), &[]);
+    shell(
+        &hub,
+        &[("a", "env-1"), ("b", "env-2")],
+        vec![project("a", "p1")],
+    );
+    plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
+    hub.dispatch("tabs.select", json!({"key": "reviews/other"}));
+    assert_eq!(tab(&hub), "threads", "no such page");
+    hub.dispatch("tabs.select", json!({"key": "reviews/inbox"}));
+    assert_eq!(tab(&hub), "reviews/inbox@r1");
+
+    // Two versions are two tabs, and the name is neither.
+    hub.dispatch("tabs.select", json!({"key": "threads"}));
+    plugins(&hub, "env-2", "r2", vec![reviews("r2", "inbox")]);
+    hub.dispatch("tabs.select", json!({"key": "reviews/inbox"}));
     assert_eq!(tab(&hub), "threads");
 }
 

@@ -86,6 +86,32 @@ defmodule HalC2.Codex.HomeTest do
     assert [{"CODEX_HOME", ^cli_home}] = Home.instance_env("codex-work")
   end
 
+  test "an instance's login is in the home it signs in in, else Codex's default one",
+       %{tmp_dir: dir} do
+    user = Path.join(dir, "user")
+    HalC2.Test.Env.put_system("HOME", user)
+    HalC2.Test.Env.put_system("CODEX_HOME", "")
+
+    {:ok, _} =
+      Settings.put(
+        %{
+          "providerInstances" => %{
+            "codex-work" => %{"driver" => "codex", "config" => %{"homePath" => "~/work"}},
+            "codex-shadow" => %{
+              "driver" => "codex",
+              "config" => %{"homePath" => "~/work", "shadowHomePath" => "~/shadow"}
+            }
+          }
+        },
+        0
+      )
+
+    homes = for id <- ["codex-work", "codex-shadow", "codex"], do: Home.own_home(id)
+    assert homes == [Path.join(user, "work"), Path.join(user, "shadow"), nil]
+    assert Home.auth_file("codex-shadow") == Path.join(user, "shadow/auth.json")
+    assert Home.auth_file("codex") == Path.join(user, ".codex/auth.json")
+  end
+
   # Regression (#3231): the session scan and thread moves read `~/.codex` for an
   # instance whose settings name its own homePath.
   test "an instance's sessions are in the home its settings name, else Codex's default",

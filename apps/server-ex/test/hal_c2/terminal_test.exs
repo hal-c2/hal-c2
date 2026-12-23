@@ -5,34 +5,178 @@ defmodule HalC2.TerminalTest do
   alias HalC2.Terminal.History
 
   describe "history" do
+    # What a terminal's history holds, and what an attach is sent, after `output`.
+    defp stored(output), do: History.new() |> History.append(output) |> History.value()
+
     test "drops terminal queries and replies but keeps what draws" do
       colored = "\e[1;32mok\e[0m"
       queries = "\e[6n\e[12;5R\e[c\e[>0;276;0c\e]11;?\a\e]10;rgb:ffff/ffff/ffff\e\\\eP$qm\e\\"
-      assert {^colored, ""} = History.sanitize("", queries <> colored)
+      assert stored(queries <> colored) == colored
       # A window title (OSC 2) and DECSCUSR stay.
-      assert {"\e]2;title\a\e[2 q", ""} = History.sanitize("", "\e]2;title\a\e[2 q")
+      assert stored("\e]2;title\a\e[2 q") == "\e]2;title\a\e[2 q"
+      # DECID, tertiary device attributes, the clipboard, the window's size and title.
+      assert stored("a\eZ\e[=c\e[=0c\e]52;clipboard;?\a\e[14t\e[21tb") == "ab"
+      # Setting the clipboard, a palette colour and the window's title stack ask nothing.
+      kept = "\e]52;c;aGk=\a\e]4;1;#ff0000\a\e[22;0t"
+      assert stored(kept) == kept
     end
 
     test "holds a sequence split across reads until it completes" do
-      assert {"a", "\e[12;"} = History.sanitize("", "a\e[12;")
-      assert {"b", ""} = History.sanitize("\e[12;", "5Rb")
-      assert {"", "\e]11;?"} = History.sanitize("", "\e]11;?")
+      history = History.append(History.new(), "a\e[12;")
+      assert History.value(history) == "a"
+      assert history |> History.append("5Rb") |> History.value() == "ab"
+      assert history |> History.append("5Hb") |> History.value() == "a\e[12;5Hb"
+      # A client attaching meanwhile is sent the start, for the live output to complete.
+      assert History.replay(history) == "a\e[12;"
+      assert "\e]11;?" |> then(&History.append(History.new(), &1)) |> History.value() == ""
+    end
+
+    test "a string is a query or not however it arrives" do
+      for ask <- ["\e]4;1;?\a", "\e]4;#{String.duplicate("1", 40)};?\a", "\eP+q544e\e\\"] do
+        split = for <<c <- ask>>, reduce: History.new(), do: (h -> History.append(h, <<c>>))
+        assert History.value(split) == stored(ask)
+      end
+    end
+
+    test "output after a cancelled sequence is kept" do
+      assert stored("a\e[31\x18build done") == "abuild done"
+      assert stored("a\e]0;tit\x1Abuild done") == "a\e]0;tit\x1Abuild done"
+      assert stored("a\ePq#0\x18build done") == "a\ePq#0\x18build done"
+      assert stored("a\e[31\e[32mbuild done") == "a\e[32mbuild done"
+      # One that had read as a query is left out up to where it was cancelled.
+      assert stored("a\e]11;?\x18build done") == "abuild done"
+    end
+
+    test "output after a string that never ended is kept" do
+      for start <- ["\e]8;;https://exa", "\e]0;a title", "\eP1$tx", "\e^note", "\e_note"] do
+        assert stored(start <> "\e[32mbuild done") == start <> "\e\\\e[32mbuild done"
+      end
+    end
+
+    test "a character outside ASCII ends an incomplete CSI and is kept" do
+      assert stored("a\e[31é build done") == "aé build done"
+    end
+
+    test "characters in U+0080 to U+009F are text, and end no string" do
+      assert stored("â€\u009d\u0090\u009b build done") == "â€\u009d\u0090\u009b build done"
+      title = "\e]0;a\u009cb\a"
+      assert stored(title <> "done") == title <> "done"
+    end
+
+    test "a BEL ends an OSC, and is part of any other string" do
+      assert stored("\e]0;t\aafter") == "\e]0;t\aafter"
+      assert stored("\eP1$tpay\aload\e\\after") == "\eP1$tpay\aload\e\\after"
+      assert stored("\eP$qpay\aload\e\\after") == "after"
+    end
+
+    test "a control character inside a sequence takes effect in front of it" do
+      assert stored("ab\e[\b6nc") == "ab\bc"
+      assert stored("ab\e[3\n1mc") == "ab\n\e[31mc"
+    end
+
+    test "a sequence without an end is held in bounded memory, and none of it is text" do
+      history = History.append(History.new(), "a\e[" <> String.duplicate("1;", 1_000_000))
+      assert byte_size(:erlang.term_to_binary(history)) < 4_096
+      assert history |> History.append("mb") |> History.value() == "ab"
+
+      # A string over the byte limit is dropped to its end, wherever its chunks fall.
+      history = History.append(History.new(max_bytes: 100), "old\e]0;")
+
+      history =
+        Enum.reduce(1..100, history, fn _, history -> History.append(history, "a title ") end)
+
+      assert History.value(history) == ""
+      assert history |> History.append("more\aOK") |> History.value() == "OK"
     end
 
     test "keeps the last lines and bytes" do
-      history = History.new("", max_lines: 3, max_bytes: 1_000)
+      history = History.new(max_lines: 3, max_bytes: 1_000)
       history = Enum.reduce(1..5, history, &History.append(&2, "line #{&1}\n"))
       assert History.value(history) == "line 3\nline 4\nline 5\n"
 
       # A line that arrived in two chunks is kept whole when the first chunk is cut.
-      history = History.new("", max_lines: 2, max_bytes: 1_000)
+      history = History.new(max_lines: 2, max_bytes: 1_000)
       history = Enum.reduce(["a\nb", "c\n", "d\n"], history, &History.append(&2, &1))
       assert History.value(history) == "bc\nd\n"
 
-      history = History.new("", max_lines: 100, max_bytes: 8)
-      history = History.append(history, "ab€cdefgh")
+      history = History.append(History.new(max_lines: 100, max_bytes: 8), "ab€cdefgh")
       # Never cuts through a character.
       assert History.value(history) == "cdefgh"
+    end
+
+    test "a limit that cuts through a sequence starts after it" do
+      title = "\e]0;" <> String.duplicate("long title ", 20) <> "\a"
+
+      for max <- 2..byte_size(title) do
+        assert History.new(max_bytes: max) |> History.append(title <> "OK") |> History.value() ==
+                 "OK"
+
+        assert History.new() |> History.append(title <> "OK") |> History.replay(max) == "OK"
+      end
+
+      whole = History.append(History.new(), title <> "OK")
+      assert History.replay(whole, byte_size(title) + 2) == title <> "OK"
+      assert History.replay(whole, 1) == "K"
+    end
+
+    test "a replay cut inside a string still being printed goes on with the live output" do
+      history = History.append(History.new(), "text\e]0;" <> String.duplicate("title ", 20))
+      # The rest of the title follows live: it is a string here too, which nothing shows.
+      assert History.replay(history, 50) == "\e]9999;"
+      assert History.replay(history) == History.value(history)
+    end
+
+    test "a history saved while text ran on in the scanner's older form is read on" do
+      older = %{History.new() | pending: "\e[3"}
+      assert older |> History.append("1mred") |> History.value() == "\e[31mred"
+      assert History.replay(older) == "\e[3"
+    end
+
+    test "a new shell starts without what the last one left on" do
+      mouse = "\e[?25l\e[?1000h\e[?1006h\e[?2004h"
+      reopened = History.value(History.reopen("$ top\r\n" <> mouse, 1_000))
+      assert "$ top\r\n" <> ^mouse <> resets = reopened
+      for reset <- ~w([?25h [?1000l [?1006l [?2004l), do: assert(resets =~ "\e" <> reset)
+
+      # What was switched off again needs nothing, and saved twice says it once.
+      assert History.value(History.reopen("a\e[31mb\e[0m\e[?25l\e[?25h", 1_000)) ==
+               "a\e[31mb\e[0m\e[?25l\e[?25h"
+
+      assert History.value(History.reopen(reopened, 1_000)) == reopened
+
+      # Keyboard protocols, a link, line drawing and margins.
+      left = "\e[>1u\e[>4;2m\e]8;;https://example.com\e\\\e(0\e[2;5r\e="
+      "" <> rest = History.value(History.reopen(left, 1_000))
+      resets = String.replace_prefix(rest, left, "")
+
+      for reset <- ["\e[<1u", "\e[>4m", "\e]8;;\e\\", "\e(B", "\e[r", "\e>"],
+          do: assert(resets =~ reset)
+
+      # Any other character set, not only line drawing.
+      assert History.value(History.reopen("\e(\\", 1_000)) == "\e(\\\e(B"
+    end
+
+    test "a full-screen program that died with its shell is left out" do
+      shell = "$ vim\r\n"
+      program = "\e[?1049h\e[?1h\e[2J~ a file"
+      assert History.value(History.reopen(shell <> program, 1_000)) == shell
+
+      # Even when only it fits, and not one that had left.
+      assert History.value(History.reopen(shell <> program <> String.duplicate("x", 99), 50)) ==
+               shell
+
+      left = shell <> "\e[?1049h~\e[?1049l$ "
+      assert History.value(History.reopen(left, 1_000)) == left
+    end
+
+    test "a saved string that never ended does not take in the new shell's output" do
+      long = "a\e]0;" <> String.duplicate("an unfinished title", 5)
+      after_long = long |> History.reopen(1_000) |> History.append("$ ")
+      assert History.value(after_long) == long <> "\e\\$ "
+
+      # Too short to say whether it asks something: left out.
+      after_short = "a\e]0;title" |> History.reopen(1_000) |> History.append("$ ")
+      assert History.value(after_short) == "a$ "
     end
 
     test "PTY reads split inside a character are carried to the next read" do
@@ -99,7 +243,10 @@ defmodule HalC2.TerminalTest do
       # Other ids share these names: `thread/x`, or a launch key of `a/b`.
       shared = %{
         "thread:x" => "thread_x.log",
-        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log"
+        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log",
+        # The current layout's own prefix, in any case a disk may fold.
+        "terminal_#{uuid}" => "terminal_#{uuid}.log",
+        "Terminal:#{uuid}:fork" => "Terminal_#{uuid}_fork.log"
       }
 
       for {id, name} <- Map.merge(owned, shared) do
@@ -196,6 +343,15 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"history" => history}} = Terminal.open(%{input | "threadId" => "thread:x"})
       refute history =~ "theirs"
       assert File.read!(terminals_dir("thread_x.log")) == "theirs\n"
+
+      # A name in the current layout's own prefix is never looked up as an older one.
+      File.write!(terminals_dir("TERMINAL_#{uuid}.log"), "theirs\n")
+
+      assert {:ok, %{"history" => history}} =
+               Terminal.open(%{input | "threadId" => "TERMINAL:#{uuid}"})
+
+      refute history =~ "theirs"
+      assert File.read!(terminals_dir("TERMINAL_#{uuid}.log")) == "theirs\n"
     end
 
     test "a replay window cut inside a character starts on a character boundary" do
@@ -225,6 +381,42 @@ defmodule HalC2.TerminalTest do
       do: drop_leading_continuation(rest)
 
     defp drop_leading_continuation(data), do: data
+
+    # 143 bytes is what an encrypted home allows; older MCs used names of up to 255.
+    test "a history under an older MC's longer name is kept, under a shorter one" do
+      dir = terminals_dir("")
+      File.mkdir_p!(dir)
+      thread = String.duplicate("t", 70)
+
+      name = fn id ->
+        "terminal_#{Base.url_encode64(thread)}" <> "_#{Base.url_encode64(id)}.log"
+      end
+
+      [read, written, deleted] = for c <- ~w(r w d), do: String.duplicate(c, 60)
+      older = fn id -> Path.join(dir, String.replace(name.(id), "=", "")) end
+      for id <- [read, written, deleted], do: File.write!(older.(id), "older #{id}\n")
+      # An older MC run after this one wrote the older name last.
+      Terminal.put_scrollback(thread, read, "stale\n")
+      File.write!(older.(read), "older #{read}\n")
+
+      assert Enum.sort(Terminal.saved_scrollback(thread)) ==
+               Enum.sort(for id <- [read, written, deleted], do: {id, "older #{id}\n"})
+
+      for id <- [written, deleted], do: File.write!(older.(id), "again\n")
+      Terminal.put_scrollback(thread, written, "newer\n")
+
+      assert {:ok, nil} =
+               Terminal.close(%{
+                 "threadId" => thread,
+                 "terminalId" => deleted,
+                 "deleteHistory" => true
+               })
+
+      assert Enum.sort(Terminal.saved_scrollback(thread)) ==
+               Enum.sort([{read, "older #{read}\n"}, {written, "newer\n"}])
+
+      for file <- File.ls!(dir), do: assert(byte_size(file) <= 143)
+    end
 
     test "deleting the history of a terminal whose id is * leaves its siblings alone" do
       Terminal.put_scrollback("thread-1", "*", "star\n")
@@ -271,6 +463,21 @@ defmodule HalC2.TerminalTest do
       assert message =~ "No shell found"
       refute_received {:hal_c2_terminal_attach, ^key, %{"type" => "error"}}
       refute_received {:hal_c2_terminal, ^key, %{"type" => "error"}}
+    end
+
+    test "an attach is sent no more history than it asks for", %{input: input} do
+      assert {:ok, %{"status" => "running"}} = Terminal.attach(input, self())
+      {:ok, nil} = Terminal.write(Map.put(input, "data", "seq 2000; echo la''st\n"))
+      await_output("last")
+      attach = fn limit -> Terminal.attach(Map.put(input, "maxHistoryBytes", limit), self()) end
+
+      {:ok, %{"history" => whole, "sequence" => sequence}} = Terminal.attach(input, self())
+      assert {:ok, %{"history" => newest, "sequence" => ^sequence}} = attach.(1_000)
+      assert byte_size(newest) in 900..1_000
+      assert String.ends_with?(whole, newest)
+
+      for nonsense <- [0, -1, 1.5, "512", nil, %{}],
+          do: assert({:ok, %{"history" => ^whole}} = attach.(nonsense))
     end
 
     test "a shell runs commands, resizes, clears, and reports its exit", %{input: input} do
@@ -534,6 +741,70 @@ defmodule HalC2.TerminalTest do
     test "a missing cwd is a contract error", %{input: input} do
       assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
+    end
+
+    test "SHELL is one path, or a path and its flags when there is no such file", %{
+      input: input,
+      tmp_dir: dir
+    } do
+      program = fn path ->
+        path = Path.join(dir, path)
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, "#!/bin/sh\nread _\n")
+        File.chmod!(path, 0o755)
+        path
+      end
+
+      spaced = program.("Jane Doe/bin/my sh")
+      dashed = program.("a -l/sh")
+      plain = program.("sh")
+      # A folder is not a shell, though it is what a cut at the first space would leave.
+      File.mkdir_p!(Path.join(dir, "Jane"))
+
+      for {value, shell} <- [
+            {spaced, spaced},
+            {" #{spaced} ", spaced},
+            {spaced <> " -l", spaced},
+            {spaced <> "  --login -i", spaced},
+            {dashed, dashed},
+            {plain, plain},
+            {plain <> " -l", plain},
+            {plain <> " login", plain},
+            {"", "/bin/sh"}
+          ] do
+        System.put_env("SHELL", value)
+        Application.put_env(:hal_c2, :terminal_shells, ["/bin/sh"])
+        on_exit(fn -> Application.delete_env(:hal_c2, :terminal_shells) end)
+        assert {value, Terminal.shell()} == {value, [shell]}
+      end
+
+      # What no file answers to is named whole.
+      System.put_env("SHELL", "/no/Jane Doe/sh -l")
+      Application.put_env(:hal_c2, :terminal_shells, [])
+      ExUnit.CaptureLog.capture_log(fn -> assert {:ok, _} = Terminal.attach(input, self()) end)
+
+      assert_receive {:hal_c2_terminal, _,
+                      %{"message" => "No shell found (tried /no/Jane Doe/sh)"}}
+    end
+
+    test "only Bash on macOS is told to be a login shell" do
+      bash = System.find_executable("bash")
+
+      for {os, shell, flags} <- [
+            {{:unix, :darwin}, bash, ["-l"]},
+            {{:unix, :darwin}, "/bin/sh", []},
+            {{:unix, :linux}, bash, []}
+          ] do
+        Application.put_env(:hal_c2, :os_type, os)
+        on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
+        System.put_env("SHELL", shell)
+        assert Terminal.shell() == [shell | flags]
+        # As a fallback too.
+        System.put_env("SHELL", "/no/such/shell")
+        Application.put_env(:hal_c2, :terminal_shells, [shell])
+        on_exit(fn -> Application.delete_env(:hal_c2, :terminal_shells) end)
+        assert Terminal.shell() == [shell | flags]
+      end
     end
 
     test "watchers see terminals come and go, labelled by what runs in them", %{input: input} do
