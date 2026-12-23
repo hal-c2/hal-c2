@@ -18,7 +18,8 @@ defmodule HalC2.SecretResolver do
   account, falling back to one `op read` each when that fails, each bounded by 45
   seconds. Readers look values up in a table, never through this process; watchers of
   settings hear `{:hal_c2_providers_changed, mc}` (`HalC2.Settings.notify_providers/0`)
-  when a read changes what is held.
+  when a read changes what is held, and the usage limit sources are read again when a
+  plugin keeps one of the references read.
   """
   use GenServer
 
@@ -155,16 +156,16 @@ defmodule HalC2.SecretResolver do
     {%{fresh: fresh, from: from, monitor: monitor}, tasks} = Map.pop(tasks, tag)
     Process.demonitor(monitor, [:flush])
     settings = settings()
-    # Whether what is held changed, and the references whose value did.
+    # The references for which what is held changed, and those whose value did.
     {held, values} =
-      Enum.reduce(results, {false, []}, fn {ref, _} = result, {held, values} ->
+      Enum.reduce(results, {[], []}, fn {ref, _} = result, {held, values} ->
         before = held_value(ref, settings)
-        held = hold(settings, result, fresh) or held
+        held = if hold(settings, result, fresh), do: [ref | held], else: held
         {held, if(held_value(ref, settings) == before, do: values, else: [ref | values])}
       end)
 
     if from, do: GenServer.reply(from, values)
-    if held, do: notify()
+    if held != [], do: notify(settings, held)
     {:noreply, idle(%{state | tasks: tasks})}
   end
 
@@ -193,7 +194,7 @@ defmodule HalC2.SecretResolver do
 
     # A failed read changes no value: it keeps one that worked.
     if from, do: GenServer.reply(from, [])
-    notify()
+    notify(settings, refs)
     idle(state)
   end
 
@@ -334,7 +335,9 @@ defmodule HalC2.SecretResolver do
 
   defp key(%{"provider" => provider, "reference" => reference}), do: {provider, reference}
 
-  defp notify do
+  defp notify(settings, refs) do
+    kept = for {{:plugin, _id}, ref} <- HalC2.SecretProviders.references(settings), do: key(ref)
+    if Enum.any?(refs, &(key(&1) in kept)), do: HalC2.UsageLimitSources.refresh_async()
     HalC2.Settings.notify_providers()
   catch
     :exit, _ -> :ok

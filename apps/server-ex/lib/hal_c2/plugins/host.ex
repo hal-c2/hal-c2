@@ -371,6 +371,80 @@ defmodule HalC2.Plugins.Host do
     do: {:error, "providerInstances has no method #{inspect(method)} taking that input."}
 
   @doc """
+  The credentials plugin `id` reads from the user's secret providers
+  (`HalC2.SecretProviders`) instead of keeping them itself, each by a name of the
+  plugin's own. The reference, `%{"provider", "reference"}`, is kept in the plugin's own
+  config (`plugins.<id>.secretReferences`), where clients see it as written, and is
+  dropped when the user removes its provider. Needs `providers:configure`.
+
+    * `"put"` `%{"name", "reference"}` → `%{}`: keeps the reference, in place of the one
+      the name had. Refused, changing nothing, when its provider is not set up or could
+      not read it as written.
+    * `"remove"` `%{"name"}` → `%{}`.
+    * `"read"` `%{"name"}` → `%{"value"}`: what `HalC2.SecretResolver` holds for it, or
+      an error fit for the user while it is being read or when it could not be. The
+      value is the plugin's to use, never to show, log or store.
+  """
+  def secret_references(id, "put", %{"name" => name, "reference" => reference})
+      when is_binary(name) do
+    reference = if is_map(reference), do: Map.take(reference, ["provider", "reference"])
+
+    put = fn settings ->
+      update_references(settings, id, &Map.put(&1, name, reference))
+    end
+
+    with :ok <- permit(id, "providers:configure"),
+         true <-
+           HalC2.SecretProviders.reference?(reference) || {:error, "Not a secret reference."},
+         :ok <- valid(HalC2.Settings.validate(put.(HalC2.Settings.settings()))),
+         :ok <- saved(HalC2.Settings.update(put)),
+         do: {:ok, %{}}
+  end
+
+  def secret_references(id, "remove", %{"name" => name}) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <-
+           saved(
+             HalC2.Settings.update(&update_references(&1, id, fn r -> Map.delete(r, name) end))
+           ),
+         do: {:ok, %{}}
+  end
+
+  def secret_references(id, "read", %{"name" => name}) do
+    with :ok <- permit(id, "providers:configure") do
+      settings = HalC2.Settings.settings()
+
+      case get_in(settings, ["plugins", id, "secretReferences", name]) do
+        nil ->
+          {:error, "The secret provider this credential was read from was removed."}
+
+        reference ->
+          case HalC2.SecretResolver.status(reference, settings) do
+            {:ok, value} ->
+              {:ok, %{"value" => value}}
+
+            {:error, message} ->
+              {:error, message}
+
+            _ ->
+              label = HalC2.SecretProviders.label(settings, reference["provider"])
+              {:error, "Still reading the credential from the secret provider \"#{label}\"."}
+          end
+      end
+    end
+  end
+
+  def secret_references(_id, method, _input),
+    do: {:error, "secretReferences has no method #{inspect(method)} taking that input."}
+
+  defp update_references(settings, id, fun) do
+    plugins = settings["plugins"] || %{}
+    config = plugins[id] || %{}
+    config = Map.put(config, "secretReferences", fun.(config["secretReferences"] || %{}))
+    Map.put(settings, "plugins", Map.put(plugins, id, config))
+  end
+
+  @doc """
   Ephemeral in-memory routing overrides plugin `id` attaches to existing local or
   user-owned provider instances (`HalC2.Plugins.ProviderRoutes`). Never writes to
   `settings.json`, and vanishes immediately when the plugin stops, is disabled,

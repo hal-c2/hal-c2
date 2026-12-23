@@ -98,7 +98,7 @@ Feature: Usage limit sources
     Then the user can add and remove hubs
 
   # Upstream #27760: teams keeping credentials in 1Password had to paste the management key in.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A hub's management key can come from a secret provider
     Given the 1Password secret provider "Work" is set up
     When the user adds a hub whose management key is "op://vault/hub/key" in "Work"
@@ -107,7 +107,7 @@ Feature: Usage limit sources
     And refreshing secrets reads the key again
 
   # Upstream #27760: an unreadable reference is reported, not sent as an empty key.
-  @backlog @mc
+  @mc
   Scenario: A hub whose key reference cannot be read says so
     Given a hub's management key is a reference to "Work", which cannot be read
     When the MC reads its usage sources
@@ -147,7 +147,7 @@ Feature: Usage limit sources
 
   # Upstream #18168: a hub failure is described by its kind, and an untrusted certificate
   # says how to make the server trust the hub's certificate authority.
-  @backlog @mc
+  @mc
   Scenario Outline: A hub that cannot be read says why
     Given the hub "Team hub" <fails>
     When the user views limits
@@ -174,7 +174,7 @@ Feature: Usage limit sources
     When the user adds a hub with a URL and management key but no label
     Then the hub is listed under the hub's host name
 
-  @backlog @mc
+  @mc
   Scenario: A hub whose URL names no host is still listed
     Given the user added a hub with the URL "localhost:8317" and no label
     When the user views limits
@@ -182,7 +182,7 @@ Feature: Usage limit sources
     And its saved URL is left as it was
 
   # Upstream #19336: a hub served under a path is read at that path.
-  @backlog @mc
+  @mc
   Scenario: A hub served under a path is read at that path
     Given the user adds the hub "https://tools.example/cliproxy"
     When the MC reads the hub's accounts

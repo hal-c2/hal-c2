@@ -12,10 +12,12 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
   """
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.{FakeOp, PrivateHttps}
   alias HalC2Plugins.CliProxyApi.{Hubs, UsageLimits}
 
   @moduletag :tmp_dir
   @key "hub-" <> "key"
+  @reference %{"provider" => "work", "reference" => "op://vault/hub/key"}
 
   # A CLIProxyAPI hub: its management API, and the upstream answers `api-call` relays.
   defmodule Hub do
@@ -124,6 +126,14 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     end
   end
 
+  # Answers with the function it was given.
+  defmodule Answers do
+    @moduledoc false
+    @behaviour Plug
+    def init(answer), do: answer
+    def call(conn, answer), do: answer.(conn, [])
+  end
+
   setup %{tmp_dir: dir} do
     :persistent_term.erase({Hub, :cooldown_fails})
     on_exit(fn -> :persistent_term.erase({Hub, :cooldown_fails}) end)
@@ -220,11 +230,11 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert by_id[no_key["id"]]["accounts"] == []
 
     wrong = Enum.find(sources, &(&1["label"] =~ "localhost"))
-    assert wrong["error"] == "The hub could not list accounts."
+    assert wrong["error"] == "The hub answered with HTTP 401. Check its management key."
 
     bad = Enum.find(sources, &(&1["id"] == "cliproxy-not-a-url"))
     assert bad["label"] == "cliproxy-not-a-url"
-    assert bad["error"] == "The hub could not list accounts."
+    assert bad["error"] == "The hub's URL is not valid."
   end
 
   test "the management key lives beside the ledger, never in it", %{url: url, dir: dir} do
@@ -344,10 +354,168 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert [{:hub, _}, {:hub, _}] = UsageLimits.targets(dir, nil)
   end
 
-  test "addresses reach the same proxy by scheme, host and port" do
+  # A plain hub that answers as `answer.(conn)` does, and tells the test what it was asked.
+  defp answering(answer) do
+    test = self()
+
+    plug = fn conn, _ ->
+      send(test, {:asked, conn.request_path, Plug.Conn.get_req_header(conn, "authorization")})
+      answer.(conn)
+    end
+
+    server =
+      start_supervised!({Bandit, plug: {Answers, plug}, port: 0, ip: :loopback}, id: make_ref())
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    "http://127.0.0.1:#{port}"
+  end
+
+  defp error_of(dir, url, key \\ @key) do
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => key})
+    source = Enum.find(UsageLimits.sources(dir), &(&1["id"] == hub["id"]))
+    assert source["accounts"] == []
+    refute source["error"] =~ key
+    source["error"]
+  end
+
+  test "a hub that answers with an error, or with something else, says which", %{dir: dir} do
+    bad_gateway = answering(&Plug.Conn.send_resp(&1, 502, "upstream said #{@key}"))
+    assert error_of(dir, bad_gateway) == "The hub answered with HTTP 502."
+
+    page = answering(&Plug.Conn.send_resp(&1, 200, "<html>#{@key}</html>"))
+    assert error_of(dir, page) == "The hub sent an answer the MC cannot read."
+
+    for body <- [~s({"files": "none"}), "[]", "3"] do
+      other = answering(&Plug.Conn.send_resp(&1, 200, body))
+      assert error_of(dir, other) == "The hub could not list accounts."
+    end
+
+    # An entry that is no account is passed over, not the end of the hub.
+    odd = answering(&Plug.Conn.send_resp(&1, 200, ~s({"files": ["x", null, {"id": 1}]})))
+    {:ok, hub} = Hubs.add(dir, %{"url" => odd, "key" => @key})
+    source = Enum.find(UsageLimits.sources(dir), &(&1["id"] == hub["id"]))
+    assert %{"accounts" => []} = source
+    refute Map.has_key?(source, "error")
+  end
+
+  test "a hub that does not answer in time, or at all, says so", %{dir: dir} do
+    options = Application.get_env(:hal_c2, :cliproxyapi, [])
+    Application.put_env(:hal_c2, :cliproxyapi, Keyword.put(options, :hub_timeout, 150))
+    on_exit(fn -> Application.put_env(:hal_c2, :cliproxyapi, options) end)
+
+    # Takes the connection and never answers.
+    {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(silent)
+    assert error_of(dir, "http://127.0.0.1:#{port}") == "The hub timed out."
+
+    # The plugin's own proxy is named as itself.
+    own = %{"url" => "http://127.0.0.1:#{port}", "key" => @key}
+    assert [%{"error" => "CLIProxyAPI timed out."}] = UsageLimits.sources(dir, own)
+
+    :gen_tcp.close(silent)
+    assert error_of(dir, "http://127.0.0.1:#{port}") == "The hub refused the connection."
+  end
+
+  test "a redirect is reported, and the key does not follow it", %{url: url, dir: dir} do
+    for status <- [301, 302, 303, 307, 308] do
+      moved =
+        answering(fn conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", url <> "/v0/management/auth-files")
+          |> Plug.Conn.send_resp(status, "")
+        end)
+
+      assert error_of(dir, moved) ==
+               "The hub answered with HTTP #{status}. Use the address it redirects to as its URL."
+
+      assert_received {:asked, "/v0/management/auth-files", ["Bearer " <> @key]}
+      # The place it points at is a hub that would have answered.
+      refute_received {:hub, _, _}
+    end
+  end
+
+  test "a key that would end the header line is refused, and never logged", %{dir: dir, url: url} do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert error_of(dir, url, "one\r\nx-other: two") ==
+                 "The hub's management key holds a line break or control character."
+
+        # Bytes that are not Latin-1 are sent as they were saved.
+        plain = answering(&Plug.Conn.send_resp(&1, 401, ""))
+        assert error_of(dir, plain, "clé-ключ") =~ "HTTP 401"
+        assert_received {:asked, _, ["Bearer clé-ключ"]}
+      end)
+
+    refute log =~ "x-other"
+    refute log =~ "ключ"
+  end
+
+  test "a hub behind a private authority is refused until the machine trusts it", %{
+    dir: dir,
+    home: home
+  } do
+    authority = PrivateHttps.authority(home)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      port = PrivateHttps.serve(authority, "localhost", {Hub, self()})
+      untrusted = error_of(dir, "https://localhost:#{port}")
+      assert untrusted =~ "The hub's certificate is not trusted by this machine."
+
+      assert untrusted =~
+               "add that authority's certificate to this machine's trusted certificates"
+
+      refute untrusted =~ ~r/skip|ignore|disable|insecure|anyway/i
+
+      # Doing what it says is enough: the authority trusted, the hub is read.
+      on_exit(fn -> :public_key.cacerts_clear() end)
+      :ok = :public_key.cacerts_load(authority.ca_file)
+
+      assert [%{"accounts" => [_, _]} = read] = UsageLimits.sources(dir)
+      refute Map.has_key?(read, "error")
+
+      other = PrivateHttps.serve(authority, "elsewhere.example", {Hub, self()})
+
+      assert error_of(dir, "https://localhost:#{other}") ==
+               "The hub's certificate is for another host name. Use the name it was issued for as its URL."
+    end)
+  end
+
+  test "a hub served under a path is read there, beside others on its host", %{dir: dir} do
+    url = answering(&Plug.Conn.send_resp(&1, 200, ~s({"files": []})))
+
+    for {address, path} <- [
+          {url <> "/cliproxy", "/cliproxy/v0/management/auth-files"},
+          {url <> "/other/deep/", "/other/deep/v0/management/auth-files"},
+          {url, "/v0/management/auth-files"}
+        ] do
+      {:ok, hub} = Hubs.add(dir, %{"url" => address, "key" => @key})
+      assert {:ok, []} = UsageLimits.read_accounts(hub, @key)
+      assert_received {:asked, ^path, _}
+    end
+
+    hubs = Hubs.list(dir)
+    assert length(Enum.uniq_by(hubs, & &1["id"])) == 3
+    base = Hubs.id_for_url(url)
+    assert Enum.map(hubs, & &1["id"]) == [base, base <> "-other-deep", base <> "-2"]
+
+    # The same address again, however it is written, is the hub already there.
+    {:ok, again} = Hubs.add(dir, %{"url" => url <> "/cliproxy/", "key" => "next-key"})
+    assert again["id"] == base
+    assert length(Hubs.list(dir)) == 3
+    assert Hubs.key(dir, base) == "next-key"
+    assert Hubs.key(dir, base <> "-2") == @key
+  end
+
+  test "addresses reach the same proxy by scheme, host, port and path" do
     assert UsageLimits.same_proxy?("http://127.0.0.1:8317", "http://localhost:8317/")
     assert UsageLimits.same_proxy?("http://[::1]:8317", "http://127.0.0.1:8317")
-    assert UsageLimits.same_proxy?("https://Hub.example", "https://hub.example:443/cliproxy")
+
+    assert UsageLimits.same_proxy?(
+             "https://Hub.example/cliproxy/",
+             "https://hub.example:443/cliproxy"
+           )
+
+    refute UsageLimits.same_proxy?("https://hub.example", "https://hub.example/cliproxy")
     refute UsageLimits.same_proxy?("http://127.0.0.1:8317", "http://127.0.0.1:8318")
     refute UsageLimits.same_proxy?("http://hub.example", "https://hub.example")
     refute UsageLimits.same_proxy?("not a url", "not a url")
@@ -463,6 +631,138 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert {:ok, other} = Hubs.add(dir, %{"url" => "http://hub.invalid", "key" => @key})
     assert other["id"] == "cliproxy-hub.invalid"
     assert length(Hubs.list(dir)) == 2
+  end
+
+  # Settings that grant the plugin its permission and set up "Work" to read from, with a
+  # fake `op` whose vault holds the hub's key.
+  defp secrets(home) do
+    Application.put_env(:hal_c2, :home, home)
+    op = FakeOp.install(Path.join(home, "op"))
+    FakeOp.hold(op, @reference["reference"], @key)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.SecretResolver)
+
+    HalC2.Settings.update(
+      &Map.merge(&1, %{
+        "plugins" => %{"cliproxyapi" => %{"granted" => ["providers:configure"]}},
+        "secretProviders" => %{
+          "work" => %{
+            "kind" => "one_password",
+            "label" => "Work",
+            "config" => %{"account" => "team.1password.com"}
+          }
+        }
+      })
+    )
+
+    op
+  end
+
+  defp stored_references,
+    do: get_in(HalC2.Settings.settings(), ["plugins", "cliproxyapi", "secretReferences"])
+
+  test "a hub's key can be a secret reference, kept as written and read each time", %{
+    url: url,
+    dir: dir,
+    home: home
+  } do
+    op = secrets(home)
+    {:ok, %{"id" => id}} = Hubs.add(dir, %{"url" => url, "key" => "a-key-kept-here"})
+    assert {:ok, %{"id" => ^id}} = Hubs.add(dir, %{"url" => url, "key" => @reference})
+
+    # The key kept here is gone; settings hold the reference, and nothing the value.
+    refute File.exists?(key_path(dir, id))
+    assert stored_references() == %{id => @reference}
+    HalC2.SecretResolver.await_idle()
+    assert [%{"accounts" => [_ | _]} = source] = UsageLimits.sources(dir)
+    refute Map.has_key?(source, "error")
+
+    for path <- Path.wildcard(Path.join(home, "**/*.{json,key,sqlite}")),
+        do: refute(File.read!(path) =~ @key, "#{path} holds the key")
+
+    assert {:ok, %{"outcome" => "reset"}} = UsageLimits.consume_source(dir, id, "codex-a", "c1")
+
+    # What the vault holds now counts once secrets are refreshed.
+    FakeOp.hold(op, @reference["reference"], "rotated")
+    HalC2.SecretResolver.reload()
+    assert [%{"error" => "The hub answered with HTTP 401." <> _}] = UsageLimits.sources(dir)
+
+    # A key typed in takes the reference's place, and removing a hub drops either.
+    {:ok, _} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    assert stored_references() == %{}
+    assert [%{"accounts" => [_ | _]}] = UsageLimits.sources(dir)
+    {:ok, _} = Hubs.add(dir, %{"url" => url, "key" => @reference})
+    assert :ok = Hubs.remove(dir, id)
+    assert stored_references() == %{}
+    assert Hubs.list(dir) == []
+  end
+
+  test "a hub whose reference cannot be read is not asked with an empty key", %{
+    dir: dir,
+    home: home
+  } do
+    op = secrets(home)
+    test = self()
+
+    url =
+      answering(fn conn, _ ->
+        send(test, :asked)
+        Plug.Conn.send_resp(conn, 200, "{}")
+      end)
+
+    File.mkdir_p!(op)
+    {_, 0} = System.cmd("mkfifo", [Path.join(op, "gate")])
+    {:ok, %{"id" => id}} = Hubs.add(dir, %{"url" => url, "key" => @reference})
+    assert [%{"accounts" => [], "error" => error}] = UsageLimits.sources(dir)
+    assert error == ~s(Still reading the credential from the secret provider "Work".)
+
+    FakeOp.lock(op)
+    File.write!(Path.join(op, "gate"), "go\n")
+    HalC2.SecretResolver.await_idle()
+    File.rm!(Path.join(op, "gate"))
+
+    unread =
+      ~s(Could not read the credential from the secret provider "Work". ) <>
+        "Unlock or fix it in Settings, then try again."
+
+    assert [%{"id" => ^id, "error" => ^unread}] = UsageLimits.sources(dir)
+    assert UsageLimits.consume_source(dir, id, "codex-a", "c1") == {:error, unread}
+
+    # A value of only spaces is no key either.
+    File.rm!(Path.join(op, "locked"))
+    FakeOp.hold(op, @reference["reference"], "  ")
+    HalC2.SecretResolver.reload()
+    assert [%{"error" => "The hub's management key is empty" <> _}] = UsageLimits.sources(dir)
+
+    # Removing the secret provider leaves the hub, saying why it has no key.
+    HalC2.Settings.update(&Map.put(&1, "secretProviders", %{}))
+    assert stored_references() == %{}
+    assert [%{"id" => ^id, "error" => error}] = UsageLimits.sources(dir)
+    assert error =~ "was removed"
+    refute_received :asked
+  end
+
+  test "a refused reference leaves the hub as it was", %{url: url, dir: dir, home: home} do
+    secrets(home)
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key, "label" => "Team"})
+
+    for {reference, reason} <- [
+          {%{@reference | "provider" => "gone"}, "No secret provider"},
+          {%{@reference | "reference" => "hub key"}, "Use a 1Password reference"},
+          {%{"reference" => "op://vault/hub/key"}, "Not a secret reference"}
+        ] do
+      assert {:error, message} = Hubs.add(dir, %{"url" => url, "key" => reference})
+      assert message =~ reason
+    end
+
+    assert Hubs.list(dir) == [hub]
+    assert Hubs.key(dir, hub["id"]) == @key
+    assert stored_references() in [nil, %{}]
+
+    # Nor is one kept for a plugin without the permission.
+    HalC2.Settings.update(&put_in(&1, ["plugins", "cliproxyapi", "granted"], []))
+    assert {:error, message} = Hubs.add(dir, %{"url" => url, "key" => @reference})
+    assert message =~ "was not granted"
   end
 
   defp key_path(dir, id),

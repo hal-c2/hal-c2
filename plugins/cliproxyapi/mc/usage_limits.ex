@@ -15,7 +15,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   connecting, downloading), when it is left out. It is read like a hub, and stands
   for any hub at its address, so that proxy is read and counted once.
 
-  Every failure is a short message fit for the source's `error` row.
+  Every failure is a short message fit for the source's `error` row. It says what
+  kind of failure it was and never carries the hub's answer or its key.
   """
 
   alias HalC2.Plugins.Host
@@ -57,11 +58,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
       {:ok, snapshot} ->
         snapshot
 
-      {:exit, {{:own, _} = target, _}} ->
-        failed(target, "The CLIProxyAPI management request failed.")
-
-      {:exit, {target, _}} ->
-        failed(target, "The hub management request failed.")
+      {:exit, {{_, config} = target, _}} ->
+        failed(target, "#{name(config)} timed out.")
     end)
   end
 
@@ -91,9 +89,10 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   end
 
   @doc """
-  Whether two addresses reach the same proxy: the same scheme, host and port,
-  where `localhost`, `::1` and `127.x.x.x` are one host. The path does not
-  count; a hub is read at its host (`management/4`).
+  Whether two addresses reach the same proxy: the same scheme, host, port and
+  path, where `localhost`, `::1` and `127.x.x.x` are one host and a trailing
+  slash does not count. Proxies served under different paths of one host are
+  different ones.
   """
   def same_proxy?(a, b) do
     endpoint = endpoint(a)
@@ -102,9 +101,9 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
 
   defp endpoint(url) when is_binary(url) do
     case URI.parse(String.trim(url)) do
-      %URI{scheme: scheme, host: host, port: port}
+      %URI{scheme: scheme, host: host, port: port, path: path}
       when scheme in ["http", "https"] and host not in [nil, ""] ->
-        {scheme, loopback(String.downcase(host)), port}
+        {scheme, loopback(String.downcase(host)), port, String.trim_trailing(path || "", "/")}
 
       _ ->
         nil
@@ -138,36 +137,33 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   end
 
   def consume_source(dir, source_id, account_id, credit_id, _own) do
-    hub = Hubs.get(dir, source_id)
-    key = if hub, do: Hubs.key(dir, source_id), else: ""
+    case Enum.find(Hubs.enabled(dir), &(&1["id"] == source_id)) do
+      nil ->
+        {:error, "The usage limit source is missing or disabled."}
 
-    if hub == nil or hub["enabled"] == false or key == "" do
-      {:error, "The usage limit source is missing or disabled."}
-    else
-      consume(hub, key, account_id, credit_id)
+      hub ->
+        with {:ok, key} <- Hubs.read_key(dir, hub), do: consume(hub, key, account_id, credit_id)
     end
   end
 
   defp read_target(_dir, {:own, %{"error" => error}} = target), do: failed(target, error)
+  defp read_target(_dir, {:own, own} = target), do: snapshot(target, own, own["key"])
 
-  defp read_target(_dir, {:own, own} = target) do
-    case read_accounts(own, own["key"]) do
-      {:ok, accounts} -> Map.put(base(target), "accounts", accounts)
-      {:error, _} -> failed(target, "CLIProxyAPI could not list its accounts.")
+  defp read_target(dir, {:hub, hub} = target) do
+    case Hubs.read_key(dir, hub) do
+      {:ok, key} -> snapshot(target, hub, key)
+      {:error, detail} -> failed(target, detail)
     end
   end
 
-  defp read_target(dir, {:hub, hub}) do
-    case Hubs.key(dir, hub["id"]) do
-      "" ->
-        failed({:hub, hub}, "No management key configured.")
-
-      key ->
-        case read_accounts(hub, key) do
-          {:ok, accounts} -> Map.put(base({:hub, hub}), "accounts", accounts)
-          {:error, detail} -> failed({:hub, hub}, detail)
-        end
+  defp snapshot(target, config, key) do
+    case read_accounts(config, key) do
+      {:ok, accounts} -> Map.put(base(target), "accounts", accounts)
+      {:error, detail} -> failed(target, detail)
     end
+  rescue
+    # A crash here would be logged with what the task was given: the proxy's key.
+    _ -> failed(target, unlisted(config))
   end
 
   defp failed(target, error),
@@ -219,8 +215,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
 
         {:ok, accounts}
 
-      {:error, _} ->
-        {:error, "The hub could not list accounts."}
+      error ->
+        error
     end
   end
 
@@ -441,15 +437,22 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   defp auth_files(config, key) do
     case management(config, key, "auth-files") do
       {:ok, %{"files" => files}} when is_list(files) ->
-        {:ok, Enum.filter(files, &(is_binary(&1["id"]) and is_binary(&1["auth_index"])))}
+        {:ok,
+         for(
+           %{"id" => id, "auth_index" => index} = file <- files,
+           is_binary(id) and is_binary(index),
+           do: file
+         )}
 
       {:ok, _} ->
-        {:error, "The hub management request failed."}
+        {:error, unlisted(config)}
 
       error ->
         error
     end
   end
+
+  defp unlisted(config), do: "#{name(config)} could not list #{its(config)}accounts."
 
   # A request made by the hub with the account's own token (`$TOKEN$`).
   defp api_call(config, key, account, url, data \\ nil) do
@@ -496,43 +499,122 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
     end
   end
 
+  # One request to the management API, answering the JSON it sends. The key goes to the
+  # hub's own address only: a redirect is reported, not followed, as following it would
+  # send the key wherever the answer points.
   defp management(config, key, path, body \\ nil) do
-    with {:ok, url} <- url(config["url"], "/v0/management/" <> path) do
-      headers = [{~c"authorization", ~c"Bearer " ++ to_charlist(key)}]
+    with {:ok, url} <- url(config, path),
+         {:ok, authorization} <- authorization(config, key) do
+      headers = [{~c"authorization", authorization}]
 
-      request =
+      {method, request} =
         if body == nil,
           do: {:get, {url, headers}},
           else: {:post, {url, headers, ~c"application/json", JSON.encode!(body)}}
 
-      options = [
-        timeout: 15_000,
-        connect_timeout: 10_000,
-        ssl: :httpc.ssl_verify_host_options(true)
-      ]
+      case :httpc.request(method, request, http_options(config["url"]), body_format: :binary) do
+        {:ok, {{_, status, _}, _, response}} when status in 200..299 ->
+          with {:error, _} <- JSON.decode(response),
+               do: {:error, "#{name(config)} sent an answer the MC cannot read."}
 
-      with {:ok, {{_, status, _}, _, response}} when status in 200..299 <-
-             :httpc.request(elem(request, 0), elem(request, 1), options, body_format: :binary),
-           {:ok, json} <- JSON.decode(response) do
-        {:ok, json}
-      else
-        _ -> {:error, "The hub management request failed."}
+        {:ok, {{_, status, _}, _, _}} ->
+          {:error, "#{name(config)} answered with HTTP #{status}.#{status_advice(status)}"}
+
+        {:error, reason} ->
+          {:error, name(config) <> transport_failure(reason)}
       end
     end
+  rescue
+    # Never the exception's own text: it can quote the request, and so the key.
+    _ -> {:error, "#{name(config)} could not be asked."}
+  catch
+    :exit, _ -> {:error, "#{name(config)} could not be asked."}
   end
 
-  defp url(base, path) when is_binary(base) do
-    case URI.parse(base) do
-      %URI{scheme: scheme, host: host} = uri
-      when scheme in ["http", "https"] and host not in [nil, ""] ->
-        {:ok, uri |> URI.merge(path) |> URI.to_string() |> to_charlist()}
+  defp http_options(url) do
+    options = Application.get_env(:hal_c2, :cliproxyapi, [])
+    timeout = Keyword.get(options, :hub_timeout, 15_000)
+    http = [autoredirect: false, timeout: timeout, connect_timeout: min(timeout, 10_000)]
 
-      _ ->
-        {:error, "The hub URL is not valid."}
+    # Only a hub with a certificate needs this machine's trusted ones, which it may lack.
+    if String.starts_with?(String.downcase(String.trim(url)), "https:"),
+      do: [{:ssl, :httpc.ssl_verify_host_options(true)} | http],
+      else: http
+  end
+
+  # The key as the bytes it was saved as. One that would end the header line is refused.
+  defp authorization(config, key) do
+    if key =~ ~r/[\x00-\x1f\x7f]/,
+      do: {:error, "#{name(config)}'s management key holds a line break or control character."},
+      else: {:ok, ~c"Bearer " ++ :binary.bin_to_list(key)}
+  end
+
+  defp status_advice(status) when status in 300..399,
+    do: " Use the address it redirects to as its URL."
+
+  defp status_advice(status) when status in [401, 403], do: " Check its management key."
+  defp status_advice(_status), do: ""
+
+  # What a request that got no answer says, by kind, after the hub's name.
+  defp transport_failure(:timeout), do: " timed out."
+
+  defp transport_failure({:failed_connect, details}) when is_list(details) do
+    case List.keyfind(details, :inet, 0) do
+      {:inet, _, reason} -> connect_failure(reason)
+      _ -> " could not be reached."
     end
   end
 
-  defp url(_, _), do: {:error, "The hub URL is not valid."}
+  defp transport_failure(_reason), do: " closed the connection without an answer."
+
+  defp connect_failure(:timeout), do: " timed out."
+  defp connect_failure(:econnrefused), do: " refused the connection."
+  defp connect_failure(:nxdomain), do: " could not be reached: its host name was not found."
+
+  defp connect_failure({:tls_alert, {alert, text}}) do
+    text = to_string(text)
+
+    cond do
+      alert == :unknown_ca or text =~ "selfsigned_peer" ->
+        "'s certificate is not trusted by this machine. If it comes from a private " <>
+          "certificate authority, add that authority's certificate to this machine's " <>
+          "trusted certificates, then restart the MC."
+
+      text =~ "hostname_check_failed" ->
+        "'s certificate is for another host name. Use the name it was issued for as its URL."
+
+      alert == :certificate_expired ->
+        "'s certificate has expired."
+
+      true ->
+        " could not agree on a secure connection."
+    end
+  end
+
+  defp connect_failure(_reason), do: " could not be reached."
+
+  # What a failure calls the proxy: the plugin's own has no hub id.
+  defp name(%{"id" => _}), do: "The hub"
+  defp name(_own), do: @own_label
+
+  defp its(%{"id" => _}), do: ""
+  defp its(_own), do: "its "
+
+  # The management API sits under the hub's own path, so one served at
+  # `https://tools.example/cliproxy` is asked there.
+  defp url(%{"url" => base} = config, path) when is_binary(base) do
+    case URI.parse(String.trim(base)) do
+      %URI{scheme: scheme, host: host} = uri
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        path = String.trim_trailing(uri.path || "", "/") <> "/v0/management/" <> path
+        {:ok, to_charlist(URI.to_string(%{uri | path: path, query: nil, fragment: nil}))}
+
+      _ ->
+        {:error, "#{name(config)}'s URL is not valid."}
+    end
+  end
+
+  defp url(config, _path), do: {:error, "#{name(config)}'s URL is not valid."}
 
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 

@@ -3,7 +3,7 @@ defmodule HalC2.SecretResolverTest do
   use ExUnit.Case, async: false
 
   alias HalC2.SecretResolver
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeOp, Mc}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -15,13 +15,7 @@ defmodule HalC2.SecretResolverTest do
 
   setup %{tmp_dir: dir} do
     mc = Mc.start(dir)
-    op = Path.join(dir, "op")
-    bin = Path.join(op, "bin")
-    File.mkdir_p!(bin)
-    File.cp!(Path.expand("../support/fake_op.sh", __DIR__), Path.join(bin, "op"))
-    File.chmod!(Path.join(bin, "op"), 0o755)
-    World.put_env("FAKE_OP_DIR", op)
-    World.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+    op = FakeOp.install(Path.join(dir, "op"))
     Mc.ensure(HalC2.Settings)
     Mc.ensure(HalC2.SecretResolver)
     {:ok, mc: mc, op: op}
@@ -33,12 +27,7 @@ defmodule HalC2.SecretResolverTest do
         :append
       ])
 
-  defp calls(op) do
-    case File.read(Path.join(op, "calls.log")) do
-      {:ok, log} -> String.split(log, "\n", trim: true)
-      _ -> []
-    end
-  end
+  defp calls(op), do: FakeOp.calls(op)
 
   defp ref(reference, provider \\ "work"), do: %{"provider" => provider, "reference" => reference}
 
@@ -140,5 +129,55 @@ defmodule HalC2.SecretResolverTest do
 
     save([])
     assert SecretResolver.status(ref("op://v/a/f")) == :unknown
+  end
+
+  # Answers for `HalC2.UsageLimitSources`: hears each request to read the sources again.
+  defmodule Sources do
+    @moduledoc false
+    use GenServer
+
+    def start_link(test),
+      do: GenServer.start_link(__MODULE__, test, name: HalC2.UsageLimitSources)
+
+    @impl true
+    def init(test), do: {:ok, test}
+    @impl true
+    def handle_cast(:refresh, test) do
+      send(test, :sources_refreshed)
+      {:noreply, test}
+    end
+  end
+
+  test "a plugin's reference is read while the plugin is on, and changes the usage sources", %{
+    op: op
+  } do
+    start_supervised!({Sources, self()})
+    vault(op, [{"op://v/a/f", "one"}])
+
+    :ok = World.merge_settings(%{"secretProviders" => %{"work" => @work}})
+
+    plugin = fn enabled ->
+      kept = %{"enabled" => enabled, "secretReferences" => %{"a" => ref("op://v/a/f")}}
+      HalC2.Settings.update(&Map.put(&1, "plugins", %{"hubs" => kept}))
+      SecretResolver.await_idle()
+    end
+
+    plugin.(false)
+    assert SecretResolver.status(ref("op://v/a/f")) == :unknown
+    assert calls(op) == []
+
+    plugin.(true)
+    assert SecretResolver.value(ref("op://v/a/f")) == "one"
+    assert_receive :sources_refreshed
+
+    # Read again with the others when the user refreshes; no instance reads it.
+    FakeOp.hold(op, "op://v/a/f", "two")
+    assert SecretResolver.reload() == []
+    assert SecretResolver.value(ref("op://v/a/f")) == "two"
+    assert_receive :sources_refreshed
+
+    assert SecretResolver.reload() == []
+    SecretResolver.await_idle()
+    refute_received :sources_refreshed
   end
 end

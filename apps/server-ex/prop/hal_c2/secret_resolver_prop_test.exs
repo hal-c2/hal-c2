@@ -1,7 +1,9 @@
 defmodule HalC2.SecretResolverPropTest do
   @moduledoc """
-  `HalC2.SecretResolver` holding two 1Password references, each read by its own provider
-  instance, against a model of what it read, with `test/support/fake_op.sh` as `op`: save the
+  `HalC2.SecretResolver` holding three 1Password references, two each read by its own
+  provider instance and one kept by a plugin
+  (`HalC2.Plugins.Host.secret_references/3`), against a model of what it read, with
+  `test/support/fake_op.sh` as `op`: save the
   references, change or remove a value in the vault, lock or unlock it, refresh, check
   one reference, and restart the resolver as the MC starting would.
 
@@ -9,7 +11,9 @@ defmodule HalC2.SecretResolverPropTest do
   refresh, a check, or a restart. A read gets the vault's value, or fails while the vault
   is locked or lacks it; a refresh or check that fails keeps a value that worked, and a
   check answers whether its fresh read worked. A refresh or check names exactly the
-  instances that read a reference whose held value it changed, the ones to start again.
+  instances that read a reference whose held value it changed, the ones to start again;
+  a plugin's names none. The usage limit sources are read again when a read changes what
+  is held for the plugin's reference, and only then.
   """
 
   use ExUnit.Case, async: false
@@ -21,7 +25,8 @@ defmodule HalC2.SecretResolverPropTest do
 
   @moduletag timeout: :infinity
 
-  @refs ["op://v/a/f", "op://v/b/f"]
+  @plugins_ref "op://v/hub/key"
+  @refs ["op://v/a/f", "op://v/b/f", @plugins_ref]
   @values ["one", "two words"]
   # The instance that reads each reference.
   @readers %{"op://v/a/f" => "instA", "op://v/b/f" => "instB"}
@@ -40,7 +45,7 @@ defmodule HalC2.SecretResolverPropTest do
           fn ->
             home = HalC2.Prop.scratch_home("secret-resolver")
             fake_op(home)
-            HalC2.Prop.start_services([Settings, SecretResolver])
+            HalC2.Prop.start_services([Settings, {__MODULE__.Sources, self()}, SecretResolver])
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
 
@@ -52,6 +57,26 @@ defmodule HalC2.SecretResolverPropTest do
         )
       end
     end
+  end
+
+  # Answers for `HalC2.UsageLimitSources`: hears each request to read the sources again.
+  defmodule Sources do
+    @moduledoc false
+    use GenServer
+
+    def start_link(test),
+      do: GenServer.start_link(__MODULE__, test, name: HalC2.UsageLimitSources)
+
+    @impl true
+    def init(test), do: {:ok, test}
+    @impl true
+    def handle_cast(:refresh, test) do
+      send(test, :sources_refreshed)
+      {:noreply, test}
+    end
+
+    @impl true
+    def handle_call(:sync, _from, test), do: {:reply, :ok, test}
   end
 
   defp fake_op(home) do
@@ -122,7 +147,10 @@ defmodule HalC2.SecretResolverPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :check, [ref]} = call, result) do
+  def postcondition(state, call, result),
+    do: answers?(state, call, result) and refreshed?() == refreshes?(state, call)
+
+  defp answers?(state, {:call, _, :check, [ref]} = call, result) do
     next = next_state(state, nil, call)
 
     case result do
@@ -131,17 +159,41 @@ defmodule HalC2.SecretResolverPropTest do
     end and holds?(next)
   end
 
-  def postcondition(state, {:call, _, :reload, []} = call, changed) do
+  defp answers?(state, {:call, _, :reload, []} = call, changed) do
     next = next_state(state, nil, call)
     changed?(state, next, changed) and holds?(next)
   end
 
-  def postcondition(state, call, _result), do: holds?(next_state(state, nil, call))
+  defp answers?(state, call, _result), do: holds?(next_state(state, nil, call))
+
+  # A first read holds something new for it whatever it answers.
+  defp refreshes?(_state, {:call, _, :save, []}), do: true
+  defp refreshes?(%{saved: saved}, {:call, _, :restart, []}), do: saved
+
+  defp refreshes?(state, call),
+    do: state.held[@plugins_ref] != next_state(state, nil, call).held[@plugins_ref]
+
+  # Whether the sources were asked for again since the last command.
+  defp refreshed? do
+    SecretResolver.await_idle()
+    :ok = GenServer.call(HalC2.UsageLimitSources, :sync)
+    drain(false)
+  end
+
+  defp drain(heard) do
+    receive do
+      :sources_refreshed -> drain(true)
+    after
+      0 -> heard
+    end
+  end
 
   # `changed` names the readers of each reference whose handed-out value moved.
   defp changed?(before, next, changed) do
     expected =
-      for ref <- @refs, value(before.held[ref]) != value(next.held[ref]), do: @readers[ref]
+      for ref <- Map.keys(@readers),
+          value(before.held[ref]) != value(next.held[ref]),
+          do: @readers[ref]
 
     Enum.sort(changed) == expected
   end
@@ -175,8 +227,9 @@ defmodule HalC2.SecretResolverPropTest do
       settings
       |> Map.put("secretProviders", %{"work" => @provider})
       |> Map.put("providerInstances", instances)
+      |> Map.put("plugins", %{"hubs" => %{"secretReferences" => %{"a" => ref(@plugins_ref)}}})
 
-    {:ok, _} = Settings.put(settings, version)
+    {:ok, _} = Settings.put(settings, version, :host)
     SecretResolver.await_idle()
   end
 

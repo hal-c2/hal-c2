@@ -22,7 +22,7 @@ defmodule HalC2.Steps.Providers.UsageLimits.Hub do
   end
 
   defp route(conn, "/v0/management/auth-files", _, %{unlisted: true}, _),
-    do: send_resp(conn, 500, "")
+    do: json(conn, %{"files" => nil})
 
   defp route(conn, "/v0/management/auth-files", _, %{files: files}, _),
     do: json(conn, %{"files" => files})

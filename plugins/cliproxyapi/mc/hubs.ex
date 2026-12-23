@@ -2,7 +2,9 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   @moduledoc """
   The CLIProxyAPI hubs whose pooled accounts join Limits, kept in the plugin's
   data folder: `hubs.json` (id, label, url, enabled) and one `0600` file per
-  hub's management key under `hub-keys/`. A hub here is any CLIProxyAPI the
+  hub's management key under `hub-keys/`. A key the user keeps in a secret provider has
+  no file: its hub is marked `"secret"`, and the reference is kept in settings under the
+  hub's id (`HalC2.Plugins.Host.secret_references/3`). A hub here is any CLIProxyAPI the
   user points the plugin at for its accounts' limits. The proxy this plugin
   runs or connects to is read without being added (`UsageLimits.targets/2`),
   and a hub at its address is skipped then.
@@ -17,7 +19,14 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   do not move.
   """
 
-  @doc "Every hub, in the order they were added: `%{\"id\", \"label\", \"url\", \"enabled\"}`."
+  alias HalC2.Plugins.Host
+
+  @plugin "cliproxyapi"
+
+  @doc """
+  Every hub, in the order they were added: `%{"id", "label", "url", "enabled"}`, and
+  `"secret" => true` for one whose key is read from a secret provider.
+  """
   def list(dir) do
     case read(dir) do
       hubs when is_list(hubs) ->
@@ -34,7 +43,7 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   @doc "One hub by id, or nil."
   def get(dir, id), do: Enum.find(list(dir), &(&1["id"] == id))
 
-  @doc "A hub's management key, or \"\"."
+  @doc "The management key kept here for a hub, or \"\"."
   def key(dir, id) do
     case File.read(key_path(dir, id)) do
       {:ok, key} -> key
@@ -43,13 +52,36 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   end
 
   @doc """
+  The management key to ask `hub` with, never empty: the one kept here, or what its
+  secret provider holds now. `{:error, message}` says why there is none.
+  """
+  def read_key(_dir, %{"secret" => true, "id" => id}) do
+    with {:ok, %{"value" => value}} <- Host.secret_references(@plugin, "read", %{"name" => id}) do
+      case String.trim(value) do
+        "" -> {:error, "The hub's management key is empty in its secret provider."}
+        key -> {:ok, key}
+      end
+    end
+  end
+
+  def read_key(dir, %{"id" => id}) do
+    case key(dir, id) do
+      "" -> {:error, "No management key configured."}
+      key -> {:ok, key}
+    end
+  end
+
+  @doc """
   Adds a hub, or updates the one at the same address (its key and label, and
-  it is switched on). The text is trimmed; a URL and a key are both needed.
-  Answers the hub as `list/1` holds it.
+  it is switched on). The same address is the same host, port and path:
+  hubs under different paths of one host are kept side by side. The text is
+  trimmed; a URL and a key are both needed. The key may be a secret reference
+  (`HalC2.SecretProviders`), which takes the place of a key kept here, as a key
+  takes the place of a reference. Answers the hub as `list/1` holds it.
   """
   def add(dir, %{"url" => url, "key" => key} = input) do
     url = String.trim(to_string(url || ""))
-    key = String.trim(to_string(key || ""))
+    key = if is_map(key), do: key, else: String.trim(to_string(key || ""))
     label = String.trim(to_string(input["label"] || ""))
 
     cond do
@@ -65,11 +97,11 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
         # An address already known keeps its hub's id (a migrated hub's id
         # is the one it had in core settings, not one made from its URL):
         # re-adding it updates that hub instead of adding a second one.
-        id =
-          case Enum.find(existing, &(&1["url"] == url)) do
-            %{"id" => id} -> id
-            nil -> id_for_url(url)
-          end
+        known =
+          Enum.find(existing, &(&1["url"] == url)) ||
+            Enum.find(existing, &(place(&1["url"]) == place(url)))
+
+        id = if known, do: known["id"], else: free_id(url, Enum.map(existing, & &1["id"]))
 
         hub = %{
           "id" => id,
@@ -83,18 +115,43 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
           |> Enum.reject(&(&1["id"] == hub["id"]))
           |> Kernel.++([hub])
 
-        write_key(dir, hub["id"], key)
-        save(dir, hubs)
-        {:ok, hub}
+        if is_map(key),
+          do: add_secret(dir, hubs, hub, key),
+          else: add_key(dir, hubs, hub, key, known)
     end
   end
 
   def add(_dir, _input), do: {:error, "A hub needs its URL and management key."}
 
-  @doc "Removes a hub and deletes its key. The hub itself is untouched."
+  defp add_key(dir, hubs, hub, key, known) do
+    write_key(dir, hub["id"], key)
+    save(dir, hubs)
+    forget_secret(known)
+    {:ok, hub}
+  end
+
+  # The reference goes in first: one that is refused leaves the hub as it was.
+  defp add_secret(dir, hubs, %{"id" => id} = hub, reference) do
+    with {:ok, _} <-
+           Host.secret_references(@plugin, "put", %{"name" => id, "reference" => reference}) do
+      hub = Map.put(hub, "secret", true)
+      save(dir, List.replace_at(hubs, -1, hub))
+      File.rm(key_path(dir, id))
+      {:ok, hub}
+    end
+  end
+
+  defp forget_secret(%{"secret" => true, "id" => id}),
+    do: Host.secret_references(@plugin, "remove", %{"name" => id})
+
+  defp forget_secret(_hub), do: :ok
+
+  @doc "Removes a hub and its key, or the reference to it. The hub itself is untouched."
   def remove(dir, id) do
+    hub = get(dir, id)
     save(dir, Enum.reject(list(dir), &(&1["id"] == id)))
     File.rm(key_path(dir, id))
+    forget_secret(hub)
     :ok
   end
 
@@ -130,6 +187,28 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
       |> String.trim("-")
 
     "cliproxy-" <> if(slug == "", do: "hub", else: slug)
+  end
+
+  # The host, port and path a hub is at, whatever its scheme.
+  defp place(url) do
+    [address | _] =
+      url |> String.split("://", parts: 2) |> List.last() |> String.split(["?", "#"])
+
+    [authority | path] = String.split(address, "/", parts: 2)
+    {String.downcase(authority), path |> Enum.join() |> String.trim("/")}
+  end
+
+  # `id_for_url/1`, or, when a hub elsewhere on that host has it, one that adds the path
+  # or a number.
+  defp free_id(url, taken) do
+    base = id_for_url(url)
+    {_authority, path} = place(url)
+    slug = path |> String.downcase() |> String.replace(~r/[^a-z0-9.\-]+/, "-") |> String.trim("-")
+    named = if slug == "", do: [base], else: [base, "#{base}-#{slug}"]
+
+    named
+    |> Stream.concat(Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{List.last(named)}-#{&1}"))
+    |> Enum.find(&(&1 not in taken))
   end
 
   @doc """

@@ -474,11 +474,24 @@ defmodule HalC2.CliProxyApiPropTest do
 
   # -- Hubs ----------------------------------------------------------------------
 
-  @hub_urls ["https://a.example", "https://b.example:8318", "http://127.0.0.1:8317"]
+  # Each address and the place it names: the ledger holds one hub for each place.
+  @place_of %{
+    "https://a.example" => :a,
+    "http://A.example/" => :a,
+    "https://a.example/one" => :a_one,
+    "https://A.example/one/" => :a_one,
+    "https://a.example/two" => :a_two,
+    "https://b.example:8318" => :b,
+    "http://127.0.0.1:8317" => :local
+  }
   @hub_keys ["key-1-secret", "key-2-secret"]
   # Which proxy each address reaches, written out rather than computed.
   @proxy_of %{
     "https://a.example" => :a,
+    "http://A.example/" => :a_plain,
+    "https://a.example/one" => :a_one,
+    "https://A.example/one/" => :a_one,
+    "https://a.example/two" => :a_two,
     "https://b.example:8318" => :b,
     "http://127.0.0.1:8317" => :local,
     "http://localhost:8317/" => :local,
@@ -510,26 +523,37 @@ defmodule HalC2.CliProxyApiPropTest do
 
   defp hub_op do
     oneof([
-      {:add, oneof(@hub_urls), oneof(@hub_keys), oneof([nil, "Team hub", "  Ops  "])},
-      {:remove, oneof(@hub_urls)},
-      {:toggle, oneof(@hub_urls), boolean()},
-      {:drop_key, oneof(@hub_urls)}
+      {:add, hub_url(), oneof(@hub_keys), oneof([nil, "Team hub", "  Ops  "])},
+      {:remove, hub_url()},
+      {:toggle, hub_url(), boolean()},
+      {:drop_key, hub_url()}
     ])
   end
 
-  # The model: [{id, hub, key}] in the order `Hubs.list/1` answers. Adding a
-  # hub at an address already there updates it and moves it last, switched on.
+  defp hub_url, do: oneof(Map.keys(@place_of))
+
+  # The model: [{id, hub, key}] in the order `Hubs.list/1` answers. Adding a hub at a
+  # place already there updates it under its id and moves it last, switched on; any other
+  # gets an id no hub has.
   defp hub_step(dir, {:add, url, key, label}, model) do
     input = %{"url" => url, "key" => key}
     input = if label, do: Map.put(input, "label", label), else: input
     {:ok, hub} = Hubs.add(dir, input)
-    true = hub["id"] == Hubs.id_for_url(url)
+    ids = for {id, _, _} <- model, do: id
+
+    true =
+      case hub_id(model, url) do
+        nil -> hub["id"] not in ids
+        id -> hub["id"] == id
+      end
+
+    true = hub["url"] == url
     model = Enum.reject(model, fn {id, _, _} -> id == hub["id"] end)
     model ++ [{hub["id"], hub, key}]
   end
 
   defp hub_step(dir, {:remove, url}, model) do
-    id = Hubs.id_for_url(url)
+    id = hub_id(model, url) || "cliproxy-gone"
     :ok = Hubs.remove(dir, id)
 
     Enum.reject(model, fn
@@ -539,7 +563,7 @@ defmodule HalC2.CliProxyApiPropTest do
   end
 
   defp hub_step(dir, {:toggle, url, enabled}, model) do
-    id = Hubs.id_for_url(url)
+    id = hub_id(model, url) || "cliproxy-gone"
     :ok = Hubs.set_enabled(dir, id, enabled)
 
     Enum.map(model, fn
@@ -549,12 +573,19 @@ defmodule HalC2.CliProxyApiPropTest do
   end
 
   defp hub_step(dir, {:drop_key, url}, model) do
-    id = Hubs.id_for_url(url)
+    id = hub_id(model, url) || "cliproxy-gone"
     File.rm(Path.join([dir, "hub-keys", Base.url_encode64(id, padding: false) <> ".key"]))
 
     Enum.map(model, fn
       {^id, hub, _key} -> {id, hub, ""}
       other -> other
+    end)
+  end
+
+  # The id of the hub at the place `url` names, or nil.
+  defp hub_id(model, url) do
+    Enum.find_value(model, fn {id, hub, _} ->
+      if @place_of[hub["url"]] == @place_of[url], do: id
     end)
   end
 
