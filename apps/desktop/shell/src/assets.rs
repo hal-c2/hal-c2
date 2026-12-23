@@ -69,6 +69,8 @@ mod tests {
         ] {
             assert!(keys.contains(&key), "{key} is not among {keys:?}");
         }
+        // Nor what only lies beside them.
+        assert!(!keys.contains(&"dashboard/theme.json"));
     }
 
     #[test]

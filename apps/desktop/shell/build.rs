@@ -48,11 +48,14 @@ fn main() {
 
 /// What the QML loads besides QML and JavaScript, which the pack does not
 /// carry: a release has no checkout to read them from (src/assets.rs).
-/// JSON is the layouts' Lottie animations.
-const ASSETS: [&str; 16] = [
+const ASSETS: [&str; 15] = [
     "woff2", "woff", "ttf", "otf", "png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "glb",
-    "gltf", "bin", "ktx2", "json",
+    "gltf", "bin", "ktx2",
 ];
+
+/// The Lottie animations among them, by key: most JSON beside the QML is
+/// nothing the app loads (a layout's theme.json, themes.json).
+const ANIMATIONS: [&str; 1] = ["dashboard/cat-playing.json"];
 
 /// Writes `out`, a list of each asset under `dirs` as (key, bytes), the key
 /// its path under its directory as the pack's keys are.
@@ -61,6 +64,11 @@ fn write_assets(dirs: &[&Path], out: &Path) {
     for dir in dirs {
         // Its files are watched already: compile_dirs reports the directories.
         walk(dir, dir, &mut found);
+    }
+    for key in ANIMATIONS {
+        let path = dirs.iter().map(|dir| dir.join(key)).find(|p| p.exists());
+        let path = path.unwrap_or_else(|| panic!("no {key}"));
+        found.push((key.to_owned(), path));
     }
     found.sort();
     let mut text = String::from("&[\n");
