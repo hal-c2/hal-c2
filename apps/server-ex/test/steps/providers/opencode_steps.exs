@@ -1695,8 +1695,8 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     %{dir: dir, script: script} = FakeAcp.fake(context)
 
+    # What the installer leaves is a program, so this one does not say it is a script.
     File.write!(bin, """
-    #!/bin/sh
     export FAKE_DIR=#{sh(dir)} FAKE_BIN="$0"
     if [ "$1" = upgrade ]; then
       echo "$@" >> #{sh(Path.join(dir, "updates.log"))}
