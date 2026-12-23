@@ -23,7 +23,11 @@ defmodule HalC2.SubprocessStderrTailTest do
 
     errors =
       spawn_link(fn ->
-        receive do: (message -> {:done, :ok} = Subprocess.step(reader, {:message, message}))
+        receive do
+          message -> {:done, :ok} = Subprocess.step(reader, {:message, message})
+        after
+          5_000 -> :ok
+        end
       end)
 
     Subprocess.stderr_tail(%Subprocess{proc: nil, reader: self(), errors: errors}, 5_000, lines)
@@ -61,7 +65,11 @@ defmodule HalC2.SubprocessStderrTailTest do
     "started " <> secret <> filler(rest) <> ending
   end
 
-  defp filler(size), do: " word" |> String.duplicate(div(size, 5) + 1) |> binary_part(0, size)
+  # It ends in a whole word, and starts apart from what it follows.
+  defp filler(size) do
+    words = String.duplicate(" word", div(size, 5) + 1)
+    " " <> binary_part(words, byte_size(words), 1 - size)
+  end
 
   @secrets [
     {"a provider key", "sk-ant-api03-" <> @body},
@@ -102,8 +110,11 @@ defmodule HalC2.SubprocessStderrTailTest do
     key = "sk-ant-api03-" <> @body
     broken = String.replace(key, "QXZQXZ", "QXZ\xFFQXZ", global: false)
 
+    early = String.replace(key, "ant", "an\xFFt")
+    bearer = "bearer " <> @body <> "\xFF" <> @body
+
     # Bytes that are no text around the key, in it, and a character the cut falls inside.
-    for text <- ["\xFF\xC3" <> key <> "\xE2\x82", broken, "bearer " <> @body <> "\xFF" <> @body],
+    for text <- ["\xFF\xC3" <> key <> "\xE2\x82", broken, early, bearer],
         into <- [0, 5, 20, 40],
         do: assert_no_part(cut_into(text, into, " échoué"), "échoué")
 

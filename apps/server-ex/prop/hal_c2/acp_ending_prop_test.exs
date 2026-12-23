@@ -158,7 +158,12 @@ defmodule HalC2.AcpEndingPropTest do
     with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid) do
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
-      receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        @wait_ms -> raise "the runtime did not end"
+      end
     end
 
     :ok
@@ -261,7 +266,7 @@ defmodule HalC2.AcpEndingPropTest do
       "distribution" => %{"binary" => binary}
     }
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {HalC2.Acp.Catalog, :index},
       {System.system_time(:millisecond), [agent]}
     )

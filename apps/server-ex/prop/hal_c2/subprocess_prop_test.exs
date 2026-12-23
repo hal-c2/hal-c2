@@ -198,7 +198,13 @@ defmodule HalC2.SubprocessPropTest do
       end)
 
     errors =
-      spawn(fn -> receive do: (message -> Subprocess.step(reader, {:message, message})) end)
+      spawn(fn ->
+        receive do
+          message -> Subprocess.step(reader, {:message, message})
+        after
+          5_000 -> :ok
+        end
+      end)
 
     Subprocess.stderr_tail(%Subprocess{proc: nil, reader: self(), errors: errors}, 5_000, lines)
   end
