@@ -3,7 +3,8 @@ defmodule HalC2.CheckpointPropTest do
   The round-trip law of `HalC2.Checkpoint`: a workspace restored to a captured
   checkpoint holds exactly the files that were there when it was captured, and
   capturing or restoring, even one stopped part way, leaves the user's own staging
-  area as it was and no private index behind. Each case runs in a real git
+  area as it was and no private index behind; one an MC killed outright left is
+  removed, and never one whose owner may live. Each case runs in a real git
   repository of its own, so the cases stay few.
   """
 
@@ -11,6 +12,7 @@ defmodule HalC2.CheckpointPropTest do
   use PropCheck
 
   alias HalC2.Checkpoint
+  alias HalC2.Checkpoint.IndexFiles
 
   @paths ["a.txt", "b.txt", "src/c.txt", "src/d.txt", "docs/e.md"]
   # The paths a cone sparse checkout of `src` keeps.
@@ -292,6 +294,154 @@ defmodule HalC2.CheckpointPropTest do
 
       File.rm_rf!(dir)
       File.rm_rf!(hold)
+    end
+  end
+
+  # The model of a sweep (hal-c2#3119): whether a private index goes, by who left it.
+  # The killed owner and the live one are processes of this machine; `:stale` ones go
+  # only when they are past the age a file with no owner to look up is kept for.
+  @fates %{
+    killed: true,
+    reused_pid: true,
+    live: false,
+    this_mc: false,
+    container: false,
+    other_machine: false,
+    earlier_boot: :stale,
+    no_owner: :stale
+  }
+
+  # Whatever mix of owners left private indexes in a repository, in its own directory or
+  # a worktree's, the first capture or restore after the MC starts removes those that go
+  # and no other, and is not failed by it. Later ones remove nothing until it starts again.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "the first capture or restore removes only the private indexes of gone owners",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [files, operation, at, stale] <-
+             [left_files(), oneof([:capture, :restore]), oneof([:main, :linked]), boolean()] do
+      swept_files(files, operation, at, stale)
+    end
+  end
+
+  # Always a killed owner and a live one, among up to 8 more files.
+  defp left_files do
+    let more <- resize(8, list(left_file(oneof(Map.keys(@fates))))) do
+      let [killed <- left_file(:killed), live <- left_file(:live)], do: [killed, live | more]
+    end
+  end
+
+  defp left_file(owner),
+    do: {owner, oneof(~w(checkpoint restore)), oneof(["", ".lock"]), oneof([:main, :linked])}
+
+  defp swept_files(files, operation, at, stale) do
+    root = scratch_dir()
+    dir = Path.join(root, "repo")
+    linked = Path.join(root, "linked")
+    File.mkdir_p!(dir)
+    handler = {__MODULE__, make_ref()}
+    killed = owner_process()
+    live = owner_process()
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      git!(dir, ~w(add README.md))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      git!(dir, ["worktree", "add", "-q", "--detach", linked])
+      git = Path.join(dir, ".git")
+      git_dirs = %{main: git, linked: Path.join(git, "worktrees/linked")}
+
+      ids = %{killed: IndexFiles.id(pid(killed)), live: IndexFiles.id(pid(live))}
+      :ok = kill_owner(killed)
+
+      left =
+        for {{owner, kind, lock, where}, n} <- Enum.with_index(files) do
+          name = "hal-c2-#{kind}-index-#{left_id(owner, ids, n)}#{lock}"
+          path = Path.join(git_dirs[where], name)
+          File.write!(path, "")
+          {path, @fates[owner] == true or (@fates[owner] == :stale and stale)}
+        end
+
+      event = [:hal_c2, :checkpoint, :swept]
+      :ok = :telemetry.attach(handler, event, &__MODULE__.relay_swept/4, self())
+      HalC2.Prop.start_services([{IndexFiles, if(stale, do: [stale_s: 0], else: [])}])
+      cwd = if at == :main, do: dir, else: linked
+
+      result =
+        case operation do
+          :capture -> Checkpoint.capture(cwd, "refs/hal-c2/test/swept")
+          :restore -> Checkpoint.restore(cwd, "HEAD")
+        end
+
+      removed = await_swept()
+      first = result == :ok and Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
+      told = Enum.sort(removed) == Enum.sort(for {path, true} <- left, do: path)
+
+      # One more the killed owner left, seen only by an MC that starts again.
+      late = Path.join(git, "hal-c2-checkpoint-index-#{left_id(:killed, ids, 99)}")
+      File.write!(late, "")
+      for git_dir <- Map.values(git_dirs), do: IndexFiles.sweep(git_dir)
+      _ = :sys.get_state(IndexFiles)
+      once = File.exists?(late)
+      :ok = HalC2.Prop.restart_service(IndexFiles)
+      IndexFiles.sweep(git)
+
+      first and told and once and await_swept() == [late] and
+        Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
+    after
+      HalC2.Prop.stop_services()
+      :telemetry.detach(handler)
+      kill_owner(live)
+      File.rm_rf!(root)
+    end
+  end
+
+  @doc false
+  def relay_swept(_event, _measurements, metadata, pid), do: send(pid, {:swept, metadata})
+
+  defp await_swept do
+    receive do
+      {:swept, %{removed: removed}} -> removed
+    after
+      30_000 -> :no_receipt
+    end
+  end
+
+  # The id of a file `owner` left, the `n`th: this MC's with the part that differs changed.
+  defp left_id(owner, ids, n) do
+    [machine, boot, space, pid, start, uuid] = String.split(IndexFiles.id(), "-", parts: 6)
+    other = "0123456789ab"
+    uuid = String.slice(uuid, 0..-3//1) <> String.pad_leading("#{n}", 2, "0")
+
+    case owner do
+      :no_owner -> if rem(n, 2) == 0, do: ["i:", uuid], else: [uuid]
+      :killed -> [String.slice(ids.killed, 0..-37//1), uuid]
+      :live -> [String.slice(ids.live, 0..-37//1), uuid]
+      :this_mc -> Enum.intersperse([machine, boot, space, pid, start, uuid], "-")
+      :reused_pid -> Enum.intersperse([machine, boot, space, pid, other, uuid], "-")
+      :container -> Enum.intersperse([machine, boot, other, "7", start, uuid], "-")
+      :other_machine -> Enum.intersperse([other, other, space, "7", start, uuid], "-")
+      :earlier_boot -> Enum.intersperse([machine, other, space, pid, start, uuid], "-")
+    end
+    |> Enum.join()
+  end
+
+  # A process that stands for another MC: it runs until `kill_owner/1`.
+  defp owner_process,
+    do: Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
+
+  defp pid(port) do
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    "#{pid}"
+  end
+
+  defp kill_owner(port) do
+    {_, 0} = System.cmd("kill", ["-KILL", pid(port)])
+
+    receive do
+      {^port, {:exit_status, _}} -> :ok
+    after
+      15_000 -> :still_running
     end
   end
 

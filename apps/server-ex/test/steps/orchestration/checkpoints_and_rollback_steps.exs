@@ -14,6 +14,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
   alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.OtherMc
 
   # --- setup ---------------------------------------------------------------------
 
@@ -2552,6 +2553,49 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     refute File.exists?(index)
     refute File.exists?(index <> ".lock")
     context
+  end
+
+  # The other MCs are VMs of their own, each held in the `git add` of its capture.
+  step "an MC was killed while it captured a checkpoint of the repository of {string}",
+       %{args: [thread]} = context do
+    before = private_indexes(context, thread)
+    killed = OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "killed-mc"))
+    :ok = OtherMc.kill(killed)
+    assert [_left] = private_indexes(context, thread) -- before
+    context
+  end
+
+  step "another MC is capturing a checkpoint of the repository of {string}",
+       %{args: [thread]} = context do
+    before = private_indexes(context, thread)
+    OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "other-mc"))
+    assert [live] = private_indexes(context, thread) -- before
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :swept],
+        fn _event, _measurements, metadata, _ -> send(test, {:swept, metadata}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    Map.merge(context, %{run_title: thread, live_index: live})
+  end
+
+  step "the repository's metadata folder holds only the running MC's temporary index", context do
+    assert_receive {:swept, %{removed: [_left]}}, 15_000
+    assert private_indexes(context, context.run_title) == [context.live_index]
+    context
+  end
+
+  defp private_indexes(context, thread) do
+    git(cwd(context, thread), ~w(rev-parse --path-format=absolute --git-common-dir))
+    |> String.trim()
+    |> File.ls!()
+    |> Enum.filter(&(&1 =~ ~r/^hal-c2-(checkpoint|restore)-index-/))
   end
 
   step "the user's staged files and HEAD are as they were", context do

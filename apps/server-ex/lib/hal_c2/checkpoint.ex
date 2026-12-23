@@ -9,9 +9,11 @@ defmodule HalC2.Checkpoint do
   from them keep their diffs.
 
   Captures stage the whole worktree into a private index next to the repository's
-  own, so the user's staging area is never touched.
+  own, so the user's staging area is never touched. `HalC2.Checkpoint.IndexFiles`
+  names those indexes and removes the ones a killed MC left.
   """
 
+  alias HalC2.Checkpoint.IndexFiles
   alias HalC2.Orchestration.Entities
 
   @refs_prefix "refs/hal-c2/orchestration-v2/checkpoints"
@@ -413,7 +415,9 @@ defmodule HalC2.Checkpoint do
     ref = resolved(cwd, ref)
 
     with {:ok, commit, real} <- start(cwd, ref) do
-      index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
+      dir = Path.dirname(real)
+      index = Path.join(dir, "hal-c2-restore-index-#{IndexFiles.id()}")
+      IndexFiles.sweep(dir)
 
       # A turn starting in this checkout waits while the files change, and while the
       # guard stops the git a killed caller left writing them.
@@ -999,8 +1003,9 @@ defmodule HalC2.Checkpoint do
     with {:ok, paths} <-
            git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
          [common, shared] <- String.split(paths, "\n", trim: true) do
-      id = Entities.new_id("i")
+      id = IndexFiles.id()
       index = Path.join(common, "hal-c2-checkpoint-index-#{id}")
+      IndexFiles.sweep(common)
       shared = Path.expand(shared, cwd)
       objects = Path.join(shared, "hal-c2-checkpoint-objects-#{id}")
 
