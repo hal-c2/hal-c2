@@ -1332,8 +1332,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
-    steps.step("the agent has a subagent that is (running|waiting on a request|waiting on an approval|waiting on a question|idle and resumable|completed|failed|cancelled)", |world, c, _| {
+    steps.step("the agent has a subagent that is (yet to start|running|waiting on a request|waiting on an approval|waiting on a question|idle and resumable|completed|failed|cancelled)", |world, c, _| {
         let status = match c[0].as_str() {
+            "yet to start" => "pending",
             "running" => "running",
             waiting if waiting.starts_with("waiting on ") => "waiting",
             "idle and resumable" => "idle",
