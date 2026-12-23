@@ -53,6 +53,7 @@ Item {
             row.slim = false;
             row.focused = false;
             row.width = 240;
+            row.systemTextScale = 1;
             row.item = test.thread("", "2026-01-16T17:00:00Z");
             row.ageNow = row.now;
         }
@@ -139,9 +140,9 @@ Item {
         function test_large_text_leaves_the_title_its_room_beside_a_plugins_mark_data() {
             return [
                 { tag: "a card", slim: false, mark: "Approve", width: 240 },
-                { tag: "a card with a long mark", slim: false, mark: "Approve · sandbox", width: 240 },
+                { tag: "a card with a long mark", slim: false, mark: "Approve · sandbox", width: 240, cut: true },
                 { tag: "a slim row", slim: true, mark: "Approve", width: 240 },
-                { tag: "a slim row with a long mark", slim: true, mark: "Approve · sandbox", width: 240 },
+                { tag: "a slim row with a long mark", slim: true, mark: "Approve · sandbox", width: 240, cut: true },
                 { tag: "a card in the narrowest list", slim: false, mark: "Approve", width: 192 }
             ];
         }
@@ -166,14 +167,38 @@ Item {
             verify(place.top >= box(title).bottom, "under the title");
             verify(place.right <= box(title).right, "inside the line");
             verify(place.bottom <= row.height, "inside the row");
+            const label = findChild(mark, "badgeLabel");
+            verify(box(label).left >= place.left && box(label).right <= place.right, "its text inside the mark");
+            compare(label.truncated, data.cut === true, "cut short only without room for it");
+        }
+
+        // The largest text the interface font can be set to, and text the
+        // system asks to be larger, which the theme's sizes do not say.
+        function test_larger_text_moves_a_plugins_mark_under_the_title_data() {
+            return [
+                { tag: "the largest interface font", scale: 1.25, system: 1 },
+                { tag: "the system's text a fifth larger", scale: 1, system: 1.2 },
+                { tag: "the system's text twice as large", scale: 1, system: 2 }
+            ];
+        }
+
+        function test_larger_text_moves_a_plugins_mark_under_the_title(data) {
+            row.item = test.marked("Approve", "");
+            wait(0);
+            const title = findChild(row, "cardTitle");
+            verify(box(findChild(row, "rowMarkFixture")).left > box(title).right, "beside it at the normal size");
+            Theme.fontScale = data.scale;
+            row.systemTextScale = data.system;
+            wait(0);
+            verify(box(findChild(row, "rowMarkFixture")).top >= box(title).bottom, "under the title");
         }
 
         function test_a_marked_row_keeps_still_data() {
             return sizes();
         }
 
-        // Its height and its mark, while the thread changes state and the
-        // actions come and go.
+        // Its height and its mark, while the thread changes state, the plugin
+        // changes the mark's words and the actions come and go.
         function test_a_marked_row_keeps_still(data) {
             Theme.fontScale = data.scale;
             row.slim = data.slim;
@@ -181,13 +206,25 @@ Item {
             wait(0);
             const height = row.height;
             const top = box(findChild(row, "rowMarkFixture")).top;
+            const title = findChild(row, "cardTitle");
+            const below = top >= box(title).bottom;
+            const words = ["Queued", "Reviewing", "Approve · sandbox"];
             for (const state of ["working", "approval", "input", "failed", "done", "woke", ""]) {
                 for (const focused of [false, true]) {
                     row.focused = focused;
-                    row.item = test.marked("Approve", state);
+                    row.item = Object.assign(test.marked("", state), { plugin: undefined });
                     wait(0);
-                    compare(row.height, height, state);
-                    compare(box(findChild(row, "rowMarkFixture")).top, top, state);
+                    const unmarked = title.width;
+                    for (const mark of words) {
+                        row.item = test.marked(mark, state);
+                        wait(0);
+                        const says = `${state} ${mark}`;
+                        compare(row.height, height, says);
+                        compare(box(findChild(row, "rowMarkFixture")).top, top, says);
+                        if (below) {
+                            compare(title.width, unmarked, says);
+                        }
+                    }
                 }
             }
         }

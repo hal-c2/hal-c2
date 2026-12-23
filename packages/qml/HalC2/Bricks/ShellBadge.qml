@@ -61,6 +61,7 @@ Rectangle {
     Text {
         id: label
 
+        objectName: "badgeLabel"
         anchors.centerIn: parent
         width: badge.width < badge.implicitWidth ? Math.max(0, badge.width - 2 * badge.horizontalPadding) : implicitWidth
         elide: Text.ElideRight

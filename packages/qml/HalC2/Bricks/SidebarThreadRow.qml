@@ -120,12 +120,15 @@ Item {
     // branch, as the project also has its icon.
     readonly property string detailProject: projectInDetail && !(markBelow && branchName.length > 0) ? projectName : ""
     readonly property bool hasDetail: detailProject.length > 0 || branchName.length > 0
+    // How much larger the system asks for text to be drawn. The theme's sizes
+    // leave it out, as text grows by it on its own.
+    property real systemTextScale: Qt.styleHints.accessibility.fontScale
     // Too narrow, for the size of its text, to hold a plugin's mark beside the
     // title. Only the row's width and the text size say so, never the mark,
     // the state or the hover, so no change of those moves the mark. At the
     // normal size that is under 208px: the default list's rows are wider, the
     // narrowest list's are not.
-    readonly property bool shortOfRoom: width > 0 && width < 16 * Theme.type.body.size
+    readonly property bool shortOfRoom: width > 0 && width < 16 * Theme.type.body.size * systemTextScale
     readonly property bool markBelow: shortOfRoom && lineMark.drawn
     // DIRECTION's 44px slot: two 20px actions and the gap between them.
     readonly property int slotWidth: Theme.icon.lg * 2 + Theme.space.xs

@@ -146,7 +146,7 @@ Feature: What plugins add to the clients
     Scenario: The mark goes under the thread's title at a large text size
       Given "code-review" started a listed "review" thread
       And the thread list is shown
-      When the user sets the interface font to "Inter" at 32
+      When the user sets the interface font to "Inter" at 20
       Then the mark is under the thread's title
 
     @desktop @mobile @tui
