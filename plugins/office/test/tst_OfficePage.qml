@@ -3043,6 +3043,16 @@ Item {
             compare(plugin.opened, ["local/ask"]);
         }
 
+        function test_a_person_in_a_small_office_is_still_large_enough_to_press() {
+            plugin.publish([person("t", "Fix the parser", "working", "testing")]);
+            tryVerify(() => page.settled);
+            page.game.zoom = 1 / page.game.fitScale;
+            tryCompare(page.game, "pixelScale", 1);
+            const hit = find("officePerson:t");
+            const onScreen = hit.mapToItem(loader, 0, 0, hit.width, hit.height);
+            verify(onScreen.width >= 24 && onScreen.height >= 24, onScreen.width + " by " + onScreen.height);
+        }
+
         function test_hovering_a_person_names_it_and_what_it_does() {
             plugin.publish([person("t", "Fix the parser", "working", "testing")]);
             runUntil(() => arrived(actor("t")));

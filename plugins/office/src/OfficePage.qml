@@ -2781,10 +2781,14 @@ Item {
                         objectName: "officePerson:" + who.key
                         name: who.person?.title ?? qsTr("Person")
                         visible: page.settled
-                        x: 2
-                        y: 2
-                        width: 12
-                        height: 21
+                        // Its body, and 24 pixels each way on screen at full size
+                        // and above. An office drawn smaller than that keeps 24 of
+                        // its own pixels, so people a tile apart stay apart.
+                        readonly property real least: Math.min(24, 24 / game.pixelScale)
+                        x: 8 - width / 2
+                        y: 23 - height
+                        width: Math.max(12, least)
+                        height: Math.max(21, least)
                         onActivated: page.openPerson(who.key)
                         onEntered: page.hovered = who.key
                         onExited: {
