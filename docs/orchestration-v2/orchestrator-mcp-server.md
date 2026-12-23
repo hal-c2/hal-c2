@@ -146,7 +146,8 @@ Reads a delegated task from the parent thread's durable projection. A task ID
 from another parent thread is rejected. `childRunId` identifies the original
 run. A task ends only once its child is quiet: no run active or queued and no
 background work owed (the child's sidebar Waiting pill), so a turn that left a
-command or task running is not its end. `workState` is `preparing` while the
+command or task running is not its end. `status` is `queued` while a follow-up
+waits behind another turn of the child. `workState` is `preparing` while the
 child's first turn waits on its workspace, with `preparation` naming the stage and
 since when, `working` while the child has a run, `waiting_for_children` while it
 has none but still owes work, `result_available` once the task ended, and
@@ -160,7 +161,8 @@ assembled in [`delegation.ex`](../../apps/server-ex/lib/hal_c2/orchestration/del
 ### `task_cancel`
 
 Cancels what the child thread has queued, including messages a user sent it, then
-interrupts the currently active task run through the normal `run.interrupt` command. Native background work between turns currently has no interruptible run. A task that already ended is refused with `task_not_cancellable`. It accepts an
+interrupts the currently active task run through the normal `run.interrupt` command. A follow-up still queued behind
+another turn is only taken out of the queue. Native background work between turns currently has no interruptible run. A task that already ended is refused with `task_not_cancellable`. It accepts an
 optional cancellation reason. A child the interrupt did not stop keeps working, and `interruptFailed` says
 why. Use `hal_c2_thread_interrupt` to interrupt a later follow-up run.
 

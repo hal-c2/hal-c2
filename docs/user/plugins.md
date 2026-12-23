@@ -350,7 +350,15 @@ Codex accounts show banked reset credits; select an account and choose **Use
 reset** to redeem one through the hub. Switch a hub off to take its accounts
 out of Limits without forgetting it, or remove it to delete its key from the
 machine; the hub itself is untouched either way. Adding the same address
-again updates that hub's key and label.
+again updates that hub's key and label. For a hub served under a path, enter
+the path with the address (`https://example.com/hub`); hubs under different
+paths of one host are kept apart.
+
+A hub that can't be read stays listed with the reason: its address isn't
+found, nothing answers there, it refuses the key, or its certificate isn't
+trusted. A hub with a certificate from a private authority is read once the
+machine that connects to it trusts that authority. HAL-C2 doesn't follow a
+redirect with your key, so enter the address the hub redirects to.
 
 The proxy the plugin runs or connects to needs no hub: while the plugin is on,
 its Codex and Claude accounts appear in Limits as **CLIProxyAPI**, and its

@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Connections.Pairing do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.{FakeHttp, FakeTailscale, QrReader, TailnetFront}
 
   # hal_c2 eval EXPR ARGS...: applies this build's config as a release does
   # (`HalC2.Test.Storage.boot_config/2` under :prod), so the HAL_C2_* variables it inherits
@@ -39,8 +40,7 @@ defmodule HalC2.Steps.Connections.Pairing do
       {:error, _} = refusal ->
         context |> Map.put(:base, base) |> Map.put(:refusal, refusal)
 
-      [line, expires] ->
-        assert_expiry_line(expires)
+      [line] ->
         context |> Map.put(:base, base) |> Map.put(:printed, line)
     end
   end
@@ -52,8 +52,7 @@ defmodule HalC2.Steps.Connections.Pairing do
   end
 
   step "an operator asks the MC for a pairing link without naming an address", context do
-    assert [line, expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
-    assert_expiry_line(expires)
+    assert [line] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
     Map.put(context, :printed, line)
   end
 
@@ -111,8 +110,11 @@ defmodule HalC2.Steps.Connections.Pairing do
         _ -> []
       end
 
+    said = Path.join(root, "said")
+
     {out, status} =
       run(wrapper, [command | args], [
+        {"SAID", said},
         {"STAND_IN_CODE", Path.join(Mix.Project.build_path(), "lib/*/ebin")},
         {"STAND_IN_CONFIG", Path.expand("../../../config", __DIR__)},
         {"RELEASE_ROOT", root} | home
@@ -131,29 +133,29 @@ defmodule HalC2.Steps.Connections.Pairing do
       {0, [base | _]} ->
         context
         |> Map.put(:base, base)
-        |> Map.put(:printed, link_line(out))
+        |> Map.put(:printed, link_line(out, File.read!(said)))
         |> Map.put(:pair_output, [out])
 
       {0, []} ->
         context
         |> Map.put(:base, "http://127.0.0.1:#{context.mc.port}")
-        |> Map.put(:printed, link_line(out))
+        |> Map.put(:printed, link_line(out, File.read!(said)))
         |> Map.put(:pair_output, [out])
 
       {_, _} ->
-        Map.put(context, :pair_output, {:error, out})
+        Map.put(context, :pair_output, {:error, String.trim(out <> File.read!(said))})
     end
   end
 
   # `System.cmd/3` that fails the scenario, and kills the command, when it has not exited
-  # within a minute, so a stand-in that hangs fails the run instead of hanging it.
+  # within a minute, so a stand-in that hangs fails the run instead of hanging it. What it
+  # says on standard error goes to the file `SAID` in `env` names.
   defp run(executable, args, env) do
     port =
-      Port.open({:spawn_executable, executable}, [
+      Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        :stderr_to_stdout,
-        args: args,
+        args: ["-c", ~S(exec "$0" "$@" 2>"$SAID"), executable | args],
         env: Enum.map(env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
       ])
 
@@ -200,10 +202,30 @@ defmodule HalC2.Steps.Connections.Pairing do
     context
   end
 
+  # In a terminal a hundred columns wide, where the output is more than the link.
   step "an operator asks the MC for a pairing link", context do
-    assert [line, expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
+    World.put_app_env(:pair_columns, 100)
+    assert [line, expires | codes] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
     assert_expiry_line(expires)
-    Map.put(context, :printed, line)
+    Map.merge(context, %{printed: line, printed_codes: codes})
+  end
+
+  step "the output holds the link, its token and a QR code of the link", context do
+    assert [_base, token] = String.split(context.printed, "/pair#token=")
+    assert ["Pairing code " <> ^token, drawn] = context.printed_codes
+    assert QrReader.read(drawn) == context.printed
+    assert {200, %{"access_token" => _}} = Mc.pair_http(context.mc, token)
+    Map.put(context, :drawn, drawn)
+  end
+
+  step "the QR code is drawn in the terminal with block characters", context do
+    lines = context.drawn |> String.replace(~r/\e\[[0-9;]*m/, "") |> String.split("\n")
+    assert context.drawn =~ "█"
+    assert Enum.all?(lines, &(&1 =~ ~r/\A[ █▀▄]+\z/u))
+    # Whole lines of one width that fit the terminal.
+    assert [width] = lines |> Enum.map(&String.length/1) |> Enum.uniq()
+    assert width <= 100
+    context
   end
 
   # What a browser, proxy or server log sees of the link stops before the "#".
@@ -350,16 +372,7 @@ defmodule HalC2.Steps.Connections.Pairing do
   step("the MC listens on its own machine only", context, do: context)
 
   step "Tailscale names the MC's machine {string}", %{args: [name]} = context do
-    state = Path.join(Mc.tmp_dir(context.mc, "tailscale"), "state.json")
-    File.write!(state, JSON.encode!(%{"self" => %{"DNSName" => name <> "."}}))
-
-    World.put_app_env(:tailscale_command, [
-      "env",
-      "FAKE_TAILSCALE_STATE=#{state}",
-      Path.expand("test/support/fake_tailscale.py")
-    ])
-
-    Map.put(context, :tailscale_state, state)
+    on_tailnet(context, name)
   end
 
   step "Tailscale is not running on the MC's machine", context do
@@ -440,6 +453,294 @@ defmodule HalC2.Steps.Connections.Pairing do
     context
   end
 
+  # --- published over Tailscale Serve ------------------------------------------------
+  # The fake `tailscale` keeps what is served in a file, and `TailnetFront` answers at the
+  # machine's tailnet name with whatever that file maps it to, as Serve does.
+
+  @tailnet_name "box.tail5e3a.ts.net"
+
+  # No machine here has the scenario's address, so one it does have stands for it.
+  step "the MC is bound to a specific non-loopback host address such as {string}",
+       %{args: [sample]} = context do
+    host = Mc.lan_address()
+    context |> bound_to(host) |> Map.put(:bound, {sample, host})
+  end
+
+  step "the MC listens only on {string}", %{args: [host]} = context do
+    bound_to(context, host)
+  end
+
+  step "the tailscale serve command writes a large summary to standard output before exiting",
+       context do
+    # Past a pipe's own buffer and past what the MC keeps of a command's output.
+    on_tailnet(context, @tailnet_name, %{"summary_bytes" => 10 * 1024 * 1024})
+  end
+
+  step "the tailnet has HTTPS certificates turned off", context do
+    self = %{"CapMap" => %{"https://tailscale.com/cap/is-owner" => nil}}
+    on_tailnet(context, @tailnet_name, %{"self" => self})
+  end
+
+  step "Tailscale Serve is configured for the MC's port", context do
+    served = %{"#{@tailnet_name}:443" => "http://127.0.0.1:#{context.mc.port}"}
+    context |> on_tailnet(@tailnet_name, %{"serve" => served}) |> Map.put(:served, served)
+  end
+
+  step "the Tailscale Serve command never finishes and ignores being asked to stop", context do
+    hung = FakeTailscale.hung(Mc.tmp_dir(context.mc, "tailscale"), :serve)
+    World.put_app_env(:tailscale_command, hung.command)
+    World.put_app_env(:tailscale_serve_timeout_ms, 1_000)
+    Map.put(context, :hung, hung)
+  end
+
+  step "the operator pairs over Tailscale Serve", context do
+    pair_over_tailscale(context)
+  end
+
+  step "the user pairs through Tailscale", context do
+    pair_over_tailscale(context)
+  end
+
+  # From Settings → Connections, as an administrator's client asks.
+  step "the user makes a pairing link over Tailscale", context do
+    context = if context[:hung], do: context, else: ensure_tailnet(context)
+
+    context
+    |> Map.put(:admin_access, Mc.pair(Mc.admin_scopes(), "Admin"))
+    |> ask_for_link(%{"tailscale" => true})
+  end
+
+  step "Tailscale Serve forwards to {string} rather than {string}",
+       %{args: [sample, loopback]} = context do
+    assert {^sample, host} = context.bound
+    assert host != loopback
+    assert served(context) == %{"#{@tailnet_name}:443" => "http://#{host}:#{context.mc.port}"}
+    assert [_link] = context.paired
+    assert_reaches_mc(context)
+  end
+
+  step "the tailnet address reaches the MC", context do
+    assert {:ok, %{"address" => address, "localOnly" => false}} = context.asked
+    assert address == "https://#{@tailnet_name}"
+    assert_reaches_mc(context)
+  end
+
+  step "setup drains standard output and completes without timing out", context do
+    assert [link] = context.paired
+    assert link =~ ~r{^https://#{Regex.escape(@tailnet_name)}/pair#token=\S+$}
+    assert_reaches_mc(context)
+  end
+
+  step "the user is told HTTPS is off for the tailnet and to turn it on in the Tailscale admin DNS settings",
+       context do
+    assert {:error, message} = context.paired
+    assert message =~ "HTTPS is off for this tailnet"
+
+    assert message =~
+             "Turn on HTTPS Certificates in the DNS settings of the Tailscale admin console"
+
+    context
+  end
+
+  step "no Tailscale Serve is started", context do
+    assert served(context) == nil
+    assert HalC2.Auth.pairing_links() == []
+    context
+  end
+
+  step "probing the Tailscale HTTPS address fails or returns something other than this MC's descriptor",
+       context do
+    answers = [
+      nothing: nil,
+      page: "<html>Sign in</html>",
+      empty: "{}",
+      # What another machine's MC, or another home's, answers there.
+      other_mc: JSON.encode!(%{HalC2.Environment.descriptor() | "environmentId" => "another-mc"})
+    ]
+
+    paired =
+      for {what, answer} <- answers do
+        front = TailnetFront.start(context.tailscale_state, @tailnet_name, answer)
+        # Port 1 of this machine: nothing listens there.
+        front = if what == :nothing, do: [connect: {"127.0.0.1", 1}, ms: 100], else: front
+        World.put_app_env(:tailscale_probe, front)
+        {what, pair_over_tailscale(context).paired}
+      end
+
+    Map.put(context, :paired_by_answer, paired)
+  end
+
+  step "pairing does not advertise that Tailscale HTTPS address", context do
+    assert length(context.paired_by_answer) == 4
+
+    for {what, paired} <- context.paired_by_answer do
+      assert {:error, message} = paired, "#{what} was advertised"
+      assert message =~ "This MC cannot be reached over Tailscale at https://#{@tailnet_name}"
+      refute message =~ "/pair#token="
+    end
+
+    assert HalC2.Auth.pairing_links() == []
+    # The route was the user's own, so it stays.
+    assert served(context) == context.served
+    context
+  end
+
+  # The program is gone, not only given up on: the kernel closes what it held open.
+  step "the command is killed shortly after its time runs out", context do
+    assert [_pid] = FakeTailscale.await_gone(context.hung)
+    context
+  end
+
+  step "the client is told Tailscale could not publish the MC", context do
+    assert {:error, message, _detail} = context.asked
+    assert message =~ "Tailscale could not publish this MC on HTTPS port 443"
+    assert HalC2.Auth.pairing_links() == []
+    context
+  end
+
+  # --- an MC of another protocol --------------------------------------------------------
+  # Another release's MC: its descriptor over HTTP and the runtime record it wrote.
+
+  step "the running MC speaks another protocol than the pairing command", context do
+    context |> ensure_tailnet() |> other_protocol_mc("other release")
+  end
+
+  step "the pairing command and MC speak different protocols", context do
+    # However these tests were started, the MC was started with `mix hal_c2.server`.
+    World.put_os_env("MISE_TASK_NAME", nil)
+    ensure_tailnet(context)
+  end
+
+  step "an operator asks for a pairing link", context do
+    refusals =
+      for args <- [[], ["--tailscale"], ["--json"]],
+          do: Mc.run_task(Mix.Tasks.HalC2.Pair, args)
+
+    Map.put(context, :refusals, refusals)
+  end
+
+  step "the command fails naming both protocols and the command that pairs with that MC",
+       context do
+    for refusal <- context.refusals do
+      assert {:error, message} = refusal
+      assert message =~ "speaks protocol 2, and this command protocol 3"
+      assert message =~ "Pair with it by running `#{context.other_mc.command}`"
+    end
+
+    context
+  end
+
+  step "no token, database or tailnet setting is written", context do
+    assert files(context.other_mc.home) == context.other_mc.files
+    assert served(context) == nil
+    # Nor anywhere else: this scenario's own MC has no link either.
+    assert HalC2.Auth.pairing_links() == []
+    context
+  end
+
+  # An MC that names its own command, and one from before MCs did.
+  step "the operator requests a link for a custom home containing spaces", context do
+    asked =
+      for {folder, opts} <- [{"Ana's own MC", []}, {"Ana's older MC", [names_command: false]}] do
+        %{other_mc: %{home: home}} = other_protocol_mc(context, folder, opts)
+        {home, Mc.run_task(Mix.Tasks.HalC2.Pair, ["--home-dir", home])}
+      end
+
+    Map.put(context, :asked_by_home, asked)
+  end
+
+  step "the suggested command selects the same home as one quoted argument", context do
+    for {home, refusal} <- context.asked_by_home do
+      assert home =~ " " and home =~ "'"
+      assert {:error, message} = refusal
+      assert [_, line] = Regex.run(~r/`([^`]+)`/, message), message
+      assert ["--home-dir", ^home] = pasted_arguments(context, line)
+    end
+
+    context
+  end
+
+  # --- the command an MC suggests ------------------------------------------------------
+
+  step "an operator started an MC with its own HAL-C2 home and port", context do
+    own_home(context, "Ana's own MC")
+  end
+
+  step "the MC says how to pair a client", context do
+    [_url, hint] = World.mix_output(Mix.Tasks.HalC2.Server, :announce)
+    assert [_, line] = Regex.run(~r/run `([^`]+)`/, hint), hint
+    Map.put(context, :suggested, line)
+  end
+
+  step "the command it suggests names that home", context do
+    assert ["--home-dir", home] = pasted_arguments(context, context.suggested)
+    assert home == context.mc.home
+    context
+  end
+
+  # Pasted into a shell that is somewhere else, on a machine whose default homes, the
+  # installed one and a checkout's, each have an MC of their own running.
+  step "running that command prints a pairing link for that MC, not another one on the machine",
+       context do
+    user = Mc.tmp_dir(context.mc, "user")
+
+    for profile <- ~w(hal-c2 hal-c2-dev) do
+      state = Path.join([user, "state", profile, "elixir"])
+      File.mkdir_p!(state)
+      write_record(state, %{"port" => 49_997, "origin" => "http://127.0.0.1:49997"})
+    end
+
+    {captured, said, status} = paste(context, context.suggested, user)
+    assert status == 0, said
+
+    assert [_, token] =
+             Regex.run(~r{\Ahttp://127\.0\.0\.1:(?:\d+)/pair#token=(\S+)\n\z}, captured)
+
+    assert URI.parse(captured).port == context.mc.port
+    assert {200, %{"access_token" => _}} = Mc.pair_http(context.mc, token)
+    context
+  end
+
+  step "an operator captures the standard output of asking for a pairing link", context do
+    line = HalC2.Pair.command_line(Application.fetch_env!(:hal_c2, :home))
+    Map.put(context, :captured, paste(context, line, Mc.tmp_dir(context.mc, "user")))
+  end
+
+  step "the captured text is only the pairing link", context do
+    {captured, said, status} = context.captured
+    assert status == 0, said
+    assert captured =~ ~r{\Ahttp://127\.0\.0\.1:#{context.mc.port}/pair#token=[\w-]+\n\z}
+    # The rest is on standard error, where a log may keep it: never the token.
+    assert said =~ "Expires "
+    [_, token] = String.split(String.trim(captured), "#token=")
+    refute said =~ token
+    context
+  end
+
+  # --- a credential of the desktop's own ----------------------------------------------------
+
+  # The desktop app hands the MC it starts a credential; this one, in capitals, has a
+  # pairing code's own form, which is what typed codes are folded to.
+  @desktop_credential "k7qx2mrp9twd"
+
+  step "the desktop app was started with a lowercase credential of its own", context do
+    for key <- [:desktop_token, :desktop_token_expires_at], do: World.put_app_env(key, nil)
+    :ok = HalC2.Desktop.apply_bootstrap(%{"desktopBootstrapToken" => @desktop_credential})
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "a device pairs with that credential in uppercase", context do
+    reply = Mc.pair_http(context.mc, String.upcase(@desktop_credential))
+    Map.put(context, :entered_reply, reply)
+  end
+
+  step "the pairing is refused", context do
+    assert {400, %{"error" => "invalid_grant"}} = context.entered_reply
+    # It was only the case: as the desktop app was given it, it pairs.
+    assert {200, %{"access_token" => _}} = Mc.pair_http(context.mc, @desktop_credential)
+    context
+  end
+
   # --- opened in a browser -----------------------------------------------------------
 
   # A browser keeps the fragment, and so the token, to itself: the MC is asked for the path alone.
@@ -504,9 +805,151 @@ defmodule HalC2.Steps.Connections.Pairing do
     ExUnit.Callbacks.start_supervised!(HalC2.RuntimeRecord)
   end
 
+  # The MC started again bound to `host`, as `HAL_C2_MC_HOST` has it.
+  defp bound_to(context, host) do
+    World.put_app_env(:host, host)
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  defp on_tailnet(context, name, state \\ %{}) do
+    dir = Mc.tmp_dir(context.mc, "tailscale")
+    Map.put(context, :tailscale_state, TailnetFront.join(dir, name, state))
+  end
+
+  defp ensure_tailnet(%{tailscale_state: _} = context), do: context
+  defp ensure_tailnet(context), do: on_tailnet(context, @tailnet_name)
+
+  defp pair_over_tailscale(context) do
+    context = ensure_tailnet(context)
+    Map.put(context, :paired, Mc.run_task(Mix.Tasks.HalC2.Pair, ["--tailscale"]))
+  end
+
+  # The scenario's MC started again on a home of its own that a flag names, on a new port.
+  defp own_home(context, folder) do
+    World.put_os_env("MISE_TASK_NAME", nil)
+    home = Mc.tmp_dir(context.mc, folder)
+    mc = Mc.restart(Map.merge(context.mc, %{home: home, spec: {:mc, home}, port: 0}))
+    %{context | mc: mc, clients: %{}}
+  end
+
+  # The administrator's socket, at the host the MC is bound to when it is not loopback.
+  defp connect_where_bound(context) do
+    case Application.get_env(:hal_c2, :host) do
+      "::1" = host ->
+        {:ok, ticket, _} = HalC2.Auth.issue_ticket(context.admin_access)
+
+        {:ok, client} =
+          HalC2.Test.WsClient.connect(context.mc.port, "/ws?wsTicket=#{ticket}", host,
+            inet6: true
+          )
+
+        client
+
+      _ ->
+        Mc.connect_as(context.mc, context.admin_access)
+    end
+  end
+
+  # What Tailscale Serve publishes, or nil when it was never asked to.
+  defp served(context),
+    do: context.tailscale_state |> File.read!() |> JSON.decode!() |> Map.get("serve")
+
+  # A device on the tailnet asks at the name, and this MC answers.
+  defp assert_reaches_mc(context) do
+    path = "/.well-known/hal-c2/environment"
+    assert {200, body} = TailnetFront.get("https://#{@tailnet_name}", path)
+    assert JSON.decode!(body)["environmentId"] == context.mc.environment
+    context
+  end
+
+  # An MC on protocol 2 whose home is `folder`, which the command is told to use.
+  defp other_protocol_mc(context, folder, opts \\ []) do
+    home = Mc.tmp_dir(context.mc, folder)
+    descriptor = %{"environmentId" => "other-release", "orchestrationProtocolVersion" => 2}
+    {origin, _log} = FakeHttp.start(%{"/.well-known/hal-c2/environment" => {200, descriptor}})
+    command = HalC2.Pair.command_line({:mc, home})
+    record = %{"port" => URI.parse(origin).port, "origin" => origin}
+
+    record =
+      if Keyword.get(opts, :names_command, true),
+        do: Map.put(record, "pairCommand", command),
+        else: record
+
+    state = Path.join(home, "state")
+    File.mkdir_p!(state)
+    write_record(state, record)
+    World.put_app_env(:home, {:mc, home})
+    Map.put(context, :other_mc, %{home: home, command: command, files: files(home)})
+  end
+
+  # The runtime record of an MC that runs: this VM's process stands for it.
+  defp write_record(state, record) do
+    record =
+      Map.merge(record, %{
+        "version" => 1,
+        "pid" => String.to_integer(System.pid()),
+        "startedAt" => World.iso_from_now(-60)
+      })
+
+    File.write!(Path.join(state, "server-runtime.json"), JSON.encode!(record) <> "\n")
+  end
+
+  # Every file under `dir` with its contents.
+  defp files(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
+        do: {path, if(File.regular?(path), do: File.read!(path))}
+  end
+
+  # The arguments after the program's own when a user pastes `line` into a shell, by
+  # programs of those names that write down what they were given.
+  defp pasted_arguments(context, line) do
+    bin = Mc.tmp_dir(context.mc, "bin")
+
+    for name <- ~w(mix hal-c2-service) do
+      path = Path.join(bin, name)
+      File.write!(path, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
+      File.chmod!(path, 0o755)
+    end
+
+    env = [{"PATH", bin <> ":" <> System.get_env("PATH")}]
+    {out, 0} = System.cmd("sh", ["-c", line], env: env)
+    assert [command | args] = String.split(out, "\0", trim: true)
+    assert command in ~w(hal_c2.pair pair)
+    args
+  end
+
+  # Runs `line` in a shell of `user`'s in their own directory, with standard output
+  # captured as `$(...)` captures it: `{output, what it said on standard error, status}`.
+  defp paste(context, line, user) do
+    said = Path.join(Mc.tmp_dir(context.mc, "said"), "stderr")
+
+    xdg =
+      for kind <- ~w(config data state cache),
+          do: {"XDG_#{String.upcase(kind)}_HOME", Path.join(user, kind)}
+
+    unset = for name <- ~w(HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT), do: {name, nil}
+
+    # The user's own HOME, but this run's build and Mix.
+    mix = [
+      {"HOME", user},
+      {"MIX_ENV", to_string(Mix.env())},
+      {"MIX_HOME", Mix.Utils.mix_home()},
+      {"HEX_HOME", System.get_env("HEX_HOME") || Path.expand("~/.hex")}
+    ]
+
+    # `line` is the script itself, as the user would paste it.
+    {captured, status} =
+      System.cmd("sh", ["-c", "eval \"$LINE\" 2>\"$SAID\""],
+        cd: user,
+        env: [{"LINE", line}, {"SAID", said}] ++ mix ++ xdg ++ unset
+      )
+
+    {captured, File.read!(said), status}
+  end
+
   # `hal-c2.createPairingLink` over the administrator's socket, as Settings → Connections asks.
   defp ask_for_link(context, where) do
-    client = Mc.connect_as(context.mc, context.admin_access)
+    client = connect_where_bound(context)
     payload = Map.merge(%{"label" => "Phone", "scopes" => HalC2.Auth.standard_scopes()}, where)
 
     {reply, _client} =
@@ -516,18 +959,17 @@ defmodule HalC2.Steps.Connections.Pairing do
   end
 
   defp print_link(base) do
-    assert [line, expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [base])
-    assert_expiry_line(expires)
+    assert [line] = Mc.run_task(Mix.Tasks.HalC2.Pair, [base])
     line
   end
 
   # The link is the first line; the second says when it expires, as an ISO 8601 time.
   defp assert_expiry_line("Expires " <> iso), do: assert({:ok, _, 0} = DateTime.from_iso8601(iso))
 
-  # The link of the command's output, which also says when it expires.
-  defp link_line(out) do
-    assert [link, expires] = String.split(out, "\n", trim: true)
-    assert_expiry_line(expires)
+  # The link a captured command printed: alone, as when it expires goes to standard error.
+  defp link_line(out, said) do
+    assert [link] = String.split(out, "\n", trim: true)
+    assert_expiry_line(String.trim(said))
     link
   end
 

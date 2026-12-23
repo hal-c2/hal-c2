@@ -444,6 +444,9 @@ fn finishing_when_the_settings_cannot_be_saved_says_so_once() {
     rig.dispatch("onboarding.continue", json!({}));
     rig.dispatch("onboarding.continue", json!({}));
     rig.dispatch("onboarding.skip", json!({}));
+    assert_eq!(rig.state()["step"], "customise");
+    assert!(rig.toasts().is_empty());
+    rig.dispatch("onboarding.skip", json!({}));
     assert_eq!(rig.state()["gate"], "wizard");
     let toast = (
         "Could not finish setup".to_owned(),
@@ -721,6 +724,36 @@ fn each_agent_card_tells_how_far_its_provider_is() {
 }
 
 #[test]
+fn a_refresh_that_beats_the_configuration_offers_no_setup() {
+    let rig = Rig::new(Some("early-refresh"));
+    terminals::set_supported(&rig.engine, true);
+    rig.to_agents();
+    rig.answer(
+        "server.refreshProviders",
+        Ok(json!({"providers": [provider("codex", "codex", "not installed")]})),
+    );
+    let codex = |rig: &Rig| rig.state()["agents"][0]["cards"][1].clone();
+    assert_eq!(
+        (
+            codex(&rig)["state"].clone(),
+            codex(&rig)["terminalAvailable"].clone()
+        ),
+        (json!("checking"), json!(false))
+    );
+    rig.config(
+        json!([provider("codex", "codex", "not installed")]),
+        json!({}),
+    );
+    assert_eq!(
+        (
+            codex(&rig)["state"].clone(),
+            codex(&rig)["terminalAvailable"].clone()
+        ),
+        (json!("install"), json!(true))
+    );
+}
+
+#[test]
 fn installing_an_agent_types_its_installer_in_a_terminal() {
     let rig = Rig::new(Some("install"));
     terminals::set_supported(&rig.engine, true);
@@ -916,10 +949,13 @@ fn every_project_or_none_can_be_selected() {
         json!({"keys": [key], "selected": true}),
     );
     assert_eq!(rig.state()["import"]["scans"][0]["other"]["checked"], true);
-    // Nothing selected: importing finishes setup.
+    // Nothing selected: importing goes on to the last step.
     rig.dispatch("onboarding.selectNone", json!({}));
     rig.dispatch("onboarding.import", json!({}));
-    assert_eq!(rig.state()["gate"], "app");
+    assert_eq!(
+        (rig.state()["gate"].clone(), rig.state()["step"].clone()),
+        (json!("wizard"), json!("customise"))
+    );
 }
 
 #[test]
@@ -947,6 +983,12 @@ fn an_import_the_mc_refuses_says_so_and_can_be_skipped() {
     );
     // The computer is looked at again.
     assert!(rig.mc.inner.pending("agentSessions.scan").is_some());
+    rig.dispatch("onboarding.skip", json!({}));
+    assert_eq!(rig.state()["step"], "customise");
+    // Back at the projects, what went wrong was passed over.
+    rig.dispatch("onboarding.stage", json!({"index": 2}));
+    assert_eq!(rig.state()["import"]["error"], "");
+    rig.dispatch("onboarding.skip", json!({}));
     rig.dispatch("onboarding.skip", json!({}));
     assert_eq!(rig.state()["gate"], "app");
 }
@@ -1005,7 +1047,27 @@ fn while_importing_the_wizard_stays_put_and_lands_on_the_project() {
         (json!("wizard"), json!(true))
     );
     rig.shell(&[], &[("p1", "/home/ada/api")], &[]);
+    let state = rig.state();
+    assert_eq!(
+        (
+            state["gate"].clone(),
+            state["step"].clone(),
+            state["importing"].clone()
+        ),
+        (json!("wizard"), json!("customise"), json!(false))
+    );
+    // A look at the projects again, passed over, keeps the one to land on.
+    rig.dispatch("onboarding.stage", json!({"index": 2}));
+    rig.dispatch("onboarding.skip", json!({}));
+    rig.dispatch("onboarding.continue", json!({}));
     assert_eq!(rig.state()["gate"], "app");
+    let route = Bridge::of(&rig.engine)
+        .published(&rig.engine, "route")
+        .unwrap_or_default();
+    assert!(
+        route["draftId"].as_str().is_some_and(|id| !id.is_empty()),
+        "{route}"
+    );
     assert_eq!(
         rig.preferences()["onboardingCompletedAt"],
         "2026-09-23T10:00:00.000Z"
@@ -1059,7 +1121,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Pair),
         2 => any::<bool>().prop_map(Op::AnswerJoin),
         3 => Just(Op::Continue),
-        1 => (0i64..3).prop_map(Op::Stage),
+        1 => (0i64..4).prop_map(Op::Stage),
         2 => Just(Op::AnswerScan),
         2 => Just(Op::Import),
         2 => prop_oneof![Just(None), (0i64..2).prop_map(Some)].prop_map(Op::AnswerImport),
@@ -1131,9 +1193,16 @@ impl Model {
         self.gate = "app";
     }
 
+    /// On to the last step, how the app looks.
+    fn leave_import(&mut self) {
+        self.importing = false;
+        self.import_failed = false;
+        self.step = 3;
+    }
+
     fn finish_after_import(&mut self) {
         if !(self.imported || self.history) || self.listed {
-            self.finish();
+            self.leave_import();
         } else {
             self.importing = true;
             self.landing = true;
@@ -1162,14 +1231,15 @@ impl Model {
 #[test]
 fn the_wizard_follows_its_rules_in_any_order() {
     // Runs start before the MC answers, in the wizard, or on its import
-    // step: an early import or skip ends most runs before the import's
+    // or its last step: two early skips end most runs before the import's
     // rules are reached.
-    proptest!(ProptestConfig::with_cases(128), |(start in 0usize..3, ops in prop::collection::vec(op(), 1..60))| {
+    proptest!(ProptestConfig::with_cases(128), |(start in 0usize..4, ops in prop::collection::vec(op(), 1..60))| {
         let rig = Rig::new(Some("model"));
         let starts = [
             vec![],
             vec![Op::Snapshot(false)],
             vec![Op::Snapshot(false), Op::Continue, Op::Continue, Op::AnswerScan],
+            vec![Op::Snapshot(false), Op::Continue, Op::Continue, Op::AnswerScan, Op::Skip],
         ];
         let ops = starts[start].clone().into_iter().chain(ops);
         let mut m = Model::new();
@@ -1207,7 +1277,7 @@ fn the_wizard_follows_its_rules_in_any_order() {
                         }
                     } else if m.landing && listed {
                         m.landing = false;
-                        m.finish();
+                        m.leave_import();
                     }
                 }
                 Op::Select(selected) => {
@@ -1236,6 +1306,7 @@ fn the_wizard_follows_its_rules_in_any_order() {
                         match m.step {
                             0 if m.selected && !m.pairing => m.step = 1,
                             1 => m.set_stage(2),
+                            3 => m.finish(),
                             _ => {}
                         }
                     }
@@ -1255,9 +1326,9 @@ fn the_wizard_follows_its_rules_in_any_order() {
                 }
                 Op::Import => {
                     rig.dispatch("onboarding.import", json!({}));
-                    if m.wizard() && !m.importing {
+                    if m.wizard() && !m.importing && m.step != 3 {
                         if !m.found {
-                            m.finish();
+                            m.leave_import();
                         } else {
                             m.importing = true;
                             m.import_failed = false;
@@ -1296,10 +1367,12 @@ fn the_wizard_follows_its_rules_in_any_order() {
                 Op::Skip => {
                     rig.dispatch("onboarding.skip", json!({}));
                     if m.wizard() && !m.importing {
-                        if m.import_failed {
+                        if m.step == 3 {
+                            m.finish();
+                        } else if m.import_failed {
                             m.finish_after_import();
                         } else {
-                            m.finish();
+                            m.leave_import();
                         }
                     }
                 }

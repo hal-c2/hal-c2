@@ -206,12 +206,15 @@ fn timestamp_format(engine: &Engine) -> String {
     }
 }
 
-/// The snooze choices now.
+/// The snooze choices now, from the options the environment keeps
+/// (`snoozeOptions`): every snooze menu, the thread's, the list's and the
+/// selection's, offers these.
 pub fn snooze_presets(engine: &Engine) -> Vec<SnoozePreset> {
     let format = timestamp_format(engine);
     let locale = Locale::of(engine);
+    let options = model::snooze_options::read(Settings::of(engine).value("snoozeOptions").as_ref());
     zoned!(engine, now_ms(engine), |now| model::snooze_presets(
-        &now, &format, &locale
+        &now, &options, &format, &locale
     ))
 }
 
@@ -229,6 +232,23 @@ fn wake_description(engine: &Engine, snoozed_until: &str) -> String {
         &format,
         &locale
     ))
+}
+
+/// The wake time of the menu item `id` (`snooze:<preset>`) among `presets`,
+/// the ones its menu was opened with: a later change to the options does
+/// not change what was shown. A time that has passed since is not sent (the
+/// MC refuses a wake in the past); the user is told instead.
+pub fn chosen_snooze(engine: &Engine, presets: &[SnoozePreset], id: &str) -> Option<String> {
+    let preset = presets.iter().find(|p| format!("snooze:{}", p.id) == id)?;
+    if model::parse_iso(Some(&preset.snoozed_until)).is_some_and(|at| at <= now_ms(engine)) {
+        toast_error(
+            engine,
+            "That snooze time has passed",
+            &format!("{} is over. Choose another time.", snooze_label(preset)),
+        );
+        return None;
+    }
+    Some(preset.snoozed_until.clone())
 }
 
 /// The snooze menu's items: the presets, then "Custom…".
@@ -2114,8 +2134,7 @@ fn open_snooze_menu(engine: &Engine, key: &str, x: f64, y: f64) {
                 controller::with::<Sidebar, _>(engine, |s, e| s.ask_custom_snooze(e, keys));
                 return;
             }
-            if let Some(preset) = presets.iter().find(|p| format!("snooze:{}", p.id) == id) {
-                let until = preset.snoozed_until.clone();
+            if let Some(until) = chosen_snooze(engine, &presets, id) {
                 controller::with::<Sidebar, _>(engine, |s, e| s.snooze(e, &key, &until));
             }
         });

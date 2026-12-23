@@ -33,13 +33,16 @@ defmodule HalC2.SourceControl.Cli do
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, binary, binary} | {:error, {reason, String.t()}}
   def run(exe, args, opts \\ []) do
-    command = Application.get_env(:hal_c2, :"#{exe}_command", exe)
-
-    case System.find_executable(command) do
+    case executable(exe) do
       nil -> {:error, {:missing, "#{exe} is not installed"}}
       path -> spawn(exe, path, args, opts)
     end
   end
+
+  @doc "Where the CLI `exe` is on this machine, or `nil` when it is not installed."
+  @spec executable(String.t()) :: String.t() | nil
+  def executable(exe),
+    do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
   # A CLI that writes past the limit is stopped there rather than read to its deadline.
   defp spawn(exe, path, args, opts) do

@@ -20,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23878
 #   docs/user/background-service.md
 #   apps/server-ex/lib/hal_c2/background_policy.ex (profiles, leases, host power, pause rules)
+#   apps/server-ex/lib/hal_c2/keep_awake.ex, packages/contracts/src/settings.ts (keepAwakeWhileAgentsWork)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (server.reportClientActivity)
 #   apps/server-ex/test/mc_parity_test.exs (reportHostPowerState, getBackgroundPolicy, reportClientActivity aligned)
 #   apps/server-ex/lib/hal_c2/service.ex, apps/server-ex/lib/hal_c2/service/env.ex
@@ -65,31 +66,48 @@ Feature: Background activity and the background service
   Rule: Background activity follows the user's profile
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc
+    @mc
     Scenario: An MC crash releases its hold on idle sleep
       Given an agent is keeping the computer awake
       When the MC exits unexpectedly
       Then the computer can sleep again
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: The user can allow idle sleep during agent work
       When the user disables keeping the computer awake during agent work
       Then the MC lets the computer sleep even during a turn
       And enabling it again keeps the machine awake during active work
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc
+    @mc
     Scenario: Idle sleep returns after the last active run
       Given the last active agent finishes or starts waiting for an answer or approval
       When 60 seconds pass without another active run
       Then the MC releases its hold on idle sleep
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Agent work prevents idle sleep by default
       When an agent begins preparing a turn with the default settings
       Then the MC keeps the computer awake through startup and execution
+
+    # Linux: a hold on `idle` tells the desktop that somebody is there, and hypridle and
+    # swayidle then never lock the screen. A hold on `sleep` leaves the screen alone.
+    @mc
+    Scenario: The screen may still turn off and lock while agents work
+      Given the user is logged in at the computer's screen
+      When an agent starts working there
+      Then the MC holds off sleep without telling the desktop that someone is active
+      And if the system refuses that, the MC holds nothing that would keep the screen unlocked
+
+    # Linux allows a hold on `sleep` only to a user with a session at the computer.
+    @mc
+    Scenario: A computer with nobody at its screen stays awake while agents work
+      Given nobody is logged in at the computer's screen and the system refuses to hold off sleep
+      When an agent starts working there
+      Then the MC keeps the system from counting as idle instead and reports no failure
+      And it holds off sleep again soon after the user logs in at the screen
 
     @mc
     Scenario Outline: Each profile sets how often background work runs
@@ -396,7 +414,7 @@ Feature: Background activity and the background service
       Then the service serves the usual HAL-C2 directories
       And the files in "/srv/hal-c2" are left as they were
 
-    @backlog @mc
+    @mc
     Scenario: The service survives an agent process being killed for memory
       Given the background service is running a provider's agent process
       When the system kills that agent process for using too much memory
@@ -437,6 +455,30 @@ Feature: Background activity and the background service
       When the user installs the background service from version 1.3.0
       Then the install is refused as a downgrade
       And it goes ahead only when the user explicitly allows a downgrade
+
+    # hal-c2#3734: the version was unpacked on the machine before, so the file ran the newer one.
+    @mc
+    Scenario: An allowed downgrade by a single file installs the version of that file
+      Given the single-file MC of 1.3.0 installed the background service before 1.4.0 did
+      When the user runs the single file of 1.3.0 with "install --allow-downgrade"
+      Then the install says the service was updated, and restarts it
+      And the service starts 1.3.0 next, with the launchers of 1.3.0
+
+    @mc
+    Scenario: A refused install by an older single file leaves the release as it was
+      Given the single-file MC of 1.4.0 installed the background service
+      When the user runs the single file of 1.3.0 with "install"
+      Then the install is refused as a downgrade
+      And the service starts 1.4.0 next, with the launchers of 1.4.0
+      And asking the single file of 1.3.0 for the status changes neither
+
+    @mc
+    Scenario: A single file stopped half way leaves no release behind the launchers of another
+      Given the single-file MC of 1.4.0 installed the background service
+      When the single file of 1.3.0 is stopped at each step of "install"
+      Then every time the service starts 1.4.0 next, with the launchers of 1.4.0
+      When the single file of 1.3.0 is stopped at each step of a start
+      Then every time the next run of either file leaves one version with its own launchers
 
     @mc
     Scenario: Installing the service is refused while a remote update is pending
@@ -577,6 +619,20 @@ Feature: Background activity and the background service
       When the user checks the service status
       Then the status shows the service's version and that the local network is on with a pairing code as its lock
       And it says anyone on the local network or tailnet can reach the port
+
+    # hal-c2#3733: the restart said that no service is installed.
+    @mc
+    Scenario Outline: Restarting where only T3 Code's service is installed names it, as the status does
+      Given T3 Code installed the background service on <system>
+      When the user restarts the background service
+      Then the restart fails naming T3 Code's service and the install that replaces it
+      And T3 Code's service is left as it was
+      And the service status names the same service
+
+      Examples:
+        | system |
+        | Linux  |
+        | macOS  |
 
     # T3 Code's unit does not say who reaches its server: that choice is in a file of T3 Code's.
     @mc

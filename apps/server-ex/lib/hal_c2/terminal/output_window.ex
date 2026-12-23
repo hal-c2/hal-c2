@@ -17,25 +17,32 @@ defmodule HalC2.Terminal.OutputWindow do
 
   @limit 64 * 1024
 
-  defstruct pending: [], bytes: 0, behind: false
+  defstruct pending: [], bytes: 0, behind: false, max_history: nil
 
   @type t :: %__MODULE__{
           # Newest first: {sequence, bytes}.
           pending: [{integer, non_neg_integer}],
           bytes: non_neg_integer,
-          behind: boolean
+          behind: boolean,
+          # What the client's attach asked its snapshots to be kept to, for the next one.
+          max_history: pos_integer | nil
         }
 
   @doc "How many unacknowledged bytes hold a subscription's output back."
   def limit, do: @limit
 
-  def new, do: %__MODULE__{}
+  def new(max_history \\ nil), do: %__MODULE__{max_history: max_history}
+
+  # A window from before `max_history` has none.
+  @doc "The most bytes of history the subscription takes in a snapshot, or nil."
+  def max_history(window), do: Map.get(window, :max_history)
 
   @doc "Whether `event` goes to the subscription (`:send`) or is left out of it (`:hold`)."
-  def offer(_window, %{"snapshot" => %{"sequence" => seq}}),
-    do: {:send, %__MODULE__{pending: [{seq, 0}]}}
+  def offer(window, %{"snapshot" => %{"sequence" => seq}}),
+    do: {:send, %{window | pending: [{seq, 0}], bytes: 0, behind: false}}
 
-  def offer(_window, %{"type" => "closed"}), do: {:send, new()}
+  def offer(window, %{"type" => "closed"}),
+    do: {:send, %{window | pending: [], bytes: 0, behind: false}}
 
   def offer(%{behind: true} = window, %{"type" => "output"}), do: {:hold, window}
 

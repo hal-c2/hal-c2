@@ -72,7 +72,7 @@ Feature: What each turn changed
   # own when it had uncommitted edits at the turn's start or end, a commit made during the
   # turn touched it (rebased commits too), a conflict resolution touched it, or a commit
   # that left the branch did. When unsure, the file is kept.
-  @backlog @mc
+  @mc
   Scenario: A turn's diff leaves out what git brought in
     Given during turn 2 the agent merged "main", which changed 40 files, and edited "README.md"
     When the user opens the diff of turn 2
@@ -80,13 +80,13 @@ Feature: What each turn changed
     And the turn's changed files list "README.md" alone, matching the diff
     But restoring turn 2's checkpoint still restores all 41 files
 
-  @backlog @mc
+  @mc
   Scenario: A turn that only pulled has no changed files
     Given turn 2 only pulled new commits from the remote
     When the user opens the diff of turn 2
     Then the user is told there are no changes
 
-  @backlog @mc
+  @mc
   Scenario: A rebased commit of the agent's own stays in its turn's diff
     Given during turn 2 the agent committed a change to "src/cart.ts" and then rebased it onto "main"
     When the user opens the diff of turn 2
@@ -97,7 +97,7 @@ Feature: What each turn changed
   # the agent's committed files from the turn.
   # Upstream #29124: with log.showSignature on, the first file of each signed commit was read with
   # the signature line in front of it and dropped from the turn.
-  @backlog @mc
+  @mc
   Scenario Outline: The agent's commits stay in its turn whatever the user's git config says
     Given the user's git config has <setting>
     And during turn 2 the agent committed a change to "src/cart.ts"
@@ -110,7 +110,7 @@ Feature: What each turn changed
       | diff.relative on and the project is a subfolder of its repository        |
       | log.showSignature on and the agent's commits are signed                  |
 
-  @backlog @mc
+  @mc
   Scenario: A conflict the agent resolved is part of its turn
     Given during turn 2 the agent merged "main" and resolved a conflict in "src/tax.ts"
     When the user opens the diff of turn 2
@@ -193,7 +193,7 @@ Feature: What each turn changed
     Then the removed and added line of "src/cart.ts" are shown one above the other
 
   # Upstream #18152: projects opened through a symlink into a repository's subfolder resolve the right repository.
-  @backlog @mc
+  @mc
   Scenario: A project opened through a symlink uses the repository it points into
     Given the project folder is a symlink into the "web" folder of the repository "shop"
     And another repository sits next to the symlink
@@ -212,7 +212,7 @@ Feature: What each turn changed
 
   # Upstream #29852: under diff.submodule=log or diff a moved submodule pointer was listed in the
   # turn's files but had no entry in its diff.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: A turn's diff shows a moved submodule when git is set to log submodule changes
     Given the user set git to show submodule changes as a log of their commits
     And turn 3 moved the submodule "vendor/ui" to another commit
@@ -228,27 +228,27 @@ Feature: What each turn changed
     Then the file appears as a single file entry rather than splitting at the backslash into nested folders
 
   # Upstream #36606: changed root files with a leading space open in the diff panel.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A leading space in a changed file's name survives selection
     When the user opens the change to " leading.ts" at the repository root from a turn
     Then the diff reveals " leading.ts" including its leading space
 
   # Upstream #36343: a turn diff follows a branch switch.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A turn diff follows a branch switch
     Given the previous turn added a file on branch A
     When the agent switches to branch B and edits a file there
     Then the diff compares the edit with B and omits the disappearance of A's file
 
   # Upstream #36332: fast-forwarding past upstream changes excludes them from the turn diff.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Fast-forwarding past upstream changes excludes them from the turn diff
     Given a turn fetches and fast-forwards to an upstream commit
     When the user opens the turn diff
     Then the upstream commit's files do not appear as agent edits
 
   # Upstream #36332: publishing a turn's own commit preserves its diff.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Publishing a turn's own commit preserves its diff
     Given the agent commits a new file and pushes it
     When the agent fetches a remote branch containing that commit in the same turn
