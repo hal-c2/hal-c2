@@ -64,7 +64,7 @@ defmodule HalC2.Subprocess.Orphans do
   the program but leave its background commands with no leader to check the group
   against, and macOS has none. A thread's provider program is outside the records: it
   outlives the MC on purpose (`HalC2.Subprocess.Durable`), and they only track the
-  helper connecting the MC to it. It has a mark of its own, for `sweep_group/3`.
+  helper connecting the MC to it. It has a mark of its own, for `sweep_group/4`.
 
   macOS reads processes with `ps` and kills with BSD `kill`; no test runs there but
   the one of how `ps` output is read. Windows has neither `/proc` nor `ps`, so an MC
@@ -1141,27 +1141,43 @@ defmodule HalC2.Subprocess.Orphans do
   # `/proc` to read marks from, or no mark (a record from before marks), nothing can
   # be told from a stranger, so nothing is signalled.
   @doc """
-  Kills what a program whose leader is gone left in `group`, as a boot does for a record:
-  the processes carrying `mark`, one pid at a time. `path` goes once none are left;
-  `:kept` means some are, and it stays for the next boot. Nothing is signalled on macOS.
+  Kills what a program whose leader is gone left in `group` (`:any`: in every group), as
+  a boot does for a record: the processes carrying `mark`, one pid at a time. `path`
+  (`nil`: none) goes once none are left; `:kept` means some are, and it stays for the
+  next boot. `since`, the program's start time (`started/1`), spares a sweep of `:any`
+  reading what is older. Nothing is signalled on macOS.
   """
-  def sweep_group(path, group, mark), do: sweep(path, group, mark)
+  @sweep_ms 60_000
+  # In a process of its own: the kill helper's port would leave its exit in the mailbox
+  # of a caller that traps exits.
+  def sweep_group(path, group, mark, since \\ nil) do
+    {runner, ref} = spawn_monitor(fn -> exit({:swept, sweep(path, group, mark, since)}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^runner, {:swept, outcome}} -> outcome
+      {:DOWN, ^ref, :process, ^runner, _crash} -> :kept
+    after
+      # Its rounds end well before this, even on a machine too busy to read `/proc` fast.
+      @sweep_ms ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(runner, :kill)
+        :kept
+    end
+  end
 
   # `since`, the program's start time: nothing it started can be older, so a sweep of
   # `:any` reads no environ of a process that is.
-  defp sweep(path, group, mark, since \\ nil)
-
   defp sweep(path, group, mark, since) when is_binary(mark) and mark != "" do
     if File.dir?("/proc/self") do
       sweep(path, group, {"#{@mark_var}=#{mark}", since}, 50, :gone, MapSet.new())
     else
-      File.rm(path)
+      drop_record(path)
       :gone
     end
   end
 
   defp sweep(path, _group, _mark, _since) do
-    File.rm(path)
+    drop_record(path)
     :gone
   end
 
@@ -1252,7 +1268,7 @@ defmodule HalC2.Subprocess.Orphans do
   defp sweep(path, group, entry, tries, outcome, strangers) do
     case members(group, entry, strangers) do
       {[], false, _strangers} ->
-        File.rm(path)
+        drop_record(path)
         outcome
 
       _left when tries == 0 ->
@@ -1273,6 +1289,11 @@ defmodule HalC2.Subprocess.Orphans do
         sweep(path, group, entry, tries - 1, :killed, strangers)
     end
   end
+
+  # `path` is a record of `dir/0` or a durable program's meta, never a caller's input.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp drop_record(nil), do: :ok
+  defp drop_record(path), do: File.rm(path)
 
   # `{{pid, start time} of the running processes in group that carry entry, never this
   # MC itself; whether a marked process could not be placed}`. No listing of `/proc` proves nothing, so it counts
