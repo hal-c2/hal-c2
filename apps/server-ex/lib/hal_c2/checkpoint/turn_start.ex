@@ -13,7 +13,10 @@ defmodule HalC2.Checkpoint.TurnStart do
 
   Leaving out an agent's change is worse than showing one it did not make, so anything
   that cannot be told (no reflog, a move git does not name, a git that fails or runs
-  out of time) gives no start, and the diff starts at the checkpoint before.
+  out of time) gives no start, and the diff starts at the checkpoint before. One case is
+  missed: a commit made in another worktree, pushed and then moved onto here, when no
+  local branch has it in its log any more (made on a detached HEAD, or the branch was
+  deleted). It reads as one that came from the remote (hal-c2#3976).
   """
 
   # A checkpoint's one parent holds what this module keeps with it: where HEAD was and
@@ -117,17 +120,21 @@ defmodule HalC2.Checkpoint.TurnStart do
     # The entry the next turn starts after is named by its line. The same move made twice
     # in one second gives the same line, so how many there were is kept with it.
     same = Enum.count(log, &(&1 == last))
-    "#{@version}\nhead #{head}\nmark #{same} #{last}\n"
+    "#{@version}\nhead #{head}\nmark #{same} #{digest(last)}\n"
   end
+
+  # A line of the reflog has a commit's subject in it, and a checkpoint leaves the machine
+  # with its thread (`HalC2.ThreadArchive`), so only the line's hash is kept.
+  defp digest(line), do: Base.encode16(:crypto.hash(:sha256, line), case: :lower)
 
   # What the checkpoint `previous` kept.
   defp before!(cwd, previous) do
     with [@version, "head " <> head, "mark " <> mark] <-
            lines(git!(cwd, ["cat-file", "blob", "#{previous}^1:#{@state}"])),
-         [same, line] <- String.split(mark, " ", parts: 2),
+         [same, digest] <- String.split(mark, " ", parts: 2),
          {same, ""} <- Integer.parse(same) do
       tips = lines(git!(cwd, ["cat-file", "blob", "#{previous}^1:#{@tips}"]))
-      %{head: head, mark: {line, same}, tips: tips}
+      %{head: head, mark: {digest, same}, tips: tips}
     else
       _ -> throw(:unsure)
     end
@@ -191,8 +198,8 @@ defmodule HalC2.Checkpoint.TurnStart do
   end
 
   # The entries newer than the marked one.
-  defp since({line, same}, log) do
-    marked = for {^line, at} <- Enum.with_index(log), do: at
+  defp since({digest, same}, log) do
+    marked = for {line, at} <- Enum.with_index(log), digest(line) == digest, do: at
 
     case Enum.at(Enum.reverse(marked), same - 1) do
       nil -> throw(:unsure)

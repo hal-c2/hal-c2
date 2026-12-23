@@ -371,6 +371,20 @@ defmodule HalC2.Checkpoint.TurnStartTest do
     assert paths(before) == ["cart.ts"]
   end
 
+  # A thread's checkpoints go along to another machine, with all they reach.
+  test "a checkpoint keeps no commit's message", %{dir: dir} do
+    write!(dir, %{"cart.ts" => "mine\n"})
+    git!(dir, ["commit", "-q", "-a", "-m", "the unannounced sale"])
+    assert git!(dir, ~w(reflog)) =~ "the unannounced sale"
+
+    ref = capture(dir, Checkpoint.scope_id("t"))["ref"]
+    objects = dir |> git!(["rev-list", "--objects", ref]) |> String.split("\n", trim: true)
+    kept = for line <- objects, do: git!(dir, ["cat-file", "-p", binary_part(line, 0, 40)])
+
+    assert Enum.any?(kept, &(&1 =~ "mark 1 "))
+    refute Enum.any?(kept, &(&1 =~ "the unannounced sale"))
+  end
+
   # A thread moved to another machine takes its checkpoints along in a bundle.
   test "the diff is the same in another clone of the repository",
        %{dir: dir, theirs: theirs, tmp: tmp} do
