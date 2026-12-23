@@ -11,6 +11,9 @@ defmodule HalC2.Environment do
 
   @protocol 3
 
+  @doc "The orchestration protocol this build speaks, as its descriptor says."
+  def protocol, do: @protocol
+
   @doc """
   The descriptor served at `/.well-known/hal-c2/environment`, without the machine's
   id: the endpoint is not signed in.
@@ -79,6 +82,8 @@ defmodule HalC2.Environment do
         "threadVisitedTracking" => true,
         "threadTitleRegeneration" => true,
         "projectCloneTracking" => true,
+        "ignoredFileListing" => true,
+        "ignoredFileSearch" => true,
         # Settings keep secret providers and read credentials from them
         # (`HalC2.SecretProviders`, `HalC2.SecretResolver`).
         "secretProviderSettings" => true,
@@ -296,7 +301,8 @@ defmodule HalC2.Environment do
         HalC2.UsageLimitSources.refresh()
 
         probe(
-          ["codex" | HalC2.Claude.Provider.instances()] ++ HalC2.Acp.instances(),
+          ["codex" | HalC2.Settings.instances_of("codex")] ++
+            HalC2.Claude.Provider.instances() ++ HalC2.Acp.instances(),
           input["refreshModels"] == true
         )
 
@@ -308,6 +314,7 @@ defmodule HalC2.Environment do
   defp probe(ids, models?) do
     # A CLI that was passed over may have been mended since.
     HalC2.ProviderCli.forget()
+    HalC2.ProviderUpdates.reread_versions(ids)
 
     # A plugin reads what its proxy serves (`HalC2.Plugins.Host.provider_routes/3`).
     if models?, do: HalC2.Plugins.provider_models(ids)
@@ -328,6 +335,7 @@ defmodule HalC2.Environment do
     # A sign-in a client has open lists the agent's methods anew.
     Enum.each(agents, &HalC2.ProviderAuth.refresh/1)
 
+    HalC2.ProviderUpdates.retire_ended(ids)
     HalC2.Settings.notify_providers()
   end
 

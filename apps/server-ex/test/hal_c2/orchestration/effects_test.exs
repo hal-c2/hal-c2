@@ -57,6 +57,42 @@ defmodule HalC2.Orchestration.EffectsTest do
     assert ran() == ids
   end
 
+  # Found by the Effects property (what an effect notes): cancelling the running effect
+  # started the one waiting behind it, only to stop it as it began.
+  test "work waiting behind cancelled work is cancelled without starting" do
+    {:ok, hung} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-x"})
+    assert_receive {:hung, ^hung}
+    for _ <- 1..6, do: {:ok, _} = Effects.enqueue("t1", "terminal.cleanup", %{})
+
+    :ok = Effects.cancel_thread("t1")
+
+    assert [%{"id" => ^hung, "attempts" => 1} | waiting] = Effects.effects("t1")
+
+    assert Enum.map(waiting, &{&1["status"], &1["attempts"]}) ==
+             List.duplicate({"cancelled", 0}, 6)
+
+    assert ran() == []
+  end
+
+  # Found by the Effects property (what an effect notes): work tied to its provider
+  # process that gave up part way ran again at boot, on a provider that is gone.
+  test "a turn start that gave up part way is cancelled at boot, not run again" do
+    {:ok, hung} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-x"})
+    assert_receive {:hung, ^hung}
+    :ok = Effects.note(hung, %{"step" => 1})
+    :ok = stop_supervised(Effects)
+
+    [record] = Effects.effects("t1")
+    gave_up = %{record | "status" => "failed", "attempts" => 5}
+    HalC2.Store.put_meta("effect:t1:#{hung}", JSON.encode!(gave_up))
+
+    start_supervised!(Effects)
+
+    assert Effects.unfinished("t1") == []
+    assert [%{"id" => ^hung, "status" => "cancelled", "attempts" => 5}] = Effects.effects("t1")
+    refute_received {:hung, ^hung}
+  end
+
   defp ran(acc \\ []) do
     receive do
       {:executed, id} -> ran([id | acc])

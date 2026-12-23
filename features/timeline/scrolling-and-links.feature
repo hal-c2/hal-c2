@@ -607,7 +607,7 @@ Feature: Moving through a thread and following links
     Then the composer holds a citation of that sentence
     And the selection in the reply is kept until the citation is made
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Following a citation to its source
     Given the user's message cites a sentence from an earlier reply
     And the cited reply <state>
@@ -621,7 +621,7 @@ Feature: Moving through a thread and following links
       | is no longer in the thread | the quote is still readable and "Could not open the cited response" is shown |
 
   # Upstream #25371: a citation to a reply older than the loaded history loads history until it finds it.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Following a citation to a reply older than what is loaded
     Given the user's message cites a sentence from a reply older than the loaded history
     And <history>
@@ -637,7 +637,7 @@ Feature: Moving through a thread and following links
       | the user follows another link while it loads   | loading stops and the citation does not take the user back          |
 
   # Upstream #15703: a quote in a sent message opens to what it quoted and what the user said.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A quote in a sent message shows the quoted text and the user's comment
     Given the user sent a message quoting a reply with the comment "Too slow?"
     When the user opens the quote in the sent message
@@ -646,7 +646,7 @@ Feature: Moving through a thread and following links
 
   # Upstream #17017: a thread link holds the thread's id; its label is the thread's title now.
   # Upstream #26485: on the phone every thread link read "Thread no longer available".
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A thread link in a message shows the thread's title now
     Given a reply links to thread "t2" with the label "Old name"
     And <thread>
@@ -664,14 +664,14 @@ Feature: Moving through a thread and following links
     When the user copies the reply
     Then the copied text links "t2" by its id, not by a baked title
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A thread link with an escaped id still finds the thread
     Given a reply links to thread "t2" with its id percent-encoded
     When the user follows the link
     Then thread "t2" opens
 
   # Upstream #21505: thread links open threads on other connected environments.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A thread link opens a thread on another connected environment
     Given the client is connected to "laptop" and "server"
     And a reply on "laptop" links to thread "t9", which lives on "server"
@@ -690,7 +690,7 @@ Feature: Moving through a thread and following links
   # client cannot reach says so instead of going nowhere. Links of the old form still resolve.
   # Upstream #34657: a link to a thread on an environment the client does not know renders as
   # "Thread on another machine" instead of opening a blank pane.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A thread link that names its environment opens only that thread
     Given a reply links to thread "t9" on "<environment>"
     And <state>
@@ -704,7 +704,7 @@ Feature: Moving through a thread and following links
       | laptop      | "t9" was deleted from the reply's environment | reads "Thread no longer available" and opens nothing    |
 
   # Upstream #26239
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A thread link of the old form without an environment still resolves
     Given a reply on "laptop" links to thread "t2" without naming an environment
     And "t2" lives on "laptop"
@@ -722,7 +722,7 @@ Feature: Moving through a thread and following links
     And an archived "t2" is shown the same way, but a deleted one reads "Thread no longer available"
 
   # Upstream #30709: a thread link written with its address in angle brackets was read as a nested link.
-  @backlog @shared @mobile @priority-low
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-low
   Scenario: A thread link with its address in angle brackets is one link
     Given a reply links to thread "t2" as "[Essay](<hal-c2://thread/laptop/t2>)"
     When the user looks at the reply
@@ -1087,7 +1087,7 @@ Feature: Moving through a thread and following links
     Then the displayed and copied paths retain the drive letter without a project prefix
 
   # Upstream #36858: Cite is offered for text an agent sent with send_to_user.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: The user can cite text sent mid-turn by an agent
     Given the agent used "send_to_user" to send a progress report
     When the user cites a sentence from that report in a message

@@ -84,6 +84,68 @@ defmodule HalC2.CheckpointStopTest do
              System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/stopped), cd: dir)
   end
 
+  # What a pull brought in is left out of the turn's diff; a git that fails or takes too
+  # long to say what that was must not cost the turn its checkpoint, nor hide a file.
+  for {what, does, timeout} <- [
+        {"fails", "exit 3", 60_000},
+        # Long enough to be the one that is stopped, whatever the machine is doing.
+        {"hangs", "exec sleep 600", 2_000}
+      ] do
+    test "a git that #{what} while a turn is compared with what a merge brought shows it all",
+         %{tmp_dir: tmp} do
+      dir = Path.join(tmp, "repo")
+      File.mkdir_p!(dir)
+      git!(dir, ~w(init -q -b main))
+      git!(dir, ~w(config user.name t))
+      git!(dir, ~w(config user.email t@t))
+      git!(dir, ~w(commit -q --allow-empty -m init))
+      git!(dir, ~w(checkout -q -b side))
+      File.write!(Path.join(dir, "brought.txt"), "brought\n")
+      git!(dir, ~w(add -A))
+      git!(dir, ~w(commit -q -m side))
+      git!(dir, ~w(checkout -q main))
+
+      scope = Checkpoint.scope_id("t")
+      # What `Checkpoint.baseline/3` takes, without the 5 s it has: a busy disk outlasts them.
+      %{"status" => "ready"} = Checkpoint.capture_run(dir, scope, 0, nil, "n", "t", nil)
+      git!(dir, ~w(merge -q side))
+
+      # `diff-tree` compares the turn's trees, for nothing else in a capture.
+      script = Path.join(tmp, "git")
+
+      File.write!(script, """
+      #!/bin/sh
+      case " $* " in *" diff-tree --stdin "*) echo asked >> '#{tmp}/asked'; #{unquote(does)};; esac
+      exec #{System.find_executable("git")} "$@"
+      """)
+
+      File.chmod!(script, 0o755)
+      put_env(:git_command, script)
+      put_env(:checkpoint_turn_start_timeout_ms, unquote(timeout))
+
+      run = Checkpoint.capture_run(dir, scope, 1, "run-1", "n", "t", nil)
+      assert %{"status" => "ready", "files" => [%{"path" => "brought.txt"}]} = run
+      assert File.read!(Path.join(tmp, "asked")) == "asked\n"
+
+      # The same merge with git answering leaves the file out.
+      put_env(:git_command, System.find_executable("git"))
+      put_env(:checkpoint_turn_start_timeout_ms, 60_000)
+      assert %{"files" => []} = Checkpoint.capture_run(dir, scope, 1, "run-1", "n", "t", nil)
+    end
+  end
+
+  defp put_env(key, value) do
+    before = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case before do
+        {:ok, was} -> Application.put_env(:hal_c2, key, was)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
+  end
+
   # A rollback killed mid-restore released the turns waiting on its checkout at once,
   # while the guard was still stopping the git writing files there.
   test "a turn waiting on a killed restore starts only once its git is stopped",

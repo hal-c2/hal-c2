@@ -63,6 +63,38 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     })
   end
 
+  step "{string} is opened through a symlink on {string} and on {string}",
+       %{args: [title, one, another]} = context do
+    for machine <- [one, another] do
+      root = context.checkouts[machine][title].root
+      File.rename!(root, root <> "-real")
+      File.ln_s!(root <> "-real", root)
+    end
+
+    context
+  end
+
+  # The folder is worked out here from what the system says the link leads to, apart
+  # from the MC's own way of naming it.
+  step "the copy is where Claude looks for the folder the link leads to on {string}",
+       %{args: [machine]} = context do
+    %{session: session} = context
+    {from, to} = {real(root(context, local(context))), real(root(context, machine))}
+    assert to != root(context, machine)
+
+    folder = String.replace(to, ~r/[^A-Za-z0-9]/, "-")
+    name = Path.basename(session.path)
+    copy = Path.join([home(context, machine, "claudeAgent"), "projects", folder, name])
+    assert Machines.on(context, machine, File, :exists?, [copy]), "no copy at #{copy}"
+    placed = Machines.on(context, machine, File, :read!, [copy])
+    assert records(placed) == records(moved(session.original, from, to))
+
+    id = World.thread_id(context, context.moved_title)
+    [pt] = Machines.on(context, machine, Machines, :entities, [id, "provider-thread"])
+    assert %{"carriedSession" => %{"path" => ^copy}} = pt
+    context
+  end
+
   # --- a session of each provider ------------------------------------------------------
 
   step "{string} runs on Codex with a native session", %{args: [title]} = context do
@@ -110,7 +142,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
         context
 
       "pi" ->
-        folder = Path.join(session.home, HalC2.PortableSessions.pi_folder(root))
+        folder = Path.join(session.home, HalC2.PortableSessions.pi_folder(real(root)))
         assert Path.dirname(session.path) == folder
         context
     end
@@ -179,6 +211,12 @@ defmodule HalC2.Steps.Providers.PortableSessions do
 
   # --- OpenCode: a session store of its own, with an export and an import -----------------
 
+  step ~r/^"(?<one>[^"]+)" has OpenCode (?<here>[12]) and "(?<other>[^"]+)" has OpenCode (?<there>[12])$/,
+       %{args: [one, here, other, there]} = context do
+    versions = %{"1" => "1.19.0", "2" => "2.4.5"}
+    Map.put(context, :opencode, %{one => versions[here], other => versions[there]})
+  end
+
   step ~r/^"(?<title>[^"]+)" runs on OpenCode with a native session on "(?<machine>[^"]+)"$/,
        %{args: [title, machine]} = context do
     assert Machines.machine(context, machine) == :local
@@ -192,7 +230,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
         "opencode",
         nil,
         "fake_acp.py",
-        ["FAKE_ACP_SESSIONS=" <> opencode_store(context, label)]
+        opencode_env(context, label)
       ])
     end
 
@@ -208,6 +246,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     Map.merge(context, %{
       moved_title: title,
       copies: %{machine => {path, original}},
+      handoff: %{instance: "opencode", selection: selection},
       session: %{
         driver: "opencode",
         native: native,
@@ -245,6 +284,30 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     assert id == session.native
     assert directory == root(context, machine)
     assert messages == JSON.decode!(session.original)
+    context
+  end
+
+  step "OpenCode on {string} still has the session in {string}",
+       %{args: [machine, path]} = context do
+    %{session: session} = context
+    assert Machines.machine(context, machine) == :local
+    assert File.read!(session.path) == session.original
+    assert {out, 0} = opencode_export(context, machine)
+    assert %{"info" => %{"id" => id} = info, "messages" => [_ | _]} = JSON.decode!(out)
+    assert id == session.native
+    # OpenCode 1 says the folder in one place, OpenCode 2 in another.
+    directory = info["directory"] || info["location"]["directory"]
+    assert directory == at(context, machine, path)
+    context
+  end
+
+  step "OpenCode on {string} has nothing of the session", %{args: [machine]} = context do
+    native = context.session.native
+    assert {said, 1} = opencode_export(context, machine)
+    assert said =~ "Session not found: #{native}"
+    store = opencode_store(context, machine)
+    kept = Machines.on(context, machine, File, :ls!, [store])
+    refute Enum.any?(kept, &String.starts_with?(&1, native))
     context
   end
 
@@ -379,7 +442,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     context = run_natively(context, title, provider)
     session = context.session
     assert [_ | _] = cwds = recorded_cwds(session.driver, File.read!(session.path))
-    assert Enum.uniq(cwds) == [at(context, local(context), path)]
+    assert Enum.uniq(cwds) == [recorded(session.driver, at(context, local(context), path))]
     context
   end
 
@@ -388,7 +451,8 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     context = placed!(context, context.move_to)
     copy = Machines.on(context, context.move_to, File, :read!, [context.copy])
     assert [_ | _] = cwds = recorded_cwds(context.session.driver, copy)
-    assert Enum.uniq(cwds) == [at(context, context.move_to, path)]
+    there = recorded(context.session.driver, at(context, context.move_to, path))
+    assert Enum.uniq(cwds) == [there]
     context
   end
 
@@ -396,7 +460,8 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     assert Machines.machine(context, machine) == :local
     text = File.read!(context.session.path)
     assert text == context.session.original
-    assert Enum.uniq(recorded_cwds(context.session.driver, text)) == [at(context, machine, path)]
+    here = recorded(context.session.driver, at(context, machine, path))
+    assert Enum.uniq(recorded_cwds(context.session.driver, text)) == [here]
     context
   end
 
@@ -831,6 +896,31 @@ defmodule HalC2.Steps.Providers.PortableSessions do
   defp opencode_store(context, machine),
     do: Path.join(acp_dir(context, machine), "opencode-store")
 
+  # Which store and which version of OpenCode `machine` has (`fake_opencode_cli.py`).
+  defp opencode_env(context, machine) do
+    version = get_in(context, [Access.key(:opencode, %{}), machine])
+
+    ["FAKE_ACP_SESSIONS=" <> opencode_store(context, machine)] ++
+      if(version, do: ["FAKE_ACP_VERSION=" <> version], else: [])
+  end
+
+  # What OpenCode on `machine` says when asked for the session: `{what it wrote, status}`,
+  # with stderr in it only where it fails, as an export writes a line there too.
+  defp opencode_export(context, machine) do
+    args =
+      opencode_env(context, machine) ++
+        ["python3", Path.expand("../../support/fake_acp.py", __DIR__)] ++
+        if(String.starts_with?(get_in(context, [:opencode, machine]), "2."),
+          do: ["session"],
+          else: []
+        ) ++ ["export", context.session.native]
+
+    case System.cmd("env", args, stderr_to_stdout: true) do
+      {_out, 0} -> System.cmd("env", args)
+      failed -> failed
+    end
+  end
+
   # What the user said in a stored OpenCode session, oldest first.
   defp opencode_said(text) do
     for %{"info" => %{"role" => "user"}, "parts" => parts} <- JSON.decode!(text),
@@ -850,7 +940,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
              JSON.decode!(session.original)
 
     assert Machines.on(context, machine, File, :read!, [Path.join(store, "#{session.native}.dir")]) ==
-             dest
+             real(dest)
 
     # It was imported once, run in the destination project, already saying it belongs there.
     imports = Machines.on(context, machine, File, :read!, [Path.join(store, "imports.jsonl")])
@@ -867,6 +957,14 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     assert %{"carriedSession" => %{"nativeId" => ^native, "driver" => "opencode"}} = pt
     Map.put(context, :copy, copy)
   end
+
+  # What the system says `dir` leads to, apart from the MC's own way of working it out.
+  defp real(dir), do: System.cmd("pwd", ["-P"], cd: dir) |> elem(0) |> String.trim_trailing()
+
+  # The working directory `driver` records when run in `dir`: Claude and Pi the real
+  # path of where they are, Codex what it is given.
+  defp recorded("codex", dir), do: dir
+  defp recorded(_driver, dir), do: real(dir)
 
   defp project_hash(root), do: :crypto.hash(:sha256, root) |> Base.encode16(case: :lower)
 
@@ -1184,7 +1282,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
         ])
 
       "pi" ->
-        Path.join([home, HalC2.PortableSessions.pi_folder(root), Path.basename(path)])
+        Path.join([home, HalC2.PortableSessions.pi_folder(real(root)), Path.basename(path)])
     end
   end
 
@@ -1197,8 +1295,10 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     assert Machines.on(context, machine, File, :exists?, [copy]), "no copy at #{copy}"
     placed = Machines.on(context, machine, File, :read!, [copy])
     source = root(context, local(context))
-    assert records(placed) == records(moved(session.original, source, root(context, machine)))
-    refute placed =~ ~s("#{source}")
+    from = recorded(session.driver, source)
+    to = recorded(session.driver, root(context, machine))
+    assert records(placed) == records(moved(session.original, from, to))
+    refute placed =~ ~s("#{from}")
 
     for name <- session.extra do
       path = Path.join(Path.rootname(copy), name)
@@ -1258,7 +1358,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
                  )
                  |> Enum.reverse()
 
-        assert start["cwd"] == root
+        assert start["cwd"] == real(root)
     end
 
     Map.put(context, :reply, reply)

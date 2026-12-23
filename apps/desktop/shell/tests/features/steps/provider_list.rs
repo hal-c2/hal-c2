@@ -508,6 +508,11 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user looks at Codex in the provider settings",
         |world, _, _| {
+            // The Background sets the MC up without the desktop on it.
+            if world.shell_subscriptions() == 0 {
+                world.connect()?;
+                world.sync()?;
+            }
             open_panel(world)?;
             world.wait_for_with(
                 |w| listed(w) == ["Codex"],

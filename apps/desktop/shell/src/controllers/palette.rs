@@ -72,13 +72,14 @@ use crate::keybindings as keymap;
 use crate::mc::{Mc, McError};
 use crate::sidebar_model;
 use crate::store;
+use crate::thread_view::pull_requests::sigil;
 
 pub const TOGGLE: &str = "commandPalette.toggle";
 pub const FILES: &str = "filePicker.toggle";
 pub const CONTENT: &str = "projectSearch.toggle";
 
 /// The root list with no query, in order.
-pub const ROOT_COMMANDS: [&str; 16] = [
+pub const ROOT_COMMANDS: [&str; 17] = [
     "chat.new",
     "thread.newIn",
     "thread.copyReference",
@@ -89,6 +90,7 @@ pub const ROOT_COMMANDS: [&str; 16] = [
     "project.add",
     "theme.select",
     "appearance.select",
+    "shellLayout.select",
     "themeEditor.toggle",
     "pullRequests.open",
     "usage.open",
@@ -483,7 +485,8 @@ fn text<'a>(object: &'a Json, key: &str) -> &'a str {
 
 /// What a thread's linked pull requests are found by: "#N", the
 /// repository's "owner/repo#N", the URL and the title, for each one the
-/// user did not dismiss.
+/// user did not dismiss. A GitLab merge request is found by "!N" and
+/// "group/repo!N" as well.
 fn pull_request_terms(row: Option<&store::Row>) -> Vec<String> {
     let links = row
         .and_then(|r| r.get("pullRequests"))
@@ -496,15 +499,18 @@ fn pull_request_terms(row: Option<&store::Row>) -> Vec<String> {
             continue;
         }
         let n = &link["number"];
-        let number = format!(
-            "#{}",
-            n.as_i64()
-                .or_else(|| n.as_f64().map(|f| f as i64))
-                .unwrap_or(0)
-        );
-        terms.push(number.clone());
-        terms.push(format!("{}{number}", text(link, "repository")));
-        terms.push(text(link, "url").to_owned());
+        let number = n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0);
+        let url = text(link, "url");
+        // "#N" finds a merge request too, as other hosts' users type it.
+        let own = Some(sigil(url)).filter(|&mark| mark != '#');
+        for mark in std::iter::once('#').chain(own) {
+            terms.push(format!("{mark}{number}"));
+            terms.push(format!("{}{mark}{number}", text(link, "repository")));
+        }
+        terms.push(url.to_owned());
         terms.push(text(&link["snapshot"], "title").to_owned());
     }
     terms

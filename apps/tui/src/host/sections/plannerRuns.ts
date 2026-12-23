@@ -2,6 +2,7 @@
 // topic), in the words the Planner page uses: what an action offers, where a run is, and
 // what a proposal's change does. Pure, so the section only lays them out.
 import type { PlanItem } from "./plannerView.ts";
+import { sigil } from "../../linkNames.ts";
 
 export interface PlanAction {
   readonly id: string;
@@ -37,7 +38,7 @@ export interface Run {
 
 const STATUS_LABELS: Record<string, string> = {
   queued: "Queued",
-  running: "Running",
+  running: "Working",
   failed: "Failed",
   proposed: "Waiting for you",
   applied: "Applied",
@@ -91,8 +92,11 @@ export function changeText(change: RunChange, items: ReadonlyArray<PlanItem> | u
       const ref = (fields.pullRequest ?? fields.issue ?? {}) as {
         repository?: string;
         number?: number;
+        url?: string;
       };
-      return `Link ${title} to ${ref.repository ?? ""}#${ref.number ?? ""}`;
+      // GitLab writes a merge request `!12`, known by its link, as the MC does.
+      const mark = sigil(ref.url);
+      return `Link ${title} to ${ref.repository ?? ""}${mark}${ref.number ?? ""}`;
     }
     default: {
       const record = (item ?? {}) as unknown as Record<string, unknown>;

@@ -77,7 +77,10 @@ defmodule HalC2.Mcp.Tools.Threads do
          retry? = args["clientRequestId"] != nil and thread(id) != nil,
          strategy = worktree_strategy(project, args["workspaceStrategy"]),
          :ok <- if(retry?, do: :ok, else: base_ref(project, strategy)),
-         :ok <- if(retry?, do: :ok, else: model_offered(project_id, args["modelSelection"])) do
+         :ok <- if(retry?, do: :ok, else: model_offered(project_id, args["modelSelection"])),
+         # Only a first message starts the setup, and its fetch.
+         fetches? = not retry? and (args["message"] != nil or attachments != []),
+         :ok <- if(fetches?, do: remote_base(project, strategy), else: :ok) do
       input = %{
         "commandId" => id,
         "threadId" => id,
@@ -103,7 +106,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
       # A retry with the same key finds the thread and resumes the launch: the first message
       # is a command of its own, answered once, so a retry delivers it only if it was not.
-      with {:ok, _} <- orchestration(Orchestration.launch_thread(input)) do
+      with {:ok, _} <- orchestration(Orchestration.launch_thread(input, base_checked: true)) do
         thread = thread(id)
         run = Enum.find(StreamState.list(stream(id), "run"), &(&1["userMessageId"] == id))
 
@@ -617,10 +620,16 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   defp base_ref(_project, _strategy), do: :ok
 
+  defp remote_base(project, strategy) do
+    with {:error, message} <-
+           HalC2.WorktreeSetup.check_remote_base(project["workspaceRoot"], strategy),
+         do: {:error, "invalid_request", message}
+  end
+
   # `{remote, branch}` when `base` names a remote's HEAD (`origin/HEAD`, or the branch
   # that HEAD points at) and that branch is gone: the remote deleted it and a prune
-  # dropped its copy. Only local refs are read; telling whether the remote still has
-  # the branch would take a network call on every launch.
+  # dropped its copy. Only local refs are read; `remote_base/2` asks the remote, for the
+  # launches its answer decides.
   defp stale_remote_head(root, base) do
     Enum.find_value(HalC2.Git.remotes(root), fn remote ->
       head = "refs/remotes/#{remote}/HEAD"

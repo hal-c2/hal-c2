@@ -254,7 +254,7 @@ Feature: Adding projects
       And the folders inside "Creations" are listed
 
     # Upstream #36366: a worktree container cannot be added as a checkout.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A worktree container cannot be added as a checkout
       Given a folder holds a bare repository and its worktrees but has no checkout of its own
       When the user adds the containing folder as a project
@@ -731,6 +731,18 @@ Feature: Adding projects
       Then the clone is reported as cancelled
       And git stops cloning
 
+    # hal-c2/hal-c2#3700: git is gone before a helper it started that left its process group.
+    @mc
+    Scenario: Cancelling a clone leaves its files alone while a helper still writes to them
+      Given a clone of "acme/shop" is running and has written part of the files
+      And a helper git started goes on writing once git is gone
+      When the user cancels the clone
+      Then the clone is reported as cancelled
+      And the files git and the helper wrote are still there
+      And the user cannot retry the clone, as the helper may still write
+      When the helper ends
+      Then retrying the clone removes the files and starts again
+
     @mc
     Scenario: A cancelled clone can be retried
       Given a clone of "acme/shop" was cancelled
@@ -1139,7 +1151,7 @@ Feature: Adding projects
       Then "Add to another machine" offers "server"
 
     # Upstream #29947: a project that gained its first Git remote during a turn kept "Add to another machine" hidden for up to a minute.
-    @backlog @mc
+    @mc
     Scenario: Adding a project's first Git remote during a turn shows "Add to another machine" right away
       Given "shop" on "laptop" has no Git remote yet and "server" is connected
       When an agent turn adds a Git remote to "shop" and finishes
@@ -1147,7 +1159,7 @@ Feature: Adding projects
       And "Run on" offers "Add to another machine" right away without waiting for caches to expire
 
 
-    @backlog @mc
+    @mc
     Scenario: A checkout lists its gitignored files, leaving out folders ignored whole
       Given the checkout of "shop" has the ignored files ".env" and ".env.local" and the ignored folder "node_modules"
       When a client asks for the checkout's ignored files
@@ -1199,7 +1211,7 @@ Feature: Adding projects
       When the clone on "server" finishes
       Then neither is copied and the user is told which were skipped
 
-    @backlog @mc
+    @mc
     Scenario: A fresh clone groups with the project's other checkouts at once
       Given "shop" has a checkout on "laptop"
       When a clone of the same repository finishes on "server"
@@ -1249,7 +1261,7 @@ Feature: Adding projects
       Then the clone's notice does not appear again
 
     # Upstream #22254: the favicon looked up while the folder was empty was kept after the clone.
-    @backlog @mc
+    @mc
     Scenario: A freshly cloned project shows its own icon
       Given the repository "shop" has a favicon
       When a clone of "shop" finishes into an empty folder

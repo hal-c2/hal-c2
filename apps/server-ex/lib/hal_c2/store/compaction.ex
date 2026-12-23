@@ -19,6 +19,7 @@ defmodule HalC2.Store.Compaction do
   through `HalC2.Store.compact/2`, so commands go between batches and a stop at any
   point leaves a log that still folds to the same state.
 
+  An entity one of whose rows is damaged stays as it is too, for that row to be restored.
   Runs, turn items and everything else in the log stay as they are: rollbacks and
   the space history read those, and they are not superseded. A thread whose import
   is still running is left alone, as `HalC2.Import.PreviousInstall` resumes it from
@@ -139,7 +140,7 @@ defmodule HalC2.Store.Compaction do
       read = if entities, do: [{:entities, entities} | read], else: read
 
       path
-      |> Store.reduce_stream(stream_id, 0, %{}, &step/2, read)
+      |> Store.reduce_stream(stream_id, 0, %{}, &step(&1, &2, path, stream_id), read)
       |> Enum.flat_map(fn {_key, entity} -> close(entity).ops end)
       |> Enum.sort_by(&order/1)
     end
@@ -163,13 +164,24 @@ defmodule HalC2.Store.Compaction do
   # Each entity: its value, the ops its closed runs left, and the run it is in:
   # `active` the last activity in it and what it absorbs, `quiet` the last event after
   # that and what it absorbs, each `{seq, value, touched fields, absorbed seqs, patch}`.
-  defp step(event, entities) do
-    if StreamState.void?(event) do
-      entities
-    else
-      key = {event.kind, event.entity}
-      entity = Map.get(entities, key, %{value: nil, ops: [], active: nil, quiet: nil})
-      Map.put(entities, key, fold(entity, event))
+  # An entity with a damaged row is `:damaged`, and stays as it is in the log: rewritten
+  # without that row, it could not take the row back once it is restored.
+  defp step(event, entities, path, stream_id) do
+    key = {event.kind, event.entity}
+    entity = Map.get(entities, key, %{value: nil, ops: [], active: nil, quiet: nil})
+
+    cond do
+      entity == :damaged ->
+        entities
+
+      is_map_key(Store.readable(event, entity.value, path, stream_id), :damaged) ->
+        Map.put(entities, key, :damaged)
+
+      StreamState.void?(event) ->
+        entities
+
+      true ->
+        Map.put(entities, key, fold(entity, event))
     end
   end
 
@@ -220,6 +232,8 @@ defmodule HalC2.Store.Compaction do
         gone: active.gone ++ [seq | quiet.gone]
     }
   end
+
+  defp close(:damaged), do: %{ops: []}
 
   defp close(entity) do
     ops = entity.ops ++ ops(entity.active, false) ++ ops(entity.quiet, true)

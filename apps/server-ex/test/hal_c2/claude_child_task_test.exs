@@ -35,16 +35,18 @@ defmodule HalC2.ClaudeChildTaskTest do
   # continuation's prompt.
   test "a restart's continuation runs to its own answer", %{context: context} do
     context = delegate(context, "start and wait")
-    World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+    World.await_claude(context, "child", &World.prompt_started?/1)
 
     World.put_os_env("FAKE_CLAUDE_ORPHANED", "task-old-1")
     World.put_os_env("FAKE_CLAUDE_ORPHANED_SILENT", "1")
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     # The continuation's turn started, or its run is over already.
-    World.await_value(context, "child", fn state ->
-      run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
-      run != nil and (run["completedAt"] != nil or prompt_started?(context))
+    World.await_value(context, "child", &continuation/1)
+
+    World.await_claude(context, "child", fn runtime ->
+      World.prompt_started?(runtime) or
+        continuation(World.state(context, "child"))["completedAt"] != nil
     end)
 
     World.await_runs(context, "child", ["interrupted", "running"])
@@ -60,7 +62,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "background commands that end together" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      World.await_claude(context, "child", &World.prompt_started?/1)
       says(context, launch("build") ++ launch("tests"))
       says(context, [text("They are running"), own_result(context, "They are running")])
       World.await_runs(context, "child", ["completed"])
@@ -77,7 +79,7 @@ defmodule HalC2.ClaudeChildTaskTest do
         says(context, [notice("build"), notice("tests"), init(), empty_turn()])
 
         # A run for the empty turn, had it one, is over.
-        World.await_value(context, "child", fn _ -> runtime(context).wake == nil end)
+        World.await_claude(context, "child", &(&1.wake == nil))
         World.await_runs(context, "child", ["completed"])
         assert task(context)["status"] == "running"
 
@@ -155,7 +157,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a background command that ends as the turn does" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      World.await_claude(context, "child", &World.prompt_started?/1)
 
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build"), text("The build is running")])
@@ -190,7 +192,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a turn that ends with its command's notice due" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      World.await_claude(context, "child", &World.prompt_started?/1)
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build")])
       {:ok, context: context}
@@ -412,10 +414,7 @@ defmodule HalC2.ClaudeChildTaskTest do
     }
   end
 
-  defp prompt_started?(context) do
-    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child")) do
-      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
-      [] -> false
-    end
-  end
+  # The run a restart continues the child's first in, if it has begun.
+  defp continuation(state),
+    do: Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
 end

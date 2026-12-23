@@ -104,7 +104,7 @@ Feature: Attachments and assets served by the MC
     When the client sends a message naming that upload twice
     Then the message fails with "Duplicate attachment ids are not allowed."
 
-  @backlog @mc
+  @mc
   Scenario: A message over the provider's attachment limits claims nothing
     Given the client uploaded more images than the thread's provider accepts in one message
     When the client sends a message naming all of them
@@ -125,7 +125,7 @@ Feature: Attachments and assets served by the MC
     Then the image does not belong to the thread
     And the upload can still be sent again
 
-  @backlog @mc
+  @mc
   Scenario: Claimed copies are kept when the MC cannot tell whether the message was accepted
     Given the client uploaded an image
     When the client sends a message naming that upload and the send fails without a clear refusal
@@ -139,11 +139,11 @@ Feature: Attachments and assets served by the MC
     Then the thread holds one copy of "error.png"
     And the answer still names the copy saved the first time
 
-  @backlog @mc
+  @mc
   Scenario: Files attached to an answer are counted across all its questions
-    Given the agent asked two questions and the provider accepts 50 MiB of images per message
+    Given the agent asked two questions and the provider accepts 80 MiB of images per message
     When the user answers both, attaching five 10 MiB images to each
-    Then the answer is refused naming the 80 MiB the images add up to
+    Then the answer is refused naming the 80 MiB the images may add up to
     And none of the images is claimed into the thread
 
   @mc
@@ -324,7 +324,7 @@ Feature: Attachments and assets served by the MC
       | "secret.png#private.txt", a text file              |
 
   # Legacy: packages/shared/src/imageDimensions.ts, apps/server/src/assets/AssetAccess.ts (readImageDimensionsFromHeader)
-  @backlog @mc
+  @mc
   Scenario Outline: A client is told an image's size before it fetches the image
     Given the project holds a <format> image
     When the client asks for an asset URL for it
@@ -337,7 +337,7 @@ Feature: Attachments and assets served by the MC
       | WebP                                    |
       | JPEG whose metadata is large            |
   # Upstream #24245: an attachment's size went missing when the home was reached through a link
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An image attachment's size is given when the HAL-C2 home is behind a symbolic link
     Given the HAL-C2 home is reached through a symbolic link
     And a thread has a PNG image attachment of 390 by 844 pixels
@@ -346,14 +346,14 @@ Feature: Attachments and assets served by the MC
 
 
   # Legacy: packages/shared/src/imageDimensions.ts (readJpeg, exifOrientationSwapsAxes)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A photo stored on its side is given the size it is shown at
     Given the project holds a JPEG photo whose metadata says it is rotated a quarter turn
     When the client asks for an asset URL for it
     Then the width and height are swapped from those stored in the file
 
   # Legacy: packages/shared/src/imageDimensions.ts (null on unknown or malformed headers)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: An image whose size cannot be read is served without one
     Given the project holds <file>
     When the client asks for an asset URL for it
@@ -534,7 +534,7 @@ Feature: Attachments and assets served by the MC
   # Legacy: apps/server/src/assets/NativeAppIconResolver.ts (Cache: one hour, 256 entries, misses
   #   cached, rebuilt when the file is gone; Semaphore of two; containsControlCharacter;
   #   escapeSpotlightString), apps/server/src/assets/NativeAppIconResolver.test.ts
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Asking again for an application's icon does not search again
     Given a client asked for the icon of an application the host does not have
     When a client asks for that icon again within the hour
@@ -688,7 +688,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (resolveAsset workspace-file: decodeRelativePath,
   #   PREVIEW_ASSET_EXTENSIONS)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A page's neighbouring files are served by name under its URL
     Given a signed URL for "report.html" in the project, beside "report.css" and ".env"
     When the client reads "report.css" under that URL
@@ -697,7 +697,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (resolveAsset: dot segments, NUL, extension
   #   whitelist, canonical workspace containment)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A page's neighbours are limited to what a page needs
     Given a signed URL for "report.html" in the project
     When the client reads <name> under that URL
@@ -713,7 +713,7 @@ Feature: Attachments and assets served by the MC
       | "link.css", a link to a file outside the project |
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (draft-workspace-file; issueAssetUrl)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A draft page is served from the folder it was written for
     Given a draft in the project "/work/app" refers to "report.html"
     When the client asks for an asset URL for it with no thread

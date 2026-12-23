@@ -35,6 +35,18 @@ Item {
             return item;
         }
 
+        function showPages(count) {
+            const pages = [];
+            for (let i = 0; i < count; i++)
+                pages.push({ key: "page" + i, title: "Plugin page " + i, icon: "box" });
+            Shell.state = Object.assign({}, Shell.state, {
+                mcPlugins: { pages: pages }
+            });
+            const last = "page" + (count - 1);
+            tryVerify(() => tabNamed(last) !== null);
+            return scrollerOf(tabNamed(last));
+        }
+
         function cleanup() {
             strip.width = 400;
             Shell.state = Object.assign({}, Shell.state, {
@@ -46,15 +58,8 @@ Item {
         // Narrowing the strip keeps its scroll, so the chosen tab is
         // revealed again rather than left cut off at the edge.
         function test_the_chosen_tab_stays_in_view_when_the_strip_narrows() {
-            const pages = [];
-            for (let i = 0; i < 8; i++)
-                pages.push({ key: "page" + i, title: "Plugin page " + i, icon: "box" });
-            Shell.state = Object.assign({}, Shell.state, {
-                mcPlugins: { pages: pages }
-            });
-            tryVerify(() => tabNamed("page7") !== null);
+            const scroller = showPages(8);
             const tab = tabNamed("page4");
-            const scroller = scrollerOf(tab);
             Shell.state = Object.assign({}, Shell.state, {
                 route: { kind: "home", tab: "page4" }
             });
@@ -64,6 +69,41 @@ Item {
             strip.width = 220;
             tryVerify(() => tab.x + tab.width <= scroller.contentX + scroller.width + 0.5, 1000, "the chosen tab ends past the strip's right edge");
             verify(tab.x >= scroller.contentX - 0.5);
+        }
+
+        function test_an_end_fades_only_while_tabs_go_on_past_it() {
+            const left = findChild(strip, "tabsGoOnLeft");
+            const right = findChild(strip, "tabsGoOnRight");
+            const scroller = showPages(1);
+            tryVerify(() => scroller.contentWidth <= scroller.width);
+            verify(!left.visible && !right.visible, "tabs that all fit fade at an end");
+
+            showPages(8);
+            tryVerify(() => right.visible);
+            verify(!left.visible);
+            scroller.contentX = 100;
+            verify(left.visible && right.visible);
+            scroller.contentX = scroller.contentWidth - scroller.width;
+            tryVerify(() => !right.visible);
+            verify(left.visible);
+        }
+
+        function test_a_mouse_wheel_reaches_the_last_tab() {
+            const scroller = showPages(8);
+            scroller.contentX = 0;
+            tryVerify(() => scroller.contentWidth > scroller.width);
+            for (let i = 0; i < 30; i++)
+                mouseWheel(strip, 200, strip.height / 2, 0, -120);
+            tryCompare(scroller, "contentX", scroller.contentWidth - scroller.width);
+        }
+
+        function test_a_tab_the_keyboard_reaches_comes_into_view() {
+            const scroller = showPages(8);
+            scroller.contentX = 0;
+            const tab = tabNamed("page6");
+            verify(tab.x > scroller.width);
+            tab.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => tab.x >= scroller.contentX && tab.x + tab.width <= scroller.contentX + scroller.width);
         }
     }
 }

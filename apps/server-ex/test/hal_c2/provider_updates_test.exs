@@ -40,6 +40,57 @@ defmodule HalC2.ProviderUpdatesTest do
            } = HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
   end
 
+  test "a Codex from its own installer follows the channel, one beside it npm",
+       %{tmp_dir: dir} do
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    :persistent_term.put(key, {"8.8.8", System.monotonic_time(:millisecond)})
+    on_exit(fn -> :persistent_term.erase(key) end)
+    own = install(dir, ".codex/packages/standalone/current/bin/codex", "own/codex")
+    npm = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
+
+    assert HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["latestVersion"] == "8.8.8"
+    assert HalC2.ProviderUpdates.advisory("codex", npm, "0.1.0")["latestVersion"] == "9.9.9"
+  end
+
+  # The advisory is read with every provider list, and an unreachable channel used to be
+  # asked again each time.
+  test "a release channel that does not answer is asked once an hour, keeping what it said",
+       %{tmp_dir: dir} do
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    mark = Tuple.insert_at(key, 3, :reading)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    {url, channel} = HalC2.Test.FakeHttp.start(%{"/latest" => {503, %{}}})
+    HalC2.Test.Env.put_app(:codex_channels_url, url)
+    HalC2.Test.Env.put_app(:provider_update_checks, true)
+    HalC2.Test.CallTrace.calls({HalC2.PersistentTerm, :put, 2}, [[mark, :_]])
+    own = install(dir, ".codex/packages/standalone/current/bin/codex", "own/codex")
+
+    # In a process of its own: the test's own calls are not traced.
+    latest = fn ->
+      Task.await(
+        Task.async(fn ->
+          HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")["latestVersion"]
+        end)
+      )
+    end
+
+    # An hour and a second after "8.8.8" was read, and with nothing read before.
+    an_hour_ago = System.monotonic_time(:millisecond) - :timer.seconds(3601)
+
+    for {before, asked} <- [{nil, 1}, {"8.8.8", 2}] do
+      :persistent_term.erase(key)
+      if before, do: :persistent_term.put(key, {before, an_hour_ago})
+      assert latest.() == before
+      assert_receive {:trace, _, :call, {_, :put, [^mark, true]}}
+      assert_receive {:trace, _, :call, {_, :put, [^mark, false]}}, HalC2.Test.Wait.ms()
+
+      assert latest.() == before
+      HalC2.Test.CallTrace.delivered()
+      refute_received {:trace, _, :call, _}
+      assert length(HalC2.Test.FakeHttp.requests(channel)) == asked
+    end
+  end
+
   test "a global npm install updates its own prefix", %{tmp_dir: dir} do
     path = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
     advisory = HalC2.ProviderUpdates.advisory("codex", path, "9.9.9")
@@ -418,5 +469,94 @@ defmodule HalC2.ProviderUpdatesTest do
 
     assert HalC2.ProviderUpdates.advisory("grok", path, "1.0.0")["updateCommand"] ==
              "#{brew} upgrade --cask grok-build"
+  end
+
+  test "a CLI in the Nix store is offered no update, whatever led there", %{tmp_dir: dir} do
+    store = Path.join(dir, "store")
+    Application.put_env(:hal_c2, :nix_store, store <> "/")
+    on_exit(fn -> Application.delete_env(:hal_c2, :nix_store) end)
+
+    # As npm lays a package out, so only the store says npm cannot replace it.
+    npm = "abc-codex-0.1.0/lib/node_modules/@openai/codex/bin/codex.js"
+    linked = install(dir, "store/" <> npm, "bin/codex")
+    grok = install(dir, "store/def-grok/bin/grok", "bin/grok")
+
+    # A profile links the directory, not the program in it.
+    File.mkdir_p!(Path.join(store, "ghi-profile/bin"))
+    File.ln_s!(Path.join(store, npm), Path.join(store, "ghi-profile/bin/codex"))
+    File.ln_s!(Path.join(store, "ghi-profile"), Path.join(dir, "profile"))
+    File.ln_s!(Path.join(store, "def-grok"), Path.join(dir, "grok-profile"))
+
+    for {driver, path} <- [
+          {"codex", linked},
+          {"codex", Path.join(dir, "profile/bin/codex")},
+          {"codex", Path.join(store, npm)},
+          {"grok", grok},
+          {"grok", Path.join(dir, "grok-profile/bin/grok")}
+        ] do
+      assert %{"status" => "behind_latest", "canUpdate" => false, "updateCommand" => nil} =
+               HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
+    end
+
+    # The same package outside the store is npm's.
+    outside = install(dir, "npm/lib/node_modules/@openai/codex/bin/codex.js", "npm/bin/codex")
+    assert HalC2.ProviderUpdates.advisory("codex", outside, "0.1.0")["canUpdate"]
+  end
+
+  # A `port` beside the CLIs of the prefix `dir`/macports, answering `provides` as `answer`.
+  defp macports(dir, answer) do
+    port = Path.join(dir, "macports/bin/port")
+    File.mkdir_p!(Path.dirname(port))
+    File.write!(port, "#!/bin/sh\necho \"$@\" >> \"#{dir}/port.log\"\n#{answer}\n")
+    File.chmod!(port, 0o755)
+    home = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+    start_supervised!(HalC2.Settings)
+    :ok = HalC2.Settings.watch(self())
+  end
+
+  defp by_macports(dir, name, real) do
+    path = install(dir, "macports/" <> real, "macports/bin/" <> name)
+    key = {HalC2.ProviderUpdates, :macport, HalC2.Paths.canonical(path)}
+
+    on_exit(fn ->
+      :persistent_term.erase(key)
+      :persistent_term.erase({key, :reading})
+    end)
+
+    path
+  end
+
+  test "a CLI MacPorts installed is updated by hand, with its port's command shown",
+       %{tmp_dir: dir} do
+    macports(dir, ~s(echo "$2 is provided by: agent-cli"))
+    codex = by_macports(dir, "codex", "lib/node_modules/@openai/codex/bin/codex.js")
+    grok = by_macports(dir, "grok", "share/grok/grok")
+
+    for {driver, path} <- [{"codex", codex}, {"grok", grok}] do
+      # Not offered to npm or Grok's own updater while MacPorts is still asked.
+      assert %{"canUpdate" => false, "updateCommand" => nil} =
+               HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
+
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+      assert %{"canUpdate" => false, "updateCommand" => "sudo port upgrade agent-cli"} =
+               HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
+    end
+
+    # Asked once for each, and nothing but whose they are.
+    assert dir |> Path.join("port.log") |> File.read!() |> String.split("\n", trim: true) ==
+             for(path <- [codex, grok], do: "provides #{HalC2.Paths.canonical(path)}")
+  end
+
+  test "a package npm put under MacPorts' prefix is still npm's to update", %{tmp_dir: dir} do
+    macports(dir, ~s(echo "$2 is not provided by a MacPorts port."))
+    path = by_macports(dir, "codex", "lib/node_modules/@openai/codex/bin/codex.js")
+    refute HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["canUpdate"]
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+    assert %{"canUpdate" => true, "updateCommand" => "npm install -g" <> _} =
+             HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
   end
 end

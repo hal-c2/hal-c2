@@ -27,6 +27,32 @@ defmodule HalC2.ModelManifestTest do
     assert ModelManifest.valid?(ModelManifest.bundled())
   end
 
+  test "every model the bundled manifest names has one catalog entry to answer to" do
+    %{"currentModels" => current, "providers" => providers} = ModelManifest.bundled()
+
+    # Codex has no catalog here: its app server lists its models.
+    for {driver, named} <- Map.delete(current, "codex"), slug <- named do
+      assert slug in for(model <- providers[driver]["models"], do: model["slug"]),
+             "#{driver} names #{slug}, which its catalog lacks"
+    end
+
+    for {driver, %{"models" => models} = catalog} <- providers do
+      slugs = for model <- models, do: model["slug"]
+
+      for {use, slug} <- Map.get(catalog, "defaults", %{}) do
+        assert slug in slugs, "#{driver}'s default #{use} is #{slug}, which its catalog lacks"
+      end
+
+      # Names are matched without their case (`HalC2.Claude.Provider`).
+      names =
+        for model <- models, name <- [model["slug"] | model["aliases"] || []] do
+          String.downcase(name)
+        end
+
+      assert names -- Enum.uniq(names) == [], "#{driver} gives one name to two models"
+    end
+  end
+
   test "a Claude model gated by a version that is not a semantic version is refused" do
     refute ModelManifest.valid?(manifest(model(%{"minVersion" => "not-a-version"})))
     assert ModelManifest.valid?(manifest(model(%{"minVersion" => "2.1.0"})))

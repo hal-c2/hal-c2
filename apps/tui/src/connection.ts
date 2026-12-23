@@ -738,6 +738,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     requestId: string,
     answers: Record<string, string | string[]>,
+    /** The records the answers' context links name. */
+    context?: OrchestrationMessageContext,
   ) => Promise<void>;
   /** Resolves to the selectionRevision the change moved the thread to, when the MC names one. */
   readonly setRuntimeMode: (threadId: ThreadId, mode: RuntimeMode) => Promise<number | undefined>;
@@ -802,6 +804,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly action: GitStackedAction;
       readonly commitMessage?: string;
       readonly featureBranch?: boolean;
+      /** Commit only these paths, relative to the repository's top; absent commits all. */
+      readonly filePaths?: ReadonlyArray<string>;
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
@@ -1375,12 +1379,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }).pipe(Effect.asVoid),
       ),
 
-    respondUserInput: (threadId, requestId, answers) =>
+    respondUserInput: (threadId, requestId, answers, context) =>
       runtime.runPromise(
         respondToThreadUserInput({
           threadId,
           requestId: RuntimeRequestId.make(requestId),
           answers,
+          ...(context === undefined ? {} : { context }),
         }).pipe(Effect.asVoid),
       ),
 
@@ -1511,6 +1516,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           action: input.action,
           ...(input.commitMessage ? { commitMessage: input.commitMessage } : {}),
           ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
+          ...(input.filePaths ? { filePaths: input.filePaths } : {}),
         }).pipe(
           // The stream ends when the action completes; an action_failed event (a
           // GitActionFailure, with its remedy) or a failed stream surfaces as a

@@ -68,7 +68,14 @@
 # {"kimiWire": {"agent": "main" | subagent id, "records": [record]}} (appends to an
 # agent's record as Kimi Code keeps it:
 # $KIMI_CODE_HOME/sessions/<workspace id>/<session id>/agents/<agent>/wire.jsonl).
+#
+# A `version` of 2.x run as `acp` is OpenCode 2: it refuses `--port` and `--hostname` as the
+# real one does, has no HTTP server, and lists and forks its sessions over ACP. A fork
+# copies a whole session and stays in that session's folder. `sessions.json` keeps each
+# session's folder across processes; `forkError` fails session/fork with that error object.
 import json, os, sys
+
+import fake_death  # dies mid-turn when a step asks it to
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -122,6 +129,17 @@ if len(sys.argv) > 1 and sys.argv[1] == "update":
         with open(CONFIG, "w") as f:
             json.dump(cfg, f)
     sys.exit(0)
+
+
+def opencode_two():
+    return "acp" in sys.argv[1:] and str(config().get("version", "")).startswith("2.")
+
+
+refused = [f for f in ("--port", "--hostname") if f in sys.argv[1:]]
+if refused and opencode_two():
+    sys.stderr.write("ERRORS\n" + "".join(
+        "  Unrecognized flag: %s in command opencode acp\n" % f for f in refused))
+    sys.exit(1)
 
 cancelled = False
 
@@ -315,6 +333,25 @@ def run_turn(mid, sid, text):
     send({"id": mid, "result": {"stopReason": "cancelled" if cancelled else "end_turn"}})
 
 
+SESSIONS = os.path.join(DIR, "sessions.json")
+
+
+def folders():
+    """Each session's working folder, as every process of this agent knows them."""
+    try:
+        with open(SESSIONS) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_folder(sid, cwd):
+    known = folders()
+    known[sid] = cwd
+    with open(SESSIONS, "w") as f:
+        json.dump(known, f)
+
+
 sessions = 0
 chosen = {}  # configId -> value this process's session/set_config_option set
 kept = {}  # model -> {configId: value} its own options were left at (keepModelOptions)
@@ -372,6 +409,8 @@ while True:
     elif method == "initialize":
         caps = {"loadSession": True, "sessionCapabilities": {"resume": {}},
                 "promptCapabilities": {"image": False}}
+        if opencode_two():
+            caps["sessionCapabilities"].update({"list": {}, "fork": {}})
         caps.update(cfg.get("capabilities") or {})
         result = {"protocolVersion": 1,
                   "agentInfo": {"name": cfg.get("agentName", "Fake"),
@@ -391,6 +430,24 @@ while True:
         with open(CONFIG, "w") as f:
             json.dump(cfg, f)
         send({"id": mid, "error": error})
+    elif method == "session/list" and opencode_two():
+        send({"id": mid, "result": {"sessions": [
+            {"sessionId": sid, "cwd": cwd} for sid, cwd in folders().items()
+            if params.get("cwd") in (None, cwd)]}})
+    elif method == "session/fork" and cfg.get("forkError"):
+        send({"id": mid, "error": cfg["forkError"]})
+    elif method == "session/fork" and opencode_two():
+        cwd = folders().get(params.get("sessionId"))
+        if cwd is None:
+            send({"id": mid, "error": {
+                "code": -32602,
+                "message": "Invalid params: session not found: %s" % params.get("sessionId")}})
+        else:
+            sessions += 1
+            sid = "fake-fork-%d-%d" % (os.getpid(), sessions)
+            keep_folder(sid, cwd)
+            send({"id": mid, "result": {"sessionId": sid,
+                                        "configOptions": current_options(cfg)}})
     elif method in ("session/new", "session/resume", "session/load"):
         sessions += 1
         if method == "session/new":
@@ -403,6 +460,8 @@ while True:
             result["models"] = cfg["sessionModels"]
         if method == "session/new":
             result["sessionId"] = cfg.get("sessionId") or "fake-session-%d-%d" % (os.getpid(), sessions)
+            if "acp" in sys.argv[1:]:
+                keep_folder(result["sessionId"], params.get("cwd"))
         sid = result.get("sessionId") or params.get("sessionId")
         if cfg.get("settleOptions") is not None:
             update(sid, {"sessionUpdate": "config_option_update",

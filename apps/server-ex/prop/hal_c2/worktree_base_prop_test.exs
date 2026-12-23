@@ -6,6 +6,10 @@ defmodule HalC2.WorktreeBasePropTest do
   there, else the checkout's current commit; with none of them the saved base stays,
   and the checkout fails as it would have. Only local refs are read: the remote here is
   a path that does not exist, so a fetch asked for always fails and changes nothing.
+
+  And when a launch asked for now is refused (`HalC2.WorktreeSetup.check_remote_base/2`):
+  only when it fetches first, nothing in the checkout but the remote's copy can start
+  it, and a remote that answers has no such branch.
   """
 
   use ExUnit.Case, async: false
@@ -79,6 +83,65 @@ defmodule HalC2.WorktreeBasePropTest do
       (used == expected)
       |> when_fail(
         IO.inspect({generated, ref, used, expected}, label: "state, ref, used, expected")
+      )
+    end
+  end
+
+  defp launch do
+    {oneof([:bare, :tracking]), oneof([:none, :branch, :tag]), boolean(), boolean(),
+     oneof([:answers, :answers, :gone]), boolean(), boolean()}
+  end
+
+  property "a launch is refused only when the remote alone could start it and has not the branch",
+    numtests: HalC2.Prop.numtests(60) do
+    forall {form, local, copy, there, remote, fetch, saved} = generated <- launch() do
+      dir = HalC2.Prop.scratch_home("remote-base")
+      [root, bare] = for name <- ~w(repo origin.git), do: Path.join(dir, name)
+      File.mkdir_p!(root)
+      git = &git!(root, &1)
+      git.(~w(init -q -b main))
+      git.(~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m init))
+      git.(["init", "-q", "--bare", bare])
+      git.(["remote", "add", "origin", bare])
+      git.(~w(push -q origin main))
+      if there, do: git.(~w(push -q origin main:topic))
+
+      # A push leaves a copy too, which a prune or another clone's push would not.
+      if copy,
+        do: git.(~w(update-ref refs/remotes/origin/topic HEAD)),
+        else: git.(~w(update-ref -d refs/remotes/origin/topic))
+
+      if local != :none, do: git.([to_string(local), "topic"])
+      if remote == :gone, do: File.rm_rf!(bare)
+
+      base = if form == :bare, do: "topic", else: "origin/topic"
+
+      strategy = %{
+        "type" => "worktree",
+        "baseRef" => base,
+        "startFromOrigin" => fetch,
+        "fallbackBase" => saved
+      }
+
+      checked = WorktreeSetup.check_remote_base(root, strategy)
+      File.rm_rf!(dir)
+
+      refused? = fetch and not saved and remote == :answers and not there
+      refused? = refused? and (form == :tracking or local == :none)
+
+      right? =
+        case checked do
+          :ok ->
+            not refused?
+
+          {:error, message} ->
+            lost = if copy, do: "has deleted", else: "does not have"
+            refused? and message =~ ~s("origin/topic", a branch the remote "origin" #{lost}.)
+        end
+
+      when_fail(
+        right?,
+        IO.inspect({generated, checked, refused?}, label: "state, answer, refused")
       )
     end
   end

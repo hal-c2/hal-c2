@@ -236,7 +236,8 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   step "an operator mints a pairing link from the command line", context do
     base = url(context, "")
-    assert [link, _expires] = printed = mix_output(Mix.Tasks.HalC2.Pair, [base])
+    World.put_app_env(:pair_columns, 100)
+    assert [link, _expires | _codes] = printed = Mc.run_task(Mix.Tasks.HalC2.Pair, [base])
     Map.merge(context, %{link: link, base: base, printed: printed})
   end
 
@@ -1999,8 +2000,8 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   step ~r/^an operator mints a pairing link with a lifetime of one hour, the label "(?<label>[^"]+)" and the public address "(?<addr>[^"]+)"$/,
        %{args: [label, addr]} = context do
-    assert [link, _expires] =
-             mix_output(Mix.Tasks.HalC2.Pair, [addr, "--ttl", "1h", "--label", label])
+    assert [link] =
+             Mc.run_task(Mix.Tasks.HalC2.Pair, [addr, "--ttl", "1h", "--label", label])
 
     Map.merge(context, %{link: link, base: addr, label: label})
   end
@@ -2026,14 +2027,14 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   step "the output says when the link expires as an ISO 8601 time such as \"2026-09-28T00:56:46.668Z\"",
        context do
-    assert [_link, "Expires " <> iso] = context.printed
+    assert [_link, "Expires " <> iso | _codes] = context.printed
     assert {:ok, _, 0} = DateTime.from_iso8601(iso)
     assert iso =~ ~r/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/
     context
   end
 
   step "an operator mints a pairing link from the command line and asks for JSON", context do
-    Map.put(context, :printed, mix_output(Mix.Tasks.HalC2.Pair, [url(context, ""), "--json"]))
+    Map.put(context, :printed, Mc.run_task(Mix.Tasks.HalC2.Pair, [url(context, ""), "--json"]))
   end
 
   step "the output is only a JSON document with the link's id, label, token, scopes and expiry",
@@ -2549,7 +2550,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step "an operator mints a pairing link and lists sessions from the command line", context do
-    assert [link, _expires] = mix_output(Mix.Tasks.HalC2.Pair, ["http://192.168.1.5:3780"])
+    assert [link] = Mc.run_task(Mix.Tasks.HalC2.Pair, ["http://192.168.1.5:3780"])
     Map.merge(context, %{link: link, printed: auth_cli(["session", "list"])})
   end
 

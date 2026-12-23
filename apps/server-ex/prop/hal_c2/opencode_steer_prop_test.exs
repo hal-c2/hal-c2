@@ -35,9 +35,15 @@ defmodule HalC2.OpencodeSteerPropTest do
   Every turn OpenCode was prompted with is named by its own message in OpenCode's session
   (`nativeTurnRef`), where a rewind or a fork cuts, as soon as it shows any output: one
   that is stopped and never ends, or that a crash ends, is named too (upstream #24552).
+  OpenCode 2 has no way to tell the message, so none of its turns is named.
 
   OpenCode's session carries the thread's name from each turn's prompt: a rename shows
   there at the next turn, never in the middle of one (a steer does not retitle it).
+
+  The program is an OpenCode 1, which runs a server beside ACP, or an OpenCode 2, which
+  has none and refuses to start when asked for one (#3914). A thread does the same on
+  either, except that nothing can title a version 2 session: it keeps the title OpenCode
+  gives it at its first prompt.
   """
 
   use ExUnit.Case, async: false
@@ -61,7 +67,9 @@ defmodule HalC2.OpencodeSteerPropTest do
   property "an OpenCode thread records every steer's answer in the turn it steered",
     numtests: HalC2.Prop.numtests(20),
     max_size: 12 do
-    forall cmds <- commands(__MODULE__) do
+    forall cmds <- commands_on(oneof(["1.18.0", "2.4.5"])) do
+      [{:init, %{version: version}} | _] = cmds
+
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -70,6 +78,7 @@ defmodule HalC2.OpencodeSteerPropTest do
             File.mkdir_p!(work)
             {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
             sessions = Path.join(home, "opencode-sessions")
+            System.put_env("FAKE_ACP_VERSION", version)
             System.put_env("FAKE_ACP_SESSIONS", sessions)
             System.put_env("FAKE_ACP_HOLD_OPEN", Path.join(home, "hold-open"))
             System.put_env("FAKE_ACP_TRACE", Path.join(home, "opencode.trace"))
@@ -113,6 +122,7 @@ defmodule HalC2.OpencodeSteerPropTest do
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             HalC2.Acp.forget("opencode")
+            System.delete_env("FAKE_ACP_VERSION")
             System.delete_env("FAKE_ACP_SESSIONS")
             System.delete_env("FAKE_ACP_HOLD_OPEN")
             System.delete_env("FAKE_ACP_TRACE")
@@ -123,7 +133,7 @@ defmodule HalC2.OpencodeSteerPropTest do
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
+            |> aggregate([version | command_names(cmds)])
           end,
           fn -> %{cmds: cmds} end
         )
@@ -139,8 +149,11 @@ defmodule HalC2.OpencodeSteerPropTest do
   # gone with the MC (:unwatched); replies: the steers' and late answers, in order;
   # title: the thread's; session_title: OpenCode's session's (nil before a turn);
   # unsent: the msgs OpenCode was never prompted with.
-  def initial_state,
+  def initial_state, do: initial_state("1.18.0")
+
+  defp initial_state(version),
     do: %{
+      version: version,
       runs: [],
       turn: nil,
       how: nil,
@@ -151,6 +164,9 @@ defmodule HalC2.OpencodeSteerPropTest do
       session_title: nil,
       unsent: []
     }
+
+  defp commands_on(version),
+    do: let(version <- version, do: commands(__MODULE__, initial_state(version)))
 
   defp rename, do: {:call, __MODULE__, :rename, [oneof(["OpenCode", "Fix login", "Fix it"])]}
 
@@ -235,7 +251,7 @@ defmodule HalC2.OpencodeSteerPropTest do
         turn: msg,
         how: how,
         stopped: false,
-        session_title: state.title
+        session_title: session_title_after(state)
     }
   end
 
@@ -297,6 +313,13 @@ defmodule HalC2.OpencodeSteerPropTest do
   def next_state(state, result, {:call, _, :crash, [msg, how]}),
     do: state |> end_turn("failed") |> next_state(result, {:call, __MODULE__, :send, [msg, how]})
 
+  # OpenCode 2 has no server to tell which message began a turn.
+  defp names_turns?(version), do: not String.starts_with?(version, "2.")
+
+  # OpenCode's session's title once a prompt reached it.
+  defp session_title_after(%{version: "2." <> _}), do: "OpenCode's own title"
+  defp session_title_after(state), do: state.title
+
   # `last`: the answer of the loop that ended the turn.
   defp end_turn(%{turn: turn} = state, status, last \\ []) do
     runs = Enum.map(state.runs, fn {m, s} -> if m == turn, do: {m, status}, else: {m, s} end)
@@ -311,7 +334,13 @@ defmodule HalC2.OpencodeSteerPropTest do
         runs: model.runs,
         replies: model.replies,
         title: model.session_title,
-        turns: for({msg, _} <- model.runs, msg not in model.unsent, do: msg),
+        turns:
+          for(
+            {msg, _} <- model.runs,
+            names_turns?(model.version),
+            msg not in model.unsent,
+            do: msg
+          ),
         unanswered: if(model.stopped == true, do: [model.turn], else: [])
       }
   end
@@ -708,22 +737,36 @@ defmodule HalC2.OpencodeSteerPropTest do
 
     projection = projection(state)
 
-    # A running turn is named at its first output, just after its run starts.
+    # A running turn is named at its first output, just after its run starts, where
+    # OpenCode has a server to name it from.
     quiet? =
       quiet? and
-        Enum.all?(
-          runs(state),
-          &(&1["status"] not in @active or &1["userMessageId"] in projection.turns)
-        )
+        (not names_turns?(System.get_env("FAKE_ACP_VERSION")) or
+           Enum.all?(
+             runs(state),
+             &(&1["status"] not in @active or &1["userMessageId"] in projection.turns)
+           ))
 
-    if quiet? and Enum.all?(until, fn {key, value} -> value in Map.fetch!(projection, key) end) do
-      projection
-    else
-      receive do
-        {:hal_c2_stream, @tid, _} -> settled(ending, until, started, deadline)
-      after
-        max(deadline - System.monotonic_time(:millisecond), 0) -> {:timeout, projection}
-      end
+    # OpenCode 2 titles its session itself as it reads the first prompt, which the thread
+    # shows nothing of.
+    untitled? = projection.title == nil and active_runs() != []
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    cond do
+      not quiet? or
+          not Enum.all?(until, fn {key, value} -> value in Map.fetch!(projection, key) end) ->
+        receive do
+          {:hal_c2_stream, @tid, _} -> settled(ending, until, started, deadline)
+        after
+          left -> {:timeout, projection}
+        end
+
+      untitled? and left > 0 ->
+        Process.sleep(10)
+        settled(ending, until, started, deadline)
+
+      true ->
+        projection
     end
   end
 
