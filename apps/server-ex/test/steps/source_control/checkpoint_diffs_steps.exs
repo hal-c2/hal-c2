@@ -573,10 +573,26 @@ defmodule HalC2.Steps.SourceControl.CheckpointDiffs do
     |> Map.put(:moved, {from, to})
   end
 
+  # A turn's diff, or the review of a working tree.
   step "{string} has an entry showing its old and new commit", %{args: [path]} = context do
     {from, to} = context.moved
-    assert shown(context) == [path]
-    assert patch(context) =~ "-Subproject commit #{from}\n+Subproject commit #{to}\n"
+
+    diff =
+      case context.reply do
+        {:ok, %{"sources" => sources}} ->
+          tree = Enum.find(sources, &(&1["kind"] == "working-tree"))
+          file = Enum.find(tree["files"], &(&1["path"] == path))
+          assert %{"additions" => 1, "deletions" => 1} = file
+          tree["diff"]
+
+        _ ->
+          assert shown(context) == [path]
+          patch(context)
+      end
+
+    assert diff =~ "diff --git a/#{path} b/#{path}\n"
+    assert diff =~ "--- a/#{path}\n+++ b/#{path}\n"
+    assert diff =~ "-Subproject commit #{from}\n+Subproject commit #{to}\n"
     context
   end
 
