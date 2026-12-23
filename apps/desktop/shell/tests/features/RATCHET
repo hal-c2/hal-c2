@@ -1082,11 +1082,15 @@ navigation/appearance.feature: A development build is identified as Dev [Artwork
 navigation/appearance.feature: A development build is identified as Dev [None, the app shows no environment marker]
 navigation/appearance.feature: A development build is identified as Dev [Version pill, the app shows a Dev version pill]
 navigation/appearance.feature: A font preference can be reset to the system font
+navigation/appearance.feature: A fresh install shows the standard theme as chosen for both appearances
+navigation/appearance.feature: A light or dark theme choice that names a theme that is gone is ignored
 navigation/appearance.feature: A new interface font reaches the text already on screen
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Artwork, the sidebar shows a "Dev" pill above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [None, the sidebar shows no stage above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Version pill, the sidebar shows a "Dev" pill above the list]
 navigation/appearance.feature: A theme choice that cannot be saved is reported
+navigation/appearance.feature: A theme that has only one appearance is drawn in that appearance [Light]
+navigation/appearance.feature: A theme that has only one appearance is drawn in that appearance [System]
 navigation/appearance.feature: A theme with only one appearance fills only that half
 navigation/appearance.feature: An appearance setting can be put back to its default [composer context]
 navigation/appearance.feature: An appearance setting can be put back to its default [contrast]
@@ -1117,6 +1121,7 @@ navigation/appearance.feature: Interface sliders change the look [glass opacity,
 navigation/appearance.feature: Panel animations can be slowed down
 navigation/appearance.feature: Panel animations respect reduced motion
 navigation/appearance.feature: Panels open and close immediately by default
+navigation/appearance.feature: Putting the standard theme on one appearance keeps the other appearance's theme
 navigation/appearance.feature: Settings › Appearance marks the theme in use, the standard theme included
 navigation/appearance.feature: Switching threads never replays panel transitions
 navigation/appearance.feature: System appearance follows the operating system as it changes
@@ -1586,27 +1591,43 @@ navigation/toasts.feature: Toasts wait while the user looks them over
 navigation/welcome-wizard.feature: A bad invite link is reported
 navigation/welcome-wizard.feature: A failed history import is reported
 navigation/welcome-wizard.feature: A new installation starts with the wizard
+navigation/welcome-wizard.feature: A step's actions stay in reach in a small window [640, 400, 16]
+navigation/welcome-wizard.feature: A step's actions stay in reach in a small window [640, 480, 32]
 navigation/welcome-wizard.feature: A workspace that cannot be confirmed yet says it is still connecting
 navigation/welcome-wizard.feature: Adding a computer with an invite link
+navigation/welcome-wizard.feature: An empty pairing link cannot be submitted
 navigation/welcome-wizard.feature: An existing workspace skips the wizard
+navigation/welcome-wizard.feature: Continuing needs at least one computer
 navigation/welcome-wizard.feature: Continuing waits for the selected computers
+navigation/welcome-wizard.feature: Each computer says whether it is connected or still connecting
 navigation/welcome-wizard.feature: Each selected computer is checked for an agent [Claude Code, installed but signed out, Sign in]
 navigation/welcome-wizard.feature: Each selected computer is checked for an agent [Claude Code, not installed, Install]
 navigation/welcome-wizard.feature: Each selected computer is checked for an agent [Codex, installed and signed in, nothing to do]
 navigation/welcome-wizard.feature: Each selected computer is checked for an agent [Codex, not installed, Install]
 navigation/welcome-wizard.feature: Finishing setup can fail
+navigation/welcome-wizard.feature: Importing a single project reads in the singular
 navigation/welcome-wizard.feature: Installing an agent opens a terminal with the command ready
 navigation/welcome-wizard.feature: Navigation pauses while an import runs
+navigation/welcome-wizard.feature: Nothing can be imported with nothing selected
 navigation/welcome-wizard.feature: Saved and cluster computers are selected by default
+navigation/welcome-wizard.feature: Select all and Select none are unavailable when they would change nothing
 navigation/welcome-wizard.feature: Selecting all or none [Select all, every listed project is selected]
 navigation/welcome-wizard.feature: Selecting all or none [Select none, no project is selected]
+navigation/welcome-wizard.feature: Setup cannot start before the computer's configuration is known
+navigation/welcome-wizard.feature: The progress bar only goes back
 navigation/welcome-wizard.feature: The progress bar returns to an earlier step
+navigation/welcome-wizard.feature: The projects step names where it imports from
 navigation/welcome-wizard.feature: The serving computer is already selected
 navigation/welcome-wizard.feature: The setup terminal cannot open
 navigation/welcome-wizard.feature: The setup terminal uses the provider's own home and environment
 navigation/welcome-wizard.feature: The user can skip configuring agents and importing projects
+navigation/welcome-wizard.feature: The wizard counts the selected projects
 navigation/welcome-wizard.feature: The wizard draws no window controls on a window its system frames
 navigation/welcome-wizard.feature: The wizard keeps a frameless window's controls in its corner
+navigation/welcome-wizard.feature: The wizard says it is looking while the projects are scanned
+navigation/welcome-wizard.feature: The wizard says why it cannot go on [a selected computer is still connecting, Waiting for laptop to connect. Uncheck it to go on without it.]
+navigation/welcome-wizard.feature: The wizard says why it cannot go on [no computer is selected, Choose at least one computer.]
+navigation/welcome-wizard.feature: The wizard says why it cannot go on [no project is selected, Choose at least one project to import.]
 navigation/welcome-wizard.feature: Unchecking a computer does not disconnect it
 navigation/welcome-wizard.feature: Unreadable settings are never replaced with defaults
 navigation/windows.feature: A restart skips a saved window that names another folder
