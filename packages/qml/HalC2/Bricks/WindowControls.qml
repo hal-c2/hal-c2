@@ -56,6 +56,7 @@ Row {
             focusPolicy: Qt.NoFocus
             text: isClose ? qsTr("Close") : modelData === "minimize" ? qsTr("Minimize") : qsTr("Maximize")
             Accessible.role: Accessible.Button
+            Accessible.focusable: false
             Accessible.name: text
             onClicked: {
                 if (isClose) {
