@@ -129,6 +129,8 @@ defmodule HalC2.Application do
       HalC2.ThreadMove,
       {Registry, keys: :unique, name: HalC2.Vcs.Registry},
       HalC2.Workspace,
+      # Keeps the application icons it found for work log entries.
+      HalC2.Attachments.AppIcon,
       HalC2.WorktreeSetup,
       HalC2.Space.Presence,
       # Draws Mermaid diagrams for every client, and keeps what it drew.
