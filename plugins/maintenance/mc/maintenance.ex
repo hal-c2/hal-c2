@@ -579,14 +579,15 @@ defmodule HalC2Plugins.Maintenance do
   # Nothing in the worktree at `path` is left out of its branch. A merge is asked
   # for apart from the files: one resolved to HEAD's tree changes none. What counts
   # as changed is what Create PR counts: untracked files too, a submodule whatever
-  # `diff.ignoreSubmodules` says, ignored files never. git only warns of a folder it
-  # may not read, and lists nothing for it.
+  # `diff.ignoreSubmodules` says, ignored files and the MC's own never. git only warns
+  # of a folder it may not read, and lists nothing for it.
   # sobelow_skip ["Traversal.FileModule"]
   defp committed(path) do
+    status = ~w(status --porcelain -z --no-renames --untracked-files=normal
+                --ignore-submodules=none --) ++ HalC2.Workspace.git_scope(path).all
+
     with {:ok, git_dir, _} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
-         {:ok, status, warned} <-
-           read_git(path, ~w(status --porcelain -z --no-renames --untracked-files=normal
-                             --ignore-submodules=none)),
+         {:ok, status, warned} <- read_git(path, status),
          :ok <- read_whole(warned) do
       files =
         for <<_::binary-size(3), file::binary>> <- :binary.split(status, <<0>>, [:global]),

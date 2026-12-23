@@ -182,6 +182,35 @@ defmodule HalC2.StorageCleanupTest do
     assert File.exists?(Path.join(path, "mc-config/settings.json"))
   end
 
+  test "a worktree whose submodule the MC keeps its settings in stays", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    Application.put_env(:hal_c2, :home, {:root, Path.join(dir, "root")})
+    path = thread(repo, "th-sub", @settled)
+    sub = Path.join(path, "sub")
+    File.mkdir_p!(Path.join(sub, "mc-config"))
+    git(sub, ~w(init -q -b main))
+    File.write!(Path.join(sub, ".gitignore"), "mc-config\n")
+
+    for repository <- [sub, path] do
+      git(repository, ~w(add .))
+      git(repository, ~w(-c user.name=t -c user.email=t@t commit -q -m sub))
+    end
+
+    git(path, ~w(push -q origin HEAD:main))
+    %{config: config} = HalC2.Paths.dirs()
+    File.rm_rf!(config)
+    File.mkdir_p!(Path.dirname(config))
+    File.ln_s!(Path.join(sub, "mc-config"), config)
+    File.write!(Path.join(sub, "mc-config/settings.json"), "{}\n")
+
+    settings(%{"worktreeUnchanged" => true, "worktreeKeepWhen" => "tracked-changes"})
+
+    assert kept(path) == "Holds the MC's own files"
+    assert File.exists?(Path.join(sub, "mc-config/settings.json"))
+  end
+
   # hal-c2/hal-c2#2379: the worktrees root was compared resolved, the thread's path
   # as stored, so every worktree under a linked home was "outside" it and stayed.
   test "a home reached through a link still has its worktrees cleaned",

@@ -77,17 +77,7 @@ defmodule HalC2.McStateInRepositoryTest do
 
   describe "review" do
     setup %{repo: repo} do
-      :ok = HalC2.Shell.subscribe(self())
-
-      {:ok, _} =
-        HalC2.Projects.mutate(%{
-          "type" => "project.create",
-          "projectId" => "p1",
-          "workspaceRoot" => repo
-        })
-
-      assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
-      :ok
+      project!(repo)
     end
 
     test "lists and patches leave them out, untracked, staged and tracked", %{repo: repo} do
@@ -367,6 +357,147 @@ defmodule HalC2.McStateInRepositoryTest do
     end
   end
 
+  # git refuses a pathspec that names a path inside a submodule, an exclusion as well,
+  # so a workspace with an MC directory in one had no checkpoints and no commits.
+  for {shape, held_by} <- [
+        submodule: "a submodule",
+        gitlink: "a submodule .gitmodules does not name",
+        nested: "a repository of its own, untracked"
+      ] do
+    describe "an MC directory in #{held_by}" do
+      setup %{repo: repo, home: home, tmp_dir: dir} do
+        File.rm_rf!(home)
+        sub = Path.join(repo, "src/sub")
+        nest!(unquote(shape), repo, sub, dir)
+        home = Path.join(sub, "mc-home")
+        put_env(:home, home)
+        for name <- @state, do: write!(home, name, @secret <> "\n")
+        %{sub: sub, home: home}
+      end
+
+      test "the repository around it is captured and restored", %{
+        repo: repo,
+        sub: sub,
+        home: home
+      } do
+        write!(sub, "lib.txt", "first\n")
+        assert :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+        write!(repo, "a.txt", "changed\n")
+        write!(repo, "extra.txt", "extra\n")
+        write!(sub, "lib.txt", "second\n")
+        write!(home, "access-token", "live\n")
+        write!(home, "made/later", "live\n")
+        assert :ok = Checkpoint.capture(repo, "refs/hal-c2/test/two")
+
+        for {ref, text, lib} <- [{"one", "one\n", "first\n"}, {"two", "changed\n", "second\n"}] do
+          assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/" <> ref)
+          assert File.read!(Path.join(repo, "a.txt")) == text
+          assert File.exists?(Path.join(repo, "extra.txt")) == (ref == "two")
+          # A checkpoint takes along the submodules .gitmodules names, and no others.
+          lib = if unquote(shape) == :submodule, do: lib, else: "second\n"
+          assert File.read!(Path.join(sub, "lib.txt")) == lib
+          assert File.read!(Path.join(home, "access-token")) == "live\n"
+          assert File.read!(Path.join(home, "made/later")) == "live\n"
+          assert File.read!(Path.join(home, "secrets/key")) == @secret <> "\n"
+
+          assert git!(repo, ["ls-tree", "refs/hal-c2/test/" <> ref, "src/sub"]) =~ "160000 commit"
+
+          if unquote(shape) == :submodule,
+            do: hidden!(git!(sub, ["ls-tree", "-r", "--name-only", "refs/hal-c2/test/" <> ref]))
+        end
+      end
+
+      test "everything and picked paths of the repository around it are committed", %{repo: repo} do
+        assert {:ok, _} = commit(repo, %{"commitMessage" => "All"})
+        docs = Enum.sort(for name <- @state, do: "docs/" <> name)
+        assert Enum.filter(committed(repo), &(&1 =~ "docs/")) == docs
+
+        # The nested repository is a submodule from its first commit on.
+        write!(repo, "a.txt", "changed\n")
+        write!(repo, "b.txt", "b\n")
+        assert {:ok, _} = commit(repo, %{"commitMessage" => "Picked", "filePaths" => ["a.txt"]})
+        assert committed(repo) == ["a.txt"]
+        assert {:ok, _} = commit(repo, %{"commitMessage" => "Rest"})
+        assert committed(repo) == ["b.txt"]
+        assert git!(repo, ~w(ls-tree HEAD src/sub)) =~ "160000 commit"
+      end
+
+      test "its own status, diffs, commits and checkpoints leave the MC's files out", %{
+        sub: sub,
+        home: home
+      } do
+        write!(sub, "lib.txt", "edited\n")
+        git!(sub, ~w(add mc-home/access-token))
+        assert status_paths(sub) == ["lib.txt"]
+        hidden!(status!(sub))
+        project!(sub)
+        assert {:ok, %{"sources" => [dirty, _]} = preview} = Review.diff_preview(%{"cwd" => sub})
+        assert Enum.map(dirty["files"], & &1["path"]) == ["lib.txt"]
+        hidden!(preview)
+
+        :ok = Checkpoint.capture(sub, "refs/hal-c2/test/own")
+        hidden!(git!(sub, ~w(ls-tree -r --name-only refs/hal-c2/test/own)))
+        write!(home, "access-token", "live\n")
+        assert :ok = Checkpoint.restore(sub, "refs/hal-c2/test/own")
+        assert File.read!(Path.join(home, "access-token")) == "live\n"
+
+        picked = ["lib.txt", "mc-home/access-token"]
+        assert {:ok, _} = commit(sub, %{"commitMessage" => "Lib", "filePaths" => picked})
+        assert committed(sub) == ["lib.txt"]
+        write!(sub, "new.txt", "n\n")
+        assert {:ok, _} = commit(sub, %{"commitMessage" => "All"})
+        assert committed(sub) == ["new.txt"]
+      end
+
+      test "a worktree with it inside is not removed", %{repo: repo, tmp_dir: dir} do
+        worktree = Path.join(dir, "worktree")
+        git!(repo, ["worktree", "add", "-q", "-b", "topic", worktree])
+        sub = Path.join(worktree, "nest/sub")
+        nest!(unquote(shape), worktree, sub, Path.join(dir, "more"))
+        put_env(:home, Path.join(sub, "mc-home"))
+        write!(sub, "mc-home/access-token", @secret)
+
+        input = %{"cwd" => repo, "path" => worktree, "force" => true}
+        assert {:error, %{"message" => message}} = Vcs.remove_worktree(input)
+        assert message =~ "holds the MC's own files"
+        assert File.read!(Path.join(sub, "mc-home/access-token")) == @secret
+      end
+    end
+  end
+
+  # The checkpoint records a commit there, which git leaves the folder alone for.
+  test "a checkpoint with a submodule where the MC's folder now is is restored", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    nest!(:gitlink, repo, Path.join(repo, "nest"), dir)
+    :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+    File.rm_rf!(Path.join(repo, "nest"))
+    put_env(:home, Path.join(repo, "nest/mc-home"))
+    write!(repo, "nest/mc-home/access-token", @secret)
+    write!(repo, "a.txt", "changed\n")
+
+    assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+    assert File.read!(Path.join(repo, "a.txt")) == "one\n"
+    assert File.read!(Path.join(repo, "nest/mc-home/access-token")) == @secret
+  end
+
+  test "a checkpoint with files where a submodule holding the MC's now is keeps the MC's", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    write!(repo, "nest/lib.txt", "the user's\n")
+    :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+    File.rm_rf!(Path.join(repo, "nest"))
+    nest!(:gitlink, repo, Path.join(repo, "nest"), dir)
+    put_env(:home, Path.join(repo, "nest/mc-home"))
+    write!(repo, "nest/mc-home/access-token", @secret)
+
+    assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+    assert File.read!(Path.join(repo, "nest/lib.txt")) == "the user's\n"
+    assert File.read!(Path.join(repo, "nest/mc-home/access-token")) == @secret
+  end
+
   describe "a repository that holds no MC directory" do
     test "is asked as before, one inside an MC directory included", %{repo: repo, tmp_dir: dir} do
       none = %{all: [], exclude: [], held: [], clean: []}
@@ -448,6 +579,51 @@ defmodule HalC2.McStateInRepositoryTest do
     assert {:error, %{"message" => message}} = Vcs.remove_worktree(input)
     assert message =~ "holds the MC's own files"
     assert File.read!(Path.join(worktree, "mc-home/access-token")) == @secret
+  end
+
+  # A repository of its own at `sub`, inside `repo`: recorded in its last commit, as a
+  # submodule or as no more than a gitlink, or not tracked there at all.
+  defp nest!(:submodule, repo, sub, dir) do
+    source = Path.join(dir, "source")
+    repository!(source)
+    name = Path.relative_to(sub, repo)
+    git!(repo, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, name])
+
+    for {key, value} <- [{"user.name", "t"}, {"user.email", "t@t"}],
+        do: git!(sub, ["config", key, value])
+
+    git!(repo, ~w(commit -q -m submodule))
+  end
+
+  defp nest!(:gitlink, repo, sub, _dir) do
+    repository!(sub)
+    git!(repo, ["add", Path.relative_to(sub, repo)])
+    git!(repo, ~w(commit -q -m gitlink))
+  end
+
+  defp nest!(:nested, _repo, sub, _dir), do: repository!(sub)
+
+  defp repository!(path) do
+    File.mkdir_p!(path)
+    git!(path, ~w(init -q -b main))
+    git!(path, ~w(config user.name t))
+    git!(path, ~w(config user.email t@t))
+    write!(path, "lib.txt", "lib\n")
+    commit!(path, "lib")
+  end
+
+  defp project!(root) do
+    :ok = HalC2.Shell.subscribe(self())
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p1",
+        "workspaceRoot" => root
+      })
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    :ok
   end
 
   defp status!(cwd), do: Vcs.local_status(cwd)

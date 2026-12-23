@@ -485,12 +485,13 @@ defmodule HalC2.Checkpoint do
   defp folders_above(":(top,literal)" <> path),
     do: path |> Path.split() |> Enum.drop(-1) |> Enum.scan(&Path.join(&2, &1))
 
-  # What an `ls-tree` lists besides folders. Asked for a folder and one inside it, it
-  # lists what else the outer one holds too.
+  # What an `ls-tree` lists besides folders and submodules, whose folder a restore leaves
+  # as it is. Asked for a folder and one inside it, it lists what else the outer one
+  # holds too.
   defp files_listed(out) do
     for entry <- String.split(out, <<0>>, trim: true),
         [mode, name] = String.split(entry, "\t", parts: 2),
-        not (mode =~ " tree "),
+        not (mode =~ ~r/ (tree|commit) /),
         do: name
   end
 

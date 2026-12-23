@@ -883,7 +883,7 @@ defmodule HalC2.Workspace do
     cwd = real(cwd)
     top = repository_top(cwd)
     {held, project} = if top, do: held_in(top, cwd), else: {[], nil}
-    exclude = Enum.map(held, &(":(top,exclude,literal)" <> &1))
+    exclude = Enum.flat_map(held, &exclusion/1)
     whole = if project, do: ":(top,literal)" <> below(top, project), else: ":(top)"
 
     %{
@@ -950,6 +950,22 @@ defmodule HalC2.Workspace do
         match?({:ok, _}, :prim_file.read_link(path)),
         uniq: true,
         do: Path.join(real(Path.dirname(path)), Path.basename(path))
+  end
+
+  # Pathspecs that leave out `path` and what is in it. `git add` refuses a pathspec whose
+  # literal start is inside a submodule, an exclusion too, though the submodule's files
+  # are not its to add. As a pattern that starts with an escape, `path` has no literal
+  # start, and matches the same files.
+  defp exclusion(""), do: [":(top,exclude,literal)"]
+
+  defp exclusion(path) do
+    pattern =
+      case String.replace(path, ~r/[\\\[\]*?]/, "\\\\\\0") do
+        "\\" <> _ = escaped -> escaped
+        plain -> "\\" <> plain
+      end
+
+    [":(top,exclude,glob)" <> pattern, ":(top,exclude,glob)" <> pattern <> "/**"]
   end
 
   # A gitignore pattern for `path` alone, from the repository's top.

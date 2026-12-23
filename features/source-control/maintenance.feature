@@ -257,6 +257,23 @@ Feature: Repository maintenance
       And the run is published with the pull request's address
 
     @mc
+    Scenario: The MC's own files in the worktree do not keep the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And the MC keeps its own files in its worktree
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
+    @mc
+    Scenario: The MC's own files are not named among the uncommitted changes
+      Given a maintenance run on "acme/api" waiting with a commit
+      And the MC keeps its own files in its worktree
+      And its worktree has an uncommitted change to "package.json"
+      When the user opens its pull request
+      Then the run waits again, told "The worktree has uncommitted changes (package.json)."
+      And nothing was pushed
+
+    @mc
     Scenario: The pull request opens once the work is committed
       Given a maintenance run on "acme/api" waiting with a commit
       And its worktree has an uncommitted change to "package.json"

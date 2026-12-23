@@ -55,7 +55,9 @@ defmodule HalC2.CheckpointPropTest do
 
   # The same law with the MC's own directories in the workspace (hal-c2#3163), in the
   # repository's last commit or not, in a folder of their own or in one the user's
-  # files share: no checkpoint takes in what they hold, and no restore touches it.
+  # files share: no checkpoint takes in what they hold, and no restore touches it. In a
+  # submodule (`vendor/lib`) or an untracked repository (`vendor/own`) of the workspace
+  # they are the inner repository's to leave out, and must not stop the outer one's.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint leaves the MC's own directories in the workspace alone",
     numtests: HalC2.Prop.numtests(25) do
@@ -63,7 +65,10 @@ defmodule HalC2.CheckpointPropTest do
              [
                snapshot(),
                snapshot(),
-               oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"]),
+               frequency([
+                 {5, oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"])},
+                 {3, oneof(["vendor/lib/mc", "vendor/lib/m [c]*", "vendor/own/src/mc"])}
+               ]),
                boolean(),
                vector(3, mc_state())
              ] do
@@ -84,6 +89,13 @@ defmodule HalC2.CheckpointPropTest do
   defp mc_state_round_trip(first, second, home, tracked, [one, two, three]) do
     dir = scratch_dir()
     mc = Path.join(dir, home)
+    # The repository the MC's directory is in, and where in it.
+    {around, inner} =
+      case Path.split(home) do
+        ["vendor", name | rest] -> {Path.join([dir, "vendor", name]), Path.join(rest)}
+        _ -> {dir, home}
+      end
+
     previous = Application.get_env(:hal_c2, :home)
 
     held = fn ->
@@ -108,19 +120,43 @@ defmodule HalC2.CheckpointPropTest do
       |> Map.reject(fn {path, _} -> String.starts_with?(path, home <> "/") end)
     end
 
-    # As the last commit has them, which is not at all unless they were committed.
+    # As the last commit has them, which is not at all unless they were committed. The
+    # untracked repository takes no checkpoint of its own.
     stored? = fn ref ->
-      git!(dir, ["--literal-pathspecs", "diff", "--name-only", "HEAD", ref, "--", home]) != ""
+      not String.starts_with?(home, "vendor/own/") and
+        git!(around, ["--literal-pathspecs", "diff", "--name-only", "HEAD", ref, "--", inner]) !=
+          ""
     end
+
+    commit = fn repo -> git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init)) end
 
     try do
       Application.put_env(:hal_c2, :home, mc)
       git!(dir, ~w(init -q -b main))
       write_snapshot(dir, %{"README.md" => "readme\n"})
       put.(one)
+
+      if around != dir do
+        git!(around, ~w(init -q -b main))
+        File.write!(Path.join(around, "lib.txt"), "lib\n")
+        git!(around, ~w(add lib.txt))
+      end
+
+      if tracked, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+
+      if around != dir, do: commit.(around)
+
+      if String.starts_with?(home, "vendor/lib/") do
+        File.write!(
+          Path.join(dir, ".gitmodules"),
+          "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = ./lib\n"
+        )
+
+        git!(dir, ~w(add .gitmodules vendor/lib))
+      end
+
       git!(dir, ~w(add README.md))
-      if tracked, do: git!(dir, ["--literal-pathspecs", "add", "--", home])
-      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      commit.(dir)
 
       write_snapshot(dir, first)
       put.(two)
