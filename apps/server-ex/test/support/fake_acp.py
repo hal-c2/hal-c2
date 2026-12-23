@@ -93,7 +93,7 @@ if OPENCODE_2:
 CHILD = "0f8e2a4c-5b6d-4e7f-8a9b-1c2d3e4f5a6b"
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else None
 # Whether sessions keep their messages and title.
-KEEPS = PORT or OPENCODE_2
+KEEPS = PORT or VERSION.startswith("2.")
 SESSIONS = os.environ.get("FAKE_ACP_SESSIONS") or (KEEPS and tempfile.mkdtemp())
 ids = [0]
 
