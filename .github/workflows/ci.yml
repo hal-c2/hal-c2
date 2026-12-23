@@ -159,6 +159,9 @@ jobs:
       - name: An interrupted desktop install keeps an installed desktop
         run: python3 scripts/lib/replace-install.test.py
 
+      - name: A stalled hub test run is ended and named
+        run: python3 .github/scripts/stall-watch.test.py
+
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
       - name: Fail fast

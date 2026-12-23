@@ -273,6 +273,13 @@ export const PullRequestReviewThread = Schema.Struct({
 });
 export type PullRequestReviewThread = typeof PullRequestReviewThread.Type;
 
+/** A review thread on the change request as a whole, on no file or line. */
+export const PullRequestOverviewThread = Schema.Struct({
+  ...PullRequestReviewThread.fields,
+  path: Schema.Null,
+});
+export type PullRequestOverviewThread = typeof PullRequestOverviewThread.Type;
+
 /**
  * Whether a reviewer is a person or a group of them the host addresses as one. GitHub is the only
  * host here that takes a review request for a team; the others name individuals only, so nothing
@@ -342,13 +349,18 @@ export const PullRequestCommit = Schema.Struct({
 export type PullRequestCommit = typeof PullRequestCommit.Type;
 
 /**
- * What a host can do with a review, which is where the four differ most. GitLab has no way to
- * say "changes requested", and Azure DevOps exposes no diff through its CLI, so it has no lines
- * to write against at all.
+ * What a host can do with a review, which is where the four differ most. GitLab can say
+ * "changes requested" only from 18.9, and Azure DevOps exposes no diff through its CLI, so it
+ * has no lines to write against at all.
  */
 export const PullRequestReviewCapabilities = Schema.Struct({
   /** A new comment can be anchored to a line of the diff. */
   inlineComment: Schema.Boolean,
+  /**
+   * An inline comment can cover a range of lines rather than its last one. Absent, as from a
+   * server that predates it, means one line.
+   */
+  rangeComment: Schema.optional(Schema.Boolean),
   /** An existing thread can be replied to. */
   reply: Schema.Boolean,
   /** A thread can be marked resolved, and unresolved again. */
@@ -941,6 +953,11 @@ export const PullRequestActivity = Schema.Struct({
    */
   commentsTruncated: Schema.Boolean,
   reviewThreads: Schema.Array(PullRequestReviewThread),
+  /**
+   * Resolvable threads on the change request itself rather than on a file. Apart from
+   * `reviewThreads` so clients that require a thread's path still decode the activity.
+   */
+  overviewThreads: Schema.optional(Schema.Array(PullRequestOverviewThread)),
   commits: Schema.Array(PullRequestCommit),
   /**
    * The change request's own reactions — the ones on its description, which every host counts
@@ -1188,6 +1205,11 @@ export const PullRequestReviewCommentDraft = Schema.Struct({
    */
   oldPath: Schema.optional(TrimmedNonEmptyString),
   position: PullRequestReviewPosition,
+  /**
+   * The first line of a comment on a range, which ends at `position`. Sent only to a host whose
+   * capabilities include `review.rangeComment`.
+   */
+  startPosition: Schema.optional(PullRequestReviewPosition),
   body: CommentBody,
 });
 export type PullRequestReviewCommentDraft = typeof PullRequestReviewCommentDraft.Type;

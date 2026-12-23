@@ -393,9 +393,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
   end
 
   step "updating the branch is offered to nobody", context do
-    for permission <- ~w(WRITE READ) do
+    # Each read is made once the one before is too old to answer.
+    for {permission, i} <- Enum.with_index(~w(WRITE READ), 1) do
       detail =
-        context |> Map.put(:permission, permission) |> Shared.answer_pr() |> Shared.pr_detail!()
+        context
+        |> Shared.clock_at(i * 16_000)
+        |> Map.put(:permission, permission)
+        |> Shared.answer_pr()
+        |> Shared.pr_detail!()
 
       refute "update-branch" in detail["viewerPermissions"]["actions"]
     end

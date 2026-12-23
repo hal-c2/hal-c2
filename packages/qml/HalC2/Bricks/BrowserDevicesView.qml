@@ -92,13 +92,21 @@ Item {
                     settings.errorPageEnabled: false
                     settings.focusOnNavigationEnabled: false
 
-                    // A superseded load can abort after the new one started and
-                    // leave the frame on the page it was sent away from (`leftUrl`).
-                    // A load that ends back there is sent on to `pageUrl` once per
-                    // page (`retried`); one that ends anywhere else (a redirect, a
-                    // trailing slash, a fragment) is where the page went, and stays.
-                    property string leftUrl: ""
-                    property string retried: ""
+                    // The pages the frame was sent away from. One can still come in
+                    // after that, with no word of its load, so the frame's address is
+                    // what tells: on one of these it goes to `pageUrl` again, once for
+                    // each. Any other address (a redirect, a trailing slash, a
+                    // fragment) is where the page went and stays, and once that has
+                    // loaded no old page is still to come.
+                    property var oldUrls: []
+
+                    function leaveOldPage() {
+                        const at = view.url.toString();
+                        if (root.pageUrl.length === 0 || !view.oldUrls.includes(at))
+                            return;
+                        view.oldUrls = view.oldUrls.filter(url => url !== at);
+                        view.url = root.pageUrl;
+                    }
 
                     function applyAppearance() {
                         view.userScripts.clear();
@@ -119,20 +127,21 @@ Item {
                             view.url = root.pageUrl;
                     }
 
+                    // Later: Ljós shows an address written while it reports one, and
+                    // does not go to it (hal-c2/ljos-ui#1737).
+                    onUrlChanged: if (view.oldUrls.includes(view.url.toString()))
+                        Qt.callLater(view.leaveOldPage)
                     onLoadingChanged: info => {
-                        if (info.status === WebEngineView.LoadStartedStatus || root.pageUrl.length === 0)
-                            return;
-                        if (view.leftUrl.length > 0 && view.url.toString() === view.leftUrl && view.retried !== root.pageUrl) {
-                            view.retried = root.pageUrl;
-                            view.url = root.pageUrl;
-                        }
+                        const at = view.url.toString();
+                        if (info.status === WebEngineView.LoadSucceededStatus && info.url.toString() === at && !view.oldUrls.includes(at))
+                            view.oldUrls = [];
                     }
 
                     Connections {
                         target: root
                         function onPageUrlChanged() {
                             if (root.pageUrl.length > 0 && view.url.toString() !== root.pageUrl) {
-                                view.leftUrl = view.url.toString();
+                                view.oldUrls = view.oldUrls.concat(view.url.toString()).filter(url => url !== root.pageUrl);
                                 view.url = root.pageUrl;
                             }
                         }

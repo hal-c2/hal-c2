@@ -1,7 +1,7 @@
 defmodule HalC2.Acp.OpenCode do
   @moduledoc """
-  The HTTP API of the server `opencode acp --port` runs beside its ACP stdio, for what
-  ACP has no call for (`OpenCodeAdapterV2`): forking a session at a user message, which
+  The HTTP API of the server OpenCode 1's `opencode acp --port` runs beside its ACP
+  stdio, for what ACP has no call for (`OpenCodeAdapterV2`): forking a session at a user message, which
   is how a thread rewinds and how a forked thread starts, reading the session's
   messages, whose ids name those cut points, and titling the session with the thread's
   name. The server listens on loopback and takes
@@ -9,16 +9,81 @@ defmodule HalC2.Acp.OpenCode do
 
   OpenCode's fork keeps the messages before the one it is given (exclusive) and gives
   the copies new ids, in order.
+
+  OpenCode 2 has no such server and refuses to start when asked for one, so a program is
+  asked (`serve/2`) unless it is known not to have one. What is known is kept per
+  command: from the version it last said (`learn/2`), and from its death when it was
+  asked (`refused?/1`). A program updated since, or a wrapper that starts either, is
+  found out by its next start.
   """
 
   @timeout 30_000
 
+  # The command this process last started asking for a server, until it is known how that
+  # went (`learn/2`, `refused?/1`).
+  @asked {__MODULE__, :asked}
+
   @type server :: %{url: String.t(), password: String.t()}
 
-  @doc "`command` and `env` with a server of their own, and how to reach it."
+  @doc """
+  `command` and `env` with a server of their own, and how to reach it; as they are, and
+  nil, for a command known to have none (OpenCode 2).
+  """
   @spec serve([String.t()], [{String.t(), String.t()}]) ::
-          {[String.t()], [{String.t(), String.t()}], server}
+          {[String.t()], [{String.t(), String.t()}], server | nil}
   def serve(command, env) do
+    if serves?(command) == false do
+      Process.delete(@asked)
+      {command, env, nil}
+    else
+      Process.put(@asked, command)
+      ask(command, env)
+    end
+  end
+
+  @doc "Whether the program `command` starts has a server; nil when that is not known."
+  @spec serves?([String.t()]) :: boolean | nil
+  def serves?(command), do: :persistent_term.get({__MODULE__, command}, nil)
+
+  @doc """
+  Keeps what `version`, as the program this process started with `command` says it,
+  tells of its server, and returns it (`serves?/1`). A version that is no release's
+  (`0.0.0-dev`, "local") tells nothing.
+  """
+  @spec learn([String.t()], term) :: boolean | nil
+  def learn(command, version) do
+    # The command as it was before it was given a server, should `command` have one.
+    command = Process.delete(@asked) || command
+
+    case is_binary(version) && Regex.run(~r/^\s*v?([1-9]\d*)\./, version) do
+      [_, major] -> keep(command, major == "1")
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Whether the program this process started died, with `reason`, of being asked for a
+  server (`serve/2`), as far as can be told, so that it is to be started again without.
+  Its words do not matter: a wrapper may hide them. From then on its command is known to
+  have no server, until it says a version that does.
+  """
+  @spec refused?(term) :: boolean
+  def refused?(reason) do
+    command = Process.delete(@asked)
+    refused? = command != nil and HalC2.ProviderCli.died(reason) != nil
+    if refused?, do: keep(command, false)
+    refused?
+  end
+
+  # Written only when it changes: a persistent term's change is paid by every process.
+  defp keep(command, serves?) do
+    if serves?(command) != serves?,
+      do: HalC2.PersistentTerm.put({__MODULE__, command}, serves?)
+
+    serves?
+  end
+
+  defp ask(command, env) do
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
     {:ok, port} = :inet.port(socket)
     :gen_tcp.close(socket)

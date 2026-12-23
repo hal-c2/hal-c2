@@ -314,6 +314,8 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     )
 
     File.write!(Path.join(home, "homebrew/claude-code.upgrade"), "1.1.0")
+    # Shown before it is updated: an update is refused when the installer is not the shown one.
+    assert Acp.provider("claudeAgent")["versionAdvisory"]["status"] == "behind_latest"
 
     # Claude's brew holds until Codex's update is seen waiting for it.
     hold = Path.join(home, "homebrew/claude-code.hold")
@@ -1951,6 +1953,520 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     assert codex["version"] == "9.9.9"
     assert %{"status" => "succeeded"} = codex["updateState"]
     context
+  end
+
+  # --- periodic checks (`HalC2.ModelRefresh`) ------------------------------------------
+
+  # A registry agent, run as the fake agent "acme".
+  @checked "acpRegistry_acme"
+
+  step "an enabled provider is ready", context do
+    ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")
+    Acp.control(ctx, "acme", %{"auth" => "file", "methods" => @login})
+    File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
+    Acp.add_registry_instance(@checked, "acme")
+    HalC2.Acp.load()
+    assert %{"status" => "ready", "models" => [_ | _]} = Acp.provider(@checked)
+    ctx
+  end
+
+  step "a periodic status check returns a non-authentication error", context do
+    ctx = session_error(context, "the agent is busy")
+    test = self()
+    handler = "periodic-check-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _event, %{next_ms: next}, read, _ -> send(test, {:periodic_check, next, read}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+
+    ExUnit.Callbacks.start_supervised!(
+      {HalC2.ModelRefresh, interval: :timer.minutes(15), retry: :timer.minutes(1)}
+    )
+
+    Map.put(ctx, :periodic, full_check())
+  end
+
+  step "the provider stays marked ready and schedules a recheck in 30 seconds", context do
+    assert {30_000, %{action: :full, held: [@checked]}} = context.periodic
+    # The check did ask the agent, and got its error.
+    assert length(Acp.requests(context, "acme", "session/new")) >= 2
+    assert %{"status" => "ready", "models" => [_ | _]} = entry = Acp.provider(@checked)
+    refute entry["message"]
+    context
+  end
+
+  step "only if the recheck also fails does the provider become unavailable", context do
+    # A recheck that passes leaves it ready, and the next failure is a first one again.
+    session_error(context, nil)
+    assert {_, %{action: :recheck, acp: [@checked], held: []}} = tick()
+    assert Acp.provider(@checked)["status"] == "ready"
+
+    session_error(context, "the agent is busy")
+    assert {30_000, %{held: [@checked]}} = full_check()
+    assert Acp.provider(@checked)["status"] == "ready"
+    assert {_, %{action: :recheck, held: []}} = tick()
+    assert %{"status" => "error", "message" => message} = Acp.provider(@checked)
+    assert message =~ "the agent is busy"
+    context
+  end
+
+  step "an unauthenticated result still updates the provider status immediately", context do
+    session_error(context, nil)
+    full_check()
+    assert Acp.provider(@checked)["status"] == "ready"
+
+    File.rm!(Path.join(Acp.dir(context), "acme.auth"))
+    assert {_, %{action: :full, held: []}} = full_check()
+    assert %{"auth" => %{"status" => "unauthenticated"}} = entry = Acp.provider(@checked)
+    refute entry["status"] == "ready"
+    context
+  end
+
+  defp session_error(ctx, message),
+    do: Acp.control(ctx, "acme", %{"sessionError" => message, "sessionErrorCode" => -32_603})
+
+  # Fifteen minutes on: the next tick is a full read.
+  defp full_check do
+    :sys.replace_state(
+      HalC2.ModelRefresh,
+      &%{&1 | full_at: System.monotonic_time(:millisecond)}
+    )
+
+    tick()
+  end
+
+  # The next tick, now rather than when its clock comes round; what it read.
+  defp tick do
+    send(HalC2.ModelRefresh, :tick)
+    assert_receive {:periodic_check, next_ms, read}, 30_000
+    {next_ms, read}
+  end
+
+  # --- how an update ends, and what waits for it ------------------------------------------
+
+  # The updater asks its question on the input it is given; the command would sit there
+  # for the 30 seconds an update has here.
+  step "a provider's update command stops to read an answer", context do
+    World.put_app_env(:provider_update_minute, 1_000)
+
+    context
+    |> HalC2.Steps.Settings.Updates.install("Codex", "a global npm install")
+    |> HalC2.Steps.Settings.Updates.check()
+    |> npm_update(
+      ~s(printf 'Replace the installed Codex? [y/N] '\nread answer || { echo "npm error no answer was given" >&2; exit 1; })
+    )
+  end
+
+  step "the user updates the provider", context do
+    {reply, context} =
+      World.call_keeping(
+        context,
+        "server.updateProvider",
+        %{"provider" => "codex"},
+        "default",
+        60_000
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the update fails with the command's own message", context do
+    message = "Update command exited with code 1: npm error no answer was given"
+    assert {:error, ^message, _} = context.reply
+    assert %{"status" => "failed", "message" => ^message} = state = codex_update_state()
+    assert state["output"] =~ "Replace the installed Codex?"
+    context
+  end
+
+  step "it does not wait until it times out", context do
+    %{"startedAt" => started, "finishedAt" => finished} = codex_update_state()
+    [started, finished] = for at <- [started, finished], do: elem(DateTime.from_iso8601(at), 1)
+    assert DateTime.diff(finished, started, :millisecond) < 30_000
+    context
+  end
+
+  # One of each: Codex's updater fails, and Homebrew leaves Claude at the version it had.
+  step "a provider's previous update ended as failed or unchanged", context do
+    context =
+      context
+      |> Acp.ready()
+      |> HalC2.Steps.Settings.Updates.install("Codex", "a global npm install")
+      |> npm_update(~s(echo "npm error code EACCES" >&2\nexit 1))
+
+    homebrew(
+      context,
+      "claude-code",
+      :claude_command,
+      "fake_claude.py",
+      "%s (Claude Code)",
+      "1.0.0"
+    )
+
+    {_, context} = World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    context =
+      for driver <- ["codex", "claudeAgent"], reduce: context do
+        context ->
+          update = %{"provider" => driver}
+
+          {_, context} =
+            World.call_keeping(context, "server.updateProvider", update, "default", 60_000)
+
+          context
+      end
+
+    assert %{"status" => "failed"} = Acp.provider("codex")["updateState"]
+    assert %{"status" => "unchanged"} = Acp.provider("claudeAgent")["updateState"]
+    context
+  end
+
+  step "the provider is then updated outside HAL-C2 to the latest version", context do
+    for version <- [
+          "npm/lib/node_modules/@openai/codex/bin/version",
+          "homebrew/claude-code.version"
+        ],
+        do: File.write!(Path.join(context.mc.home, version), "9.9.9")
+
+    context
+  end
+
+  step "the user refreshes providers", context do
+    {reply, context} =
+      World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    assert {:ok, %{"providers" => providers}} = reply
+    Map.put(context, :providers, providers)
+  end
+
+  step "the stale update error or unchanged notice clears from the provider row", context do
+    {opened, context} = opened_providers(context, "opened after")
+
+    for providers <- [context.providers, opened], driver <- ["codex", "claudeAgent"] do
+      provider = Enum.find(providers, &(&1["instanceId"] == driver))
+      assert provider["versionAdvisory"]["status"] == "current"
+      assert provider["updateState"] == nil
+    end
+
+    context
+  end
+
+  # Homebrew holds Claude's update, which will leave it at the version it has.
+  step "a client is open on Settings while Claude updates", context do
+    context = Acp.ready(context)
+
+    homebrew(
+      context,
+      "claude-code",
+      :claude_command,
+      "fake_claude.py",
+      "%s (Claude Code)",
+      "1.0.0"
+    )
+
+    :persistent_term.put(
+      {HalC2.ProviderUpdates, "claudeAgent"},
+      {"1.1.0", System.monotonic_time(:millisecond)}
+    )
+
+    hold = held_install(context, "claude-code")
+    {_, context} = opened_providers(context, "settings")
+    update = Task.async(fn -> HalC2.ProviderUpdates.update(%{"provider" => "claudeAgent"}) end)
+    {_, context} = shown_claude(context, "settings", &(&1["updateState"]["status"] == "running"))
+    Map.merge(context, %{update: update, hold: hold})
+  end
+
+  step "the update finishes without changing Claude's version", context do
+    release_to_reader(context.hold)
+    assert {:ok, _} = Task.await(context.update, 30_000)
+    context
+  end
+
+  step "the client stops showing Claude as updating", context do
+    ended? = &(&1["updateState"]["status"] not in ["queued", "running"])
+    {claude, context} = shown_claude(context, "settings", ended?)
+
+    assert %{
+             "status" => "unchanged",
+             "message" =>
+               "Update command completed, but HAL-C2 still detects an outdated provider version."
+           } = claude["updateState"]
+
+    Map.put(context, :claude, claude)
+  end
+
+  step "it shows what a client opened afterwards shows", context do
+    # All but when each list was put together, which is stamped as it is read.
+    unstamped = &Map.delete(&1, "checkedAt")
+    {providers, context} = opened_providers(context, "opened after")
+    opened = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    assert unstamped.(opened) == unstamped.(context.claude)
+
+    # Nor is an older list still on its way to it: what comes with the next change says the same.
+    HalC2.Settings.notify_providers()
+    {claude, context} = shown_claude(context, "settings", fn _ -> true end)
+    assert unstamped.(claude) == unstamped.(context.claude)
+    context
+  end
+
+  # A Homebrew Codex whose update is held, run as the fake that logs what it is asked.
+  step "a one-click update is currently installing for a provider", context do
+    context = World.create_project(context, "shop")
+    World.put_env("FAKE_CODEX_LOG", Path.join(context.mc.home, "codex-requests.log"))
+    context = context |> homebrew_codex() |> World.providers()
+    File.write!(Path.join(context.mc.home, "homebrew/codex.upgrade"), "0.2.0")
+    hold = held_install(context, "codex")
+
+    Acp.put_settings(
+      &Map.put(&1, "textGenerationModelSelection", %{
+        "instanceId" => "codex",
+        "model" => "gpt-5.4-mini"
+      })
+    )
+
+    {_, context} = opened_providers(context)
+    update = Task.async(fn -> HalC2.ProviderUpdates.update(%{"provider" => "codex"}) end)
+    running? = &(&1["updateState"]["status"] == "running")
+    {_, context} = shown(context, "default", "codex", running?)
+    Map.merge(context, %{update: update, hold: hold})
+  end
+
+  # Both ask for Codex while it is replaced, and each says it waits.
+  step "a thread launch or text generation request targets that provider", context do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :provider_updates, :wait],
+        fn _event, _measurements, %{instance: instance}, _ -> send(test, {:waits, instance}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    root = World.project(context).root
+    launch = Task.async(fn -> World.launch_on(context, "Waiting", "codex", "hello") end)
+    assert_receive {:waits, "codex"}, 15_000
+    title = Task.async(fn -> HalC2.TextGeneration.thread_title(root, "name this") end)
+    assert_receive {:waits, "codex"}, 15_000
+    Map.merge(context, %{launch: launch, title: title})
+  end
+
+  step "it waits for the update to finish before starting the provider process", context do
+    text_log = Path.join(Acp.dir(context), "text.log")
+    refute "end codex" in brew_log(context)
+    assert World.codex_requests(context, "turn/start") == []
+    refute File.exists?(text_log)
+
+    release_to_reader(context.hold)
+    assert {:ok, _} = Task.await(context.update, 30_000)
+    launched = Task.await(context.launch, 30_000)
+    assert {:ok, %{"title" => _}} = Task.await(context.title, 30_000)
+    World.await_runs(launched, "Waiting", ["completed"], 30_000)
+
+    assert brew_log(context) == ["start codex", "end codex"]
+    assert [_] = World.codex_requests(context, "turn/start")
+    assert File.exists?(text_log)
+    launched
+  end
+
+  # --- installs no updater here can replace -----------------------------------------------
+
+  # Laid out as npm would, with an npm beside it: only the store says it cannot be updated.
+  step "a provider CLI binary resides in the read-only Nix store", context do
+    World.put_app_env(:nix_store, Path.join(context.mc.home, "nix/store/"))
+    package = "nix/store/abc-codex-0.1.0/lib/node_modules/@openai/codex/bin"
+    context = codex_at(context, "#{package}/codex.js", "nix-profile/bin/codex")
+    npm = Path.join(context.mc.home, "nix/store/abc-codex-0.1.0/bin/npm")
+    log = Path.join(context.mc.home, "updater.log")
+    fake_npm(npm, log, Path.join(context.mc.home, package))
+    Map.put(context, :updater_log, log)
+  end
+
+  step "HAL-C2 checks for updates to that provider", context do
+    HalC2.Steps.Settings.Updates.check(context)
+  end
+
+  step "it does not offer an in-app update action that would fail on the read-only store",
+       context do
+    assert %{"status" => "behind_latest", "canUpdate" => false, "updateCommand" => nil} =
+             HalC2.Steps.Settings.Updates.advisory(context, "Codex")
+
+    no_update_runs(context, ["codex"])
+  end
+
+  # Codex as npm lays it out and Claude where its own updater would run, both under the
+  # prefix of a `port` that says they are its own.
+  step "an agent CLI binary is owned by MacPorts under {string}", %{args: [prefix]} = context do
+    prefix = String.trim_leading(prefix, "/")
+    package = "#{prefix}/lib/node_modules/@openai/codex/bin"
+    context = codex_at(context, "#{package}/codex.js", "#{prefix}/bin/codex")
+    in_home = &Path.join(context.mc.home, &1)
+    log = in_home.("updater.log")
+    fake_npm(in_home.("#{prefix}/bin/npm"), log, in_home.(package))
+
+    claude = in_home.("#{prefix}/share/claude/claude")
+    File.mkdir_p!(Path.dirname(claude))
+
+    File.write!(claude, """
+    #!/bin/sh
+    if [ "$1" = update ]; then echo "claude update" >> #{sh(log)}; fi
+    echo "0.1.0 (Claude Code)"
+    """)
+
+    File.ln_s!(claude, in_home.("#{prefix}/bin/claude"))
+    World.put_app_env(:claude_command, [in_home.("#{prefix}/bin/claude")])
+
+    port = in_home.("#{prefix}/bin/port")
+
+    File.write!(port, """
+    #!/bin/sh
+    [ "$1" = provides ] || exit 1
+    echo "$2 is provided by: $(basename "$2" .js)-cli"
+    """)
+
+    for path <- [claude, port], do: File.chmod!(path, 0o755)
+    Map.put(context, :updater_log, log)
+  end
+
+  # MacPorts is asked beside the check, and clients hear once it answered.
+  step "the MC checks how to update that provider", context do
+    :ok = HalC2.Settings.watch(self())
+
+    {_, context} = World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+    ports_named(context)
+  end
+
+  step "it does not run npm or the CLI's built-in updater", context do
+    no_update_runs(context, ["codex", "claudeAgent"])
+  end
+
+  step "it reports the install as managed by MacPorts with {string}",
+       %{args: [command]} = context do
+    {providers, context} = opened_providers(context, "opened after")
+
+    for {driver, port} <- [{"codex", "codex-cli"}, {"claudeAgent", "claude-cli"}] do
+      advisory = Enum.find(providers, &(&1["instanceId"] == driver))["versionAdvisory"]
+      assert advisory["canUpdate"] == false
+      assert advisory["updateCommand"] == "#{command} #{port}"
+    end
+
+    context
+  end
+
+  defp ports_named(context) do
+    named? = &(Acp.provider(&1)["versionAdvisory"]["updateCommand"] != nil)
+
+    if Enum.all?(["codex", "claudeAgent"], named?) do
+      context
+    else
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      ports_named(context)
+    end
+  end
+
+  # Asked to update them all the same, the MC refuses and starts no updater.
+  defp no_update_runs(context, drivers) do
+    context =
+      for driver <- drivers, reduce: context do
+        context ->
+          update = %{"provider" => driver}
+
+          {reply, context} =
+            World.call_keeping(context, "server.updateProvider", update, "default", 60_000)
+
+          assert {:error, _, _} = reply
+          context
+      end
+
+    refute File.exists?(context.updater_log)
+    context
+  end
+
+  # --- a sign-in the MC did not see -------------------------------------------------------
+
+  step "a provider's last probe reported a sign-in failure", context do
+    ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")
+    Acp.control(ctx, "acme", %{"auth" => "file", "methods" => @login})
+    Acp.add_registry_instance(@checked, "acme")
+    HalC2.Acp.load()
+    assert %{"auth" => %{"status" => "unauthenticated"}} = Acp.provider(@checked)
+
+    ExUnit.Callbacks.start_supervised!(
+      {HalC2.ModelRefresh, interval: :timer.minutes(15), retry: :timer.minutes(1)}
+    )
+
+    ctx
+  end
+
+  step "the user signs in externally without changing the provider's saved settings", context do
+    File.write!(Path.join(Acp.dir(context), "acme.auth"), "signed in")
+    # Nothing told the MC.
+    assert %{"auth" => %{"status" => "unauthenticated"}} = Acp.provider(@checked)
+    context
+  end
+
+  step "settings are applied", context do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :sign_ins],
+      fn _event, _measurements, %{again: again}, _ -> send(test, {:sign_ins, again}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    asked = length(Acp.requests(context, "acme", "session/new"))
+    saved = HalC2.Settings.settings()["providerInstances"]
+    Acp.put_settings(&Map.put(&1, "enableProviderUpdateChecks", false))
+    assert HalC2.Settings.settings()["providerInstances"] == saved
+    assert_receive {:sign_ins, false}, 30_000
+    Map.put(context, :asked, asked)
+  end
+
+  step "the MC re-probes that provider instead of reusing the failed sign-in snapshot",
+       context do
+    assert length(Acp.requests(context, "acme", "session/new")) > context.asked
+    {providers, context} = opened_providers(context, "opened after")
+
+    assert %{"status" => "ready", "models" => [_ | _]} =
+             entry = Enum.find(providers, &(&1["instanceId"] == @checked))
+
+    refute entry["auth"]["status"] == "unauthenticated"
+    context
+  end
+
+  # Makes Homebrew hold its next upgrade of `name` until `release_to_reader/1`.
+  defp held_install(context, name) do
+    hold = Path.join(context.mc.home, "homebrew/#{name}.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    ExUnit.Callbacks.on_exit(fn -> release(hold) end)
+    hold
+  end
+
+  defp shown_claude(context, client, fun), do: shown(context, client, "claudeAgent", fun)
+
+  # The first entry of `instance` in the lists the MC sends `client` that `fun` accepts.
+  defp shown(context, client, instance, fun) do
+    entry = fn frame ->
+      providers = frame["providers"] || frame["config"]["providers"] || []
+      Enum.find(providers, &(&1["instanceId"] == instance))
+    end
+
+    {frame, ws} =
+      Mc.await(
+        World.client(context, client),
+        &(&1["t"] in ["config", "config.providers"] and entry.(&1) != nil and fun.(entry.(&1)))
+      )
+
+    {entry.(frame), World.put_client(context, client, ws)}
   end
 
   # A policy for `driver` that supports every release and recommends `version`.

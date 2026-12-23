@@ -77,15 +77,13 @@ Rectangle {
             // narrower strip keeps its scroll, which can leave the tab cut off.
             property Item activeTab: null
             onWidthChanged: if (activeTab)
-                Qt.callLater(reveal, activeTab)
+                Qt.callLater(edges.reveal, activeTab)
 
-            function reveal(tab) {
-                let to = contentX;
-                if (tab.x < to)
-                    to = tab.x;
-                else if (tab.x + tab.width > to + width)
-                    to = tab.x + tab.width - width;
-                contentX = Math.max(0, Math.min(to, contentWidth - width));
+            ShellTabEdges {
+                id: edges
+
+                target: scroller
+                surface: strip.color
             }
 
             RowLayout {
@@ -116,8 +114,11 @@ Rectangle {
                         // The chosen tab comes into view when the strip scrolls.
                         onActiveChanged: if (active) {
                             scroller.activeTab = tab;
-                            scroller.reveal(tab);
+                            edges.reveal(tab);
                         }
+                        // So does one the keyboard reaches.
+                        onVisualFocusChanged: if (visualFocus)
+                            edges.reveal(tab)
                         background: Rectangle {
                             color: tab.active ? Theme.palette.color("surfaceRaised", "#1f1f24") : tab.hovered || tab.visualFocus ? Theme.palette.color("surface", "#141416") : "transparent"
                             radius: Theme.radiusSm

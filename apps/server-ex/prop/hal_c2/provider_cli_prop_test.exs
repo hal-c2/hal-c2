@@ -17,12 +17,17 @@ defmodule HalC2.ProviderCliPropTest do
   names the dispatcher and sets its own PATH runs the first copy there, whatever is known of
   it, and what comes of that says nothing of the copy; Settings and updates mean that copy.
   A start left open runs the copy it is judged by, whichever is chosen by then.
+
+  A review started from mise's shim, or from the dispatcher with the shim behind it, runs the
+  copy mise has at that moment and is refused when it has none, whatever was seen before
+  (`HalC2.AgentSandbox.Shim`); it neither uses nor changes what the MC holds of the copies.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.AgentSandbox.Shim
   alias HalC2.Codex.Installation
   alias HalC2.ProviderCli
 
@@ -68,6 +73,8 @@ defmodule HalC2.ProviderCliPropTest do
     mise = Path.join(home, "mise/mise")
     script(mise, ~s([ -f "#{path(:mise)}" ] || exit 1\necho "#{path(:mise)}"\n))
     HalC2.Prop.put_env(:provider_cli_mise, mise)
+    File.mkdir_p!(Path.dirname(shim()))
+    File.ln_s!(mise, shim())
 
     HalC2.Prop.start_services([HalC2.Settings])
 
@@ -99,6 +106,9 @@ defmodule HalC2.ProviderCliPropTest do
       on_path -> Path.join([home, to_string(on_path), "codex"])
     end
   end
+
+  # Not on the MC's PATH, so only a review meets it.
+  defp shim, do: Path.join(Application.get_env(:hal_c2, :home), "mise/shims/codex")
 
   defp script(path, body) do
     File.mkdir_p!(Path.dirname(path))
@@ -140,7 +150,8 @@ defmodule HalC2.ProviderCliPropTest do
         {3, {:call, __MODULE__, :look, []}},
         {1, {:call, __MODULE__, :dispatcher, [not state.dispatcher]}},
         {2, {:call, __MODULE__, :pass, [oneof([4, 6])]}},
-        {1, {:call, __MODULE__, :refresh, []}}
+        {1, {:call, __MODULE__, :refresh, []}},
+        {2, {:call, __MODULE__, :review, [:shim]}}
       ] ++
         if(installed == [],
           do: [],
@@ -150,7 +161,13 @@ defmodule HalC2.ProviderCliPropTest do
             {3, {:call, __MODULE__, :begin, []}}
           ]
         ) ++
-        if(state.dispatcher, do: [{2, {:call, __MODULE__, :start_on_own_path, []}}], else: []) ++
+        if(state.dispatcher,
+          do: [
+            {2, {:call, __MODULE__, :start_on_own_path, []}},
+            {2, {:call, __MODULE__, :review, [:dispatcher]}}
+          ],
+          else: []
+        ) ++
         if(started == [],
           do: [],
           else: [{4, {:call, __MODULE__, :finish, [oneof(started), oneof([:opens, :dies])]}}]
@@ -172,6 +189,7 @@ defmodule HalC2.ProviderCliPropTest do
 
   def precondition(state, {:call, _, :begin, []}), do: state.copies != %{}
   def precondition(state, {:call, _, :start_on_own_path, []}), do: state.dispatcher
+  def precondition(state, {:call, _, :review, [:dispatcher]}), do: state.dispatcher
 
   def precondition(state, {:call, _, :finish, [start, _]}),
     do: List.keymember?(state.open, start, 0)
@@ -224,6 +242,7 @@ defmodule HalC2.ProviderCliPropTest do
   def next_state(state, _result, {:call, _, :look, []}), do: state |> seen() |> elem(1)
   def next_state(state, _result, {:call, _, :start_on_own_path, []}), do: state
   def next_state(state, _result, {:call, _, :spawn_open, [_start]}), do: state
+  def next_state(state, _result, {:call, _, :review, [_from]}), do: state
 
   def postcondition(state, {:call, _, :start, []}, result),
     do: result == state |> started() |> elem(0)
@@ -245,6 +264,10 @@ defmodule HalC2.ProviderCliPropTest do
   def postcondition(state, {:call, _, :spawn_open, [start]}, result) do
     {_, copy, _file} = List.keyfind(state.open, start, 0)
     result == ran(state, copy)
+  end
+
+  def postcondition(state, {:call, _, :review, [_from]}, result) do
+    result == if is_map_key(state.copies, :mise), do: ran(state, :mise), else: :refused
   end
 
   def postcondition(_state, _call, _result), do: true
@@ -526,6 +549,18 @@ defmodule HalC2.ProviderCliPropTest do
     env = ProviderCli.env(argv, Enum.to_list(HalC2.Settings.instance_env("work")))
     target = ProviderCli.target("work", exe)
     {if(dispatched?(target), do: :none, else: copy(target)), run([exe | args], env)}
+  end
+
+  @doc "Starts a review's Codex from mise's shim, or from the dispatcher with the shim behind it."
+  def review(from) do
+    exe = if from == :shim, do: shim(), else: path(:dispatcher)
+    env = [{"PATH", Enum.map_join([path(:dispatcher), shim()], ":", &Path.dirname/1)}]
+    reviewed = Path.join(Application.get_env(:hal_c2, :home), "reviewed")
+
+    case Shim.resolve([exe, "app-server"], env, [reviewed]) do
+      {:ok, %{argv: argv, env: env}} -> run(argv, env)
+      {:error, "The review did not start: " <> _} -> :refused
+    end
   end
 
   defp run([exe | args], env) do

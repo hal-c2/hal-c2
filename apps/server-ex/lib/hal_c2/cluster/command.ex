@@ -39,7 +39,11 @@ defmodule HalC2.Cluster.Command do
     {opts, rest} = OptionParser.parse!(args, strict: [tailscale: :boolean])
     input = %{"baseUrl" => List.first(rest), "tailscale" => opts[:tailscale] == true}
 
-    with {:ok, %{"link" => link} = invite} <- request(:post, "/api/cluster/invite", input) do
+    # The MC answers once its tailnet address does, which can take a new certificate.
+    timeout = 30_000 + if(opts[:tailscale], do: HalC2.TailscaleServe.longest_ms(), else: 0)
+
+    with {:ok, %{"link" => link} = invite} <-
+           request(:post, "/api/cluster/invite", input, timeout) do
       hint =
         if invite["localOnly"],
           do:
