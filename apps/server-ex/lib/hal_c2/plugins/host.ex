@@ -1231,8 +1231,9 @@ defmodule HalC2.Plugins.Host do
   @doc """
   Whether a thread the plugin started has a run under way on this MC, so its agent can
   still finish what it was asked. A plugin that restarted learns here which of its
-  threads worked on without it: the end of a turn that came meanwhile is not told again.
-  Needs `threads:organize`; without it, or for another's thread, false.
+  threads worked on without it: the end of a turn that came meanwhile is not told again
+  (`thread_run/2` says how it ended). Needs `threads:organize`; without it, or for
+  another's thread, false.
   """
   def thread_running?(id, thread_id) do
     with :ok <- permit(id, "threads:organize"),
@@ -1244,6 +1245,50 @@ defmodule HalC2.Plugins.Host do
       end)
     else
       _ -> false
+    end
+  end
+
+  @doc """
+  How the latest run of a thread the plugin started went, for a plugin that may have
+  missed its `turn.finished` event: `:running` while one is under way, else
+  `{:ended, ended}` in that event's words, with `"status"`, `"endedAt"`, and for a
+  failure `"error"`, `"errorClass"` and `"resetAt"` as far as they are known. A run the
+  MC cut off as it stopped or started again, which no event tells of, has `"cutOffBy"`
+  (`"shutdown"` or `"restart"`) too. The end is here before its event is sent, so a
+  plugin that acts on both must act on one of them alone. Nil when no run of the thread
+  left the queue. Needs `threads:organize`; without it, or for another's thread, nil.
+  """
+  def thread_run(id, thread_id) do
+    with :ok <- permit(id, "threads:organize"),
+         :ok <- own_thread(id, thread_id) do
+      HalC2.Streams.read(thread_id, fn stream ->
+        runs = HalC2.StreamState.list(stream, "run")
+
+        if Enum.any?(runs, &HalC2.Orchestration.run_under_way?/1),
+          do: :running,
+          else: ended_run(stream, runs)
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  # One still queued, or cancelled in the queue, never ran; one that failed before its
+  # provider started did end.
+  defp ended_run(stream, runs) do
+    ended? = fn run ->
+      run["completedAt"] != nil and (run["status"] != "cancelled" or run["startedAt"] != nil)
+    end
+
+    if run = runs |> Enum.filter(ended?) |> HalC2.Projection.Shell.latest_run() do
+      items = HalC2.StreamState.list(stream, "turn-item")
+
+      failure =
+        HalC2.Projection.ThreadError.latest_root_provider_failure(run, items) || run["failure"]
+
+      ended = %{"status" => run["status"], "endedAt" => run["completedAt"]}
+      cut_off = Map.reject(%{"cutOffBy" => run["cutOffBy"]}, fn {_, by} -> by == nil end)
+      {:ended, ended |> Map.merge(cut_off) |> Map.merge(HalC2.Plugins.failure_event(failure))}
     end
   end
 

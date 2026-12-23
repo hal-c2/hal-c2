@@ -1161,9 +1161,11 @@ mod CODE-REVIEW-CLAIMS is
     { mc(X, false, N, R) poll(X, Pl) C }
     => { returned(X, reload(R, reoffered(X, C)), poll(X, armed) C) } .
   --- cut_short/2: ... but where a claimed run's agent works no more (the MC took it
-  --- along, or its turn ended with no plugin to hear why), the review is queued again,
-  --- its claim given back, and the first look starts it (#3618). One found gone only at
-  --- a later look is queued again there, as by a restart just before that look.
+  --- along), the review is queued again, its claim given back, and the first look starts
+  --- it (#3618). One found gone only at a later look is queued again there, as by a
+  --- restart just before that look. One whose turn ended by itself with no plugin to
+  --- hear it (#3756) settles as if heard: the rule above, then its agent's failure or
+  --- usage limit.
   crl [restart] :
     { mc(X, false, N, rv(running, true, Rd, Hd, E, Ho)) poll(X, Pl) C }
     => { returned(X, queued(rv(running, true, Rd, Hd, E, Ho)), poll(X, armed) giveBack(X, Rd, C)) }

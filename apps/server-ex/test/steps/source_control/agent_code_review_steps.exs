@@ -2085,7 +2085,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # --- findings --------------------------------------------------------------------------------
 
   step "a review of \#{int} is running", %{args: [number]} = context do
-    running(context, number)
+    context = running(context, number)
+
+    # Its agent has the turn: one it has not is started again in the same thread when
+    # the MC restarts.
+    World.await_row(context.thread, &(&1["status"] == "running"))
+    context
   end
 
   step "the agent reports the verdict {string} with two comments on {string}",
@@ -2279,7 +2284,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     }
 
     apply(HalC2Plugins.CodeReview, :handle_event, [event, %{}])
-    context
+    Map.put(context, :limit_resets, reset)
   end
 
   # The account a probe of the instance reviews run on saw; plugins hear of another one
@@ -2303,6 +2308,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     assert problem =~ "usage limit"
     assert {:ok, until, _} = DateTime.from_iso8601(until)
     assert DateTime.compare(until, DateTime.utc_now()) == :gt
+
+    if reset = context[:limit_resets] do
+      {:ok, reset, _} = DateTime.from_iso8601(reset)
+      assert DateTime.compare(until, reset) == :eq
+    end
+
     context
   end
 
@@ -2637,6 +2648,24 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "{string} is restarted", %{args: [id]} = context do
     {_, context} = World.call!(context, "plugins.restart", %{"id" => id})
     context
+  end
+
+  step "the agent's turn fails with {string} while {string} is away",
+       %{args: [error, @id]} = context do
+    turn_ends_away(context, error)
+  end
+
+  step "the agent's turn ends because its usage limit is reached while {string} is away",
+       %{args: [@id]} = context do
+    reset = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
+
+    context
+    |> turn_ends_away(%{
+      "class" => "usage_limit",
+      "message" => "Subscription quota exhausted.",
+      "resetAt" => reset
+    })
+    |> Map.put(:limit_resets, reset)
   end
 
   step "the user changes how often {string} looks for pull requests", %{args: [@id]} = context do
@@ -4837,6 +4866,30 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   defp on_exit_gate(gate), do: ExUnit.Callbacks.on_exit(fn -> File.write(gate, "") end)
+
+  # Ends the turn of the review's agent with `failure`, as its runtime does, while the
+  # plugin's server is down; its supervisor, held meanwhile, then starts it again.
+  defp turn_ends_away(context, failure) do
+    thread_id = context.thread
+    plugin = Process.whereis(HalC2Plugins.CodeReview)
+    {:parent, supervisor} = Process.info(plugin, :parent)
+    :sys.suspend(supervisor)
+    ref = Process.monitor(plugin)
+    Process.exit(plugin, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+
+    runs = thread_id |> HalC2.Streams.state() |> HalC2.StreamState.list("run")
+    assert [%{"id" => run_id}] = Enum.filter(runs, &HalC2.Orchestration.run_under_way?/1)
+    :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "failed", failure)
+
+    for registry <- [HalC2.Codex.Registry, HalC2.Claude.Registry],
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: GenServer.stop(pid, :normal, 15_000)
+
+    :sys.resume(supervisor)
+    :sys.get_state(supervisor)
+    context
+  end
 
   # Lets the fake Codex finish every turn held at the gate.
   defp end_turns(context) do

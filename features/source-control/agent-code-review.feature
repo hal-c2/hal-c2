@@ -8,6 +8,7 @@
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
 #   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
+#   https://github.com/hal-c2/hal-c2/issues/3756 (a review whose turn ended around a restart settles by how it ended)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (who opened a pull request, commented on it, labeled it and asked for its review, and their standing in the repository)
@@ -1544,6 +1545,23 @@ Feature: Agent code review
       Then a new review of #12 starts
       And what the first review's agent reports of #12 is refused
       And the new review of #12 takes what its own agent found
+
+    # #3756: a turn that ended while the plugin was away ended all the same, so its review
+    # settles as if the plugin had heard it.
+    @mc
+    Scenario: A review whose agent fails while the plugin is away shows why, and is not run again
+      Given a review of #12 is running
+      When the agent's turn fails with "Your account is suspended." while "code-review" is away
+      Then the review of #12 is failed saying "Your account is suspended."
+      When the plugin looks at the pull requests again
+      Then no new review of #12 starts
+
+    @mc
+    Scenario: A review its agent's usage limit stops while the plugin is away waits for the reset
+      Given a review of #12 is running
+      When the agent's turn ends because its usage limit is reached while "code-review" is away
+      Then the review of #12 waits in the queue
+      And "code-review" says reviews are paused until the limit resets
 
     @mc
     Scenario: Saving the settings leaves a review under way running
