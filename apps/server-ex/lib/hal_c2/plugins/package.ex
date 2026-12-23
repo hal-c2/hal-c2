@@ -222,7 +222,7 @@ defmodule HalC2.Plugins.Package do
   defp manifest_at(dir) do
     with :present <- presence(dir) do
       with {:ok, text} <- File.read(Path.join(dir, "plugin.json")),
-           {:ok, %{} = json} <- JSON.decode(text),
+           {:ok, %{} = json} <- HalC2.TextJSON.decode_file(text),
            do: {:ok, json},
            else: (_ -> with(:present <- presence(dir), do: :unreadable))
     end
@@ -377,7 +377,7 @@ defmodule HalC2.Plugins.Package do
   end
 
   defp decode(text) do
-    case JSON.decode(text) do
+    case HalC2.TextJSON.decode_file(text) do
       {:ok, %{} = json} -> {:ok, json}
       {:ok, _} -> {:error, "plugin.json must hold an object."}
       {:error, _} -> {:error, "plugin.json is not valid JSON."}
@@ -665,7 +665,7 @@ defmodule HalC2.Plugins.Package do
   def read_flow(dir, path) do
     with path when is_binary(path) <- safe(dir, path),
          {:ok, text} <- File.read(Path.join(dir, path)),
-         {:json, {:ok, json}} <- {:json, JSON.decode(text)},
+         {:json, {:ok, json}} <- {:json, HalC2.TextJSON.decode_file(text)},
          {:ok, base} <- HalC2.Flows.Overrides.base(json) do
       {:ok, base}
     else

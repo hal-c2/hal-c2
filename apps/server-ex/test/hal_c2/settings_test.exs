@@ -31,6 +31,14 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a settings.json saved with a byte-order mark is read, not set aside", %{path: path} do
+    :ok = stop_supervised(Settings)
+    File.write!(path, "\uFEFF" <> ~s({"enableAssistantStreaming": false}))
+    start_supervised!(Settings)
+
+    assert {%{"enableAssistantStreaming" => false}, 0} = Settings.get()
+  end
+
   # A settings.json that is a link into a dotfiles repository is written where the link
   # leads, through a temporary file beside that target, and stays a link.
   test "a save through a symbolic link rewrites the target and keeps the link", %{

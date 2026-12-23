@@ -462,15 +462,15 @@ defmodule HalC2.Claude.Skills do
     end
   end
 
-  # Claude's settings are JSON with comments and trailing commas allowed.
-  @spec decode_lenient(String.t()) :: {:ok, term} | :error
+  # Claude's settings are JSON with comments and trailing commas allowed, and one
+  # byte-order mark at the start. Text that is not UTF-8 is no JSON.
+  @spec decode_lenient(binary) :: {:ok, term} | :error
   def decode_lenient(text) do
-    text
-    |> strip_comments()
-    |> strip_trailing_commas()
-    |> JSON.decode()
-    |> case do
-      {:ok, value} -> {:ok, value}
+    with true <- String.valid?(text),
+         json = text |> HalC2.TextJSON.drop_bom() |> strip_comments() |> strip_trailing_commas(),
+         {:ok, value} <- JSON.decode(json) do
+      {:ok, value}
+    else
       _ -> :error
     end
   end

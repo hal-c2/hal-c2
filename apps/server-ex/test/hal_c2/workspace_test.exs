@@ -393,6 +393,269 @@ defmodule HalC2.WorkspaceTest do
     assert "repo" in paths.(Workspace.list_entries(%{"cwd" => dir, "directoryPath" => ""}))
   end
 
+  describe "a file is read as what is in it" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hal_c2, :file_read) end)
+    end
+
+    # What the filesystem answers each read with, given the file and the bytes wanted.
+    defp filesystem(read), do: Application.put_env(:hal_c2, :file_read, read)
+    defp read(root, path), do: Workspace.read_file(%{"cwd" => root, "relativePath" => path})
+
+    test "handed over a few bytes at a time", %{root: root} do
+      filesystem(&:file.read(&1, min(&2, 3)))
+      whole = File.read!(Path.join(root, "README.md"))
+      size = byte_size(whole)
+
+      assert {:ok, %{"contents" => ^whole, "byteLength" => ^size, "truncated" => false}} =
+               read(root, "README.md")
+    end
+
+    test "up to exactly the limit, and cut one byte past it", %{root: root} do
+      for {size, cut?} <- [{1_048_576, false}, {1_048_577, true}] do
+        File.write!(Path.join(root, "log.txt"), String.duplicate("x", size))
+
+        assert {:ok, %{"contents" => contents, "byteLength" => ^size, "truncated" => ^cut?}} =
+                 read(root, "log.txt")
+
+        assert byte_size(contents) == 1_048_576
+      end
+    end
+
+    test "when it has no size and no end", %{root: root, tmp_dir: dir} do
+      # As a file in /proc does, it reports 0 bytes; as one still being written, it goes on.
+      File.write!(Path.join(root, "endless.txt"), "")
+      File.write!(Path.join(root, "endless.png"), "")
+      filesystem(fn _file, want -> {:ok, String.duplicate("x", min(want, 40_000))} end)
+
+      assert {:ok, %{"contents" => contents, "byteLength" => 1_048_577, "truncated" => true}} =
+               read(root, "endless.txt")
+
+      assert contents == String.duplicate("x", 1_048_576)
+
+      assert {:ok, %{"contents" => "", "byteLength" => size, "truncated" => true}} =
+               Workspace.read_file(%{
+                 "cwd" => root,
+                 "relativePath" => "endless.png",
+                 "encoding" => "base64"
+               })
+
+      assert size == 10 * 1_048_576 + 1
+
+      # Nor is it one the viewer read whole, so a save by its full path is refused.
+      outside = Path.join(dir, "outside/endless.txt")
+      File.write!(outside, "")
+
+      assert {:error, %{"failure" => "operation_failed", "message" => message}} =
+               Workspace.write_file(%{
+                 "cwd" => root,
+                 "relativePath" => outside,
+                 "contents" => "short"
+               })
+
+      assert message =~ "is larger than 1 MB"
+      assert File.read!(outside) == ""
+    end
+
+    test "when it shrank after its size was asked for", %{root: root} do
+      filesystem(fn _file, _want -> :eof end)
+
+      assert {:ok, %{"contents" => "", "byteLength" => 0, "truncated" => false}} =
+               read(root, "README.md")
+    end
+
+    test "and a read that fails part way is no short file", %{root: root} do
+      filesystem(fn _file, _want ->
+        if Process.put(:read_once, true), do: {:error, :eio}, else: {:ok, "Hello"}
+      end)
+
+      assert {:error, %{"failure" => "operation_failed"}} = read(root, "README.md")
+    end
+  end
+
+  test "a save keeps the byte-order mark the file starts with", %{root: root, tmp_dir: dir} do
+    outside = Path.join(dir, "outside/bom.txt")
+
+    for {file, path} <- [{Path.join(root, "bom.txt"), "bom.txt"}, {outside, outside}],
+        {contents, saved} <- [
+          {"two\n", "\uFEFFtwo\n"},
+          {"\uFEFFtwo\n", "\uFEFFtwo\n"},
+          {"", "\uFEFF"}
+        ] do
+      File.write!(file, "\uFEFFone\n")
+
+      assert {:ok, %{"contents" => "\uFEFFone\n", "byteLength" => 7}} =
+               Workspace.read_file(%{"cwd" => root, "relativePath" => path})
+
+      assert {:ok, _} =
+               Workspace.write_file(%{
+                 "cwd" => root,
+                 "relativePath" => path,
+                 "contents" => contents
+               })
+
+      assert File.read!(file) == saved
+    end
+
+    # A file without one, or not there yet, gets only what was saved.
+    for path <- ["README.md", "new.txt"] do
+      assert {:ok, _} =
+               Workspace.write_file(%{"cwd" => root, "relativePath" => path, "contents" => "x"})
+
+      assert File.read!(Path.join(root, path)) == "x"
+    end
+  end
+
+  test "names with spaces around them, or of only spaces, are their own", %{root: root} do
+    names = ["draft.txt", " draft.txt ", " ", "notes/a.txt", "notes /a.txt", "notes / a.txt"]
+
+    for name <- names do
+      assert {:ok, %{"relativePath" => ^name}} =
+               Workspace.write_file(%{
+                 "cwd" => root,
+                 "relativePath" => name,
+                 "contents" => "in #{name}"
+               })
+    end
+
+    for name <- names do
+      contents = "in #{name}"
+      assert File.read!(Path.join(root, name)) == contents
+
+      assert {:ok, %{"relativePath" => ^name, "contents" => ^contents}} =
+               Workspace.read_file(%{"cwd" => root, "relativePath" => name})
+    end
+
+    assert {:ok, %{"entries" => entries}} =
+             Workspace.list_entries(%{"cwd" => root, "directoryPath" => "notes "})
+
+    assert Enum.map(entries, & &1["path"]) == ["notes / a.txt", "notes /a.txt"]
+
+    for call <- [&Workspace.read_file/1, &Workspace.write_file/1] do
+      assert {:error, _} = call.(%{"cwd" => root, "relativePath" => "", "contents" => "x"})
+    end
+  end
+
+  describe "a folder on the host" do
+    setup %{tmp_dir: dir, root: root} do
+      study = Path.join(dir, "outside/study")
+      File.mkdir_p!(Path.join(study, "drafts"))
+      File.write!(Path.join(study, "notes.md"), "# Notes\n")
+
+      list = fn folder ->
+        case Workspace.list_entries(%{"cwd" => root, "directoryPath" => folder}) do
+          {:ok, %{"entries" => entries}} -> Map.new(entries, &{&1["path"], &1["kind"]})
+          {:error, %{"_tag" => "ProjectListEntriesError"} = error} -> error["failure"]
+        end
+      end
+
+      %{study: study, list: list}
+    end
+
+    test "is listed under its full path", %{study: study, list: list} do
+      entries = %{
+        Path.join(study, "drafts") => "directory",
+        Path.join(study, "notes.md") => "file"
+      }
+
+      assert list.(study) == entries
+      assert list.(study <> "/") == entries
+      assert list.(Path.join(study, "drafts")) == %{}
+      assert list.(Path.dirname(study))[study] == "directory"
+
+      # What is listed can be read by the same path.
+      for {path, "file"} <- entries do
+        assert {:ok, %{"contents" => "# Notes\n"}} =
+                 Workspace.read_file(%{"cwd" => study, "relativePath" => path})
+      end
+    end
+
+    test "is not climbed out of, nor listed when it is git's, missing or a file",
+         %{study: study, list: list} do
+      File.mkdir_p!(Path.join(study, ".git/hooks"))
+
+      for path <- ~w(.. ../study drafts/.. .git .git/hooks notes.md) do
+        assert list.(study <> "/" <> path) == "directory_list_failed", path
+      end
+
+      assert list.(study <> "/gone") == "directory_not_found"
+
+      refute Map.has_key?(list.(study), Path.join(study, ".git"))
+    end
+
+    test "shows its links as what they lead to, but no loop", %{study: study, list: list} do
+      File.ln_s!("notes.md", Path.join(study, "alias.md"))
+      File.ln_s!(Path.join(study, "drafts"), Path.join(study, "later"))
+      File.ln_s!("..", Path.join(study, "up"))
+      File.ln_s!("nowhere", Path.join(study, "broken"))
+
+      entries = list.(study)
+      assert entries[Path.join(study, "alias.md")] == "file"
+      assert entries[Path.join(study, "later")] == "directory"
+      refute Map.has_key?(entries, Path.join(study, "up"))
+      refute Map.has_key?(entries, Path.join(study, "broken"))
+    end
+
+    test "says which entries its own repository ignores", %{study: study, root: root} do
+      {_, 0} = System.cmd("git", ~w(init -q -b main), cd: study)
+      File.write!(Path.join(study, ".gitignore"), "drafts/\n")
+
+      assert {:ok, %{"entries" => entries}} =
+               Workspace.list_entries(%{"cwd" => root, "directoryPath" => study})
+
+      assert for(%{"ignored" => true, "path" => path} <- entries, do: path) ==
+               [Path.join(study, "drafts")]
+    end
+
+    test "that is the MC's own is hidden, by name and through links",
+         %{tmp_dir: dir, study: study, list: list} do
+      previous = Application.get_env(:hal_c2, :home)
+      home = Path.join(dir, "mc-home")
+      Application.put_env(:hal_c2, :home, home)
+      on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+      File.mkdir_p!(Path.join(home, "secrets"))
+      File.write!(Path.join(home, "access-token"), "master-token\n")
+      File.ln_s!(home, Path.join(study, "mc"))
+      File.ln_s!(Path.join(home, "access-token"), Path.join(study, "token"))
+
+      for path <- [home, Path.join(home, "secrets"), Path.join(study, "mc/secrets")] do
+        assert list.(path) == "directory_list_failed", path
+      end
+
+      refute Map.has_key?(list.(dir), home)
+
+      assert Map.keys(list.(study)) |> Enum.map(&Path.basename/1) |> Enum.sort() ==
+               ["drafts", "notes.md"]
+    end
+  end
+
+  test "~/ is the MC's home for reading, listing and saving alike", %{root: root, tmp_dir: dir} do
+    previous = System.get_env("HOME")
+    on_exit(fn -> System.put_env("HOME", previous) end)
+    home = Path.join(dir, "outside")
+    System.put_env("HOME", home)
+    todo = Path.join(home, "todo.txt")
+    File.write!(todo, "- buy milk\n")
+
+    assert {:ok, %{"relativePath" => ^todo, "contents" => "- buy milk\n"}} =
+             Workspace.read_file(%{"cwd" => root, "relativePath" => "~/todo.txt"})
+
+    assert {:ok, %{"entries" => entries}} =
+             Workspace.list_entries(%{"cwd" => root, "directoryPath" => "~/"})
+
+    assert todo in Enum.map(entries, & &1["path"])
+
+    save = &Workspace.write_file(%{"cwd" => root, "relativePath" => &1, "contents" => "- eggs\n"})
+    assert {:ok, %{"relativePath" => ^todo}} = save.("~/todo.txt")
+    assert File.read!(todo) == "- eggs\n"
+
+    # As by its full path, only a file already there; and a folder named ~ is reached by ./~.
+    assert {:error, %{"failure" => "workspace_path_outside_root"}} = save.("~/new.txt")
+    refute File.exists?(Path.join(root, "~"))
+    assert {:ok, %{"relativePath" => "~/new.txt"}} = save.("./~/new.txt")
+    assert File.read!(Path.join(root, "~/new.txt")) == "- eggs\n"
+  end
+
   describe "home_path/1" do
     test "reads ~/ as the user's home and ~\\ only on a Windows host" do
       home = HalC2.Paths.user_home()

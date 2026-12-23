@@ -1071,7 +1071,7 @@ defmodule HalC2.Settings do
 
   defp read(path) do
     with {:ok, text} <- File.read(path),
-         {:ok, %{} = settings} <- JSON.decode(text) do
+         {:ok, %{} = settings} <- HalC2.TextJSON.decode_file(text) do
       {:ok, settings}
     else
       {:error, :enoent} -> {:ok, %{}}

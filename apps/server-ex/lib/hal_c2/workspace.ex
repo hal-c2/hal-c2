@@ -10,7 +10,10 @@ defmodule HalC2.Workspace do
   search falls back to git grep where ripgrep is missing; regex search then explains
   that it needs ripgrep. Writes, and reads by a relative path, stay inside
   the workspace root, symlinks included; a write by an absolute path only replaces a
-  text file already there, as one read by that path is edited.
+  text file already there, as one read by that path is edited. `~/` is this MC's
+  home wherever the client runs, so a path that starts with it is an absolute one.
+
+  Names are used as they are: `" draft.txt "` and `draft.txt` are two files.
 
   That write reaches any such file the MC's user can write (`~/.bashrc` as much as a
   report the agent left in `/tmp`), which is as much as a shell can do, so a session
@@ -31,6 +34,8 @@ defmodule HalC2.Workspace do
   @max_entries 25_000
   @ttl_ms 10_000
   @read_max_bytes 1_048_576
+  @read_chunk_bytes 65_536
+  @bom "\uFEFF"
   @image_read_max_bytes 10 * 1_048_576
   @chat_image_extensions ~w(.avif .bmp .gif .jpeg .jpg .png .svg .tif .tiff .webp)
   @image_extensions ~w(.png .jpg .jpeg .gif .webp .svg .bmp .ico .avif .tiff)
@@ -104,7 +109,11 @@ defmodule HalC2.Workspace do
     end
   end
 
-  @doc "`projects.listEntries`: the whole index, or one directory's children."
+  @doc """
+  `projects.listEntries`: the whole index, or one directory's children. An absolute
+  `directoryPath` is a folder on the host, whose entries come back under their full
+  paths, for the sessions `read_file/1` reads a host file for.
+  """
   def list_entries(%{"cwd" => cwd} = input) do
     with {:ok, root} <- root(cwd, "ProjectListEntriesError") do
       case input["directoryPath"] do
@@ -123,6 +132,10 @@ defmodule HalC2.Workspace do
   an image as base64 (`encoding: "base64"`, for attaching it). An absolute path
   reads a file on the host in place (one an agent left elsewhere); it comes back
   under that path, which `write_file/1` writes back.
+
+  `truncated` and `byteLength` are about what was read, not the size the filesystem
+  gave before it: that is 0 for a file made as it is read (`/proc`, some FUSE), and
+  old for one that changed since. A cut file's `byteLength` is the larger of the two.
   """
   def read_file(%{"cwd" => cwd, "relativePath" => relative} = input) do
     error = &file_error("ProjectReadFileError", input, &1, &2)
@@ -135,15 +148,16 @@ defmodule HalC2.Workspace do
          # By what the path resolves to: a link named like an image reads no other file.
          :ok <- if(base64? and not chat_image?(real(path)), do: :binary, else: :ok),
          # An image too large to attach comes back without its bytes.
-         {:ok, head} <- read_head(path, if(base64? and size > max, do: 0, else: max), error) do
-      contents = if(base64? or size <= max, do: head, else: whole_characters(head))
+         {:ok, head, cut?} <- read_head(path, if(base64? and size > max, do: 0, else: max), error) do
+      contents = if(cut? and not base64?, do: whole_characters(head), else: head)
+      bytes = if(cut?, do: max(size, byte_size(head) + 1), else: byte_size(head))
 
       cond do
         base64? ->
-          {:ok, result(shown, Base.encode64(contents), size, size > max)}
+          {:ok, result(shown, if(cut?, do: "", else: Base.encode64(head)), bytes, cut?)}
 
         text?(contents) ->
-          {:ok, result(shown, contents, size, size > max)}
+          {:ok, result(shown, contents, bytes, cut?)}
 
         String.contains?(contents, <<0>>) ->
           error.("binary_file", "'#{relative}' is not a text file.")
@@ -214,25 +228,41 @@ defmodule HalC2.Workspace do
   an agent left elsewhere): only a text file that is there already and that the
   viewer could read whole, so nothing is created outside the root. That needs a
   session with `terminal:operate` (see the moduledoc).
+
+  A file that starts with a UTF-8 byte-order mark keeps it when `contents` comes
+  without one: editors drop it as they load the text. So a save cannot remove it.
   """
   def write_file(%{"cwd" => cwd, "relativePath" => relative, "contents" => contents} = input) do
     error = &file_error("ProjectWriteFileError", input, &1, &2)
 
     with {:ok, root} <- root(cwd, "ProjectWriteFileError"),
          {:ok, path, shown} <- write_target(root, relative, error),
-         :ok <- write(path, contents, error) do
+         :ok <- write(path, keep_bom(path, contents), error) do
       invalidate(root)
       {:ok, %{"relativePath" => shown}}
     end
   end
 
+  defp keep_bom(_path, @bom <> _ = contents), do: contents
+
+  defp keep_bom(path, contents) do
+    with true <- File.regular?(path),
+         {:ok, @bom, _more?} <- read_head(path, byte_size(@bom), fn _, _ -> :unreadable end) do
+      @bom <> contents
+    else
+      _ -> contents
+    end
+  end
+
   defp write_target(root, relative, error) do
-    if Path.type(relative) == :absolute do
-      if mc_protected?(relative) do
+    home = home_path(relative)
+
+    if Path.type(home) == :absolute do
+      if mc_protected?(home) do
         error.("workspace_path_outside_root", "'#{relative}' is outside the workspace.")
       else
-        with {:ok, path} <- existing_text(real(relative), relative, error),
-             do: {:ok, path, relative}
+        with {:ok, path} <- existing_text(real(home), relative, error),
+             do: {:ok, path, home}
       end
     else
       with {:ok, path} <- inside_file(root, relative, error),
@@ -296,7 +326,10 @@ defmodule HalC2.Workspace do
     case File.stat(path) do
       {:ok, %File.Stat{type: :regular, size: size}} when size <= @read_max_bytes ->
         case read_head(path, @read_max_bytes, error) do
-          {:ok, current} ->
+          {:ok, _head, true} ->
+            too_large(shown, error)
+
+          {:ok, current, false} ->
             if text?(current),
               do: {:ok, path},
               else: error.("binary_file", "'#{shown}' is not a text file.")
@@ -306,7 +339,7 @@ defmodule HalC2.Workspace do
         end
 
       {:ok, %File.Stat{type: :regular}} ->
-        error.("operation_failed", "'#{shown}' is larger than 1 MB.")
+        too_large(shown, error)
 
       {:ok, %File.Stat{}} ->
         error.("path_not_file", "'#{shown}' is not a file.")
@@ -318,6 +351,9 @@ defmodule HalC2.Workspace do
         )
     end
   end
+
+  defp too_large(shown, error),
+    do: error.("operation_failed", "'#{shown}' is larger than 1 MB.")
 
   defp text?(contents), do: String.valid?(contents) and not String.contains?(contents, <<0>>)
 
@@ -514,11 +550,9 @@ defmodule HalC2.Workspace do
       entries_error("ProjectListEntriesError", root, "directory_list_failed", message)
     end
 
-    relative = normalize(directory)
-
-    with {:ok, path} <- inside(root, relative, fn _, message -> error.(message) end),
+    with {:ok, path, shown, top} <- list_target(root, directory, error),
          :ok <-
-           if(".git" in Path.split(relative),
+           if(".git" in Path.split(shown),
              do: error.("The .git folder is not listed."),
              else: :ok
            ),
@@ -530,15 +564,15 @@ defmodule HalC2.Workspace do
             name != ".git",
             full = Path.join(path, name),
             File.dir?(full) or File.regular?(full),
-            listed?(root, path, full),
+            listed?(top, path, full),
             not protected?.(full) do
           %{
-            "path" => if(relative in ["", "."], do: name, else: "#{relative}/#{name}"),
+            "path" => if(shown in ["", "."], do: name, else: Path.join(shown, name)),
             "kind" => if(File.dir?(full), do: "directory", else: "file")
           }
         end
 
-      ignored = ignored(root, Enum.map(entries, & &1["path"]))
+      ignored = ignored(top || path, Enum.map(entries, & &1["path"]))
 
       {:ok,
        %{
@@ -566,16 +600,36 @@ defmodule HalC2.Workspace do
     end
   end
 
-  # A link is listed as what it points to, unless following it would leave the
-  # project, enter git's folders, or loop back into the folder being listed.
-  defp listed?(root, dir_path, full) do
+  # The folder to list, the path its entries are shown under, and the folder their
+  # links must stay in: nil for a folder on the host, where a read follows them anywhere.
+  defp list_target(root, directory, error) do
+    home = home_path(directory)
+
+    cond do
+      Path.type(home) != :absolute ->
+        shown = normalize(directory)
+
+        with {:ok, path} <- inside(root, shown, fn _, message -> error.(message) end),
+             do: {:ok, path, shown, root}
+
+      ".." in Path.split(home) or mc_protected?(home) ->
+        error.("'#{directory}' is outside the workspace.")
+
+      true ->
+        {:ok, home, home, nil}
+    end
+  end
+
+  # A link is listed as what it points to, unless following it would leave `top` (when
+  # there is one), enter git's folders, or loop back into the folder being listed.
+  defp listed?(top, dir_path, full) do
     if symlink?(full) do
-      root_real = real(root)
+      top = top && real(top)
       target = real(full)
 
-      within?(root_real, target) and
+      (top == nil or within?(top, target)) and
         not (File.dir?(full) and within?(target, real(dir_path))) and
-        ".git" not in Path.split(Path.relative_to(target, root_real))
+        ".git" not in Path.split(if(top, do: Path.relative_to(target, top), else: target))
     else
       true
     end
@@ -718,7 +772,7 @@ defmodule HalC2.Workspace do
     full = Path.join(root, path)
 
     with {:ok, %File.Stat{type: :regular, size: size}} when size <= 1_048_576 <- File.stat(full),
-         {:ok, contents} <- read_head(full, @read_max_bytes, fn _, _ -> :unreadable end) do
+         {:ok, contents, _cut?} <- read_head(full, @read_max_bytes, fn _, _ -> :unreadable end) do
       lines = String.split(contents, "\n")
 
       matches
@@ -1004,13 +1058,30 @@ defmodule HalC2.Workspace do
     end
   end
 
-  defp read_head(_path, 0, _error), do: {:ok, ""}
+  # The file's first `max` bytes, and whether there are more: one byte past `max` is
+  # asked for, so that is seen rather than taken from the file's size.
+  defp read_head(_path, 0, _error), do: {:ok, "", true}
 
   defp read_head(path, max, error) do
-    case File.open(path, [:read, :binary], &IO.binread(&1, max)) do
-      {:ok, data} when is_binary(data) -> {:ok, data}
-      {:ok, :eof} -> {:ok, ""}
+    case File.open(path, [:read, :binary, :raw], &read_on(&1, max + 1, [])) do
+      {:ok, {:ok, data}} when byte_size(data) > max -> {:ok, binary_part(data, 0, max), true}
+      {:ok, {:ok, data}} -> {:ok, data, false}
       _ -> error.("operation_failed", "Could not read '#{path}'.")
+    end
+  end
+
+  # Reads until there is no more or `want` bytes are in, however few come at a time.
+  # `:file_read` stands in for the filesystem in tests.
+  defp read_on(_file, 0, read), do: {:ok, IO.iodata_to_binary(read)}
+
+  defp read_on(file, want, read) do
+    case Application.get_env(:hal_c2, :file_read, &:file.read/2).(
+           file,
+           min(want, @read_chunk_bytes)
+         ) do
+      {:ok, data} when data != "" -> read_on(file, want - byte_size(data), [read, data])
+      {:error, _} = error -> error
+      _end -> {:ok, IO.iodata_to_binary(read)}
     end
   end
 

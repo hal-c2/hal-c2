@@ -83,8 +83,8 @@ or DPoP children with normal expiry and revocation.
 
 Projects are organizational boundaries, not filesystem sandboxes.
 `filesystem:read` (held by every `orchestration:read` grant in the original
-vocabulary) permits reading files the server account can read, including
-absolute paths outside a project. This lets clients display artifacts that an
+vocabulary) permits reading files and listing folders the server account can
+read, including absolute paths outside a project. This lets clients display artifacts that an
 agent writes in a temporary directory. Relative paths and writes still follow
 the [workspace path rules](../../apps/server-ex/lib/hal_c2/workspace.ex).
 
