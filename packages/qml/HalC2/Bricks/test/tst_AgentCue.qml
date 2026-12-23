@@ -50,7 +50,7 @@ Item {
             const clicks = cue.entry?.clicks ?? 0;
             change({ label: "Agent is using this tab", operation: "click" });
             change({ pointer: { x: x, y: y } });
-            change({ clicks: clicks + 1 });
+            change({ clicks: clicks + 1, clicked: { x: x, y: y } });
         }
 
         // Publishes the entry with `fields` changed: a new object, its
@@ -138,6 +138,21 @@ Item {
             compare(ringsWithin(ripple, 600), 1);
         }
 
+        // A link: its page is gone, and the pointer with it, before the host
+        // hears that the click landed.
+        function test_aClickThatLeavesThePageRingsWhereItLanded() {
+            const ripple = find("agentCueRipple");
+            cue.pageScale = 2;
+            const here = { label: "Agent is using this tab", operation: "click" };
+            cue.entry = Object.assign({ pointer: { x: 50, y: 60 } }, here);
+            cue.entry = here;
+            cue.entry = Object.assign({ clicks: 1, clicked: { x: 50, y: 60 } }, here);
+            compare(ripple.x + ripple.width / 2, 100);
+            compare(ripple.y + ripple.height / 2, 120);
+            compare(ringsWithin(ripple, 600), 1);
+            verify(!find("agentCuePointer").visible);
+        }
+
         // The entry still holds where the last action was (hal-c2/hal-c2#3766).
         function test_aClickThatHasNotLandedDoesNotRing() {
             const ripple = find("agentCueRipple");
@@ -163,7 +178,7 @@ Item {
             const ripple = findChild(bound, "agentCueRipple");
             const here = { label: "Agent is using this tab", operation: "click", pointer: { x: 5, y: 5 } };
             publish({ "tab-1": here });
-            here.clicks = 1;
+            Object.assign(here, { clicks: 1, clicked: here.pointer });
             publish({ "tab-1": here });
             compare(ringsWithin(ripple, 600), 1);
             publish({ "tab-1": here, "tab-2": here });
@@ -183,7 +198,7 @@ Item {
                 bound = createTemporaryObject(boundCue, cue.parent, { visible: false });
                 wait(20);
             }
-            here.clicks = 1;
+            Object.assign(here, { clicks: 1, clicked: here.pointer });
             publish({ "tab-1": here });
             if (data.hidden)
                 bound.visible = true;

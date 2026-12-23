@@ -4,7 +4,8 @@
 //! action whose caller gave up is never started; every action is answered
 //! once, before the MC's own deadline. A tab's count of clicks, which the
 //! user's cue rings on, grows once for each click that landed there, as the
-//! page says it did, and for nothing else, the user taking over included.
+//! page says it did, and says where, though the page is another by then. It
+//! grows for nothing else, the user taking over included.
 
 mod common;
 
@@ -26,6 +27,9 @@ use serde_json::{Value as Json, json};
 const TABS: [&str; 3] = ["tab-a", "tab-b", "tab-c"];
 /// How finely time passes, and so how late an answer may seem to come.
 const STEP_MS: u64 = 25;
+/// Where a click is aimed, and where one by script lands.
+const AIMED: (u64, u64) = (10, 20);
+const BY_SCRIPT: (u64, u64) = (30, 40);
 
 #[derive(Clone, Debug)]
 enum Act {
@@ -35,6 +39,8 @@ enum Act {
     Click(usize, i64),
     /// The user clicks or types in tab `0` themselves.
     TakeOver(usize),
+    /// Tab `0`'s page goes to another address.
+    Leave(usize),
     /// Tab `0`'s oldest unanswered script answers; one that looks for a
     /// real click saw it if `1`.
     Answer(usize, bool),
@@ -49,6 +55,7 @@ fn act() -> impl Strategy<Value = Act> {
         3 => (0..TABS.len(), prop_oneof![Just(400i64), Just(1_000), Just(5_000)])
             .prop_map(|(tab, timeout)| Act::Click(tab, timeout)),
         1 => (0..TABS.len()).prop_map(Act::TakeOver),
+        2 => (0..TABS.len()).prop_map(Act::Leave),
         5 => (0..TABS.len(), any::<bool>()).prop_map(|(tab, saw)| Act::Answer(tab, saw)),
         2 => (50u64..2_000).prop_map(Act::Wait),
     ]
@@ -103,26 +110,31 @@ impl Does {
 struct Seen {
     /// Each tab's scripts, in the order they were run.
     scripts: Vec<Vec<Script>>,
-    /// The clicks that landed in each tab, as far as its page has said.
-    landed: [u64; TABS.len()],
+    /// Where each click landed in each tab, as far as its page has said.
+    landed: [Vec<(u64, u64)>; TABS.len()],
     /// The request each tab was last aimed at for: a look does not say its
     /// own.
     aimed: [usize; TABS.len()],
     broken: Vec<String>,
 }
 
-/// Each tab's count of clicks as last published, and how much it grew in all.
+/// Each tab's count of clicks as last published, and where it said each
+/// landed as it grew.
 #[derive(Default)]
 struct Rings {
     count: [u64; TABS.len()],
-    grew: [u64; TABS.len()],
+    grew: [Vec<(u64, u64)>; TABS.len()],
 }
 
 impl Rings {
     fn publish(&mut self, activity: &Json) {
         for (tab, id) in TABS.iter().enumerate() {
-            let count = activity[*id]["clicks"].as_u64().unwrap_or(0);
-            self.grew[tab] += count.saturating_sub(self.count[tab]);
+            let entry = &activity[*id];
+            let count = entry["clicks"].as_u64().unwrap_or(0);
+            let on = |axis: &str| entry["clicked"][axis].as_f64().unwrap_or(-1.0) as u64;
+            for _ in self.count[tab]..count {
+                self.grew[tab].push((on("x"), on("y")));
+            }
             self.count[tab] = count;
         }
     }
@@ -211,13 +223,13 @@ impl AutomationPage for Page {
     /// one.
     fn click(&self, _: &Engine, _: f64, _: f64) -> bool {
         if self.tab == 0 {
-            self.seen.borrow_mut().landed[self.tab] += 1;
+            self.seen.borrow_mut().landed[self.tab].push(AIMED);
         }
         self.tab != 1
     }
     fn loads_started(&self, _: &Engine) -> u64 {
         if self.tab == 0 {
-            self.seen.borrow().landed[self.tab]
+            self.seen.borrow().landed[self.tab].len() as u64
         } else {
             0
         }
@@ -264,7 +276,7 @@ impl Sut {
         );
         let seen = Rc::new(RefCell::new(Seen {
             scripts: TABS.iter().map(|_| Vec::new()).collect(),
-            landed: [0; TABS.len()],
+            landed: Default::default(),
             aimed: [usize::MAX; TABS.len()],
             broken: Vec::new(),
         }));
@@ -331,6 +343,7 @@ impl Sut {
                 );
             }
             Act::TakeOver(tab) => self.host.human_input(&self.engine, TABS[tab]),
+            Act::Leave(tab) => self.host.url_changed(&self.engine, TABS[tab]),
             Act::Answer(tab, saw) => {
                 let next = self.seen.borrow_mut().scripts[tab]
                     .iter_mut()
@@ -340,7 +353,12 @@ impl Sut {
                     // no longer the agent clicking.
                     let lands = does == Does::Click || (does == Does::Look && saw);
                     if lands && answered(&self.mc, request) == 0 {
-                        self.seen.borrow_mut().landed[tab] += 1;
+                        let at = if does == Does::Click {
+                            BY_SCRIPT
+                        } else {
+                            AIMED
+                        };
+                        self.seen.borrow_mut().landed[tab].push(at);
                     }
                     done(&self.engine, Some(does.answer(saw).to_owned()));
                 }
@@ -374,9 +392,9 @@ impl Sut {
         let broken = self.seen.borrow().broken.clone();
         prop_assert!(broken.is_empty(), "{broken:?}");
         prop_assert_eq!(
-            self.rings.borrow().grew,
-            self.seen.borrow().landed,
-            "the counts grew other than once for each click that landed"
+            self.rings.borrow().grew.clone(),
+            self.seen.borrow().landed.clone(),
+            "the counts grew other than once, where it landed, for each click"
         );
         for (n, (sent, timeout)) in self.sent.iter().enumerate() {
             let times = answered(&self.mc, n);

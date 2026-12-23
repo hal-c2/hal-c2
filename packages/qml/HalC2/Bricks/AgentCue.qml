@@ -24,15 +24,16 @@ Item {
     objectName: "agentCue"
 
     // Rings once where a click landed, as `clicks` grows: one short animation,
-    // none with reduced motion, nor for a click made before the tab showed.
+    // none with reduced motion, nor for a click made before the tab showed. A
+    // link's click lands once its page, and the pointer with it, is gone.
     onEntryChanged: {
         const clicks = entry ? (entry.clicks ?? 0) : -1;
         const landed = clicksSeen >= 0 && clicks > clicksSeen;
         clicksSeen = clicks;
-        if (!landed || !visible || reduceMotion || !entry.pointer)
+        if (!landed || !visible || reduceMotion || !entry.clicked)
             return;
-        ripple.x = entry.pointer.x * pageScale - ripple.width / 2;
-        ripple.y = entry.pointer.y * pageScale - ripple.height / 2;
+        ripple.x = entry.clicked.x * pageScale - ripple.width / 2;
+        ripple.y = entry.clicked.y * pageScale - ripple.height / 2;
         rippling.restart();
     }
     onReduceMotionChanged: {

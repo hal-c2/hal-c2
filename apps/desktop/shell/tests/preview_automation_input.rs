@@ -502,6 +502,30 @@ fn a_click_is_counted_only_as_it_lands() {
     assert_eq!(sut.activity()["clicks"], json!(2));
 }
 
+/// A link's click: the page it was aimed at is gone, and the pointer with
+/// it, before the host knows the click landed. It says where all the same.
+#[test]
+fn a_click_that_leaves_the_page_says_where_it_landed() {
+    let mut sut = Sut::new(Takes {
+        input: true,
+        sees: false,
+        loads: Some(100),
+        kept: false,
+        answers_after: 0,
+    });
+    sut.send("request-1", "click", click());
+    sut.window.advance(50).unwrap();
+    assert_eq!(sut.activity()["clicks"], Json::Null, "not landed yet");
+    sut.host.url_changed(&sut.engine, "tab-1");
+    assert_eq!(sut.activity()["pointer"], Json::Null);
+    sut.window.advance(600).unwrap();
+    assert!(sut.answer().is_some());
+    let landed = sut.activity();
+    assert_eq!(landed["clicks"], json!(1));
+    assert_eq!(landed["clicked"], json!({"x": 10.0, "y": 20.0}));
+    assert_eq!(landed["pointer"], Json::Null, "the new page has none");
+}
+
 /// By script, whether the page could not take the real click or never saw
 /// it, a click is still one, and the cue rings where the script clicked. A
 /// real click no one saw yet is not one.
@@ -529,5 +553,6 @@ fn a_click_done_by_script_is_counted_once() {
         let clicked = sut.activity();
         assert_eq!(clicked["clicks"], json!(1), "takes input: {input}");
         assert_eq!(clicked["pointer"], json!({"x": 30.0, "y": 40.0}));
+        assert_eq!(clicked["clicked"], clicked["pointer"]);
     }
 }

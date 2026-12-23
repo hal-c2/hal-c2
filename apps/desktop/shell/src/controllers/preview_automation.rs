@@ -40,7 +40,8 @@ use crate::thread_view::previews::ThreadPreviews;
 #[qml_singleton]
 pub struct PreviewAutomationObject {
     /// By tab id (`tab-1`, not the panel's `browser:tab-1`): {label,
-    /// operation, pointer: {x, y}?, clicks?, actingSince, userInControl}.
+    /// operation, pointer: {x, y}?, clicks?, clicked: {x, y}?, actingSince,
+    /// userInControl}.
     #[qml(readonly, notify)]
     activity: Value,
     /// No motion in the cue: the system or the Reduce motion setting.
