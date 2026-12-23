@@ -187,6 +187,8 @@ defmodule HalC2.Application do
       HalC2.Upgrade,
       HalC2.DesktopUpdate,
       HalC2.BackgroundPolicy,
+      # Holds off idle sleep while agents work.
+      HalC2.KeepAwake,
       HalC2.EnvironmentThemes,
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,

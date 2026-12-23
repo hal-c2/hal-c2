@@ -77,6 +77,16 @@ answers on cannot be set there; use `--home-dir` and `--lan` for the last two. N
 variables that choose a folder, such as `HOME`, `XDG_DATA_HOME` or `HAL_C2_TMPDIR`; the
 folder for temporary files is in Settings › Storage.
 
+## Keep the computer awake while agents work
+
+While an agent works, HAL-C2 keeps the computer it runs on from going to sleep on its
+own, on Linux with systemd and on macOS. The computer may sleep again a minute after the
+last agent finishes or stops to wait for your answer. The screen still turns off, and
+closing a laptop's lid or choosing Sleep still puts it to sleep.
+
+To let it sleep during agent work, turn off **Settings › General › Keep awake while
+agents work**. The setting belongs to each machine.
+
 ## Drive threads from a script
 
 With the MC running, scripts and terminals on the same machine can start and follow
@@ -101,7 +111,8 @@ boot and keeps running after logout. If this needs administrator permission,
 setup prints a recovery command before changing the service.
 
 macOS starts the service when you log in and stops it when you log out. Keep the
-Mac logged in and awake for unattended remote access. Installing over SSH while
+Mac logged in and awake for unattended remote access (it stays awake on its own only
+[while agents work](#keep-the-computer-awake-while-agents-work)). Installing over SSH while
 nobody is logged in at the Mac's screen can fail at the final start step; the
 service is still installed and will start at the next login.
 

@@ -20,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23878
 #   docs/user/background-service.md
 #   apps/server-ex/lib/hal_c2/background_policy.ex (profiles, leases, host power, pause rules)
+#   apps/server-ex/lib/hal_c2/keep_awake.ex, packages/contracts/src/settings.ts (keepAwakeWhileAgentsWork)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (server.reportClientActivity)
 #   apps/server-ex/test/mc_parity_test.exs (reportHostPowerState, getBackgroundPolicy, reportClientActivity aligned)
 #   apps/server-ex/lib/hal_c2/service.ex, apps/server-ex/lib/hal_c2/service/env.ex
@@ -65,28 +66,28 @@ Feature: Background activity and the background service
   Rule: Background activity follows the user's profile
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc
+    @mc
     Scenario: An MC crash releases its hold on idle sleep
       Given an agent is keeping the computer awake
       When the MC exits unexpectedly
       Then the computer can sleep again
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: The user can allow idle sleep during agent work
       When the user disables keeping the computer awake during agent work
       Then the MC lets the computer sleep even during a turn
       And enabling it again keeps the machine awake during active work
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc
+    @mc
     Scenario: Idle sleep returns after the last active run
       Given the last active agent finishes or starts waiting for an answer or approval
       When 60 seconds pass without another active run
       Then the MC releases its hold on idle sleep
 
     # Upstream #34128: keep the computer awake while agents work.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Agent work prevents idle sleep by default
       When an agent begins preparing a turn with the default settings
       Then the MC keeps the computer awake through startup and execution
@@ -396,7 +397,7 @@ Feature: Background activity and the background service
       Then the service serves the usual HAL-C2 directories
       And the files in "/srv/hal-c2" are left as they were
 
-    @backlog @mc
+    @mc
     Scenario: The service survives an agent process being killed for memory
       Given the background service is running a provider's agent process
       When the system kills that agent process for using too much memory

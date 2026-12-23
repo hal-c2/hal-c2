@@ -7,6 +7,9 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   Leases arrive over `server.reportClientActivity`, which the socket casts to the
   policy without waiting; steps trace the policy's mailbox to know it has one.
+
+  The program that keeps the computer awake (`HalC2.KeepAwake`) is a stand-in, and its
+  minute passes when a step says so (`HalC2.Test.FakeKeepAwake`).
   """
   use Cucumber.StepDefinition
   # Step files compile one by one; the release helpers are in a later one.
@@ -14,9 +17,9 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   import ExUnit.Assertions
   import HalC2.Test.Shell
 
-  alias HalC2.BackgroundPolicy
+  alias HalC2.{BackgroundPolicy, KeepAwake}
   alias HalC2.Steps.Settings.HotCodeUpgrade
-  alias HalC2.Test.Launch
+  alias HalC2.Test.{FakeKeepAwake, Launch}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
   alias HalC2.Test.Storage
@@ -105,6 +108,129 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     {policy, context} = World.call!(context, "server.getBackgroundPolicy")
     assert policy["leases"] == []
     assert policy["activeScopeKeys"] == []
+    context
+  end
+
+  # --- keeping the computer awake (upstream #34128) ----------------------------------------
+
+  step "an agent begins preparing a turn with the default settings", context do
+    context = keep_awake(context)
+    refute is_map_key(HalC2.Settings.settings(), "keepAwakeWhileAgentsWork")
+    refute KeepAwake.holding?()
+    World.add_run(context, "Work", "preparing", nil, %{"id" => "run-work"})
+  end
+
+  step "the MC keeps the computer awake through startup and execution", context do
+    assert KeepAwake.holding?()
+    program = FakeKeepAwake.await(context.fake, :start)
+
+    for status <- ~w(starting running) do
+      World.add_run(context, "Work", status, nil, %{"id" => "run-work"})
+      assert KeepAwake.holding?(), "the computer may sleep during a #{status} run"
+      assert FakeKeepAwake.running() == program
+    end
+
+    refute_received {:timer, _, _}
+    context
+  end
+
+  step "the last active agent finishes or starts waiting for an answer or approval", context do
+    context =
+      context
+      |> keep_awake()
+      |> World.create_thread("Other")
+      |> World.add_run("Work", "running", nil, %{"id" => "run-work"})
+      |> World.add_run("Other", "running", nil, %{"id" => "run-other"})
+
+    assert KeepAwake.holding?()
+    World.end_run(context, "Other", "run-other")
+    assert KeepAwake.holding?()
+    refute_received {:timer, _, _}
+    World.end_run(context, "Work", "run-work")
+  end
+
+  step "60 seconds pass without another active run", context do
+    a_minute_passes()
+    context
+  end
+
+  # An agent that finished let go; so does each that waits for the user.
+  step "the MC releases its hold on idle sleep", context do
+    released(context)
+
+    for kind <- ~w(user_input approval), reduce: context do
+      context ->
+        context =
+          context
+          |> World.create_thread(kind)
+          |> World.add_run(kind, "running")
+
+        assert KeepAwake.holding?()
+        context = ask(context, kind)
+        a_minute_passes()
+        released(context)
+        context
+    end
+  end
+
+  step "the user disables keeping the computer awake during agent work", context do
+    context = context |> keep_awake() |> World.add_run("Work", "running")
+    assert KeepAwake.holding?()
+    World.update_settings(context, %{"keepAwakeWhileAgentsWork" => false})
+  end
+
+  step "the MC lets the computer sleep even during a turn", context do
+    released(context)
+    refute_received {:timer, _, _}
+
+    context =
+      context |> World.create_thread("Other") |> World.add_run("Other", "running")
+
+    refute KeepAwake.holding?()
+    context
+  end
+
+  step "enabling it again keeps the machine awake during active work", context do
+    context = World.update_settings(context, %{"keepAwakeWhileAgentsWork" => true})
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.await(context.fake, :start) == FakeKeepAwake.running()
+    context
+  end
+
+  # An MC in a VM of its own, which the next step kills. Programs it starts for agents
+  # may outlive it, and must not keep the computer awake for it.
+  step "an agent is keeping the computer awake", context do
+    fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
+    peer = Mc.start_peer(context.mc, stoppable: true, env: [keep_awake: fake.command])
+    row = {"thread", %{"id" => "work", "activeRunId" => "run-work"}}
+    :erpc.call(peer, HalC2.Shell, :put_row, ["work", row])
+    assert :erpc.call(peer, KeepAwake, :holding?, [])
+
+    start = ["-c", "setsid sleep 60 >/dev/null 2>&1 & echo $!"]
+    {agent, 0} = :erpc.call(peer, System, :cmd, ["sh", start])
+    agent = String.trim(agent)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.cmd("kill", ["-KILL", agent], stderr_to_stdout: true)
+    end)
+
+    program = FakeKeepAwake.await(fake, :start)
+    Map.merge(context, %{fake: fake, awake: %{mc: peer, program: program, agent: agent}})
+  end
+
+  step "the MC exits unexpectedly", context do
+    %{mc: peer} = context.awake
+    os_pid = :erpc.call(peer, System, :pid, [])
+    true = Node.monitor(peer, true)
+    {_, 0} = System.cmd("kill", ["-KILL", os_pid])
+    assert_receive {:nodedown, ^peer}, 10_000
+    context
+  end
+
+  step "the computer can sleep again", context do
+    %{program: program, agent: agent} = context.awake
+    assert FakeKeepAwake.await(context.fake, :end) == program
+    assert {_, 0} = System.cmd("kill", ["-0", agent])
     context
   end
 
@@ -1052,6 +1178,50 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   defp service_state?(context, name),
     do: File.exists?(Path.join(Path.dirname(context.service_tools), name))
+
+  # A project with the thread "Work", and the service with a stand-in for the system's
+  # program and its timers in this process's mailbox.
+  defp keep_awake(context) do
+    fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
+    World.put_app_env(:keep_awake, fake.command)
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure({KeepAwake, schedule: FakeKeepAwake.schedule()})
+
+    context
+    |> World.create_project("shop")
+    |> World.create_thread("Work", "shop")
+    |> Map.put(:fake, fake)
+  end
+
+  # The hold lasts the whole minute.
+  defp a_minute_passes do
+    assert KeepAwake.holding?()
+    assert_received {:timer, timer, 60_000}
+    send(KeepAwake, timer)
+  end
+
+  # Nothing keeps the computer awake: the one program that did has ended.
+  defp released(%{fake: fake}) do
+    refute KeepAwake.holding?()
+    assert FakeKeepAwake.await(fake, :end) == FakeKeepAwake.await(fake, :start)
+    refute FakeKeepAwake.event?(fake)
+  end
+
+  # The agent of the thread `kind` asks for an answer or an approval.
+  defp ask(context, kind) do
+    at = World.iso_from_now(0)
+
+    World.put_entity(context, kind, "runtime-request", "rr-#{kind}", %{
+      "s" => %{
+        "id" => "rr-#{kind}",
+        "threadId" => World.thread_id(context, kind),
+        "kind" => kind,
+        "status" => "pending",
+        "createdAt" => at,
+        "updatedAt" => at
+      }
+    })
+  end
 
   # A foreground client's report on `scopes`, once the policy has it.
   defp report_activity(context, scopes, extra \\ %{}) do
