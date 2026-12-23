@@ -379,11 +379,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
               description: [candidate.kind === "team" ? "team" : "", candidate.name ?? ""]
                 .filter(Boolean)
                 .join(" · "),
-              value: candidate.id,
+              // A person and a team may share a name.
+              value: `${candidate.kind}:${candidate.id}`,
             })),
             noMatchText: "Nobody with access matches that.",
             onChoose: (value) => {
-              const at = candidates.findIndex((candidate) => candidate.id === value);
+              const at = candidates.findIndex(
+                (candidate) => `${candidate.kind}:${candidate.id}` === value,
+              );
               const candidate = candidates[at];
               if (!candidate) return;
               const requested = !candidate.isRequested;

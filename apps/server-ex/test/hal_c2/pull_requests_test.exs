@@ -963,7 +963,7 @@ defmodule HalC2.PullRequestsTest do
     assert [_] = calls(dir, "pr merge 5")
   end
 
-  test "an app rebases a stack only where each branch is its installation's owner's",
+  test "an app rebases a stack only where each branch is its installation's owner's or open to edits",
        %{dir: dir} do
     layer = %{"number" => 5, "state" => "open", "head" => %{"ref" => "l5", "sha" => "aaa"}}
 
@@ -974,7 +974,7 @@ defmodule HalC2.PullRequestsTest do
       "expectedStackHeads" => [%{"number" => 5, "headSha" => "aaa"}]
     }
 
-    rebase = fn token, owner ->
+    rebase = fn token, owner, maintainer? ->
       File.write!(Path.join(dir, "gh.log"), "")
 
       rules!(dir, [
@@ -996,7 +996,7 @@ defmodule HalC2.PullRequestsTest do
                     "viewerPermission" => nil,
                     "owner" => %{"login" => owner}
                   },
-                  "maintainerCanModify" => false
+                  "maintainerCanModify" => maintainer?
                 }
               }
             }
@@ -1034,11 +1034,13 @@ defmodule HalC2.PullRequestsTest do
       {with({:error, %{"detail" => detail}} <- reply, do: detail), length(sent)}
     end
 
-    assert rebase.("ghs_abc", "Acme") == {{:ok, nil}, 1}
-    assert {refusal, 0} = rebase.("ghs_abc", "forker")
+    assert rebase.("ghs_abc", "Acme", false) == {{:ok, nil}, 1}
+    assert {refusal, 0} = rebase.("ghs_abc", "forker", false)
     assert is_binary(refusal)
-    assert {refusal, 0} = rebase.("ghp_abc", "acme")
+    assert {refusal, 0} = rebase.("ghp_abc", "acme", false)
     assert is_binary(refusal)
+    # A fork's author may let the base repository's maintainers edit the branch.
+    assert rebase.("ghs_abc", "forker", true) == {{:ok, nil}, 1}
   end
 
   test "labels come off by id in a body, whatever they are called, and the rest stay",
@@ -1090,6 +1092,44 @@ defmodule HalC2.PullRequestsTest do
     assert [added] = calls(dir, "issues/5/labels")
     assert JSON.decode!(added["stdin"]) == %{"labels" => ["-X", "../a"]}
     refute Enum.any?(added["args"], &(&1 =~ "-X" or &1 =~ ".."))
+  end
+
+  test "a label past those that can be read is never said to be off", %{dir: dir} do
+    rules!(dir, [
+      permissions_rule("TRIAGE"),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["labels(first:"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{
+              "pullRequest" => %{
+                "id" => "PR_5",
+                "labels" => %{
+                  "pageInfo" => %{"hasNextPage" => true},
+                  "nodes" => [%{"id" => "L1", "name" => "bug"}]
+                }
+              }
+            }
+          }
+        }
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["removeLabelsFromLabelable"],
+        "stdout" => %{"data" => %{"removeLabelsFromLabelable" => %{"clientMutationId" => nil}}}
+      }
+    ])
+
+    off = &PullRequests.set_labels(Map.merge(@ref, %{"labels" => &1, "applied" => false}))
+    taken = fn -> for c <- calls(dir, "graphql"), c["stdin"] =~ "removeLabels", do: c end
+
+    assert {:error, %{"detail" => detail}} = off.(["bug", "far-down"])
+    assert detail =~ "more labels than can be read"
+    assert taken.() == []
+
+    assert {:ok, nil} = off.(["bug"])
+    assert [_] = taken.()
   end
 
   test "a reviewer search is GitHub's own, and people already asked are narrowed with it",

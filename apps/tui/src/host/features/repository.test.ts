@@ -32,11 +32,23 @@ async function openActions(permissions: Record<string, unknown>) {
         isDraft: false,
         headSha: HEAD,
         workflowApprovalsRequired: 2,
-        capabilities: { actions: ["close", "approve-workflows"], labels: false },
+        capabilities: {
+          actions: ["close", "approve-workflows"],
+          labels: false,
+          reviewers: { request: permissions.requestReviewers === true, listCandidates: true },
+        },
         mergeCapabilities: {},
         viewerPermissions: permissions,
       }),
       runPullRequestAction: async (input: unknown) => void ran.push(input),
+      reviewerCandidates: async () => ({
+        candidates: [
+          { id: "core", login: "core", name: null, kind: "user", isRequested: false },
+          { id: "core", login: "core", name: null, kind: "team", isRequested: false },
+        ],
+        truncated: false,
+      }),
+      requestReviewers: async (input: unknown) => void ran.push(input),
     },
     store: { getState: () => ({ vcsStatus: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
@@ -65,6 +77,19 @@ describe("pull request actions", () => {
       { number: 42, action: "close" },
     ]);
     expect(ran[1]).not.toHaveProperty("expectedHeadSha");
+  });
+
+  it("asks the team chosen, not the person of the same name", async () => {
+    const { menus, ran, settle } = await openActions({
+      actions: ["close"],
+      requestReviewers: true,
+    });
+    const ask = menus.at(-1)!.options.find((option) => option.label.includes("reviewers"));
+    menus.at(-1)!.onChoose(ask!.value);
+    await settle();
+    menus.at(-1)!.onChoose(menus.at(-1)!.options[1]!.value);
+    await settle();
+    expect(ran).toMatchObject([{ reviewers: [{ id: "core", kind: "team" }], requested: true }]);
   });
 
   it("says why an action is missing when the host did not report the permission", async () => {

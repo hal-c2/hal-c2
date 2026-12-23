@@ -875,25 +875,27 @@ defmodule HalC2.PullRequests.Forgejo do
 
   @doc """
   The labels the pull request may carry, its repository's and its organization's, with
-  the applied ones marked; an applied one neither list holds leads.
+  the applied ones marked; an applied one neither list holds leads. A label is asked for
+  by name, so a name both lists hold is one entry, the repository's.
   """
   def label_candidates(ctx) do
     with {:ok, pull} <- pull(ctx),
          {:ok, defined, truncated?} <- defined_labels(ctx) do
       worn = pull["labels"] || []
-      applied = MapSet.new(worn, & &1["id"])
-      known = MapSet.new(defined, & &1["id"])
+      applied = MapSet.new(worn, & &1["name"])
+      known = MapSet.new(defined, & &1["name"])
 
       {:ok,
        %{
          "candidates" =>
-           for l <- Enum.reject(worn, &(&1["id"] in known)) ++ defined,
+           for l <-
+                 Enum.uniq_by(Enum.reject(worn, &(&1["name"] in known)) ++ defined, & &1["name"]),
                name = trimmed(l["name"]) do
              %{
                "name" => name,
                "color" => trimmed(l["color"]),
                "description" => trimmed(l["description"]),
-               "isApplied" => l["id"] in applied
+               "isApplied" => l["name"] in applied
              }
            end,
          "truncated" => truncated?
@@ -940,8 +942,10 @@ defmodule HalC2.PullRequests.Forgejo do
   end
 
   # `{:ok, labels, cut_short?}`. An owner that is no organization has none of its own.
+  # The repository's name may start with the path its server is mounted at.
   defp defined_labels(ctx) do
-    owner = ctx.repository |> String.split("/") |> hd() |> URI.encode(&URI.char_unreserved?/1)
+    [owner | _] = ctx.repository |> String.split("/") |> Enum.take(-2)
+    owner = URI.encode(owner, &URI.char_unreserved?/1)
 
     with {:ok, own, cut?} <- labels(ctx, "#{base(ctx)}/labels") do
       case labels(ctx, "orgs/#{owner}/labels") do
@@ -952,13 +956,7 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  defp labels(ctx, path) do
-    case read_pages(ctx.cwd, target(ctx), path) do
-      {:ok, rows} -> {:ok, rows, false}
-      {:cut, rows} -> {:ok, rows, true}
-      error -> error
-    end
-  end
+  defp labels(ctx, path), do: first_pages(ctx.cwd, target(ctx), path)
 
   @doc """
   What has been said on the pull request, in the fields `GitHub.activity/1` names
@@ -1455,14 +1453,16 @@ defmodule HalC2.PullRequests.Forgejo do
   # size is known. A total that changes between pages means the list changed while it
   # was read, and a row may have moved to a page already read: that read is an error.
   defp pages(cwd, target, path) do
-    case read_pages(cwd, target, path) do
-      {:cut, _} -> {:error, {:failed, "Too many pages to read from Forgejo."}}
-      read -> read
+    case first_pages(cwd, target, path) do
+      {:ok, _, true} -> {:error, {:failed, "Too many pages to read from Forgejo."}}
+      {:ok, rows, false} -> {:ok, rows}
+      error -> error
     end
   end
 
-  # As `pages/3`, but `{:cut, rows}` with those read when more are known to follow.
-  defp read_pages(cwd, target, path, page \\ 1, acc \\ [], size \\ nil, first \\ nil) do
+  # As `pages/3`, but a list longer than `@max_pages` is its first pages:
+  # `{:ok, rows, more?}`.
+  defp first_pages(cwd, target, path, page \\ 1, acc \\ [], size \\ nil, first \\ nil) do
     separator = if String.contains?(path, "?"), do: "&", else: "?"
 
     with {:ok, rows, meta} <-
@@ -1492,9 +1492,9 @@ defmodule HalC2.PullRequests.Forgejo do
       cond do
         total != first -> {:error, {:failed, "Forgejo's list changed while it was read."}}
         more? == :unknown -> {:error, {:failed, "Forgejo's list could not be read to its end."}}
-        not more? -> {:ok, acc}
-        page >= @max_pages -> {:cut, acc}
-        true -> read_pages(cwd, target, path, page + 1, acc, size, first)
+        not more? -> {:ok, acc, false}
+        page >= @max_pages -> {:ok, acc, true}
+        true -> first_pages(cwd, target, path, page + 1, acc, size, first)
       end
     end
   end

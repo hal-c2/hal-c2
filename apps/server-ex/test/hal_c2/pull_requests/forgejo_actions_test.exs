@@ -288,6 +288,60 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
       assert for(l <- list["candidates"], do: l["name"]) == ["tax", "../a%2F"]
     end
 
+    test "of the same name in both lists are one entry, taken off whichever is worn" do
+      twin = %{@shared | "name" => "tax"}
+      labels = %{@labels | "/api/v1/orgs/acme/labels" => {200, [@shared, twin]}}
+      off = %{(@api <> "/issues/7/labels/9") => {200, %{}}}
+      log = serve(%{}, %{"labels" => [twin]}, Map.merge(labels, off))
+
+      assert {:ok, list} = PullRequests.label_candidates(@ref)
+
+      assert for(l <- list["candidates"], do: {l["name"], l["color"], l["isApplied"]}) ==
+               [
+                 {"tax", "ff0000", true},
+                 {"../a%2F", "00ff00", false},
+                 {"org-wide", "0000ff", false}
+               ]
+
+      assert {:ok, nil} = set(["tax"], false)
+      assert changes(log) == [{"DELETE", "#{@api}/issues/7/labels/9"}]
+    end
+
+    test "are read of the owner where the server is mounted at a path", %{tmp_dir: dir} do
+      login = [%{"name" => "f", "url" => "https://git.example/forgejo", "user" => "octocat"}]
+      log = Path.join(dir, "tea.log")
+      tea = Path.join(dir, "tea")
+
+      File.write!(tea, """
+      #!/bin/sh
+      if [ "$1 $2" = "login list" ]; then echo '#{JSON.encode!(login)}'; exit 0; fi
+      for url; do :; done
+      echo "$url" >> '#{log}'
+      echo 'HTTP/1.1 200 OK' >&2
+      case "$url" in
+        */pulls/7) echo '{"number":7,"labels":[]}' ;;
+        */orgs/acme/labels*) echo '#{JSON.encode!([@shared])}' ;;
+        */labels*) echo '#{JSON.encode!([@tax])}' ;;
+      esac
+      """)
+
+      File.chmod!(tea, 0o755)
+      previous = Application.get_env(:hal_c2, :tea_command)
+      Application.put_env(:hal_c2, :tea_command, tea)
+      on_exit(fn -> Application.put_env(:hal_c2, :tea_command, previous) end)
+
+      ctx = %{
+        cwd: dir,
+        remote_url: "https://git.example/forgejo/acme/forge.git",
+        repository: "forgejo/acme/forge",
+        number: 7
+      }
+
+      assert {:ok, list} = PullRequests.Forgejo.label_candidates(ctx)
+      assert for(l <- list["candidates"], do: l["name"]) == ["tax", "org-wide"]
+      refute File.read!(log) =~ "orgs/forgejo/"
+    end
+
     test "are added to those there, by id" do
       log = serve(%{}, %{"labels" => [@old]}, @labels)
       assert {:ok, nil} = set(["../a%2F", "org-wide"], true)

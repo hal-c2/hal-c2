@@ -3324,7 +3324,7 @@ defmodule HalC2.PullRequests.GitHub do
   @worn_labels_query """
   query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) { id labels(first: #{@page}) { nodes { id name } } }
+      pullRequest(number: $number) { id labels(first: #{@page}) { pageInfo { hasNextPage } nodes { id name } } }
     }
   }
   """
@@ -3356,13 +3356,21 @@ defmodule HalC2.PullRequests.GitHub do
 
     with {:ok, data} <- graphql(ctx, @worn_labels_query, vars(ctx)),
          %{"id" => id} = pr <- get_in(data, ["repository", "pullRequest"]) do
-      case for l <- get_in(pr, ["labels", "nodes"]) || [],
-               String.downcase(l["name"]) in named,
-               do: l["id"] do
-        [] ->
+      worn = for l <- get_in(pr, ["labels", "nodes"]) || [], do: l
+      found = Enum.filter(worn, &(String.downcase(&1["name"]) in named))
+      more? = get_in(pr, ["labels", "pageInfo", "hasNextPage"]) == true
+
+      cond do
+        more? and length(found) < MapSet.size(named) ->
+          {:error,
+           {:failed,
+            "This pull request has more labels than can be read here. Take the label off on GitHub."}}
+
+        found == [] ->
           :ok
 
-        ids ->
+        true ->
+          ids = for l <- found, do: l["id"]
           done(graphql(ctx, @remove_labels_mutation, %{"labelableId" => id, "labelIds" => ids}))
       end
     else
