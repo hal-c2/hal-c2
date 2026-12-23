@@ -60,14 +60,41 @@ Flickable {
             font.weight: Font.DemiBold
         }
 
-        Label {
-            objectName: "pairingHelp"
+        ColumnLayout {
             Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Math.round(14 * Theme.fontScale)
-            text: qsTr("Pair this device with a machine that runs HAL-C2. On that machine, create a pairing link in the desktop app under Settings › Connections, or run hal-c2 pair --tailscale. Then scan its QR code, or enter the link here.")
+            spacing: 8
+
+            Label {
+                objectName: "pairingHelp"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Math.round(14 * Theme.fontScale)
+                text: qsTr("Pair this device with a machine that runs HAL-C2. On that machine, create a pairing link in the desktop app under Settings › Connections, or run:")
+            }
+
+            // On a line of its own, which large text shrinks to fit: a
+            // command that wraps would break inside its flag's dashes.
+            Label {
+                objectName: "pairingCommand"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 12
+                font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                font.pixelSize: Math.round(14 * Theme.fontScale)
+                text: "hal-c2 pair --tailscale"
+            }
+
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: Theme.palette.color("textMuted", "#a1a1aa")
+                font.pixelSize: Math.round(14 * Theme.fontScale)
+                text: qsTr("Then scan its QR code, or enter the link here.")
+            }
         }
 
         // What pairing does on a device that already has an environment.
@@ -94,6 +121,7 @@ Flickable {
             id: link
 
             objectName: "pairingLink"
+            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Pairing link")
             // Material's hint colour is too faint to read on the theme's fields.

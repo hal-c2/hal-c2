@@ -119,6 +119,7 @@ files/adding-projects.feature: A clone on another machine of the cluster shows i
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
+files/adding-projects.feature: A phone user with no projects is invited to add one
 files/adding-projects.feature: Adding a folder from the desktop and mobile apps registers it and starts a thread
 files/adding-projects.feature: Adding an existing project from the desktop and mobile apps opens its latest thread
 files/adding-projects.feature: Clone progress is shown while the user keeps working
@@ -150,6 +151,7 @@ files/file-viewer-and-editing.feature: The open file's text is copied whole [fro
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
 files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
 flows/capabilities.feature: The user accepts a node's grant from the flow editor
+flows/editor.feature: A Flows page still waiting for its list says so
 flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
@@ -201,6 +203,7 @@ flows/mobile.feature: Back from an open flow goes to the list of flows, and back
 flows/mobile.feature: Each node says what feeds it and what it feeds
 flows/mobile.feature: The outline lists the nodes in the order a run reaches them
 flows/mobile.feature: The phone's home screen leads to the flows
+flows/mobile.feature: The phone's list of flows says when it is still loading
 flows/mobile.feature: The tablet's node editor takes touch
 flows/mobile.feature: The user approves a proposal a run waits on
 flows/mobile.feature: The user rejects a proposal a run waits on

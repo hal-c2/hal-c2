@@ -82,11 +82,13 @@ Feature: Adding projects
       Then the user is asked what they should work on
       And the user is offered to add a project
 
-    @backlog @mobile @priority-high
+    @mobile @priority-high
     Scenario: A phone user with no projects is invited to add one
       Given "laptop" has no projects
       When the user opens the app on a phone
       Then the user is offered to add a project
+      When the user takes the offer to add a project
+      Then the user is asked for the project's folder
 
     @tui
     Scenario: Adding a folder registers it and starts a thread there
