@@ -239,6 +239,7 @@ mc/platform/openshell.feature: Settings says when the MC could not answer, and c
 mc/platform/openshell.feature: Settings says which machines take the reviews that need a sandbox
 mc/platform/openshell.feature: Settings shows whether review sandboxes can run, and what to fix
 mc/platform/openshell.feature: Settings' actions are off on a device that cannot manage the MC's machine
+mobile/accessibility.feature: A thread's title and its panels stay in reach with large text on a narrow phone
 mobile/composer.feature: A delegated task's result waits under its title behind the queued messages
 mobile/composer.feature: A draft survives the app being closed
 mobile/composer.feature: A failed upload can be retried
@@ -471,6 +472,7 @@ mobile/review-and-diffs.feature: The user marks a file as viewed and unmarks it
 mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
 mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
 mobile/review-and-diffs.feature: Viewed files are remembered per diff source
+mobile/settings.feature: The list of settings is made for a finger
 mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
 mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
 mobile/spaces.feature: Browsing Spaces while a page is written opens the written page

@@ -26,6 +26,7 @@
 #   apps/mobile/modules/hal-c2-composer-editor/ios/HalC2ComposerEditorView.swift (references as accessibility buttons)
 #   https://github.com/pingdotgg/t3code/pull/27335
 #   https://github.com/pingdotgg/t3code/pull/34431
+#   packages/qml/HalC2/Mobile/MobileBar.qml, ThreadScreen.qml (a thread's bar with large text)
 # Desktop and TUI accessibility are specified with their domains. This file covers screen
 # readers, text size and motion on phones and tablets.
 
@@ -161,6 +162,17 @@ Feature: Accessibility on phones and tablets
     When the user looks at the thread list header
     Then the header buttons grow with the text
     And each button stays at least 48dp to tap
+
+  # The bar has room for all of a thread's buttons only on a wide phone at the usual text size.
+  @mobile
+  Scenario: A thread's title and its panels stay in reach with large text on a narrow phone
+    Given the phone's screen is 360 points wide
+    And the user is in the thread "Fix checkout"
+    When the system asks for text twice as large
+    Then the thread's title can still be read on the bar
+    And every button on the thread's bar is within the screen
+    When the user opens the pull requests from the thread's menu
+    Then the thread's pull requests are shown
 
   # New behaviour: the React Native app does not guarantee this today.
   @backlog @mobile @priority-low

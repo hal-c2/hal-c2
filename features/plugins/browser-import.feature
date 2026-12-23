@@ -76,7 +76,7 @@ Feature: The Browser import plugin
   Scenario: Browser profile settings lead to the plugin while it is off
     Given the Browser import plugin is off
     When the user opens the browser profiles in Integrations settings
-    Then "Import cookies… (turn on the Browser import plugin)" is offered
+    Then "Turn on Browser import…" is offered
     And choosing it takes the user to the plugin in Plugins settings
 
   # No desktop runner picks these up yet; plugins/browser-import/test/tst_IntegrationsBrowserImport.qml proves them.

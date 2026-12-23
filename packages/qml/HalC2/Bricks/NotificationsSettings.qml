@@ -125,6 +125,7 @@ SettingsPage {
             color: page.foreground
             font.pixelSize: Theme.type.body.size
             font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
         }
 
         Repeater {
@@ -255,6 +256,7 @@ SettingsPage {
                 objectName: "notificationsQuietSave"
                 text: qsTr("Set quiet hours")
                 enabled: page.minutes(quietStart.text) >= 0 && page.minutes(quietEnd.text) >= 0
+                disabledReason: qsTr("Write both times as hours and minutes, such as 22:00")
                 onClicked: Shell.dispatch("notifications.setQuietHours", {
                     quietHours: { start: page.minutes(quietStart.text), end: page.minutes(quietEnd.text), allowApprovals: allowApprovals.checked }
                 })

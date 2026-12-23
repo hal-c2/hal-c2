@@ -108,6 +108,17 @@ Feature: Appearance
       When the user starts the desktop app
       Then the window follows the system's light or dark appearance
 
+    @desktop
+    Scenario Outline: Text fields can be made out in light and dark
+      When the user chooses the <appearance> appearance
+      Then a text field's outline has a contrast of at least 3 to 1 with what is around it
+      And its hint has a contrast of at least 4.5 to 1
+
+      Examples:
+        | appearance |
+        | Light      |
+        | Dark       |
+
   Rule: Themes
 
     @desktop
@@ -580,6 +591,32 @@ Feature: Appearance
         | prompt    | Inter          | 15   | the composer                              |
         | code      | JetBrains Mono | 13   | code blocks and diffs                     |
         | terminal  | JetBrains Mono | 12   | the terminal                              |
+
+    @desktop
+    Scenario Outline: Controls grow with larger text
+      Given a button, a text field and the settings navigation are on screen
+      When <larger text>
+      Then their text is larger and none of it is cut off
+
+      Examples:
+        | larger text                                    |
+        | the user sets the interface font size to 20    |
+        | the system asks for text twice as large        |
+
+    @desktop
+    Scenario Outline: A settings page fits a small window at twice the text size
+      Given the <page> settings are on screen in a small window
+      When the system asks for text twice as large
+      Then nothing on the page runs past its right edge
+
+      Examples:
+        | page           |
+        | General        |
+        | Keybindings    |
+        | Integrations   |
+        | Source Control |
+        | Cluster        |
+        | Diagnostics    |
 
     @desktop
     Scenario: A new interface font reaches the text already on screen
