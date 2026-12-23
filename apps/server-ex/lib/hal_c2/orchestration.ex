@@ -2615,9 +2615,9 @@ defmodule HalC2.Orchestration do
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
   # to continue and no history handed over. A thread whose conversation is another
-  # agent's has one, which goes over with the next message (a bare `/compact` hands
-  # nothing over, #1342); its own fails as empty. The error item is titled from the
-  # code (`TurnWriter`).
+  # agent's, or was imported, has one, which goes over with the next message (a bare
+  # `/compact` hands nothing over, #1342); its own fails as empty. The error item is
+  # titled from the code (`TurnWriter`).
   defp compact_refusal(state, ordinal, command, provider_thread, handoff) do
     fresh =
       provider_thread == nil or get_in(provider_thread, ["nativeThreadRef", "nativeId"]) == nil
@@ -2627,7 +2627,7 @@ defmodule HalC2.Orchestration do
           handoff.context not in [nil, ""] ->
         nil
 
-      HalC2.Orchestration.Handoff.transcript(state, ordinal) in [nil, ""] ->
+      not HalC2.Orchestration.Handoff.conversation?(state, ordinal) ->
         %{
           "class" => "provider_error",
           "code" => "compact_empty_thread",
