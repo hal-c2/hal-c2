@@ -2157,8 +2157,9 @@ fn the_dashboard_names_the_upstream_beside_its_counts() {
                 .collect();
             assert_eq!(drawn, texts, "at {width}");
             // The counts keep their width; a long name gives up its own.
-            let lead = example.item("chipLead");
+            let lead = find_under(&engine, chip, "chipLead").expect("the chip's counts");
             if texts.len() == 2 {
+                assert_eq!(text(&engine, lead, "text"), "↑2 ↓4", "at {width}");
                 let (x, wide) = (example.at(lead).0, example.width(lead));
                 assert!(wide >= number(&engine, lead, "implicitWidth"), "at {width}");
                 assert!(
@@ -2173,7 +2174,39 @@ fn the_dashboard_names_the_upstream_beside_its_counts() {
                 "at {width}"
             );
         }
+
+        let mut marked = named(MARKED);
+        marked["event"]["local"]["refName"] = MARKED.into();
+        mc.frame(&engine, "vcs", "env-1", marked);
+        for _ in 0..30 {
+            example.advance(16);
+        }
+        for chip in ["branchChip", "upstreamChip"] {
+            assert_drawn_as_it_is(&engine, example.item(chip));
+        }
     }
+}
+
+/// A name git allows for a branch that reads as markup.
+const MARKED: &str = "<b>main</b>";
+
+/// The text under `root` that shows `MARKED` draws its every character, tags
+/// too: as markup it would be the four letters of "main".
+fn assert_drawn_as_it_is(engine: &Engine, root: ObjectId) {
+    // A chip's own `text` is an alias of the one it draws.
+    let drawn = find_where(engine, root, &|obj| {
+        text(engine, obj, "text") == MARKED
+            && engine.read_by_name(obj, "contentWidth") != Value::Undefined
+    })
+    .expect("the name is drawn");
+    let wide = |shown: &str| {
+        engine
+            .write_by_name(drawn, "text", Value::from(shown))
+            .unwrap();
+        number(engine, drawn, "implicitWidth")
+    };
+    let (marked, plain) = (wide(MARKED), wide("main"));
+    assert!(marked > 1.5 * plain, "{marked} wide, \"main\" is {plain}");
 }
 
 #[test]
@@ -2284,6 +2317,20 @@ fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
             !names.iter().any(|n| n == mark),
             "{mark:?} is not read out in {names:?}"
         );
+    }
+
+    // A name that reads as markup is shown, and read, as it is.
+    let mut marked = named(MARKED);
+    marked["event"]["local"]["refName"] = MARKED.into();
+    let (_, branch, _) = prompt(&mut example, marked);
+    assert_eq!(
+        branch,
+        [format!(
+            "Branch {MARKED}, 2 ahead, 4 behind, against {MARKED}"
+        )]
+    );
+    for name in ["branchName", "upstreamName"] {
+        assert_drawn_as_it_is(&example.engine, example.item(name));
     }
 }
 

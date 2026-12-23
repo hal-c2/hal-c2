@@ -285,10 +285,12 @@ defmodule HalC2.VcsTest do
   end
 
   # Upstream #36072: the timed fetch runs off the watcher, so a branch switched while the
-  # remote is slow shows at once, and the fetch reads the checkout once it is through.
+  # remote is slow shows at once, with nothing of the branch left (its upstream, its
+  # counts), and the fetch reads the checkout once it is through.
   test "a branch switched during a slow background fetch shows at once", %{repo: repo} do
     test = self()
     hold_fetch_wait()
+    commit!(repo, "local", ["--allow-empty"])
 
     start_supervised!(
       {HalC2.Vcs.Fetches,
@@ -298,7 +300,9 @@ defmodule HalC2.VcsTest do
        end}
     )
 
-    HalC2.Vcs.Watch.subscribe(repo, self())
+    assert %{"remote" => %{"upstreamRef" => "origin/main", "aheadCount" => 1}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
     send(pid, :fetch)
     assert_receive {:fetching, fetch}, 30_000
@@ -308,6 +312,9 @@ defmodule HalC2.VcsTest do
 
     assert_received {:hal_c2_vcs, ^repo,
                      %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "remoteUpdated", "remote" => remote}}
+    assert_nothing_read(remote)
 
     send(fetch, :go)
 
@@ -319,31 +326,9 @@ defmodule HalC2.VcsTest do
   # what it read before it: here the pull request of the branch switched away from.
   test "a background fetch that lands after a newer refresh does not show what it read before",
        %{repo: repo} do
-    test = self()
     HalC2.Vcs.Watch.subscribe(repo, self())
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
-    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
-    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
-
-    open = %{
-      "number" => 12,
-      "state" => "open",
-      "headRef" => "main",
-      "crossRepository" => false,
-      "url" => "https://github.com/acme/app/pull/12"
-    }
-
-    start_supervised!(
-      {HalC2.PullRequests.Branches,
-       fetch: fn _cwd, _branch -> {:ok, nil} end,
-       fetch_open: fn _cwd, _host, _repo ->
-         send(test, {:asking, self()})
-         receive(do: (:go -> {:ok, %{pulls: [open], complete: true}}))
-       end}
-    )
-
-    send(pid, :fetch)
-    assert_receive {:asking, host}, 30_000
+    host = fetch_asking_host(repo, pid)
 
     git!(repo, ~w(switch -q -c feature/tax))
     :ok = HalC2.Vcs.Watch.switched(repo)
@@ -357,6 +342,28 @@ defmodule HalC2.VcsTest do
              HalC2.Test.VcsWatch.settle(pid)
 
     assert remote["hasUpstream"] == false
+  end
+
+  # The fetch reads the upstream, the counts and the pull request, then the working tree: a
+  # terminal that switches the branch in between leaves the first three another branch's,
+  # and the new branch's own are read at once.
+  test "a background fetch the branch was switched under shows nothing of the one left",
+       %{repo: repo} do
+    commit!(repo, "local", ["--allow-empty"])
+
+    assert %{"remote" => %{"upstreamRef" => "origin/main", "aheadCount" => 1}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    host = fetch_asking_host(repo, pid)
+    git!(repo, ~w(switch -q -c feature/tax --track main))
+    send(host, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"upstreamRef" => "main"}} =
+             HalC2.Test.VcsWatch.settle(pid)
+
+    assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "remoteUpdated", "remote" => remote}}
+    assert_nothing_read(remote)
   end
 
   # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
@@ -448,6 +455,29 @@ defmodule HalC2.VcsTest do
 
       assert %{"upstreamRef" => "heads/main", "aheadCount" => 1} =
                Vcs.remote_status(repo, fetch: true)
+    end
+
+    # Git takes 40 hex digits for a commit's id wherever a revision is asked for.
+    test "is counted as the branch it is when its name reads as a commit's id", %{repo: repo} do
+      id = String.duplicate("a", 40)
+      git!(repo, ["update-ref", "refs/heads/#{id}", "HEAD"])
+      git!(repo, ~w(switch -q -c feature/tax))
+      git!(repo, ~w(config branch.feature/tax.remote .))
+      git!(repo, ["config", "branch.feature/tax.merge", "refs/heads/#{id}"])
+      commit!(repo, "tax", ["--allow-empty"])
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => ^id, "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
+
+      # Nor does a tag of the same name take its place.
+      git!(repo, ["update-ref", "refs/tags/#{id}", "HEAD"])
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => "heads/" <> ^id, "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
     end
 
     test "is left out when the branch tracks nothing", %{repo: repo} do
@@ -1368,6 +1398,46 @@ defmodule HalC2.VcsTest do
         :error -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
       end
     end)
+  end
+
+  # What the watcher shows of a branch whose upstream, counts and pull request nobody read.
+  defp assert_nothing_read(remote) do
+    assert %{"hasUpstream" => false, "aheadCount" => 0, "behindCount" => 0, "pr" => nil} = remote
+    refute Map.has_key?(remote, "upstreamRef")
+  end
+
+  # The watcher's timed fetch, held where it asks GitHub for the pull request of `main`,
+  # which has one; the process to send `:go`.
+  defp fetch_asking_host(repo, watcher) do
+    test = self()
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
+
+    open = %{
+      "number" => 12,
+      "state" => "open",
+      "headRef" => "main",
+      "crossRepository" => false,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         send(test, {:asking, self()})
+
+         receive do
+           :go -> {:ok, %{pulls: [open], complete: true}}
+         after
+           30_000 -> {:error, :never_let_go}
+         end
+       end}
+    )
+
+    send(watcher, :fetch)
+    assert_receive {:asking, host}, 30_000
+    host
   end
 
   defp publish!(repo, branch),

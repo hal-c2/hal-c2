@@ -277,6 +277,7 @@ Item {
                     Text {
                         visible: git.ready && git.model.isDefaultRef
                         text: qsTr("Warning: committing on the default branch %1").arg(git.ready ? (git.model.branch ?? "") : "")
+                        textFormat: Text.PlainText
                         color: Theme.palette.color("warningForeground", "#e0af68")
                         font.pixelSize: Theme.type.meta.size
                     }
@@ -457,6 +458,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: confirmDialog.pending ? confirmDialog.pending.title : ""
+                        textFormat: Text.PlainText
                         color: git.foreground
                         font.pixelSize: Theme.type.title.size
                         font.weight: Font.DemiBold
@@ -466,6 +468,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: confirmDialog.pending ? confirmDialog.pending.description : ""
+                        textFormat: Text.PlainText
                         color: git.muted
                         font.pixelSize: Theme.type.meta.size
                         wrapMode: Text.Wrap
@@ -655,6 +658,7 @@ Item {
                         Layout.fillWidth: true
                         visible: publishDialog.step === 2
                         text: qsTr("Create the %1 repository %2 on %3, add it as the remote origin and push %4.").arg(visibility.currentValue === "public" ? qsTr("public") : qsTr("private")).arg(repository.text.trim()).arg(publishDialog.host?.label ?? "").arg(git.ready && git.model.branch ? git.model.branch : qsTr("this branch"))
+                        textFormat: Text.PlainText
                         color: git.foreground
                         font.pixelSize: Theme.type.body.size
                         wrapMode: Text.Wrap

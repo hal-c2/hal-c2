@@ -68,6 +68,8 @@ ShellWindow {
     // A piece of the status line. It is read as its text unless it says
     // otherwise; the pieces that only decorate are left out.
     component Segment: Text {
+        // A branch's name can read as markup.
+        textFormat: Text.PlainText
         color: root.dim
         font.family: Theme.fontMono
         font.pixelSize: Theme.type.meta.size
@@ -193,6 +195,8 @@ ShellWindow {
                 // main, 3 changes, 2 ahead, against origin/main".
                 Segment {
                     id: branchName
+
+                    objectName: "branchName"
 
                     readonly property int changes: root.git?.hasWorkingTreeChanges === true ? Math.max(1, root.git.changedFiles ?? 0) : 0
                     readonly property int ahead: root.git?.hasUpstream === true ? root.git.aheadCount : 0

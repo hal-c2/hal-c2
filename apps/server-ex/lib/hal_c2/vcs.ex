@@ -384,11 +384,12 @@ defmodule HalC2.Vcs do
 
       branch =
         if opts[:fetch] && branch.upstream do
+          ref = upstream_ref(cwd, branch.head)
           fetch_upstream(cwd, branch.head, opts[:fetch_wait] || status_fetch_wait())
 
           # Only the counts can have moved: they are counted again, not the whole status
           # read again (upstream #29155).
-          ahead_behind(cwd, branch)
+          ahead_behind(cwd, branch, ref)
         else
           branch
         end
@@ -457,11 +458,23 @@ defmodule HalC2.Vcs do
       else: :ok
   end
 
-  # The branch's ahead and behind counts against the upstream it was read with, as the refs
-  # stand now: by its name, so the counts are never another upstream's than the one named.
-  # The fetch can have pruned its ref, or made it.
-  defp ahead_behind(cwd, branch) do
-    range = "HEAD...#{branch.upstream}"
+  # The full name of the ref `branch` tracks, there or not. The short one git status shows
+  # is for reading: a branch called by 40 hex digits is a commit's id wherever git takes a
+  # revision. Empty when the branch tracks nothing.
+  defp upstream_ref(cwd, branch) do
+    case Git.ok(cwd, ["for-each-ref", "--format=%(upstream)", "refs/heads/#{branch}"]) do
+      {:ok, ref} -> String.trim(ref)
+      _ -> ""
+    end
+  end
+
+  # The branch's ahead and behind counts against `ref`, the upstream it was read with, as
+  # the refs stand now: by its name, so the counts are never another upstream's than the
+  # one named. The fetch can have pruned its ref, or made it.
+  defp ahead_behind(_cwd, branch, ""), do: %{branch | counted?: false}
+
+  defp ahead_behind(cwd, branch, ref) do
+    range = "HEAD...#{ref}"
 
     with {:ok, counts} <- Git.ok(cwd, ["rev-list", "--left-right", "--count", range, "--"]),
          [ahead, behind] <- String.split(counts),
@@ -639,8 +652,16 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp empty_remote,
-    do: %{"hasUpstream" => false, "aheadCount" => 0, "behindCount" => 0, "pr" => nil}
+  @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
+  def empty_remote do
+    %{
+      "hasUpstream" => false,
+      "aheadCount" => 0,
+      "behindCount" => 0,
+      "aheadOfDefaultCount" => 0,
+      "pr" => nil
+    }
+  end
 
   # With a tag of the same name git prints the branch as "heads/<name>" here.
   defp parse_branch(status, cwd) do

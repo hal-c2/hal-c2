@@ -280,6 +280,8 @@ ShellWindow {
 
                 visible: text.length > 0
                 Accessible.name: chip.lead.length > 0 ? chip.lead + " " + text : text
+                // A branch's name can read as markup.
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideMiddle
