@@ -481,6 +481,8 @@ Item {
         id: standingMark
         property string standing
         property string text
+        // The timeline's row it is in (StatusIcon).
+        property Item listRow: null
         readonly property var look: ({
                 running: ["circle-dashed", root.infoColor],
                 failed: ["circle-x", root.toolErrorColor],
@@ -500,6 +502,7 @@ Item {
             color: standingMark.look?.[1] ?? root.mutedColor
             size: Theme.icon.sm
             motion: standingMark.standing === "running" ? "spin" : "none"
+            listRow: standingMark.listRow
         }
         RowText {
             id: standingWord
@@ -1810,6 +1813,7 @@ Item {
                             id: groupStatus
                             objectName: "workGroupStatus"
                             Layout.alignment: Qt.AlignVCenter
+                            listRow: row
                             standing: groupToggle.standing
                             text: workGroup.merged ? workGroup.latest?.statusLabel ?? "" : groupToggle.standing === "failed" ? qsTr("Has a failure") : ""
                         }
@@ -2015,6 +2019,7 @@ Item {
                                         Standing {
                                             objectName: "workCallStatus"
                                             Layout.alignment: Qt.AlignVCenter
+                                            listRow: row
                                             standing: root.standingOf(call.modelData.type, call.modelData.status, call.modelData.statusLabel)
                                             text: call.modelData.statusLabel ?? ""
                                         }

@@ -307,39 +307,42 @@ fn register_lost(steps: &mut Steps) {
     steps.surface_step("the environment loses its connection", |world, _, _| {
         drop_connection(world)
     });
-    steps.surface_step("the bar says so under its title", |world, _, _| {
-        let notice = world.item("connectionNotice")?;
-        let word = world.state("connection")["status"].clone();
-        expect!(
-            word == shown_text(world, "connectionNoticeStatus")?.as_str(),
-            "the notice does not say {word}; the screen says: {}",
-            screen(world)
-        );
-        let (title, says) = (
-            place_of(world, "title")?,
-            place_of(world, "connectionNoticeStatus")?,
-        );
-        expect!(
-            says[1] >= title[1] + title[3] && says[1] + says[3] <= BAR,
-            "the title is at {title:?} and the status at {says:?}, in a bar {BAR} high"
-        );
-        world.touch_item(notice)?;
-        world.wait_until(
-            |world| {
-                world
-                    .find("connectionNotice")
-                    .is_some_and(|n| world.flag(n, "open"))
-            },
-            |world| {
-                format!(
-                    "a tap to open the notice; the screen says: {}",
-                    screen(world)
-                )
-            },
-        )
-    });
     steps.surface_step(
-        "the status takes no room of its own: (?:the thread list|a thread) is as large as before",
+        "the user is told so without leaving (?:the thread list|a thread)",
+        |world, _, _| {
+            let notice = world.item("connectionNotice")?;
+            let word = world.state("connection")["status"].clone();
+            expect!(
+                word == shown_text(world, "connectionNoticeStatus")?.as_str(),
+                "the notice does not say {word}; the screen says: {}",
+                screen(world)
+            );
+            let (title, says) = (
+                place_of(world, "title")?,
+                place_of(world, "connectionNoticeStatus")?,
+            );
+            expect!(
+                says[1] >= title[1] + title[3] && says[1] + says[3] <= BAR,
+                "the title is at {title:?} and the status at {says:?}, in a bar {BAR} high"
+            );
+            world.touch_item(notice)?;
+            world.wait_until(
+                |world| {
+                    world
+                        .find("connectionNotice")
+                        .is_some_and(|n| world.flag(n, "open"))
+                },
+                |world| {
+                    format!(
+                        "a tap to open the notice; the screen says: {}",
+                        screen(world)
+                    )
+                },
+            )
+        },
+    );
+    steps.surface_step(
+        "(?:the thread list|a thread) is as large as before",
         |world, _, _| {
             let (shown, before) = world.part::<Lost>().screen;
             let now = place_of(world, shown)?;

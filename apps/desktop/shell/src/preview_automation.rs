@@ -2046,16 +2046,12 @@ impl PreviewAutomationHost {
             args.clone(),
             move |engine, request, target| {
                 host.set_pointer(engine, request, &target);
-                // The page took the real click, so the script's is not
-                // another one to show.
-                let given = Rc::new(Cell::new(false));
                 let point = (
                     target["x"].as_f64().unwrap_or(0.0),
                     target["y"].as_f64().unwrap_or(0.0),
                 );
                 let by_script: Then = {
                     let (host, request) = (host.clone(), request.clone());
-                    let given = given.clone();
                     Box::new(move |engine| {
                         let done = host.clone();
                         host.runtime(
@@ -2063,10 +2059,11 @@ impl PreviewAutomationHost {
                             &request,
                             "clickScript",
                             args,
-                            move |engine, request, _| {
-                                if !given.get() {
-                                    done.count_click(engine, request);
-                                }
+                            move |engine, request, at| {
+                                // The page may have moved since it was
+                                // aimed at.
+                                done.set_pointer(engine, request, &at);
+                                done.count_click(engine, request);
                                 let status = done.tab_status(engine, request);
                                 done.succeed(engine, request, status);
                             },
@@ -2092,8 +2089,6 @@ impl PreviewAutomationHost {
                     if !page.on_screen(engine) || !page.click(engine, point.0, point.1) {
                         return by_script(engine);
                     }
-                    given.set(true);
-                    clicking.count_click(engine, &r);
                     let wait_ms = clicking.remaining_ms(engine, &r).min(1000);
                     let done = (clicking.clone(), r.clone());
                     clicking.watch(
@@ -2102,6 +2097,7 @@ impl PreviewAutomationHost {
                         wait_ms,
                         seen(engine, page, "clicked", loads),
                         Box::new(move |engine| {
+                            done.0.count_click(engine, &done.1);
                             let status = done.0.tab_status(engine, &done.1);
                             done.0.succeed(engine, &done.1, status);
                         }),

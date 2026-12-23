@@ -148,7 +148,11 @@ fn put_state(world: &mut World, state: &str) -> Outcome {
             row["lastVisitedAt"] = json!(iso(now - Duration::seconds(3600)));
         }
     });
-    if state == "has a turn running" {
+    // A queued thread counts as working, so the list folds it away with them.
+    if matches!(
+        state,
+        "has a turn running" | "has a queued turn waiting to start"
+    ) {
         unfold_working(world, "Fix cart")?;
     }
     Ok(())

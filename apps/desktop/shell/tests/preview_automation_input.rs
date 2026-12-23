@@ -97,6 +97,8 @@ impl AutomationPage for Page {
         self.ops.borrow_mut().push(op.to_owned());
         let value = match op {
             "clickTarget" => json!({"x": 10, "y": 20}),
+            // The element has moved since.
+            "clickScript" => json!({"x": 30, "y": 40}),
             "clicked" | "key" if self.given.get() && self.takes.sees => json!({}),
             "clicked" | "key" => Json::Null,
             _ => json!({}),
@@ -501,7 +503,8 @@ fn a_click_is_counted_only_as_it_lands() {
 }
 
 /// By script, whether the page could not take the real click or never saw
-/// it, a click is still one.
+/// it, a click is still one, and the cue rings where the script clicked. A
+/// real click no one saw yet is not one.
 #[test]
 fn a_click_done_by_script_is_counted_once() {
     for input in [false, true] {
@@ -512,8 +515,19 @@ fn a_click_done_by_script_is_counted_once() {
             kept: false,
             answers_after: 0,
         });
-        sut.ask("click", click(), 3_000).expect("answered");
+        sut.send("request-1", "click", click());
+        if input {
+            sut.window.advance(500).unwrap();
+            assert!(!sut.asked("clickScript"));
+            let waiting = sut.activity();
+            assert_eq!(waiting["pointer"], json!({"x": 10.0, "y": 20.0}));
+            assert_eq!(waiting["clicks"], Json::Null, "not seen yet");
+        }
+        sut.window.advance(3_000).unwrap();
+        assert!(sut.answer().is_some());
         assert!(sut.asked("clickScript"));
-        assert_eq!(sut.activity()["clicks"], json!(1), "takes input: {input}");
+        let clicked = sut.activity();
+        assert_eq!(clicked["clicks"], json!(1), "takes input: {input}");
+        assert_eq!(clicked["pointer"], json!({"x": 30.0, "y": 40.0}));
     }
 }

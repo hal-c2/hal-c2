@@ -290,6 +290,7 @@ Item {
                         StatusIcon {
                             objectName: "agentMark"
                             agentState: agent.agentState
+                            listRow: agent
                         }
                         ColumnLayout {
                             Layout.fillWidth: true

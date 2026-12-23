@@ -32,6 +32,8 @@ Item {
     // which scrolls, and its long press asks for the menu a right click
     // opens. A mouse or trackpad still arranges the row by dragging it.
     property bool touch: false
+    // The list's delegate the row is in, for its status icon (StatusIcon).
+    property Item listRow: null
     property double ageNow: Date.now()
 
     signal activated
@@ -575,6 +577,7 @@ Item {
                 y: Math.round(statusSlot.titleCenter - height / 2)
                 visible: row.slot === "status" && row.threadState !== "woke"
                 agentState: row.threadState
+                listRow: row.listRow
                 color: row.emphasized ? row.selectedForeground : AgentState.color(row.threadState)
             }
 

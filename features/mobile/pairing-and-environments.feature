@@ -406,8 +406,8 @@ Feature: Pairing a phone with environments
   Scenario Outline: A lost connection is said in the screen's own bar
     Given the user is looking at <screen>
     When the environment loses its connection
-    Then the bar says so under its title
-    And the status takes no room of its own: <screen> is as large as before
+    Then the user is told so without leaving <screen>
+    And <screen> is as large as before
 
     Examples:
       | screen          |

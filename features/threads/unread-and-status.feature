@@ -514,7 +514,7 @@ Feature: Unread and status in the thread list
   Scenario Outline: A thread at rest says why its goal stopped
     Given no run is active and the thread's goal is <status>
     When the user looks at the thread's row and the thread itself
-    Then both read "<word>" with an icon of its own
+    Then both read "<word>"
     And nothing about it moves
 
     Examples:

@@ -78,9 +78,10 @@ ShellWindow {
     // which show over any tab there too.
     readonly property bool hasPages: (Shell.state.mcPlugins?.pages ?? []).length > 0
     readonly property bool pluginTab: route !== null && (route.tab ?? "threads") !== "threads" && screen !== "settings"
-    // The tabs, where the desktop has them, except while the keyboard is up:
-    // then the screen's room is the composer's.
-    readonly property bool tabsShown: hasPages && screen !== "settings" && !keyboardUp
+    // The tabs, where the desktop has them, except while the keyboard is up
+    // over a screen: then its room is the composer's. A plugin's page keeps
+    // them, as the only bar that says how the connection is there.
+    readonly property bool tabsShown: hasPages && screen !== "settings" && (!keyboardUp || pluginTab)
     // A thread's terminal is behind another screen or a plugin's page.
     readonly property bool terminalCovered: screen !== "thread" || pluginTab
     // The two popups of the bricks that do not close on the system's back

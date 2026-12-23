@@ -163,6 +163,7 @@ Rectangle {
                 y: lines.y + Math.round((titleText.height - height) / 2)
                 size: Theme.icon.sm
                 agentState: row.agentState
+                listRow: row
             }
 
             Text {

@@ -1215,6 +1215,7 @@ Rectangle {
 
                     sourceComponent: SidebarThreadRow {
                         objectName: "threadRow:" + entry.modelData.rowKey
+                        listRow: entry
                         // Shelves and drafts are one line, and every row in a narrow window.
                         slim: entry.kind !== "thread" || sidebar.density !== "full" || sidebar.model?.mode === "tree"
                         section: entry.modelData.section

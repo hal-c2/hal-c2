@@ -3,8 +3,8 @@
 //! in steps. One page does one action at a time, in the order asked; an
 //! action whose caller gave up is never started; every action is answered
 //! once, before the MC's own deadline. A tab's count of clicks, which the
-//! user's cue rings on, grows once for each click that landed there and for
-//! nothing else, the user taking over included.
+//! user's cue rings on, grows once for each click that landed there, as the
+//! page says it did, and for nothing else, the user taking over included.
 
 mod common;
 
@@ -21,7 +21,9 @@ use ljos::testing::TestWindow;
 use proptest::prelude::*;
 use serde_json::{Value as Json, json};
 
-const TABS: [&str; 2] = ["tab-a", "tab-b"];
+/// How each takes a click: a link's, which starts a load; by script only;
+/// a real one, which its runtime saw or not as the run says.
+const TABS: [&str; 3] = ["tab-a", "tab-b", "tab-c"];
 /// How finely time passes, and so how late an answer may seem to come.
 const STEP_MS: u64 = 25;
 
@@ -33,8 +35,9 @@ enum Act {
     Click(usize, i64),
     /// The user clicks or types in tab `0` themselves.
     TakeOver(usize),
-    /// Tab `0`'s oldest unanswered script answers.
-    Answer(usize),
+    /// Tab `0`'s oldest unanswered script answers; one that looks for a
+    /// real click saw it if `1`.
+    Answer(usize, bool),
     /// Time passes.
     Wait(u64),
 }
@@ -46,7 +49,7 @@ fn act() -> impl Strategy<Value = Act> {
         3 => (0..TABS.len(), prop_oneof![Just(400i64), Just(1_000), Just(5_000)])
             .prop_map(|(tab, timeout)| Act::Click(tab, timeout)),
         1 => (0..TABS.len()).prop_map(Act::TakeOver),
-        5 => (0..TABS.len()).prop_map(Act::Answer),
+        5 => (0..TABS.len(), any::<bool>()).prop_map(|(tab, saw)| Act::Answer(tab, saw)),
         2 => (50u64..2_000).prop_map(Act::Wait),
     ]
 }
@@ -64,26 +67,33 @@ enum Does {
     Evaluate,
     /// Finds where to click.
     Aim,
-    /// Clicks there, on the page that takes no real click.
+    /// Looks whether the page saw the real click.
+    Look,
+    /// Clicks there, where no real click was taken or seen.
     Click,
 }
 
 impl Does {
     /// What `script` does: the runtime operation it calls comes last.
     fn of(script: &str) -> Does {
-        let last = |op: &str| script.rfind(&format!("(\"{op}\", "));
-        match (last("clickTarget"), last("clickScript")) {
-            (None, None) => Does::Evaluate,
-            (aim, click) if aim > click => Does::Aim,
-            _ => Does::Click,
-        }
+        [
+            ("clickTarget", Does::Aim),
+            ("clicked", Does::Look),
+            ("clickScript", Does::Click),
+        ]
+        .into_iter()
+        .filter_map(|(op, does)| script.rfind(&format!("(\"{op}\", ")).map(|at| (at, does)))
+        .max_by_key(|(at, _)| *at)
+        .map_or(Does::Evaluate, |(_, does)| does)
     }
 
-    fn answer(self) -> &'static str {
+    fn answer(self, saw: bool) -> &'static str {
         match self {
             Does::Evaluate => r#"{"done":true,"value":"1"}"#,
             Does::Aim => r#"{"ok":true,"value":{"x":10,"y":20}}"#,
-            Does::Click => r#"{"ok":true,"value":{}}"#,
+            Does::Look if saw => r#"{"ok":true,"value":{}}"#,
+            Does::Look => r#"{"ok":true,"value":null}"#,
+            Does::Click => r#"{"ok":true,"value":{"x":30,"y":40}}"#,
         }
     }
 }
@@ -93,8 +103,11 @@ impl Does {
 struct Seen {
     /// Each tab's scripts, in the order they were run.
     scripts: Vec<Vec<Script>>,
-    /// The clicks that landed in each tab.
+    /// The clicks that landed in each tab, as far as its page has said.
     landed: [u64; TABS.len()],
+    /// The request each tab was last aimed at for: a look does not say its
+    /// own.
+    aimed: [usize; TABS.len()],
     broken: Vec<String>,
 }
 
@@ -136,10 +149,17 @@ fn answered(mc: &FakeMc, request: usize) -> usize {
 
 impl AutomationPage for Page {
     fn run_script(&self, _: &Engine, script: &str, done: ScriptDone) {
-        let request = (0..self.asked.borrow().len())
-            .find(|n| script.contains(&format!("'req-{n}'")))
-            .unwrap_or(usize::MAX);
+        let does = Does::of(script);
         let mut seen = self.seen.borrow_mut();
+        let request = match does {
+            Does::Look => seen.aimed[self.tab],
+            _ => (0..self.asked.borrow().len())
+                .find(|n| script.contains(&format!("'req-{n}'")))
+                .unwrap_or(usize::MAX),
+        };
+        if does == Does::Aim {
+            seen.aimed[self.tab] = request;
+        }
         if answered(&self.mc, request) > 0 {
             seen.broken
                 .push(format!("request {request} ran after it was answered"));
@@ -153,10 +173,9 @@ impl AutomationPage for Page {
                 ));
             }
         }
-        // A click by script is its request's second script.
-        let does = Does::of(script);
+        // A click's looks, and the click by script, come after its aim.
         if let Some(last) = seen.scripts[self.tab].last().map(|s| s.request)
-            && (last > request || (last == request && does != Does::Click))
+            && (last > request || (last == request && !matches!(does, Does::Look | Does::Click)))
         {
             seen.broken
                 .push(format!("request {request} ran after {last}"));
@@ -187,13 +206,14 @@ impl AutomationPage for Page {
         (1280, 800)
     }
     /// The first tab takes real clicks, each on a link: the load it starts
-    /// is the page seeing it. The other tab is clicked by script.
+    /// is the page seeing it. The second is clicked by script. The third
+    /// takes real clicks too, and says when it is looked at whether it saw
+    /// one.
     fn click(&self, _: &Engine, _: f64, _: f64) -> bool {
-        if self.tab != 0 {
-            return false;
+        if self.tab == 0 {
+            self.seen.borrow_mut().landed[self.tab] += 1;
         }
-        self.seen.borrow_mut().landed[self.tab] += 1;
-        true
+        self.tab != 1
     }
     fn loads_started(&self, _: &Engine) -> u64 {
         if self.tab == 0 {
@@ -245,6 +265,7 @@ impl Sut {
         let seen = Rc::new(RefCell::new(Seen {
             scripts: TABS.iter().map(|_| Vec::new()).collect(),
             landed: [0; TABS.len()],
+            aimed: [usize::MAX; TABS.len()],
             broken: Vec::new(),
         }));
         let rings = Rc::new(RefCell::new(Rings::default()));
@@ -310,17 +331,18 @@ impl Sut {
                 );
             }
             Act::TakeOver(tab) => self.host.human_input(&self.engine, TABS[tab]),
-            Act::Answer(tab) => {
+            Act::Answer(tab, saw) => {
                 let next = self.seen.borrow_mut().scripts[tab]
                     .iter_mut()
                     .find_map(|s| s.done.take().map(|done| (s.request, s.does, done)));
                 if let Some((request, does, done)) = next {
                     // One the agent gave up on, or the user interrupted, is
                     // no longer the agent clicking.
-                    if does == Does::Click && answered(&self.mc, request) == 0 {
+                    let lands = does == Does::Click || (does == Does::Look && saw);
+                    if lands && answered(&self.mc, request) == 0 {
                         self.seen.borrow_mut().landed[tab] += 1;
                     }
-                    done(&self.engine, Some(does.answer().to_owned()));
+                    done(&self.engine, Some(does.answer(saw).to_owned()));
                 }
             }
             Act::Wait(ms) => {
