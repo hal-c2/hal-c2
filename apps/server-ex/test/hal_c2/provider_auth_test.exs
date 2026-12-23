@@ -68,6 +68,22 @@ defmodule HalC2.ProviderAuthTest do
     assert :ok = HalC2.ProviderAuth.unsubscribe("opencode", self())
   end
 
+  # Review of #3794: ending a sign-in waits for its agent to stop, longer than these
+  # questions wait, and a turn then started on a login that was going away.
+  test "a sign-in process too busy to answer counts as changing" do
+    [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "opencode")
+    refute HalC2.ProviderAuth.changing?("opencode")
+    :ok = :sys.suspend(server)
+
+    assert [true, true] =
+             [&HalC2.ProviderAuth.changing?/1, &HalC2.ProviderAuth.signing_in?/1]
+             |> Enum.map(&Task.async(fn -> &1.("opencode") end))
+             |> Task.await_many(15_000)
+
+    :ok = :sys.resume(server)
+    refute HalC2.ProviderAuth.changing?("opencode")
+  end
+
   # The provider list says whether the agent is signed in, probing it when needed.
   defp auth_status do
     :ok = HalC2.Settings.watch(self())
