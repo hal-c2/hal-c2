@@ -3287,14 +3287,14 @@ Feature: Reviewing a pull request
       | true         | comments on a pull request   | GitLab    |
       | 42           | edits a comment              | GitLab    |
 
-  @backlog @mc
+  @mc
   Scenario: A very large page of a diff is returned whole and not kept in memory
     Given a page of the diff of pull request 42 is larger than the MC keeps
     When a client reads that page twice
     Then both answers carry the whole page
     And the host is asked both times
 
-  @backlog @mc
+  @mc
   Scenario: Ticking off a file does not make the MC read the diff again
     Given the diff of pull request 42 was read a moment ago
     When the user marks "src/cart.ts" viewed

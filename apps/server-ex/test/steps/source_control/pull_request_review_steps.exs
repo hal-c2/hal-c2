@@ -3380,14 +3380,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "a GitHub host that does not support conditional reads of check results", context do
     # No call the MC makes to `gh` carries a conditional header; this read
-    # primes nothing a later one could reuse.
-    context = read_checks(context)
+    # primes nothing a later one could reuse once the MC's own memory of it is past.
+    context = context |> Shared.clock_at(0) |> read_checks()
 
     refute Enum.any?(World.cli_calls(context), fn call ->
              Enum.join(call["args"], " ") =~ ~r/if-none-match|etag/i
            end)
 
-    Map.put(context, :detail_reads, detail_read_count(context))
+    context
+    |> Map.put(:detail_reads, detail_read_count(context))
+    |> Shared.clock_at(20_000)
   end
 
   step "the checks are read in full each time", context do

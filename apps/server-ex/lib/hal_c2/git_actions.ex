@@ -73,6 +73,7 @@ defmodule HalC2.GitActions do
     after
       # A pull request it opened or pushed to is asked about again, not held.
       HalC2.PullRequests.Branches.forget(cwd)
+      HalC2.PullRequests.turn_finished(cwd)
       Vcs.Watch.refresh(cwd)
     end
   end

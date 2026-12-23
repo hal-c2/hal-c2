@@ -2029,13 +2029,18 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # `HAL_C2_HOME` and `HAL_C2_MC_HOME` (config/runtime.exs), for a user whose home is
   # "/home/someone-else" so the test's own home plays no part.
   step "the MC reads it", context do
-    home = "/home/someone-else"
+    if context[:written] do
+      home = "/home/someone-else"
 
-    read =
-      for spec <- [{:root, context.written}, {:mc, context.written}],
-          do: Paths.mc_dirs(spec, %{}, home, :unix).data
+      read =
+        for spec <- [{:root, context.written}, {:mc, context.written}],
+            do: Paths.mc_dirs(spec, %{}, home, :unix).data
 
-    Map.merge(context, %{read: read, reading_home: home})
+      Map.merge(context, %{read: read, reading_home: home})
+    else
+      # The pull request scenarios share this wording for a read several clients wait on.
+      HalC2.Steps.SourceControl.PullRequestReads.read_for_all(context)
+    end
   end
 
   step "the folder is the user's home folder followed by {string}", %{args: [rest]} = context do
