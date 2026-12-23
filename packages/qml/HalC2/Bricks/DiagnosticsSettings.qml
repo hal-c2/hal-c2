@@ -64,7 +64,6 @@ SettingsPage {
 
                 SettingsControls {
                     id: extra
-                    visible: lineWidth > 0
                     Layout.fillWidth: headingLine.columns === 1
                     Layout.preferredWidth: lineWidth
                 }

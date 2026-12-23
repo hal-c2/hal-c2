@@ -129,6 +129,7 @@ SettingsPage {
                 // The account, shown once clicked and hidden again by another click.
                 ShellButton {
                     objectName: "secretAccount_" + row.modelData.id
+                    width: Math.min(implicitWidth, row.width)
                     subtle: true
                     iconName: "eye"
                     text: row.modelData.revealed ? row.modelData.account : qsTr("Show account")
