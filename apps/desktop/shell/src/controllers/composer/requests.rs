@@ -17,7 +17,7 @@ use super::text::{
 };
 use super::{
     Composer, ModeKind, Recall, SettingMode, back, find_attachment, now_iso, publish_everywhere,
-    same_selection, stale_selection, string, thread_of, toast, toast_error, unanswered, uuid,
+    stand_on_refusal, string, thread_of, toast, toast_error, unanswered, uuid,
 };
 use crate::composer_model as model;
 use crate::controller;
@@ -1295,23 +1295,15 @@ impl Composer {
                     let current =
                         kept::draft_of(engine, &target).model_selection.as_ref() == Some(&pick);
                     if error.detail["code"] == "selection-stale" {
-                        let runs_it = same_selection(&stale_selection(&error.detail), &pick);
-                        if current && runs_it {
-                            // A thread already on the pick (a send carried
-                            // it, or another client chose it too) holds it
-                            // as a saved pick: it stays, from the revision
-                            // the refusal names on, and nothing was refused.
-                            // The same pick made again meanwhile stands
-                            // there too.
-                            if let Some(at) = error.detail["selectionRevision"].as_i64() {
-                                kept::edit_draft(engine, &target, |draft| draft.stand_at(at));
-                                kept::save(engine);
-                            }
-                        } else if current && c.pick_generation.get(&target).copied() == generation {
-                            // Only this save's pick goes: a newer one, made
-                            // against its own base, speaks for itself,
-                            // whether its save is still to come or a send
-                            // carried it.
+                        // A thread already on the draft's pick, this one or
+                        // a newer, refused nothing the user still wants.
+                        // Else only this save's pick goes: a newer one, made
+                        // against its own base, speaks for itself, whether
+                        // its save is still to come or a send carried it.
+                        if !stand_on_refusal(engine, &target, &error.detail)
+                            && current
+                            && c.pick_generation.get(&target).copied() == generation
+                        {
                             kept::edit_draft(engine, &target, kept::Draft::drop_picks);
                             kept::save(engine);
                             c.toast_stale(

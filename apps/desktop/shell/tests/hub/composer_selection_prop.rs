@@ -382,9 +382,7 @@ impl Sut {
             {
                 submission.refused = true;
             }
-            let error = self.stale();
-            self.hub.mc.reply(&self.hub.engine, index, Err(error));
-            return;
+            return self.refuse(index);
         }
         if self.strict
             && kind == "thread.model-selection.set"
@@ -480,27 +478,34 @@ impl Sut {
             .collect()
     }
 
-    /// A strict MC refuses a pick's save the thread already runs: the model
-    /// was set, so nothing says it was not, and the draft keeps the pick.
-    fn refuse_held_pick(&mut self, index: usize, command: &Json) {
-        let toasts = self.model_toasts();
+    /// Refuses a command as stale, naming what the thread runs: a pick of
+    /// that very model stays in the draft, whichever command was refused.
+    fn refuse(&mut self, index: usize) {
+        let runs = name_of(&self.selection);
         let before = kept::draft_of(&self.hub.engine, KEY).model_selection;
         let error = self.stale();
         self.hub.mc.reply(&self.hub.engine, index, Err(error));
+        let after = kept::draft_of(&self.hub.engine, KEY).model_selection;
+        if before
+            .as_ref()
+            .is_some_and(|pick| name_of(&Json::Object(pick.clone())) == runs)
+            && after != before
+        {
+            self.violate(format!(
+                "a refusal saying the thread runs {runs} dropped the pick of it"
+            ));
+        }
+    }
+
+    /// A strict MC refuses a pick's save the thread already runs: the model
+    /// was set, so nothing says it was not.
+    fn refuse_held_pick(&mut self, index: usize, command: &Json) {
+        let toasts = self.model_toasts();
+        self.refuse(index);
         let saved = name_of(&command["modelSelection"]);
         if self.model_toasts().iter().any(|id| !toasts.contains(id)) {
             self.violate(format!(
                 "a save of {saved} refused while the thread runs it said the model was not changed"
-            ));
-        }
-        let after = kept::draft_of(&self.hub.engine, KEY).model_selection;
-        if before
-            .as_ref()
-            .is_some_and(|pick| name_of(&Json::Object(pick.clone())) == saved)
-            && after != before
-        {
-            self.violate(format!(
-                "a save of {saved} refused while the thread runs it dropped the pick"
             ));
         }
     }
@@ -931,22 +936,188 @@ fn a_refused_save_shows_the_pick_until_the_row_catches_up() {
     assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
 }
 
-/// Found by the property: the refused save's model picked again while it was
-/// on its way. The refusal was left to the newer pick's own save, but its
-/// answer no longer accounted for the changes made elsewhere meanwhile, so
-/// the newer pick was dropped although the thread runs it.
+/// Found by the property: an older pick's save refused while the thread runs
+/// that model, which the user has picked again since. The newer pick was
+/// left on the revision it was made on, so the changes made elsewhere since
+/// were counted against a pick the refusal said the thread runs (#3846).
 #[test]
-fn a_refused_save_keeps_the_same_model_picked_again() {
+fn an_older_saves_refusal_keeps_a_newer_pick_of_the_same_model() {
     let ops = vec![
-        Op::Lag,
-        Op::Elsewhere(0, 0),
-        Op::Elsewhere(0, 0),
+        Op::PickModel(0),
         Op::Hold,
-        Op::PickModel(0),
-        Op::PickModel(0),
-        Op::PickInteraction(1, false),
+        Op::PickModel(1),
+        Op::PickAccess(0, false),
+        Op::Elsewhere(0, 0),
+        Op::PickModel(1),
+        Op::Elsewhere(0, 0),
+        Op::Elsewhere(0, 0),
     ];
     run_strict(ops).unwrap();
+}
+
+/// Runs `ops`, which end in a refusal saying the thread runs gpt-b while
+/// this client's row still shows `row`: the composer shows the user's own
+/// newer pick of gpt-b throughout, and a later change made elsewhere still
+/// replaces it.
+fn shows_the_newer_pick_past_the_refusal(strict: bool, ops: Vec<Op>, row: &str) {
+    let mut sut = Sut::new(Kind::Named);
+    sut.strict = strict;
+    for op in ops {
+        sut.step(op);
+    }
+    assert_eq!(sut.seen_model(), row);
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    assert!(sut.model_toasts().is_empty(), "{:?}", sut.model_toasts());
+    sut.step(Op::CatchUp);
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    sut.step(Op::Elsewhere(0, 2));
+    assert_eq!(sut.shown_model(), "claudeAgent/claude-a");
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+}
+
+/// The same with the row of the model chosen elsewhere still to come: the
+/// composer went back to the model before it, which the thread no longer
+/// ran.
+#[test]
+fn an_older_saves_refusal_shows_the_newer_pick_until_the_row_catches_up() {
+    let ops = vec![
+        Op::Hold,
+        Op::PickModel(1),
+        Op::Elsewhere(0, 0),
+        Op::PickModel(1),
+        Op::Elsewhere(0, 0),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ];
+    shows_the_newer_pick_past_the_refusal(true, ops, "codex/gpt-a");
+}
+
+/// Today's MC refuses an older save of another model while the thread runs
+/// the newer pick, so it showed the same.
+#[test]
+fn an_older_saves_refusal_naming_the_newer_pick_shows_it_until_the_row_catches_up() {
+    let ops = vec![
+        Op::Hold,
+        Op::PickModel(2),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+        Op::Elsewhere(1, 1),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ];
+    shows_the_newer_pick_past_the_refusal(false, ops, "codex/gpt-a");
+}
+
+/// So does the refusal of a send of the older pick, which says the thread
+/// moved to the newer one.
+#[test]
+fn a_refused_send_naming_a_newer_pick_shows_it_until_the_row_catches_up() {
+    let ops = vec![
+        Op::PickModel(2),
+        Op::Hold,
+        Op::Submit(false),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+        Op::Elsewhere(0, 0),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ];
+    shows_the_newer_pick_past_the_refusal(false, ops, "codex/gpt-a");
+}
+
+/// And when a second send, queued behind the refused one, carries the newer
+/// pick.
+#[test]
+fn a_refused_send_naming_a_queued_sends_pick_shows_it_until_the_row_catches_up() {
+    let mut sut = Sut::new(Kind::Named);
+    for op in [
+        Op::PickModel(2),
+        Op::Hold,
+        Op::Submit(false),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+    ] {
+        sut.step(op);
+    }
+    sut.hub.dispatch(
+        "composer.text.set",
+        json!({"target": KEY, "text": "go 2", "cursor": 4}),
+    );
+    sut.hub
+        .dispatch("composer.submit", json!({"intent": "foreground"}));
+    // Both prompts come back.
+    sut.submission.as_mut().expect("the first send").text = "go 1\n\ngo 2".into();
+    for op in [
+        Op::Elsewhere(0, 0),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ] {
+        sut.step(op);
+    }
+    assert_eq!(sut.seen_model(), "codex/gpt-a");
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    sut.finish();
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+}
+
+/// The same model with other options is another selection: a newer pick does
+/// not stand on a refusal naming those, nor is it saved over them.
+#[test]
+fn an_older_saves_refusal_naming_other_options_does_not_keep_the_newer_pick() {
+    let mut sut = Sut::new(Kind::Named);
+    for op in [
+        Op::Hold,
+        Op::PickModel(1),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+    ] {
+        sut.step(op);
+    }
+    sut.selection = json!({"instanceId": "codex", "model": "gpt-b",
+        "options": [{"id": "effort", "value": "high"}]});
+    sut.revision += 1;
+    sut.foreign.push(sut.revision);
+    sut.publish();
+    let save = sut.hub.mc.pending(DISPATCH).expect("the first pick's save");
+    let refusal = sut.stale();
+    sut.hub.mc.reply(&sut.hub.engine, save, Err(refusal));
+    let draft = kept::draft_of(&sut.hub.engine, KEY);
+    assert_eq!(draft.model_selection, None);
+    assert_eq!(sut.hub.mc.pending(DISPATCH), None);
+}
+
+/// A refusal says what the thread ran when the MC made it. A pick made on a
+/// later row is not taken back there, where the change that row brought
+/// would count against it.
+#[test]
+fn an_older_saves_refusal_leaves_a_pick_made_past_it() {
+    let mut sut = Sut::new(Kind::Named);
+    sut.strict = true;
+    for op in [Op::Hold, Op::PickModel(1), Op::ElsewherePick] {
+        sut.step(op);
+    }
+    let refusal = sut.stale();
+    let save = sut
+        .hub
+        .mc
+        .calls
+        .borrow()
+        .iter()
+        .rposition(|call| call.1 == DISPATCH)
+        .expect("the first pick's save");
+    sut.decided.push(save);
+    sut.step(Op::Elsewhere(0, 2));
+    sut.step(Op::PickModel(1));
+    sut.hub.mc.reply(&sut.hub.engine, save, Err(refusal));
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    sut.finish();
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+    assert_eq!(name_of(&sut.selection), "codex/gpt-b");
 }
 
 /// Found by the property: a send refused for a change made elsewhere

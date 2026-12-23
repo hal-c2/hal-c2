@@ -19,6 +19,14 @@ defmodule HalC2.ProviderUpdates do
   running or finished shows it in its `updateState`. An update checks that the
   installer is still the one the providers were last reported with, and afterwards
   that the provider is no longer behind.
+
+  An update runs in a process of its own, apart from the request that asked for it: a
+  client that goes away leaves it to finish. It always ends in a `failed`, `unchanged` or
+  `succeeded` state. The installer's input is closed, so one that asks a question fails
+  at once instead of waiting for an answer; it is killed after 30 minutes; and an update
+  whose process dies ends as failed, by a second process that watches it. A provider process that is about to start waits for
+  a running update of its driver (`await/1`). All of this is in memory: an MC that
+  restarts knows of no update, while an installer the one before it ran goes on by itself.
   """
 
   require Logger
@@ -41,6 +49,7 @@ defmodule HalC2.ProviderUpdates do
   # An update is given 30 "minutes" (`:provider_update_minute` shortens one in tests)
   # before it is killed: a silent 300 MB download outlives five.
   @update_minutes 30
+  @cut_off "Update stopped before it finished."
   # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
   # configures the tool by once a version check has read it (`mise_tool/3`), else under
   # the provider's short name (always as `mise`). Listing providers never waits on mise.
@@ -81,7 +90,7 @@ defmodule HalC2.ProviderUpdates do
     # A command the user runs by hand (WinGet) is shown, but never run for them.
     shown =
       (update && shown_command(driver, path, instance, update, checks?)) ||
-        manual_command(driver, path)
+        manual_command(driver, path) || macports_command(path)
 
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
@@ -291,6 +300,74 @@ defmodule HalC2.ProviderUpdates do
 
   defp manual_command(_driver, _path), do: nil
 
+  # MacPorts upgrades what it installed, as root: the user runs that.
+  defp macports_command(nil), do: nil
+
+  defp macports_command(path) do
+    with name when is_binary(name) <- macport(path),
+         do: ["sudo", "port", "upgrade", name],
+         else: (_ -> nil)
+  end
+
+  # Whether no updater here can replace the CLI: the Nix store is read-only, and a
+  # MacPorts prefix is root's (until MacPorts said whose the file is, it counts as its).
+  defp by_hand?(path),
+    do:
+      nix_store?(path) or nix_store?(HalC2.Paths.canonical(path) || path) or macport(path) != nil
+
+  defp nix_store?(path),
+    do: String.starts_with?(path, Application.get_env(:hal_c2, :nix_store, "/nix/store/"))
+
+  # The MacPorts port that installed the CLI, as `port` last said: its name, `:unknown`
+  # when MacPorts has not said or could not, or nil when none did (npm's global packages
+  # live under the same prefix). Asked in the background, at most hourly.
+  defp macport(path) do
+    beside = Path.join(Path.dirname(path), "port")
+    port = if File.regular?(beside), do: beside, else: System.find_executable("port")
+    prefix = port && HalC2.Paths.canonical(port |> Path.dirname() |> Path.dirname())
+    real = HalC2.Paths.canonical(path)
+
+    if prefix && real && String.starts_with?(real, prefix <> "/") do
+      {owner, read_at} = :persistent_term.get({__MODULE__, :macport, real}, {:unknown, nil})
+
+      if read_at == nil or System.monotonic_time(:millisecond) - read_at > @ttl,
+        do: refresh_macport(port, real, owner)
+
+      owner
+    end
+  end
+
+  defp refresh_macport(port, real, before) do
+    key = {__MODULE__, :macport, real}
+
+    if :persistent_term.get({key, :reading}, false) == false do
+      HalC2.PersistentTerm.put({key, :reading}, true)
+
+      Task.start(fn ->
+        try do
+          owner = read_macport(port, real)
+          HalC2.PersistentTerm.put(key, {owner, System.monotonic_time(:millisecond)})
+          if owner != before, do: HalC2.Settings.notify_providers()
+        after
+          HalC2.PersistentTerm.put({key, :reading}, false)
+        end
+      end)
+    end
+  end
+
+  defp read_macport(port, real) do
+    case HalC2.Command.run(port, ["provides", real], timeout: 30_000) do
+      {:ok, %{stdout: out}} ->
+        case Regex.run(~r/ is provided by: ([\w.+-]+)\s*$/m, out) do
+          [_, name] -> name
+          nil -> if String.contains?(out, " is not provided by "), do: nil, else: :unknown
+        end
+
+      {:error, _} ->
+        :unknown
+    end
+  end
+
   defp chocolatey?(path),
     do: path |> String.replace("\\", "/") |> String.downcase() |> String.contains?("/chocolatey/")
 
@@ -360,47 +437,212 @@ defmodule HalC2.ProviderUpdates do
   executable instead of the driver's built-in one.
   """
   def update(%{"provider" => driver} = input) do
-    target = input["targetVersion"]
+    # The answer comes with the observer's end, however it ends, under a tag of its own.
+    tag = make_ref()
+    :erlang.spawn_opt(HalC2.Pump, :run, [__MODULE__, {:observe, input}], monitor: [tag: tag])
+    HalC2.Pump.run(__MODULE__, {:update, tag, driver})
+  end
+
+  # The waits, run by `HalC2.Pump`: a request's for its update's observer (`update/1`), the
+  # observer's for the update, and `await/1`'s for one another caller runs.
+  @doc false
+  def step({:update, tag, _driver} = state, :start),
+    do: {:receive, %{tag => true}, :infinity, state}
+
+  def step({:update, _, driver}, {:message, {_, _, :process, _, reason}}) do
+    case reason do
+      {:shutdown, {:updated, result}} -> {:done, result}
+      _ -> {:done, error(driver, @cut_off)}
+    end
+  end
+
+  # The observer holds the instance from before the update starts until its end is
+  # recorded, so no other update can start between the two.
+  def step({:observe, %{"provider" => driver} = input}, :start) do
     instance = input["instanceId"] || driver
 
-    try do
-      with {:path, path} when is_binary(path) <- {:path, executable(driver, instance)},
-           {:command, [_ | _] = command} <- {:command, update_command(driver, path)},
-           {:target, true} <- {:target, target == nil or targeted(command, target) != nil},
-           {:idle, true} <- {:idle, claim(instance)} do
-        try do
-          locked(lock_key(command), instance, fn -> run(driver, instance, target) end)
-        after
-          release(instance)
-        end
-      else
-        {:idle, false} ->
-          error(driver, "An update is already running for this provider.")
+    case accept(driver, instance, input["targetVersion"]) do
+      {:ok, command} ->
+        tag = make_ref()
+        update = fn -> run_update(driver, instance, command, input["targetVersion"]) end
 
-        {:path, _} ->
-          error(driver, "#{@names[driver] || driver} is not installed on this machine.")
+        {pid, _ref} =
+          :erlang.spawn_opt(fn -> exit({:shutdown, {:updated, update.()}}) end,
+            monitor: [tag: tag]
+          )
 
-        {:command, _} ->
-          error(driver, "This installation cannot be updated from here.")
+        {:receive, %{tag => true}, :infinity, {:observe, pid, driver, instance}}
 
-        {:target, _} ->
-          error(driver, "This installation cannot install v#{target}.")
-      end
-    rescue
-      exception -> failed(driver, instance, nil, Exception.message(exception))
+      refused ->
+        exit({:shutdown, {:updated, refused}})
     end
+  end
+
+  def step({:observe, pid, driver, instance}, {:message, {_, _, :process, pid, reason}}) do
+    result =
+      case reason do
+        {:shutdown, {:updated, result}} -> result
+        _ -> cut_off(driver, instance, pid)
+      end
+
+    release(instance)
+    exit({:shutdown, {:updated, result}})
+  end
+
+  def step({:await, tag, ms} = state, :start), do: {:receive, %{tag => true}, ms, state}
+  def step({:await, _tag, _ms}, _ended_or_timeout), do: {:done, :ok}
+
+  # The update's process died where it was. Its state is ended unless it never got one.
+  defp cut_off(driver, instance, pid) do
+    case :persistent_term.get({__MODULE__, instance, :state}, nil) do
+      %{:owner => ^pid, "status" => status, "startedAt" => started}
+      when status in ["queued", "running"] ->
+        failed(driver, instance, started, @cut_off)
+
+      _ ->
+        error(driver, @cut_off)
+    end
+  end
+
+  @doc """
+  Waits for the update each instance of `driver` is running, one after the other: they
+  often share the executable an installer is replacing. One still queued behind another
+  installer is not waited for. A wait ends with the update's process, which its
+  30-minute limit ends if nothing else does, and in any case five minutes after that. A
+  caller that has to wait emits `[:hal_c2, :provider_updates, :wait]` with the `instance`.
+  """
+  @spec await(String.t()) :: :ok
+  def await(driver) do
+    for instance <- [driver | HalC2.Settings.instances_of(driver)],
+        {owner, ms} <- [under_way(instance)] do
+      tag = make_ref()
+      ref = Process.monitor(owner, tag: tag)
+      :telemetry.execute([:hal_c2, :provider_updates, :wait], %{}, %{instance: instance})
+      HalC2.Pump.run(__MODULE__, {:await, tag, ms})
+      Process.demonitor(ref, [:flush])
+    end
+
+    :ok
+  end
+
+  @doc """
+  Whether `await/1` would wait for an update of `driver`. A provider runtime asks before it
+  starts a CLI for a turn, and answers the turn `:provider_updating` rather than wait
+  itself: a runtime that waits could not be told to stop.
+  """
+  @spec running?(String.t()) :: boolean
+  def running?(driver),
+    do: Enum.any?([driver | HalC2.Settings.instances_of(driver)], &(under_way(&1) != nil))
+
+  # The process of the update `instance` is running, and for how many more milliseconds it
+  # is waited for; nil when there is none.
+  defp under_way(instance) do
+    with %{:owner => owner, :until => until, "status" => "running"} <-
+           :persistent_term.get({__MODULE__, instance, :state}, nil),
+         ms when ms > 0 <- until - System.monotonic_time(:millisecond),
+         true <- Process.alive?(owner) do
+      {owner, ms}
+    else
+      _ -> nil
+    end
+  end
+
+  defp minute, do: Application.get_env(:hal_c2, :provider_update_minute, :timer.minutes(1))
+
+  # The command that updates the instance, which the caller then holds (`release/1`), or why
+  # it cannot be updated.
+  defp accept(driver, instance, target) do
+    with {:path, path} when is_binary(path) <- {:path, executable(driver, instance)},
+         {:command, [_ | _] = command} <- {:command, update_command(driver, path)},
+         {:target, true} <- {:target, target == nil or targeted(command, target) != nil},
+         {:idle, true} <- {:idle, claim(instance)} do
+      {:ok, command}
+    else
+      {:idle, false} ->
+        error(driver, "An update is already running for this provider.")
+
+      {:path, _} ->
+        error(driver, "#{@names[driver] || driver} is not installed on this machine.")
+
+      {:command, _} ->
+        error(driver, "This installation cannot be updated from here.")
+
+      {:target, _} ->
+        error(driver, "This installation cannot install v#{target}.")
+    end
+  rescue
+    exception -> error(driver, Exception.message(exception))
+  end
+
+  defp run_update(driver, instance, command, target) do
+    locked(lock_key(command), instance, fn -> run(driver, instance, target) end)
+  rescue
+    exception -> failed(driver, instance, nil, Exception.message(exception))
   end
 
   @doc "Adds the provider's `updateState` to its entry, once it has been updated."
   def put_state(%{"driver" => driver} = entry) do
     case :persistent_term.get({__MODULE__, entry["instanceId"] || driver, :state}, nil) do
       nil -> entry
-      state -> Map.put(entry, "updateState", state)
+      state -> Map.put(entry, "updateState", Map.drop(state, [:owner, :until]))
     end
   end
 
-  # One update per instance at a time, held from the request to its end, queued or
-  # running; a second is refused, not queued behind it.
+  @doc """
+  Reads the versions of `ids` again, for a refresh by hand: a provider may have been
+  updated outside HAL-C2. An ACP agent's is read as it starts again, not here.
+  """
+  @spec reread_versions([String.t()]) :: :ok
+  def reread_versions(ids) do
+    for driver <- ["codex", "claudeAgent"],
+        instance <- [driver | HalC2.Settings.instances_of(driver)],
+        instance in ids,
+        path = executable(driver, instance),
+        do: forget_version(driver, instance, path)
+
+    :ok
+  end
+
+  @doc """
+  Drops how the last update of each of `ids` ended when it did not succeed and the
+  provider is at its latest version now: it was updated since, outside HAL-C2, and the
+  error would only mislead. An unknown version or latest keeps it, and an update that
+  started since is another one, which keeps its state.
+  """
+  @spec retire_ended([String.t()]) :: :ok
+  def retire_ended(ids) do
+    ended =
+      for id <- ids,
+          %{"status" => status} = state when status in ["failed", "unchanged"] <- [
+            :persistent_term.get({__MODULE__, id, :state}, nil)
+          ],
+          into: %{},
+          do: {id, state}
+
+    for %{"instanceId" => id, "versionAdvisory" => %{"status" => "current"}} <-
+          if(ended == %{}, do: [], else: HalC2.Environment.providers()),
+        is_map_key(ended, id),
+        do: erase_state(id, ended[id])
+
+    :ok
+  end
+
+  # Erases exactly `state`: an update may have written a newer one since it was read.
+  defp erase_state(instance, state) do
+    key = {__MODULE__, instance, :state}
+
+    writing(instance, fn ->
+      if :persistent_term.get(key, nil) == state, do: :persistent_term.erase(key)
+    end)
+  end
+
+  # Every write of an instance's state holds this, so `erase_state/2` compares and erases
+  # with none in between. Nothing under it waits for anything.
+  defp writing(instance, fun),
+    do: :global.trans({{__MODULE__, :state, instance}, self()}, fun, [node()])
+
+  # One update per instance at a time, held by its observer from the request to its end,
+  # queued or running; a second is refused, not queued behind it.
   defp claim(instance),
     do: :global.set_lock({{__MODULE__, :instance, instance}, self()}, [node()], 0)
 
@@ -563,35 +805,25 @@ defmodule HalC2.ProviderUpdates do
   # Runs an update's argv, for at most `:provider_update_minute` a minute, 30 of them,
   # and answers its exit status (or `:timeout`) and what it printed: stderr then
   # stdout, each read up to 10,000 bytes, and of that the first 10,000 characters.
-  # A command that runs too long is killed with the task that owns it.
+  # Its input is empty and closed: nobody is there to answer it.
   defp command(argv, env) do
-    argv = resolve(argv, env)
+    [program | args] = resolve(argv, env)
 
-    timeout =
-      @update_minutes * Application.get_env(:hal_c2, :provider_update_minute, :timer.minutes(1))
+    case HalC2.Command.run(program, args,
+           env: env,
+           input: "",
+           timeout: @update_minutes * minute(),
+           max_bytes: 10_000,
+           output: :truncate
+         ) do
+      {:ok, %{code: code, stdout: out, stderr: err}} ->
+        {code, output(out, err), failure_line(out, err)}
 
-    task =
-      Task.async(fn ->
-        try do
-          argv
-          |> Exile.stream(stderr: :consume, ignore_epipe: true, env: env)
-          |> Enum.reduce({nil, "", ""}, fn
-            {:stdout, data}, {status, out, err} -> {status, cap(out, data), err}
-            {:stderr, data}, {status, out, err} -> {status, out, cap(err, data)}
-            {:exit, {:status, status}}, {_, out, err} -> {status, out, err}
-            {:exit, _}, {_, out, err} -> {1, out, err}
-          end)
-          |> then(fn {status, out, err} ->
-            {status, output(out, err), failure_line(out, err)}
-          end)
-        rescue
-          exception -> {:error, Exception.message(exception)}
-        end
-      end)
+      {:error, {:timed_out, _message}} ->
+        {:timeout, nil}
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
-      _ -> {:timeout, nil}
+      {:error, {_reason, message}} ->
+        {:error, message}
     end
   end
 
@@ -723,13 +955,6 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp cap(text, _data) when byte_size(text) >= 10_000, do: text
-
-  defp cap(text, data) do
-    text = text <> IO.iodata_to_binary(data)
-    binary_part(text, 0, min(byte_size(text), 10_000))
-  end
-
   defp output(out, err) do
     [err, out]
     |> Enum.map(&String.replace_invalid/1)
@@ -779,14 +1004,25 @@ defmodule HalC2.ProviderUpdates do
     finished =
       if status in ["succeeded", "failed", "unchanged"], do: HalC2.Orchestration.Entities.now()
 
-    HalC2.PersistentTerm.put({__MODULE__, instance, :state}, %{
+    # `:owner` is the update's process, and `:until` when it is no longer waited for
+    # (`await/1`): neither is sent to clients (`put_state/1`).
+    until = System.monotonic_time(:millisecond) + (@update_minutes + 5) * minute()
+
+    state = %{
+      :owner => self(),
+      :until => until,
       "status" => status,
       "startedAt" => started,
       "finishedAt" => finished,
       "message" => message,
       "output" => output
-    })
+    }
 
+    key = {__MODULE__, instance, :state}
+    writing(instance, fn -> HalC2.PersistentTerm.put(key, state) end)
+
+    receipt = %{instance: instance, status: status}
+    :telemetry.execute([:hal_c2, :provider_updates, :state], %{}, receipt)
     HalC2.Settings.notify_providers()
   end
 
@@ -830,7 +1066,7 @@ defmodule HalC2.ProviderUpdates do
     real = real_path(path)
 
     cond do
-      not File.exists?(real) ->
+      not File.exists?(real) or by_hand?(path) ->
         nil
 
       String.contains?(real, "/Caskroom/") ->
@@ -866,6 +1102,10 @@ defmodule HalC2.ProviderUpdates do
       # configured under (`mise_named/3` finds it).
       @mise_tools[driver] != nil and mise?(path, real) ->
         ["mise", "upgrade", @mise_tools[driver]]
+
+      # After mise and Volta, whose own program may live there while what it installs does not.
+      by_hand?(path) ->
+        nil
 
       # A global package manager that put the package where it lives owns it.
       package != nil and String.contains?(real, "/.vite-plus/") ->

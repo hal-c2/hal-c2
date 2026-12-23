@@ -50,13 +50,13 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       end
     end
 
-    Map.put(context, :long_branches, [branch.("b"), branch.("c")])
+    Map.put(context, :branches_to_make, [{nil, branch.("b")}, {nil, branch.("c")}])
   end
 
   step "a worktree is created for each with no path given", context do
     {worktrees, context} =
-      Enum.map_reduce(context.long_branches, context, fn branch, context ->
-        context = create_worktree(context, branch)
+      Enum.map_reduce(context.branches_to_make, context, fn {title, branch}, context ->
+        context = create_worktree(context, branch, title)
         {context.worktree, context}
       end)
 
@@ -82,6 +82,34 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     for %{path: path, branch: branch} <- context.worktrees,
         do: assert(World.git!(path, ~w(branch --show-current)) == branch)
 
+    context
+  end
+
+  # A repository other than the scenario's project is made at the folder it is named by.
+  # Folder names are compared whatever their case on every system, as macOS does.
+  step ~r/^the branch "(?<first>[^"]+)" of "(?<project>[^"]+)"(?: on macOS)? and the branch "(?<second>[^"]+)" of "(?<other>[^"]+)"(?: on macOS)?$/,
+       %{args: [first, project, second, other]} = context do
+    context =
+      for "~/" <> _ = folder <- [project, other], reduce: context do
+        context ->
+          root = Mc.Host.path(context, folder)
+          File.mkdir_p!(Path.dirname(root))
+          File.cp_r!(World.git_repo(context, "app"), root)
+          id = String.replace(folder, ["~/", "/"], "-") |> String.trim("-")
+          World.create_project(context, folder, %{"projectId" => id, "workspaceRoot" => root})
+      end
+
+    Map.put(context, :branches_to_make, [{project, first}, {other, second}])
+  end
+
+  step "the two worktrees are made in different folders", context do
+    for %{path: path, root: root, branch: branch} <- context.worktrees do
+      assert path in World.worktrees(root)
+      assert World.git!(path, ~w(branch --show-current)) == branch
+    end
+
+    [first, second] = Enum.map(context.worktrees, &String.downcase(&1.path))
+    refute first == second
     context
   end
 
@@ -519,6 +547,174 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # A checkout filter that writes 100 KB for each of twenty files, and a post-checkout
+  # hook that writes 1.2 MB more and ends in a line of its own.
+  step "a repository has a git hook or checkout filter that emits more than 1 MiB of output",
+       context do
+    root = World.project(context).root
+    noise = "head -c 100000 /dev/zero | tr '\\0' x >&2; echo >&2; cat"
+    World.git!(root, ["config", "filter.noisy.smudge", noise])
+    World.git!(root, ["config", "filter.noisy.clean", "cat"])
+
+    files =
+      Map.new(1..20, &{"file-#{&1}.noisy", "#{&1}\n"})
+      |> Map.put(".gitattributes", "*.noisy filter=noisy\n")
+
+    World.commit!(root, files, "Noisy files")
+    hook = Path.join(root, ".git/hooks/post-checkout")
+
+    File.write!(hook, """
+    #!/bin/sh
+    i=0
+    while [ $i -lt 12 ]; do head -c 100000 /dev/zero | tr '\\0' x >&2; echo >&2; i=$((i + 1)); done
+    echo "the hook is done"
+    """)
+
+    File.chmod!(hook, 0o755)
+    Map.put(context, :noisy_files, files)
+  end
+
+  step "the MC creates a new worktree", context do
+    context = launch(context, "list the files")
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"), 30_000)
+    Map.put(context, :settled, snapshot)
+  end
+
+  # The setup keeps none of git's output, so the cut is seen on the same git run by itself.
+  step "the command streams progress lines and truncates buffered output instead of failing with a buffer-limit error",
+       context do
+    assert context.settled["phase"] == "done", inspect(context.settled)
+
+    shares =
+      for snapshot <- context.setup_snapshots,
+          %{"id" => "checkout", "status" => "running", "percent" => share} when share != nil <-
+            snapshot["stages"],
+          uniq: true,
+          do: share
+
+    assert length(shares) >= 2, inspect(shares)
+    assert shares == Enum.sort(shares)
+
+    path = Path.join(Mc.tmp_dir(context.mc, "noisy"), "wt")
+    add = ["worktree", "add", "-b", "noisy", path, "main"]
+    max = 1024 * 1024
+    test = self()
+
+    assert {:ok, %{status: 0, err: err}} =
+             HalC2.Git.run(World.project(context).root, add,
+               max_bytes: max,
+               on_stderr: &send(test, {:streamed, byte_size(&1)})
+             )
+
+    assert streamed() > 3 * max
+    assert byte_size(err) <= max
+    assert String.ends_with?(err, "the hook is done\n")
+    context
+  end
+
+  step "the worktree is created cleanly", context do
+    %{"worktreePath" => path, "branch" => branch} = context.settled
+    assert path in World.worktrees(World.project(context).root)
+    assert World.git!(path, ~w(branch --show-current)) == branch
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    for {name, text} <- context.noisy_files, do: assert(File.read!(Path.join(path, name)) == text)
+    context
+  end
+
+  # The remote answers after a second, past the short limit the MC gives its quick gits,
+  # cut to less than that here. The limit the fetch itself gets is read off its run.
+  step "creating a worktree needs to fetch its remote base branch over a slow network",
+       context do
+    root = World.project(context).root
+    origin = World.git_remote(context, root)
+    git = Path.join(Mc.tmp_dir(context.mc, "git"), "git-slow")
+
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in *" fetch "*) sleep 1;; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+    World.put_app_env(:vcs_status_limits, timeout: 500)
+
+    context
+    |> Map.put(:strategy, %{"startFromOrigin" => true})
+    |> Map.put(:origin_head, ahead(context, origin, "main"))
+  end
+
+  step "the fetch takes longer than a minute but finishes within five minutes", context do
+    World.worktree_services()
+    run = {HalC2.Git, :run_git, 3}
+    1 = :erlang.trace_pattern(run, true, [:local])
+    ExUnit.Callbacks.on_exit(fn -> :erlang.trace_pattern(run, false, [:local]) end)
+    :erlang.trace(Process.whereis(HalC2.WorktreeSetup), true, [:call, :set_on_spawn])
+    launch(context, "list the files")
+  end
+
+  step "the base-branch fetch completes and the worktree is created instead of timing out prematurely",
+       context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "done", inspect(snapshot)
+    assert World.setup_stage(snapshot, "fetch") == "done"
+    assert World.git!(snapshot["worktreePath"], ~w(rev-parse HEAD)) == context.origin_head
+
+    assert_received {:trace, _, :call, {HalC2.Git, :run_git, [_, ["fetch" | _], opts]}}
+    assert Keyword.get(opts, :timeout, :infinity) >= 300_000, inspect(opts)
+    context
+  end
+
+  # Each git ignores the stop signal and leaves a program running that does too and holds
+  # git's output open, so something of all eight is still there after the limit.
+  step "eight git commands on {string} ignore being stopped after their time limit",
+       %{args: [title]} = context do
+    root = World.project(context, title).root
+    dir = Mc.tmp_dir(context.mc, "stuck")
+    git = Path.join(dir, "git-stuck")
+
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in
+      *" --batch-check=stuck "*)
+        trap '' TERM INT HUP
+        sleep 600 &
+        echo $! > #{sh(dir)}/$!.pid
+        while :; do wait; done;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for pid <- stuck_pids(dir), do: System.cmd("kill", ["-KILL", pid], stderr_to_stdout: true)
+    end)
+
+    1..8
+    |> Enum.map(fn _ ->
+      Task.async(fn ->
+        HalC2.Git.run(root, ~w(cat-file --batch-check=stuck), timeout: 2_000)
+      end)
+    end)
+    |> Task.await_many(30_000)
+    |> Enum.each(&assert({:error, "git cat-file timed out after 2000 ms"} = &1))
+
+    Map.put(context, :stuck, dir)
+  end
+
+  step "the worktree is set up without waiting for the stuck commands", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "done", inspect(snapshot)
+    assert snapshot["worktreePath"] in World.worktrees(World.project(context).root)
+
+    pids = stuck_pids(context.stuck)
+    assert length(pids) == 8
+    for pid <- pids, do: assert({_, 0} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
+    context
+  end
+
   step "git hangs on {string} once its new worktree is made", context do
     git = Path.join(Mc.tmp_dir(context.mc, "git"), "git-hangs")
 
@@ -691,6 +887,53 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     root = World.project(context).root
     assert World.git!(root, ["branch", "--list", context.retry_branch]) != ""
     assert File.dir?(context.taken_folder)
+    context
+  end
+
+  # --- the user's locale ---------------------------------------------------------------------
+
+  step "{string} has a post-checkout hook that fails unless the locale is UTF-8",
+       %{args: [title]} = context do
+    ran = Path.join(Mc.tmp_dir(context.mc, "locale"), "charmap")
+    hook = Path.join(World.project(context, title).root, ".git/hooks/post-checkout")
+
+    File.write!(hook, """
+    #!/bin/sh
+    charmap=$(locale charmap)
+    echo "$charmap" > #{sh(ran)}
+    [ "$charmap" = UTF-8 ] || { echo "this hook needs UTF-8, not $charmap" >&2; exit 1; }
+    """)
+
+    File.chmod!(hook, 0o755)
+    Map.put(context, :hook_charmap, ran)
+  end
+
+  # A locale of a language when the machine has one, and a language that is not English:
+  # git must still word its errors in English for the MC.
+  step "the user's locale is UTF-8", context do
+    {listed, 0} = System.cmd("locale", ["-a"])
+    utf8 = listed |> String.split("\n", trim: true) |> Enum.filter(&(&1 =~ ~r/utf-?8$/i))
+    locale = Enum.find(utf8, hd(utf8), &(not String.starts_with?(&1, "C.")))
+    for name <- ~w(LC_ALL LC_CTYPE), do: World.put_env(name, "")
+    World.put_env("LANG", locale)
+    World.put_env("LANGUAGE", "de")
+    context
+  end
+
+  step "the hook passes and the worktree is ready", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "done", inspect(snapshot)
+    assert snapshot["worktreePath"] in World.worktrees(World.project(context).root)
+    assert File.read!(context.hook_charmap) == "UTF-8\n"
+    context
+  end
+
+  step "an existing branch of the same name is still reported as already existing", context do
+    World.git!(World.project(context).root, ~w(branch feature/tax))
+    context = context |> Map.put(:strategy, %{"branch" => "feature/tax"}) |> launch("list them")
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "failed", inspect(snapshot)
+    assert snapshot["error"] =~ "a branch named 'feature/tax' already exists", snapshot["error"]
     context
   end
 
@@ -965,6 +1208,29 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     |> Map.put(:expected_tail, [String.duplicate("x", 400)])
   end
 
+  # DEC's and xterm's cursor save and restore, a curly underline in a colour of its own
+  # (colon parameters), a private parameter, and a sequence with an intermediate byte.
+  step "a setup script uses cursor save and restore and curly underline formatting", context do
+    command =
+      ~S"printf '\0337step 1 of 2\0338\033[s\033[u\n\033[4:3m\033[58:2::255:0:0mstep 2 of 2\033[59m\033[4:0m\n\033[>4;2m\033#8done\n'"
+
+    context
+    |> put_setup("shop", command, false)
+    |> Map.put(:expected_tail, ["step 1 of 2", "step 2 of 2", "done"])
+    |> launch("list the files")
+  end
+
+  step "the user reads its output", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "done", inspect(snapshot)
+    Map.put(context, :read_tail, tail(snapshot))
+  end
+
+  step "only the progress text appears without stray digits or formatting codes", context do
+    assert context.read_tail == context.expected_tail
+    context
+  end
+
   step "the setup script stage shows the same text without the colors and movement", context do
     shows_expected_tail(context)
   end
@@ -1080,6 +1346,58 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
   step "a background setup script that writes a file", context do
     put_setup(context, nil, "echo ran > setup-ran.txt", true)
+  end
+
+  # A real Bash whose Enter key starts another line of the command, as multiline editors
+  # have it: a script typed into it would sit in the editor and never run. Its startup
+  # file gives the script a name to print, so the output says the editor's Bash ran it.
+  step "the worktree uses Bash with a multiline command editor enabled", context do
+    bash = System.find_executable("bash") || flunk("Bash is not installed here")
+    dir = Mc.tmp_dir(context.mc, "bash")
+    rc = Path.join(dir, "bashrc")
+    shell = Path.join(dir, "bash")
+
+    File.write!(rc, ~S"""
+    set -o emacs
+    bind '"\C-m": "\C-v\C-j"' 2> /dev/null
+    editor=multiline
+    """)
+
+    File.write!(shell, "#!/bin/sh\nexec #{sh(bash)} --rcfile #{sh(rc)} \"$@\"\n")
+    File.chmod!(shell, 0o755)
+    World.put_env("SHELL", shell)
+    context
+  end
+
+  step "its multiline setup script succeeds", context do
+    script = """
+    for part in deps assets
+    do
+      echo "installing $part"
+    done
+    echo "$editor ${BASH_VERSION:+bash}"
+    """
+
+    context
+    |> put_setup(nil, script, false)
+    |> Map.put(:expected_tail, ["installing deps", "installing assets", "multiline bash"])
+    |> launch("list the files")
+  end
+
+  step "setup reports success and the waiting agent starts", context do
+    context = shows_expected_tail(context)
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    script = Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+    assert %{"status" => "done", "detail" => "exited with 0"} = script
+
+    # The agent waited for the script, then its turn ran.
+    for shown <- context.setup_snapshots, World.setup_stage(shown, "setup-script") != "done" do
+      assert World.setup_stage(shown, "agent") == "pending"
+    end
+
+    assert World.setup_stage(snapshot, "agent") == "done"
+    assert await_run(context.setup_thread, "completed")
+    context
   end
 
   # `sh -i` reads `$ENV` as it starts. The terminal gives what it holds a moment to arrive.
@@ -1625,6 +1943,99 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # --- the watch of a removed worktree ----------------------------------------------------------
+
+  # Two worktrees, each shown by a thread: one is removed as on Linux and macOS, the other
+  # as on Windows. Each is watched on a socket of its own, as waiting for a call's reply
+  # drops the events before it.
+  step "a client is viewing a thread in a worktree whose git HEAD directory is being watched",
+       context do
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+
+    {watched, context} =
+      Enum.map_reduce(~w(watched/here watched/windows), context, fn branch, context ->
+        context = add_worktree(context, branch)
+        path = context.worktree.path
+
+        context =
+          context
+          |> World.create_thread(branch, nil, %{"worktreePath" => path, "branch" => branch})
+          |> World.watch_vcs(path, branch)
+
+        assert %{"isRepo" => true, "refName" => ^branch} = context.vcs.local
+        assert %{git_dir: git_dir, closed: false} = :sys.get_state(watcher(path))
+        assert World.git!(path, ~w(rev-parse --absolute-git-dir)) == git_dir
+        {%{worktree: context.worktree, vcs: context.vcs, git_dir: git_dir}, context}
+      end)
+
+    Map.put(context, :watched, watched)
+  end
+
+  step "that worktree is removed on Windows or another platform", context do
+    [here, windows] = context.watched
+    context = remove_worktree(%{context | worktree: here.worktree}, false)
+    assert {:ok, _} = context.reply
+    context = context |> windows_git(:leaves_links) |> Map.put(:worktree, windows.worktree)
+    context = remove_worktree(context, false)
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # Closed: the client is told there is no repository, nothing is timed or read any more,
+  # and what still asks the watch to look runs no git.
+  step "the HEAD watch checks whether its git directory still exists and closes once it is gone",
+       context do
+    ran = Path.join(Mc.tmp_dir(context.mc, "counted"), "ran")
+    git = ran <> "-git"
+    File.write!(git, "#!/bin/sh\necho \"$*\" >> #{sh(ran)}\nexec git \"$@\"\n")
+    File.chmod!(git, 0o755)
+
+    context =
+      for %{worktree: %{path: path}, vcs: vcs, git_dir: git_dir} <- context.watched,
+          reduce: context do
+        context ->
+          refute File.exists?(git_dir)
+          gone? = &match?(%{"_tag" => "localUpdated", "local" => %{"isRepo" => false}}, &1)
+          {_, context} = World.await_vcs(%{context | vcs: vcs}, gone?)
+          assert %{closed: true, timer: nil, reading: nil} = HalC2.Test.VcsWatch.settle_cwd(path)
+          context
+      end
+
+    before = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    for %{worktree: %{path: path}} <- context.watched do
+      send(watcher(path), :fetch)
+      :ok = HalC2.Vcs.Watch.switched(path)
+      assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watcher(path))
+    end
+
+    refute File.exists?(ran)
+    Application.put_env(:hal_c2, :git_command, before)
+    context
+  end
+
+  # Made again with git, so nothing but the subscription tells the watch.
+  step "recreating a worktree at the same path starts a fresh watch on the next subscription",
+       context do
+    for %{worktree: %{path: path, root: root, branch: branch}, vcs: vcs} <- context.watched,
+        reduce: context do
+      context ->
+        World.git!(root, ["worktree", "add", "-q", "-b", branch <> "-again", path, "main"])
+        assert %{closed: true} = :sys.get_state(watcher(path))
+        context = World.watch_vcs(context, path, "second")
+        fresh = branch <> "-again"
+        assert %{"isRepo" => true, "refName" => ^fresh} = context.vcs.local
+        assert %{closed: false, timer: {_, _}} = :sys.get_state(watcher(path))
+
+        # The client that was there all along hears of it too.
+        back? = &match?(%{"_tag" => "localUpdated", "local" => %{"refName" => ^fresh}}, &1)
+        {_, context} = World.await_vcs(%{context | vcs: vcs}, back?)
+        context
+    end
+  end
+
   # --- removing worktrees on Windows ---------------------------------------------------------
 
   # A later Git for Windows (2.54 on) skips a worktree's junctions: the removal succeeds
@@ -2006,6 +2417,62 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     Map.put(context, :many_threads, ids)
   end
 
+  # Each writer model waits, once asked, until it is told the name to answer with, so the
+  # names come only when all the worktrees are made and all at once.
+  step "three new worktrees in one repository start together", context do
+    context = Shared.answering_writer(context)
+    answer = Application.get_env(:hal_c2, :text_claude_command)
+    dir = Mc.tmp_dir(context.mc, "held-writer")
+    writer = Path.join(dir, "writer")
+
+    for n <- 1..3,
+        pipe <- ~w(asked name),
+        do: {_, 0} = System.cmd("mkfifo", ["#{dir}/#{pipe}-#{n}"])
+
+    File.write!(writer, """
+    #!/bin/sh
+    dir=#{sh(dir)}
+    n=1
+    while ! mkdir "$dir/writer-$n" 2>/dev/null; do n=$((n + 1)); [ $n -le 3 ] || exit 1; done
+    echo asked > "$dir/asked-$n"
+    read -r name < "$dir/name-$n"
+    FAKE_TEXT_ANSWER="{\\"branch\\": \\"$name\\"}" exec #{sh(answer)} "$@"
+    """)
+
+    File.chmod!(writer, 0o755)
+    World.put_app_env(:text_claude_command, writer)
+
+    {threads, context} =
+      Enum.map_reduce(1..3, context, fn n, context ->
+        context = launch(context, "Add search #{n}")
+        {context.setup_thread, context}
+      end)
+
+    Map.merge(context, %{named_threads: threads, held_writer: dir})
+  end
+
+  step "all three generate the available name {string}", %{args: [name]} = context do
+    root = World.project(context).root
+    assert World.git!(root, ["branch", "--list", name <> "*"]) == ""
+    for n <- 1..3, do: assert(Fifo.read!("#{context.held_writer}/asked-#{n}") == "asked\n")
+    for n <- 1..3, do: File.write!("#{context.held_writer}/name-#{n}", name <> "\n")
+    context
+  end
+
+  step "the branches become {string}, {string} and {string} in some order",
+       %{args: names} = context do
+    threads =
+      for id <- context.named_threads,
+          do: await_thread(id, &(&1["branch"] != nil and not (&1["branch"] =~ ~r{^hal-c2/})))
+
+    assert threads |> Enum.map(& &1["branch"]) |> Enum.sort() == Enum.sort(names)
+
+    for %{"worktreePath" => path, "branch" => branch} <- threads,
+        do: assert(World.git!(path, ~w(branch --show-current)) == branch)
+
+    context
+  end
+
   step "each thread has its own worktree on its own branch", context do
     root = World.project(context).root
 
@@ -2139,6 +2606,40 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       end
 
     put_in(context.lost[:start], start)
+  end
+
+  # The branch's own commit is only on the remote, and the project's checkout has moved on.
+  step "a thread's worktree and branch are gone and its only remote is {string}",
+       %{args: [remote]} = context do
+    context = worked_in_worktree(context, "Recover the cart", "feature/cart")
+    %{path: path, root: root, branch: branch} = context.lost
+    World.git_remote(context, root, remote)
+    World.git!(path, ["push", "-q", remote, branch])
+    File.rm_rf!(path)
+    World.git!(root, ~w(worktree prune))
+    World.git!(root, ["branch", "-D", branch])
+    World.git!(root, ~w(switch -q -c develop))
+    World.commit!(root, %{"develop.txt" => "develop\n"}, "develop")
+    assert World.git!(root, ~w(remote)) == remote
+    context
+  end
+
+  # A message to its thread makes a deleted worktree again.
+  step "the user restores the worktree", context do
+    context = send_next(context, "carry on")
+    World.await_latest_run(context, context.thread, "completed", 15_000)
+    context
+  end
+
+  step "the branch starts at its pushed tip on {string}", %{args: [remote]} = context do
+    %{path: path, root: root, branch: branch} = context.lost
+    assert World.git!(path, ~w(branch --show-current)) == branch
+    tip = World.git!(root, ["ls-remote", remote, "refs/heads/#{branch}"])
+    assert [sha, _ref] = String.split(tip)
+    assert World.git!(path, ~w(rev-parse HEAD)) == sha
+    assert File.read!(Path.join(path, "cart.txt")) == "cart\n"
+    assert World.git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "#{remote}/#{branch}"
+    context
   end
 
   # Git still lists the worktree (its folder is gone), and the project's own checkout
@@ -2451,6 +2952,19 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.git!(clone, ~w(rev-parse HEAD))
   end
 
+  # The programs `git-stuck` left running.
+  defp stuck_pids(dir),
+    do: for(file <- Path.wildcard(Path.join(dir, "*.pid")), do: Path.basename(file, ".pid"))
+
+  # The bytes `{:streamed, bytes}` messages have told of so far.
+  defp streamed do
+    receive do
+      {:streamed, bytes} -> bytes + streamed()
+    after
+      0 -> 0
+    end
+  end
+
   # Takes `ref`'s lock in the repository at `root`, as a git command updating it does.
   defp hold_ref(root, ref) do
     git_dir = World.git!(root, ~w(rev-parse --path-format=absolute --git-common-dir))
@@ -2474,8 +2988,9 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.launch_in_worktree(context, nil, text, strategy)
   end
 
-  defp create_worktree(context, branch) do
-    root = World.project(context).root
+  # `title` names the project when the scenario has more than one.
+  defp create_worktree(context, branch, title \\ nil) do
+    root = World.project(context, title).root
 
     {reply, context} =
       World.call(context, "vcs.createWorktree", %{
@@ -2549,6 +3064,12 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
   defp assert_outside_kept(context) do
     assert File.read!(Path.join(context.outside, "index.js")) == "module.exports = 1\n"
     context
+  end
+
+  # The status watch of the checkout at `path`.
+  defp watcher(path) do
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+    pid
   end
 
   defp remove_worktree(context, force) do

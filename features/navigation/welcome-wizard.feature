@@ -29,7 +29,8 @@
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
-  computers, checking agents and importing projects. Existing workspaces skip it.
+  computers, checking agents, importing projects and choosing how the app looks. Existing
+  workspaces skip it.
 
   Rule: When the wizard appears
 
@@ -232,7 +233,7 @@ Feature: Welcome wizard
       Given a saved computer "laptop" that is switched off
       Then "laptop" is not selected
 
-    @backlog @desktop
+    @desktop
     Scenario: Continuing needs at least one computer
       Given no computer is selected
       Then the user cannot continue
@@ -250,7 +251,7 @@ Feature: Welcome wizard
       When another computer connects
       Then "laptop" is still not selected
 
-    @backlog @desktop
+    @desktop
     Scenario: Each computer says whether it is connected or still connecting
       Given a connected computer "studio" and a computer "laptop" that is still connecting
       Then "studio" reads "Connected"
@@ -300,7 +301,7 @@ Feature: Welcome wizard
       Then the computer is paired once
       And the field cannot be edited while pairing
 
-    @backlog @desktop
+    @desktop
     Scenario: An empty pairing link cannot be submitted
       Given the pairing link field is empty
       Then the user cannot pair
@@ -435,7 +436,7 @@ Feature: Welcome wizard
       Then Claude Code's terminal replaces the Codex one
       And the button for the agent whose terminal is open is unavailable
 
-    @backlog @desktop
+    @desktop
     Scenario: Setup cannot start before the computer's configuration is known
       Given "studio" has connected but its configuration has not arrived
       Then the agents on "studio" cannot be installed or signed in yet
@@ -514,7 +515,7 @@ Feature: Welcome wizard
         | Select none | no project is selected          |
 
     # Upstream #14584: "Choose your projects" read as projects HAL-C2 already had.
-    @backlog @desktop
+    @desktop
     Scenario: The projects step names where it imports from
       When the user reaches the wizard's projects step
       Then it is titled "Import your projects"
@@ -607,7 +608,7 @@ Feature: Welcome wizard
       When the user imports a project
       Then the user is told "Could not import thread history."
 
-    @backlog @desktop
+    @desktop
     Scenario: The wizard says it is looking while the projects are scanned
       Given the first computer has not answered the project scan
       Then the wizard says "Looking for projects from Claude Code and Codex…"
@@ -651,24 +652,24 @@ Feature: Welcome wizard
       When the wizard lists projects
       Then its busy recent folders are selected by default like repositories
 
-    @backlog @desktop
+    @desktop
     Scenario: The wizard counts the selected projects
       Given 5 projects are offered and 2 are selected
       Then the wizard shows "2 of 5 selected"
       And the import action reads "Import 2 projects"
 
-    @backlog @desktop
+    @desktop
     Scenario: Importing a single project reads in the singular
       Given exactly 1 project is selected
       Then the import action reads "Import 1 project"
 
-    @backlog @desktop
+    @desktop
     Scenario: Nothing can be imported with nothing selected
       Given no project is selected
       Then the import action is unavailable
       And the user can still choose "Do not import projects"
 
-    @backlog @desktop
+    @desktop
     Scenario: Select all and Select none are unavailable when they would change nothing
       Given every project is selected
       Then "Select all" is unavailable
@@ -766,11 +767,54 @@ Feature: Welcome wizard
       Then the repository's main checkout is offered as a project to import
       And HAL-C2's own managed worktrees remain excluded
 
+  Rule: Make it yours
+
+    # The last step, once there is something to look at: the wizard itself
+    # changes as the user chooses.
+    @desktop
+    Scenario: Setup ends with how the app looks
+      When the user continues without importing projects
+      Then it is titled "Make it yours"
+      And the user can choose a color scheme, a theme and a layout
+      And the wizard says where to find them later
+
+    @desktop
+    Scenario: What is chosen shows at once and is kept when setup ends
+      Given the user is on the last step
+      When the user chooses the dark scheme and the "Minimal" layout there
+      Then the wizard is dark and the "Minimal" layout is being tried
+      When the user starts using HAL-C2
+      Then the app opens
+      And the dark scheme and the "Minimal" layout are kept
+
+    @desktop
+    Scenario: The last step is passed in one press
+      Given the user is on the last step
+      When the user starts using HAL-C2
+      Then the app opens
+      And the look and the layout are as they were
+
+    @desktop
+    Scenario: After an import the last step still leads to the imported project
+      Given the user imported a project
+      Then it is titled "Make it yours"
+      When the user starts using HAL-C2
+      Then the app opens in the imported project
+
+    # The phone has one layout and no wizard: it opens on pairing. Its themes
+    # and scheme are in Settings › Appearance.
+    @backlog @mobile
+    Scenario: A new phone offers its look once it is paired
+      Given the phone was just paired for the first time
+      When the app opens
+      Then the user can choose a color scheme and a theme, or pass over them in one press
+
   Rule: Moving through the wizard
 
     @desktop
     Scenario: The user can skip configuring agents and importing projects
       When the user continues without importing projects
+      And the user starts using HAL-C2
       Then the app opens
 
     @desktop
@@ -778,6 +822,31 @@ Feature: Welcome wizard
       Given the user is on the import step
       When the user returns to the connect step from the progress bar
       Then the connect step is shown with the earlier choices
+
+    # A step taller than the window scrolls, and its actions stay under it
+    # (hal-c2#568). 640 by 400 is the smallest window there is.
+    @desktop
+    Scenario Outline: A step's actions stay in reach in a small window
+      Given the import step is open in a window <width> by <height>, with the interface text at <size>
+      Then the step's title and its actions are all inside the window
+      And the projects scroll between them to the last one
+      And the user can start the import
+
+      Examples:
+        | width | height | size |
+        | 640   | 400    | 16   |
+        | 640   | 480    | 32   |
+
+    @desktop
+    Scenario Outline: The wizard says why it cannot go on
+      Given <situation>
+      Then the wizard gives the reason "<reason>"
+
+      Examples:
+        | situation                               | reason                                                         |
+        | no computer is selected                 | Choose at least one computer.                                  |
+        | a selected computer is still connecting | Waiting for laptop to connect. Uncheck it to go on without it. |
+        | no project is selected                  | Choose at least one project to import.                         |
 
     @desktop
     Scenario: Navigation pauses while an import runs
@@ -791,7 +860,7 @@ Feature: Welcome wizard
       Then the wizard stays open
       And it has no close action
 
-    @backlog @desktop
+    @desktop
     Scenario: The progress bar only goes back
       Given the user is on the agents step
       Then the connect step can be chosen from the progress bar

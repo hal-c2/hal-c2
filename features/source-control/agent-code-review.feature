@@ -8,6 +8,7 @@
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
 #   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
+#   https://github.com/hal-c2/hal-c2/issues/3756 (a review whose turn ended around a restart settles by how it ended)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (who opened a pull request, commented on it, labeled it and asked for its review, and their standing in the repository)
@@ -504,6 +505,24 @@ Feature: Agent code review
       And no review sandbox was made
       And no checkout of #12 is left
       And the approval of #12 is taken back
+
+    @mc
+    Scenario: A pull request force-pushed after the user approved it is not checked out at the new commit
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 is force-pushed before "code-review" lists it
+      When the user approves #12 at its head commit
+      Then the review of #12 is failed as the host does not serve the approved commit
+      And no review sandbox was made
+      And no checkout of #12 is left
+      When the host lists the head #12 was force-pushed to
+      And "code-review" looks at "acme/api" again
+      Then the approval of #12 is taken back
+      And the review of #12 is still the failed one
+      When the user asks to review #12 again
+      Then the user is told "Approve it on the Reviews page"
+      And no review sandbox was made
 
     @mc
     Scenario: An approval stands when the host leaves the pull request's head ref behind the approved commit
@@ -1545,6 +1564,23 @@ Feature: Agent code review
       Then a new review of #12 starts
       And what the first review's agent reports of #12 is refused
       And the new review of #12 takes what its own agent found
+
+    # #3756: a turn that ended while the plugin was away ended all the same, so its review
+    # settles as if the plugin had heard it.
+    @mc
+    Scenario: A review whose agent fails while the plugin is away shows why, and is not run again
+      Given a review of #12 is running
+      When the agent's turn fails with "Your account is suspended." while "code-review" is away
+      Then the review of #12 is failed saying "Your account is suspended."
+      When the plugin looks at the pull requests again
+      Then no new review of #12 starts
+
+    @mc
+    Scenario: A review its agent's usage limit stops while the plugin is away waits for the reset
+      Given a review of #12 is running
+      When the agent's turn ends because its usage limit is reached while "code-review" is away
+      Then the review of #12 waits in the queue
+      And "code-review" says reviews are paused until the limit resets
 
     @mc
     Scenario: Saving the settings leaves a review under way running

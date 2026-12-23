@@ -70,7 +70,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def driver, do: "codex"
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
@@ -467,8 +467,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # A turn that needs a new app-server while an update replaces Codex is not taken; the
+  # caller waits and sends it again (`HalC2.ProviderUpdates.running?/1`).
   @impl true
-  def handle_call({:start_turn, turn}, _from, state) do
+  def handle_call({:start_turn, turn}, from, state) do
+    if HalC2.ProviderUpdates.running?("codex") and not keeps_conn?(state, turn),
+      do: {:reply, :provider_updating, state},
+      else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, turn}, _from, state) do
     # A thread saved under an older model name runs on the model it names today.
     turn = %{turn | model: HalC2.Codex.Provider.current_slug(turn.model)}
     turn = HalC2.OpenShell.Review.in_sandbox(turn)
@@ -2017,9 +2025,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   # each client version its own models, so an old app-server refuses models the
   # picker, read from the new Codex, offers.
   defp connect(state, %{ids: ids} = turn) do
-    if state.conn_instance == Entities.instance(ids) and current_binary?(state) do
+    if keeps_conn?(state, turn) do
       {:ok, state}
     else
+      if state.conn_instance == Entities.instance(ids), do: log_replaced(state)
+
       # Pending requests are a turn's: every request handler needs a running
       # turn and `end_turn/3` cancels and clears them, so none is live here.
       # Settle any that somehow remain anyway — their rpc ids belong to the
@@ -2040,33 +2050,30 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Whether `turn` runs on the open app-server (`connect/2`).
+  defp keeps_conn?(%{conn: conn} = state, %{ids: ids}) when conn != nil,
+    do: state.conn_instance == Entities.instance(ids) and current_binary?(state)
+
+  defp keeps_conn?(_state, _turn), do: false
+
   # A sandboxed review's app-server runs the sandbox's Codex, never this machine's.
   # One adopted from an earlier MC (`:unknown`) is checked like any other.
   defp current_binary?(%{sandboxed: true}), do: true
 
-  defp current_binary?(state) do
-    instance = state.conn_instance
+  defp current_binary?(state),
+    do: installed(state) in [nil, Map.get(state, :conn_binary, :unknown)]
 
-    current =
+  defp installed(%{conn_instance: instance}),
+    do:
       HalC2.Codex.Installation.fingerprint(
         instance,
         HalC2.Codex.Installation.command(instance)
       )
 
-    case Map.get(state, :conn_binary, :unknown) do
-      ^current ->
-        true
-
-      _ when current == nil ->
-        true
-
-      started ->
-        Logger.info(
-          "codex app-server restarts: started from #{inspect(started)}, now #{inspect(current)}"
-        )
-
-        false
-    end
+  defp log_replaced(state) do
+    started = inspect(Map.get(state, :conn_binary, :unknown))
+    now = inspect(installed(state))
+    Logger.info("codex app-server restarts: started from #{started}, now #{now}")
   end
 
   defp duration(ms) when ms < 1000, do: "#{ms} ms"

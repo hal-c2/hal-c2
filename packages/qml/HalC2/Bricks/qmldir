@@ -91,6 +91,9 @@ SettingsBreadcrumb 1.0 SettingsBreadcrumb.qml
 SettingsControls 1.0 SettingsControls.qml
 GeneralSettings 1.0 GeneralSettings.qml
 AppearanceSettings 1.0 AppearanceSettings.qml
+LayoutPicker 1.0 LayoutPicker.qml
+LayoutPicture 1.0 LayoutPicture.qml
+ThemePicture 1.0 ThemePicture.qml
 TurnRequests 1.0 TurnRequests.qml
 ProjectRemovalDialog 1.0 ProjectRemovalDialog.qml
 ProjectRenameDialog 1.0 ProjectRenameDialog.qml

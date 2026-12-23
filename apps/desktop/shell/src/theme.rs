@@ -212,6 +212,15 @@ pub fn drawn_color(engine: &Engine, role: &str) -> Option<Color> {
     color
 }
 
+/// A role's colour as the bricks would draw it were `colors` the theme.
+pub(crate) fn palette_color(
+    colors: &serde_json::Map<String, Json>,
+    light: bool,
+    role: &str,
+) -> Option<Color> {
+    roles::resolve(&serde_json::Map::new(), colors, light, role)
+}
+
 /// Whether theme.json is loaded (`Theme.loaded`).
 pub fn file_loaded(engine: &Engine) -> bool {
     ThemeState::of(engine).file.borrow().loaded

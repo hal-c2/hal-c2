@@ -4916,6 +4916,18 @@
               "notify": "resolvedIdChanged"
             },
             {
+              "name": "chosen",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "chosenChanged"
+            },
+            {
               "name": "available",
               "type": "var",
               "kind": "value",
@@ -4928,7 +4940,7 @@
               "notify": "availableChanged"
             },
             {
-              "name": "standardSwatch",
+              "name": "standardPictures",
               "type": "var",
               "kind": "value",
               "list": false,
@@ -4937,7 +4949,7 @@
               "required": false,
               "constant": false,
               "group": false,
-              "notify": "standardSwatchChanged"
+              "notify": "standardPicturesChanged"
             },
             {
               "name": "roles",
