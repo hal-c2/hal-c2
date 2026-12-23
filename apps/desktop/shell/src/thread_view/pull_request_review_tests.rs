@@ -166,6 +166,40 @@ fn back_online_a_failed_read_is_read_again() {
     assert_eq!(asked(&mut review).len(), 5);
 }
 
+/// A host's rate limit refuses a refresh: what was read stays, with why.
+#[test]
+fn a_refresh_that_fails_keeps_what_was_read() {
+    let limited = "gitlab.com's API rate limit was reached; calls are paused until it resets at 10:00:45 UTC.";
+    let (mut review, first) = loaded();
+    review.answer(then_of(&first, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/x b/x\n"})));
+    review.take_effects();
+
+    review.reload();
+    let again = asked(&mut review);
+    assert_eq!((review.status(), review.code_status()), ("ready", "ready"));
+    for method in ["pullRequests.detail", "POST /api/pull-requests/diff"] {
+        review.answer(then_of(&again, method), Err(limited.into()));
+    }
+    assert_eq!((review.status(), review.message()), ("ready", limited));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", limited)
+    );
+    assert_eq!(review.detail()["title"], "Speed up");
+    assert!(review.take_effects().is_empty(), "the code stays");
+
+    // Back online it is read again, and what comes takes the reason away.
+    review.set_online(false);
+    review.set_online(true);
+    let last = asked(&mut review);
+    review.answer(then_of(&last, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&last, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/y b/y\n"})));
+    assert_eq!((review.message(), review.code_message()), ("", ""));
+}
+
 #[test]
 fn the_code_is_read_a_slice_at_a_time() {
     let (mut review, first) = loaded();
