@@ -297,8 +297,12 @@
     var r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, scrolled: r.top !== before.top || r.left !== before.left };
   }
+  // The disabled control `el` is or is in, which no user's click reaches. Not
+  // a fieldset: what it holds besides controls still takes clicks.
+  function disabledControl(el) { return el ? el.closest(":disabled:not(fieldset)") : null; }
   function armClick(el) {
     state.clicked = null;
+    state.aimedDisabled = null;
     if (state.clickListener) document.removeEventListener("click", state.clickListener, true);
     state.clickListener = function (e) {
       state.clicked = { trusted: e.isTrusted, hit: !el || el === e.target || el.contains(e.target) };
@@ -370,6 +374,7 @@
     clickTarget: function (a) {
       if (a.x !== undefined) {
         armClick(null);
+        state.aimedDisabled = disabledControl(document.elementFromPoint(a.x, a.y));
         return { x: a.x, y: a.y, scrolled: false };
       }
       var el = find(a, true);
@@ -381,14 +386,23 @@
     },
     clicked: function () { return state.clicked; },
     // What a user click would do, for a page that cannot take real input.
+    // Fails when it was aimed at a disabled control and no click arrived. A
+    // click that is missing for another reason (the press disabled the control,
+    // the page stopped it, the document is a new one) is not called disabled.
     clickScript: function (a) {
       var el = a.x !== undefined ? document.elementFromPoint(a.x, a.y) : state.target;
       if (!el) throw new Fail("missing");
+      // A script's click on a disabled control's label would reach its handlers.
+      var off = disabledControl(el);
+      el = off || el;
       var r = el.getBoundingClientRect(), x = a.x !== undefined ? a.x : r.left + r.width / 2, y = a.y !== undefined ? a.y : r.top + r.height / 2;
       mouse(el, "mousedown", x, y);
       if (el.focus) el.focus();
       mouse(el, "mouseup", x, y);
       if (el.click) el.click(); else mouse(el, "click", x, y);
+      if (off && off === state.aimedDisabled && !state.clicked) {
+        throw new Fail("error", "the element at (" + x + ", " + y + ") is disabled, so it took no click");
+      }
       return { x: x, y: y };
     },
     type: function (a) {

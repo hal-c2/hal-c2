@@ -9,8 +9,11 @@ use std::rc::Rc;
 use common::{Scene, compile, engine, read, shell, text};
 use hal_c2_shell::controllers::preview_automation;
 use hal_c2_shell::mc::Disconnected;
+use hal_c2_shell::preview_automation::script;
 use hal_c2_shell::thread_view::previews::ThreadPreviews;
+use ljos::App;
 use ljos::prelude::Value;
+use serde_json::{Value as Json, json};
 
 const MAIN: &str = r#"
 import QtQuick
@@ -98,4 +101,108 @@ Item {
     // All at once, so a failure shows what the cue read and what it logged.
     let seen = (kind, tabs, empty_id && tab_id, errors);
     assert_eq!(seen, ("object".to_owned(), 0.0, true, Vec::<String>::new()));
+}
+
+/// As much of a page as a click at a point needs: one button with a label
+/// in it, which the point is on. As in Chromium, a disabled control's
+/// `click()` sends no event, and its label's own reaches the button.
+const BUTTON_PAGE: &str = r#"
+function page(does) {
+    var listeners = [], ran = 0;
+    function deliver(target) {
+        if (does.stops) return;
+        listeners.slice().forEach(function (f) { f({ isTrusted: false, target: target }); });
+        ran++;
+    }
+    function element(tag, parent) {
+        return {
+            tagName: tag, disabled: false,
+            closest: function () { return this.disabled ? this : parent ? parent.closest() : null; },
+            contains: function (other) { return other === this; },
+            getBoundingClientRect: function () { return { left: 0, top: 0, width: 20, height: 40 }; },
+            dispatchEvent: function (e) {
+                if (e.type === "mousedown" && does.pressDisables) button.disabled = true;
+            },
+            focus: function () {},
+            click: function () { if (!this.disabled) deliver(this); }
+        };
+    }
+    var button = element("BUTTON", null), label = element("SPAN", button);
+    button.disabled = !!does.disabled;
+    return {
+        window: {},
+        document: {
+            elementFromPoint: function () { return does.onLabel ? label : button; },
+            addEventListener: function (_, f) { listeners.push(f); },
+            removeEventListener: function (_, f) {
+                listeners = listeners.filter(function (l) { return l !== f; });
+            }
+        },
+        MouseEvent: function (type) { this.type = type; },
+        ran: function () { return ran; }
+    };
+}
+"#;
+
+/// A click by script at (10, 20) on a [`BUTTON_PAGE`] that `does` what it
+/// says: the runtime's answer, and how often the button's handler ran.
+fn click_by_script(does: Json) -> (Json, u64) {
+    let at = json!({"x": 10, "y": 20});
+    let (aim, click) = (
+        script::call("clickTarget", &at),
+        script::call("clickScript", &at),
+    );
+    let source = format!(
+        r#"(function () {{
+{BUTTON_PAGE}
+var does = {does}, on = page(does);
+(function (window, document, MouseEvent) {{ return ({aim}); }})(on.window, on.document, on.MouseEvent);
+if (does.navigates) on = page({{ disabled: true }});
+var answer = (function (window, document, MouseEvent) {{ return ({click}); }})(on.window, on.document, on.MouseEvent);
+return JSON.stringify({{ answer: JSON.parse(answer), ran: on.ran() }});
+}})()"#
+    );
+    let engine = App::new("test").build_engine();
+    let said = engine
+        .eval_js(&source)
+        .expect("the runtime runs")
+        .to_js_string();
+    let mut said: Json = serde_json::from_str(&said).expect("the runtime answers JSON");
+    let ran = said["ran"].as_u64().expect("a count");
+    (said["answer"].take(), ran)
+}
+
+/// The agent was told it had clicked a disabled button (#3930), and a click
+/// on such a button's label ran its handler, as no user's click does.
+#[test]
+fn a_click_by_script_on_a_disabled_button_says_it_is_disabled() {
+    for on_label in [false, true] {
+        let (answer, ran) = click_by_script(json!({"disabled": true, "onLabel": on_label}));
+        assert_eq!(
+            answer,
+            json!({"ok": false, "kind": "error",
+                   "reason": "the element at (10, 20) is disabled, so it took no click"}),
+            "on its label: {on_label}"
+        );
+        assert_eq!(ran, 0, "on its label: {on_label}");
+    }
+}
+
+/// A click that arrives is one, and one that is missing though the button
+/// was not disabled when it was aimed at is not blamed on that.
+#[test]
+fn a_click_by_script_is_called_disabled_for_no_other_reason() {
+    for (does, ran) in [
+        (json!({}), 1),
+        (json!({"onLabel": true}), 1),
+        (json!({"stops": true}), 0),
+        (json!({"pressDisables": true}), 0),
+        (json!({"navigates": true}), 0),
+    ] {
+        assert_eq!(
+            click_by_script(does.clone()),
+            (json!({"ok": true, "value": {"x": 10, "y": 20}}), ran),
+            "{does}"
+        );
+    }
 }
