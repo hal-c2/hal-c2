@@ -3053,6 +3053,18 @@ Item {
             verify(onScreen.width >= 24 && onScreen.height >= 24, onScreen.width + " by " + onScreen.height);
         }
 
+        function test_a_person_in_an_office_drawn_small_keeps_clear_of_its_neighbours() {
+            plugin.publish([person("t", "Fix the parser", "working", "testing")]);
+            tryVerify(() => page.settled);
+            loader.height = 200;
+            tryVerify(() => page.game.pixelScale < 0.9, 1000, "the whole office is drawn below full size");
+            const hit = find("officePerson:t");
+            // 24 of the office's own pixels, not 24 on screen, which would
+            // reach over the people a tile away.
+            compare(hit.width, 24);
+            compare(hit.height, 24);
+        }
+
         function test_hovering_a_person_names_it_and_what_it_does() {
             plugin.publish([person("t", "Fix the parser", "working", "testing")]);
             runUntil(() => arrived(actor("t")));
