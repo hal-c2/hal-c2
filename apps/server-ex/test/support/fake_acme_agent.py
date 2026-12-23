@@ -533,7 +533,8 @@ for line in sys.stdin:
     elif method in ("session/new", "session/resume", "session/load") and not signed_in():
         send({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new" and CONTROL.get("sessionError"):
-        send({"id": mid, "error": {"code": -32000, "message": CONTROL["sessionError"]}})
+        # -32000 says signed out; "sessionErrorCode" makes it another failure.
+        send({"id": mid, "error": {"code": CONTROL.get("sessionErrorCode", -32000), "message": CONTROL["sessionError"]}})
     elif method in ("session/resume", "session/load") and (
         (lost and params.get("sessionId") not in mine) or params.get("sessionId") in gone):
         send({"id": mid, "error": {"code": -32002, "message": "Session not found"}})

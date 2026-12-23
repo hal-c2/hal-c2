@@ -87,7 +87,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Orchestration.TurnWatch handle_info {:attempted, _, _}" =>
         ~w(commit answered attempt-failed try),
       # A turn left over is stopped first, and the new one waits for its end.
+      # {:start_turn, _} goes on as {:take_turn, _}, or sends the turn back while an update
+      # replaces Codex: nothing changed, and its start comes again after the update.
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take hold refuse-start),
+      "HalC2.Codex.ThreadRuntime handle_call {:take_turn, _}" => ~w(take hold refuse-start),
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupt-driven unrecorded),
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" => "interrupt-driven",
       # A provider retry out of budget interrupts as :interrupt does.
