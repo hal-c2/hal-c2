@@ -1817,7 +1817,7 @@ defmodule HalC2.TurnLifecycleTest do
       receive do
         {:hal_c2_stream, ^thread_id, _} -> await_statuses(thread_id, statuses)
       after
-        5_000 ->
+        HalC2.Test.Wait.ms() ->
           flunk("runs never reached #{inspect(statuses)}, at #{inspect(statuses(thread_id))}")
       end
     end

@@ -30,6 +30,8 @@ trace = if HalC2.Test.TraceFormatter.path(), do: [HalC2.Test.TraceFormatter], el
 ExUnit.start(
   # Scaled with the waits on subprocess work (`HalC2.Test.Wait`, hal-c2#2112).
   timeout: round(60_000 * HalC2.Test.Wait.scale()),
+  # ExUnit's own 100 ms is short of what a busy machine takes to run a process.
+  assert_receive_timeout: HalC2.Test.Wait.ms(),
   exclude: [:codex, :claude, :opencode, :parity, :backlog, :systemd_scope],
   formatters: [ExUnit.CLIFormatter | slowest ++ trace]
 )
