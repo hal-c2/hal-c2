@@ -161,10 +161,18 @@ defmodule HalC2.Orchestration.Settlement do
   defp look_up(rows, rules, now) do
     refs = for row <- rows, ref = summary_ref(row), uniq: true, do: ref
 
+    # One just seen merged is not asked about again.
+    merged = guarded(rows, %{}, fn -> HalC2.PullRequests.merged(refs) end)
+    asked = refs -- Map.keys(merged)
+
     summaries =
-      if refs == [],
-        do: %{},
-        else: guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(refs) end)
+      if asked == [],
+        do: merged,
+        else:
+          Map.merge(
+            merged,
+            guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(asked) end)
+          )
 
     projects =
       for row <- rows,
