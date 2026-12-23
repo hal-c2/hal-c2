@@ -8,21 +8,22 @@ defmodule HalC2.SourceControl do
 
   A rescan first reads the login shell's `PATH` again (`HalC2.LoginShell.Refresh`, 5
   seconds at most), then asks every tool at once, each command bounded by
-  `HalC2.SourceControl.Probe`: the slowest tool takes three (GitLab, or Forgejo falling
-  back to `tea`), so a scan of hung tools takes about 35 seconds. A Forgejo server that
-  stops answering after `fj` confirmed the login can add the account lookup's two
-  30-second limits.
+  `HalC2.SourceControl.Probe`: the slowest is `az`, with two commands of 20 seconds, so a
+  scan of hung tools takes about 45 seconds. A Forgejo server that stops answering after
+  `fj` confirmed the login can add the account lookup's two 30-second limits. A tool found
+  working is kept for 5 seconds (`HalC2.SourceControl.RecentTools`).
 
   `Option` fields travel in their JSON encoding: `%{"_tag" => "Some", "value" => v}`
   or `%{"_tag" => "None"}`.
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{HostGate, Http, Probe, Publish}
+  alias HalC2.SourceControl.{Cli, HostGate, Http, Probe, Publish, RecentTools}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
   @bitbucket_probe_timeout 3_000
+  @bitbucket_redirects 3
 
   @vcs [
     {"git", "Git", "git", true,
@@ -40,34 +41,49 @@ defmodule HalC2.SourceControl do
      "Install the Azure command-line tools (`az`), then enable Azure DevOps support with `az extension add --name azure-devops`."}
   ]
 
-  @doc "`server.discoverSourceControl`."
+  @doc """
+  `server.discoverSourceControl`. The tools are asked together, each command within
+  `HalC2.SourceControl.Probe.timeout/1`, and one found working is not asked again for a
+  few seconds (`HalC2.SourceControl.RecentTools`).
+  """
   def discover(_input \\ %{}) do
     HalC2.LoginShell.Refresh.refresh()
 
     vcs =
-      Enum.map(@vcs, fn {kind, label, exe, implemented, hint} ->
+      for {kind, label, exe, implemented, hint} <- @vcs do
         Task.async(fn ->
-          tool(label, exe, hint) |> Map.merge(%{"kind" => kind, "implemented" => implemented})
+          RecentTools.fetch({kind, find(exe)}, fn ->
+            tool(label, exe, hint)
+            |> Map.merge(%{"kind" => kind, "implemented" => implemented})
+          end)
         end)
-      end)
+      end
 
     providers =
-      Enum.map(@providers, fn {kind, label, exe, auth_args, hint} ->
+      for {kind, label, exe, auth_args, hint} <- @providers do
         Task.async(fn ->
-          item = tool(label, exe, hint)
+          RecentTools.fetch({kind, find(exe)}, fn ->
+            item = tool(label, exe, hint)
 
-          auth =
-            if item["status"] == "available",
-              do: auth(kind, Probe.run(exe, auth_args)),
-              else: auth_json("unknown", nil, nil, nil)
+            auth =
+              if item["status"] == "available",
+                do: auth(kind, Probe.run(exe, auth_args)),
+                else: auth_json("unknown", nil, nil, nil)
 
-          Map.merge(item, %{"kind" => kind, "auth" => auth})
+            Map.merge(item, %{"kind" => kind, "auth" => auth})
+          end)
+        end)
+      end
+
+    # Forgejo reads the MC's own checkout for its remote. Bitbucket's account check runs
+    # beside the CLI probes, so the scan waits on the slowest of them, not their sum.
+    forgejo =
+      Task.async(fn ->
+        RecentTools.fetch({"forgejo", find("fj"), find("tea")}, fn ->
+          HalC2.SourceControl.Forgejo.discover(File.cwd!())
         end)
       end)
 
-    # Forgejo reads the MC's own checkout for its remote. Bitbucket's account check runs
-    # beside the CLI probes, so the scan waits on the slower of them, not their sum.
-    forgejo = Task.async(fn -> HalC2.SourceControl.Forgejo.discover(File.cwd!()) end)
     bitbucket = Task.async(&bitbucket/0)
     # Each command a probe runs is bounded, so these end on their own.
     {github_gitlab, azure} = providers |> Task.await_many(:infinity) |> Enum.split(2)
@@ -80,6 +96,8 @@ defmodule HalC2.SourceControl do
            [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
      }}
   end
+
+  defp find(exe), do: System.find_executable(command(exe))
 
   # The probe's own timeout bounds the check; a task still running past it (waiting on
   # the Bitbucket gate behind another request, say) is stopped and the sign-in is left
@@ -174,7 +192,7 @@ defmodule HalC2.SourceControl do
   %{}}` when Bitbucket's description of it cannot be read. It waits
   its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
-  the rest.
+  the rest. A read's redirect is followed only on the same Bitbucket, a few times.
   """
   def bitbucket_request(path, opts \\ []) do
     %{base: base, authorization: authorization} = bitbucket_config()
@@ -186,11 +204,7 @@ defmodule HalC2.SourceControl do
     HostGate.run(
       "bitbucket.org",
       kind,
-      fn ->
-        (opts[:method] || :get)
-        |> Http.request(url, headers, timeout: timeout, body: opts[:body])
-        |> bitbucket_answer(timeout)
-      end,
+      fn -> url |> bitbucket_send(headers, timeout, opts) |> bitbucket_answer(timeout) end,
       &bitbucket_now/0
     )
     |> case do
@@ -202,6 +216,40 @@ defmodule HalC2.SourceControl do
         other
     end
   end
+
+  # A pull request's diff is served as a redirect, and an address in an answer is the
+  # server's word, not the user's: it is followed, credential and all, only while it stays
+  # on the configured Bitbucket, and at most `@bitbucket_redirects` times. `timeout` covers
+  # the whole chain.
+  defp bitbucket_send(url, headers, timeout, opts, redirects \\ @bitbucket_redirects) do
+    started = System.monotonic_time(:millisecond)
+    method = opts[:method] || :get
+
+    # Only a read is sent again: a create could make a second repository.
+    with {:ok, status, %{"location" => location}, _body}
+         when method == :get and status in [301, 302, 303, 307, 308] <-
+           Http.request(method, url, headers, timeout: timeout, body: opts[:body]) do
+      next = URI.merge(url, location)
+      left = timeout - (System.monotonic_time(:millisecond) - started)
+
+      cond do
+        origin(next) != origin(URI.parse(url)) or next.userinfo != nil ->
+          {:error,
+           "The response pointed at #{next.host || "an unreadable address"}, outside the configured Bitbucket."}
+
+        redirects == 0 ->
+          {:error, "Bitbucket redirected too many times."}
+
+        left <= 0 ->
+          {:error, :timeout}
+
+        true ->
+          bitbucket_send(URI.to_string(next), headers, left, opts, redirects - 1)
+      end
+    end
+  end
+
+  defp origin(%URI{} = uri), do: {uri.scheme, String.downcase(uri.host || ""), uri.port}
 
   @doc "How long a Bitbucket request may take for its whole answer (ms): 30 seconds."
   def bitbucket_timeout, do: Application.get_env(:hal_c2, :bitbucket_timeout, @bitbucket_timeout)
@@ -248,6 +296,9 @@ defmodule HalC2.SourceControl do
     seconds = if rem(timeout, 1000) == 0, do: div(timeout, 1000), else: timeout / 1000
     {:failed, {:error, {:timeout, "Bitbucket did not answer within #{seconds} seconds."}}}
   end
+
+  defp bitbucket_answer({:error, :too_large}, _timeout),
+    do: {:failed, {:error, {:failed, "Bitbucket answered with more than 8 MB."}}}
 
   defp bitbucket_answer({:error, detail}, _timeout), do: {:failed, {:error, {:failed, detail}}}
 
@@ -436,6 +487,20 @@ defmodule HalC2.SourceControl do
     end
   end
 
+  # gh lists its accounts (`auth status --json`) from 2.81.0 on.
+  defp auth("github", {:failed, %{output: output}} = result) do
+    if String.contains?(output, "unknown flag: --json"),
+      do:
+        auth_json(
+          "unknown",
+          nil,
+          nil,
+          "GitHub CLI is too old to list its accounts. Update `gh` to 2.81.0 or newer " <>
+            "(for example `brew upgrade gh`) and rescan."
+        ),
+      else: unchecked(result)
+  end
+
   defp auth(_kind, result), do: unchecked(result)
 
   # The active signed-in account, else any signed-in one.
@@ -540,7 +605,7 @@ defmodule HalC2.SourceControl do
       |> String.split(["?", "#"], parts: 2)
       |> hd()
       |> String.trim_trailing("/")
-      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}, "")
+      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}i, "")
 
     case String.split(path, "/", trim: true) do
       [host, owner, repo | _] when is_binary(host) ->
@@ -881,13 +946,7 @@ defmodule HalC2.SourceControl do
 
   # A tool's output can be bytes that are not text (a binary for another processor that
   # `/bin/sh` reads back), and what it said goes over the socket as a string.
-  defp first_line(text) do
-    text
-    |> String.replace_invalid()
-    |> String.split(~r/\r?\n/)
-    |> Enum.map(&String.trim/1)
-    |> Enum.find(&(&1 != ""))
-  end
+  defp first_line(text), do: text |> String.replace_invalid() |> Cli.first_line()
 
   defp option(nil), do: %{"_tag" => "None"}
   defp option(value), do: %{"_tag" => "Some", "value" => value}

@@ -45,3 +45,7 @@ color-text-contrast HalC2/Bricks/GlassShell.qml  # #3746
 focus-indicator-missing HalC2/Bricks/GlassShell.qml  # #3746
 a11y-unnamed-interactive HalC2/Bricks/TitleBar.qml  # #3746
 color-text-contrast HalC2/Bricks/ProjectIcon.qml  # #1704
+
+# What the command palette floats over: it closes on a press outside, but is
+# not modal, so the shell's shortcuts still reach it.
+layout-occluded HalC2/Bricks/CommandPalette.qml:330  # hal-c2/ljos-ui#1682

@@ -3,7 +3,7 @@ defmodule HalC2.PullRequests.Hosts do
   Listing change requests on the hosts other than GitHub (`pullRequests.list`):
   GitLab through `glab api`, Forgejo through `HalC2.SourceControl.Forgejo`,
   Azure DevOps through `az repos pr list` and Bitbucket through its REST API
-  (`HalC2.SourceControl.bitbucket_get/1`).
+  (`HalC2.SourceControl.bitbucket_request/2`).
 
   Each read answers items in the shape `HalC2.PullRequests.GitHub.list/2` items
   carry (`number`, `title`, `url`, `author`, `headBranch`, `baseBranch`,
@@ -794,8 +794,10 @@ defmodule HalC2.PullRequests.Hosts do
       "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests?" <>
         URI.encode_query(params)
 
-    case SourceControl.bitbucket_get(path) do
-      %{"values" => rows} when is_list(rows) -> {:ok, rows}
+    # Pages are counted here: the `next` address an answer gives is never followed.
+    case SourceControl.bitbucket_request(path) do
+      {:ok, %{"values" => rows}} when is_list(rows) -> {:ok, rows}
+      {:error, {_reason, detail}} -> {:error, {:failed, detail}}
       _ -> {:error, {:failed, "Bitbucket could not be read."}}
     end
   end

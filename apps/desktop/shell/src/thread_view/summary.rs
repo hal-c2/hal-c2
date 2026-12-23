@@ -5,7 +5,7 @@
 //! work done. Also the small readings of turn items the timeline shares:
 //! whether a call failed, a command's label, a subagent's detail, a notice.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -1270,13 +1270,87 @@ pub fn subagent_live(status: &str) -> bool {
     matches!(status, "pending" | "running" | "waiting")
 }
 
-/// A group's states counted in the order a reader scans them, what still
-/// works first and then the outcomes: "2 working · 1 done · 1 failed"
-/// (desktop-qt's subagents::summarizeStatuses).
+/// Where a subagent stands, as (status, what it waits on), from its entity
+/// and the turn item that shows it. The entity moves on after the launch and
+/// has the last word, but only the item says that its thread waits on the
+/// user (`waitingOn`, the MC's SubagentWaits), so a wait counts until the
+/// entity has ended.
+pub fn subagent_standing<'a>(agent: &'a Obj, item: &'a Obj) -> (&'a str, &'a str) {
+    let status = text(agent, "status");
+    let waits = text(item, "status") == "waiting" && (subagent_live(status) || status == "idle");
+    if waits || status.is_empty() {
+        (text(item, "status"), text(item, "waitingOn"))
+    } else {
+        (status, text(agent, "waitingOn"))
+    }
+}
+
+/// A timeline's `subagent` entities, each standing as its turn item says
+/// ([`subagent_standing`]).
+pub fn subagents_with_waits(
+    subagents: &BTreeMap<String, Obj>,
+    items: &BTreeMap<String, Obj>,
+) -> BTreeMap<String, Obj> {
+    let mut agents = subagents.clone();
+    for item in items.values() {
+        if text(item, "type") != "subagent" || text(item, "status") != "waiting" {
+            continue;
+        }
+        let Some(agent) = agents.get_mut(text(item, "subagentId")) else {
+            continue;
+        };
+        let (status, waiting_on) = subagent_standing(agent, item);
+        let (status, waiting_on) = (status.to_owned(), waiting_on.to_owned());
+        agent.insert("status".into(), Json::from(status));
+        agent.insert("waitingOn".into(), Json::from(waiting_on));
+    }
+    agents
+}
+
+/// The key of a subagent's state in the QML's AgentState, which gives it its
+/// icon, colour and motion. An MC that does not say what it waits on is taken
+/// to wait on an approval.
+pub fn agent_state(status: &str, waiting_on: &str) -> &'static str {
+    match status {
+        "pending" => "queued",
+        "running" => "working",
+        "waiting" if waiting_on == "question" => "input",
+        "waiting" => "approval",
+        "idle" => "idle",
+        "completed" => "done",
+        "failed" => "failed",
+        "cancelled" | "interrupted" => "stopped",
+        _ => "",
+    }
+}
+
+/// What a subagent's row says of its state, on every surface.
+pub fn subagent_label(status: &str, waiting_on: &str) -> &'static str {
+    match agent_state(status, waiting_on) {
+        "queued" => "Queued",
+        "working" => "Working",
+        "input" => "Needs answer",
+        "approval" => "Needs approval",
+        "idle" => "Idle · resumable",
+        "done" => "Completed",
+        "failed" => "Failed",
+        "stopped" => "Stopped",
+        _ => "",
+    }
+}
+
+/// A group's states counted in the order a reader scans them, what needs the
+/// user, then what still works and then the outcomes: "1 needs you · 2 working
+/// · 1 done".
 pub fn summarize_statuses(statuses: &[&str]) -> String {
-    let (mut working, mut done, mut failed, mut stopped, mut idle) = (0, 0, 0, 0, 0);
+    let (mut needs, mut working, mut queued) = (0, 0, 0);
+    let (mut done, mut failed, mut stopped, mut idle) = (0, 0, 0, 0);
     for status in statuses {
-        if subagent_live(status) {
+        if *status == "waiting" {
+            needs += 1;
+        } else if *status == "pending" {
+            queued += 1;
+        } else if subagent_live(status) {
             working += 1;
         } else if *status == "completed" {
             done += 1;
@@ -1290,7 +1364,9 @@ pub fn summarize_statuses(statuses: &[&str]) -> String {
     }
     let mut parts = Vec::new();
     for (count, word) in [
+        (needs, if needs == 1 { "needs you" } else { "need you" }),
         (working, "working"),
+        (queued, "queued"),
         (done, "done"),
         (failed, "failed"),
         (stopped, "stopped"),

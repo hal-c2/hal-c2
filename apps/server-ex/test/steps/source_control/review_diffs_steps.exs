@@ -651,18 +651,7 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     git(context, ["commit", "-q", "-m", "Add the submodule"])
     new = commit(module, "Two")
     assert git(context, ["diff", "--", path]) =~ ~r/^Submodule #{Regex.escape(path)} /
-    Map.put(context, :submodule, {old, new})
-  end
-
-  step "{string} has an entry showing its old and new commit", %{args: [path]} = context do
-    {old, new} = context.submodule
-    assert %{"additions" => 1, "deletions" => 1} = stats(context, "working-tree")[path]
-
-    diff = source(context, "working-tree")["diff"]
-    assert diff =~ "diff --git a/#{path} b/#{path}\n"
-    assert diff =~ "--- a/#{path}\n+++ b/#{path}\n"
-    assert diff =~ "-Subproject commit #{old}\n+Subproject commit #{new}\n"
-    context
+    Map.put(context, :moved, {old, new})
   end
 
   step "the user unstaged {string} with it still on disk and staged a near copy {string}",

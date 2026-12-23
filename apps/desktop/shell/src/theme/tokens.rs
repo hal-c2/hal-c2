@@ -81,8 +81,24 @@ impl Default for ThemeSpace {
     }
 }
 
-/// Control heights (`md` the default; a text field is md, xl a tab strip)
-/// or icon sizes, with the stroke each size draws at.
+/// Control heights: `md` the default (a text field too), xl a tab strip.
+/// They grow with the text (the interface size and the system's) by what
+/// their line of text does, so a label keeps the same room above and below
+/// it at any size.
+#[derive(Debug, Default, QmlObject)]
+#[qml(module = "HalC2.Shell", name = "ThemeControls", uncreatable)]
+pub struct ThemeControls {
+    #[qml(notify, readonly)]
+    sm: i32,
+    #[qml(notify, readonly)]
+    md: i32,
+    #[qml(notify, readonly)]
+    lg: i32,
+    #[qml(notify, readonly)]
+    xl: i32,
+}
+
+/// Icon sizes, with the stroke each size draws at.
 #[derive(Debug, Default, QmlObject)]
 #[qml(module = "HalC2.Shell", name = "ThemeSizes", uncreatable)]
 pub struct ThemeSizes {
@@ -119,6 +135,7 @@ pub fn register(engine: &Engine) {
         ThemeTypeStep,
         ThemeTypeRamp,
         ThemeSpace,
+        ThemeControls,
         ThemeSizes,
     ]));
 }
@@ -155,20 +172,31 @@ impl Tokens {
                 let _ = cx.set(field, step);
             }
         }
-        let sizes = |sm, md, lg, xl| made(engine, parent, ThemeSizes { sm, md, lg, xl });
+        let [sm, md, lg, xl] = controls(1.0);
         Tokens {
             ramp,
             space: made(engine, parent, ThemeSpace::default()),
-            control: sizes(24, 28, 32, 36),
-            icon: sizes(12, 16, 20, 24),
+            control: made(engine, parent, ThemeControls { sm, md, lg, xl }),
+            icon: made(
+                engine,
+                parent,
+                ThemeSizes {
+                    sm: 12,
+                    md: 16,
+                    lg: 20,
+                    xl: 24,
+                },
+            ),
             steps,
         }
     }
 
     /// Scales the ramp by the interface size; a monospace face gets two more
     /// pixels of leading on every step and a smaller display, since its
-    /// glyphs run wide.
-    pub fn apply_type(&self, engine: &Engine, scale: f64, monospace: bool) {
+    /// glyphs run wide. The control heights follow `system` too, the text
+    /// size the system asks for: Ljós lays text out at it on its own, so the
+    /// ramp leaves it out.
+    pub fn apply_type(&self, engine: &Engine, scale: f64, system: f64, monospace: bool) {
         for (step, (size, line_height, weight)) in self.steps.iter().zip(ramp(scale, monospace)) {
             let Some(step) = *step else { continue };
             let cx = Cx::new(engine, step);
@@ -176,7 +204,23 @@ impl Tokens {
             let _ = cx.set(ThemeTypeStep::LINE_HEIGHT, line_height);
             let _ = cx.set(ThemeTypeStep::WEIGHT, weight);
         }
+        if let Some(control) = self.control {
+            let [sm, md, lg, xl] = controls(scale * system);
+            let cx = Cx::new(engine, control);
+            let _ = cx.set(ThemeControls::SM, sm);
+            let _ = cx.set(ThemeControls::MD, md);
+            let _ = cx.set(ThemeControls::LG, lg);
+            let _ = cx.set(ThemeControls::XL, xl);
+        }
     }
+}
+
+/// The control heights, sm to xl, at a scale of the text. Text smaller than
+/// the default leaves them as they are: they are pointer targets too.
+fn controls(scale: f64) -> [i32; 4] {
+    let line = ramp(scale, false)[2].1;
+    let grown = (line - ramp(1.0, false)[2].1).max(0);
+    [24, 28, 32, 36].map(|height| height + grown)
 }
 
 /// Each step's size, line height and weight, caption to display.
@@ -200,7 +244,7 @@ fn ramp(scale: f64, monospace: bool) -> [(i32, i32, i32); 6] {
 
 #[cfg(test)]
 mod tests {
-    use super::ramp;
+    use super::{controls, ramp};
 
     #[test]
     fn the_ramp_scales_and_a_monospace_face_reads_looser() {
@@ -208,5 +252,16 @@ mod tests {
         assert_eq!(ramp(1.25, false)[3], (18, 28, 400));
         assert_eq!(ramp(1.0, true)[2], (13, 20, 400));
         assert_eq!(ramp(1.0, true)[5], (22, 28, 600));
+    }
+
+    #[test]
+    fn controls_keep_their_room_around_larger_text() {
+        assert_eq!(controls(1.0), [24, 28, 32, 36]);
+        assert_eq!(controls(0.75), controls(1.0));
+        assert_eq!(controls(2.0), [42, 46, 50, 54]);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let line = ramp(scale, true)[2].1;
+            assert!(controls(scale)[0] >= line, "{scale}: body text is cut");
+        }
     }
 }

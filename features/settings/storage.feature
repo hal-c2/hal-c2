@@ -122,8 +122,8 @@ Feature: Storage cleanup
       Then the worktree is kept so the project's settle script can run in it
       And the next sweep after that minute removes it
 
-    # Upstream #30026: a finished subagent's worktree was kept forever, because the subagent's own
-    # thread never settles when its parent does.
+    # Upstream #30026: a finished subagent's worktree was kept forever. It goes by the thread that
+    # started it, whether or not the subagent's own thread has settled with it yet.
     @mc
     Scenario: A subagent's worktree is removed once the thread that started it has settled
       Given the user turned on only deleting worktrees of threads settled for 0 days
@@ -131,6 +131,17 @@ Feature: Storage cleanup
       When "parent" settles and the MC sweeps storage after the settle script's minute
       Then the subagent's worktree is removed
       But it is kept while the subagent or any thread between it and "parent" is still working
+
+    # The subagent's own thread stays settled, so its own settlement does not say that its work
+    # is over.
+    @mc
+    Scenario: A settled subagent keeps its worktree while the thread that started it is active again
+      Given the user turned on only deleting worktrees of threads settled for 0 days
+      And a finished subagent of "parent" has a worktree of its own
+      And "parent" settled and the subagent settled with it
+      When the user takes "parent" up again and the MC sweeps storage
+      Then the subagent's worktree is kept
+      And it is removed only once "parent" has been settled again for the settle script's minute
 
     @mc
     Scenario: Delete now runs when settled retention is the only rule on

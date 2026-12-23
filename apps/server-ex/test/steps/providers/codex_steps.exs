@@ -4541,7 +4541,7 @@ Red"} <- StreamState.get(state, "message")[message],
     World.put_os_env("FAKE_CODEX_SKILLS_HANG", "1")
     # The read's 20-second bound, shortened; "{int} seconds pass" runs the read.
     World.put_app_env(:codex_skills_timeout_ms, 300)
-    Map.put(context, :codex_skills_read, World.project(context).root)
+    Map.put(context, :skills_read_on, {"codex", World.project(context).root})
   end
 
   step "reading the skills fails naming the project folder", context do
@@ -5681,8 +5681,11 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # One a scenario only recorded (`threads/settle.feature`), or the fake Codex's own.
   step "the subagent finishes", context do
-    finish_subagent(context)
+    if context[:recorded_subagent],
+      do: HalC2.Steps.Threads.finish_recorded_subagent(context),
+      else: finish_subagent(context)
   end
 
   step "the parent thread starts a turn with the subagent's result", context do

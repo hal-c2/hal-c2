@@ -217,9 +217,12 @@ defmodule HalC2.Vcs do
       }
       |> then(&if(root, do: Map.put(&1, "rootPath", root), else: &1))
 
+    remotes = Git.remote_urls(cwd)
+    host = HalC2.SourceControl.RemoteHost.of_checkout(remotes)
+
     %{
       "isRepo" => true,
-      "hasPrimaryRemote" => Git.primary_remote(cwd) != nil,
+      "hasPrimaryRemote" => remotes != [],
       "isDefaultRef" => default_ref?(branch.head, default),
       "defaultRefName" => default,
       "refName" => branch.head,
@@ -228,6 +231,7 @@ defmodule HalC2.Vcs do
       "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
     }
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
+    |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
   end
 
   # The repository's top, and whether a merge is in progress: one resolved to HEAD's

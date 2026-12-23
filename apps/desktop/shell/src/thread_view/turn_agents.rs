@@ -2,11 +2,12 @@
 //! latest turn, which the phone's thread shows above its composer
 //! (packages/client-runtime/src/state/threadSubagents.ts): the
 //! running turn's, else the turn of the subagent heard from last, in
-//! the order they started. `summary` reads "2 of 3 agents working"
-//! while any works, "3 agents done" once all finished and the turn
-//! has not, and nothing once the turn settled with none working. Its
-//! rows are the list the summary opens (ThreadAgentsSheet): a
-//! provider-managed subagent has no thread to open.
+//! the order they started. `summary` reads "1 of 3 agents needs you"
+//! while any waits on the user, "2 of 3 agents working" while any
+//! works, "3 agents done" once all finished and the turn has not, and
+//! nothing once the turn settled with none working. Its rows are the
+//! list the summary opens (ThreadAgentsSheet): a provider-managed
+//! subagent has no thread to open.
 //!
 //! Read again from the timeline whenever its subagents or runs
 //! change (`agentsChanged`, as the shell's AgentsModel follows it).
@@ -23,7 +24,9 @@ use crate::json::Json;
 use crate::schedule::{self, Held};
 use crate::thread_view::agents::format_elapsed;
 use crate::thread_view::rows::{ListRows, RowChange, RowSource};
-use crate::thread_view::summary::{Obj, subagent_live, subagent_title};
+use crate::thread_view::summary::{
+    Obj, agent_state, subagent_label, subagent_live, subagent_title, subagents_with_waits,
+};
 use crate::thread_view::time::{Clock, time_of};
 use crate::thread_view::timeline_model::TimelineModel;
 use ljos::prelude::{
@@ -35,6 +38,7 @@ const ROLES: &[&str] = &[
     "agentId",
     "title",
     "status",
+    "agentState",
     "statusLabel",
     "running",
     "elapsed",
@@ -43,20 +47,6 @@ const ROLES: &[&str] = &[
 
 fn text<'a>(object: &'a Obj, field: &str) -> &'a str {
     object.get(field).and_then(Json::as_str).unwrap_or_default()
-}
-
-/// Working, Idle · resumable, Completed, Failed or Stopped.
-fn status_label(status: &str) -> &'static str {
-    if subagent_live(status) {
-        return "Working";
-    }
-    match status {
-        "idle" => "Idle · resumable",
-        "completed" => "Completed",
-        "failed" => "Failed",
-        "cancelled" | "interrupted" => "Stopped",
-        _ => "",
-    }
 }
 
 fn run_active(status: &str) -> bool {
@@ -154,7 +144,8 @@ impl TurnAgents {
         }
     }
 
-    /// Reads the timeline's entities again (TurnAgents::read):
+    /// Reads the timeline's entities again (TurnAgents::read), the agents
+    /// standing as their turn items say ([`subagents_with_waits`]):
     /// `thread_key` names the child threads' environment.
     pub fn read(
         &mut self,
@@ -224,9 +215,16 @@ impl TurnAgents {
             .iter()
             .filter(|agent| subagent_live(text(agent, "status")))
             .count();
+        let blocked = rows
+            .iter()
+            .filter(|agent| text(agent, "status") == "waiting")
+            .count();
         let summary = if !rows.is_empty() && (turn_active || live > 0) {
             let total = rows.len();
-            if live > 0 {
+            if blocked > 0 {
+                let need = if blocked == 1 { "needs" } else { "need" };
+                format!("{blocked} of {total} agents {need} you")
+            } else if live > 0 {
                 format!("{live} of {total} agents working")
             } else if total == 1 {
                 "1 agent done".into()
@@ -298,7 +296,8 @@ impl TurnAgents {
                 }
             }
             "status" => json!(status),
-            "statusLabel" => json!(status_label(status)),
+            "agentState" => json!(agent_state(status, text(agent, "waitingOn"))),
+            "statusLabel" => json!(subagent_label(status, text(agent, "waitingOn"))),
             "running" => json!(subagent_live(status)),
             "elapsed" => {
                 let zone = self.clock.zone;
@@ -435,7 +434,7 @@ impl TurnAgentsObject {
         let read = inner.timeline.get().and_then(|timeline| {
             TimelineModel::read(engine, timeline, |t| {
                 (
-                    t.entities("subagent").clone(),
+                    subagents_with_waits(t.entities("subagent"), t.entities("turn-item")),
                     t.entities("run").clone(),
                     t.thread_key().to_owned(),
                 )

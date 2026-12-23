@@ -96,8 +96,8 @@ pub fn show_page(world: &mut World, page_id: &str) -> crate::harness::Outcome {
 }
 
 /// The phone's own Files panel, in its thread's screen and at the
-/// phone's size: opened as the user opens it, by the Files button in the
-/// thread's bar, when it is not on screen already.
+/// phone's size: opened as the user opens it, from the thread's bar or its
+/// menu, when it is not on screen already.
 pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     use crate::phone::PhoneWorld;
     let panel = |w: &World| PhoneWorld::find(w, "filesPanel");
@@ -105,11 +105,15 @@ pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::b
     world.open()?;
     if panel(world).is_none() {
         world.wait_until(
-            |w| panel(w).is_some() || PhoneWorld::find(w, "openFiles").is_some(),
+            |w| {
+                panel(w).is_some()
+                    || (PhoneWorld::find(w, "threadMenu").is_some()
+                        && w.state("route")["kind"] == "thread")
+            },
             |w| format!("a thread whose files can be opened; {}", screen(w)),
         )?;
         if panel(world).is_none() {
-            world.touch("openFiles")?;
+            phone::thread::open_panel(world, "files")?;
         }
         world.wait_until(
             |w| panel(w).is_some(),

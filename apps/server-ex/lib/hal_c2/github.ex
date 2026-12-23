@@ -35,6 +35,9 @@ defmodule HalC2.GitHub do
   `:etag` makes a `gh api` read conditional: given one (a string, or nil for none yet)
   the answer is `{:ok, body, etag}` with the answer's own ETag, or `{:ok, :not_modified}`
   when GitHub answers 304 to the ETag sent, which costs no quota.
+
+  A call naming a host that is not a plain host name is refused before gh starts
+  (`odd_host?/1`).
   """
   def gh(cwd, args, opts \\ []) do
     pin = pin()
@@ -42,6 +45,9 @@ defmodule HalC2.GitHub do
     cond do
       pin && not targets?(args, elem(pin, 0)) ->
         {:error, {:failed, "The GitHub command does not target the verified credential's host."}}
+
+      odd_host?(args) ->
+        {:error, {:failed, "The repository's host is not a plain host name."}}
 
       path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) ->
         bucket = if asked?(), do: nil, else: bucket(args)
@@ -137,6 +143,34 @@ defmodule HalC2.GitHub do
     if Regex.match?(~r/^https?:\/\//i, arg),
       do: [address_host(arg) | flag_hosts(rest)],
       else: flag_hosts(rest)
+  end
+
+  @plain_host ~r/\A[a-z0-9_](?:[a-z0-9._-]*[a-z0-9_])?(?::\d{1,5})?\z/i
+
+  # Whether a repository or `--hostname` names a host that is not a plain host name.
+  # gh picks the token by how the host ends (`*.ghe.com` gets GitHub's own) and then puts
+  # the host in an address, where "evil.com#.ghe.com" is evil.com (upstream #26176).
+  # An address (`https://...`) is not looked at: gh parses its host out itself.
+  defp odd_host?(args) do
+    args =
+      Enum.flat_map(args, fn
+        "--repo=" <> repository -> ["--repo", repository]
+        "--hostname=" <> host -> ["--hostname", host]
+        "-R" <> repository when repository != "" -> ["-R", String.trim_leading(repository, "=")]
+        arg -> [arg]
+      end)
+
+    positional = with ["repo", _, repository | _] <- args, do: [repository], else: (_ -> [])
+    flags = for {flag, repository} when flag in ["--repo", "-R"] <- pairs(args), do: repository
+
+    named =
+      for repository <- positional ++ flags,
+          not Regex.match?(~r/^https?:\/\//i, repository),
+          [host, _, _ | _] <- [String.split(repository, "/")],
+          do: host
+
+    hosts = named ++ for({"--hostname", host} <- pairs(args), do: host)
+    not Enum.all?(hosts, &Regex.match?(@plain_host, &1))
   end
 
   # `host/owner/name` or an address names its host; `owner/name` names none.
