@@ -29,6 +29,8 @@ defmodule HalC2.PullRequests.Checkout do
   new worktree.
   """
 
+  alias HalC2.Projection.PullRequests, as: Links
+
   alias HalC2.{
     AgentSessions,
     Git,
@@ -148,7 +150,7 @@ defmodule HalC2.PullRequests.Checkout do
           "preparePullRequestThread",
           cwd,
           "This repository has uncommitted changes. Commit or stash them before checking out " <>
-            "pull request ##{pr["number"]} here, or check it out in its own folder."
+            "pull request #{Links.sigil(pr)}#{pr["number"]} here, or check it out in its own folder."
         )
 
       {:error, {_status, detail}} ->
@@ -549,7 +551,7 @@ defmodule HalC2.PullRequests.Checkout do
          not ancestor?(cwd, mine, head) && not ancestor?(cwd, head, mine) do
       {:error,
        {:failed,
-        "The local branch #{branch} has commits that are not on pull request ##{pr["number"]}, " <>
+        "The local branch #{branch} has commits that are not on pull request #{Links.sigil(pr)}#{pr["number"]}, " <>
           "and the pull request has commits the branch lacks. Nothing was changed. " <>
           "Merge or rebase the branch onto the pull request, or check it out in its own folder."}}
     else
@@ -662,7 +664,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp unfetchable(pr),
     do:
-      "Pull request ##{pr["number"]} has no ref to fetch on this host, and its head is not " <>
+      "Pull request #{Links.sigil(pr)}#{pr["number"]} has no ref to fetch on this host, and its head is not " <>
         "an open branch of this repository."
 
   defp forgejo_url(_cwd, %{hostname: _, url: url}), do: {:ok, url}
@@ -805,7 +807,7 @@ defmodule HalC2.PullRequests.Checkout do
           error(
             "preparePullRequestThread",
             cwd,
-            "Repository-head and pull-request-ref fetches both failed for pull request ##{pr["number"]}: " <>
+            "Repository-head and pull-request-ref fetches both failed for pull request #{Links.sigil(pr)}#{pr["number"]}: " <>
               "#{detail(primary)}; #{detail(fallback)}"
           )
         end

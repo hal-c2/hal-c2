@@ -3258,11 +3258,14 @@ defmodule HalC2Plugins.CodeReview do
     do: "The agent's turn ended (#{status}) before it reported its findings."
 
   # The structured class where the provider gives one, and the words of the
-  # failure where it does not.
+  # failure where it does not. What a program that exited had printed is no such word: a
+  # limit pauses every review and queues this one again, with no end to it.
   defp limited?(%{"class" => "usage_limit"}), do: true
 
   defp limited?(%{"message" => message}) when is_binary(message),
-    do: message =~ ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
+    do:
+      HalC2.ProviderEnding.own_words(message) =~
+        ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
 
   defp limited?(_failure), do: false
 

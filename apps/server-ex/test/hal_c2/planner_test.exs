@@ -668,6 +668,22 @@ defmodule HalC2.PlannerTest do
 
       assert Plan.outline([]) == "The plan has no tasks yet."
 
+      linked = fn url ->
+        plan([{"api", %{"title" => "API"}}])
+        |> Map.new(fn {id, item} ->
+          pr = %{"repository" => "acme/api", "number" => 4, "url" => url, "state" => "open"}
+          {id, %{item | "pullRequests" => [pr]}}
+        end)
+        |> Plan.derive(@today)
+      end
+
+      gitlab = linked.("https://gitlab.com/acme/api/-/merge_requests/4")
+      assert Plan.outline(gitlab) =~ "pull requests acme/api!4 open"
+      assert Plan.values(gitlab, gitlab, @today, "API")["item.pullRequests"] == "acme/api!4 open"
+
+      github = linked.("https://github.com/acme/api/pull/4")
+      assert Plan.outline(github) =~ "pull requests acme/api#4 open"
+
       api = Enum.find(derived, &(&1["id"] == "api"))
       values = Plan.values(derived, [api], @today, "API service")
 

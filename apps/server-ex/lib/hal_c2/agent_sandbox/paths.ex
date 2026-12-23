@@ -13,6 +13,10 @@ defmodule HalC2.AgentSandbox.Paths do
                  .npm-global .nvm .volta .local/share/pnpm .local/share/fnm go .deno .pyenv
                  .rbenv .asdf .local/share/uv .local/lib)
 
+  # Holds the user's `[env]`, tokens included. A review starts no shim that would read it
+  # (`HalC2.AgentSandbox.Shim`).
+  @mise_config ".config/mise"
+
   # User git settings: exposed in project sandboxes (so commits carry the user's author
   # identity), omitted in untrusted code-review sandboxes (which may point to credential
   # helpers or host git hooks).
@@ -44,9 +48,10 @@ defmodule HalC2.AgentSandbox.Paths do
 
   @doc """
   The read-only folders a code-review sandbox shows under the hidden home folder:
-  toolchains and the MC's own code/sidecars, without the user's git config (credential
-  helpers), other threads' attachments, or other providers' managed folders (the
-  reviewing agent's own provider folders are mounted explicitly).
+  toolchains and the MC's own code/sidecars, without the user's mise config (its
+  `[env]`), git config (credential helpers), other threads' attachments, or other
+  providers' managed folders (the reviewing agent's own provider folders are mounted
+  explicitly).
   """
   @spec readable_for_review() :: [String.t()]
   def readable_for_review do
@@ -58,7 +63,7 @@ defmodule HalC2.AgentSandbox.Paths do
         checkout_root()
       ]
 
-    (Enum.map(@toolchains, &Path.join(home, &1)) ++ mc)
+    (Enum.map(@toolchains -- [@mise_config], &Path.join(home, &1)) ++ mc)
     |> Enum.reject(&is_nil/1)
     |> Enum.map(&Path.expand/1)
     |> Enum.filter(&File.exists?/1)
@@ -171,11 +176,20 @@ defmodule HalC2.AgentSandbox.Paths do
 
   @doc "`path` with every symlink along it followed, as `realpath` would give it."
   @spec real(String.t()) :: String.t()
-  def real(path) do
-    path
-    |> Path.expand()
-    |> Path.split()
-    |> Enum.reduce(fn part, dir -> resolve(Path.join(dir, part)) end)
+  def real(path), do: path |> real(40) |> elem(0)
+
+  # At most `hops` links in all, as many as Linux follows: a link's target leads through more.
+  defp real(path, hops) do
+    [root | parts] = path |> Path.expand() |> Path.split()
+
+    Enum.reduce(parts, {root, hops}, fn part, {dir, hops} ->
+      path = Path.join(dir, part)
+
+      case hops > 0 and :file.read_link_all(String.to_charlist(path)) do
+        {:ok, target} -> real(Path.expand(to_string(target), dir), hops - 1)
+        _ -> {path, hops}
+      end
+    end)
   end
 
   @doc """

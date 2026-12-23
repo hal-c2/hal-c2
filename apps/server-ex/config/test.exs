@@ -71,3 +71,7 @@ config :hal_c2, editor_scan_cache_ms: 0, editor_system_dirs: []
 # Each scenario's MC has a fresh home; the Mermaid helper's font choice is kept in one
 # place for them all, so only the first drawing of a run scans the system's fonts.
 config :hal_c2, mermaid_font_cache: Path.join(System.tmp_dir!(), "hal-c2-test-mermaid")
+
+# A turn's diff shows everything when git takes too long to say what a pull brought in;
+# on a loaded machine a test would see that instead of what it checks.
+config :hal_c2, checkpoint_turn_start_timeout_ms: 60_000

@@ -46,6 +46,7 @@ defmodule HalC2.Orchestration do
                      thread.active.reorder thread.visit thread.mark-unread thread.metadata.update
                      thread.runtime-mode.set thread.interaction-mode.set thread.model-selection.set
                      provider.switch thread.pull-request.link thread.pull-request.unlink
+                     thread.pull-requests.link thread.pull-requests.unlink
                      thread.title.regeneration.complete thread.auto-settle.set)
   # The refusals whose code reaches the client (`handle/2`), for it to act on.
   @coded ~w(selection-stale)
@@ -5970,6 +5971,19 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # Several links in one write, each as `thread.pull-request.link` makes an agent's.
+  defp thread_fields("thread.pull-requests.link", %{"links" => links}, thread, at) do
+    each_link(links, "thread.pull-request.link", %{"source" => "agent"}, thread, at)
+  end
+
+  # Every shown link last read in one of `states`, each as `thread.pull-request.unlink`
+  # drops it.
+  defp thread_fields("thread.pull-requests.unlink", command, thread, at) do
+    command
+    |> links_in_states(thread)
+    |> each_link("thread.pull-request.unlink", %{}, thread, at)
+  end
+
   # A legacy client's single link replaces the previous one among the thread's links.
   defp thread_fields(
          "thread.metadata.update",
@@ -6022,6 +6036,23 @@ defmodule HalC2.Orchestration do
          |> Map.take(~w(title))
          |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
        else: %{}
+  end
+
+  # What `type` changes in `thread` for each of `links` in turn.
+  defp each_link(links, type, extra, thread, at) do
+    Enum.reduce(links, %{}, fn link, fields ->
+      Map.merge(
+        fields,
+        thread_fields(type, Map.merge(link, extra), Map.merge(thread, fields), at)
+      )
+    end)
+  end
+
+  # The links a `thread.pull-requests.unlink` names. One never read has no state.
+  defp links_in_states(%{"states" => states}, thread) do
+    for link <- PullRequests.visible(PullRequests.of(thread)),
+        (link["snapshot"] || %{})["state"] in states,
+        do: link
   end
 
   # A pull request the user or the agent starts watching (a link or a subscription that
@@ -6414,6 +6445,7 @@ defmodule HalC2.Orchestration do
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
+            changes = changes ++ links_notice(type, state, command, extra, at)
 
             cancelled_runs =
               case type do
@@ -6590,7 +6622,69 @@ defmodule HalC2.Orchestration do
   defp link_reply("thread.pull-request.unlink", _command, _thread, changes, _at),
     do: %{"wasLinked" => changes != []}
 
+  defp link_reply("thread.pull-requests.link", command, thread, _changes, _at) do
+    shown = MapSet.new(PullRequests.visible(PullRequests.of(thread)), &PullRequests.key/1)
+
+    {already, linked} =
+      command["links"]
+      |> Enum.map(&PullRequests.normalize/1)
+      |> Enum.uniq()
+      |> Enum.split_with(&(PullRequests.key(&1) in shown))
+
+    %{"linked" => linked, "alreadyLinked" => already}
+  end
+
+  defp link_reply("thread.pull-requests.unlink", command, thread, _changes, _at) do
+    unlinked =
+      for link <- links_in_states(command, thread),
+          do: Map.put(PullRequests.normalize(link), "state", link["snapshot"]["state"])
+
+    shown = length(PullRequests.visible(PullRequests.of(thread)))
+    %{"unlinked" => unlinked, "remaining" => shown - length(unlinked)}
+  end
+
   defp link_reply(_type, _command, _thread, _changes, _at), do: %{}
+
+  # The work log's line for a command that changed several links, written with them: how
+  # many really changed, on the thread's running turn or else its latest. A thread that
+  # never ran has no work log.
+  defp links_notice("thread.pull-requests." <> _, state, command, extra, at) do
+    {verb, changed} =
+      case extra do
+        %{"linked" => linked} -> {"Linked", length(linked)}
+        %{"unlinked" => unlinked} -> {"Unlinked", length(unlinked)}
+      end
+
+    run =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(& &1["startedAt"])
+      |> Enum.max_by(&{&1["status"] in @active_statuses, &1["ordinal"]}, fn -> nil end)
+
+    if changed == 0 or run == nil do
+      []
+    else
+      message = "#{verb} #{changed} pull request#{if changed != 1, do: "s"}"
+      id = "turn-item:pull-requests:#{command["commandId"]}"
+
+      ids = %{
+        thread: command["threadId"],
+        run: run["id"],
+        root_node: run["rootNodeId"],
+        provider_thread: run["providerThreadId"]
+      }
+
+      item =
+        Entities.turn_item(ids, id, "system_notice", next_ordinal(state), "completed", at, %{
+          "title" => message,
+          "message" => message
+        })
+
+      [create("turn-item", id, item)]
+    end
+  end
+
+  defp links_notice(_type, _state, _command, _extra, _at), do: []
 
   # An ACP agent's session switches models only when it offers a way to (a `model`
   # config option or a model list); its runtime records whether it did on the provider
