@@ -72,16 +72,19 @@ impl Example {
         edit: impl Fn(String) -> String,
         files: &[(&str, &str)],
     ) -> Example {
-        Example::install_sized(name, (width, HEIGHT), mc, edit, files)
+        Example::install_sized(name, (width, HEIGHT), mc, edit, files, false)
     }
 
-    /// [`Example::install_with`] in a window of `size`.
+    /// [`Example::install_with`] in a window of `size`, started with
+    /// `--allow-local-folder-import` when `local_folders` is true: QML reads
+    /// that once, so it cannot be turned on later.
     fn install_sized(
         name: &str,
         (width, height): (f64, f64),
         mc: Option<Rc<FakeMc>>,
         edit: impl Fn(String) -> String,
         files: &[(&str, &str)],
+        local_folders: bool,
     ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
@@ -142,6 +145,7 @@ impl Example {
                 &engine,
                 &Launch {
                     mc_origin: Some("http://127.0.0.1:1".into()),
+                    allow_local_folder_import: local_folders,
                     ..launch
                 },
                 mc.clone(),
@@ -2928,7 +2932,8 @@ fn conversation() -> [Json; 2] {
 /// `name` on a busy day, in a window of `size`, in the system's dark or light.
 fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
     let mc = Rc::new(FakeMc::default());
-    let mut example = Example::install_sized(name, size, Some(mc.clone()), |shell| shell, &[]);
+    let mut example =
+        Example::install_sized(name, size, Some(mc.clone()), |shell| shell, &[], true);
     let engine = example.engine.clone();
     ljos::testing::update_system_prefs(&engine, |p| {
         p.color_scheme = if dark {
@@ -2939,8 +2944,6 @@ fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
     });
     let code = code_folder(example._home.path());
     let bridge = Bridge::of(&engine);
-    // As started with `--allow-local-folder-import`.
-    bridge.set_local_folder_import_enabled(&engine, true);
     mc.frame(&engine, "shell", "", busy_day(&code));
     bridge.dispatch(
         &engine,
