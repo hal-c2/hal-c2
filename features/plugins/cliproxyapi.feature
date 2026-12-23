@@ -971,9 +971,8 @@ Feature: CLIProxyAPI
     # The page's QML tests cover this (tst_CliProxyApiNarrow); the feature runners have no
     # step that narrows a plugin's page or sets its text size.
     @desktop @mobile @backlog-desktop @backlog-mobile
-    Scenario: In a narrow window at double text size the page still shows its buttons whole
-      Given a narrow window
-      And the app's text size is doubled
-      And the CLIProxyAPI page with two machines paired
-      Then the page's text is twice its normal size
-      And the machine picker and "Refresh" are shown whole
+    Scenario: A user who reads large text in little room can still use the whole page
+      Given the CLIProxyAPI page with two machines paired
+      When the user doubles the app's text size with only a phone's width to read in
+      Then the user reads the page at that text size
+      And the user can still choose a machine and ask for its state again
