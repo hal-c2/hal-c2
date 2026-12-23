@@ -1156,6 +1156,11 @@ defmodule HalC2.Acp do
   defp saved_models(id, server) do
     case staged_value(id, :models) do
       models when is_list(models) ->
+        models =
+          with_variants(models, staged_value(id, :config) || [], last_listed(id, server))
+
+        stage(id, :models, models)
+
         case HalC2.Acp.SavedModels.keep(id, server, models) do
           {:saved, saved} ->
             stage(id, :models, saved)
@@ -1168,6 +1173,41 @@ defmodule HalC2.Acp do
       nil ->
         :ok
     end
+  end
+
+  # The models last listed on `server`, with the variants known of them.
+  defp last_listed(id, server) do
+    case HalC2.Acp.SavedModels.keep(id, server, []) do
+      {:saved, models} -> models
+      :listed -> []
+    end
+  end
+
+  # Each OpenCode model's own reasoning variants, as `"variants"` on its list entry: a
+  # session names only those of the model it is on (none, when it offers no `effort`), so
+  # what an earlier session said of another model is kept. A model no session has been on
+  # yet has no `"variants"`.
+  defp with_variants(models, config, known) do
+    option = fn id -> Enum.find(config, &(&1["id"] == id)) || %{} end
+    current = option.("model")["currentValue"]
+    known = for %{"slug" => slug, "variants" => of} <- known, into: %{}, do: {slug, of}
+
+    known =
+      if is_binary(current),
+        do:
+          Map.put(
+            known,
+            current,
+            for(%{"value" => v} <- choices(option.("effort")), v != "default", do: v)
+          ),
+        else: known
+
+    Enum.map(models, fn %{"slug" => slug} = model ->
+      case known do
+        %{^slug => of} -> Map.put_new(model, "variants", of)
+        _ -> model
+      end
+    end)
   end
 
   # The instance's own server password, else the driver's, read back from the secret
@@ -1597,6 +1637,7 @@ defmodule HalC2.Acp do
               "name" => String.trim(model["name"]),
               "isCustom" => false,
               "capabilities" => nil,
+              "variants" => server_variants(model["variants"]),
               # A provider the list cannot name (or names with nothing) bills
               # under its own id, until it is named.
               "subProvider" =>
@@ -1628,6 +1669,18 @@ defmodule HalC2.Acp do
          "Couldn't reach the configured OpenCode server at #{url}. Check that the server is running and the URL is correct."}
     end
   end
+
+  # A server names a model's variants as an object, whose order is lost: least effort
+  # first, then any others by name.
+  @efforts ~w(none minimal low medium high xhigh max)
+  defp server_variants(%{} = variants) do
+    variants
+    |> Map.keys()
+    |> List.delete("default")
+    |> Enum.sort_by(&{Enum.find_index(@efforts, fn effort -> effort == &1 end) || 99, &1})
+  end
+
+  defp server_variants(_none), do: []
 
   # HAL-C2 drives Pi #{@pi_minimum} or newer (`pi --version`): its health states,
   # missing, unusable, slow or broken, each say so. The check is given ten
@@ -1867,7 +1920,8 @@ defmodule HalC2.Acp do
     entry
     |> Map.merge(%{
       "slashCommands" => :persistent_term.get({__MODULE__, id, :commands}, []),
-      "skills" => :persistent_term.get({__MODULE__, id, :skills}, [])
+      "skills" => :persistent_term.get({__MODULE__, id, :skills}, []),
+      "workspaceSnapshots" => HalC2.Acp.OpenCodeWorkspace.all(id)
     })
     |> opencode_unchecked(id)
     |> Map.update!("models", &opencode_options(&1, config))
@@ -2099,21 +2153,16 @@ defmodule HalC2.Acp do
   end
 
   # OpenCode's reasoning variants and agents per model (`openCodeCapabilitiesForModel`):
-  # the session's `effort` choices are the current model's variants, other models get
-  # the standard levels; its `mode` choices are the primary agents.
+  # the variants OpenCode named for the model (`with_variants/3`), and no reasoning choice
+  # for one it named none for; a model it has not been asked about yet gets the standard
+  # levels. The session's `mode` choices are the primary agents.
   defp opencode_options(models, config) do
     option = fn id -> Enum.find(config, &(&1["id"] == id)) || %{} end
-    current = option.("model")["currentValue"]
-    variants = for %{"value" => v} <- option.("effort")["options"] || [], v != "default", do: v
     agents = for %{"value" => v} <- option.("mode")["options"] || [], do: v
 
     Enum.map(models, fn model ->
       provider = model["slug"] |> String.split("/") |> hd()
-
-      variants =
-        if model["slug"] == current and variants != [],
-          do: variants,
-          else: ~w(low medium high xhigh)
+      {variants, model} = Map.pop(model, "variants", ~w(low medium high xhigh))
 
       # A model whose variants name no default HAL-C2 knows keeps OpenCode's
       # own default as its choice, so its reasoning label is never blank.
@@ -2125,7 +2174,7 @@ defmodule HalC2.Acp do
 
       descriptors =
         [
-          select("variant", "Reasoning", variants, default),
+          variants != ["default"] && select("variant", "Reasoning", variants, default),
           agents != [] &&
             select("agent", "Agent", agents, if("build" in agents, do: "build", else: hd(agents)))
         ]
@@ -2156,7 +2205,7 @@ defmodule HalC2.Acp do
       provider == "anthropic" or String.starts_with?(provider, "google") ->
         if "high" in variants, do: "high"
 
-      provider in ["openai", "opencode"] ->
+      provider in ["openai", "opencode", "opencode-go"] ->
         Enum.find(["medium", "high"], &(&1 in variants))
 
       true ->
@@ -2328,7 +2377,8 @@ defmodule HalC2.Acp do
   it ended and the last lines it printed (`"stderr"`, unredacted; show them with
   `HalC2.Acp.Stderr.last_words/2`), as a thread's runtime does, for a failure the
   user is shown; the caller traps exits meanwhile, as the connection then stops with
-  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default). An
+  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default), and
+  `launch:` takes the command and environment and answers those to start instead. An
   agent that dies before it answers `initialize` gives way to another installed copy
   (`failover/3`).
   """
@@ -2337,6 +2387,8 @@ defmodule HalC2.Acp do
 
     with {:ok, command, env} <- command(id, runtime_mode) do
       started = starting(id, command)
+      launch = Keyword.get(opts, :launch, &{&1, &2})
+      {command, env} = launch.(command, env)
 
       case run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
         {:opened, result} ->
@@ -2535,7 +2587,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Forgets what was read from an instance's agent, so it is probed again. Workspace
-  snapshots (`:workspaces`, kept by Pi and Cursor per folder) stay: they are what
+  snapshots (`:workspaces`, kept by Pi, Cursor and OpenCode per folder) stay: they are what
   the user already saw for a folder, and only the next workspace refresh replaces
   them. So do the values a running session set on its options (`put_option/4`): the
   next probe's options keep those they still offer. `drop/1` is for an instance that
@@ -2631,32 +2683,41 @@ defmodule HalC2.Acp do
   Replaces an instance's models with those of a session's `configOptions`, as an
   agent reports them mid-session, and tells subscribed clients. A local OpenCode
   session still starting may list none; it keeps the models already offered, and
-  a list it does report is saved (`HalC2.Acp.SavedModels`).
+  a list it does report is saved (`HalC2.Acp.SavedModels`), with the reasoning
+  variants of the model the session is on.
   """
   def put_models(id, config_options) do
     models = models(%{"configOptions" => config_options})
     opencode? = driver(id) == "opencode"
 
+    held = fn -> :persistent_term.get({__MODULE__, id, :models}, nil) end
+    saved = if opencode? and held.() == nil, do: last_listed(id, nil), else: []
+
+    # Worked out again under the lock: another session may have just named the variants
+    # of the model it is on.
+    offered = fn ->
+      if opencode?, do: with_variants(models, config_options, held.() || saved), else: models
+    end
+
     if Enum.any?(config_options, &(&1["id"] == "model")) and
-         not (opencode? and models == [] and
-                :persistent_term.get({__MODULE__, id, :models}, nil) not in [nil, []]) do
+         not (opencode? and models == [] and held.() not in [nil, []]) do
       # As in `put_commands/2`: an unchanged list neither rewrites the
       # catalog (a `:persistent_term` put is a global GC pass) nor
       # rebroadcasts the provider list to every client. Saved models the
       # session lists again are listed now, and no longer only saved.
-      stale? = fn ->
-        :persistent_term.get({__MODULE__, id, :models}, nil) != models or
-          :persistent_term.get({__MODULE__, id, :models_saved}, false)
+      stale? = fn models ->
+        held.() != models or :persistent_term.get({__MODULE__, id, :models_saved}, false)
       end
 
       changed =
-        stale?.() and
+        stale?.(offered.()) and
           locked(id, fn ->
-            changed = stale?.()
+            models = offered.()
+            changed = stale?.(models)
 
             if changed do
               # Stale only because the list was saved: clearing the flag is enough.
-              if :persistent_term.get({__MODULE__, id, :models}, nil) != models,
+              if held.() != models,
                 do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
 
               :persistent_term.erase({__MODULE__, id, :models_saved})
@@ -2666,7 +2727,7 @@ defmodule HalC2.Acp do
           end)
 
       if changed do
-        if opencode?, do: HalC2.Acp.SavedModels.keep(id, nil, models)
+        if opencode?, do: HalC2.Acp.SavedModels.keep(id, nil, held.() || [])
         HalC2.Settings.notify_providers()
       end
     end
@@ -2947,6 +3008,50 @@ defmodule HalC2.Acp do
   @max_commands 128
 
   @doc """
+  An `available_commands_update`'s commands as `{slash_commands, skills}`, the way a
+  provider entry lists them.
+  """
+  @spec commands_and_skills([map]) :: {[map], [map]}
+  def commands_and_skills(commands) do
+    offered =
+      for(%{"name" => name} = command when is_binary(name) <- commands, do: command)
+      |> Enum.map(&Map.put(&1, "name", &1["name"] |> String.trim() |> String.slice(0, @max_name)))
+      |> Enum.reject(&(&1["name"] in ["", "$"]))
+      |> Enum.uniq_by(&String.downcase(&1["name"]))
+      |> Enum.take(@max_commands)
+
+    {skills, slash} = Enum.split_with(offered, &String.starts_with?(&1["name"], "$"))
+
+    slash =
+      for command <- slash do
+        %{"name" => command["name"]}
+        |> put_text("description", command["description"])
+        |> then(fn c ->
+          case get_in(command, ["input", "hint"]) do
+            hint when is_binary(hint) and hint != "" ->
+              Map.put(c, "input", %{"hint" => String.trim(hint)})
+
+            _ ->
+              c
+          end
+        end)
+      end
+
+    skills =
+      for %{"name" => "$" <> name} = command <- skills do
+        %{
+          "name" => name,
+          "path" => "acp://skill/" <> URI.encode_www_form(name),
+          "scope" => "agent",
+          "enabled" => true
+        }
+        |> put_text("description", command["description"])
+      end
+
+    {slash, skills}
+  end
+
+  @doc """
   Replaces an instance's commands with those its session advertises (ACP's
   `available_commands_update`), and tells subscribed clients. A name starting with
   `$` is a skill of the agent's; the rest are its slash commands. OpenCode
@@ -2955,42 +3060,7 @@ defmodule HalC2.Acp do
   """
   def put_commands(id, commands) when is_list(commands) do
     if driver(id) in ["acpRegistry", "opencode"] do
-      offered =
-        for(%{"name" => name} = command when is_binary(name) <- commands, do: command)
-        |> Enum.map(
-          &Map.put(&1, "name", &1["name"] |> String.trim() |> String.slice(0, @max_name))
-        )
-        |> Enum.reject(&(&1["name"] in ["", "$"]))
-        |> Enum.uniq_by(&String.downcase(&1["name"]))
-        |> Enum.take(@max_commands)
-
-      {skills, slash} = Enum.split_with(offered, &String.starts_with?(&1["name"], "$"))
-
-      slash =
-        for command <- slash do
-          %{"name" => command["name"]}
-          |> put_text("description", command["description"])
-          |> then(fn c ->
-            case get_in(command, ["input", "hint"]) do
-              hint when is_binary(hint) and hint != "" ->
-                Map.put(c, "input", %{"hint" => String.trim(hint)})
-
-              _ ->
-                c
-            end
-          end)
-        end
-
-      skills =
-        for %{"name" => "$" <> name} = command <- skills do
-          %{
-            "name" => name,
-            "path" => "acp://skill/" <> URI.encode_www_form(name),
-            "scope" => "agent",
-            "enabled" => true
-          }
-          |> put_text("description", command["description"])
-        end
+      {slash, skills} = commands_and_skills(commands)
 
       # Lock-free fast path for the common unchanged update; the lock (with a
       # re-check) is only taken when something appears to have changed.

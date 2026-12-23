@@ -883,9 +883,10 @@ defmodule HalC2.ProviderUpdates do
              String.ends_with?(path, "/.local/bin/claude")) ->
         [path, "update"]
 
-      # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself.
+      # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself,
+      # and refuses when it cannot tell for itself that its curl installer put it there.
       driver == "opencode" and String.contains?(real, "/.opencode/bin/") ->
-        [path, "upgrade"]
+        [path, "upgrade", "--method", "curl"]
 
       true ->
         nil

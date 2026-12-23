@@ -53,7 +53,7 @@ defmodule HalC2.ProviderUpdatesTest do
     own = install(dir, "home/.opencode/bin/opencode", "home/bin/opencode")
 
     assert HalC2.ProviderUpdates.advisory("opencode", own, "1.14.19")["updateCommand"] ==
-             "#{own} upgrade"
+             "#{own} upgrade --method curl"
 
     npm = install(dir, "lib/node_modules/opencode-ai/bin/opencode", "bin/opencode")
 

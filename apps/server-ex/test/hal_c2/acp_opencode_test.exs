@@ -73,6 +73,20 @@ defmodule HalC2.Acp.OpenCodeTest do
              OpenCode.retitle(server, "ses_gone", "Fix login")
   end
 
+  test "a session is deleted, and a refusal says why" do
+    {server, log} =
+      server(%{
+        "/session/ses_a" => {200, true},
+        "/session/ses_gone" => {404, %{"data" => %{"message" => "no such session"}}}
+      })
+
+    assert OpenCode.delete(server, "ses_a") == :ok
+    assert [%{"method" => "DELETE"} | _] = FakeHttp.requests(log)
+
+    assert {:error, "OpenCode could not delete the session (HTTP 404): no such session"} =
+             OpenCode.delete(server, "ses_gone")
+  end
+
   test "a turn's message is the first user message after the leaf it started from" do
     {server, _} =
       server(%{
@@ -90,5 +104,21 @@ defmodule HalC2.Acp.OpenCodeTest do
     assert OpenCode.turn_message(server, "ses_a", "msg_2") == "msg_3"
     assert OpenCode.turn_message(server, "ses_a", nil) == "msg_1"
     assert OpenCode.turn_message(server, "ses_a", "msg_5") == nil
+  end
+
+  test "a turn's message asked for among the newest few is not looked for further back" do
+    {server, log} = server(%{"/session/ses_a/message" => newest(@source)})
+
+    assert OpenCode.turn_message(server, "ses_a", "msg_3", %{recent: 3}) == "msg_4"
+    assert OpenCode.turn_message(server, "ses_a", "msg_2", %{recent: 3}) == nil
+    assert length(FakeHttp.requests(log)) == 2
+  end
+
+  test "a read of the session that hangs is given up after its timeout" do
+    {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(silent)
+    server = %{url: "http://127.0.0.1:#{port}", password: "secret"}
+
+    assert OpenCode.turn_message(server, "ses_a", nil, %{timeout: 50}) == nil
   end
 end

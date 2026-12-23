@@ -166,7 +166,8 @@ defmodule HalC2.Environment do
       # Antigravity's and Claude's skills come from the workspace's folders
       # (`HalC2.Acp.Antigravity.skills/2`, `HalC2.Claude.Skills`), Codex's from
       # its app-server for that folder (`HalC2.Codex.Provider.refresh_workspace/2`),
-      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`).
+      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
+      # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
         cond do
           HalC2.Acp.driver(id) == "cursor" ->
@@ -207,6 +208,22 @@ defmodule HalC2.Environment do
 
           HalC2.Acp.driver(id) == "pi" ->
             case HalC2.Pi.refresh_workspace(id, cwd) do
+              :ok ->
+                :ok
+
+              {:error, detail} ->
+                {:error,
+                 %{
+                   "_tag" => "ProviderSetupError",
+                   "instanceId" => id,
+                   "operation" => "refresh",
+                   "detail" => detail,
+                   "message" => detail
+                 }}
+            end
+
+          HalC2.Acp.driver(id) == "opencode" ->
+            case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
               :ok ->
                 :ok
 

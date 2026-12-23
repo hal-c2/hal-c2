@@ -270,14 +270,15 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "{int} seconds pass", %{args: [seconds]} = context do
-    if root = context[:codex_skills_read] do
-      # A Codex skills read (providers/codex.feature) is bounded at 20 seconds of
-      # its own; asking for the folder's skills is what waits it out.
-      reply = HalC2.Environment.refresh_providers(%{"cwd" => root, "instanceId" => "codex"})
+    if read = context[:skills_read_on] do
+      # A folder's skills read (providers/codex.feature, providers/opencode.feature) is
+      # bounded at 20 seconds of its own; asking for the skills is what waits it out.
+      {instance, root} = read
+      reply = HalC2.Environment.refresh_providers(%{"cwd" => root, "instanceId" => instance})
 
       context
       |> Map.merge(%{reply: reply, skills_cwd: root})
-      |> Map.delete(:codex_skills_read)
+      |> Map.delete(:skills_read_on)
     else
       {message, remaining} = elapse(context)
       assert message == :fetch

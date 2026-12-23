@@ -1105,7 +1105,7 @@ Feature: OpenCode
     Then the project's OpenCode skills are still offered
     And no OpenCode commands are offered
 
-  @backlog @priority-low
+  @priority-low
   Scenario: OpenCode skills and commands that cannot be read in 20 seconds are reported
     Given the OpenCode server for the project does not answer
     When 20 seconds pass
@@ -1485,24 +1485,26 @@ Feature: OpenCode
     And the user is told the server keeps the old version until it restarts
 
   # Upstream #26743: OpenCode reports a context overflow, compacts and keeps working, but the turn
-  # was failed at the first error while the session went on editing unwatched.
-  @backlog
+  # was failed at the first error while the session went on editing unwatched. Over ACP a turn ends
+  # only when OpenCode answers its prompt, which it does once it goes idle.
   Scenario: A context overflow that OpenCode compacts does not fail the turn
     Given an OpenCode turn's request runs past the model's context window
     When OpenCode compacts the session and keeps working
     Then the turn is still running
     And it ends when OpenCode goes idle
+
   # Upstream #19000: catalog models that advertise no reasoning variants offered an invented
-  # menu, and a saved "medium" was sent and refused.
-  @backlog
+  # menu, and a saved "medium" was sent and refused. OpenCode names the variants of the model a
+  # session is on, so a model no session has been on yet is offered the usual levels.
   Scenario: An OpenCode model without reasoning variants offers none
     Given OpenCode's catalog model "glm" advertises no reasoning variants
     And the thread had "medium" saved from another model
     When the user picks "glm" and sends a message
     Then no reasoning choice is offered for "glm"
     And the turn is sent without a variant
+
   # Upstream #34169: OpenCode's upgrade could not tell how it was installed and refused.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: Updating OpenCode's own install names how it was installed
     Given the opencode command on the MC is OpenCode's own install under the user's home
     When the user updates OpenCode from HAL-C2
@@ -1522,11 +1524,13 @@ Feature: OpenCode
     Then HAL-C2 waits for OpenCode's directory scan to finish instead of caching an empty skill list
 
   # Upstream #24552: stopping an OpenCode turn whose end event was lost broke forking from an earlier response.
-  @backlog @mc @plugin-opencode
+  # The MC notes where a turn begins in OpenCode's session while the turn runs, not once it ended.
+  @mc @plugin-opencode
   Scenario: A stopped OpenCode session can be forked even after a lost end event
     Given the user stopped an OpenCode turn whose completion event was lost
     When the user forks from an earlier assistant response and sends a message
     Then the fork starts cleanly and sends the message
+
   # Upstream #24585: models declared in a project's opencode.json or opencode.jsonc did not appear
   # in that project's model picker.
   @backlog @shared
@@ -1558,7 +1562,7 @@ Feature: OpenCode
 
   # Upstream #35049: a model list slower than 5 seconds on OpenCode 2 startup failed status with an
   # empty model list instead of keeping the previously loaded catalog.
-  @backlog @mc @plugin-opencode
+  @mc @plugin-opencode
   Scenario: A slow OpenCode 2 model list keeps the previously loaded models
     Given an OpenCode 2 instance previously loaded a model catalog
     When its server starts slowly and listing models takes longer than 5 seconds
@@ -1575,8 +1579,8 @@ Feature: OpenCode
     Then HAL-C2 waits for OpenCode's MCP tool list to include the newly attached tools before sending the prompt
     And the agent can call HAL-C2's MCP tools on that first turn
   # Upstream #35384: OpenCode 2 reported a location as loaded while its skill scan was still
-  # running, caching only built-in skills and hiding project skills even after reload.
-  @backlog
+  # running, caching only built-in skills and hiding project skills even after reload. The MC reads
+  # a folder's list from a session opened there, which OpenCode sends once its scan is done.
   Scenario: A project opened while OpenCode is still scanning lists all of its skills
     Given a project contains project-local skills and OpenCode is still finishing its initial scan for that location
     When the user opens a draft thread on OpenCode and lists slash skills
@@ -1585,7 +1589,6 @@ Feature: OpenCode
 
   # Upstream #35432: OpenCode Go models with variants such as low/high/max lacked a default
   # variant and failed with VariantUnavailableError when a saved selection forwarded "medium".
-  @backlog
   Scenario: OpenCode Go threads infer a valid default and drop unsupported saved variants
     Given an OpenCode Go model offers reasoning variants "low", "high" and "max"
     And the user's saved model selection carries variant "medium"
@@ -1661,8 +1664,9 @@ Feature: OpenCode
     Then a new run shows the follow-up once in the parent thread
 
   # Upstream #34959: an OpenCode server launched via a wrapper script had a different child PID
-  # than the wrapper, so a restarted MC failed to stop the orphaned OpenCode server.
-  @backlog @mc
+  # than the wrapper, so a restarted MC failed to stop the orphaned OpenCode server. The MC stops
+  # the whole process group, and what else carries the program's mark.
+  @mc
   Scenario: A restarted MC stops an orphaned OpenCode server launched through a wrapper
     Given OpenCode was launched through a wrapper executable and survived an MC crash
     When the MC restarts and cleans up previous OpenCode servers
@@ -1701,8 +1705,9 @@ Feature: OpenCode
     Then the MC records the wait marker and wakes the OpenCode thread when the watched condition fires
 
   # Upstream #24701: when a steer prompt failed on OpenCode 1.x, the provider kept holding the
-  # session idle guard and left the turn stuck Working indefinitely.
-  @backlog @mc
+  # session idle guard and left the turn stuck Working indefinitely. Over ACP each prompt has an
+  # answer of its own, so a steer's failure holds nothing.
+  @mc
   Scenario: A failed steer on OpenCode 1.x releases the idle hold instead of hanging Working
     Given an OpenCode 1.x thread is actively running a turn
     When a steer prompt fails to dispatch to the session

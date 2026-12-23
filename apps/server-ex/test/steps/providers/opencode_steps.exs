@@ -10,7 +10,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.FakeAcp
+  alias HalC2.Test.{FakeAcp, Mc}
   alias HalC2.Test.Mc.World
 
   # A supported OpenCode (1.14.19 is the oldest HAL-C2 runs) connected to `models`.
@@ -308,6 +308,40 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     # The session's empty list did not take them away.
     assert Enum.map(FakeAcp.entry("opencode")["models"], & &1["slug"]) == saved
+    context
+  end
+
+  step "an OpenCode 2 instance previously loaded a model catalog", context do
+    context =
+      FakeAcp.install(context, "opencode", Map.put(models(@connected), "version", "2.6.7"),
+        enabled: true
+      )
+
+    loaded = FakeAcp.probe("opencode")
+    assert loaded["status"] == "ready"
+    assert Enum.map(loaded["models"], & &1["slug"]) == Enum.map(@connected, &elem(&1, 0))
+    Map.put(context, :loaded, loaded["models"])
+  end
+
+  # OpenCode 2 gives its model list five seconds inside `session/new`, then answers with
+  # none.
+  step "its server starts slowly and listing models takes longer than 5 seconds", context do
+    FakeAcp.configure(context, fn config ->
+      config
+      |> update_in(["configOptions"], fn [model] -> [%{model | "options" => []}] end)
+      |> Map.put("delaysMs", %{"session/new" => 5_100})
+    end)
+
+    Map.put(context, :entry, FakeAcp.probe("opencode"))
+  end
+
+  step "the status check falls back to the previously loaded model catalog instead of failing with an empty list",
+       context do
+    # The check did ask OpenCode again, on the session that answered late with none.
+    assert length(FakeAcp.received(context, "session/new")) == 2
+    assert context.entry["models"] == context.loaded
+    assert context.entry["status"] == "warning"
+    assert context.entry["message"] =~ "has not listed its models yet"
     context
   end
 
@@ -1134,6 +1168,55 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # A steer is a second `session/prompt` beside the turn's own. OpenCode fails this one and
+  # works on, which is all an ACP agent says of a prompt it did not take.
+  step "an OpenCode 1.x thread is actively running a turn", context do
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "opencode", "wait for me")
+
+    World.await_running(context, @thread)
+    Map.put(context, :running, %{thread: World.thread_id(context, @thread)})
+  end
+
+  step "a steer prompt fails to dispatch to the session", context do
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "message.dispatch",
+        "threadId" => context.running.thread,
+        "messageId" => "steer-refused",
+        "text" => "this one is refused",
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "start_immediately"},
+        "deliveryIntent" => "steer"
+      })
+
+    # What OpenCode wrote after it refused the steer.
+    World.await_stream(context.running.thread, fn state ->
+      Enum.any?(StreamState.list(state, "message"), &String.contains?(&1["text"], "working on"))
+    end)
+
+    World.await_runs(context, @thread, ["running"])
+    context
+  end
+
+  step "the idle hold is released and the turn finishes normally instead of staying stuck Working",
+       context do
+    trace = context.fakes.logs["acp"]
+    File.write!(trace <> ".finish", "")
+    {_, 0} = System.cmd("kill", ["-USR1", File.read!(trace <> ".waiting")])
+
+    state = World.await_runs(context, @thread, ["completed"])
+
+    assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ "late: done"))
+
+    refute Enum.any?(StreamState.list(state, "provider-session"), & &1["lastError"])
+
+    assert %{"status" => "completed", "ordinal" => 2} =
+             World.finish_turn(context, @thread, "Carry on")
+
+    context
+  end
+
   # The MC talks to OpenCode over ACP, so its event stream is the agent's connection.
   step "an OpenCode turn is streaming", context do
     context =
@@ -1483,6 +1566,49 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- a context overflow OpenCode compacts ---
+
+  # OpenCode keeps the prompt open across the overflow: over ACP it is the compaction, with
+  # its reason, and the answer comes only once the session is idle.
+  step "an OpenCode turn's request runs past the model's context window", context do
+    overflow = %{"reason" => "overflow"}
+
+    context
+    |> compacting("a huge log", [
+      %{"text" => "Reading. "},
+      compaction("started", overflow),
+      compaction("completed", overflow),
+      # A finished paragraph, so it shows while the turn runs.
+      %{"text" => "Kept working.\n\n"},
+      %{"waitFile" => "idle"},
+      %{"text" => "Finished."}
+    ])
+    |> FakeAcp.send_message("a huge log")
+  end
+
+  step "OpenCode compacts the session and keeps working", context do
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "compaction")) and
+        reply(state) =~ "Kept working."
+    end)
+
+    context
+  end
+
+  step "it ends when OpenCode goes idle", context do
+    refute reply(HalC2.Streams.state(World.thread_id(context, @thread))) =~ "Finished."
+    File.write!(Path.join(FakeAcp.fake(context).dir, "idle"), "")
+    state = FakeAcp.await_run(context, "completed")
+    assert reply(state) =~ "Finished."
+    assert [%{"lastError" => nil}] = StreamState.list(state, "provider-session")
+    context
+  end
+
+  defp reply(state) do
+    for(%{"role" => "assistant", "text" => text} <- StreamState.list(state, "message"), do: text)
+    |> Enum.join()
+  end
+
   # --- binary path ---
 
   # The scenario's `$HOME` is a folder with a space in its name, and the setting keeps the
@@ -1623,8 +1749,20 @@ defmodule HalC2.Steps.Providers.Opencode do
   end
 
   step "OpenCode's own upgrade command is run", context do
-    assert File.read!(Path.join(FakeAcp.fake(context).dir, "updates.log")) == "upgrade\n"
+    assert ["upgrade" | _] = upgrade_command(context)
     updated(context)
+  end
+
+  step "OpenCode's upgrade is run saying it was installed by its curl installer", context do
+    assert upgrade_command(context) == ["upgrade", "--method", "curl"]
+    updated(context)
+  end
+
+  # What OpenCode's own upgrade was run with; it ran once.
+  defp upgrade_command(context) do
+    log = File.read!(Path.join(FakeAcp.fake(context).dir, "updates.log"))
+    assert [command] = String.split(log, "\n", trim: true)
+    String.split(command)
   end
 
   step "the opencode-ai package is updated by npm", context do
@@ -2480,6 +2618,75 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # OpenCode never answers the stopped turn's prompt, so the turn's end is lost and the
+  # user has to force stop it. The MC's stop deadlines are scaled in their order.
+  step "the user stopped an OpenCode turn whose completion event was lost", context do
+    World.put_app_env(:acp_cancel_timeout_ms, 100)
+    World.put_app_env(:stop_unanswered_ms, 300)
+    Mc.ensure(HalC2.Orchestration.TurnWatch)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "opencode", "first")
+
+    World.await_idle(context, @thread)
+    stopped = "wait for me, it ignores the stop"
+    context = World.post_message(context, @thread, stopped)
+    %{"id" => run} = World.await_running(context, @thread)
+
+    # The turn is under way: it runs a command.
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["runId"] == run and &1["type"] == "command_execution")
+      )
+    end)
+
+    ids = %{"threadId" => World.thread_id(context, @thread), "runId" => run}
+    {:ok, _} = HalC2.Orchestration.dispatch(Map.put(ids, "type", "run.interrupt"))
+
+    World.await_state(
+      context,
+      @thread,
+      &StreamState.get(&1, "turn-item")["turn-item:run:#{run}:signal:interrupt-request"][
+        "unresponsiveAt"
+      ]
+    )
+
+    {:ok, _} = HalC2.Orchestration.dispatch(Map.put(ids, "type", "run.force-stop"))
+    World.await_runs(context, @thread, ["completed", "interrupted"])
+
+    {source, _} = native(context, @thread)
+    assert {[_, _, message | _], ["first", ^stopped]} = session(context, source)
+    Map.put(context, :lost, %{session: source, message: message, text: stopped})
+  end
+
+  step "the user forks from an earlier assistant response and sends a message", context do
+    context = World.fork(context, @thread, 1, "fork")
+    assert {:ok, _} = context.reply
+    send_turn(context, "fork", "where are we")
+  end
+
+  # The fork's session is a copy of the source's up to the stopped turn, which the source
+  # keeps, and the message goes to it as the user wrote it.
+  step "the fork starts cleanly and sends the message", context do
+    %{session: source, message: stopped, text: text} = context.lost
+    assert [%{"path" => path, "body" => %{"messageID" => ^stopped}}] = forks(context)
+    assert path == "/session/#{source}/fork"
+
+    {fork, _} = native(context, "fork")
+    assert fork != source
+
+    assert %{"sessionId" => ^fork, "prompt" => [%{"text" => "where are we"}]} =
+             last_prompt(context)
+
+    assert {_, ["first", "where are we"]} = session(context, fork)
+    assert {_, ["first", ^text]} = session(context, source)
+    assert %{"status" => "completed"} = World.latest_run(context, "fork")
+    context
+  end
+
   # --- shared helpers for the backlog sections below --------------------------------
 
   # Waits until the scripted fake's log satisfies `fun` (a receipt in its log).
@@ -3175,6 +3382,118 @@ defmodule HalC2.Steps.Providers.Opencode do
 
   step "OpenCode receives the message with the skill \"greet\" attached", context do
     assert Enum.any?(prompts(context), &(prompt_text(&1) =~ "$greet again please"))
+    context
+  end
+
+  # OpenCode, already probed, with `config` from then on for the next session it opens.
+  defp probed(context, config) do
+    context = FakeAcp.install(context, "opencode", %{}, enabled: true)
+    assert %{"models" => [_ | _]} = FakeAcp.probe("opencode")
+    FakeAcp.configure(context, &Map.merge(&1, config))
+  end
+
+  defp snapshots(providers), do: FakeAcp.find(providers, "opencode")["workspaceSnapshots"]
+
+  # OpenCode answers `session/new` once it has scanned the folder, then lists what it found.
+  step "a project contains project-local skills and OpenCode is still finishing its initial scan for that location",
+       context do
+    skill = Path.join(World.project(context).root, ".opencode/skill/deploy/SKILL.md")
+    File.mkdir_p!(Path.dirname(skill))
+    File.write!(skill, "---\nname: deploy\ndescription: Deploy the project\n---\n")
+
+    probed(context, %{
+      "waitForFileOn" => %{"session/new" => "scanned"},
+      "availableCommands" => [
+        %{"name" => "customize-opencode", "description" => "Built into OpenCode"},
+        %{"name" => "deploy", "description" => "Deploy the project"}
+      ]
+    })
+  end
+
+  step "the user opens a draft thread on OpenCode and lists slash skills", context do
+    {_, context} = FakeAcp.open_config(context)
+    root = World.project(context).root
+    id = System.unique_integer([:positive])
+
+    client =
+      World.client(context)
+      |> Mc.rpc(context.mc.environment, id, "server.refreshProviders", %{
+        "instanceId" => "opencode",
+        "cwd" => root
+      })
+
+    context |> World.put_client(client) |> Map.merge(%{skills_read: id, skills_cwd: root})
+  end
+
+  step "the MC waits for OpenCode's location scan to settle before caching the skills",
+       context do
+    asked = &(&1["recv"]["method"] == "session/new" and &1["recv"]["params"]["cwd"] == &2)
+    await_fake(context, fn log -> Enum.any?(log, &asked.(&1, context.skills_cwd)) end)
+
+    # Mid-scan the picker's request is still out, and the folder has no list yet.
+    client = Mc.refute_frame(World.client(context), Mc.reply?(context.skills_read))
+    assert FakeAcp.entry("opencode")["workspaceSnapshots"] == []
+
+    File.write!(Path.join(FakeAcp.fake(context).dir, "scanned"), "")
+    {reply, client} = Mc.await(client, Mc.reply?(context.skills_read))
+    assert reply["t"] == "rpc.result"
+    World.put_client(context, client)
+  end
+
+  step "the project's skills are listed and remain available after reload", context do
+    cwd = context.skills_cwd
+
+    listed = fn providers ->
+      with [%{"cwd" => ^cwd, "slashCommands" => commands}] <- snapshots(providers),
+           do: Enum.map(commands, & &1["name"])
+    end
+
+    all = ["customize-opencode", "deploy"]
+    assert listed.(HalC2.Environment.providers()) == all
+    # A client that reloads reads the MC's config afresh, and an agent probed again keeps
+    # the folder's list.
+    FakeAcp.probe("opencode")
+    {providers, context} = context |> World.disconnect() |> FakeAcp.open_config()
+    assert listed.(providers) == all
+    context
+  end
+
+  step "the OpenCode server for the project does not answer", context do
+    context = probed(context, %{"hangMethods" => ["session/new"]})
+    # The read's 20-second bound, shortened; "{int} seconds pass" runs the read.
+    World.put_app_env(:opencode_workspace_timeout_ms, 300)
+    Map.put(context, :skills_read_on, {"opencode", World.project(context).root})
+  end
+
+  step "reading fails naming the project folder", context do
+    assert {:error, %{"message" => message}} = context.reply
+    assert message == "Failed to read OpenCode's skills and commands for '#{context.skills_cwd}'"
+    context
+  end
+
+  # No list, not an empty one: the picker asks again, and gets what OpenCode has by then.
+  step "the failure is not remembered as an empty list", context do
+    assert FakeAcp.entry("opencode")["workspaceSnapshots"] == []
+
+    context =
+      FakeAcp.configure(context, fn config ->
+        Map.merge(config, %{
+          "hangMethods" => [],
+          "availableCommands" => [%{"name" => "deploy", "description" => "Deploy"}]
+        })
+      end)
+
+    Application.delete_env(:hal_c2, :opencode_workspace_timeout_ms)
+
+    {_, context} =
+      World.call!(context, "server.refreshProviders", %{
+        "instanceId" => "opencode",
+        "cwd" => context.skills_cwd
+      })
+
+    assert [%{"slashCommands" => [%{"name" => "deploy"}]}] =
+             FakeAcp.entry("opencode")["workspaceSnapshots"]
+
     context
   end
 
@@ -4397,6 +4716,133 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     assert [_picked, :prompt, ^variant, :prompt] = efforts
     context
+  end
+
+  # --- a saved variant the picked model does not have ---------------------------------------------------
+
+  # OpenCode with a model that has `of` as its variants beside one offering "medium".
+  defp with_variants(context, model, of) do
+    owned = if of == [], do: [], else: [variants("default", ["default" | of])]
+    medium = [variants("default", ~w(default low medium high))]
+    listed = @connected ++ [{model, "OpenCode/" <> model}]
+
+    config = %{
+      "configOptions" => models(listed)["configOptions"] ++ medium,
+      "modelOptions" => %{elem(hd(@connected), 0) => medium, model => owned},
+      "rejectUnknownValues" => true
+    }
+
+    context
+    |> FakeAcp.install("opencode", config, enabled: true)
+    |> Map.merge(%{picked_model: model, variants: of})
+  end
+
+  defp selecting(model, variant),
+    do: %{
+      "modelSelection" => %{
+        "instanceId" => "opencode",
+        "model" => model,
+        "options" => [%{"id" => "variant", "value" => variant}]
+      }
+    }
+
+  step "OpenCode's catalog model {string} advertises no reasoning variants",
+       %{args: [name]} = context do
+    context |> with_variants("zai/" <> name, []) |> FakeAcp.thread(@thread)
+  end
+
+  step "the thread had {string} saved from another model", %{args: [variant]} = context do
+    selection = selecting(elem(hd(@connected), 0), variant)
+    context = FakeAcp.send_message(context, "hello", nil, selection)
+    FakeAcp.await_runs(context, 1)
+    # The model it was saved from has it: it is set there.
+    assert efforts(context) == [variant]
+    Map.put(context, :saved_variant, variant)
+  end
+
+  step "the user picks {string} and sends a message", %{args: [name]} = context do
+    selection = selecting("zai/" <> name, context.saved_variant)
+    context = FakeAcp.send_message(context, "again", nil, selection)
+    Map.put(context, :run, FakeAcp.await_runs(context, 2))
+  end
+
+  step "no reasoning choice is offered for {string}", %{args: [name]} = context do
+    {_, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        match?(%{}, offered_model(providers, "zai/" <> name)) and
+          reasoning(providers, "zai/" <> name) == nil
+      end)
+
+    # The other models keep theirs.
+    assert %{"options" => [_ | _]} = reasoning(context.providers, elem(hd(@connected), 0))
+    context
+  end
+
+  step "the turn is sent without a variant", context do
+    assert Enum.map(StreamState.list(context.run, "run"), & &1["status"]) ==
+             ["completed", "completed"]
+
+    assert length(FakeAcp.received(context, "session/prompt")) == 2
+    assert efforts(context) == [context.saved_variant]
+    context
+  end
+
+  step ~r/^an OpenCode Go model offers reasoning variants "(?<a>\w+)", "(?<b>\w+)" and "(?<c>\w+)"$/,
+       %{args: of} = context do
+    with_variants(context, "opencode-go/glm-5", of)
+  end
+
+  step "the user's saved model selection carries variant {string}",
+       %{args: [variant]} = context do
+    context
+    |> Map.put(:saved_variant, variant)
+    |> FakeAcp.thread(@thread, "full-access", selecting(context.picked_model, variant))
+  end
+
+  step "the MC reads OpenCode's catalog and starts a thread on that model", context do
+    {_, context} =
+      FakeAcp.await_providers(context, &match?(%{}, offered_model(&1, context.picked_model)))
+
+    context = FakeAcp.send_message(context, "hello")
+    Map.put(context, :run, FakeAcp.await_runs(context, 1))
+  end
+
+  step "the catalog marks {string} as the model's default variant",
+       %{args: [default]} = context do
+    {providers, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        ids = for %{"id" => id} <- reasoning(providers, context.picked_model)["options"], do: id
+        ids == context.variants
+      end)
+
+    reasoning = reasoning(providers, context.picked_model)
+    assert reasoning["currentValue"] == default
+    assert [%{"id" => ^default}] = Enum.filter(reasoning["options"], & &1["isDefault"])
+    context
+  end
+
+  step "the unsupported saved {string} variant is dropped instead of failing the turn",
+       %{args: [variant]} = context do
+    assert context.saved_variant == variant
+    assert [%{"status" => "completed"}] = StreamState.list(context.run, "run")
+    assert [_] = FakeAcp.received(context, "session/prompt")
+    refute variant in efforts(context)
+    context
+  end
+
+  defp offered_model(providers, slug),
+    do: Enum.find(FakeAcp.find(providers, "opencode")["models"] || [], &(&1["slug"] == slug))
+
+  defp reasoning(providers, slug) do
+    descriptors = offered_model(providers, slug)["capabilities"]["optionDescriptors"] || []
+    Enum.find(descriptors, &(&1["id"] == "variant"))
+  end
+
+  # The variants OpenCode was asked for, in order.
+  defp efforts(context) do
+    for %{"params" => %{"configId" => "effort", "value" => value}} <-
+          FakeAcp.received(context, "session/set_config_option"),
+        do: value
   end
 
   # --- steering keeps the turn's agent and variant ---------------------------------------------------------

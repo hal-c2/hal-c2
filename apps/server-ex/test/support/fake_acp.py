@@ -6,7 +6,8 @@
 # above, ends or fails it). Each steer answers with a message of its own. A "wait"
 # prompt that also says "ignores the stop" leaves session/cancel unanswered, as OpenCode 2
 # may (upstream #34840), until it finishes on its own (`stop_waiting`). A prompt
-# saying "never answered" is never answered; "approve" asks permission for a command
+# saying "never answered" is never answered; one that "is refused" fails as it joins a
+# waiting turn, which works on; "approve" asks permission for a command
 # first, offering "Always allow" unless the prompt says "once only". Title and commit prompts (without
 # FAKE_TEXT_LOG) ask to run a tool, then answer JSON naming the permission outcome.
 # With FAKE_ACP_LOG set, every permission answer is appended to that file as a JSON line;
@@ -217,14 +218,14 @@ if PORT:
 
 # A waiting prompt notes this process's pid in `<FAKE_ACP_TRACE>.waiting`; SIGUSR1 then fails
 # it with the JSON-RPC error in `<FAKE_ACP_TRACE>.stop`, as OpenCode fails a prompt whose
-# model request failed. One that ignores the stop, with `<FAKE_ACP_TRACE>.finish` there
-# (removed), instead answers "late: " and its prompt and ends its turn.
+# model request failed. With `<FAKE_ACP_TRACE>.finish` there (removed), it instead ends its
+# turn, answering "late: " and its prompt if it ignored the stop, else "late: done".
 def stop_waiting(*_):
     global waiting
-    if waiting and TRACE and stubborn and os.path.exists(TRACE + ".finish"):
+    if waiting and TRACE and os.path.exists(TRACE + ".finish"):
         os.remove(TRACE + ".finish")
         update(waiting[1], {"sessionUpdate": "agent_message_chunk", "messageId": "msg-late-%s" % waiting[0],
-                            "content": {"type": "text", "text": "late: " + stubborn}})
+                            "content": {"type": "text", "text": "late: " + (stubborn or "done")}})
         end_prompt(waiting[0], waiting[1])
         waiting = None
     elif waiting and TRACE and os.path.exists(TRACE + ".stop"):
@@ -408,6 +409,13 @@ for line in sys.stdin:
         if PORT and not os.path.exists(os.path.join(SESSIONS, "%s.title" % sid)):
             set_title(sid, "OpenCode's own title")
         if "never answered" in text:
+            continue
+        if waiting and waiting[1] == sid and "is refused" in text:
+            # The prompt never reaches the running loop, which works on: the paragraph it
+            # writes next says the refusal is out.
+            send({"id": mid, "error": {"code": -32603, "message": "The steer was refused"}})
+            update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "msg-on-%s" % mid,
+                         "content": {"type": "text", "text": "working on\n\n"}})
             continue
         if waiting and waiting[1] == sid and waiting[2]:
             # The loop ended (or failed) as the prompt landed: OpenCode answers it in a
