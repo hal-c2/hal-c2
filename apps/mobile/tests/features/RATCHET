@@ -1148,6 +1148,12 @@ threads/settle.feature: Settling dismisses questions the agent is waiting on
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+threads/snooze.feature: No more than eight snooze options can be added
+threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
+threads/snooze.feature: The last snooze option cannot be removed
+threads/snooze.feature: The user chooses their own snooze options
 threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
