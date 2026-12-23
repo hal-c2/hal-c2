@@ -81,8 +81,9 @@ The toolbar has no bar: its items are glass buttons in two groups, the
 sidebar toggle, back and forward after the traffic lights, and the inspector
 and Stop (while a turn runs) at the trailing end, and what scrolls under it
 fades out. The counts of the agents sit in the band as plain text, not as a
-third group of glass; in a narrow window they are the icon and the number. The conversation, composer, code, terminal and docked inspector
-are opaque, following Apple's
+third group of glass; in a narrow window they are the icon and the number. The
+conversation, composer, code, terminal and docked inspector are opaque,
+following Apple's
 [Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/liquid-glass).
 
 `GlassShell` takes the same `toolbar` and `navigationPanel` as
