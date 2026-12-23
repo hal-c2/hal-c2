@@ -289,7 +289,8 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
   @doc false
   def held(test, :execute, %{"type" => "provider-thread.rollback"}) do
     send(test, :rewind_held)
-    Process.sleep(:infinity)
+    # The worker's stop ends this process.
+    receive do: (:never -> :ok), after: (60_000 -> raise("the worker was never stopped"))
   end
 
   def held(_test, _stage, _effect), do: :ok
@@ -413,6 +414,8 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
     else
       receive do
         {:hal_c2_stream, ^id, _} -> await_statuses(id, statuses)
+      after
+        15_000 -> flunk("the runs are #{inspect(statuses(id))}, not #{inspect(statuses)}")
       end
     end
   end

@@ -560,7 +560,8 @@ defmodule HalC2.CodexRollbackPropTest do
   @doc false
   def hold(test, :execute, %{"type" => "provider-thread.rollback"}) do
     send(test, :rewind_held)
-    Process.sleep(:infinity)
+    # The worker's stop ends this process.
+    receive do: (:never -> :ok), after: (60_000 -> raise("the worker was never stopped"))
   end
 
   def hold(_test, _stage, _effect), do: :ok
