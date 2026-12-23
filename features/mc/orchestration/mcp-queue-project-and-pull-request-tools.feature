@@ -322,7 +322,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the thread is not changed
 
   # Upstream #27994: one call links several pull requests to a thread.
-  @backlog @mc
+  @mc
   Scenario: An agent links several pull requests in one call
     Given "caller" already links pull request 12
     When the agent of "caller" links pull requests 12, 13 and 14 and one address that is not a pull request in one call
@@ -330,7 +330,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the work log of "caller" says 2 pull requests were linked
 
   # Upstream #27925: one call unlinks every linked pull request in the given states.
-  @backlog @mc
+  @mc
   Scenario: An agent unlinks every pull request in the given states in one call
     Given "caller" links merged pull request 10, closed pull request 11, open pull request 12 and pull request 13 that has never been synced
     When the agent of "caller" unlinks its pull requests that are merged or closed
@@ -340,7 +340,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #30375: the pull request tools looked the thread up on their own and gave no hint for
   # a bare id, as #22452 gave the thread tools.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A pull request tool given a bare thread id suggests the full id
     Given thread "mcp:4f1c" exists
     When the agent of "caller" <calls> for thread "4f1c"

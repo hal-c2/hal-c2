@@ -905,7 +905,8 @@ defmodule HalC2.Mcp.Tools do
 
       _ ->
         {:error, "thread_not_found",
-         "The thread was not found in the calling project." <> did_you_mean(id)}
+         "The thread was not found in the calling project." <>
+           did_you_mean(id, &(&1["projectId"] == project))}
     end
   end
 
@@ -942,23 +943,30 @@ defmodule HalC2.Mcp.Tools do
 
   def mc_thread(_me, id) do
     case HalC2.Shell.row(node(), id) do
-      {"thread", %{"deletedAt" => nil} = row} -> {:ok, row}
-      {"thread", _} -> {:error, "thread_not_found", "Thread #{id} is no longer available."}
-      _ -> {:error, "thread_not_found", "The thread was not found." <> did_you_mean(id)}
+      {"thread", %{"deletedAt" => nil} = row} ->
+        {:ok, row}
+
+      {"thread", _} ->
+        {:error, "thread_not_found", "Thread #{id} is no longer available."}
+
+      _ ->
+        {:error, "thread_not_found",
+         "The thread was not found." <> did_you_mean(id, fn _ -> true end)}
     end
   end
 
   # An agent that names a thread by the bare part of its `mcp:` id, or a delegated
   # thread's id with its command id's colons unescaped, is pointed at the stored id,
-  # but only when that thread exists (upstream #31908).
-  defp did_you_mean(id) when is_binary(id) do
-    case Enum.find(suggestions(id), &live_thread?/1) do
-      nil -> ""
-      match -> " Did you mean `#{match}`?"
+  # but only when that thread exists (upstream #31908), the caller reaches it (`reaches?`
+  # on its row) and no other thread matches as well.
+  defp did_you_mean(id, reaches?) when is_binary(id) do
+    case Enum.filter(suggestions(id), &live_thread?(&1, reaches?)) do
+      [match] -> " Did you mean `#{match}`?"
+      _ -> ""
     end
   end
 
-  defp did_you_mean(_id), do: ""
+  defp did_you_mean(_id, _reaches?), do: ""
 
   defp suggestions("thread:delegated-task:" <> rest = id) do
     escaped = "thread:delegated-task:" <> URI.encode(rest, &URI.char_unreserved?/1)
@@ -967,8 +975,12 @@ defmodule HalC2.Mcp.Tools do
 
   defp suggestions(id), do: ["mcp:" <> id]
 
-  defp live_thread?(id),
-    do: match?({"thread", %{"deletedAt" => nil}}, HalC2.Shell.row(node(), id))
+  defp live_thread?(id, reaches?) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"deletedAt" => nil} = row} -> reaches?.(row)
+      _ -> false
+    end
+  end
 
   @doc """
   A thread the caller may change: of its project, with the caller running and the

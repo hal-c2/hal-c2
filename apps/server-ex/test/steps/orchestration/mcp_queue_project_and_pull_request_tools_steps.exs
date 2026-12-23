@@ -1076,6 +1076,111 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  step ~r/^the agent of "(?<caller>[^"]+)" (?<calls>links pull request 12|unlinks pull request 12|lists the linked pull requests|watches pull request 12) for thread "(?<id>[^"]+)"$/,
+       %{args: [caller, calls, id]} = context do
+    url = pull_request(12)["url"]
+
+    {name, args} =
+      case calls do
+        "links pull request 12" -> {"link_pull_request", %{"url" => url}}
+        "unlinks pull request 12" -> {"unlink_pull_request", %{"url" => url}}
+        "lists the linked pull requests" -> {"list_thread_pull_requests", %{}}
+        "watches pull request 12" -> {"subscribe_pull_request", %{"url" => url}}
+      end
+
+    context = tool(context, caller, name, Map.put(args, "threadId", id))
+    # The call reached neither the thread it named nor the caller's own.
+    assert links(context, caller) == []
+    context
+  end
+
+  step "{string} already links pull request {int}", %{args: [thread, number]} = context do
+    World.patch_thread(context, thread, %{"pullRequests" => [link(number, %{})]})
+  end
+
+  step "the agent of {string} links pull requests 12, 13 and 14 and one address that is not a pull request in one call",
+       %{args: [caller]} = context do
+    urls =
+      for(n <- 12..14, do: pull_request(n)["url"]) ++ ["https://github.com/acme/demo/issues/9"]
+
+    tool(context, caller, "link_pull_requests", %{"urls" => urls})
+  end
+
+  step "13 and 14 are reported as linked, 12 as already linked and the address as invalid",
+       context do
+    repository = %{"host" => "github.com", "repository" => "acme/demo"}
+
+    assert context.mcp_result ==
+             {:ok,
+              %{
+                "linked" => [Map.merge(repository, %{"numbers" => [13, 14], "count" => 2})],
+                "linkedCount" => 2,
+                "alreadyLinked" => [Map.merge(repository, %{"numbers" => [12], "count" => 1})],
+                "invalidUrls" => ["https://github.com/acme/demo/issues/9"]
+              }}
+
+    assert [{12, "manual"}, {13, "agent"}, {14, "agent"}] =
+             for(link <- links(context, "caller"), do: {link["number"], link["source"]})
+
+    context
+  end
+
+  step "{string} links merged pull request 10, closed pull request 11, open pull request 12 and pull request 13 that has never been synced",
+       %{args: [thread]} = context do
+    read = fn number, state ->
+      link(number, %{"snapshot" => %{snapshot("b#{number}", "main") | "state" => state}})
+    end
+
+    World.patch_thread(context, thread, %{
+      "pullRequests" => [
+        read.(10, "merged"),
+        read.(11, "closed"),
+        read.(12, "open"),
+        link(13, %{})
+      ]
+    })
+  end
+
+  step(
+    "the agent of {string} unlinks its pull requests that are merged or closed",
+    %{args: [caller]} = context,
+    do: tool(context, caller, "unlink_pull_requests", %{"states" => ["merged", "closed"]})
+  )
+
+  step "10 and 11 are unlinked and 12 and 13 stay linked", context do
+    assert [12, 13] = for(link <- links(context, "caller"), do: link["number"])
+    context
+  end
+
+  step "the answer groups the unlinked pull requests by repository and state with their count",
+       context do
+    assert {:ok, %{"unlinked" => groups, "unlinkedCount" => 2, "remaining" => 2}} =
+             context.mcp_result
+
+    repository = %{"host" => "github.com", "repository" => "acme/demo"}
+
+    assert Enum.sort_by(groups, & &1["numbers"]) == [
+             Map.merge(repository, %{"state" => "merged", "numbers" => [10], "count" => 1}),
+             Map.merge(repository, %{"state" => "closed", "numbers" => [11], "count" => 1})
+           ]
+
+    context
+  end
+
+  step ~r/^the work log of "(?<thread>[^"]+)" says (?<count>\d+) pull requests were (?<change>linked|unlinked)$/,
+       %{args: [thread, count, change]} = context do
+    says = "#{String.capitalize(change)} #{count} pull requests"
+    run = Enum.find(World.runs(context, thread), &(&1["status"] == "running"))["id"]
+
+    assert [%{"title" => ^says, "message" => ^says, "runId" => ^run}] =
+             context
+             |> World.state(thread)
+             |> HalC2.StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "system_notice"))
+
+    context
+  end
+
   step "the agent of {string} unlinks pull request {int} that is not linked",
        %{args: [caller, number]} = context do
     unlink(context, caller, number)

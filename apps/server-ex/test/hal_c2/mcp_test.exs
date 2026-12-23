@@ -807,6 +807,172 @@ defmodule HalC2.McpTest do
     assert {:ok, %{"alreadyLinked" => true}} = tool.("link_pull_request", %{"url" => url})
   end
 
+  test "several pull requests are linked and unlinked in one call each, and the work log says how many" do
+    {caller, tool} = caller("wait for it")
+    url = &"https://github.com/acme/app/pull/#{&1}"
+    links = fn -> HalC2.Projection.PullRequests.of(thread_row(caller)) end
+
+    notices = fn ->
+      for %{"type" => "system_notice"} = item <- StreamState.list(current(caller), "turn-item"),
+          do: item["message"]
+    end
+
+    thread_writes = fn call ->
+      :ok = HalC2.Streams.subscribe(caller, self(), nil)
+      before = current(caller).seq
+      result = call.()
+      {result, current(caller).seq - before}
+    end
+
+    # A repeat, in either of its spellings, counts once; what is not a pull request stops
+    # nothing else.
+    {result, 2} =
+      thread_writes.(fn ->
+        tool.("link_pull_requests", %{
+          "urls" => [url.(1), "nonsense", url.(2), url.(1) <> "/files", "nonsense", url.(3)]
+        })
+      end)
+
+    assert {:ok,
+            %{
+              "linked" => [%{"repository" => "acme/app", "numbers" => [1, 2, 3], "count" => 3}],
+              "linkedCount" => 3,
+              "alreadyLinked" => [],
+              "invalidUrls" => ["nonsense"]
+            }} = result
+
+    assert notices.() == ["Linked 3 pull requests"]
+
+    # Nothing changed, so the thread and its work log do not either.
+    assert {{:ok, %{"linkedCount" => 0, "alreadyLinked" => [%{"count" => 3}]}}, 0} =
+             thread_writes.(fn ->
+               tool.("link_pull_requests", %{"urls" => Enum.map(1..3, url)})
+             end)
+
+    assert {{:ok, %{"linkedCount" => 0, "invalidUrls" => ["nonsense"]}}, 0} =
+             thread_writes.(fn -> tool.("link_pull_requests", %{"urls" => ["nonsense"]}) end)
+
+    for {number, state} <- [{1, "merged"}, {2, "open"}] do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.pull-request-link.sync",
+          "threadId" => caller,
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => number,
+          "snapshot" => %{"state" => state},
+          "stack" => nil
+        })
+    end
+
+    # 3 was never read, so it is not open either.
+    assert {{:ok, %{"unlinkedCount" => 2, "remaining" => 1}}, 2} =
+             thread_writes.(fn ->
+               tool.("unlink_pull_requests", %{"states" => ["merged", "open"]})
+             end)
+
+    assert [%{"number" => 3}] = links.()
+    assert notices.() == ["Linked 3 pull requests", "Unlinked 2 pull requests"]
+
+    # A single link says nothing of its own.
+    {:ok, _} = tool.("link_pull_request", %{"url" => url.(4)})
+    assert length(notices.()) == 2
+
+    for {name, args} <- [
+          {"link_pull_requests", %{"urls" => []}},
+          {"link_pull_requests", %{"urls" => Enum.map(1..101, url)}},
+          {"link_pull_requests", %{"urls" => url.(5)}},
+          {"unlink_pull_requests", %{"states" => []}},
+          {"unlink_pull_requests", %{"states" => ["merged", "draft"]}},
+          {"unlink_pull_requests", %{}}
+        ] do
+      assert {:error, text} = tool.(name, args)
+      assert text =~ "invalid_request"
+    end
+
+    assert [%{"number" => 3}, %{"number" => 4}] = links.()
+  end
+
+  test "the pull request tools act on another thread of the project the caller may change" do
+    {caller, tool} = caller("wait for it")
+    {other, _} = caller("wait for it")
+    url = "https://github.com/acme/app/pull/7"
+    on = &%{"url" => url, "threadId" => &1}
+    numbers = &for(l <- HalC2.Projection.PullRequests.of(thread_row(&1)), do: l["number"])
+
+    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", on.(other))
+    assert {numbers.(caller), numbers.(other)} == {[], [7]}
+
+    assert {:ok, %{"pullRequests" => [%{"number" => 7}]}} =
+             tool.("list_thread_pull_requests", %{"threadId" => other})
+
+    assert {:ok, %{"subscriptions" => [%{"number" => 7}]}} =
+             tool.("list_pull_request_subscriptions", %{"threadId" => other})
+
+    assert {:ok, %{"events" => [], "wasSubscribed" => true}} =
+             tool.("unsubscribe_pull_request", on.(other))
+
+    assert {:ok, %{"alreadyLinked" => true}} = tool.("subscribe_pull_request", on.(other))
+    assert {:ok, %{"wasLinked" => true}} = tool.("unlink_pull_request", on.(other))
+
+    assert {:ok, %{"linkedCount" => 1}} =
+             tool.("link_pull_requests", %{"urls" => [url], "threadId" => other})
+
+    assert {numbers.(caller), numbers.(other)} == {[], [7]}
+    # Its own id is the same as none.
+    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", on.(caller))
+  end
+
+  test "a bare thread id is answered with the one thread of the caller's reach it matches", %{
+    dir: dir
+  } do
+    {_caller, tool} = caller("wait for it")
+    url = "https://github.com/acme/app/pull/7"
+
+    {:ok, %{"id" => elsewhere}} =
+      tool.("hal_c2_project_create", %{
+        "workspaceRoot" => Path.join(dir, "elsewhere"),
+        "createWorkspaceRootIfMissing" => true
+      })
+
+    await_row(elsewhere)
+
+    for {id, project} <- [
+          {"mcp:ours", @project},
+          {"mcp:theirs", elsewhere},
+          {"thread:delegated-task:a%3Ab", @project},
+          {"mcp:thread:delegated-task:a:b", @project}
+        ] do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.create",
+          "threadId" => id,
+          "projectId" => project,
+          "title" => id,
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default"
+        })
+
+      await_row(id)
+    end
+
+    link = fn id ->
+      {:error, text} = tool.("link_pull_request", %{"url" => url, "threadId" => id})
+      assert text =~ "thread_not_found"
+      text
+    end
+
+    assert link.("ours") =~ "Did you mean `mcp:ours`?"
+    # A thread of another project is not named, and neither is one of two that match.
+    refute link.("theirs") =~ "Did you mean"
+    refute link.("thread:delegated-task:a:b") =~ "Did you mean"
+
+    # Reading reaches every project's threads, so there the hint names it.
+    assert {:error, text} = tool.("hal_c2_thread_read", %{"threadId" => "theirs"})
+    assert text =~ "Did you mean `mcp:theirs`?"
+  end
+
   test "an agent subscribes to some of a pull request's news, on GitHub or Forgejo" do
     {caller, tool} = caller("wait for it")
     forgejo = "https://codeberg.org/acme/shop/pulls/3"
@@ -1334,6 +1500,8 @@ defmodule HalC2.McpTest do
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 
   # A running thread of the project and a function calling tools as its agent.
+  defp thread_row(id), do: StreamState.get(current(id), "thread")[id]
+
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
     await_statuses(thread_id, ["running"])
