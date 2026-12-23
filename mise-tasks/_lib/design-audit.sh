@@ -12,8 +12,8 @@
 # (from the checkout's root) runs a copy of that directory's shell.qml as the
 # user's, so nothing is written beside the original.
 #
-# Among all of them a place passes only when its audit printed its summary: a
-# program that ends without one audited nothing, whatever it exits with.
+# A place passes only when its audit printed its summary: a program that ends
+# without one audited nothing, whatever it exits with.
 #
 # HAL_C2_AUDIT_JOBS is how many run at a time (half the processors, at most
 # 4); HAL_C2_AUDIT_TIMEOUT the seconds one may take (180).
@@ -68,9 +68,18 @@ design_audit() {
     return 2
   fi
 
+  local audited='^[0-9]+ error\(s\), .* at [0-9]+ point\(s\)'
+  [[ " $* " != *" --json "* ]] || audited='^[[{]'
+
   if [[ " $* " == *" --action"* || " $* " == *" --shell "* ]]; then
-    audit_place "$audit_scratch/home" "$@"
-    return
+    local code=0
+    # The audit's exit code, tee having none of its own to give.
+    audit_place "$audit_scratch/home" "$@" | tee "$audit_scratch/home.log" || code=$?
+    if ((code < 2)) && ! grep -qE "$audited" "$audit_scratch/home.log"; then
+      echo "did not run: exit $code, and no audit" >&2
+      code=2
+    fi
+    return "$code"
   fi
 
   local jobs="${HAL_C2_AUDIT_JOBS:-}" line places=() pids=() words i failed=() unrun=0
@@ -89,8 +98,6 @@ design_audit() {
     audit_place "$audit_scratch/$i" "${words[@]}" "$@" >"$audit_scratch/$i.log" 2>&1 &
     pids[i]=$!
   done
-  local audited='^[0-9]+ error\(s\), .* at [0-9]+ point\(s\)'
-  [[ " $* " != *" --json "* ]] || audited='^[[{]'
   for i in "${!places[@]}"; do
     local code=0
     wait "${pids[i]}" || code=$?
