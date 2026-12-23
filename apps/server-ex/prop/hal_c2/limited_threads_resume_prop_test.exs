@@ -14,7 +14,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   the subagent between two agents; the user chooses to resume or snooze until the
   reset, naming one option or both; the user snoozes the subagent until a time of their
   own past the reset, or wakes it by unsnoozing, pinning or settling and unsettling it;
-  and the MC restarts.
+  and the MC restarts. One of the subagent's stops is of a task its caller waits for.
 
   The promise: the settings never arm the subagent while its caller is archived,
   settled or deleted (upstream #30363, #27951), and otherwise arm it as they say; a
@@ -30,6 +30,11 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   the reset moves and which a resume waits out: the settings arm a stop snoozed by hand
   without snoozing it. They never replace a choice of the user's, one made since the sweep
   decided to arm the stop included.
+
+  A task whose subagent stops on the limit is armed as the stop ends its run, and works
+  on exactly while a resume is armed, saying until when. It ends once: as the resumed run
+  does, or with the limit the moment nothing resumes it any more (hal-c2#3188). A caller
+  still in use is told of the end, once.
   """
 
   use ExUnit.Case, async: false
@@ -37,12 +42,13 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{LimitRecovery, Recovery}
+  alias HalC2.Orchestration.{Delegation, LimitRecovery, Recovery}
 
   @moduletag timeout: :infinity
 
   @caller "lt-caller"
   @sub "lt-subagent"
+  @task "lt-task"
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
   @continue "Continue where you left off."
@@ -100,6 +106,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       HalC2.Streams,
       HalC2.Shell,
       HalC2.Orchestration.TurnWatch,
+      {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
       {Registry, keys: :unique, name: HalC2.Claude.Registry},
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
         id: :codex_registry
@@ -144,7 +151,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     {:ok, _} =
       HalC2.Streams.commit(@sub, :thread, [{"thread", @sub, %{"s" => %{"lineage" => lineage}}}])
 
-    :ok = HalC2.Streams.subscribe(@sub, self(), nil)
+    subscribe()
+    # The settings arm no subagent whose caller has no row.
+    flush_rows()
     :ok
   end
 
@@ -156,7 +165,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # (`auto`: whether it resumes at the reset, `snooze`: whether it is snoozed until then,
   # `agent`: the one it was made for). wake: what the subagent is snoozed until, nil,
   # :reset or :hand (the user's own time, past the reset). sent: the automatic resumes
-  # that went out, each of which reaches the agent once.
+  # that went out, each of which reaches the agent once. task: nil until the caller
+  # delegates one, then :open, :completed or :failed. told: whether the caller was in use
+  # when it ended, and so is told.
   def initial_state,
     do: %{
       caller: :live,
@@ -166,7 +177,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       agent: hd(@agents),
       armed: nil,
       wake: nil,
-      sent: 0
+      sent: 0,
+      task: nil,
+      told: false
     }
 
   # Weighted toward the states that matter: a resume due at the reset is the only place
@@ -180,10 +193,16 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # a choice whose snooze the user ended, so a snoozed subagent is woken or moved often.
   # A stop snoozed by hand before the settings arm it is where they must yield, so an
   # unarmed one is snoozed often and seldom woken, and acted on as the sweep arms it.
+  # The task is delegated once, mostly where its stop is armed.
   def command(state) do
     frequency(
       [
-        {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, []}},
+        {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, [false]}},
+        {cond do
+           state.task != nil or state.caller != :live -> 0
+           state.auto -> 12
+           true -> 2
+         end, {:call, __MODULE__, :limit, [true]}},
         {if(state.limited and not (state.auto and state.caller == :live), do: 8, else: 1),
          {:call, __MODULE__, :settings, [frequency([{4, true}, {1, false}]), boolean()]}},
         {if(armable?(state), do: 10, else: 2), {:call, __MODULE__, :sweep, [:now]}},
@@ -215,7 +234,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
           else: []
         ) ++
         if(state.caller == :live,
-          do: [{1, {:call, __MODULE__, :put_away, [oneof([:archive, :settle, :delete])]}}],
+          do: [{1, {:call, __MODULE__, :put_away, [oneof(put_away_ways(state))]}}],
           else: []
         ) ++
         if(state.caller in [:archived, :settled],
@@ -231,6 +250,10 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         )
     )
   end
+
+  # A thread with a delegated task still open cannot be archived.
+  defp put_away_ways(%{task: :open}), do: [:settle, :delete]
+  defp put_away_ways(_state), do: [:archive, :settle, :delete]
 
   # A limited, unarmed subagent that the settings would arm on a sweep now.
   defp armable?(state),
@@ -256,7 +279,14 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   def precondition(state, {:call, _, :switch, [agent]}), do: state.agent != agent
   def precondition(state, {:call, _, :choose, [_]}), do: state.limited
-  def precondition(state, {:call, _, :put_away, [_]}), do: state.caller == :live
+
+  # A caller put away delegates nothing.
+  def precondition(state, {:call, _, :limit, [task?]}),
+    do: not task? or (state.task == nil and state.caller == :live)
+
+  def precondition(state, {:call, _, :put_away, [how]}),
+    do: state.caller == :live and how in put_away_ways(state)
+
   def precondition(state, {:call, _, :bring_back, []}), do: state.caller in [:archived, :settled]
   def precondition(state, {:call, _, :cut_off, []}), do: expect(state, :reset) == :resume
 
@@ -266,8 +296,16 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def precondition(state, {:call, _, :act_between, [_]}), do: armable?(state)
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :limit, []}),
-    do: %{state | limited: true, armed: nil, wake: nil}
+  # A task's stop is armed at once where the settings would have the next sweep arm it.
+  def next_state(state, _result, {:call, _, :limit, [task?]}) do
+    state = %{state | limited: true, armed: nil, wake: nil}
+    state = if task?, do: %{state | task: :open}, else: state
+
+    case state.task == :open && expect(state, :now) do
+      {:arm, auto, snooze} -> armed_by_settings(state, auto, snooze)
+      _ -> task_checked(state)
+    end
+  end
 
   def next_state(state, _result, {:call, _, :settings, [auto, snooze]}),
     do: %{state | auto: auto, snooze: snooze}
@@ -297,9 +335,16 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     if acted.armed, do: acted, else: armed_by_settings(acted, auto, snooze)
   end
 
-  def next_state(state, _result, {:call, _, :switch, [agent]}), do: %{state | agent: agent}
+  def next_state(state, _result, {:call, _, :switch, [agent]}),
+    do: task_checked(%{state | agent: agent})
 
-  def next_state(state, _result, {:call, _, :wake, [_how]}), do: snoozed(state, nil)
+  # Settling the subagent withdraws its resume until it is unsettled, which is too late
+  # for the task.
+  def next_state(state, _result, {:call, _, :wake, [how]}) do
+    state = snoozed(state, nil)
+    if how == :settle, do: task_ended(state, :failed), else: state
+  end
+
   def next_state(state, _result, {:call, _, :snooze_by_hand, []}), do: snoozed(state, :hand)
 
   # An option left out keeps the choice made for the agent the subagent is still on.
@@ -322,8 +367,19 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # the user's own be.
   defp armed(state, auto, snooze) do
     wake = if snooze, do: :reset, else: if(state.wake == :hand, do: :hand)
-    %{state | armed: %{auto: auto, snooze: snooze, agent: state.agent}, wake: wake}
+    task_checked(%{state | armed: %{auto: auto, snooze: snooze, agent: state.agent}, wake: wake})
   end
+
+  # An open task whose subagent sits on the limit ends with it, unless a resume is armed.
+  defp task_checked(%{limited: true, armed: %{auto: true, agent: agent}, agent: agent} = state),
+    do: state
+
+  defp task_checked(state), do: task_ended(state, :failed)
+
+  defp task_ended(%{task: :open} = state, how),
+    do: %{state | task: how, told: state.caller != :deleted}
+
+  defp task_ended(state, _how), do: state
 
   # The settings leave a snooze of the user's own running and add none to it.
   defp armed_by_settings(state, auto, snooze),
@@ -337,7 +393,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   defp snoozed(state, wake),
     do: %{state | wake: wake, armed: state.armed && %{state.armed | snooze: false}}
 
-  defp resumed(state), do: %{state | limited: false, wake: nil, sent: state.sent + 1}
+  defp resumed(state),
+    do: task_ended(%{state | limited: false, wake: nil, sent: state.sent + 1}, :completed)
 
   # What a sweep at `at` does for the subagent. The settings arm an unarmed stop, but
   # not for a caller put away; past the reset only auto-resume arms, and a stop armed to
@@ -357,8 +414,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   defp expect(_state, _at), do: nil
 
   # Every command answers how many resumes the subagent's timeline shows and its agent
-  # got, the choice that stands for its stop, and what it is snoozed until; a sweep also
-  # what it did for the subagent.
+  # got, the choice that stands for its stop, what it is snoozed until, and how its task
+  # and the caller stand; a sweep also what it did for the subagent.
   def postcondition(state, {:call, _, :sweep, [at]} = call, seen) do
     expected = expect(state, at)
     seen.commands == List.wrap(expected) and seen?(next_state(state, nil, call), seen)
@@ -381,15 +438,18 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     choice = if state.limited and state.armed, do: {state.armed.auto, state.armed.snooze}
 
     seen.sent == state.sent and seen.prompts == state.sent and seen.choice == choice and
-      seen.wake == state.wake
+      seen.wake == state.wake and seen.told == if(state.told, do: 1, else: 0) and
+      seen.task == {state.task, if(state.task == :open, do: state.wake || :reset)}
   end
 
   # --- commands ---------------------------------------------------------------------
 
-  # The subagent stops on a limit that resets in an hour, on whichever agent it is on.
-  def limit do
+  # The subagent stops on a limit that resets in an hour, on whichever agent it is on;
+  # with `task?` its caller just gave it that message as a task.
+  def limit(task?) do
     reset = System.system_time(:second) + 3600
     Process.put(:reset_ms, reset * 1000)
+    if task?, do: delegate()
 
     {:ok, _} =
       Orchestration.dispatch(%{
@@ -403,6 +463,25 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
     settled()
     observed()
+  end
+
+  defp delegate do
+    task = %{
+      "id" => @task,
+      "origin" => "app_owned",
+      "childThreadId" => @sub,
+      "completionWake" => "always",
+      "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+      "status" => "running"
+    }
+
+    node = %{"id" => @task, "kind" => "subagent", "status" => "running"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(@caller, :thread, [
+        {"subagent", @task, %{"s" => task}},
+        {"node", @task, %{"s" => node}}
+      ])
   end
 
   def settings(auto, snooze) do
@@ -434,8 +513,10 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         settle: ["thread.settle", "thread.unsettle"]
       }[how]
 
-    for type <- types,
-        do: {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @sub})
+    for type <- types do
+      {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @sub})
+      settled()
+    end
 
     observed()
   end
@@ -559,7 +640,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     HalC2.Prop.restart_service(HalC2.Orchestration.TurnWatch)
     HalC2.Prop.restart_service(HalC2.Streams)
     _ = :sys.get_state(HalC2.Shell)
-    :ok = HalC2.Streams.subscribe(@sub, self(), nil)
+    subscribe()
     Recovery.run()
     Recovery.continue()
     settled()
@@ -605,6 +686,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # over what the other agent did first), the choice that stands for its latest run, and
   # what it is snoozed until.
   defp observed do
+    settled()
+
     sent =
       current(@sub)
       |> StreamState.list("message")
@@ -628,36 +711,107 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       if recovery && recovery["runId"] == shell["latestRunId"],
         do: {recovery["autoResume"], recovery["snooze"]}
 
-    until = HalC2.Projection.JS.epoch_ms(shell["snoozedUntil"])
-
-    wake =
-      cond do
-        until == nil -> nil
-        until == Process.get(:reset_ms) -> :reset
-        true -> :hand
-      end
-
-    %{sent: sent, prompts: prompts, choice: choice, wake: wake}
+    %{
+      sent: sent,
+      prompts: prompts,
+      choice: choice,
+      wake: moment(shell["snoozedUntil"]),
+      task: task(),
+      told: told()
+    }
   end
 
-  # Until the subagent has nothing running or queued.
-  defp settled(deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
-    runs = StreamState.list(current(@sub), "run")
+  defp moment(at) do
+    at = HalC2.Projection.JS.epoch_ms(at)
 
-    if Enum.any?(runs, &(&1["status"] in @active)) do
-      receive do
-        {:hal_c2_stream, @sub, _} -> settled(deadline)
-      after
-        max(deadline - System.monotonic_time(:millisecond), 0) ->
-          raise "the subagent never settled: #{inspect(Enum.map(runs, & &1["status"]))}"
-      end
-    else
-      :ok
+    cond do
+      at == nil -> nil
+      at == Process.get(:reset_ms) -> :reset
+      true -> :hand
     end
   end
 
-  defp stop_runtime do
-    case Registry.lookup(HalC2.Claude.Registry, @sub) do
+  # How the task stands, and until when it says it waits for the limit; a task that ended
+  # says the resumed run's answer, or the limit.
+  defp task do
+    case StreamState.get(current(@caller), "subagent")[@task] do
+      nil ->
+        {nil, nil}
+
+      %{"status" => "running"} ->
+        {:ok, status} = Delegation.task_status(@caller, @task)
+        {:open, status["workState"] == "waiting_for_usage_limit" && moment(status["resumesAt"])}
+
+      %{"status" => ended, "result" => result} ->
+        limit? = result =~ "Usage limit reached"
+        {if(limit? == (ended == "failed"), do: String.to_existing_atom(ended), else: result), nil}
+    end
+  end
+
+  # How often the caller was told how its task ended.
+  defp told do
+    current(@caller)
+    |> StreamState.list("message")
+    |> Enum.count(&(&1["delegatedCompletion"] != nil))
+  end
+
+  defp subscribe,
+    do: for(tid <- [@caller, @sub], do: :ok = HalC2.Streams.subscribe(tid, self(), nil))
+
+  # Until neither thread has anything running or queued, nor a report under way: an agent's
+  # process reports the end of its run after recording it, and a report may start a run.
+  defp settled(deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
+    active = active()
+
+    cond do
+      active != [] ->
+        receive do
+          {:hal_c2_stream, _, _} -> settled(deadline)
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) ->
+            raise "the threads never settled: #{inspect(active)}"
+        end
+
+      reported() ->
+        settled(deadline)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp active do
+    for tid <- [@sub, @caller],
+        run <- StreamState.list(current(tid), "run"),
+        run["status"] in @active,
+        do: {tid, run["status"]}
+  end
+
+  # Waits for the reports under way; whether there were any.
+  defp reported do
+    for tid <- [@sub, @caller], {pid, _} <- Registry.lookup(HalC2.Claude.Registry, tid) do
+      try do
+        :sys.get_state(pid, @wait_ms)
+      catch
+        # Released meanwhile: a task told failed stops its subagent's agent.
+        :exit, {reason, _} when reason in [:noproc, :normal, :shutdown] -> :ok
+      end
+    end
+
+    reports = Task.Supervisor.children(HalC2.Streams.Tasks)
+
+    for pid <- reports do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, _, _, _}, @wait_ms
+    end
+
+    reports != []
+  end
+
+  defp stop_runtime, do: Enum.each([@caller, @sub], &stop_runtime/1)
+
+  defp stop_runtime(tid) do
+    case Registry.lookup(HalC2.Claude.Registry, tid) do
       [{pid, _}] ->
         ref = Process.monitor(pid)
         GenServer.stop(pid, :shutdown)

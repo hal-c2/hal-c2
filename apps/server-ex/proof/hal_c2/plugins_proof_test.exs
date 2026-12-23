@@ -60,6 +60,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.provider/1" => @reads,
       "HalC2.Plugins.providers/0" => @reads,
       "HalC2.Plugins.running?/2" => @reads,
+      "HalC2.Plugins.starting?/0" => @reads,
       "HalC2.Plugins.installed/0" => @reads,
       "HalC2.Plugins.threads_stay?/1" => @reads,
       "HalC2.Plugins.node_types/0" => @reads,

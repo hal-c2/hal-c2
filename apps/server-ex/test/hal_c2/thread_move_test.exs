@@ -111,6 +111,86 @@ defmodule HalC2.ThreadMoveTest do
     await_told(context, "desktop", id)
   end
 
+  # hal-c2#3188: its caller waits for it to go on at the reset, and would hear of its end
+  # from no machine once it moved.
+  test "a subagent whose task waits for its usage limit to reset stays until it is stopped", %{
+    context: context
+  } do
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan", "shop")
+    context = World.create_thread(context, "Look", "shop")
+    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
+    limited_child(caller, id)
+
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "Look goes on with its task once its usage limit resets."
+
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "no machine desktop"
+  end
+
+  # `id` works on a task of `caller`, stopped on a usage limit it resumes from.
+  defp limited_child(caller, id) do
+    at = Entities.now()
+    reset = "2099-01-01T07:00:00.000Z"
+    limit = %{"class" => "usage_limit", "message" => "Limit", "resetAt" => reset}
+
+    task = %{
+      "id" => "task",
+      "origin" => "app_owned",
+      "childThreadId" => id,
+      "status" => "running",
+      "completionWake" => "always",
+      "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+      "startedAt" => at
+    }
+
+    {:ok, _} = HalC2.Streams.commit(caller, :thread, [{"subagent", "task", %{"s" => task}}])
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id,
+         %{
+           "s" => %{
+             "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller},
+             "limitRecovery" => %{
+               "runId" => "run",
+               "resetAt" => reset,
+               "autoResume" => true,
+               "snooze" => false
+             }
+           }
+         }},
+        {"run", "run",
+         %{
+           "s" => %{
+             "id" => "run",
+             "ordinal" => 1,
+             "status" => "failed",
+             "rootNodeId" => "root",
+             "requestedAt" => at,
+             "completedAt" => at
+           }
+         }},
+        {"turn-item", "limit",
+         %{
+           "s" => %{
+             "id" => "limit",
+             "runId" => "run",
+             "nodeId" => "root",
+             "ordinal" => 1,
+             "type" => "error",
+             "status" => "failed",
+             "failure" => limit
+           }
+         }}
+      ])
+  end
+
   # A task of the thread that ended while the thread took no message.
   defp owe_result(id) do
     {:ok, _} =

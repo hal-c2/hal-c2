@@ -66,7 +66,7 @@ defmodule HalC2.PullRequests.Wakes do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{Delegation, Settlement}
+  alias HalC2.Orchestration.{Delegation, LimitRecovery, Settlement}
   alias HalC2.Projection.JS
   alias HalC2.Projection.PullRequests, as: Links
 
@@ -394,10 +394,12 @@ defmodule HalC2.PullRequests.Wakes do
     runs = StreamState.list(state, "run")
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
     # Wakes off (or unknown) hears as a settled thread's check does:
-    # baselines only, the news itself left unheard for when they come back on.
+    # baselines only, the news itself left unheard for when they come back on. So does a
+    # child waiting for its usage limit to reset: news would only start a run into it.
     away? =
       away?(thread) or not enabled? or
-        (delegated?(thread) and Delegation.quiet?(state))
+        (delegated?(thread) and
+           (Delegation.quiet?(state) or LimitRecovery.resumes_at(state) != nil))
 
     {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
 

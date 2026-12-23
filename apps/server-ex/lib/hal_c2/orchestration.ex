@@ -683,6 +683,8 @@ defmodule HalC2.Orchestration do
            do: command["runId"]
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id, stop: stop)
+      # The resume given up may have been all the child's task waited for.
+      if limited? and not active?, do: HalC2.Orchestration.Delegation.resume_dropped(thread_id)
 
       # A run that ended interrupted under this stop is stopped, though its runtime
       # had no turn left to stop: one ended before its prompt went out
@@ -1113,6 +1115,9 @@ defmodule HalC2.Orchestration do
       # that lists them next sees the change.
       if type in ~w(thread.archive thread.unarchive thread.delete thread.runtime-mode.set),
         do: HalC2.Streams.flush_shell(thread_id)
+
+      # Any of these can end the resume a delegated child waits for, and its task with it.
+      HalC2.Orchestration.Delegation.resume_dropped(thread_id)
 
       {:ok,
        %{"sequence" => sequence(thread_id)}
@@ -5075,6 +5080,18 @@ defmodule HalC2.Orchestration do
           %{"holdQueue" => true},
           items["turn-item:run:#{run["id"]}:signal:interrupt-request"]
         )
+    end)
+  end
+
+  @doc """
+  Gives up the resume `thread_id` would have at its usage limit's reset, as stopping it
+  does; `run_id` names the run the limit ended, nil for whichever is latest. A thread
+  that is not on a limit is left as it is.
+  """
+  def give_up_resume(thread_id, run_id \\ nil) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      {changes, _limited?} = cancel_scheduled_resume(state, run_id)
+      {changes, :ok}
     end)
   end
 

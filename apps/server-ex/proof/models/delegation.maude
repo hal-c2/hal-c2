@@ -80,6 +80,13 @@ mod DELEGATION is
   --- moves that are called off are to come.
   op moving : -> Item [ctor] .
   op moves : Nat -> Item [ctor] .
+  --- A run of the child that stopped on a usage limit which names its reset, with the
+  --- resume at it armed in the store or yet to be; how many more runs may stop on one;
+  --- and a task that does not wait for the resume, for the check that it must. A later
+  --- run of the child leaves nothing to resume.
+  op limit : Nat Bool -> Item [ctor] .
+  op limits : Nat -> Item [ctor] .
+  op no-wait : -> Item [ctor] .
   --- A check for a quiet child, started off the provider's process (a process).
   op chk : -> Item [ctor] .
 
@@ -153,6 +160,13 @@ mod DELEGATION is
   crl [child-fail] :
     { child(true, N, K) due mc(up) C }
     => { child(true, N, s K) mc(up) rep(s K, attempts) unheld(C) } if K < N .
+  --- A turn that stopped on a usage limit is one that failed, with its resume at the
+  --- reset not armed yet. One nothing will resume (the settings off, no reset named) is
+  --- like any other end.
+  crl [child-limit] :
+    { child(true, N, K) limits(s F) task(running, D, W) mc(up) C }
+    => { child(true, N, s K) limits(F) limit(s K, false) task(running, D, W) mc(up)
+         rep(s K, attempts) undue(C) } if K < N .
   --- (What the child does for the user once the task ended is no part of the task.)
   rl [child-start] :
     child(true, 1, 1) mc(up) task(running, D, W) => child(true, 2, 1) mc(up) task(running, D, W) .
@@ -162,14 +176,29 @@ mod DELEGATION is
 
   --- settle_if_quiet/1 finds the task unsettled and the child quiet, and settles it, with
   --- the message that wakes the parent in the same transaction; else it does nothing.
+  --- A child stopped on a usage limit is armed first, and waited for (LimitRecovery).
   --- Quiet: no run working, no command running. A provider's wake about to be queued is
   --- not seen (hal-c2/hal-c2#508's window, outside this model's claim; see the test).
   op quiet-settle : Conf -> Conf .
   ceq quiet-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
     = task(ended, told(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
       wakes(if told(D, W, B, C) == delivered then s A else A fi) C
-    if K > 0 /\ not owes(C) .
-  eq quiet-settle(C) = C [owise] .
+    if K > 0 /\ not owes(C) /\ not awaits(K, C) .
+  eq quiet-settle(C) = armed(C) [owise] .
+
+  --- The child's last run, K, stopped on a usage limit, and is resumed at the reset.
+  op awaits : Nat Conf -> Bool .
+  eq awaits(K, limit(K, E) C) = not hasty(C) .
+  eq awaits(K, C) = false [owise] .
+  op hasty : Conf -> Bool .
+  eq hasty(no-wait C) = true .
+  eq hasty(C) = false [owise] .
+  op armed : Conf -> Conf .
+  eq armed(limit(K, false) C) = limit(K, true) C .
+  eq armed(C) = C [owise] .
+  op unlimit : Conf -> Conf .
+  eq unlimit(limit(K, E) C) = unlimit(C) .
+  eq unlimit(C) = C [owise] .
 
   op owes : Conf -> Bool .
   eq owes(bg C) = true .
@@ -183,6 +212,17 @@ mod DELEGATION is
   eq commanding(notice C) = true .
   eq commanding(silent C) = true .
   eq commanding(C) = false [owise] .
+
+  --- usage limits ---------------------------------------------------------------------
+
+  --- LimitRecovery's sweep arms the resume where no check on the task did, and at the
+  --- reset resumes the child with a run.
+  rl [arm] : limit(K, false) mc(up) => limit(K, true) mc(up) .
+  rl [reset] : limit(K, true) child(true, K, K) mc(up) => child(true, s K, K) mc(up) .
+  --- The resume is cancelled, refused, or gone with the child put away: the task is
+  --- checked, as at the end of a run (resume_dropped/1).
+  rl [drop] :
+    limit(K, E) child(true, K, K) mc(up) => child(true, K, K) mc(up) rep(K, attempts) .
 
   --- background work ------------------------------------------------------------------
 
@@ -282,12 +322,13 @@ mod DELEGATION is
 
   --- cancel/2 -------------------------------------------------------------------------
 
-  --- The task is cancelled before run.interrupt; the interrupted run then reports.
+  --- The task is cancelled before run.interrupt; the interrupted run then reports. The
+  --- resume of a child on a usage limit goes with it.
   --- Either way the Stop's mark, if any, is done with.
   rl [cancel] :
     { cancel-call mc(up) child(true, N, K) task(running, D, W) settles(S) C }
     => { mc(up) child(true, N, N) task(cancelled, disposed, W) settles(s S)
-         (if K < N then rep(N, attempts) else empty fi) unstop(unbg(C)) } .
+         (if K < N then rep(N, attempts) else empty fi) unstop(unlimit(unbg(C))) } .
   crl [cancel-refused] :
     { cancel-call mc(up) child(true, N, K) task(T, D, W) C }
     => { mc(up) child(true, N, K) task(T, D, W) unstop(C) }
@@ -307,8 +348,9 @@ mod DELEGATION is
   --- With no run left working the task ends from its last run now, though a provider
   --- subagent still reads as running: nothing would report its end (upstream #32307).
   --- A background command still running keeps the task open, for its end or a cancel.
+  --- The Stop gives up the resume of a child on a usage limit.
   rl [stop-child] : { child-stop mc(up) child(true, N, K) C }
-    => { child-stop mc(up) stop-settle(child(true, N, K) C) } .
+    => { child-stop mc(up) stop-settle(child(true, N, K) unlimit(C)) } .
 
   op stop-settle : Conf -> Conf .
   ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
@@ -330,10 +372,10 @@ mod DELEGATION is
   op reconcile : Conf -> Conf .
   ceq reconcile(task(running, D, W) child(true, K, K) settles(S) C)
     = task(ended, disposed, W) child(true, K, K) settles(s S) C
-    if K > 0 /\ not owes(C) /\ not was-cut(C) .
+    if K > 0 /\ not owes(C) /\ not was-cut(C) /\ not awaits(K, C) .
   eq reconcile(task(running, D, W) child(false, 0, 0) settles(S) C)
     = task(failed, disposed, W) child(false, 0, 0) settles(s S) C .
-  eq reconcile(C) = C [owise] .
+  eq reconcile(C) = armed(C) [owise] .
 
   --- The pass after continue/0: a child never launched may be about to be. The caller of
   --- one the restart cut short, with nothing continuing it, is told (hal-c2#3649).
@@ -381,7 +423,7 @@ mod DELEGATION is
   --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does,
   --- or left as it ended, and the mark cleared, so no later boot finishes it again.
   rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
-    => { mc(b4) task(cancelled, disposed, W) settles(s S) C } .
+    => { mc(b4) task(cancelled, disposed, W) settles(s S) unlimit(C) } .
   crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
     if T =/= running .
   crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(uncut(C)) } if not stop-due(C) .
@@ -471,6 +513,23 @@ mod DELEGATION is
                                    call(always) child-stop faults(F) prov(P) bgs(1)
                                    stales(1) } .
 
+  --- As async-start, with a run of the child that may stop on a usage limit.
+  op limited-start : Nat Prov -> Sys .
+  eq limited-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                             wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                             cancel-call faults(F) prov(P) bgs(1) limits(1) } .
+  --- The same, with the user's Stop on the child in place of a cancel.
+  op limited-stopped-start : Nat Prov -> Sys .
+  eq limited-stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                                     settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                                     call(always) child-stop faults(F) prov(P) bgs(1)
+                                     limits(1) } .
+  --- As limited-start, with a task that ends with the limit whatever is to resume it.
+  op no-wait-start : Nat Prov -> Sys .
+  eq no-wait-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                             wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                             cancel-call faults(F) prov(P) bgs(1) limits(1) no-wait } .
+
   --- No task is left running.
   op resting : Sys -> Bool .
   eq resting({ task(running, D, W) C }) = false .
@@ -478,7 +537,8 @@ mod DELEGATION is
 
   --- Settled twice, woken twice, woken though cancelled, or acknowledged to a caller
   --- that gave up waiting and never read it.
-  ops settled-twice woken-twice cancelled-woken unread lost-wake owing-settled bg-settled :
+  ops settled-twice woken-twice cancelled-woken unread lost-wake owing-settled bg-settled
+      resumes-over :
     Sys -> Bool .
   ceq settled-twice({ settles(S) C }) = true if S > 1 .
   eq settled-twice({ C }) = false [owise] .
@@ -516,6 +576,11 @@ mod DELEGATION is
   --- Ended (not cancelled) while a command of the child runs.
   eq bg-settled({ task(ended, D, W) bg C }) = true .
   eq bg-settled({ C }) = false [owise] .
+
+  --- Ended, cancelled or not, with its child to resume at a usage limit's reset.
+  ceq resumes-over({ task(T, D, W) child(true, K, K) limit(K, E) C }) = true
+    if T =/= running .
+  eq resumes-over({ C }) = false [owise] .
 endm
 
 mod DELEGATION-PROPS is
@@ -524,8 +589,9 @@ mod DELEGATION-PROPS is
   subsort Sys < State .
 
   --- The task is recorded and running, and its child is not going to work for it: it
-  --- stopped after a run with no command running and no wake to come, its run is held for
-  --- a turn that may not come, or it was never launched.
+  --- stopped after a run with no command running, no wake to come and no resume at a
+  --- usage limit's reset, its run is held for a turn that may not come, or it was never
+  --- launched.
   --- The task settled.
   --- The user stopped the parent while the task ran.
   --- The task is running and its child is not going to work for it but for a provider
@@ -548,12 +614,12 @@ mod DELEGATION-PROPS is
   eq to-check(chk C) = true .
   eq to-check(C) = false [owise] .
   ceq { task(running, D, W) child(true, K, K) C } |= stopped = true
-    if K > 0 /\ not owes(C) /\ not to-check(C) .
+    if K > 0 /\ not owes(C) /\ not to-check(C) /\ not awaits(K, C) .
   eq { task(running, D, W) on-hold C } |= stopped = true .
   ceq { task(running, D, W) child(false, 0, 0) C } |= stopped = true if not launching(C) .
   eq { C } |= stopped = false [owise] .
   ceq { task(running, D, W) child(true, K, K) C } |= held = true
-    if K > 0 /\ not commanding(C) /\ not to-check(C) .
+    if K > 0 /\ not commanding(C) /\ not to-check(C) /\ not awaits(K, C) .
   eq { C } |= held = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .

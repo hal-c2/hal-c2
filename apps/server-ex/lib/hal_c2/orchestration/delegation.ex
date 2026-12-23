@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{AppliedModel, Entities}
+  alias HalC2.Orchestration.{AppliedModel, Entities, LimitRecovery}
   alias HalC2.Projection.PullRequests, as: Links
 
   @active ~w(preparing starting running waiting)
@@ -409,6 +409,11 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp cancel(thread_id, task_id, task, opts) do
+    # Before the task ends: a stop in between leaves an open task whose child nothing
+    # resumes, which the next boot ends, not a child resuming for a task that is over.
+    if is_map(task) and task["status"] not in @terminal,
+      do: Orchestration.give_up_resume(task["childThreadId"])
+
     with %{} = task <- task || not_found(thread_id),
          # Settled before the child is interrupted, so the report of the interrupted run
          # finds the task ended and wakes nobody; a task that ended meanwhile is not
@@ -454,6 +459,21 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
+  @doc """
+  Called when `thread_id` may have lost the resume it had at a usage limit's reset
+  (cancelled, archived, deleted, settled, switched to another agent, refused): with none
+  left, the task it works on ends. No run ends to report it.
+  """
+  def resume_dropped(thread_id) do
+    with %{"lineage" => %{"relationshipToParent" => "subagent"}} <-
+           HalC2.Streams.get(thread_id, "thread", thread_id),
+         true <- LimitRecovery.stays_limited?(stream(thread_id)) do
+      HalC2.Streams.Tasks.start(fn -> report(thread_id, nil, "failed") end)
+    end
+
+    :ok
+  end
+
   @doc "Called when a run of `thread_id` ends: settles a subagent's task once it is quiet (`settle_if_quiet/1`)."
   def finished(thread_id, _run_id, _status) do
     settle_if_quiet(thread_id)
@@ -465,7 +485,8 @@ defmodule HalC2.Orchestration.Delegation do
   Tells the caller of `child_id` once that its child is left with only a held queue
   (a usage limit, a stop, a restart held it): nothing will start it and its task does
   not end, so the caller resumes or cancels it. A run of the child that ends asks
-  (`finished/3`); Recovery asks for a child it held whose turn it does not continue.
+  (`finished/3`); Recovery asks for a child it held whose turn it does not continue. A
+  queue that a usage limit's reset resumes needs neither.
   """
   def held_queue(child_id) do
     child = stream(child_id)
@@ -486,7 +507,9 @@ defmodule HalC2.Orchestration.Delegation do
              StreamState.list(parent, "subagent"),
              &(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id and
                  &1["status"] not in @terminal)
-           ) do
+           ),
+         :ok <- LimitRecovery.arm(child),
+         nil <- LimitRecovery.resumes_at(stream(child_id)) do
       notify(held_command(parent_id, task, held, latest(runs -- held)))
     end
 
@@ -589,7 +612,9 @@ defmodule HalC2.Orchestration.Delegation do
   a command it never marked; a monitor it did not mark is the exception, as one
   never finishes by itself). Until then the task works on, however many turns the
   child takes. It ends as the child's last run that was not rolled back did, with
-  the child's last answer in such a run, and wakes the caller once.
+  the child's last answer in such a run, and wakes the caller once. A child stopped by a
+  usage limit works on while a resume at the reset is armed, which this arms where the
+  settings ask for it (`LimitRecovery.arm/1`); with none the task ends with the limit.
 
   Called at the end of each child run, when a task of the child's settles (it may
   have been all the child waited on), when background work ends on a provider that
@@ -635,6 +660,7 @@ defmodule HalC2.Orchestration.Delegation do
     with [_ | _] <- StreamState.list(child, "run"),
          true <- begun?(child, task),
          true <- quiet?(child, mode),
+         :ok <- LimitRecovery.arm(child),
          {child, continuations} = continuations(child_id),
          [_ | _] = runs <- StreamState.list(child, "run"),
          true <- quiet?(child, mode),
@@ -919,6 +945,7 @@ defmodule HalC2.Orchestration.Delegation do
   # A follow-up whose message never reached the child (the MC stopped between recording
   # it and sending it) failed at boot; later its message may be about to land.
   defp stopped(child_id, task, boot?) do
+    LimitRecovery.arm(stream(child_id))
     {child, continuations} = continuations(child_id)
     runs = StreamState.list(child, "run")
 
@@ -1013,7 +1040,8 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc """
   Whether a child's stream `child` is quiet: no run active or queued (a wake held for
-  the user aside), and no background work owed, which is when its task ends. Persistent monitors never finish, so they
+  the user aside), no background work owed, and no resume due at a usage limit's reset
+  (`LimitRecovery.resumes_at/1`), which is when its task ends. Persistent monitors never finish, so they
   are not owed (`BackgroundWork`).
   """
   def quiet?(child), do: quiet?(child, :quiet)
@@ -1025,10 +1053,15 @@ defmodule HalC2.Orchestration.Delegation do
   end (upstream #32307). Everything else still is: a background command, what its
   provider's roster still lists, a result still to reach the child.
   """
-  def quiet?(child, :quiet), do: not working?(owed_runs(child)) and owed(child) == []
+  def quiet?(child, :quiet),
+    do:
+      not working?(owed_runs(child)) and owed(child) == [] and
+        LimitRecovery.resumes_at(child) == nil
 
   def quiet?(child, :stop),
-    do: not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == []
+    do:
+      not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == [] and
+        LimitRecovery.resumes_at(child) == nil
 
   # A provider's subagent turn item still running (`BackgroundWork` names it `subagent`;
   # a provider roster's task keeps the provider's own type).
@@ -2210,12 +2243,17 @@ defmodule HalC2.Orchestration.Delegation do
       pending = working?(owed_runs(child))
       preparing = Enum.find(runs, &(&1["status"] == "preparing"))
 
+      resumes_at =
+        if task["status"] not in @terminal and settled?(child),
+          do: LimitRecovery.resumes_at(child)
+
       work_state =
         cond do
           # Stopped partway: what it said last is not an answer (hal-c2#619).
           task["status"] == "interrupted" -> "interrupted"
           task["status"] in @terminal -> "result_available"
           preparing -> "preparing"
+          resumes_at -> "waiting_for_usage_limit"
           pending -> "working"
           owed(child) != [] -> "waiting_for_children"
           true -> "working"
@@ -2251,6 +2289,7 @@ defmodule HalC2.Orchestration.Delegation do
         "branch" => thread["branch"]
       }
       |> put_preparation(child, preparing)
+      |> put_resumes_at(resumes_at)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
       |> put_latest(answer(child, task))
@@ -2282,6 +2321,10 @@ defmodule HalC2.Orchestration.Delegation do
       "since" => (item && item["updatedAt"]) || run["requestedAt"]
     })
   end
+
+  # When a child that waits for its usage limit to reset goes on.
+  defp put_resumes_at(status, nil), do: status
+  defp put_resumes_at(status, at), do: Map.put(status, "resumesAt", at)
 
   # The child's last answer, only when it is not the summary already: said after the
   # task ended (a later turn of the child), or so far in a task still working.

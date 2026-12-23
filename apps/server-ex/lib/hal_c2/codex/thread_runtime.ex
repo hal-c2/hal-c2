@@ -3805,7 +3805,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # `stream` is `:ended` when the turn ends because its app-server (and with
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
-    state = flush(state)
+    state = state |> flush() |> named_retry_reset()
+    failure = named_reset(state, failure)
 
     state =
       if status in ["interrupted", "failed"], do: announce_unread(state, status), else: state
@@ -3885,6 +3886,33 @@ defmodule HalC2.Codex.ThreadRuntime do
     # Windows reported while the turn was ending already name the reset.
     |> learn_reset(Map.get(state, :rate_limits))
   end
+
+  # `failure` with the reset Codex named since it reported it. The run ends with it, as a
+  # delegated task's child must: with none, its caller is told at once that it failed.
+  defp named_reset(state, %{"class" => "usage_limit"} = failure) do
+    at = DateTime.utc_now()
+    snapshot = Map.get(state, :rate_limits)
+    # A sharing limit has no reset of its own.
+    unnamed? = failure["resetAt"] == nil and not Map.get(state, :sharing_limit, false)
+    reset = if unnamed?, do: usage_limit_reset(snapshot, at)
+
+    if reset,
+      do:
+        Map.merge(failure, %{
+          "resetAt" => reset,
+          "message" => usage_limit_message(snapshot, at)
+        }),
+      else: failure
+  end
+
+  defp named_reset(_state, failure), do: failure
+
+  # The same for a retry stopped at its deadline, whose failure the turn ends with
+  # (`retry_ending/3`).
+  defp named_retry_reset(%{turn: %{retry_failure: failure} = turn} = state),
+    do: %{state | turn: %{turn | retry_failure: named_reset(state, failure)}}
+
+  defp named_retry_reset(state), do: state
 
   # A turn that stopped on a limit before Codex named its reset (`usage_failure`)
   # takes it from `snapshot`, the first reading of Codex's windows that names one, as
