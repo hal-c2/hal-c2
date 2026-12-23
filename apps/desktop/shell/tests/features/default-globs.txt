@@ -383,6 +383,7 @@ providers/usage-limits.feature:The /usage-limits command*
 providers/usage-limits.feature:The /usage-limits answer*
 providers/usage-limits.feature:An account named by its email*
 providers/usage-limits.feature:A Grok account with no metered usage yet*
+providers/usage-limits.feature:Each kind of Claude reset*
 providers/models.feature:Favourite, hidden and ordered models*
 providers/models.feature:A hidden model can be shown again
 providers/usage.feature:A custom price is saved*

@@ -95,11 +95,12 @@ Rectangle {
         return left ? qsTr("resets in %1").arg(left) : qsTr("resets now");
     }
 
-    // `2 reset credits banked · next expires in 27d 23h` (resetCreditsSummary).
+    // `2 reset credits banked · next expires in 27d 23h` (resetCreditsSummary), or for one kind
+    // of reset, `Weekly reset: 2 banked · next expires in 3d 3h`, and its name once used up.
     function credits(row) {
         if (row.available === 0)
-            return qsTr("No reset credits banked");
-        const banked = row.available === 1 ? qsTr("1 reset credit banked") : qsTr("%1 reset credits banked").arg(row.available);
+            return row.label || qsTr("No reset credits banked");
+        const banked = row.label ? qsTr("%1: %2 banked").arg(row.label).arg(row.available) : row.available === 1 ? qsTr("1 reset credit banked") : qsTr("%1 reset credits banked").arg(row.available);
         const left = row.nextExpiresAt ? page.until(row.nextExpiresAt) : "";
         return left ? qsTr("%1 · next expires in %2").arg(banked).arg(left) : banked;
     }
@@ -452,19 +453,19 @@ Rectangle {
                                 spacing: 8
 
                                 Label {
-                                    text: pool.modelData.credits.length > 1 ? qsTr("%1: %2").arg(credit.modelData.name).arg(page.credits(credit.modelData)) : page.credits(credit.modelData)
+                                    text: pool.modelData.credits.some(other => other.account !== credit.modelData.account) ? qsTr("%1: %2").arg(credit.modelData.name).arg(page.credits(credit.modelData)) : page.credits(credit.modelData)
                                     color: page.muted
                                     font.pixelSize: Theme.type.meta.size
                                 }
 
                                 ShellButton {
                                     objectName: "useReset"
-                                    visible: credit.modelData.available > 0
-                                    enabled: !credit.modelData.busy
+                                    visible: credit.modelData.available > 0 || (credit.modelData.busy && !!credit.modelData.label)
+                                    enabled: !credit.modelData.busy && !credit.modelData.waiting
                                     subtle: true
                                     text: credit.modelData.busy ? qsTr("Using…") : qsTr("Use reset")
                                     onClicked: {
-                                        resetDialog.key = credit.modelData.key;
+                                        resetDialog.credit = credit.modelData;
                                         resetDialog.open();
                                     }
                                 }
@@ -850,7 +851,8 @@ Rectangle {
     Dialog {
         id: resetDialog
 
-        property string key
+        // The row as it was when asked about: what the user confirms, whatever is read since.
+        property var credit: ({})
 
         objectName: "resetDialog"
         parent: Overlay.overlay
@@ -860,8 +862,8 @@ Rectangle {
         transformOrigin: Item.TopLeft
         width: Math.min(440, (parent?.width ?? 472) / scale - 32)
         padding: Theme.space.xl
-        title: qsTr("Use a reset credit?")
-        onAccepted: Shell.dispatch("usage.resetCredit", { key: key })
+        title: credit.label ? qsTr("Use %1?").arg(credit.label) : qsTr("Use a reset credit?")
+        onAccepted: Shell.dispatch("usage.resetCredit", credit.label ? { key: credit.key, creditId: credit.creditId } : { key: credit.key })
 
         Overlay.modal: ShellScrim {}
         background: ShellPopoverSurface {}
@@ -880,7 +882,8 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 verticalAlignment: Text.AlignTop
-                text: qsTr("This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.")
+                objectName: "resetWhat"
+                text: resetDialog.credit.label ? qsTr("%1\n\nThis uses one of your banked resets and cannot be undone.").arg(resetDialog.credit.description) : qsTr("This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.")
                 color: page.muted
                 font.pixelSize: Theme.type.body.size
                 wrapMode: Text.Wrap
@@ -902,7 +905,7 @@ Rectangle {
                 ShellButton {
                     objectName: "confirm"
                     primary: true
-                    text: qsTr("Use credit")
+                    text: resetDialog.credit.label ? qsTr("Use reset") : qsTr("Use credit")
                     onClicked: resetDialog.accept()
                 }
             }

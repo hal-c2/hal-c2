@@ -219,6 +219,17 @@ Feature: Subscription limits
     When the user views limits
     Then the limits show 1 reset credit banked for Claude
 
+  # The phone has no Usage screen yet (#3369).
+  @desktop @tui @mobile @backlog-mobile @plugin-claude
+  Scenario: Each kind of Claude reset is used on its own
+    Given Claude has two weekly resets and a Fable reset banked
+    When the user views limits
+    Then each kind shows how many are banked and when the next one expires
+    When the user chooses to use the Fable reset
+    Then the user is asked first, and told it refills only the Fable limit
+    When the user confirms
+    Then the Fable reset is used and no other
+
   # macOS keeps Claude's sign-in token in the Keychain, which the MC does not read, so the
   # reset credits stay off there and no request is sent.
   @mc @plugin-claude @priority-low

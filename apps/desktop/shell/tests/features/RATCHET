@@ -2152,6 +2152,7 @@ providers/provider-setup.feature: Signing out asks for confirmation and keeps hi
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
 providers/usage-limits.feature: Automatic checks wait at least five minutes per environment
+providers/usage-limits.feature: Each kind of Claude reset is used on its own
 providers/usage-limits.feature: The /usage-limits answer is dismissed without sending anything
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [a second Codex instance named "Work", Codex · Work]
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [the one Codex account on the "Pro" plan, Codex · Pro]
