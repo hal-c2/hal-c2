@@ -59,6 +59,7 @@ Feature: Windows, zoom and quitting
     # As in every other window: the system's own shortcuts minimize, maximize and close it.
     @desktop
     Scenario: Tab passes the window controls by
+      Given a workspace that already has projects
       When the user tabs through the whole window
       Then the keyboard was never on a window control
 

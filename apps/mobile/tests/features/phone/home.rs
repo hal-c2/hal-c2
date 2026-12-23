@@ -423,10 +423,7 @@ pub fn register(steps: &mut Steps) {
             for name in ["search", "settingsBack"] {
                 let list = world.item("settingsSections")?;
                 let item = world.find_under(list, |engine, item| {
-                    engine
-                        .to_js_string(&engine.read_by_name(item, "objectName"))
-                        .to_string()
-                        == name
+                    engine.to_js_string(&engine.read_by_name(item, "objectName")) == name
                 });
                 let item = item.ok_or_else(|| Failure(format!("no {name} in the list")))?;
                 pressed.push((name.into(), item));

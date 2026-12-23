@@ -1075,6 +1075,12 @@ navigation/appearance.feature: A development build is identified as Dev [None, t
 navigation/appearance.feature: A development build is identified as Dev [Version pill, the app shows a Dev version pill]
 navigation/appearance.feature: A font preference can be reset to the system font
 navigation/appearance.feature: A new interface font reaches the text already on screen
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Cluster]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Diagnostics]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [General]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Integrations]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Keybindings]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Source Control]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Artwork, the sidebar shows a "Dev" pill above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [None, the sidebar shows no stage above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Version pill, the sidebar shows a "Dev" pill above the list]
@@ -1096,6 +1102,7 @@ navigation/appearance.feature: Clearing one appearance's theme returns it to the
 navigation/appearance.feature: Clearing the theme choice returns to the standard theme
 navigation/appearance.feature: Composer context retreats by default
 navigation/appearance.feature: Composer context stays visible after the first message
+navigation/appearance.feature: Controls grow with larger text [the user sets the interface font size to 20]
 navigation/appearance.feature: Diff colors can be changed [Blue & orange, blue and orange]
 navigation/appearance.feature: Diff colors can be changed [Red & green, green and red]
 navigation/appearance.feature: Different themes for light and dark
@@ -1112,6 +1119,8 @@ navigation/appearance.feature: Panels open and close immediately by default
 navigation/appearance.feature: Settings › Appearance marks the theme in use, the standard theme included
 navigation/appearance.feature: Switching threads never replays panel transitions
 navigation/appearance.feature: System appearance follows the operating system as it changes
+navigation/appearance.feature: Text fields can be made out in light and dark [Dark]
+navigation/appearance.feature: Text fields can be made out in light and dark [Light]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Dev, HAL-C2 (Dev)]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Latest, HAL-C2]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Nightly, HAL-C2 (Nightly)]
@@ -1280,6 +1289,7 @@ navigation/keybinding-settings.feature: Searching filters bindings [terminal.spl
 navigation/keybinding-settings.feature: Searching filters bindings [terminalFocus, condition]
 navigation/keybinding-settings.feature: The file cannot be opened
 navigation/keybinding-settings.feature: The file opens in the preferred editor
+navigation/keybinding-settings.feature: The list of bindings is one Tab stop
 navigation/keybindings.feature: A binding outside its context does nothing
 navigation/keybindings.feature: A command with no default binding can still be bound [rightPanel.toggleMaximized, mod+alt+m]
 navigation/keybindings.feature: A command with no default binding can still be bound [script.test.run, mod+alt+r]
@@ -2512,6 +2522,7 @@ settings/search-and-navigation.feature: Device-only sections do not ask where se
 settings/search-and-navigation.feature: Environment settings are found without a primary environment
 settings/search-and-navigation.feature: Escape clears the search
 settings/search-and-navigation.feature: Escape leaves settings when nothing else takes it
+settings/search-and-navigation.feature: Every settings navigation group has an accessible name for screen readers
 settings/search-and-navigation.feature: Every word of the search must match
 settings/search-and-navigation.feature: Keyboard commands are found by name, id or default key [sidebar.toggle]
 settings/search-and-navigation.feature: Keyboard commands are found by name, id or default key [toggle sidebar]
@@ -2542,6 +2553,11 @@ settings/search-and-navigation.feature: The page names where the user is [the Ke
 settings/search-and-navigation.feature: The page names where the user is [the Providers section, Providers]
 settings/search-and-navigation.feature: The page names where the user is [the open source licenses page, Open source licenses]
 settings/search-and-navigation.feature: The project section appears only while editing a project
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Agents, Providers, Integrations, MCP connectors, Scheduled Tasks, Archive]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [App, General, Appearance, Keybindings, Notifications]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Code, New threads, Review sandboxes, Source Control, Storage]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Connections, Connections, Pairing, Maintenance, Cluster]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Plugins, Plugins, SnapShots]
 settings/search-and-navigation.feature: The slash key starts a settings search
 settings/search-and-navigation.feature: Thread confirmations are listed in the order of the page
 settings/snap-shot.feature: A GNOME version the extension does not support falls back to choosing a window

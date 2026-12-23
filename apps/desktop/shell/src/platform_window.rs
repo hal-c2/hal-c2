@@ -147,7 +147,8 @@ pub fn on_reduced_transparency(engine: &Engine, f: impl Fn(&Engine) + 'static) {
 /// How much larger than its size the system asks for text to be drawn, 1
 /// for no change. Tracked.
 pub fn text_scale(engine: &Engine) -> f64 {
-    ljos::system::system_prefs(engine).font_scale
+    // `ljos::system::system_prefs` reads the same number but is not tracked.
+    ljos_quick::font_scale(engine)
 }
 
 /// Calls `f` each time [`text_scale`] changes (not now), for the theme to
@@ -502,6 +503,20 @@ mod tests {
         reduce(false);
         assert_eq!(heard.get(), 2);
         assert_eq!(backdrop(&engine, window), 2.0);
+    }
+
+    #[test]
+    fn a_change_of_the_systems_text_size_is_heard() {
+        let engine = engine();
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let said = heard.clone();
+        on_text_scale(&engine, move |engine| {
+            said.borrow_mut().push(text_scale(engine));
+        });
+        for scale in [2.0, 2.0, 1.0] {
+            update_system_prefs(&engine, |p| p.font_scale = scale);
+        }
+        assert_eq!(*heard.borrow(), [2.0, 1.0]);
     }
 
     #[test]
