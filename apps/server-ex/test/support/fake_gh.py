@@ -144,10 +144,17 @@ stdin = sys.stdin.read() if "-" in args else ""
 if "--in-file" in args:
     with open(args[args.index("--in-file") + 1]) as f:
         stdin = f.read()
+# A body handed over in a file is gone once the caller is done: log what it held.
+body_file = None
+if "--body-file" in args and args[args.index("--body-file") + 1] != "-":
+    path = args[args.index("--body-file") + 1]
+    with open(path) as f:
+        body_file = {"path": path, "mode": oct(os.stat(path).st_mode & 0o777), "text": f.read()}
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
 os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                           "bodyFile": body_file,
                            "gitlabHost": os.environ.get("GITLAB_HOST"),
                            "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
 os.close(log)
