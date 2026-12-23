@@ -12,7 +12,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
   nothing. A refresh drops a `failed` or `unchanged` that a provider now at its latest
   version contradicts, and no other state. A provider start (`await/1`) waits exactly for
   the running updates of its driver, one instance after the other, never for a queued one
-  or another driver's, and is let go as each ends.
+  or another driver's, and is let go as each ends. An installer whose update dies ends
+  with it, and so do the programs it started.
   """
 
   use ExUnit.Case, async: false
@@ -31,6 +32,9 @@ defmodule HalC2.ProviderUpdatesPropTest do
   # a receipt later than this fails the case instead of hanging it.
   @receipt_ms 30_000
 
+  # An installer still running this long after its update was killed is left running.
+  @left_s 10
+
   setup_all do
     HalC2.Prop.trap_real_clis()
   end
@@ -44,10 +48,15 @@ defmodule HalC2.ProviderUpdatesPropTest do
           fn ->
             handler = start_case()
             {history, state, result} = run_commands(__MODULE__, cmds)
-            end_case(handler)
+            left = end_case(handler)
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            (result == :ok and left == [])
+            |> when_fail(
+              IO.puts([
+                HalC2.Prop.report(cmds, history, state, result),
+                "Installers left running after the case: #{inspect(left)}"
+              ])
+            )
             |> aggregate(command_names(cmds))
           end,
           fn -> %{cmds: cmds} end
@@ -80,18 +89,19 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
     Process.put(:requesters, %{})
     Process.put(:waiters, %{})
-    for instance <- @instances, do: Process.delete({:npm, instance})
     handler = {__MODULE__, make_ref()}
     events = for event <- [:state, :wait], do: [:hal_c2, :provider_updates, event]
     :ok = :telemetry.attach_many(handler, events, &__MODULE__.relay/4, self())
     handler
   end
 
+  # Answers the installers the killed updates left running.
   defp end_case(handler) do
     for instance <- @instances, pid = owner(instance), do: Process.exit(pid, :kill)
     for {_, pid} <- Process.get(:waiters), do: Process.exit(pid, :kill)
     for {_, pid} <- Process.get(:requesters), do: Process.exit(pid, :kill)
     :telemetry.detach(handler)
+    left = for prefix <- [prefix("codex"), prefix("work")], pid <- left(prefix), do: pid
     HalC2.Prop.stop_services()
 
     for instance <- @instances,
@@ -100,6 +110,32 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
     for driver <- ["codex", "claudeAgent"],
         do: :persistent_term.erase({ProviderUpdates, driver})
+
+    left
+  end
+
+  # Waits for the installers of `prefix` and what they started to end, as the MC ends them
+  # with their updates, and answers those it left running. The VM may end right after the
+  # case, and with it whatever would still have ended them: one left running is let go by
+  # its gates, so none waits on them for ever.
+  defp left(prefix) do
+    pids = prefix |> Path.join("pids") |> File.read!() |> String.split()
+
+    if gone?(pids) do
+      []
+    else
+      left = Enum.filter(pids, &File.exists?("/proc/#{&1}"))
+      script = "exec 3<>up 4<>gate-claude 5<>gate-codex; echo >&4; echo >&5; exec sleep 1"
+      System.cmd("sh", ["-c", script], cd: prefix)
+      left
+    end
+  end
+
+  defp gone?([]), do: true
+
+  defp gone?(pids) do
+    args = [@left_s, "tail", "-s", "0.05", "-f", "/dev/null" | Enum.map(pids, &"--pid=#{&1}")]
+    match?({_, 0}, System.cmd("timeout", Enum.map(args, &to_string/1)))
   end
 
   @doc false
@@ -121,9 +157,9 @@ defmodule HalC2.ProviderUpdatesPropTest do
   defp version_file(instance), do: exe(instance) <> ".version"
   defp current?(instance), do: File.read!(version_file(instance)) == @latest
 
-  # A global npm install of the instance's CLI, and the npm beside it: it says its pid
-  # (`up`), waits to be told how to end (its CLI's `gate`, as a killed one may still be
-  # ending while the next runs) and ends so.
+  # A global npm install of the instance's CLI, and the npm beside it: it starts a program
+  # of its own, says it is `up`, waits to be told how to end (its CLI's `gate`, as a killed
+  # one may still be ending while the next runs) and ends so. `pids` lists both.
   defp install(instance) do
     {name, package, format} = cli(instance)
     prefix = prefix(instance)
@@ -144,11 +180,16 @@ defmodule HalC2.ProviderUpdatesPropTest do
           for(pipe <- ["up", "gate-claude", "gate-codex"], do: Path.join(prefix, pipe))
         )
 
+      File.write!(Path.join(prefix, "pids"), "")
+
       File.write!(npm, """
       #!/bin/sh
+      sleep 60 &
+      echo $$ $! >> '#{prefix}/pids'
       case "$*" in *claude-code*) cli=claude ;; *) cli=codex ;; esac
-      echo $$ > '#{prefix}/up'
+      echo $$ $! > '#{prefix}/up'
       read how < '#{prefix}/gate-'"$cli"
+      kill $!
       case "$how" in
         installs) printf %s '#{@latest}' > '#{prefix}/bin/'"$cli.version" ;;
         fails) echo "npm error" >&2; exit 1 ;;
@@ -381,8 +422,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
       else: installing(instance, pipe(instance, "cat \"$0/up\""))
   end
 
-  defp installing(instance, {pid, 0}) do
-    Process.put({:npm, instance}, String.trim(pid))
+  defp installing(instance, {pids, 0}) do
+    Process.put({:npm, instance}, String.split(pids))
     :taken
   end
 
@@ -400,10 +441,9 @@ defmodule HalC2.ProviderUpdatesPropTest do
     pid = owner(instance)
     Process.exit(pid, :kill)
     ended(instance, pid)
-    # Its installer, if it had one, ends with it.
-    npm = Process.delete({:npm, instance})
-    if npm, do: {_, 0} = System.cmd("timeout", ~w(30 tail -s 0.05 --pid=#{npm} -f /dev/null))
-    {woken(instance), shown_after(instance)}
+    # Its installer, if it had one, ends with it, and what that started.
+    ended? = gone?(Process.delete({:npm, instance}) || [])
+    {if(ended?, do: woken(instance), else: :left_running), shown_after(instance)}
   end
 
   # The client that asked goes away.

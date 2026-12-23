@@ -26,7 +26,7 @@ defmodule HalC2.ProviderUpdates do
   at once instead of waiting for an answer; it is killed after 30 minutes; and an update
   whose process dies ends as failed. A provider process that is about to start waits for
   a running update of its driver (`await/1`). All of this is in memory: an MC that
-  restarts has no update running and nothing waiting for one.
+  restarts knows of no update, while an installer the one before it ran goes on by itself.
   """
 
   require Logger
