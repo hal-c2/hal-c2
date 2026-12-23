@@ -4,7 +4,8 @@ defmodule HalC2.McpPropTest do
   until it is revoked or the MC restarts, through a crash of the server alone
   (`crash`, which may revoke a thread while the server is down: that revocation
   holds once it is back); `initialize` always answers 200
-  for a live credential and opens a session; a session lives until the
+  for a live credential and opens a session, `server/discover` (`discover_as`) answers
+  the same credentials and opens none; a session lives until the
   credential that opened it ends it, its credential is revoked, or the server
   restarts, except one a reattached program holds (`save` checkpoints a thread's
   durable program; `reattach_restart` takes the MC down with those programs saving as
@@ -171,6 +172,19 @@ defmodule HalC2.McpPropTest do
   def ping_as(caller) do
     {status, _, _} = request(caller, "ping")
     status
+  end
+
+  # A request of MCP 2026-07-28 and whether it opened a session, which it never does.
+  def discover_as(caller) do
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities" => %{}
+    }
+
+    request = %{"id" => 1, "method" => "server/discover", "params" => %{"_meta" => meta}}
+    headers = HalC2.Mcp.Protocol.headers(request)
+    {status, answered, _} = HalC2.Mcp.handle_request(auth(caller), headers, JSON.encode!(request))
+    {status, Map.has_key?(answered, "mcp-session-id")}
   end
 
   def session_live(handle) do
@@ -372,6 +386,7 @@ defmodule HalC2.McpPropTest do
       {4, {:call, __MODULE__, :mint, [caller()]}},
       {4, {:call, __MODULE__, :initialize, [caller()]}},
       {3, {:call, __MODULE__, :ping_as, [caller()]}},
+      {2, {:call, __MODULE__, :discover_as, [caller()]}},
       {3, {:call, __MODULE__, :session_live, [oneof(handles)]}},
       {2, {:call, __MODULE__, :end_session, [caller(), oneof(handles)]}},
       {2, {:call, __MODULE__, :revoke, [oneof(@threads)]}},
@@ -544,6 +559,9 @@ defmodule HalC2.McpPropTest do
 
   def postcondition(state, {:call, _, :ping_as, [caller]}, result),
     do: result == if(MapSet.member?(state.creds, caller), do: 200, else: 401)
+
+  def postcondition(state, {:call, _, :discover_as, [caller]}, result),
+    do: result == {if(MapSet.member?(state.creds, caller), do: 200, else: 401), false}
 
   def postcondition(state, {:call, _, :session_live, [handle]}, result),
     do: result == Map.has_key?(state.sessions, handle)
