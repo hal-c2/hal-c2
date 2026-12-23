@@ -1576,6 +1576,305 @@ defmodule HalC2.Orchestration.HandoffTest do
     end
   end
 
+  # #3754: a rewind past a `/clear` puts messages back in the thread that a conversation
+  # opened or gone on with while the `/clear` stood never got.
+  describe "after a rewind past a /clear" do
+    # A thread as its steps leave it: `{provider thread, text}` runs next, with how it
+    # ended, extra run fields, the first run its delta covered (`from`) and a message
+    # steered into it (`steer`), and `{:rewind, n}` goes
+    # back to run `n`. Each step is a minute on. Every provider here is a Claude.
+    defp history(steps) do
+      {entities, _runs} =
+        steps
+        |> Enum.with_index(1)
+        |> Enum.reduce({[], []}, fn {step, minute}, {entities, runs} ->
+          {added, runs} = step(step, "2026-10-01T10:#{10 + minute}", runs)
+          {entities ++ added, runs}
+        end)
+
+      entities
+    end
+
+    defp step({:rewind, target}, minute, runs) do
+      {kept, dropped} = Enum.split_with(runs, &(&1 <= target))
+      at = minute <> ":00Z"
+
+      {for(
+         n <- dropped,
+         do: {"run", %{"id" => "run-#{n}", "status" => "rolled_back", "completedAt" => at}}
+       ), kept}
+    end
+
+    defp step({owner, text}, minute, runs),
+      do: step({owner, text, "completed", %{}}, minute, runs)
+
+    defp step({owner, text, status, extra}, minute, runs) do
+      # Ordinals go on past the runs a rewind dropped.
+      n = Process.get(:ordinal, 0) + 1
+      Process.put(:ordinal, n)
+      id = "run-#{n}"
+      message = %{"runId" => id, "createdAt" => minute <> ":00Z"}
+
+      {recorded, fields} = Map.split(extra, [:from, :steer])
+
+      # The delta the run was handed, from the first run it had missed.
+      delta =
+        for {:from, from} <- recorded,
+            do:
+              {"context-handoff",
+               %{
+                 "id" => "context-handoff:#{id}",
+                 "coveredRunOrdinals" => %{"from" => from, "to" => n - 1}
+               }}
+
+      steer =
+        for {:steer, text} <- recorded,
+            do:
+              {"message",
+               Map.merge(message, %{"id" => "steer-#{n}", "role" => "user", "text" => text})}
+
+      run = %{
+        "id" => id,
+        "ordinal" => n,
+        "status" => status,
+        "providerThreadId" => owner,
+        "providerInstanceId" => "claudeAgent",
+        "rootNodeId" => "node-#{n}",
+        "activeAttemptId" => "attempt-#{n}",
+        "userMessageId" => "user-#{n}",
+        "sentTokens" => 10,
+        "startedAt" => minute <> ":01Z",
+        "completedAt" => minute <> ":30Z"
+      }
+
+      turn = %{
+        "id" => "pturn-#{n}",
+        "ordinal" => n,
+        "providerThreadId" => owner,
+        "status" => status,
+        "nativeTurnRef" => %{"nativeId" => "native-#{n}"},
+        "tokenUsage" => %{"usedTokens" => 10, "maxTokens" => 1_000_000}
+      }
+
+      {[
+         {"node", %{"id" => "node-#{n}", "runId" => id, "startedAt" => minute <> ":00Z"}},
+         {"run-attempt",
+          %{"id" => "attempt-#{n}", "status" => status, "providerTurnId" => "pturn-#{n}"}},
+         {"provider-turn", turn},
+         {"message",
+          Map.merge(message, %{"id" => "user-#{n}", "role" => "user", "text" => text})},
+         {"message",
+          Map.merge(message, %{
+            "id" => "assistant-#{n}",
+            "role" => "assistant",
+            "text" => "answer #{n}",
+            "createdAt" => minute <> ":20Z"
+          })},
+         {"run", Map.merge(run, fields)}
+       ] ++ delta ++ steer, runs ++ [n]}
+    end
+
+    # The user's messages run `next` is handed on "pt", in order, and the plan.
+    defp restored(steps, fields, imported \\ []) do
+      Process.delete(:ordinal)
+      entities = imported ++ history(steps) ++ [provider_thread(fields)]
+      next = Process.get(:ordinal, 0) + 1
+      plan = plan_run(state(entities), next)
+
+      {plan.context
+       |> to_string()
+       |> then(&Regex.scan(~r/^User: (.*)$/m, &1, capture: :all_but_first))
+       |> List.flatten(), plan}
+    end
+
+    test "a conversation opened after the /clear gets the messages that are back" do
+      steps = [
+        {"po", "one"},
+        {"po", "two"},
+        {"po", "/clear"},
+        {"pt", "four"},
+        {"po", "five"},
+        {:rewind, 2}
+      ]
+
+      assert {["one", "two"], plan} = restored(steps, %{"lastRunOrdinal" => 4})
+      refute plan.new_conversation
+      assert plan.unconfirmed_since == 0
+      assert [{"context-handoff", _, _}] = plan.changes
+
+      # What came after the rewind goes along, in order, and nothing twice.
+      assert {["one", "two", "six"], _} =
+               restored(steps ++ [{"po", "six"}], %{"lastRunOrdinal" => 4})
+
+      # Once it has them, no later run hands them over again.
+      assert {[], _} = restored(steps ++ [{"pt", "six"}], %{"lastRunOrdinal" => 6})
+
+      assert {["seven"], _} =
+               restored(steps ++ [{"pt", "six"}, {"po", "seven"}], %{"lastRunOrdinal" => 6})
+    end
+
+    test "a conversation from before the /clear gets only what it had not seen" do
+      steps = [
+        {"pt", "one"},
+        {"po", "two"},
+        {"po", "/clear"},
+        {"pt", "four", "completed", %{from: 2}},
+        {"po", "five"},
+        {:rewind, 2}
+      ]
+
+      assert {["two"], plan} = restored(steps, %{"lastRunOrdinal" => 4})
+      assert plan.unconfirmed_since == 1
+    end
+
+    test "a /clear that stands still keeps what came before it back" do
+      steps = [{"po", "one"}, {"po", "/clear"}, {"pt", "three"}, {"po", "four"}, {:rewind, 3}]
+      assert {[], _} = restored(steps, %{"lastRunOrdinal" => 3})
+
+      # An earlier one does too, when a later one is taken back.
+      steps = [
+        {"po", "one"},
+        {"po", "/clear"},
+        {"po", "three"},
+        {"po", "/clear"},
+        {"pt", "five"},
+        {"po", "six"},
+        {:rewind, 3}
+      ]
+
+      assert {["three"], _} = restored(steps, %{"lastRunOrdinal" => 5})
+    end
+
+    test "a conversation the rewind took back with the /clear holds its messages already" do
+      steps = [{"pt", "one"}, {"pt", "/clear"}, {"pt", "three"}, {:rewind, 1}]
+      assert {[], _} = restored(steps, %{"lastRunOrdinal" => 1})
+      assert {["four"], _} = restored(steps ++ [{"po", "four"}], %{"lastRunOrdinal" => 1})
+    end
+
+    test "a conversation whose own /clear another's rewind took back gets its own runs again" do
+      steps = [{"po", "one"}, {"pt", "two"}, {"pt", "/clear"}, {"po", "four"}, {:rewind, 1}]
+      assert {["one"], _} = restored(steps, %{"lastRunOrdinal" => 3})
+
+      steps = [
+        {"po", "one"},
+        {"pt", "two", "completed", %{from: 1}},
+        {"po", "three"},
+        {"pt", "/clear", "completed", %{from: 3}},
+        {"po", "five"},
+        {:rewind, 3}
+      ]
+
+      assert {["one", "two", "three"], _} = restored(steps, %{"lastRunOrdinal" => 4})
+    end
+
+    test "each of several rewinds is caught up with" do
+      steps = [
+        {"po", "one"},
+        {"po", "/clear"},
+        {"pt", "three"},
+        {"po", "four"},
+        {:rewind, 1},
+        {"po", "five"},
+        {"po", "/clear"},
+        {"pt", "seven", "completed", %{from: 4}},
+        {"po", "eight"},
+        {:rewind, 5}
+      ]
+
+      assert {["one", "five"], _} = restored(steps, %{"lastRunOrdinal" => 7})
+    end
+
+    # Its session never took the message, and the next run finds where it stood before.
+    test "a run that never started says nothing of what the conversation holds" do
+      unstarted = {"pt", "four", "failed", %{"startedAt" => nil, from: 2}}
+
+      steps = [
+        {"pt", "one"},
+        {"po", "two"},
+        {"po", "/clear"},
+        unstarted,
+        {"po", "five"},
+        {:rewind, 2}
+      ]
+
+      assert {["two"], _} = restored(steps, %{"lastRunOrdinal" => 4})
+    end
+
+    test "a /clear sent into a run and one that failed count as they do for any handoff" do
+      steps = fn status, extra ->
+        [{"po", "one"}, {"po", "two", status, extra}, {"pt", "three"}, {"po", "four"}] ++
+          [{:rewind, 1}]
+      end
+
+      assert {["one"], _} =
+               restored(steps.("completed", %{steer: "/clear"}), %{"lastRunOrdinal" => 3})
+
+      # A failed one kept nothing back, so "pt" was handed the first message.
+      failed = [
+        {"po", "one"},
+        {"po", "/clear", "failed", %{}},
+        {"pt", "three", "completed", %{from: 1}},
+        {"po", "four"},
+        {:rewind, 1}
+      ]
+
+      assert {[], _} = restored(failed, %{"lastRunOrdinal" => 3})
+    end
+
+    # Background work keeps the conversation, so the unconfirmed handoff goes into it again.
+    test "an unconfirmed handoff sent again reaches back to what the /clear kept back" do
+      steps = [
+        {"pt", "one"},
+        {"po", "two"},
+        {"po", "/clear"},
+        {"pt", "four", "completed", %{from: 2}},
+        {"po", "five"},
+        {"pt", "six", "failed", %{from: 5}},
+        {"po", "seven"},
+        {:rewind, 2}
+      ]
+
+      fields = %{
+        "lastRunOrdinal" => 6,
+        "unconfirmedRunId" => "run-6",
+        "unconfirmedSince" => 4,
+        "pendingBackgroundTasks" => [%{"taskId" => "task-1", "taskType" => "local_bash"}]
+      }
+
+      assert {["two"], plan} = restored(steps, fields)
+      refute plan.new_conversation
+      assert plan.unconfirmed_since == 1
+    end
+
+    test "the imported history follows the same rule" do
+      steps = [{"po", "/clear"}, {"pt", "two"}, {"po", "three"}, {:rewind, 0}]
+      fields = %{"firstRunOrdinal" => 2, "lastRunOrdinal" => 2}
+      imported = ["Fix the cart", "Fixed the total"]
+
+      {[], plan} = restored(steps, fields, cart())
+      assert times(plan, imported) == [1, 1]
+
+      # Not to a conversation that had it before the `/clear`.
+      steps = [{"pt", "one"}, {"po", "/clear"}, {"pt", "three", "completed", %{from: 2}}]
+      steps = steps ++ [{"po", "four"}, {:rewind, 1}]
+      {[], plan} = restored(steps, %{"firstRunOrdinal" => 1, "lastRunOrdinal" => 3}, cart())
+      assert times(plan, imported) == [0, 0]
+
+      # The agent's own session holds it whatever another cleared, but not past its own.
+      own = %{"firstRunOrdinal" => nil, "importedTranscript" => "1:2:3:4"}
+      {[], plan} = restored(steps, Map.put(own, "lastRunOrdinal", 3), cart())
+      assert times(plan, imported) == [0, 0]
+
+      steps = [{"po", "/clear"}, {"pt", "two"}, {"po", "three"}, {:rewind, 0}]
+      {[], plan} = restored(steps, Map.put(own, "lastRunOrdinal", 2), cart())
+      assert times(plan, imported) == [0, 0]
+
+      steps = [{"pt", "/clear"}, {"po", "two"}, {:rewind, 0}]
+      {[], plan} = restored(steps, Map.put(own, "lastRunOrdinal", 1), cart())
+      assert times(plan, imported) == [1, 1]
+    end
+  end
+
   describe "a message too big for a new conversation" do
     defp big_plan(entities, message) do
       state = state([{"provider-thread", %{"id" => "pt"}} | entities])

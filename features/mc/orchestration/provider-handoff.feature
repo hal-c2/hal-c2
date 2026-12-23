@@ -13,6 +13,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1342
 #   https://github.com/hal-c2/hal-c2/issues/3378
 #   https://github.com/hal-c2/hal-c2/issues/3397
+#   https://github.com/hal-c2/hal-c2/issues/3754
 #   features/providers/claude.feature ("A Claude thread resumes the new session started by native /clear")
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
@@ -312,6 +313,22 @@ Feature: Changing model and provider mid-thread
     And a second Claude instance "claude-work" with its own home
     When the user switches "t1" to "claude-work" and sends a message
     Then the handoff carries "repeat after the clear" and nothing from before the /clear
+
+  # #3754: a conversation that ran while the /clear stood was handed nothing from before it.
+  # A rewind past the /clear shows those messages again, and Codex was never told of them.
+  @mc
+  Scenario: A rewind past a native /clear hands the restored messages to the other agent
+    Given the user switched "t1" to "claudeAgent"
+    And Claude answered "repeat before the clear" in "t1", ran native "/clear" and answered "repeat after the clear"
+    And the user switches "t1" back to "codex" and sends a message
+    And "codex" and "claudeAgent" report room to spare in their conversations in "t1"
+    And the user switches "t1" to "claudeAgent" and sends a message
+    When the user rewinds "t1" to run 3 without restoring files
+    Then the rewind succeeds
+    When the user switches "t1" back to "codex" and sends a message
+    Then "codex" is handed "repeat before the clear" once and nothing else
+    When the user switches "t1" to "claudeAgent" and sends a message
+    Then "claudeAgent" is handed "where are we" once and nothing else
 
   # A delegated task's result and another agent's message reach a thread as user messages;
   # handed over as the user's, the next agent took them for the user's requests.

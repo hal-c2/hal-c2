@@ -3,6 +3,9 @@ defmodule HalC2.ProviderHandoffProofTest do
   # conversation, through every interleaving of prompts, confirmations, usage reports,
   # failed runs and crashed runtimes, with one prompt or confirmation lost on the way.
   # prop/hal_c2/provider_handoff_prop_test.exs runs the code itself.
+  # No run here is a `/clear` or is rewound: where a rewind past a `/clear` leaves each
+  # provider's place is decided inside the stream, from what it recorded, and
+  # prop/hal_c2/handoff_legacy_prop_test.exs checks it.
   #
   # Each part of the design is a switch in the model, and turning one off finds the
   # flaw it closes (the searches take about a second each):
