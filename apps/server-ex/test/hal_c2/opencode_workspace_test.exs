@@ -41,7 +41,7 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
       "capabilities" => %{"sessionCapabilities" => %{"delete" => %{}}}
     })
 
-    assert OpenCodeWorkspace.refresh(@id, app) == :ok
+    assert refresh(app) == {:ok, :normal}
 
     assert [
              %{
@@ -96,7 +96,7 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
 
       # The second read knows the version, so it does not ask.
       for starts <- [[true, false], [true, false, false]] do
-        assert OpenCodeWorkspace.refresh(@id, app) == :ok
+        assert refresh(app) == {:ok, :normal}
         assert [%{"cwd" => ^app, "slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
         assert for(%{"start" => %{"argv" => argv}} <- log(fake), do: "--port" in argv) == starts
       end
@@ -131,6 +131,23 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
 
       assert env["OPENCODE_DISABLE_PROJECT_CONFIG"] == disabled
     end
+  end
+
+  # `OpenCodeWorkspace.refresh/2`, and how the process that read the folder ended: it
+  # answers before it deletes its session.
+  defp refresh(app) do
+    task =
+      Task.async(fn ->
+        receive do: (:go -> OpenCodeWorkspace.refresh(@id, app))
+      end)
+
+    :erlang.trace(task.pid, true, [:procs, :set_on_first_spawn])
+    send(task.pid, :go)
+    result = Task.await(task, 30_000)
+    pid = task.pid
+    assert_received {:trace, ^pid, :spawn, reader, _}
+    assert_receive {:trace, ^reader, :exit, reason}, 10_000
+    {result, reason}
   end
 
   defp configure(fake, config),
