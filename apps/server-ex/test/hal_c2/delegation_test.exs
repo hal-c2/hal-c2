@@ -1933,7 +1933,9 @@ defmodule HalC2.Orchestration.DelegationTest do
       @impl true
       def init(nil), do: {:ok, nil}
 
+      # No rewind is left to finish (`Rollback.finish_left/1`).
       @impl true
+      def handle_call({:unfinished, _thread_id}, _from, state), do: {:reply, [], state}
       def handle_call(_request, _from, state), do: {:reply, :ok, state}
     end
 
@@ -3995,6 +3997,69 @@ defmodule HalC2.Orchestration.DelegationTest do
                )
 
       assert String.trim(merge_base) == "main"
+    end
+
+    # hal-c2#3146: the checkout's copy of the branch outlives it.
+    test "refuses to fetch first from a branch the remote deleted, recording no task", %{
+      repo: repo,
+      dir: dir,
+      git: git
+    } do
+      remote = Path.join(dir, "origin.git")
+      {_, 0} = git.(["init", "-q", "--bare", remote], dir)
+      {_, 0} = git.(["remote", "add", "origin", remote], repo)
+      {_, 0} = git.(~w(push -q origin main:feature/old main:feature/kept), repo)
+      {_, 0} = git.(~w(fetch -q origin), repo)
+      {_, 0} = git.(~w(update-ref -d refs/heads/feature/old), remote)
+      commit_parent(%{"branch" => "main", "worktreePath" => nil})
+
+      # Counts what the remote is asked.
+      [asked, stub] = for name <- ~w(asked git-asks), do: Path.join(dir, name)
+      File.write!(asked, "")
+
+      File.write!(stub, """
+      #!/bin/sh
+      case "$*" in *"ls-remote "*) echo asked >> #{HalC2.Test.Shell.sh(asked)};; esac
+      exec git "$@"
+      """)
+
+      File.chmod!(stub, 0o755)
+      Application.put_env(:hal_c2, :git_command, stub)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+
+      workspace = &%{"type" => "worktree", "baseRef" => &1, "startFromOrigin" => true}
+      gone = ~s("origin/feature/old", a branch the remote "origin" has deleted.)
+
+      assert {:error, "workspace_invalid", message} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => workspace.("feature/old")
+               })
+
+      assert message =~ gone
+
+      assert {:error, message} =
+               Delegation.request(%{
+                 "parentThreadId" => "p",
+                 "parentRunId" => "pr",
+                 "task" => "work",
+                 "workspace" => workspace.("origin/feature/old")
+               })
+
+      assert message =~ gone
+      assert StreamState.list(HalC2.Streams.state("p"), "subagent") == []
+
+      # One that goes ahead asks once, not again as its thread is launched.
+      File.write!(asked, "")
+
+      assert {:ok, %{"childThreadId" => child_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => workspace.("feature/kept")
+               })
+
+      assert await_worktree(child_id)
+      assert File.read!(asked) == "asked\n"
     end
 
     test "uses detached HEAD rather than stale thread.branch", %{

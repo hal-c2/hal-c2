@@ -5,11 +5,13 @@ import HalC2.Shell
 
 // Frameless window chrome for rices that want a separate title row: drag
 // anywhere, double-click to maximize, window buttons on the platform's usual
-// side. DefaultShell folds these into its header strip instead.
+// side. DefaultShell folds these into its header strip instead. `status` is
+// what the shell says at the title's end, before the connection.
 Rectangle {
     id: bar
 
     required property Window window
+    property alias status: statusRow.data
 
     readonly property bool controlsOnLeft: Qt.platform.os === "osx"
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
@@ -39,15 +41,36 @@ Rectangle {
             buttonHeight: bar.implicitHeight
         }
 
-        Label {
+        // In the middle of the bar, so it stays put as the status changes;
+        // aside only when what is beside it reaches that far.
+        Item {
+            id: titleRoom
+
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space.md
             Layout.rightMargin: Theme.space.md
-            text: bar.window.title
-            color: bar.foreground
-            font.pixelSize: Theme.type.meta.size
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignHCenter
+            implicitWidth: titleText.implicitWidth
+            implicitHeight: titleText.implicitHeight
+
+            Label {
+                id: titleText
+
+                objectName: "titleBarTitle"
+                x: Math.max(0, Math.min(titleRoom.width - width, Math.round((bar.width - width) / 2) - titleRoom.x))
+                width: Math.min(implicitWidth, titleRoom.width)
+                text: bar.window.title
+                color: bar.foreground
+                font.pixelSize: Theme.type.meta.size
+                elide: Text.ElideRight
+            }
+        }
+
+        RowLayout {
+            id: statusRow
+
+            Layout.alignment: Qt.AlignVCenter
+            Layout.rightMargin: implicitWidth > 0 ? Theme.space.sm : 0
+            spacing: Theme.space.sm
         }
 
         // The window's connection while no thread's header shows it.

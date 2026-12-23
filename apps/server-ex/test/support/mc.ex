@@ -3848,6 +3848,43 @@ defmodule HalC2.Test.Mc.World do
     path
   end
 
+  @doc """
+  Makes reading the last event of `stream` in an earlier install's log at `path` fail, as
+  a damaged database file does, until `mend_log/1`. An event that can be read but not
+  understood does not stop an import (`HalC2.Import.V2`).
+  """
+  def break_log(path, stream) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      ALTER TABLE orchestration_events RENAME TO whole_events;
+      CREATE VIEW orchestration_events AS
+        SELECT sequence, aggregate_kind, stream_id, event_type, occurred_at,
+          application_event_version,
+          CASE WHEN sequence = (SELECT MAX(sequence) FROM whole_events WHERE stream_id = '#{stream}')
+            THEN json('not json ' || sequence) ELSE payload_json END AS payload_json
+        FROM whole_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
+  @doc "Makes the log `break_log/2` broke readable again."
+  def mend_log(path) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      DROP VIEW orchestration_events;
+      ALTER TABLE whole_events RENAME TO orchestration_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
   # --- providers on fakes (added by W9) -------------------------------------------
 
   @fakes __DIR__

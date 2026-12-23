@@ -1488,7 +1488,7 @@ async function markIs(ctx: PlannerWorld, wanted: string, title?: string) {
 step(
   "its thread is listed with the planner mark and the state of its run",
   async (ctx: PlannerWorld) => {
-    await markIs(ctx, "Running", "Reschedule");
+    await markIs(ctx, "Working", "Reschedule");
     // The mark follows the run.
     const run = lastRun(ctx);
     run.status = "proposed";

@@ -29,6 +29,12 @@ defmodule HalC2.Orchestration.Effects do
   thread and no older than a week, pruned at boot and dropped with their
   thread.
 
+  An effect whose steps must not run twice notes how far it got (`note/2`), and
+  its next try goes on from there. One whose tries run out with such a note is
+  unfinished (`unfinished/1`): it is kept, waiting on nothing, until its thread
+  is used again or the next boot runs it once more. An effect a boot runs again
+  carries `"interrupted"`: nothing but its note tells how far it got.
+
   Ported from upstream T3 Code's `orchestration-v2/EffectOutbox.ts` and
   `EffectWorker.ts` (see `features/mc/orchestration/commands.feature`).
   Handlers live in `HalC2.Orchestration.execute_effect/3`.
@@ -173,6 +179,31 @@ defmodule HalC2.Orchestration.Effects do
   # `order` breaks the tie, rising strictly within a boot.
   defp recorded_order(record), do: {record["createdAt"], record["order"]}
 
+  @doc """
+  Notes how far the effect running in this process got, as a JSON-safe map, for its next
+  try to find as the record's `"progress"`. Answering `{:error, _}` drops the note.
+  """
+  @spec note(String.t(), map) :: :ok
+  def note(effect_id, progress) do
+    Process.put({:hal_c2_effect_progress, effect_id}, progress)
+
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:note, effect_id, progress}, :infinity),
+      else: :ok
+  end
+
+  @doc "A thread's effects that gave up part way, oldest first: failed, with their `\"progress\"`."
+  @spec unfinished(String.t()) :: [map]
+  def unfinished(thread_id) do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:unfinished, thread_id}, :infinity),
+      else: []
+  end
+
+  @doc "Forgets an effect that gave up part way, once what it left undone is done."
+  @spec finished(String.t()) :: :ok
+  def finished(effect_id), do: GenServer.call(__MODULE__, {:finished, effect_id}, :infinity)
+
   @doc "Waits until no effect waits or runs (on `thread_id`, or anywhere): a drain, not a sleep."
   @spec drain(String.t() | nil, timeout) :: :ok | {:error, :timeout}
   def drain(thread_id \\ nil, timeout \\ 10_000) do
@@ -206,11 +237,15 @@ defmodule HalC2.Orchestration.Effects do
 
   defp execute_inline(record, payload, attempts_left) do
     will_retry = attempts_left > 1
+    record = Map.update!(record, "attempts", &(&1 + 1))
 
     case execute(record, payload, will_retry) do
       {:retry, _message} when will_retry ->
         Process.sleep(delay(@max_attempts - attempts_left + 1))
-        execute_inline(record, payload, attempts_left - 1)
+
+        record
+        |> Map.put("progress", Process.delete({:hal_c2_effect_progress, record["id"]}))
+        |> execute_inline(payload, attempts_left - 1)
 
       {:retry, message} ->
         {:error, message}
@@ -267,6 +302,8 @@ defmodule HalC2.Orchestration.Effects do
     record
   end
 
+  defp unfinished?(record), do: record["status"] == "failed" and record["progress"] != nil
+
   defp forget(record),
     do: HalC2.Store.delete_meta("effect:#{record["threadId"]}:#{record["id"]}")
 
@@ -309,37 +346,35 @@ defmodule HalC2.Orchestration.Effects do
         []
       end
 
-    records = prune(records)
+    {:noreply, records |> prune() |> Enum.reduce(state, &sweep/2)}
+  end
 
-    state =
-      Enum.reduce(records, state, fn record, state ->
-        case record["status"] do
-          "done" ->
-            forget(record)
-            state
+  defp sweep(%{"status" => "done"} = record, state) do
+    forget(record)
+    state
+  end
 
-          status when status in ["pending", "running"] ->
-            if process_bound?(record["type"]) do
-              persist(%{
-                record
-                | "status" => "cancelled",
-                  "error" => @process_ended,
-                  "updatedAt" => Entities.now()
-              })
+  defp sweep(record, state) do
+    left = record["status"] in ["pending", "running"] or unfinished?(record)
 
-              state
-            else
-              record = %{record | "status" => "pending"}
-              persist(record)
-              enqueue_record(state, record, nil, nil)
-            end
+    cond do
+      left and process_bound?(record["type"]) ->
+        persist(%{
+          record
+          | "status" => "cancelled",
+            "error" => @process_ended,
+            "updatedAt" => Entities.now()
+        })
 
-          _ ->
-            state
-        end
-      end)
+        state
 
-    {:noreply, state}
+      left ->
+        record = Map.merge(record, %{"status" => "pending", "interrupted" => true})
+        enqueue_record(state, persist(record), nil, nil)
+
+      true ->
+        state
+    end
   end
 
   @impl true
@@ -363,7 +398,7 @@ defmodule HalC2.Orchestration.Effects do
             effect.record["args"]["runId"] == run_id,
           do: id
 
-    {:reply, :ok, Enum.reduce(ids, state, &cancel_effect(&2, &1, caller))}
+    {:reply, :ok, cancel_effects(state, ids, caller)}
   end
 
   def handle_call({:cancel_thread, thread_id, except}, {caller, _}, state) do
@@ -372,7 +407,41 @@ defmodule HalC2.Orchestration.Effects do
           effect.record["threadId"] == thread_id and effect.record["type"] not in except,
           do: id
 
-    {:reply, :ok, Enum.reduce(ids, state, &cancel_effect(&2, &1, caller))}
+    {:reply, :ok, cancel_effects(state, ids, caller)}
+  end
+
+  def handle_call({:note, effect_id, progress}, _from, state) do
+    case state.effects[effect_id] do
+      nil ->
+        {:reply, :ok, state}
+
+      effect ->
+        record = Map.put(effect.record, "progress", progress)
+
+        # What this worker holds is enough for the next try: a store that cannot take the
+        # note must not end the worker, and the note with it.
+        try do
+          persist(record)
+        catch
+          :exit, _ -> :ok
+        end
+
+        {:reply, :ok, put_in(state.effects[effect_id], %{effect | record: record})}
+    end
+  end
+
+  def handle_call({:unfinished, thread_id}, _from, state) do
+    records =
+      for {_id, %{record: %{"threadId" => ^thread_id} = record}} <- state.effects,
+          unfinished?(record),
+          do: record
+
+    {:reply, Enum.sort_by(records, &recorded_order/1), state}
+  end
+
+  def handle_call({:finished, effect_id}, _from, state) do
+    with %{record: record} <- state.effects[effect_id], do: forget(record)
+    {:reply, :ok, %{state | effects: Map.delete(state.effects, effect_id)}}
   end
 
   def handle_call({:drain, thread_id}, from, state) do
@@ -435,7 +504,10 @@ defmodule HalC2.Orchestration.Effects do
     cutoff = System.os_time(:millisecond) - @terminal_ttl_ms
 
     {terminal, live} =
-      Enum.split_with(records, &(&1["status"] in ["failed", "cancelled"]))
+      Enum.split_with(
+        records,
+        &(&1["status"] in ["failed", "cancelled"] and not unfinished?(&1))
+      )
 
     kept =
       terminal
@@ -553,6 +625,7 @@ defmodule HalC2.Orchestration.Effects do
         finish(state, effect, key, "failed", {:error, message}, message)
 
       {:error, message} ->
+        effect = %{effect | record: Map.delete(record, "progress")}
         finish(state, effect, key, "failed", {:error, message}, message)
 
       outcome ->
@@ -575,13 +648,29 @@ defmodule HalC2.Orchestration.Effects do
     if effect.ref, do: Process.demonitor(effect.ref, [:flush])
     if effect.waiter, do: GenServer.reply(effect.waiter, reply)
 
-    state = %{
-      state
-      | running: Map.delete(state.running, key),
-        effects: Map.delete(state.effects, record["id"])
-    }
+    effects =
+      if unfinished?(record),
+        do:
+          Map.put(state.effects, record["id"], %{
+            effect
+            | record: record,
+              payload: nil,
+              waiter: nil,
+              pid: nil,
+              ref: nil
+          }),
+        else: Map.delete(state.effects, record["id"])
 
-    state |> pump(key) |> answer_drains()
+    %{state | running: Map.delete(state.running, key), effects: effects}
+    |> pump(key)
+    |> answer_drains()
+  end
+
+  # The running ones last: cancelling one starts what waits behind it on its lane, which
+  # must not run when it is to be cancelled too.
+  defp cancel_effects(state, ids, caller) do
+    {running, waiting} = Enum.split_with(ids, &(&1 in Map.values(state.running)))
+    Enum.reduce(waiting ++ running, state, &cancel_effect(&2, &1, caller))
   end
 
   # An effect cancelling itself on its way out (a turn start that gave up and
@@ -618,11 +707,11 @@ defmodule HalC2.Orchestration.Effects do
     end
   end
 
-  defp drained?(state, nil), do: state.effects == %{}
-
-  defp drained?(state, thread_id),
-    do:
-      not Enum.any?(state.effects, fn {_id, effect} -> effect.record["threadId"] == thread_id end)
+  defp drained?(state, thread_id) do
+    not Enum.any?(state.effects, fn {_id, %{record: record}} ->
+      thread_id in [nil, record["threadId"]] and not unfinished?(record)
+    end)
+  end
 
   defp answer_drains(state) do
     {ready, waiting} =

@@ -299,7 +299,7 @@ ShellWindow {
                         // Clear of the leading group whenever it is over
                         // this column rather than the sidebar's.
                         anchors.leftMargin: Math.max(0, leading.x + leading.width + 8 - content.x)
-                        anchors.rightMargin: trailing.width + 8 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0) + (statusSlot.visible ? statusSlot.width + 12 : 0)
+                        anchors.rightMargin: trailing.width + 8 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0) + (tally.visible ? tally.width + 12 : 0) + (statusSlot.visible ? statusSlot.width + 12 : 0)
                         color: "transparent"
                         detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
                         objectName: "glassWorkspace"
@@ -324,13 +324,27 @@ ShellWindow {
 
                             anchors.verticalCenter: parent.verticalCenter
                             // The room before the trailing group, less the
-                            // plugin status: the chip's word elides before
-                            // the status leaves the band.
-                            maximumWidth: Math.max(0, trailing.x - 12 - 8 - (statusSlot.visible ? statusSlot.width + 12 : 0))
+                            // agents' counts and the plugin status: the
+                            // chip's word elides before either leaves the band.
+                            maximumWidth: Math.max(0, trailing.x - 12 - 8 - (tally.visible ? tally.width + 12 : 0) - (statusSlot.visible ? statusSlot.width + 12 : 0))
                         }
                     }
+                    // How many agents work, need you and failed: text on the
+                    // band, not a capsule, since it is a status. A click on
+                    // one that needs you goes to it.
+                    AgentTally {
+                        id: tally
+
+                        objectName: "glassTally"
+                        anchors.right: trailing.left
+                        anchors.rightMargin: 12 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0)
+                        anchors.verticalCenter: parent.verticalCenter
+                        // Its words where the band has room for them beside
+                        // the title, else the icons and the numbers.
+                        compact: parent.width < 72 * Theme.type.body.size
+                    }
                     // The status bar's slot: what plugins show there sits in
-                    // the band before the connection's status, rather than in
+                    // the band before the agents' counts, rather than in
                     // a strip of its own. Empty, and so absent, until a plugin
                     // fills it; it never takes more than a third of the band.
                     PluginSlot {
@@ -339,7 +353,7 @@ ShellWindow {
                         objectName: "statusbarSlot"
                         // Before the chip, whose popover does not move it.
                         anchors.right: trailing.left
-                        anchors.rightMargin: 12 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0)
+                        anchors.rightMargin: 12 + (toolbarNotice.width > 0 ? toolbarNotice.width + 12 : 0) + (tally.visible ? tally.width + 12 : 0)
                         anchors.verticalCenter: parent.verticalCenter
                         clip: true
                         height: Math.min(implicitHeight, root.chromeHeight)

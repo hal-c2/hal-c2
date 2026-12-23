@@ -114,7 +114,9 @@ defmodule HalC2.DelegationWakesPropTest do
     @impl true
     def init(nil), do: {:ok, nil}
 
+    # No rewind is left to finish (`Rollback.finish_left/1`).
     @impl true
+    def handle_call({:unfinished, _thread_id}, _from, state), do: {:reply, [], state}
     def handle_call(_request, _from, state), do: {:reply, :ok, state}
   end
 

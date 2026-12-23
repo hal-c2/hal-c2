@@ -738,6 +738,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     requestId: string,
     answers: Record<string, string | string[]>,
+    /** The records the answers' context links name. */
+    context?: OrchestrationMessageContext,
   ) => Promise<void>;
   /** Resolves to the selectionRevision the change moved the thread to, when the MC names one. */
   readonly setRuntimeMode: (threadId: ThreadId, mode: RuntimeMode) => Promise<number | undefined>;
@@ -1377,12 +1379,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }).pipe(Effect.asVoid),
       ),
 
-    respondUserInput: (threadId, requestId, answers) =>
+    respondUserInput: (threadId, requestId, answers, context) =>
       runtime.runPromise(
         respondToThreadUserInput({
           threadId,
           requestId: RuntimeRequestId.make(requestId),
           answers,
+          ...(context === undefined ? {} : { context }),
         }).pipe(Effect.asVoid),
       ),
 

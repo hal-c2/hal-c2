@@ -488,9 +488,9 @@ defmodule HalC2.Orchestration.Recovery do
   @doc """
   The change that tells the agent, on its next turn, which background work of its
   finished turn ended with its provider process (`restartNote`, which
-  `HalC2.Orchestration.Handoff` hands over once). Whatever ends that work between boots
-  commits this with it, read from the state before: nothing later finds the work still
-  running. None when the turn left none.
+  `HalC2.Orchestration.Handoff` hands over until the provider takes it). Whatever ends
+  that work between boots commits this with it, read from the state before: nothing
+  later finds the work still running. None when the turn left none.
   """
   def background_note(state, thread_id), do: note(state, thread_id, "The process you ran in")
 
@@ -506,7 +506,8 @@ defmodule HalC2.Orchestration.Recovery do
              "it had left running: " <>
              Enum.map_join(work, ", ", &named/1) <>
              ". None of it is running now; start again what you still need.",
-         %{} = patch <- Patch.diff(thread, Map.put(thread, "restartNote", text)) do
+         noted = thread |> Map.put("restartNote", text) |> Map.delete("restartNoteRunId"),
+         %{} = patch <- Patch.diff(thread, noted) do
       [{"thread", thread_id, patch}]
     else
       _ -> []

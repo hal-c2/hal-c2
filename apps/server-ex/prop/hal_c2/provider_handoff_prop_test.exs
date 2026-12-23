@@ -170,7 +170,7 @@ defmodule HalC2.ProviderHandoffPropTest do
       late_acks =
         for {_, ordinal} <- runs,
             ordinal != marked,
-            change = TurnWriter.confirmed(state, %{ids | run: "run-#{ordinal}"}),
+            change <- TurnWriter.confirmed(state, %{ids | run: "run-#{ordinal}"}),
             do: {ordinal, change}
 
       handed = if started?, do: missed, else: missed -- ["req-#{marked}."]

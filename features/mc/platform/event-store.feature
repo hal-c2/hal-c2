@@ -22,7 +22,8 @@
 #   apps/server-ex/lib/hal_c2/runtime_stop.ex, hal-c2/hal-c2#648 (a stop's time limit leaves out
 #     the store's writes)
 #   apps/server-ex/lib/hal_c2/shell.ex (cluster-wide sidebar rows)
-#   apps/server-ex/lib/hal_c2/search.ex (message index backfill)
+#   apps/server-ex/lib/hal_c2/search.ex (message index backfill, matches a damaged change hid)
+#   hal-c2/hal-c2#3082, hal-c2/hal-c2#3083 (a damaged change costs only itself)
 #   apps/server-ex/lib/hal_c2/projection.ex
 #   apps/server-ex/lib/hal_c2/projection/check.ex (checking and rebuilding projections)
 #   apps/server-ex/lib/hal_c2/store/compaction.ex, store/compactor.ex (compacting the log)
@@ -438,6 +439,15 @@ Feature: The MC's event store and projections
     Given a stored user message has a malformed payload alongside a valid queued message
     When the MC starts and reads the queue
     Then it reports one queued message
+
+  @mc @priority-high
+  Scenario: A message lost to a damaged change comes back once the change is restored
+    Given the stored change that sent a message search finds has another shape than a change
+    When the MC starts on the damaged change
+    Then the thread opens without that message and search does not find it
+    When the change is restored while the MC is stopped
+    And the user runs the MC's doctor command with "--fix"
+    Then the MC starts with the message in its thread and search finds it
 
   # Upstream #30066: SQLite databases migrated via page-level backup retained auto_vacuum=NONE and
   # never returned freed pages to disk.

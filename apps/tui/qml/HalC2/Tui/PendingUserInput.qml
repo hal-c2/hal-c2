@@ -21,5 +21,9 @@ Item {
         model: panel.input.options
         delegate: Text { text: modelData.line }
     }
+    Repeater {
+        model: panel.input.comments
+        delegate: Text { text: modelData; color: Theme.colors.dim }
+    }
     Text { text: panel.input.hint ?? ""; color: Theme.colors.dim }
 }
