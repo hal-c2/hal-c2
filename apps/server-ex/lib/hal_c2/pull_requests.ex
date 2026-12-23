@@ -128,6 +128,7 @@ defmodule HalC2.PullRequests do
     "update-branch" => "You need write access on this repository to update its branch.",
     "requestReviewers" =>
       "You need write access on this repository, or to have opened this change request, to ask for a review.",
+    "labels" => "You need write access on this repository to change its labels.",
     "comment" =>
       "This conversation is locked: only people with write access on this repository can comment.",
     "archived" => "This repository is archived, so nothing in it can be changed."
@@ -137,7 +138,8 @@ defmodule HalC2.PullRequests do
   # What a host cannot do at all, said as the user is told it (`PullRequestCapabilities`
   # of the removed server's providers): Azure DevOps writes no remark of any kind,
   # Forgejo has no thread replies or resolution, Bitbucket and Azure DevOps have no
-  # reactions, and a host no provider claims cannot be rewritten on. A host that can
+  # reactions or labels, and a host no provider claims cannot be rewritten on. `actions`
+  # lists what a host with no action provider here has, so the rest is refused. A host that can
   # do a thing but has no MC provider yet still answers `provider-unsupported`.
   @host_capabilities %{
     "azure-devops" => %{
@@ -148,9 +150,14 @@ defmodule HalC2.PullRequests do
       reactions: false,
       verdicts: [],
       edit_comment: false,
-      reviewer_candidates: false
+      reviewer_candidates: false,
+      labels: false
     },
-    "bitbucket" => %{reactions: false},
+    "bitbucket" => %{reactions: false, labels: false, actions: ~w(merge close)},
+    "gitlab" => %{
+      actions:
+        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge)
+    },
     "forgejo" => %{reply: false, resolve: false},
     "unknown" => %{edit_change_request: false, edit_comment: false}
   }
@@ -163,7 +170,8 @@ defmodule HalC2.PullRequests do
     reactions: "This host has no reactions.",
     edit_change_request: "This host cannot rewrite a change request.",
     edit_comment: "This host cannot rewrite a comment.",
-    reviewer_candidates: "This host cannot say who may review a change request."
+    reviewer_candidates: "This host cannot say who may review a change request.",
+    labels: "This host cannot change the labels on a change request."
   }
 
   @methods %{
@@ -1708,35 +1716,48 @@ defmodule HalC2.PullRequests do
   defp refusal("enable-auto-merge", viewer) do
     if "merge" in viewer["actions"],
       do: @auto_merge_refusal,
-      else: @action_refusals["enable-auto-merge"]
+      else: refusal_default("enable-auto-merge", viewer)
   end
 
   # The toggle offered follows the current state, so a request that already holds
   # (the page was stale) is answered as such, not as a lack of rights.
-  defp refusal("allow-maintainer-edits", %{"actions" => actions} = viewer) do
+  defp refusal("allow-maintainer-edits", %{"actions" => actions}) do
     if "stop-maintainer-edits" in actions,
       do: "Maintainers can already edit this branch.",
-      else: refusal_default("allow-maintainer-edits", viewer)
+      else: @action_refusals["allow-maintainer-edits"]
   end
 
-  defp refusal("stop-maintainer-edits", %{"actions" => actions} = viewer) do
+  defp refusal("stop-maintainer-edits", %{"actions" => actions}) do
     if "allow-maintainer-edits" in actions,
       do: "Maintainers already can't edit this branch.",
-      else: refusal_default("stop-maintainer-edits", viewer)
+      else: @action_refusals["stop-maintainer-edits"]
   end
 
   defp refusal(action, viewer), do: refusal_default(action, viewer)
-  defp refusal_default(action, _viewer), do: @action_refusals[action]
+  defp refusal_default(action, viewer), do: with_notice(@action_refusals[action], viewer)
+
+  # A refusal for want of an access the host never reported says that too.
+  defp with_notice(refusal, viewer),
+    do: Enum.join([refusal | List.wrap(viewer["notice"])], " ")
 
   @doc """
   `pullRequests.runAction`: refused when the host cannot do it or this account may not,
   asked of the host fresh. Stack actions are served on GitHub alone.
   """
   def run_action(input) do
-    if(ref_kind(input) == "forgejo",
-      do: run_forgejo_action(input),
-      else: run_host_action(input)
-    )
+    kind = ref_kind(input)
+    has = get_in(@host_capabilities, [Access.key(kind, %{}), :actions])
+
+    cond do
+      has != nil and input["action"] not in has ->
+        refuse("runAction", "This host cannot #{input["action"]} a change request.")
+
+      kind == "forgejo" ->
+        run_forgejo_action(input)
+
+      true ->
+        run_host_action(input)
+    end
     # Linked threads show what the action did without waiting for the next sweep.
     |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
   end
@@ -1877,6 +1898,9 @@ defmodule HalC2.PullRequests do
 
             input["stackNumber"] != nil ->
               HalC2.PullRequests.GitHubStack.run(ctx, input)
+
+            action == "approve-workflows" ->
+              GitHub.approve_workflows(ctx, input["expectedHeadSha"])
 
             true ->
               GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"])
@@ -2051,14 +2075,28 @@ defmodule HalC2.PullRequests do
       end)
   end
 
-  @doc "Who a review may be asked of, only for someone who may ask."
+  @doc """
+  Who a review may be asked of, only for someone who may ask. A `query` searches the
+  host for people past the first page.
+  """
   def reviewer_candidates(ref) do
     host_refusal(ref, "reviewerCandidates", :reviewer_candidates) ||
-      read(ref, "reviewerCandidates", fn _project, ctx ->
-        permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
-          GitHub.reviewer_candidates(ctx)
-        end)
-      end)
+      read(
+        ref,
+        "reviewerCandidates",
+        fn
+          %{kind: "forgejo"}, ctx ->
+            forgejo_may(ctx, "reviewerCandidates", "requestReviewers", fn ->
+              Forgejo.reviewer_candidates(ctx, ref["query"])
+            end)
+
+          _project, ctx ->
+            permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
+              GitHub.reviewer_candidates(ctx, ref["query"])
+            end)
+        end,
+        ["github", "forgejo"]
+      )
   end
 
   # Azure says nothing of who may ask, so it is asked and its refusal shown.
@@ -2068,13 +2106,9 @@ defmodule HalC2.PullRequests do
       "requestReviewers",
       fn
         %{kind: "forgejo"}, ctx ->
-          forgejo_permitted(
-            ctx,
-            "requestReviewers",
-            & &1["requestReviewers"],
-            @forgejo_refusals["requestReviewers"],
-            fn _, _ -> Forgejo.request_reviewers(ctx, input["reviewers"], input["requested"]) end
-          )
+          forgejo_may(ctx, "requestReviewers", "requestReviewers", fn ->
+            Forgejo.request_reviewers(ctx, input["reviewers"], input["requested"])
+          end)
 
         %{kind: "azure-devops"} = project, ctx ->
           Azure.request_reviewers(project, ctx.number, input["reviewers"], input["requested"])
@@ -2089,19 +2123,49 @@ defmodule HalC2.PullRequests do
   end
 
   def label_candidates(ref) do
-    read(ref, "labelCandidates", fn _project, ctx ->
-      permitted(ctx, "labelCandidates", "labels", @label_refusal, fn ->
-        GitHub.label_candidates(ctx)
-      end)
-    end)
+    host_refusal(ref, "labelCandidates", :labels) || read_label_candidates(ref)
+  end
+
+  defp read_label_candidates(ref) do
+    read(
+      ref,
+      "labelCandidates",
+      fn
+        %{kind: "forgejo"}, ctx ->
+          forgejo_may(ctx, "labelCandidates", "labels", fn -> Forgejo.label_candidates(ctx) end)
+
+        _project, ctx ->
+          permitted(ctx, "labelCandidates", "labels", @label_refusal, fn ->
+            GitHub.label_candidates(ctx)
+          end)
+      end,
+      ["github", "forgejo"]
+    )
   end
 
   def set_labels(input) do
-    change(input, "setLabels", fn _project, ctx ->
-      permitted(ctx, "setLabels", "labels", @label_refusal, fn ->
-        GitHub.set_labels(ctx, input["labels"], input["applied"] == true)
-      end)
-    end)
+    host_refusal(input, "setLabels", :labels) || change_labels(input)
+  end
+
+  defp change_labels(input) do
+    applied = input["applied"] == true
+
+    change(
+      input,
+      "setLabels",
+      fn
+        %{kind: "forgejo"}, ctx ->
+          forgejo_may(ctx, "setLabels", "labels", fn ->
+            Forgejo.set_labels(ctx, input["labels"], applied)
+          end)
+
+        _project, ctx ->
+          permitted(ctx, "setLabels", "labels", @label_refusal, fn ->
+            GitHub.set_labels(ctx, input["labels"], applied)
+          end)
+      end,
+      ["github", "forgejo"]
+    )
   end
 
   @doc """
@@ -2939,7 +3003,9 @@ defmodule HalC2.PullRequests do
 
   defp permitted(ctx, operation, permission, refusal, fun) do
     with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
-      if viewer[permission] == false, do: refuse(operation, refusal), else: fun.()
+      if viewer[permission] == false,
+        do: refuse(operation, with_notice(refusal, viewer)),
+        else: fun.()
     end
   end
 
@@ -2953,6 +3019,12 @@ defmodule HalC2.PullRequests do
         true -> refuse(operation, refusal)
       end
     end
+  end
+
+  # `forgejo_permitted/5` for a permission the account has or has not (`"labels"`).
+  defp forgejo_may(ctx, operation, permission, fun) do
+    refusal = @forgejo_refusals[permission]
+    forgejo_permitted(ctx, operation, & &1[permission], refusal, fn _, _ -> fun.() end)
   end
 
   # Markdown keeps its whitespace, so a body of nothing but whitespace is refused here.

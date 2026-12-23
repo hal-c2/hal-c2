@@ -139,6 +139,8 @@ same review again posts only the rest.
 
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
+Approving covers the commit you were shown: if the author pushes in the meantime, nothing more is
+approved, so look at the new changes and approve again.
 
 GitHub sharing is off by default. In Settings › Connections › GitHub sharing (Environments on mobile), choose
 **Read PRs** or **Read and act** for each environment you trust to share GitHub access.
