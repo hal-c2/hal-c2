@@ -15,7 +15,8 @@ defmodule HalC2.ModelRefresh do
 
   One failed check does not make a ready provider unavailable: the failure is held
   back, the provider stays ready, and it alone is checked again 30 seconds later
-  (`:recheck`). That check's failure is shown. A signed-out answer is never held back,
+  (`:recheck`). That check's failure is shown, unless a refresh by hand found the
+  provider ready in between: then it is a first one again. A signed-out answer is never held back,
   and neither is anything a refresh by hand or the boot check finds.
 
   Applying settings, whichever they are, checks each enabled provider that is shown
@@ -198,14 +199,14 @@ defmodule HalC2.ModelRefresh do
 
   # What this tick read again and found: the ACP agents asked, the instances whose
   # failure it held back, and whether a check still fails. `held` are those the last
-  # tick held back: theirs is shown this time. Claude's version check runs once per
+  # tick held back, the ones a `:recheck` reads. Claude's version check runs once per
   # executable, so only its model list is read here, which a failed read keeps.
   defp run(action, held) do
     codex_ids = ["codex" | HalC2.Settings.instances_of("codex")]
-    codex = codex_check(due(action, held, codex_ids, &codex_failing?/1), held)
+    codex = codex_check(due(action, held, codex_ids, &codex_failing?/1))
     if action == :full, do: HalC2.Claude.Provider.load()
     agents = due(action, held, HalC2.Acp.instances(), &acp_failing?/1)
-    acp = HalC2.Acp.periodic_check(agents, held)
+    acp = HalC2.Acp.periodic_check(agents)
 
     failing? =
       Enum.any?(codex_ids, &codex_failing?/1) or
@@ -219,9 +220,9 @@ defmodule HalC2.ModelRefresh do
   defp due(:retry, _held, ids, failing?), do: Enum.filter(ids, failing?)
 
   # Codex's check tells no one itself (a refresh tells clients once all are read).
-  defp codex_check(ids, held) do
+  defp codex_check(ids) do
     before = HalC2.Codex.Provider.checked()
-    held = HalC2.Codex.Provider.periodic_check(ids, held)
+    held = HalC2.Codex.Provider.periodic_check(ids)
     if HalC2.Codex.Provider.checked() != before, do: HalC2.Settings.notify_providers()
     held
   end

@@ -830,16 +830,17 @@ defmodule HalC2.Acp do
   @doc """
   The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
   make a ready agent unavailable. It is held back, the agent keeps everything it showed,
-  and its id is returned, to be checked again soon with those ids as `held`: a failure
-  of one of them is shown. An agent that says it is signed out always shows it.
+  and its id is returned, to be checked again soon: a second failure is shown, unless a
+  read of any kind published something in between. An agent that says it is signed out
+  always shows it.
   """
-  @spec periodic_check([String.t()], [String.t()]) :: [String.t()]
-  def periodic_check(ids, held) do
+  @spec periodic_check([String.t()]) :: [String.t()]
+  def periodic_check(ids) do
     ids
     |> Enum.filter(&(enabled?(&1) and ready?(&1)))
     |> Task.async_stream(
       fn id ->
-        if id not in held, do: Process.put(:acp_hold_failure, true)
+        Process.put(:acp_hold_failure, true)
         {id, read(id, locked(id, fn -> start_read(id) end), :disk)}
       end,
       timeout: :infinity,
@@ -1012,16 +1013,23 @@ defmodule HalC2.Acp do
   defp publish(id, generation, result, error, kept) do
     cond do
       :persistent_term.get({__MODULE__, id, :generation}, nil) != generation -> :superseded
-      hold_failure?(id, result) -> :held
+      hold_failure?(id, result) -> hold_failure(id)
       true -> publish_current(id, result, error, kept)
     end
   end
 
-  # A periodic check's failure over a ready agent (`periodic_check/2`): one that answered its last
-  # read and has not been signed out since. A failure that says signed out (OpenCode's
-  # server refusing its password stages the flag) is not held.
+  defp hold_failure(id) do
+    HalC2.PersistentTerm.put({__MODULE__, id, :held}, true)
+    :held
+  end
+
+  # A periodic check's first failure over a ready agent (`periodic_check/1`): one that
+  # answered its last read and has not been signed out since. A failure that says signed
+  # out (OpenCode's server refusing its password stages the flag) is not held.
   defp hold_failure?(id, {:error, reason}) when reason != :unauthenticated do
-    Process.get(:acp_hold_failure, false) and staged_value(id, :unauthenticated) != true and
+    Process.get(:acp_hold_failure, false) and
+      not :persistent_term.get({__MODULE__, id, :held}, false) and
+      staged_value(id, :unauthenticated) != true and
       :persistent_term.get({__MODULE__, id, :models}, nil) != nil and
       :persistent_term.get({__MODULE__, id, :error}, nil) == nil and
       not :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
@@ -1030,6 +1038,8 @@ defmodule HalC2.Acp do
   defp hold_failure?(_id, _result), do: false
 
   defp publish_current(id, result, error, kept) do
+    :persistent_term.erase({__MODULE__, id, :held})
+
     for {key, value} <- Enum.reverse(Process.get(staged_key(id), [])),
         do: publish_staged(id, key, value)
 
@@ -2631,6 +2641,7 @@ defmodule HalC2.Acp do
           :auth_methods,
           :unauthenticated,
           :error,
+          :held,
           :loading,
           :meta,
           :notice,

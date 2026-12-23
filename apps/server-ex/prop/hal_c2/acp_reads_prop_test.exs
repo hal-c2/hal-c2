@@ -13,8 +13,9 @@ defmodule HalC2.AcpReadsPropTest do
   says how it ended (#3412) and never that it is signed out, and never an unchecked
   instance; a reload returns with its own answer in place
   (#459); and a read that fails leaves the models shown before it. A periodic check
-  (`periodic_check/2`) that fails over an agent then ready changes nothing and names the
-  instance, unless that failure was already held back once or says it is signed out.
+  (`periodic_check/1`) that fails over an agent then ready changes nothing and names the
+  instance, unless it says it is signed out or the failure of one before it was held back
+  and no read has published since.
 
   A live session's writers (`put_models/2`, `put_commands/2`,
   `put_unauthenticated/1`) land at any point between: they stand until a forget or a
@@ -185,7 +186,8 @@ defmodule HalC2.AcpReadsPropTest do
   # reads: the reads under way, oldest first, `current` while no later read or forget
   # superseded them. shown: the models the instance shows. failure: its current read's
   # refusal. signed_out and commands: what a read or a session said of them. loading:
-  # whether a read is under way that a listing must not duplicate.
+  # whether a read is under way that a listing must not duplicate. held: whether a
+  # failure was held back and nothing published or forgotten since.
   def initial_state do
     %{
       reads: [],
@@ -195,6 +197,7 @@ defmodule HalC2.AcpReadsPropTest do
       signed_out: false,
       commands: [],
       loading: false,
+      held: false,
       agent: :a
     }
   end
@@ -205,8 +208,9 @@ defmodule HalC2.AcpReadsPropTest do
         do: [
           {3, {:call, __MODULE__, :reload, [state.next]}},
           {1, {:call, __MODULE__, :boot, [state.next]}},
-          {if(ready?(state), do: 6, else: 1),
-           {:call, __MODULE__, :periodic, [state.next, frequency([{3, false}, {1, true}])]}},
+          {if(ready?(state), do: 6, else: 1), {:call, __MODULE__, :periodic, [state.next]}},
+          {if(ready?(state), do: 4, else: 1),
+           {:call, __MODULE__, :checks, [state.next, vector(4, check_outcome())]}},
           {3, {:call, __MODULE__, :list, [state.next, starts_read?(state)]}}
         ],
         else: [{3, {:call, __MODULE__, :list, [state.next, false]}}]
@@ -246,13 +250,16 @@ defmodule HalC2.AcpReadsPropTest do
     )
   end
 
+  defp check_outcome,
+    do: frequency([{4, :answers}, {4, :refuses}, {1, :dies}, {1, :hangs_up}, {1, :signed_out}])
+
   defp starts_read?(state),
     do: state.shown == nil and state.failure == nil and not state.loading
 
-  def precondition(state, {:call, _, cmd, [n]}) when cmd in [:reload, :boot],
+  def precondition(state, {:call, _, cmd, [n]}) when cmd in [:reload, :boot, :periodic],
     do: n == state.next and length(state.reads) < @max_reads
 
-  def precondition(state, {:call, _, :periodic, [n, _held]}),
+  def precondition(state, {:call, _, :checks, [n, _outcomes]}),
     do: n == state.next and length(state.reads) < @max_reads
 
   def precondition(state, {:call, _, :list, [n, starts]}),
@@ -269,9 +276,14 @@ defmodule HalC2.AcpReadsPropTest do
 
   def next_state(state, _result, {:call, _, :boot, [n]}), do: start(state, n)
 
-  # `holds`: a first failure is held back (the last check did not hold one).
-  def next_state(state, _result, {:call, _, :periodic, [n, held?]}),
-    do: start(state, n, nil, not held?)
+  # `holds`: a first failure is held back.
+  def next_state(state, _result, {:call, _, :periodic, [n]}), do: start(state, n, nil, true)
+
+  def next_state(state, _result, {:call, _, :checks, [n, outcomes]}) do
+    for call <- check_calls(n, outcomes),
+        reduce: state,
+        do: (state -> next_state(state, nil, call))
+  end
 
   def next_state(state, _result, {:call, _, :list, [n, true]}), do: start(state, n)
   def next_state(state, _result, {:call, _, :list, [_n, false]}), do: state
@@ -280,9 +292,20 @@ defmodule HalC2.AcpReadsPropTest do
     {[read], rest} = Enum.split_with(state.reads, &(&1.n == n))
     state = %{state | reads: rest}
 
-    if read.current and not holds?(state, read, outcome),
-      do: state |> answered(n, outcome) |> kept(read.kept),
-      else: state
+    cond do
+      not read.current ->
+        state
+
+      holds?(state, read, outcome) ->
+        %{state | held: true}
+
+      # A read that raised published nothing.
+      outcome == :raises ->
+        state |> answered(n, outcome) |> kept(read.kept)
+
+      true ->
+        %{state | held: false} |> answered(n, outcome) |> kept(read.kept)
+    end
   end
 
   def next_state(state, _result, {:call, _, :configure, [agent]}),
@@ -298,10 +321,21 @@ defmodule HalC2.AcpReadsPropTest do
   def next_state(state, _result, {:call, _, :put_unauthenticated, []}),
     do: %{state | signed_out: true}
 
+  # Periodic checks one after the other, with nothing between them, are each a check and
+  # its release.
+  defp check_calls(n, outcomes) do
+    for {outcome, n} <- Enum.with_index(outcomes, n),
+        call <- [
+          {:call, __MODULE__, :periodic, [n]},
+          {:call, __MODULE__, :release, [n, outcome]}
+        ],
+        do: call
+  end
+
   defp holds?(state, read, outcome),
     do:
       read.current and read.holds and outcome in [:refuses, :dies, :hangs_up] and
-        ready?(state)
+        ready?(state) and not state.held
 
   defp ready?(state),
     do: state.shown != nil and state.failure == nil and not state.signed_out
@@ -327,7 +361,8 @@ defmodule HalC2.AcpReadsPropTest do
         failure: nil,
         signed_out: false,
         commands: [],
-        loading: false
+        loading: false,
+        held: false
     }
   end
 
@@ -358,6 +393,16 @@ defmodule HalC2.AcpReadsPropTest do
       result == view(next_state(state, nil, call))
   end
 
+  def postcondition(state, {:call, _, :checks, [n, outcomes]}, results) do
+    {_state, met?} =
+      for {call, result} <- Enum.zip(check_calls(n, outcomes), results), reduce: {state, true} do
+        {state, met?} ->
+          {next_state(state, nil, call), met? and postcondition(state, call, result)}
+      end
+
+    met?
+  end
+
   def postcondition(state, {:call, _, cmd, _} = call, result)
       when cmd in [:forget, :put_models, :put_commands, :put_unauthenticated],
       do: result == view(next_state(state, nil, call))
@@ -382,9 +427,11 @@ defmodule HalC2.AcpReadsPropTest do
   def reload(n), do: started(n, Task.async(fn -> HalC2.Acp.reload(@instance) end))
   def boot(n), do: started(n, Task.async(fn -> HalC2.Acp.load() end))
 
-  def periodic(n, held?) do
-    held = if held?, do: [@instance], else: []
-    started(n, Task.async(fn -> HalC2.Acp.periodic_check([@instance], held) end))
+  def periodic(n),
+    do: started(n, Task.async(fn -> HalC2.Acp.periodic_check([@instance]) end))
+
+  def checks(n, outcomes) do
+    for {:call, _, cmd, args} <- check_calls(n, outcomes), do: apply(__MODULE__, cmd, args)
   end
 
   # A client lists the providers; the read it starts, if any, is read `n`.

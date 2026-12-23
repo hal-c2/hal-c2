@@ -75,22 +75,33 @@ defmodule HalC2.CodexProviderEntryTest do
 
     # Never checked: nothing to keep, so the failure is shown at once.
     System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
-    assert Provider.periodic_check(["codex"], []) == []
+    assert Provider.periodic_check(["codex"]) == []
     assert Provider.check_state("codex") == :failed
 
     System.delete_env("FAKE_CODEX_PROBE_ERROR")
-    assert Provider.periodic_check(["codex"], []) == []
+    assert Provider.periodic_check(["codex"]) == []
     assert Provider.check_state("codex") == :ok
 
     System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
-    assert Provider.periodic_check(["codex"], []) == ["codex"]
+    assert Provider.periodic_check(["codex"]) == ["codex"]
     assert Provider.check_state("codex") == :ok
 
-    assert Provider.periodic_check(["codex"], ["codex"]) == []
+    assert Provider.periodic_check(["codex"]) == []
     assert Provider.check_state("codex") == :failed
 
+    # A refresh by hand that finds it ready ends what a failure before it began: the next
+    # periodic check's is a first one again.
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    :ok = Provider.load("codex")
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == ["codex"]
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    :ok = Provider.load("codex")
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == ["codex"]
+    assert Provider.check_state("codex") == :ok
+
     # A refresh by hand holds nothing back.
-    Provider.record_check("codex", :ok)
     :ok = Provider.load("codex")
     assert Provider.check_state("codex") == :failed
   end

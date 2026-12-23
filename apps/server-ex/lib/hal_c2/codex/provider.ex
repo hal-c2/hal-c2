@@ -172,6 +172,7 @@ defmodule HalC2.Codex.Provider do
   `probe/2` writes, or `nil` for no finished check), as the probe does.
   """
   def record_check(id, nil) do
+    :persistent_term.erase({__MODULE__, id, :held})
     HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
     :ok
   end
@@ -179,6 +180,7 @@ defmodule HalC2.Codex.Provider do
   def record_check(id, value), do: put_check(id, value)
 
   defp put_check(id, value) do
+    :persistent_term.erase({__MODULE__, id, :held})
     HalC2.PersistentTerm.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
     :ok
   end
@@ -203,18 +205,22 @@ defmodule HalC2.Codex.Provider do
   def load(id) when is_binary(id), do: load([id])
 
   def load(ids) when is_list(ids) do
-    _ = periodic_check(ids, ids)
+    _ = check_apart(ids, false)
     :ok
   end
 
   @doc """
   The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
   make a ready Codex unavailable. It is held back and its id returned, to be checked
-  again soon with those ids as `held`: a failure of one of them is recorded.
+  again soon: a second failure is recorded, unless a check of any kind recorded something
+  in between.
   """
-  @spec periodic_check([String.t()], [String.t()]) :: [String.t()]
-  def periodic_check(ids, held) do
-    check = fn -> for id <- ids, probe(id, id not in held) == :held, do: id end
+  @spec periodic_check([String.t()]) :: [String.t()]
+  def periodic_check(ids), do: check_apart(ids, true)
+
+  # Probes `ids` in a process of their own and answers those whose failure it held back.
+  defp check_apart(ids, hold?) do
+    check = fn -> for id <- ids, probe(id, hold?) == :held, do: id end
     # The answer comes with the process's end, however it ends, under a tag of its own.
     tag = make_ref()
     :erlang.spawn_opt(fn -> exit({:shutdown, {:held, check.()}}) end, monitor: [tag: tag])
@@ -257,7 +263,8 @@ defmodule HalC2.Codex.Provider do
   @catalog_wait_ms 3_000
   @catalog_poll_ms 100
 
-  # `hold?` holds back a failure of a Codex whose last check passed (`periodic_check/2`): `:held`.
+  # `hold?` holds back the first failure of a Codex whose last check passed
+  # (`periodic_check/1`): `:held`.
   defp probe(id, hold?) do
     # The probe's connection is linked to it: a Codex that dies as it starts must
     # fail this check, not take the probe with it before it records anything.
@@ -401,8 +408,16 @@ defmodule HalC2.Codex.Provider do
       })
   end
 
-  defp failed(id, hold?, failure),
-    do: if(hold? and check(id) == :ok, do: :held, else: put_check(id, failure))
+  defp failed(id, hold?, failure) do
+    held = {__MODULE__, id, :held}
+
+    if hold? and check(id) == :ok and not :persistent_term.get(held, false) do
+      HalC2.PersistentTerm.put(held, true)
+      :held
+    else
+      put_check(id, failure)
+    end
+  end
 
   # A Codex that dies at once can stop its connection before this call reaches it;
   # the call then fails with its exit and what it printed (`Connection.gone/2`).
