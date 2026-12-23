@@ -555,6 +555,20 @@ defmodule HalC2.SubprocessDurableTest do
     assert is_integer(used)
   end
 
+  test "a lapse that cannot be saved or cleared is logged" do
+    dir = program_dir("t1")
+    start_supervised!(Durable)
+    path = Path.join(dir, "lapsed")
+    File.write!(path, "token\n")
+    File.chmod!(path, 0o444)
+
+    for {name, words} <- [lapsed: "lapse not saved", unlapsed: "lapse not cleared"] do
+      log = ExUnit.CaptureLog.capture_log(fn -> apply(Durable, name, ["t1", "token"]) end)
+      assert log =~ "#{words} (:eacces)"
+      refute log =~ "token"
+    end
+  end
+
   # A revocation that cannot reach the disk (full, failing) leaves the token in the save
   # already there, and the next save can keep it too: the program then gets no
   # credential back rather than the revoked one.

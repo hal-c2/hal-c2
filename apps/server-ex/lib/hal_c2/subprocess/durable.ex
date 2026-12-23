@@ -623,7 +623,12 @@ defmodule HalC2.Subprocess.Durable do
     for dir <- thread_dirs(thread_id),
         path = Path.join(dir, "lapsed"),
         {:ok, text} <- [File.read(path)],
-        do: File.write(path, String.replace(text, token <> "\n", ""))
+        {:error, reason} <- [File.write(path, String.replace(text, token <> "\n", ""))] do
+      Logger.warning(
+        "durable #{dir}: lapse not cleared (#{inspect(reason)}), after a crash of the MC " <>
+          "its MCP credential is refused until the thread's next run"
+      )
+    end
 
     :ok
   end
