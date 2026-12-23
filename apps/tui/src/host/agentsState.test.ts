@@ -101,15 +101,7 @@ describe("buildTuiAgentsState", () => {
       blocks: new Map([["child-b", { approval: true, question: false }]]),
       width: 60,
     });
-    expect(wide.summary).toBe("1 needs you · 1 working");
-    const two = build([agent("a"), agent("b")], {
-      blocks: new Map([
-        ["child-a", { approval: false, question: true }],
-        ["child-b", { approval: true, question: false }],
-      ]),
-      width: 60,
-    });
-    expect(two.summary).toBe("2 need you");
+    expect(wide.summary).toBe("1 needs approval · 1 working");
     expect(state.blocked).toBe(1);
     expect(state.live).toBe(true);
   });
@@ -125,6 +117,21 @@ describe("buildTuiAgentsState", () => {
     ]);
     expect(state.summary).toBe("1 working · 1 queued");
     expect(state.live).toBe(true);
+  });
+
+  it("counts approvals and answers apart, and falls back to glyphs when the words do not fit", () => {
+    const agents = [agent("a"), agent("b"), agent("c"), agent("d")];
+    const blocks = new Map([
+      ["child-a", { approval: true, question: false }],
+      ["child-b", { approval: false, question: true }],
+    ]);
+    const words = "1 needs approval · 1 needs answer · 2 working";
+    // The border and padding take four columns, "Agents · " the rest of the line.
+    const needed = Bun.stringWidth(`Agents · ${words}`) + 4;
+    const fits = build(agents, { blocks, width: needed });
+    expect(fits.summary).toBe(words);
+    expect(fits.blocked).toBe(2);
+    expect(build(agents, { blocks, width: needed - 1 }).summary).toBe("!2 ●2");
   });
 
   it("says a question needs an answer", () => {
