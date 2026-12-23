@@ -174,6 +174,11 @@ defmodule HalC2.GitActions do
       not feature? and (push? or pr?) and branch == nil ->
         fail!("Cannot #{if pr?, do: "create a pull request", else: "push"} from detached HEAD.")
 
+      # A merge is not on the branch until it is committed. `commit_push_pr` commits it
+      # first; ahead of the rule below, which a merge with changed files fails too.
+      action == "create_pr" and status["mergeInProgress"] == true ->
+        fail!("Commit the merge before creating a PR.")
+
       action == "create_pr" and status["hasWorkingTreeChanges"] ->
         fail!("Commit local changes before creating a PR.")
 

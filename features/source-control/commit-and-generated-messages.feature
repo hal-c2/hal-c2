@@ -319,6 +319,14 @@ Feature: Committing with written or generated messages
     When the user runs "Create PR"
     Then the action fails with "Cannot create a pull request from detached HEAD."
 
+  # hal-c2#3658: the clients hold the action back themselves; the MC refuses it too.
+  @mc
+  Scenario: A pull request is not created while a merge waits on its commit
+    Given a resolved merge has no changes against HEAD
+    When the user runs "Create PR"
+    Then the action fails with "Commit the merge before creating a PR."
+    And nothing is pushed and no pull request is opened
+
   # Legacy: apps/server/src/git/GitManager.ts (resolveBaseBranch)
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The pull request goes to the branch the checkout was set up to target

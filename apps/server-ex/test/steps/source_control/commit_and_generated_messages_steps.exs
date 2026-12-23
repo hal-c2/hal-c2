@@ -1034,6 +1034,14 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     Map.put(context, :parents, World.git!(cwd, ~w(rev-parse HEAD MERGE_HEAD)))
   end
 
+  step "nothing is pushed and no pull request is opened", context do
+    [head, _merge_head] = String.split(context.parents)
+    branch = World.git!(context.cwd, ~w(branch --show-current))
+    refute World.git!(context.bare, ["rev-parse", "refs/heads/" <> branch]) == head
+    assert World.cli_calls(context, "pr create") == []
+    context
+  end
+
   step "the merge commit records both parents", context do
     assert result(context)["commit"]["status"] == "created"
     [_commit | parents] = String.split(World.git!(context.cwd, ~w(rev-list --parents -1 HEAD)))
