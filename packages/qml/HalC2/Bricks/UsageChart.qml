@@ -49,6 +49,8 @@ Item {
         });
         return built.sort((a, b) => b.total - a.total);
     }
+    // Wide enough for an amount at the text size in use.
+    readonly property real axisWidth: Math.round(56 * Theme.fontScale)
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
 
@@ -78,7 +80,7 @@ Item {
 
             required property real modelData
 
-            x: 56 - width
+            x: chart.axisWidth - width
             y: chart.toY(tick.modelData) - height / 2
             text: tick.modelData === 0 ? "0" : chart.format(tick.modelData)
         }
@@ -87,7 +89,7 @@ Item {
     Item {
         id: plot
 
-        x: 64
+        x: chart.axisWidth + 8
         width: chart.width - x
         height: 224
 

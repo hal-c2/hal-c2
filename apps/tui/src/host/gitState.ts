@@ -12,6 +12,7 @@ import {
 } from "../gitActions.logic.ts";
 import { clip } from "../format.ts";
 import { gitElapsed, type GitLogLine, type GitProgress } from "../store.ts";
+import { sigil } from "../linkNames.ts";
 
 /** One row of the source-control panel's action list. */
 export interface TuiGitAction {
@@ -45,15 +46,23 @@ export interface TuiGitState extends Omit<ShellGitState, "progress"> {
   readonly selectedHint: string | null;
   /** "↑2 ↓1 upstream", "up to date with upstream", or "" without an upstream. */
   readonly syncLine: string;
-  /** "◰ PR #12 " in the state's colour, then "open ↗" dimmed; "" without a PR. */
+  /** "◰ PR #12 " (GitLab: "!12") in the state's colour, then "open ↗" dimmed; "" without a PR. */
   readonly prLabel: string;
   readonly prStateLabel: string;
   readonly prState: string | null;
   readonly prUrl: string | null;
   /** "3 files · +10 -2", or "working tree clean". */
   readonly changesLine: string;
-  /** Set while the panel asks for a commit message for this action. */
-  readonly commitPrompt: { readonly action: GitStackedAction; readonly label: string } | null;
+  /**
+   * Set while the panel asks for a commit message for this action. `seq` counts the
+   * prompts, and `hint` is the box's line of keys, with how many files will be committed.
+   */
+  readonly commitPrompt: {
+    readonly action: GitStackedAction;
+    readonly label: string;
+    readonly seq: number;
+    readonly hint: string;
+  } | null;
   /** The running (or last) action's phases, hooks and hook output, clipped to the panel. */
   readonly log: ReadonlyArray<{ readonly kind: GitLogLine["kind"]; readonly text: string }>;
   /** The last action failed: its error stays in `log` until dismissed. */
@@ -135,7 +144,7 @@ export function buildTuiGitState(input: {
       ? clip(`  ${actions[selectedIndex]!.hint}`, room)
       : null,
     syncLine: status ? syncLine(status) : "",
-    prLabel: pr ? `◰ PR #${pr.number} ` : "",
+    prLabel: pr ? `◰ PR ${sigil(pr.url)}${pr.number} ` : "",
     prStateLabel: pr ? `${pr.state} ↗` : "",
     prState: pr?.state ?? null,
     prUrl: pr?.url ?? null,

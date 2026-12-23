@@ -11,8 +11,8 @@ defmodule HalC2.Service do
   not an old home; otherwise the service uses the XDG directories (`HalC2.Paths`). A unit written before, by
   T3 Code or before the rename (`t3code.service`, `com.t3tools.t3code.service`,
   `io.github.halc2.halc2.service`) and with `T3CODE_HOME` or an old home in it, is
-  still found by its path; `status` and `uninstall` see it, and installing again
-  replaces it.
+  still found by its path; `status` and `uninstall` see it, `restart` leaves it alone and
+  says so, and installing again replaces it.
 
   `systemctl`, `loginctl`, `launchctl` and `schtasks` are looked up as `:<exe>_command` in the
   app env first, so tests can stand in for the service manager; `:service_user_home`
@@ -26,7 +26,11 @@ defmodule HalC2.Service do
   cannot run user services at all. A version installed without restarting the
   service leaves a `restart-pending` marker in the state directory
   (`mark_restart_pending/1`) until the service starts on it or a later version
-  (`started/1`), or `restart` runs.
+  (`started/1`), or `restart` runs. The state directory also keeps the version the
+  service last ran (`.service-version`), so `install` can refuse to put an older one over it.
+
+  `install` rewrites the unit, so the variables a user adds for the service's MC go in a
+  file of their own (`HalC2.Service.Env`).
 
   A release reaches it as `bin/hal-c2-service install|status|restart|uninstall`
   (`main/1`), a checkout as `mix hal_c2.service`.
@@ -91,11 +95,12 @@ defmodule HalC2.Service do
   `install`, `status`, `restart` or `uninstall`, each with an optional `--home-dir` or
   `--base-dir` naming the service's home, as `{:ok, text}` or `{:error, message}`.
   `install` also takes `--lan`, which lets other devices reach the MC over the local
-  network (it answers on this machine only otherwise), and `--no-start`, which rewrites
-  the unit without starting it (`install/2`).
+  network (it answers on this machine only otherwise), `--no-start`, which rewrites
+  the unit without starting it, and `--allow-downgrade`, the user's consent to put an
+  older version over a newer one (`install/2`).
   """
   def command(args) do
-    {flags, args} = Enum.split_with(args, &(&1 in ~w(--lan --no-start)))
+    {flags, args} = Enum.split_with(args, &(&1 in ~w(--lan --no-start --allow-downgrade)))
 
     case HalC2.Paths.home_flags(args) do
       {:ok, home, [name]}
@@ -204,15 +209,19 @@ defmodule HalC2.Service do
 
   defp usage,
     do:
-      "usage: hal-c2-service install [--lan] [--no-start] | status | restart | uninstall [--home-dir <dir> | --base-dir <dir>]"
+      "usage: hal-c2-service install [--lan] [--no-start] [--allow-downgrade] | status | restart | uninstall [--home-dir <dir> | --base-dir <dir>]"
 
   defp run_command("install", home, flags) do
-    opts = [lan: "--lan" in flags, start: "--no-start" not in flags]
+    opts = [
+      lan: "--lan" in flags,
+      start: "--no-start" not in flags,
+      allow_downgrade: "--allow-downgrade" in flags
+    ]
 
     case install(home, opts) do
       {:ok, result} ->
         verb = if result["previouslyInstalled"], do: "updated", else: "installed"
-        {:ok, "Background service #{verb}. Logs: #{result["logPath"]}"}
+        {:ok, "Background service #{verb}. Logs: #{result["logPath"]}#{waiting(result, home)}"}
 
       {:error, message} ->
         {:error, message <> foreground(message, home, opts[:lan])}
@@ -221,8 +230,8 @@ defmodule HalC2.Service do
 
   defp run_command("status", home, _flags), do: {:ok, format_status(status(home), home)}
 
-  defp run_command("restart", _home, _flags) do
-    case restart() do
+  defp run_command("restart", home, _flags) do
+    case restart(home) do
       {:ok, true} -> {:ok, "Background service restarted."}
       {:ok, false} -> {:ok, "Background service: not installed"}
       error -> error
@@ -231,6 +240,14 @@ defmodule HalC2.Service do
 
   defp run_command("uninstall", _home, _flags) do
     with :ok <- uninstall(), do: {:ok, "Background service removed."}
+  end
+
+  # How an install that left the service running ends (upstream #29901).
+  defp waiting(%{"stillRunning" => nil}, _home), do: ""
+
+  defp waiting(%{"stillRunning" => still}, home) do
+    restart = Enum.join(["hal-c2-mc restart" | home_words(home)], " ")
+    "\nThe service is still running #{still}. Run `#{restart}` to switch."
   end
 
   # A `restart` or `uninstall` from a home other than the one the installed service
@@ -284,7 +301,8 @@ defmodule HalC2.Service do
         "Background service: not supported on this platform"
 
       not status["installed"] ->
-        "Background service: not installed"
+        "Background service: not installed\n" <>
+          with_home("  Next: Run `hal-c2-mc install` to install it.", home, false)
 
       true ->
         headline =
@@ -297,7 +315,7 @@ defmodule HalC2.Service do
 
         problems =
           for problem <- status["problems"],
-              do: "  [#{problem}] #{with_home(problem_message(problem), home, lan)}"
+              do: "  [#{problem}] #{with_home(shown_problem(problem, status), home, lan)}"
 
         next =
           if status["current"],
@@ -310,7 +328,7 @@ defmodule HalC2.Service do
             "  Version: #{HalC2.Upgrade.version()}",
             "  Unit: #{status["unitPath"]}",
             "  Logs: #{status["logPath"]}",
-            "  Network: #{network(lan, home)}"
+            "  Network: #{network(status["localNetwork"], home)}"
           ] ++ problems ++ next,
           "\n"
         )
@@ -320,14 +338,36 @@ defmodule HalC2.Service do
   # Who can reach the service's MC (upstream #27996): this machine alone, or anyone who
   # reaches its port, with the pairing code the only thing keeping them out.
   defp network(true, _home) do
-    port = Application.get_env(:hal_c2, :port, 3790)
+    port = service_port()
 
     "local network on, with a pairing code as its lock. Anyone on the local network or tailnet can reach port #{port}."
   end
 
   defp network(false, home) do
-    lan = Enum.join(["hal-c2-mc install" | home_words(home)] ++ ["--lan"], " ")
-    "this machine only. Run `#{lan}` to let other devices on the local network pair with it."
+    "this machine only. " <>
+      with_home(
+        "Run `hal-c2-mc install` to let other devices on the local network pair with it.",
+        home,
+        true
+      )
+  end
+
+  defp network(nil, home) do
+    with_home(
+      "unknown, as the service's definition does not say. Run `hal-c2-mc install` to keep it to this machine, or ",
+      home,
+      false
+    ) <> with_home("`hal-c2-mc install` for the local network too.", home, true)
+  end
+
+  # The port the service's MC takes: `service.env`'s, when it sets one.
+  defp service_port do
+    with {:ok, %{"HAL_C2_MC_PORT" => port}} <-
+           HalC2.Service.Env.vars(Application.get_env(:hal_c2, :home)) do
+      port
+    else
+      _ -> Application.get_env(:hal_c2, :port, 3790)
+    end
   end
 
   defp with_home(text, home, lan) do
@@ -346,6 +386,12 @@ defmodule HalC2.Service do
       do: word,
       else: "'" <> String.replace(word, "'", ~S('\'')) <> "'"
   end
+
+  # systemd is asked about the unit the status found, which may be one from before the rename.
+  defp shown_problem("service-stopped" = problem, %{"unitPath" => path}),
+    do: String.replace(problem_message(problem), @unit, Path.basename(path))
+
+  defp shown_problem(problem, _status), do: problem_message(problem)
 
   @doc "How to fix a status problem; `docs/user/background-service.md` lists the codes."
   def problem_message("user-manager-unavailable"),
@@ -376,7 +422,8 @@ defmodule HalC2.Service do
   "localNetwork"}`: whether this platform has a service manager, whether the unit
   exists, what keeps it from running (`problem_message/1`), whether it is the one this
   MC would write with nothing in its way, and whether it lets other devices reach the
-  MC over the local network (`install/2`'s `:lan`). `home` is the `--home-dir` or
+  MC over the local network (`install/2`'s `:lan`; nil when this MC did not write the
+  unit, which then does not say). `home` is the `--home-dir` or
   `--base-dir` home the unit would pass on (`install/2`).
   """
   def status(home \\ nil) do
@@ -394,8 +441,9 @@ defmodule HalC2.Service do
       manager ->
         path = unit_path(manager)
         installed = installed(manager)
-        problems = if installed == [], do: [], else: problems(manager)
-        lan = lan?(path)
+        problems = if installed == [], do: [], else: problems(manager, elem(hd(installed), 0))
+        shown = if(installed == [], do: path, else: installed |> hd() |> elem(1))
+        lan = installed != [] and lan?(shown)
 
         %{
           "supported" => true,
@@ -404,7 +452,7 @@ defmodule HalC2.Service do
             problems == [] and installed == [{name(manager), path}] and
               File.read(path) == {:ok, render(manager, home, lan)},
           "problems" => problems,
-          "unitPath" => if(installed == [], do: path, else: installed |> hd() |> elem(1)),
+          "unitPath" => shown,
           "logPath" => log_path(),
           "localNetwork" => lan
         }
@@ -421,18 +469,28 @@ defmodule HalC2.Service do
   over the local network (`HAL_C2_MC_HOST=0.0.0.0`), where a pairing code is all that
   keeps them out. Installing again without it takes the MC off the network.
   `start: false` writes and enables the unit without starting it: a service still
-  running is marked as waiting for a restart (`mark_restart_pending/1`).
+  running is marked as waiting for a restart (`mark_restart_pending/1`), and the result's
+  `"stillRunning"` says what it runs until then (nil when nothing was left running).
+
+  Refused before anything changes while an update restarts this home's service, and,
+  unless `allow_downgrade: true`, when that service last ran a newer version than this one.
+  Refused too when the release could not be made to start on this version
+  (`HalC2.Upgrade.take_start/0`), which is what the service would then run.
   """
   def install(home \\ nil, opts \\ []) do
     lan = Keyword.get(opts, :lan, false)
     start = Keyword.get(opts, :start, true)
 
     with {:ok, manager} <- manager_or_unsupported(),
+         :ok <- no_update_pending(),
+         :ok <- no_downgrade(manager, home, opts),
          # A service systemd could not keep running is refused before anything changes.
-         :ok <- prerequisites(manager) do
+         :ok <- prerequisites(manager),
+         :ok <- take_start() do
       before = status(home)
       path = unit_path(manager)
       running = start == false and running?(manager, name(manager))
+      still = if running, do: still_running(manager)
 
       # A unit from before the rename is replaced by this one.
       result =
@@ -446,12 +504,17 @@ defmodule HalC2.Service do
       case result do
         :ok ->
           cond do
-            start -> clear_restart_pending()
+            start -> runs(HalC2.Upgrade.version())
             running -> mark_restart_pending(HalC2.Upgrade.version())
-            true -> :ok
+            # Nothing runs the version before, so nothing waits to leave it.
+            true -> clear_restart_pending()
           end
 
-          {:ok, Map.put(status(home), "previouslyInstalled", before["installed"])}
+          {:ok,
+           Map.merge(status(home), %{
+             "previouslyInstalled" => before["installed"],
+             "stillRunning" => still
+           })}
 
         error ->
           error
@@ -459,21 +522,88 @@ defmodule HalC2.Service do
     end
   end
 
+  defp take_start do
+    with {:error, reason} <- HalC2.Upgrade.take_start(),
+         do: {:error, "#{HalC2.Upgrade.version()} was not installed: #{reason}"}
+  end
+
+  # What a service that an install leaves running runs until its restart.
+  defp still_running(manager) do
+    version = HalC2.Upgrade.version()
+
+    case {installed_here(manager), last_run()} do
+      # Another home's service, or this one's on this version, written anew.
+      {nil, _} -> "as it was before"
+      {_, ^version} -> "as it was before"
+      # A service from before it kept its version is older than this one.
+      {_, nil} -> "the version before #{version}"
+      {_, ran} -> ran
+    end
+  end
+
+  # An update that is restarting the service has said which version starts next, and an
+  # install would start another in the middle of it. A service that is not running has no
+  # update to wait for: installing is how it is repaired.
+  defp no_update_pending do
+    with target when target != nil <- HalC2.Upgrade.restarting_into(),
+         {_manager, _name, _path} <- running_here() do
+      {:error,
+       "A remote update to #{target} is still pending, so the service was left alone. Wait for it to finish, then retry."}
+    else
+      _ -> :ok
+    end
+  end
+
+  # An older version may not read what a newer one wrote, so moving back is the user's call.
+  defp no_downgrade(manager, home, opts) do
+    version = HalC2.Upgrade.version()
+
+    with false <- Keyword.get(opts, :allow_downgrade, false),
+         {_name, _path} <- installed_here(manager),
+         ran when ran != nil <- last_run(),
+         {:ok, new} <- Version.parse(version),
+         :lt <- Version.compare(new, ran) do
+      flags =
+        if(opts[:lan], do: ["--lan"], else: []) ++
+          if(opts[:start] == false, do: ["--no-start"], else: [])
+
+      command =
+        Enum.join(
+          ["hal-c2-mc install" | home_words(home)] ++ flags ++ ["--allow-downgrade"],
+          " "
+        )
+
+      {:error,
+       "The background service runs #{ran}, and this is the older #{version}, so it was left alone. Run `#{command}` to move it back to #{version}."}
+    else
+      _ -> :ok
+    end
+  end
+
   @doc """
   Starts the installed service again, on whatever version is installed now.
-  `{:ok, true}`, `{:ok, false}` when no service is installed, or `{:error, message}`.
+  `{:ok, true}`, `{:ok, false}` when no service is installed, or `{:error, message}`. A
+  service from before the rename, T3 Code's say, runs a program that is not this MC, so it
+  is left alone and the message says how to replace it, for `home` as `install/2` takes it.
   """
-  def restart do
+  def restart(home \\ nil) do
     with {:ok, manager} <- manager_or_unsupported() do
       path = unit_path(manager)
 
-      if File.exists?(path) do
-        with :ok <- run_all(activate(manager, path)) do
-          clear_restart_pending()
-          {:ok, true}
-        end
-      else
-        {:ok, false}
+      case installed(manager) do
+        [] ->
+          {:ok, false}
+
+        [{_name, ^path} | _] ->
+          with :ok <- run_all(activate(manager, path)) do
+            clear_restart_pending()
+            {:ok, true}
+          end
+
+        [{name, older} | _] ->
+          {:error,
+           "The background service installed here, #{name} (#{older}), is from T3 Code or an earlier HAL-C2, so it was left alone. " <>
+             with_home("Run `hal-c2-mc install` to replace it.", home, false)}
       end
     end
   end
@@ -512,18 +642,22 @@ defmodule HalC2.Service do
 
   # This home's unit, `{manager, name, path}`, when it is running.
   defp running_here do
-    state = Path.expand(HalC2.Paths.state_dir())
-
     with manager when manager != nil <- manager(),
-         {name, path} <-
-           Enum.find(installed(manager), fn {_, path} ->
-             (unit_state(manager, path) || "") |> Path.expand() == state
-           end),
+         {name, path} <- installed_here(manager),
          true <- running?(manager, name) do
       {manager, name, path}
     else
       _ -> nil
     end
+  end
+
+  # This home's unit, `{name, path}`, running or not.
+  defp installed_here(manager) do
+    state = Path.expand(HalC2.Paths.state_dir())
+
+    Enum.find(installed(manager), fn {_, path} ->
+      (unit_state(manager, path) || "") |> Path.expand() == state
+    end)
   end
 
   defp running?(:systemd, unit), do: active?(unit)
@@ -560,15 +694,17 @@ defmodule HalC2.Service do
   end
 
   @doc """
-  The service started, running `running`: clears `restart-pending` when that is the
+  The service runs `running` now, started on it or upgraded to it in place: keeps that
+  as the version it last ran, and clears `restart-pending` when that is the
   version it names or a later one. A service that started on an older version (the
   install it names was rolled back, or another older version came up) still waits
   for it.
   """
   # sobelow_skip ["Traversal.FileModule"]
   def started(running) do
-    with {:ok, text} <- File.read(restart_pending_path()),
-         {:ok, wanted} <- Version.parse(String.trim(text)),
+    write_last_run(running)
+
+    with wanted when wanted != nil <- version_in(restart_pending_path()),
          {:ok, running} <- Version.parse(running),
          :lt <- Version.compare(running, wanted) do
       :ok
@@ -580,6 +716,41 @@ defmodule HalC2.Service do
   end
 
   defp restart_pending_path, do: Path.join(HalC2.Paths.state_dir(), ".restart-pending")
+
+  defp runs(version) do
+    write_last_run(version)
+    clear_restart_pending()
+  end
+
+  # A boot goes on without it: all it costs is the next install's downgrade check.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_last_run(version) do
+    with :ok <- File.mkdir_p(Path.dirname(last_run_path())),
+         :ok <- File.write(last_run_path(), version <> "\n") do
+      :ok
+    else
+      {:error, reason} ->
+        Logger.warning("The service's version was not kept: #{:file.format_error(reason)}")
+    end
+  end
+
+  # The version this home's service last ran; nil when it kept none.
+  defp last_run, do: version_in(last_run_path())
+
+  # The version a file of the state directory holds; nil without one, or when it is none a
+  # version can be compared with.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp version_in(path) do
+    with {:ok, text} <- File.read(path),
+         version = String.trim(text),
+         {:ok, _} <- Version.parse(version) do
+      version
+    else
+      _ -> nil
+    end
+  end
+
+  defp last_run_path, do: Path.join(HalC2.Paths.state_dir(), ".service-version")
 
   @doc """
   Stops the service and removes it from startup, and the provider programs it kept
@@ -643,7 +814,14 @@ defmodule HalC2.Service do
   end
 
   # Whether the unit at `path` lets other devices reach the MC (`install/2`'s `:lan`).
-  defp lan?(path), do: read(path) |> unit_text() |> String.contains?("HAL_C2_MC_HOST")
+  # Nil for one no MC wrote, or that cannot be read: T3 Code's network choice is in a
+  # file of its own. Every unit `render/3` writes sets HAL_C2_WAIT_FOR_HOME.
+  defp lan?(path) do
+    text = path |> read() |> unit_text()
+
+    if String.contains?(text, "HAL_C2_WAIT_FOR_HOME"),
+      do: String.contains?(text, "HAL_C2_MC_HOST")
+  end
 
   defp remove(_manager, []), do: :ok
 
@@ -672,13 +850,14 @@ defmodule HalC2.Service do
   # --- problems ----------------------------------------------------------------------
 
   # What keeps the installed service from running.
-  defp problems(:systemd), do: systemd_problems(true) ++ restart_pending()
-  defp problems(_manager), do: restart_pending()
+  defp problems(:systemd, unit), do: systemd_problems(unit) ++ restart_pending()
+  defp problems(_manager, _name), do: restart_pending()
 
   defp restart_pending,
     do: if(File.exists?(restart_pending_path()), do: ["restart-pending"], else: [])
 
-  defp systemd_problems(include_service) do
+  # What keeps systemd from running user services, and `unit`, when there is one, from running.
+  defp systemd_problems(unit) do
     manager_up = probe("systemctl", ["--user", "show-environment"]) != :error
 
     linger =
@@ -689,11 +868,11 @@ defmodule HalC2.Service do
       end
 
     service =
-      if include_service and manager_up do
-        enabled = probe("systemctl", ["--user", "is-enabled", @unit])
+      if unit != nil and manager_up do
+        enabled = probe("systemctl", ["--user", "is-enabled", unit])
 
         if(enabled == {:ok, "enabled"}, do: [], else: ["service-disabled"]) ++
-          if(active?(@unit), do: [], else: ["service-stopped"])
+          if(active?(unit), do: [], else: ["service-stopped"])
       else
         []
       end
@@ -708,7 +887,7 @@ defmodule HalC2.Service do
   def prerequisites(manager) when manager in [:launchd, :schtasks], do: :ok
 
   def prerequisites(:systemd) do
-    problems = systemd_problems(false)
+    problems = systemd_problems(nil)
 
     cond do
       problems == [] ->
@@ -718,7 +897,7 @@ defmodule HalC2.Service do
         refuse(problems -- ["linger-disabled"])
 
       run("loginctl", ["enable-linger", "--no-ask-password", uid()]) == :ok ->
-        refuse(systemd_problems(false))
+        refuse(systemd_problems(nil))
 
       true ->
         refuse(problems)
@@ -806,7 +985,7 @@ defmodule HalC2.Service do
         dir = System.get_env(name),
         dir not in [nil, ""],
         HalC2.Paths.root?(dir, kind, HalC2.Paths.user_home()),
-        do: {name, String.trim(dir)}
+        do: {name, dir}
   end
 
   # Lingering, which keeps the user manager and so the service running after

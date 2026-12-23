@@ -1,0 +1,37 @@
+# Error findings of `hal-c2-mobile --audit` the guard lets through, one per
+# line, as apps/desktop/audit/allow: RULE PATH  # the pull request or issue
+# that takes the line away.
+
+# Bricks shared with the desktop keep sizes made for a pointer, under the
+# 44x44 a finger needs: #582 is one switch for all of them, so these name the
+# file and not each control.
+a11y-target-size HalC2/Bricks/BackgroundActivityRow.qml  # #582
+a11y-target-size HalC2/Bricks/CommandPalette.qml  # #582
+a11y-target-size HalC2/Bricks/Composer.qml  # #582
+a11y-target-size HalC2/Bricks/DesktopUpdateSettings.qml  # #582
+a11y-target-size HalC2/Bricks/DiffPanel.qml  # #582
+a11y-target-size HalC2/Bricks/Notifications.qml  # #582
+a11y-target-size HalC2/Bricks/PullRequestsPanel.qml  # #582
+a11y-target-size HalC2/Bricks/SettingsNav.qml  # #582
+a11y-target-size HalC2/Bricks/SettingsPage.qml  # #582
+a11y-target-size HalC2/Bricks/SettingsRow.qml  # #582
+a11y-target-size HalC2/Bricks/SettingsScopeSentence.qml  # #582
+a11y-target-size HalC2/Bricks/ShellSplitButton.qml  # #582
+a11y-target-size HalC2/Bricks/ShellTabs.qml  # #582
+a11y-target-size HalC2/Bricks/Sidebar.qml  # #582
+a11y-target-size HalC2/Bricks/TextGenerationRow.qml  # #582
+a11y-target-size HalC2/Bricks/ThreadView.qml  # #582
+a11y-target-size HalC2/Bricks/Timeline.qml  # #582
+a11y-target-size HalC2/Bricks/TurnRequests.qml  # #582
+a11y-target-size HalC2/Bricks/Workspace.qml  # #582
+a11y-target-size HalC2/Mobile/ThreadScreen.qml  # #582
+a11y-target-size plugins/code-review/ui/ReviewsPage.qml  # #582
+
+# An open thread.
+
+# The panels and the pages.
+color-text-contrast HalC2/Bricks/DiffPanel.qml  # #575
+focus-indicator-missing HalC2/Bricks/DiffPanel.qml  # #3746
+focus-indicator-missing HalC2/Bricks/PullRequestsPanel.qml  # #3746
+layout-offscreen plugins/code-review/ui/ReviewsPage.qml  # #3746
+layout-occluded HalC2/Bricks/Sidebar.qml  # hal-c2/ljos-ui#1682, a row under the new-thread palette

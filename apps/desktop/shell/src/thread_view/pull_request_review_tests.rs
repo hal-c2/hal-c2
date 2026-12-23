@@ -560,3 +560,33 @@ fn copy_and_open_take_the_number_and_the_page() {
     review.copy_number();
     assert_eq!(review.take_effects(), vec![Effect::Clear]);
 }
+
+#[test]
+fn a_merge_request_is_copied_and_told_as_gitlab_writes_it() {
+    let mut review = Review::new();
+    review.set_online(true);
+    review.set_active(true);
+    review.set_pull_request(ENVIRONMENT, "p1", "git.acme.dev", "acme/app", 7);
+    let asked = asked(&mut review);
+    // Before it is read, the link's page says how to write it.
+    review.set_page("https://git.acme.dev/acme/app/-/merge_requests/7");
+    review.take_effects();
+    review.copy_number();
+    assert_eq!(review.take_effects(), vec![Effect::CopyNumber("!7".into())]);
+    // Once read, its own page does.
+    review.set_page("");
+    let mut read = detail();
+    read["url"] = json!("https://git.acme.dev/acme/app/-/merge_requests/7");
+    review.answer(then_of(&asked, "pullRequests.detail"), Ok(read));
+    review.take_effects();
+    review.copy_number();
+    assert_eq!(review.take_effects(), vec![Effect::CopyNumber("!7".into())]);
+    assert!(review.submit_review("approve", ""));
+    let sent = self::asked(&mut review);
+    review.answer(then_of(&sent, "pullRequests.submitReview"), Ok(json!({})));
+    assert!(review.take_effects().contains(&Effect::Notify {
+        kind: "success",
+        title: "Approved".into(),
+        description: "!7".into()
+    }));
+}

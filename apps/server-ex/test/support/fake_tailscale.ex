@@ -57,6 +57,22 @@ defmodule HalC2.Test.FakeTailscale do
               ;;
           esac
           """
+
+        # Only `serve --bg` hangs, on a machine with nothing served yet.
+        :serve ->
+          """
+          case "$*" in
+            "status --json")
+              echo '{"Self":{"DNSName":"box.tail.ts.net."}}'
+              ;;
+            "serve status --json")
+              echo '{}'
+              ;;
+            *)
+          #{hang}
+              ;;
+          esac
+          """
       end
 
     File.write!(script, "#!/bin/sh\ndir=$(dirname \"$0\")\n" <> body)

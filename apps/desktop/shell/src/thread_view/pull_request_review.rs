@@ -24,6 +24,7 @@ use ljos::prelude::{Atom, Cx, Engine, ObjectId, QmlObject, QmlValue, Value, qml_
 use serde_json::json;
 
 use super::diff::DiffModel;
+use super::pull_requests::{page_of, sigil};
 use super::rows::int;
 use crate::json::Json;
 use crate::mc::{Mc, McError};
@@ -242,6 +243,8 @@ pub struct Review {
     host: String,
     repository: String,
     number: i64,
+    /// Its link's page, when the panel knows one.
+    page: String,
     generation: u64,
     loaded: bool,
     active: bool,
@@ -276,6 +279,7 @@ impl Default for Review {
             host: String::new(),
             repository: String::new(),
             number: 0,
+            page: String::new(),
             generation: 0,
             loaded: false,
             active: false,
@@ -318,6 +322,30 @@ impl Review {
 
     pub fn number(&self) -> i64 {
         self.number
+    }
+
+    /// Its page: the one read, else its link's, else its host's, else empty.
+    pub fn url(&self) -> String {
+        [text(&self.detail, "url"), &self.page]
+            .into_iter()
+            .find(|url| !url.is_empty())
+            .map_or_else(
+                || page_of(&self.host, &self.repository, self.number),
+                str::to_owned,
+            )
+    }
+
+    /// The page its link names, which says how to write it before it is read.
+    pub fn set_page(&mut self, page: &str) {
+        if page != self.page {
+            self.page = page.to_owned();
+            self.notes.push(Note::Detail);
+        }
+    }
+
+    /// `#N`, or a GitLab merge request's `!N`.
+    fn name(&self) -> String {
+        format!("{}{}", sigil(&self.url()), self.number)
     }
 
     pub fn online(&self) -> bool {
@@ -404,6 +432,7 @@ impl Review {
         self.host = host.to_owned();
         self.repository = repository.to_owned();
         self.number = number;
+        self.page.clear();
         self.generation += 1;
         self.loaded = false;
         self.detail = json!({});
@@ -923,13 +952,12 @@ impl Review {
         true
     }
 
-    /// Copies `#N`.
+    /// Copies `#N`, or `!N`.
     pub fn copy_number(&mut self) {
         if self.number <= 0 {
             return;
         }
-        self.effects
-            .push(Effect::CopyNumber(format!("#{}", self.number)));
+        self.effects.push(Effect::CopyNumber(self.name()));
     }
 
     pub fn open_on_host(&mut self) {
@@ -1092,7 +1120,7 @@ impl Review {
                     self.notify("error", failure, e);
                     return;
                 }
-                let number = format!("#{}", self.number);
+                let number = self.name();
                 match done {
                     Done::Nothing => {}
                     Done::StackMerged => self.notify(
@@ -1161,6 +1189,9 @@ pub struct PullRequestReview {
     key: Atom,
     #[qml(readonly, notify)]
     number: i32,
+    /// Its page, for how its number is written; its host's before it is read.
+    #[qml(readonly, notify)]
+    url: Atom,
     #[qml(readonly, notify)]
     online: bool,
     /// idle, loading, ready or error: the detail's.
@@ -1250,6 +1281,7 @@ impl PullRequestReview {
             model: Value::Object(model),
             key: Atom::new(""),
             number: 0,
+            url: Atom::new(""),
             online: false,
             status: Atom::new("idle"),
             message: Atom::new(""),
@@ -1388,16 +1420,20 @@ fn tell(engine: &Engine, obj: ObjectId, notes: &[Note]) {
                     })
             }
             Note::Detail => {
-                let (detail, conversation, threads) = {
+                let (url, detail, conversation, threads) = {
                     let r = inner.review.borrow();
                     (
+                        r.url(),
                         r.detail().clone(),
                         Json::Array(r.conversation().to_vec()),
                         Json::Array(r.review_threads().to_vec()),
                     )
                 };
                 engine
-                    .set_internal(obj, PullRequestReview::DETAIL, to_value(detail))
+                    .set_internal(obj, PullRequestReview::URL, Atom::new(&url))
+                    .and_then(|()| {
+                        engine.set_internal(obj, PullRequestReview::DETAIL, to_value(detail))
+                    })
                     .and_then(|()| {
                         engine.set_internal(
                             obj,

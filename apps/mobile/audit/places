@@ -1,0 +1,22 @@
+# The places `mise run mobile:audit` audits the phone at, one per line, as
+# apps/desktop/audit/places: the hal-c2-mobile options that reach it, as words
+# of the shell. `--load` is the phone paired with the audit's own busy MC;
+# without it the phone has no environment, which is the pairing screen.
+# `current` is 412x915; font-scale=1.3 is a common setting on a phone, 2 the
+# largest Android offers.
+--settle 500 --matrix 'current; scheme=dark; font-scale=2 size=360x640'
+--load --settle 1500 --matrix 'current; scheme=dark; font-scale=2 size=360x640; reduced-motion=true'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}' --matrix 'current; scheme=dark; scheme=dark contrast=high; font-scale=1.3 size=360x640'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t2"}' --matrix 'current; font-scale=2 size=360x640'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t3"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t7"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'rightPanel.add={"kind":"diff"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'rightPanel.add={"kind":"pull-requests"}'
+--load --settle 1500 --action thread.new
+--load --settle 1500 --action settings.open
+--load --settle 1500 --action 'settings.navigate={"to":"/settings/general"}' --matrix 'current; scheme=dark; font-scale=2 size=360x640'
+--load --settle 1500 --action space.open
+--load --settle 1500 --action flows.open
+--load --settle 1500 --action 'tabs.select={"key":"code-review/reviews"}'
+# Wide enough for the desktop's layout: a tablet.
+--load --settle 1500 --size 1024x768 --action 'thread.open={"key":"env-audit:t1"}'

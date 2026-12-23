@@ -1,0 +1,4 @@
+module QtWebEngine
+WebEngineView 1.0 WebEngineView.qml
+WebEngineScript 1.0 WebEngineScript.qml
+singleton WebEngine 1.0 WebEngine.qml

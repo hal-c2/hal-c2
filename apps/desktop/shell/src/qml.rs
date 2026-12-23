@@ -1,8 +1,8 @@
-//! The shell's QML: the bricks (`packages/qml`) and this
-//! app's own (`apps/desktop/qml`: the entry and the QML half of
-//! `HalC2.Shell`), as one import path. build.rs compiles them into the pack
-//! a release runs; a `dev-qml` build compiles them at start-up instead
-//! (`App::qml_dirs`), with the user's (`<config>/qml` and
+//! The shell's QML: the bricks (`packages/qml`), this app's own
+//! (`apps/desktop/qml`: the entry and the QML half of `HalC2.Shell`) and the
+//! layouts it ships (`apps/desktop/examples`), as one import path. build.rs
+//! compiles them into the pack a release runs; a `dev-qml` build compiles
+//! them at start-up instead (`App::qml_dirs`), with the user's (`<config>/qml` and
 //! `<config>/shell.ljos` or `shell.qml`) when there is a config dir, and so
 //! do the tests.
 
@@ -27,8 +27,9 @@ pub const USER_SHELL: &str = "shell";
 pub struct Roots {
     pub bricks: PathBuf,
     pub shell: PathBuf,
-    /// Roots after this app's own, each once: another app's modules over
-    /// the same bricks and `HalC2.Shell` (apps/mobile's phone QML).
+    /// Roots after this app's own, each once: the layouts the desktop ships
+    /// (`minimal/shell.qml`), or another app's modules over the same bricks
+    /// and `HalC2.Shell` (apps/mobile's phone QML).
     pub extra: Vec<PathBuf>,
     /// The config dir. Its `qml` comes first, so the user's modules and
     /// brick overrides win (desktop-qt prepends it to the import path), and
@@ -61,7 +62,7 @@ impl Roots {
         Roots {
             bricks,
             shell: app.join("qml"),
-            extra: Vec::new(),
+            extra: vec![app.join("examples")],
             user: None,
         }
     }

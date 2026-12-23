@@ -76,6 +76,7 @@ Dialog {
                 id: field
 
                 objectName: "spaceTextField"
+                font.pixelSize: Math.round(16 * Theme.fontScale)
                 wrapMode: TextEdit.Wrap
                 placeholderText: dialog.placeholder
                 Accessible.name: dialog.title

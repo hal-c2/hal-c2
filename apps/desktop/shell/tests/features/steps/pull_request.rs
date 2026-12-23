@@ -395,6 +395,8 @@ struct FakeReview {
     commented: i64,
     /// The address a step made long, to see it open whole.
     long_link: String,
+    /// Where the pull request lives, when not on GitHub.
+    url: Option<String>,
 }
 
 const LIMITED: &str =
@@ -428,6 +430,10 @@ fn serve_review(mc: &mut FakeMc) {
             json!([])
         };
         let author = actor(&fake.author);
+        let url = fake
+            .url
+            .clone()
+            .unwrap_or_else(|| "https://github.com/acme/shop/pull/42".into());
         mc.reply(
             rpc,
             json!({
@@ -435,7 +441,7 @@ fn serve_review(mc: &mut FakeMc) {
                 "number": rpc.payload["number"],
                 "title": "Tax line fix",
                 "body": "Rounds the tax line.",
-                "url": "https://github.com/acme/shop/pull/42",
+                "url": url,
                 "author": author,
                 "state": state,
                 "isDraft": false,
@@ -1353,6 +1359,38 @@ pub fn register(steps: &mut Steps) {
             wait_for_row(world, number, true)
         },
     );
+    steps.step(
+        "pull request (\\d+) is a merge request on GitLab",
+        |world, c, _| {
+            let number: i64 = c[0].parse().unwrap_or(0);
+            let url = format!("https://gitlab.com/acme/shop/-/merge_requests/{number}");
+            let mut link = link_of("acme/shop", number, "manual", LINKED_AT);
+            link["host"] = json!("gitlab.com");
+            link["url"] = json!(url);
+            world.mc.part::<FakeReview>().url = Some(url);
+            set_links(world, vec![link])?;
+            wait_for_row(world, number, true)
+        },
+    );
+    steps.step(&format!("the review tab is titled {Q}"), |world, c, _| {
+        let title = c[0].clone();
+        world.wait_for_with(
+            move |w| {
+                at(&w.state("panel"), "tabs")
+                    .as_array()
+                    .is_some_and(|tabs| tabs.iter().any(|tab| text(&tab["title"]) == title))
+            },
+            |w| show(&w.state("panel")),
+        )
+    });
+    steps.step(&format!("the review page shows {Q}"), |world, c, _| {
+        let brick = show_review(world, 700.0, 800.0)?;
+        let line = c[0].clone();
+        world.wait_for_with(
+            move |w| brick.shows(w, &line).unwrap_or(false),
+            describe_review,
+        )
+    });
     // The link field.
     steps.step(
         &format!("the user is linking a pull request to {Q}"),
@@ -1881,6 +1919,14 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
+    steps.step(&format!("the dialog shows {Q}"), |world, c, _| {
+        let brick = shown(world)?;
+        let line = c[0].clone();
+        world.wait_for_with(
+            move |w| brick.shows(w, &line).unwrap_or(false),
+            move |_| "the pull request thread dialog does not show the line".into(),
+        )
+    });
     steps.step("the user clears the reference", |world, _, _| {
         let brick = shown(world)?;
         let field = brick.item(world, "pullRequestThreadReference")?;

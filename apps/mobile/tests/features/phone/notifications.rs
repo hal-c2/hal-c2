@@ -26,6 +26,7 @@ use crate::fake_mc::{FakeMc, Rpc};
 use crate::gherkin::Table;
 use crate::harness::{Captures, Failure, Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
+use crate::phone::home::home_more;
 use crate::phone::pairing::thread_list;
 use crate::phone::thread::{data_of, have_thread, open_thread, shown_thread};
 use crate::world::World;
@@ -832,19 +833,19 @@ fn object_name(engine: &Engine, item: ObjectId) -> String {
         .to_string()
 }
 
-/// Home's bar, Settings, and its Notifications page.
+/// Home's More, Settings, and its Notifications page.
 fn open_notification_settings(world: &mut World) -> Outcome {
     open_settings_page(world, "/settings/notifications", "notificationsSettings")
 }
 
-/// Home's bar, Settings, and the page its row for `to` opens, the page's
+/// Home's More, Settings, and the page its row for `to` opens, the page's
 /// root named `page`.
 pub fn open_settings_page(world: &mut World, to: &str, page: &str) -> Outcome {
     if world.is_open() && world.find(page).is_some() {
         return Ok(());
     }
     go_home(world)?;
-    world.touch("settings")?;
+    home_more(world, "settings")?;
     world.wait_until(
         |world| world.find("settingsSections").is_some(),
         |world| format!("the settings; the screen says: {}", screen_texts(world)),

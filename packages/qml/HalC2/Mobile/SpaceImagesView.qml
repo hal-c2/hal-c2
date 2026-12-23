@@ -91,6 +91,9 @@ ColumnLayout {
                     Image {
                         id: thumbnail
 
+                        // The name beside it says what it is.
+                        Accessible.ignored: true
+
                         objectName: "spaceImageThumbnail"
                         anchors.fill: parent
                         source: card.model.url

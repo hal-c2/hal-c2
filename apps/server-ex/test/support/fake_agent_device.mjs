@@ -1,15 +1,129 @@
-// A stand-in for the agent-device CLI: any command "starts" the daemon by writing
-// daemon.json to AGENT_DEVICE_STATE_DIR, as the real CLI does; `daemon stop` exits.
+// A stand-in for the agent-device CLI and its daemon. As with the real one, the first
+// command in AGENT_DEVICE_STATE_DIR starts a daemon of its own, whose port and token land
+// in daemon.json there, and `daemon stop` ends it. A command that names a device
+// (`--udid` or `--serial`) with `--config` and `--session` holds that device for the
+// session, and fails for any other session until the first is closed.
+//
+// The daemon goes away with its daemon.json, or after two minutes in which nobody asked
+// it anything, so none outlives its test for long.
+//
+// With FAKE_AGENT_DEVICE_OUTLIVES_STOP set, `daemon stop` fails and the daemon runs on, as
+// the one of an MC that crashed does.
+//
+// What tests use to look inside, on the daemon's own port:
+//   GET  /fake/sessions  the device each session holds
+//   POST /fake/config    shapes later answers: `failRelease` (the devices whose release
+//                        fails, with `releaseError`), `hangRelease` (never answers),
+//                        `exitOnRelease` (exits instead of answering one) and
+//                        `hangHealth` (never says it is healthy)
+//   POST /fake/exit      the daemon exits, as a crashed one would, leaving daemon.json
+import * as ChildProcess from "node:child_process";
 import * as Fs from "node:fs";
+import * as Http from "node:http";
 import * as Path from "node:path";
 
+const TOKEN = "fake-token";
 const args = process.argv.slice(2);
-if (args[0] !== "daemon") {
-  const dir = process.env.AGENT_DEVICE_STATE_DIR;
-  Fs.mkdirSync(dir, { recursive: true });
-  Fs.writeFileSync(
-    Path.join(dir, "daemon.json"),
-    JSON.stringify({ httpPort: 1, token: "fake-token", version: "0.21.12" }),
-  );
+const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const stateDir = flag("--state-dir") ?? process.env.AGENT_DEVICE_STATE_DIR;
+const stateFile = stateDir && Path.join(stateDir, "daemon.json");
+
+const readState = () => {
+  try {
+    return JSON.parse(Fs.readFileSync(stateFile, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+
+const serve = () => {
+  const sessions = {};
+  let fake = {};
+  let asked = Date.now();
+
+  const command = ({ command, session, device }) => {
+    if (command === "close") {
+      if (!(session in sessions))
+        return { error: { message: "No such session", data: { code: "SESSION_NOT_FOUND" } } };
+      if (fake.failRelease?.includes(sessions[session]))
+        return { error: { message: fake.releaseError ?? "The runner is stuck" } };
+      delete sessions[session];
+      return { result: { ok: true } };
+    }
+    const holder = Object.keys(sessions).find((name) => sessions[name] === device);
+    if (holder && holder !== session)
+      return { error: { message: `Device ${device} is in use by session ${holder}` } };
+    if (device) sessions[session] = device;
+    return { result: { ok: true } };
+  };
+
+  const server = Http.createServer(async (request, response) => {
+    asked = Date.now();
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    const json = (value, status = 200) => {
+      response.writeHead(status, { "content-type": "application/json", connection: "close" });
+      response.end(JSON.stringify(value));
+    };
+    if (request.url === "/health") return fake.hangHealth ? undefined : json({ ok: true });
+    if (request.url === "/fake/sessions") return json(sessions);
+    if (request.url === "/fake/config") return json((fake = { ...fake, ...body }));
+    if (request.url === "/fake/exit") return response.end("bye", () => process.exit(0));
+    if (request.url !== "/rpc") return json({}, 404);
+    if (request.headers.authorization !== `Bearer ${TOKEN}`)
+      return json({ error: { message: "Unauthorized" } }, 401);
+    if (body.params.command === "close" && fake.hangRelease) return;
+    if (body.params.command === "close" && fake.exitOnRelease) process.exit(1);
+    const answer = command(body.params);
+    json(answer, answer.error?.data ? 404 : 200);
+  });
+
+  server.listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    const state = { httpPort: port, token: TOKEN, version: "0.21.12" };
+    Fs.writeFileSync(`${stateFile}.new`, JSON.stringify(state));
+    Fs.renameSync(`${stateFile}.new`, stateFile);
+    setInterval(() => {
+      if (readState()?.httpPort !== port || Date.now() - asked > 120_000) process.exit(0);
+    }, 1_000);
+  });
+};
+
+const post = (base, path, body) =>
+  fetch(base + path, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify(body),
+  });
+
+if (args[0] === "fake-serve") {
+  serve();
+} else if (args[0] === "daemon") {
+  if (process.env.FAKE_AGENT_DEVICE_OUTLIVES_STOP) process.exit(1);
+  const state = readState();
+  if (state) await post(`http://127.0.0.1:${state.httpPort}`, "/fake/exit", {}).catch(() => {});
+  Fs.rmSync(stateFile, { force: true });
+} else if (flag("--config")) {
+  const config = JSON.parse(Fs.readFileSync(flag("--config"), "utf8"));
+  const params = {
+    command: args[0],
+    session: flag("--session"),
+    device: flag("--udid") ?? flag("--serial"),
+  };
+  const answer = await (await post(config.daemonBaseUrl, "/rpc", { params })).json();
+  if (answer.error) {
+    console.error(answer.error.message);
+    process.exit(1);
+  }
+  console.log("ok");
+} else {
+  if (!readState()) {
+    Fs.mkdirSync(stateDir, { recursive: true });
+    ChildProcess.spawn(process.execPath, [process.argv[1], "fake-serve"], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  }
   console.log("[]");
 }

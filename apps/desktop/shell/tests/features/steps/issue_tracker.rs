@@ -516,13 +516,15 @@ fn open_issue(world: &mut World, issue_number: i64) -> Outcome<ObjectId> {
     shown_named(world, "issueTrackerDetail")
 }
 
-/// The run row of the newest run, in the Proposals view.
+/// The run row of the newest run, in the Proposals view. A run the user has
+/// just asked for starts once the page's request arrives, so it is waited for.
 fn newest_run(world: &mut World) -> Outcome<(String, ObjectId)> {
-    let Some(id) = state(&mut world.mc)
-        .runs
-        .first()
-        .map(|run| text(&run["id"]))
-    else {
+    let newest = |w: &World| {
+        let run = w.mc.peek::<FakeTracker>()?.runs.first()?;
+        Some(text(&run["id"]))
+    };
+    world.wait_for_with(|w| newest(w).is_some(), |_| "a triage run".to_owned())?;
+    let Some(id) = newest(world) else {
         fail!("no triage run")
     };
     open_view(world, "proposals")?;

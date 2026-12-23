@@ -6,7 +6,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   alias Exqlite.Sqlite3
   alias HalC2.Paths
-  alias HalC2.Test.{Launch, Mc, Storage, WsClient}
+  alias HalC2.Test.{Launch, Mc, SingleFile, Storage, WsClient}
   alias HalC2.Test.Mc.World
 
   # Boot configuration is read the way an MC boots: `config/config.exs` for the
@@ -46,7 +46,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "it says how to pair a client, since that token is not a pairing code", context do
-    assert context.pairing_hint =~ "mise run mc:pair"
+    line = HalC2.Pair.command_line(Application.get_env(:hal_c2, :home))
+    assert context.pairing_hint =~ "run `#{line}`"
     assert context.pairing_hint =~ "not a pairing code"
     context
   end
@@ -278,7 +279,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "its pairing links use that address", context do
-    [link, _expires] = World.mix_output(Mix.Tasks.HalC2.Pair, :run, [[]])
+    [link] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
     base = "http://#{context.lan_host}:#{context.mc.port}/pair#token="
     assert String.starts_with?(link, base), link
 
@@ -484,7 +485,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
     unset =
       for name <- ~w(NOTIFY_SOCKET HAL_C2_SERVICE HAL_C2_WAIT_FOR_HOME HAL_C2_BOOTSTRAP_STDIN
-                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT),
+                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT MISE_TASK_NAME),
           do: {name, nil}
 
     env = [{"HOME", user} | xdg] ++ unset
@@ -2029,13 +2030,18 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # `HAL_C2_HOME` and `HAL_C2_MC_HOME` (config/runtime.exs), for a user whose home is
   # "/home/someone-else" so the test's own home plays no part.
   step "the MC reads it", context do
-    home = "/home/someone-else"
+    if context[:written] do
+      home = "/home/someone-else"
 
-    read =
-      for spec <- [{:root, context.written}, {:mc, context.written}],
-          do: Paths.mc_dirs(spec, %{}, home, :unix).data
+      read =
+        for spec <- [{:root, context.written}, {:mc, context.written}],
+            do: Paths.mc_dirs(spec, %{}, home, :unix).data
 
-    Map.merge(context, %{read: read, reading_home: home})
+      Map.merge(context, %{read: read, reading_home: home})
+    else
+      # The pull request scenarios share this wording for a read several clients wait on.
+      HalC2.Steps.SourceControl.PullRequestReads.read_for_all(context)
+    end
   end
 
   step "the folder is the user's home folder followed by {string}", %{args: [rest]} = context do
@@ -2216,7 +2222,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
         Mc.run_task(Mix.Tasks.HalC2.Pair, args)
       end)
 
-    assert [link, "Expires " <> _] = lines
+    assert [link] = lines
     assert link =~ ~r{^http://127\.0\.0\.1:49997/pair#token=\S+$}
     kill_holder(context.holder)
     context
@@ -2570,71 +2576,27 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   defp clear_home_env, do: for(name <- @home_env, do: World.put_os_env(name, nil))
 
-  # A release root as `mix release` lays one out, for `version` on ERTS 17.0.5. Its
-  # bin/hal-c2-service stands in for the wrapper and logs which version it would start
-  # (from start_erl.data, as bin/hal_c2 reads it) and its arguments to `starts.log` in
-  # the scenario's home.
-  defp fake_release(context, version) do
-    root = Mc.tmp_dir(context.mc, "rel")
-
-    for dir <- ["bin", "lib/hal_c2-#{version}/ebin", "releases/#{version}", "erts-17.0.5/bin"],
-        do: File.mkdir_p!(Path.join(root, dir))
-
-    File.write!(Path.join(root, "releases/start_erl.data"), "17.0.5 #{version}\n")
-
-    File.write!(
-      Path.join([root, "releases", version, "upgrade.json"]),
-      JSON.encode!(Mc.manifest(version))
-    )
-
-    File.cp!(
-      Path.join(project_dir(), "rel/overlays/bin/hal-c2-data-dir"),
-      Path.join(root, "bin/hal-c2-data-dir")
-    )
-
-    wrapper = Path.join(root, "bin/hal-c2-service")
-
-    File.write!(wrapper, """
-    #!/bin/sh
-    here="$(cd "$(dirname "$0")" && pwd)"
-    echo "$(cut -d' ' -f2 "$here/../releases/start_erl.data") $*" >> #{sh(starts_log(context))}
-    """)
-
-    File.chmod!(wrapper, 0o755)
-    root
-  end
+  defp fake_release(context, version),
+    do: SingleFile.release(Mc.tmp_dir(context.mc, "rel"), version, starts_log(context))
 
   defp starts_log(context), do: Path.join(context.mc.home, "starts.log")
+  defp starts(context), do: context |> starts_log() |> SingleFile.runs()
 
-  defp starts(context),
-    do:
-      context
-      |> starts_log()
-      |> File.read!()
-      |> String.split("\n", trim: true)
-      |> Enum.map(&String.trim/1)
-
-  # The single-file MC built from a fake release of `version`, and the MC home it
-  # runs in (HAL_C2_MC_HOME).
+  # The single-file MC of `version`, and the MC home it runs in (HAL_C2_MC_HOME).
   defp single_file(context, version) do
-    out = Mc.tmp_dir(context.mc, "out")
-    bundle = Mix.Tasks.HalC2.Bundle.bundle(out, fake_release(context, version))
     home = context[:single_home] || Mc.tmp_dir(context.mc, "mc-home")
+    log = starts_log(context)
 
     %{
-      single: String.replace_suffix(bundle, ".tar.gz", ""),
+      single: SingleFile.build(Mc.tmp_dir(context.mc, "single"), version, log),
       single_home: home,
-      release_root: Path.join([home, "data", "release"]),
-      starts: starts_log(context)
+      release_root: SingleFile.root(home),
+      starts: log
     }
   end
 
   defp run_single(context, single, args) do
-    env =
-      [{"HAL_C2_MC_HOME", context.single_home}] ++
-        for(name <- @home_env -- ["HAL_C2_MC_HOME"], do: {name, nil})
-
-    {out, status} = System.cmd(single, args, env: env, stderr_to_stdout: true)
+    {out, status} = SingleFile.run(single, context.single_home, args)
     assert status == 0, out
     context
   end

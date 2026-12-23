@@ -19,6 +19,8 @@ Loader {
         switch (brick) {
         case "GeneralSettings":
             return generalSettings;
+        case "SnoozeOptionsSettings":
+            return snoozeOptionsSettings;
         case "DiagnosticsSettings":
             return diagnosticsSettings;
         case "OpenSourceLicenses":
@@ -75,6 +77,7 @@ Loader {
     onLoaded: item.radius = Qt.binding(() => host.radius)
 
     Component { id: generalSettings; GeneralSettings {} }
+    Component { id: snoozeOptionsSettings; SnoozeOptionsSettings {} }
     Component { id: diagnosticsSettings; DiagnosticsSettings {} }
     Component { id: openSourceLicenses; OpenSourceLicenses {} }
     Component { id: appearanceSettings; AppearanceSettings {} }

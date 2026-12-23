@@ -73,6 +73,10 @@ export interface EnvThread {
   /** Set while the user has turned automatic settlement off for the thread. */
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
+  /** Why a starting session has not started work yet. */
+  startingAs?: "preparing" | "queued" | "starting";
+  /** Why the latest run failed. */
+  lastErrorClass?: "usage_limit";
   latestUserMessageAt: string | null;
   /** The last message the user typed, which the MC reports apart from wakes and agents' own. */
   latestUserAuthoredMessageAt?: string | null;

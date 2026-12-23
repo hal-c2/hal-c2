@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 
 // The right panel's Pull request review tab: one linked pull request from a
 // PullRequestReview (Panel.review), in three parts: its description and
@@ -20,6 +21,8 @@ Rectangle {
     property string section: "overview"
 
     readonly property var detail: source?.detail ?? ({})
+    // `#12`, or a GitLab merge request's `!12`.
+    readonly property string reference: LinkNames.sigil(detail.url || source?.url) + (source?.number ?? 0)
     readonly property var threads: source?.threads ?? null
     readonly property bool online: source !== null && source.online
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
@@ -96,7 +99,7 @@ Rectangle {
                     objectName: "reviewTitle"
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: root.detail.title ?? qsTr("Pull request #%1").arg(root.source?.number ?? 0)
+                    text: root.detail.title ?? qsTr("Pull request %1").arg(root.reference)
                     elide: Text.ElideRight
                     color: root.foreground
                     font.pixelSize: Theme.type.body.size
@@ -105,7 +108,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: ["#" + (root.source?.number ?? 0), root.detail.stateLabel ?? "", root.detail.author ?? "", root.detail.branches ?? ""].filter(part => part.length > 0).join(" · ")
+                    text: [root.reference, root.detail.stateLabel ?? "", root.detail.author ?? "", root.detail.branches ?? ""].filter(part => part.length > 0).join(" · ")
                     elide: Text.ElideRight
                     color: root.muted
                     font.pixelSize: Theme.type.caption.size

@@ -116,6 +116,7 @@ static ROWS: &[Row] = rows![
     "idleCompaction", false, "onReturn";
     "enableProviderUpdateChecks", false, true;
     "continueThreadsAfterServerUpdate", false, false;
+    "keepAwakeWhileAgentsWork", false, true;
     "newWorktreesStartFromOrigin", false, true;
     "addProjectBaseDirectory", false, "";
     "webhookBaseUrl", false, "";
