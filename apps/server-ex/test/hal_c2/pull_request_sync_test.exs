@@ -1392,6 +1392,66 @@ defmodule HalC2.PullRequestSyncTest do
              pull_requests(id)
   end
 
+  # GitHub answers "unknown" while it works mergeability out again (upstream #22022).
+  test "an unchanged pull request keeps its mergeability while GitHub works it out again",
+       %{dir: dir} do
+    id = thread!("t-mergeability")
+    {:ok, _} = link(id, 5, "manual")
+    rules!(dir, [stack_rule(404)])
+
+    summary = %{
+      "number" => 5,
+      "title" => "PR 5",
+      "url" => "#{@url}5",
+      "state" => "open",
+      "isDraft" => false,
+      "headBranch" => "feature",
+      "baseBranch" => "main",
+      "updatedAt" => "2026-03-01T00:00:00Z",
+      "headSha" => "h1",
+      "checksState" => "passing",
+      "mergeability" => "conflicting"
+    }
+
+    {:ok, answers} = Agent.start_link(fn -> summary end)
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      Map.new(refs, &{&1, Agent.get(answers, fn summary -> summary end)})
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    start_supervised!({Sync, interval: nil})
+
+    says = fn changes ->
+      Agent.update(answers, &Map.merge(&1, changes))
+      :ok = Sync.sweep()
+      [%{"snapshot" => snapshot}] = pull_requests(id)
+      # The next sweep compares with what the sidebar row holds.
+      seen = Map.take(snapshot, ~w(headSha updatedAt mergeability))
+
+      await_row(id, fn row ->
+        match?([%{"snapshot" => %{}}], row["pullRequests"]) and
+          Map.take(hd(row["pullRequests"])["snapshot"], Map.keys(seen)) == seen
+      end)
+
+      snapshot["mergeability"]
+    end
+
+    # The sweep reads the links the sidebar rows hold.
+    await_row(id, &match?([_], &1["pullRequests"]))
+    assert says.(%{}) == "conflicting"
+    before = HalC2.Streams.sequence(id)
+    assert says.(%{"mergeability" => "unknown"}) == "conflicting"
+    assert says.(%{"mergeability" => "conflicting"}) == "conflicting"
+    assert HalC2.Streams.sequence(id) == before
+
+    # What it says of another head, or once the pull request changed, is news.
+    assert says.(%{"mergeability" => "unknown", "headSha" => "h2"}) == "unknown"
+    assert says.(%{"mergeability" => "mergeable"}) == "mergeable"
+    later = %{"mergeability" => "unknown", "updatedAt" => "2026-03-02T00:00:00Z"}
+    assert says.(later) == "unknown"
+  end
+
   test "a merged pull request settles its thread", %{dir: dir} do
     id = thread!("t-merged")
     {:ok, _} = link(id, 5, "manual")

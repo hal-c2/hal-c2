@@ -867,6 +867,8 @@ defmodule HalC2.StreamsColdTest do
     @tag capture_log: true
     test "shell projection write skips cleanly without crashing Store or Streams.Server when locked",
          %{path: path} do
+      start_supervised!(HalC2.Shell)
+
       {:ok, _} =
         Streams.commit("th", :thread, [
           {"thread", "th", %{"s" => %{"id" => "th", "title" => "hello", "projectId" => "p1"}}}
@@ -883,6 +885,10 @@ defmodule HalC2.StreamsColdTest do
           assert Process.whereis(Store) == store
           assert Process.alive?(server)
           assert Streams.ensure("th") == server
+
+          # The sidebar has the row all the same; only its stored copy waits.
+          Streams.remake_shell("th")
+          assert {"thread", %{"title" => "hello"}} = HalC2.Shell.row(node(), "th")
         end)
 
       assert log =~ "skipped shell row"

@@ -1536,9 +1536,10 @@ defmodule HalC2.Mcp.Tools do
 
         send = fn -> orchestration(Orchestration.dispatch_once(command)) end
 
-        # A send that starts a finished subagent's turn is a follow-up task of its own.
+        # A send that starts a finished subagent's turn, now or behind one the user
+        # started, is a follow-up task of its own.
         {sent, task_id} =
-          if active == nil,
+          if active == nil or mode["type"] == "queue_after_active",
             do:
               HalC2.Orchestration.Delegation.follow_up(
                 sender,

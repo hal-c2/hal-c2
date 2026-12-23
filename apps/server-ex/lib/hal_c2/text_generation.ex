@@ -682,15 +682,15 @@ defmodule HalC2.TextGeneration do
       output_path = Path.join(dir, "output.json")
       File.write!(schema_path, JSON.encode!(schema))
 
-      # The instance's config overrides apply to the Codex that writes text too.
+      # The instance's config overrides, provider and profile apply to the Codex that
+      # writes text too, but for the MCP servers they define: it runs with none.
       launch =
         case HalC2.Codex.Provider.launch_args(selection["instanceId"]) do
-          {:ok, args} -> HalC2.Codex.Provider.exec_args(args)
+          {:ok, args} -> args |> HalC2.Codex.Provider.exec_args() |> without_mcp_overrides()
           {:error, _} -> []
         end
 
-      with {:ok, isolation, env, launch} <-
-             codex_isolation(selection["instanceId"], launch, cwd, dir) do
+      with {:ok, isolation, env} <- codex_isolation(selection["instanceId"], launch, cwd, dir) do
         args =
           ["exec"] ++
             launch ++
@@ -745,13 +745,16 @@ defmodule HalC2.TextGeneration do
   # What keeps the user's tools out of a Codex that only writes text: each MCP server its
   # configuration enables is switched off, and plugins and apps are disabled. The servers
   # come from `codex mcp list`. When it cannot answer, the run gets a scratch Codex home
-  # with the account's login and no configuration, and the launch arguments lose their
-  # `mcp_servers` overrides, so no MCP server is enabled at all.
-  # Returns `{:ok, args, env, launch}`, the run using the returned `launch`; the scratch
-  # home is made inside `dir`, so it goes with the run's folder, also when the caller is
-  # killed. `{:error, message}` when the account's login cannot reach that home.
+  # with the account's login and no configuration, so no MCP server is enabled at all.
+  # `launch` holds no `mcp_servers` override (`without_mcp_overrides/1`).
+  # Returns `{:ok, args, env}`; the scratch home is made inside `dir`, so it goes with the
+  # run's folder, also when the caller is killed. `{:error, message}` when the account's
+  # login cannot reach that home.
   defp codex_isolation(instance, launch, cwd, dir) do
-    list = [codex_command(instance) | launch] ++ ["mcp", "list", "--json"]
+    # `codex mcp` refuses `--strict-config`.
+    list =
+      [codex_command(instance) | Enum.reject(launch, &(&1 == "--strict-config"))] ++
+        ["mcp", "list", "--json"]
 
     # The listing runs in the environment `codex exec` will, so it names the servers of the
     # home the run loads, not the MC's own.
@@ -763,22 +766,29 @@ defmodule HalC2.TextGeneration do
          ],
          {:ok, out} <- run_cli(list, cwd, "", cli),
          {:ok, entries} when is_list(entries) <- JSON.decode(out) do
-      servers =
-        for %{"name" => name} when is_binary(name) <- entries,
-            do: ["--config", "mcp_servers.#{toml_key(name)}.enabled=false"]
-
-      {:ok, List.flatten(servers) ++ ~w(--disable plugins --disable apps), [], launch}
+      servers = for %{"name" => name} when is_binary(name) <- entries, do: name
+      {:ok, mcp_servers_off(servers) ++ ~w(--disable plugins --disable apps), []}
     else
       _ ->
-        with {:ok, home} <- bare_codex_home(instance, dir) do
-          {:ok, ~w(--disable plugins --disable apps), [{"CODEX_HOME", home}],
-           without_mcp_overrides(launch)}
-        end
+        with {:ok, home} <- bare_codex_home(instance, dir),
+             do: {:ok, ~w(--disable plugins --disable apps), [{"CODEX_HOME", home}]}
     end
   end
 
-  # The launch arguments without the `--config mcp_servers...` overrides: a server the
-  # instance defines there would reach `codex exec` even from a home with no configuration.
+  # Codex splits an override at its first `=` and its key at every dot, quoted or not, so
+  # a name holding either is switched off in a table. The table goes first: a later one
+  # replaces what the overrides before it set.
+  defp mcp_servers_off(names) do
+    {quoted, plain} = Enum.split_with(names, &String.contains?(&1, [".", "="]))
+    table = Enum.map_join(quoted, ",", &"#{JSON.encode!(&1)}={enabled=false}")
+
+    if(quoted == [], do: [], else: ["--config", "mcp_servers={#{table}}"]) ++
+      Enum.flat_map(plain, &["--config", "mcp_servers.#{&1}.enabled=false"])
+  end
+
+  # The launch arguments without the `--config mcp_servers...` overrides. A server they
+  # define would reach `codex exec` even from a home with no configuration, and Codex
+  # refuses to start on one that an override switches off but no longer describes.
   defp without_mcp_overrides([flag, value | rest]) when flag in ~w(--config -c) do
     if mcp_override?(value),
       do: without_mcp_overrides(rest),
@@ -863,9 +873,6 @@ defmodule HalC2.TextGeneration do
            "a file-based login (auth.json); an account on the OS credential store cannot be used."}
     end
   end
-
-  defp toml_key(name),
-    do: if(name =~ ~r/\A[A-Za-z0-9_-]+\z/, do: name, else: JSON.encode!(name))
 
   # The model Codex is run with, resolved against the list its last check read
   # (nil when none was read: the name stands). A listed name stands; a family

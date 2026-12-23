@@ -145,6 +145,38 @@ defmodule HalC2.ThreadMoveTest do
       Map.has_key?(HalC2.StreamState.get(state, "message"), "message:delegate-result:task")
   end
 
+  # A device stays on its machine, so a thread that left must not keep it from the others.
+  test "a thread that moves away releases its devices, and only its own", %{context: context} do
+    {_context, id, mover} = hold_move(context, :sending, ["desktop"], fn _id -> :ok end)
+    Mc.ensure(HalC2.WorkspaceLease)
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.Devices)
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "enableDeviceSupport", true), version)
+    # Subscribing after the settings were sent also waits for them to be read.
+    {:ok, _} = HalC2.Devices.subscribe(self())
+
+    for thread <- [id, "stays"] do
+      {:ok, _} =
+        GenServer.call(
+          HalC2.Devices,
+          {:open,
+           %{
+             "threadId" => thread,
+             "hostId" => "local",
+             "deviceId" => "phone-" <> thread,
+             "platform" => "android",
+             "openedAt" => Entities.now()
+           }}
+        )
+    end
+
+    send(mover, :release)
+    assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
+
+    assert_receive {:hal_c2_devices, _, %{"sessions" => [%{"threadId" => "stays"}]}}, 5_000
+  end
+
   # A rename while the thread was moving used to be taken, and lost on the destination.
   test "a moving thread refuses to be renamed", %{context: context} do
     {context, id, mover} = hold_move(context)

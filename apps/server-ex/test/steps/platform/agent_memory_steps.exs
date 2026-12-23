@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.Platform.AgentMemory do
   @moduledoc """
   Steps for the agents' memory, CPU and cgroup scenarios in
-  `features/mc/platform/host-integration.feature`: each agent and terminal runs in a scope
+  `features/mc/platform/host-integration.feature`, and the service's in
+  `features/settings/background-service.feature`: each agent and terminal runs in a scope
   of its own in an agents slice held below the machine (`HalC2.Subprocess.Scopes`). The user
   manager is `HalC2.Test.FakeSystemd`, whose `oom_kill/1` plays the kernel's out-of-memory
   kill of a scope; nothing here makes real units or real memory pressure.
@@ -12,7 +13,7 @@ defmodule HalC2.Steps.Platform.AgentMemory do
 
   alias HalC2.Subprocess
   alias HalC2.Subprocess.{Orphans, Scopes}
-  alias HalC2.Test.{FakeSystemd, Mc, Storage}
+  alias HalC2.Test.{FakeSystemd, Mc, Storage, SystemdUnit}
   alias HalC2.Test.Mc.{Terminal, World}
 
   @oom "Killed: out of memory."
@@ -126,6 +127,36 @@ defmodule HalC2.Steps.Platform.AgentMemory do
     assert {:ok, %{"unitPath" => unit}} = HalC2.Service.install()
     assert [low] = Regex.run(~r/^MemoryLow=(\d+)M$/m, File.read!(unit), capture: :all_but_first)
     assert String.to_integer(low) > 0
+    context
+  end
+
+  # --- the background service (features/settings/background-service.feature) -------------
+
+  step "the background service is running a provider's agent process", context do
+    context = Storage.service(context, "install")
+
+    context
+    |> install_fake_systemd()
+    |> World.create_project("Demo")
+    |> World.fake_providers()
+    |> start_agents("claudeAgent", ["Work"])
+  end
+
+  step "the system kills that agent process for using too much memory", context do
+    :ok = FakeSystemd.oom_kill(context.agents["Work"].scope)
+    World.await_runs(context, "Work", ["failed"])
+    assert failure(World.latest_run(context, "Work")) == @oom
+    context
+  end
+
+  # An agent without a scope of its own runs in the service's, which systemd would stop
+  # for the kill by default. The MC answers and starts the thread's next agent.
+  step "the service and the MC keep running", context do
+    unit = File.read!(Storage.unit_path(context, :systemd, "hal-c2.service"))
+    assert SystemdUnit.values(unit, "OOMPolicy") == ["continue"]
+    context = World.dispatch_message(context, "Work", "wait")
+    assert {:ok, _} = context.reply
+    World.await_running(context, "Work")
     context
   end
 

@@ -13,9 +13,17 @@ session or catalog state.
 
 ## Process and account isolation
 
-Each OpenCode agent process runs the [HTTP server](../../apps/server-ex/lib/hal_c2/acp/opencode.ex)
+Each OpenCode 1 agent process runs the [HTTP server](../../apps/server-ex/lib/hal_c2/acp/opencode.ex)
 `opencode acp --port` offers, on loopback with a password made for that process, for the calls ACP
 lacks (forking a session at a user message, reading its messages). Nothing else shares that server.
+
+OpenCode 2 has no such server and exits when it is asked for one. The version the MC last saw is a
+hint, never the answer: the program may never have been checked, may have been updated since, or
+may be a wrapper. So a program not known to be version 2 is asked for the server, and one that
+dies of it starts again without. Code that needs the server must do without it. OpenCode 2 also
+tells no client its message ids before a replay, and its `session/fork` copies a whole session. The
+MC therefore forks natively only from the latest turn, and otherwise hands a new session the
+thread's history rather than guess at a cut.
 
 Pi runs the user's own `pi` install in RPC mode and owns native extension, package, and project
 trust discovery. HAL-C2 adds only its MCP bridge extension, so a Pi session behaves as it does in

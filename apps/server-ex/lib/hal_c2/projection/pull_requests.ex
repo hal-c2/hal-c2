@@ -6,7 +6,7 @@ defmodule HalC2.Projection.PullRequests do
   one-element link list. An explicit `pullRequests` array, even an empty one, wins.
   """
 
-  import HalC2.Projection.JS, only: [get: 2, json: 1, trim: 1]
+  import HalC2.Projection.JS, only: [epoch_ms: 1, get: 2, json: 1, trim: 1]
 
   require Logger
 
@@ -202,6 +202,68 @@ defmodule HalC2.Projection.PullRequests do
       _ -> false
     end
   end
+
+  @doc """
+  Whether `link`'s open pull request has checks still to finish: some run
+  (`checks_running?/1`), or the agent pushed (`pushedAt`) and no read has begun since,
+  so what the link shows may be the commit before (upstream #33214). One never read, that
+  its host refuses, or whose commits never had a check, is not known to have any.
+  """
+  @spec checks_awaited?(map) :: boolean
+  def checks_awaited?(%{"snapshot" => %{"state" => "open"} = snapshot} = link),
+    do:
+      link["accessRefused"] == nil and
+        ((is_binary(link["pushedAt"]) and checked?(snapshot)) or checks_running?(snapshot))
+
+  def checks_awaited?(_link), do: false
+
+  defp checked?(snapshot),
+    do:
+      is_binary(snapshot["checksState"]) or is_binary(snapshot["checksSeenHead"]) or
+        snapshot["checksDue"] == true
+
+  # `checksState` alone cannot say: "failing" hides the checks still running, and
+  # "pending" counts one that waits on a person's approval. A read that knows better
+  # says so (`with_running/2`). A new commit whose checks are not listed yet has them
+  # coming when the one before had some (`checksDue`).
+  defp checks_running?(%{"checksRunning" => running}) when is_boolean(running), do: running
+
+  defp checks_running?(snapshot),
+    do: snapshot["checksState"] == "pending" or snapshot["checksDue"] == true
+
+  @doc """
+  `summary`, a host's read of a pull request, with `checksRunning` where its
+  `checksState` misses it, by `statuses`, the `PullRequestCheckStatus` of every check:
+  true while one runs beside a failed one, false when all that is left waits for a
+  person's approval.
+  """
+  @spec with_running(map, [String.t()]) :: map
+  def with_running(summary, statuses) do
+    cond do
+      "pending" in statuses and summary["checksState"] != "pending" ->
+        Map.put(summary, "checksRunning", true)
+
+      summary["checksState"] == "pending" and "action-required" in statuses and
+          "pending" not in statuses ->
+        Map.put(summary, "checksRunning", false)
+
+      true ->
+        summary
+    end
+  end
+
+  # A read begun sooner than this after a push may not show it yet.
+  @push_lag_ms 10_000
+
+  @doc """
+  Whether a read of the host that began at `read_at` (ms) shows what the agent pushed to
+  `link` (`pushedAt`), so the mark is over; false for a link without one.
+  """
+  @spec push_read?(map, integer | nil) :: boolean
+  def push_read?(%{"pushedAt" => at}, read_at) when is_binary(at) and is_integer(read_at),
+    do: read_at - (epoch_ms(at) || 0) >= @push_lag_ms
+
+  def push_read?(_link, _read_at), do: false
 
   # ISO timestamps sort as strings; the later of when it was linked and when it finished.
   defp recency(link) do

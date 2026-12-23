@@ -33,6 +33,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
 #   https://github.com/hal-c2/hal-c2/issues/1687 (the reviews list leaves out findings; the page reads the open review's)
+#   https://github.com/hal-c2/hal-c2/issues/3722 (the reviews page on a phone or in a narrow window)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
@@ -1913,6 +1914,15 @@ Feature: Agent code review
       When the user opens the review of #13 on the "Reviews" page
       And the user asks to review it now
       Then the MC is asked to review #13 now, and it is listed as running
+
+    # The page's QML tests cover this (tst_ReviewsNarrow); the feature runners have no step
+    # that narrows a plugin's page.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: In a narrow window the reviews page shows the findings under the list
+      Given a narrow window
+      And the review of #13 is waiting to be published
+      When the user opens the review of #13 on the "Reviews" page
+      Then its findings are shown under the list of reviews
 
     @desktop @mobile @tui
     Scenario: The reviews page finds a pull request by its number, title or branch

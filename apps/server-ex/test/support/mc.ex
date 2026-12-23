@@ -3859,8 +3859,8 @@ defmodule HalC2.Test.Mc.World do
   and Grok, OpenCode, Cursor and Pi on `fake_acp.py`. Each fake appends what it is
   sent to its log (`provider_log/2`). Starts the registries and the supervisor provider
   sessions run under, and the settings. `:claude_layout` / `:codex_layout` put the
-  executable where an installer would (`:native` for Claude's own, `:npm`), else a
-  plain `bin/`. Idempotent; everything is undone when the scenario ends.
+  executable where an installer would (`:native` for Claude's own, `:standalone` for
+  Codex's own, `:npm`), else a plain `bin/`. Idempotent; everything is undone when the scenario ends.
   """
   def fake_providers(context, opts \\ [])
   def fake_providers(%{fakes: %{}} = context, _opts), do: context
@@ -3971,6 +3971,9 @@ defmodule HalC2.Test.Mc.World do
         :npm ->
           Path.join([dir, "npm", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"])
 
+        :standalone ->
+          Path.join([dir, "codex-home", "packages", "standalone", "current", "bin", name])
+
         _ ->
           Path.join([dir, "bin", name])
       end
@@ -4002,7 +4005,7 @@ defmodule HalC2.Test.Mc.World do
 
         link(real, Path.join([prefix, "bin", name]))
 
-      :native ->
+      _own_installer ->
         link(real, Path.join([dir, "bin", name]))
     end
   end
@@ -4032,6 +4035,7 @@ defmodule HalC2.Test.Mc.World do
           {HalC2.Claude.Provider, :health},
           {HalC2.ProviderUpdates, :claude_channel, "latest"},
           {HalC2.ProviderUpdates, :claude_channel, "stable"},
+          {HalC2.ProviderUpdates, :codex_channel, "latest"},
           {HalC2.ProviderUpdates, "codex"},
           {HalC2.ProviderUpdates, "claudeAgent"},
           # The update a scenario was offered, and how its last update went.

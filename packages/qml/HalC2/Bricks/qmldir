@@ -64,6 +64,7 @@ ShellPopover 1.0 ShellPopover.qml
 ShellPopoverSurface 1.0 ShellPopoverSurface.qml
 ShellScrim 1.0 ShellScrim.qml
 ShellScrollEdge 1.0 ShellScrollEdge.qml
+ShellTabEdges 1.0 ShellTabEdges.qml
 ShellToolTip 1.0 ShellToolTip.qml
 ShellEmptyState 1.0 ShellEmptyState.qml
 Sidebar 1.0 Sidebar.qml
