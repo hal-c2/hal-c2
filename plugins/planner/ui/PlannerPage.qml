@@ -872,7 +872,7 @@ Item {
                         id: planButtons
 
                         // The width of all of them on one line.
-                        readonly property real wanted: Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing)
+                        readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
                         Layout.fillWidth: parent.columns === 1
                         Layout.preferredWidth: wanted

@@ -216,5 +216,22 @@ Item {
             compare(find("codeReviewList").width, 380);
             compare(Math.round(find("codeReviewDetail").mapToItem(loader.item, 0, 0).x), 381);
         }
+
+        // At most text sizes a control's width has a fraction. The controls still get
+        // room for all of them: the last one does not fall to a second row.
+        function test_the_controls_of_a_wide_page_stay_on_one_row_at_every_text_size() {
+            openPage({
+                width: 1900,
+                scale: 1
+            }, [test.waiting]);
+            const wrapped = [];
+            for (let step = 0; step < 60; step++) {
+                Theme.fontScale = 1 + step * 0.0113;
+                wait(1);
+                if (find("codeReviewRefresh").y !== 0)
+                    wrapped.push(Theme.fontScale.toFixed(4));
+            }
+            compare(wrapped.join(", "), "");
+        }
     }
 }
