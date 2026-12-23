@@ -149,12 +149,19 @@ defmodule HalC2.CheckpointPropTest do
   # checkpoint, and its guard removes the private index. The held git leaves a
   # temporary pack where git writes its own (upstream #23715); the guard removes it
   # with every object the capture wrote, so the repository's store gains nothing it
-  # cannot reach. One with fewer steps than the stop captures the workspace.
+  # cannot reach. One with fewer steps than the stop captures the workspace. So does one
+  # that ends a turn which merged a branch, working out in the same index what the
+  # turn's diff starts from (`HalC2.Checkpoint.TurnStart`). While the git is held, an MC
+  # that just started its sweep takes nothing of the capture's.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "a capture stopped at any step leaves no private index behind",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, stop_at] <- [snapshot(), integer(1, 7)] do
-      stopped(:capture, first, nil, stop_at)
+    forall [operation, first, stop_at] <-
+             oneof([
+               [exactly(:capture), snapshot(), integer(1, 7)],
+               [exactly(:turn), snapshot(), integer(1, 16)]
+             ]) do
+      stopped(operation, first, nil, stop_at)
     end
   end
 
@@ -164,7 +171,8 @@ defmodule HalC2.CheckpointPropTest do
   # The private index each operation stages into, and the receipt its guard sends.
   @held %{
     restore: {"hal-c2-restore-index-", :restore_stopped},
-    capture: {"hal-c2-checkpoint-index-", :capture_stopped}
+    capture: {"hal-c2-checkpoint-index-", :capture_stopped},
+    turn: {"hal-c2-checkpoint-index-", :capture_stopped}
   }
 
   defp stopped(operation, first, second, stop_at) do
@@ -179,6 +187,7 @@ defmodule HalC2.CheckpointPropTest do
       write_snapshot(dir, %{"README.md" => "readme\n"})
       git!(dir, ~w(add README.md))
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      if operation == :turn, do: merge_in_turn(dir)
       File.write!(Path.join(dir, "staged.txt"), "staged\n")
       git!(dir, ~w(add staged.txt))
 
@@ -206,9 +215,9 @@ defmodule HalC2.CheckpointPropTest do
       # A held capture's git that writes objects leaves a temporary pack in the object
       # directory it was given.
       leave_pack =
-        if operation == :capture,
+        if operation != :restore,
           do:
-            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*) ] <>
+            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*|*" mktree "*) ] <>
               ~s[p="$(#{real_git} rev-parse --path-format=absolute --git-path objects)/pack"; ] <>
               ~s[mkdir -p "$p"; : > "$p/tmp_pack_held";; esac],
           else: ":"
@@ -236,6 +245,8 @@ defmodule HalC2.CheckpointPropTest do
           self()
         )
 
+      swept = [:hal_c2, :checkpoint, :swept]
+      :ok = :telemetry.attach({handler, :swept}, swept, &__MODULE__.relay_swept/4, self())
       test = self()
 
       worker =
@@ -244,6 +255,7 @@ defmodule HalC2.CheckpointPropTest do
             case operation do
               :restore -> Checkpoint.restore(dir, "refs/hal-c2/test/first")
               :capture -> Checkpoint.capture(dir, "refs/hal-c2/test/first")
+              :turn -> end_turn(dir)
             end
 
           send(test, {:finished, result})
@@ -256,13 +268,17 @@ defmodule HalC2.CheckpointPropTest do
       completed =
         receive do
           {^port, {:data, _}} ->
+            in_use = Path.wildcard(Path.join(dir, ".git/#{prefix}*"))
+            HalC2.Prop.start_services([{IndexFiles, stale_s: 0}])
+            IndexFiles.sweep(Path.join(dir, ".git"))
+            spared = await_swept() == [] and Enum.all?(in_use, &File.exists?/1)
             Process.exit(worker, :kill)
 
             receive do
-              {:stopped, %{operation: ^operation, index: private} = stopped} ->
-                not File.exists?(private) and not File.exists?(private <> ".lock") and
+              {:stopped, %{index: private} = stopped} ->
+                spared and not File.exists?(private) and not File.exists?(private <> ".lock") and
                   (stopped[:objects] == nil or not File.exists?(stopped.objects)) and
-                  (operation == :restore or not published?(dir))
+                  (operation == :restore or not published?(operation, dir))
             after
               15_000 -> false
             end
@@ -287,7 +303,9 @@ defmodule HalC2.CheckpointPropTest do
         git!(dir, ~w(rev-parse HEAD)) == head_before and leftovers == [] and
         (operation == :restore or own_store?(dir))
     after
+      HalC2.Prop.stop_services()
       :telemetry.detach(handler)
+      :telemetry.detach({handler, :swept})
 
       if command,
         do: Application.put_env(:hal_c2, :git_command, command),
@@ -296,6 +314,25 @@ defmodule HalC2.CheckpointPropTest do
       File.rm_rf!(dir)
       File.rm_rf!(hold)
     end
+  end
+
+  # Starts a turn that merges a branch into `dir`, so its end asks git what that brought.
+  # What the turn then writes is its own, beside the branch's `brought.txt`.
+  defp merge_in_turn(dir) do
+    identify(dir)
+    git!(dir, ~w(checkout -q -b side))
+    write_text(dir, "brought.txt", "brought\n")
+    commit_all(dir)
+    git!(dir, ~w(checkout -q main))
+    scope = Checkpoint.scope_id("t")
+    %{"status" => "ready"} = Checkpoint.capture_run(dir, scope, 0, nil, "n", "t", nil)
+    git!(dir, ~w(merge -q side))
+  end
+
+  defp end_turn(dir) do
+    turn = Checkpoint.capture_run(dir, Checkpoint.scope_id("t"), 1, "run-1", "n", "t", nil)
+    shown = Enum.map(turn["files"], & &1["path"])
+    if turn["status"] == "ready" and "brought.txt" not in shown, do: :ok, else: turn
   end
 
   # The model of a sweep (hal-c2#3119): whether a private index goes, by who left it.
@@ -456,19 +493,20 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(fsck --connectivity-only --no-progress)) == ""
   end
 
-  defp published?(dir),
-    do:
-      match?(
-        {_, 0},
-        System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/first), cd: dir)
-      )
+  defp published?(operation, dir), do: Checkpoint.exists?(dir, captured_ref(operation))
+
+  defp captured_ref(:capture), do: "refs/hal-c2/test/first"
+  defp captured_ref(:turn), do: Checkpoint.ref(Checkpoint.scope_id("t"), 1)
 
   # A restore that ran to its end put `first` back; a capture recorded its files.
   defp finished?(:restore, dir, first), do: read_snapshot(dir) == first
 
-  defp finished?(:capture, dir, first) do
-    names = git!(dir, ~w(ls-tree -r --name-only refs/hal-c2/test/first))
-    String.split(names, "\n", trim: true) == Enum.sort(["staged.txt" | Map.keys(first)])
+  defp finished?(operation, dir, first) do
+    names = git!(dir, ["ls-tree", "-r", "--name-only", captured_ref(operation)])
+    brought = if operation == :turn, do: ["brought.txt"], else: []
+
+    String.split(names, "\n", trim: true) ==
+      Enum.sort(["staged.txt" | brought] ++ Map.keys(first))
   end
 
   # Each run writes a file of its own and ends as the MC ends it. A completed, stopped

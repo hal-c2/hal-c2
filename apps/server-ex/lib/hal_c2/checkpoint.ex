@@ -570,7 +570,9 @@ defmodule HalC2.Checkpoint do
 
   # Runs `fun`, a capture or restore (`operation`) staging into the private `index`
   # (and, for a capture, writing into the private object directory `objects`), and
-  # removes both when it ends. Its git runs with `stop_children: {__MODULE__, index}`.
+  # removes both when it ends. Its git runs with `stop_children: {__MODULE__, index}`,
+  # and none of it outlives `fun`: one given up on part way (`TurnStart`, out of time)
+  # is still stopping then, and would write the index again once it was removed.
   # A caller killed where it stands (a turn or effect stopped, the MC stopping) runs
   # no `after`: the guard watching it stops the git it left running, removes the index
   # and the objects (a pack git was part way through writing among them) and says so
@@ -591,6 +593,7 @@ defmodule HalC2.Checkpoint do
     try do
       fun.(guard)
     after
+      HalC2.Git.stop_children({__MODULE__, index})
       remove_index(index)
       remove_objects(objects)
       Process.exit(guard, :kill)
