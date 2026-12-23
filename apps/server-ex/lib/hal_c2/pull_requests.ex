@@ -1107,9 +1107,9 @@ defmodule HalC2.PullRequests do
   `pullRequests.preview`: the hover card of a pull request, from the host's narrow
   read. One read in the last 15 seconds answers it, a preview or one cut from a full
   details read (`HalC2.PullRequests.Held`); a details read still in flight is never
-  waited on. While the host's rate limit pauses reads (GitHub's, every call to it:
-  `HalC2.GitHub.Limits`), held previews are still answered and the rest refused until
-  it resets.
+  waited on. While the host's rate limit pauses reads (`HalC2.GitHub.Limits`,
+  `HalC2.SourceControl.Glab`), held previews are still answered and the rest refused
+  until it resets.
   """
   def preview(ref) do
     read(
@@ -1122,9 +1122,6 @@ defmodule HalC2.PullRequests do
           {:ok, preview} ->
             {:ok, preview}
 
-          {:paused, until} ->
-            paused(project, until)
-
           {:miss, token} ->
             read_at = now()
 
@@ -1135,8 +1132,11 @@ defmodule HalC2.PullRequests do
                 if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
                 {:ok, preview}
 
+              {:error, {:rate_limited, detail}} ->
+                refuse("preview", detail)
+
               error ->
-                limited(error, project)
+                error
             end
         end
       end,
@@ -1183,33 +1183,8 @@ defmodule HalC2.PullRequests do
   defp held_key(project, number),
     do: {lower(project.host), lower(project.repository), number, project.id}
 
-  # A host's rate limit pauses its previews until it resets: GitHub's every call, in
-  # `HalC2.GitHub.Limits`; another host's previews, in `Held`.
-  defp limited({:error, {:rate_limited, detail}}, %{kind: "github"}),
-    do: refuse("preview", detail)
-
-  defp limited(error, project) do
-    if rate_limited?(error),
-      do: paused(project, Held.rate_limited(lower(project.host), now())),
-      else: error
-  end
-
-  defp rate_limited?({:error, {_, detail}}) when is_binary(detail),
-    do: detail =~ ~r/HTTP 429|rate limit/i
-
-  defp rate_limited?(_), do: false
-
   defp lower(nil), do: ""
   defp lower(text), do: String.downcase(text)
-
-  defp paused(project, until) do
-    resets = DateTime.from_unix!(until, :millisecond) |> Calendar.strftime("%H:%M:%S UTC")
-
-    refuse(
-      "preview",
-      "#{project.host}'s rate limit was reached; previews are paused until it resets at #{resets}."
-    )
-  end
 
   # Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock.
   defp now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()

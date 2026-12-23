@@ -1656,6 +1656,7 @@ defmodule HalC2.Test.Mc.World do
     Mc.ensure(HalC2.PullRequests.Refreshes)
     Mc.ensure(HalC2.PullRequests.Held)
     Mc.ensure(HalC2.GitHub.Limits)
+    Mc.ensure(HalC2.SourceControl.HostGate)
     HalC2.PullRequests.invalidate(%{})
     %{bin: bin, rules: rules, log: log}
   end

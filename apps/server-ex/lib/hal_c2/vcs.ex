@@ -596,12 +596,12 @@ defmodule HalC2.Vcs do
     |> HalC2.PullRequests.Sync.seen()
   end
 
-  # A host is waited on ten seconds. One that does not answer in them, or a Forgejo list
-  # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
-  # change request last found for this head standing, as an unreachable GitHub does; an
-  # answer replaces it. A Forgejo list read stops half a second short with what it has,
-  # so that answer is in before the wait ends. A hand refresh asks Forgejo past a
-  # failure's wait.
+  # A host is waited on ten seconds. One that does not answer in them, or cannot say
+  # (`:unknown`: a Forgejo list that failed, is held after a failure or was cut short, or
+  # a GitLab host limiting requests), leaves the change request last found for this head
+  # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
+  # stops half a second short with what it has, so that answer is in before the wait
+  # ends. A hand refresh asks Forgejo past a failure's wait.
   defp other_host_change_request(cwd, url, branch, head, fresh?) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)

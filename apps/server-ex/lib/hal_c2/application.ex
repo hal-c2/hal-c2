@@ -151,7 +151,7 @@ defmodule HalC2.Application do
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
-      HalC2.SourceControl.BitbucketGate,
+      HalC2.SourceControl.HostGate,
       HalC2.PullRequests.Held,
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,

@@ -11,7 +11,7 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Http}
+  alias HalC2.SourceControl.{HostGate, Http}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -156,7 +156,7 @@ defmodule HalC2.SourceControl do
   detail}}` with `reason` `:rate_limited`, `:timeout` (no whole answer within 30
   seconds, or `:timeout` ms), `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a
   private repository this account may not read), `:not_found` or `:failed`. It waits
-  its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
+  its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest.
   """
@@ -167,7 +167,8 @@ defmodule HalC2.SourceControl do
     timeout = opts[:timeout] || bitbucket_timeout()
     kind = if opts[:user], do: :user, else: :background
 
-    BitbucketGate.run(
+    HostGate.run(
+      "bitbucket.org",
       kind,
       fn -> bitbucket_answer(Http.request(:get, url, headers, timeout: timeout), timeout) end,
       &bitbucket_now/0
