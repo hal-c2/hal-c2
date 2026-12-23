@@ -26,9 +26,10 @@ ShellWindow {
     readonly property int working: tally?.working ?? 0
     readonly property int needsYou: tally?.needsYou ?? 0
     readonly property int failed: tally?.failed ?? 0
-    // Where the cat takes you: the thread that has waited longest for you, or
-    // the one that failed first when none waits.
-    readonly property var next: tally?.needsYouNext ?? tally?.failedNext ?? null
+    // Where the cat takes you, among the threads its report counts: the one
+    // that has waited longest for you, or the one that failed first when none
+    // waits. Null when the only one it counts is open already.
+    readonly property var next: (needsYou > 0 ? tally?.needsYouNext : tally?.failedNext) ?? null
 
     // The sidebar's width is the one animated layout value; the title pill
     // above it follows so the two collapse as one piece.

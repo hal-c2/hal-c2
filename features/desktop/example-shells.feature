@@ -116,6 +116,16 @@ Feature: The example shells behave as the built-in one does
       When the user presses "Go to it"
       Then the thread that has waited longest opens and the drawer closes
 
+    @desktop @backlog-desktop
+    Scenario: The dashboard's cat offers no way to the thread that is open
+      Given the dashboard's drawer is open
+      And the open thread is the only one that needs the user
+      And another thread failed
+      Then the cat's card reads "1 agent needs you" with no button under it
+      When no thread needs the user any more
+      And the user presses "See what failed"
+      Then the failed thread opens and the drawer closes
+
   Rule: On macOS an example shell keeps the system's window buttons
 
     # The window's own traffic lights sit in the shell's top band; WindowControls draws none there.

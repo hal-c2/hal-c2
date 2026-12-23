@@ -3135,3 +3135,148 @@ fn the_folders_example_starts_where_the_projects_lie_side_by_side() {
     states.sort();
     assert_eq!(states, ["Needs answer", "Needs approval", "Working"]);
 }
+
+/// The MC says that `threads` of the [`busy_day`] have finished, and need
+/// nobody.
+fn finished(example: &mut Example, threads: &[&str]) {
+    use serde_json::json;
+    let day = busy_day(&example._home.path().join("Code"));
+    let rows: Vec<Json> = day["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| threads.contains(&row[1].as_str().unwrap()))
+        .map(|row| {
+            let mut fields = row[3].clone();
+            let thread = fields.as_object_mut().unwrap();
+            thread.remove("pendingRuntimeRequest");
+            thread.remove("activeRunId");
+            thread.insert("status".into(), json!("completed"));
+            thread.insert("latestRunCompletedAt".into(), json!(ago(1)));
+            json!([row[1], row[2], fields])
+        })
+        .collect();
+    assert_eq!(rows.len(), threads.len(), "the day has {threads:?}");
+    example.mc.as_ref().unwrap().frame(
+        &example.engine,
+        "shell",
+        "",
+        json!({"t": "shell.rows", "mc": "a", "epoch": "e", "rev": 2, "rows": rows}),
+    );
+    example.advance(1_000);
+}
+
+// The cat's report, its button's words and where the button goes are about
+// the same threads: with only the open thread waiting, there is nowhere to
+// go, though another failed.
+#[test]
+fn the_dashboard_cat_never_reports_one_thread_and_opens_another() {
+    let mut example = busy("dashboard", (1280.0, HEIGHT), false);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t4"}),
+    );
+    finished(&mut example, &["t5"]);
+    engine
+        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(3_000);
+    assert_eq!(open_key(&engine), "env-1:t4");
+    assert_eq!(tally(&engine, "needsYou"), 1);
+    assert_eq!(tally(&engine, "needsYouNext"), Json::Null);
+    assert_eq!(tally(&engine, "failedNext"), "env-1:t7");
+    let report = example.item("catReport");
+    let go = example.item("catGo");
+    assert_eq!(text(&engine, report, "text"), "1 agent needs you");
+    assert!(!example.shown(go), "the one that needs you is open already");
+
+    finished(&mut example, &["t4"]);
+    assert_eq!(text(&engine, report, "text"), "1 agent failed");
+    assert!(example.shown(go), "the failed thread is a press away");
+    assert_eq!(text(&engine, go, "text"), "See what failed");
+    example.click(go);
+    assert_eq!(open_key(&engine), "env-1:t7");
+}
+
+/// The rail's button the keyboard is on after each of `presses` of `key`.
+fn along_rail(example: &mut Example, key: i32, presses: usize) -> Vec<String> {
+    (0..presses)
+        .map(|_| {
+            example.window.key(&KeyEvent::press(key));
+            example.window.settle().unwrap();
+            match example.engine.read_by_name(example.root, "activeFocusItem") {
+                Value::Object(item) => text(&example.engine, item, "text"),
+                other => panic!("the keyboard is on no item: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// The keyboard on the dashboard rail's first button.
+fn on_rail(example: &Example) {
+    let engine = &example.engine;
+    // Only the rail's buttons wear a badge.
+    let first = find_where(engine, example.root, &|obj| {
+        engine.find_property(obj, "badge").is_some() && text(engine, obj, "text") == "Dashboard"
+    })
+    .expect("the rail starts with the dashboard's button");
+    call(engine, first, "forceActiveFocus", &[]);
+}
+
+#[test]
+fn the_arrow_keys_go_along_the_dashboard_rail() {
+    let mut example = busy("dashboard", (1280.0, HEIGHT), false);
+    on_rail(&example);
+    let down = along_rail(&mut example, qt::KEY_DOWN, 11);
+    let mut projects = down[1..4].to_vec();
+    projects.sort();
+    assert_eq!(down[0], "All projects");
+    assert_eq!(projects, ["garden-notes", "hal-c2", "weather-station"]);
+    assert_eq!(
+        down[4..],
+        [
+            "New thread",
+            "Pull requests",
+            "Usage",
+            "Command palette",
+            "Add project",
+            "Settings",
+            // The last one keeps the keyboard.
+            "Settings",
+        ]
+    );
+    // Back the way it came, and the first one keeps the keyboard.
+    let up = along_rail(&mut example, qt::KEY_UP, 11);
+    let mut back: Vec<String> = down[..9].iter().rev().cloned().collect();
+    back.extend(["Dashboard".to_owned(), "Dashboard".to_owned()]);
+    assert_eq!(up, back);
+
+    // With no project there is no thread to start: its button is passed over.
+    let mut empty = Example::install("dashboard", 1280.0);
+    on_rail(&empty);
+    assert_eq!(
+        along_rail(&mut empty, qt::KEY_DOWN, 2),
+        ["All projects", "Pull requests"]
+    );
+}
+
+#[test]
+fn the_terminal_prompt_is_red_for_a_failure_then_yellow_for_who_needs_you() {
+    let mut example = busy("terminal", (1280.0, HEIGHT), true);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let [red, yellow, green] = ["red", "yellow", "green"].map(|name| text(&engine, root, name));
+    assert!(
+        red != yellow && yellow != green && red != green,
+        "three colours: {red}, {yellow}, {green}"
+    );
+    let mark = example.item("promptMark");
+    // One failed and two need you: the failure comes first.
+    assert_eq!(text(&engine, mark, "color"), red);
+    finished(&mut example, &["t7"]);
+    assert_eq!(text(&engine, mark, "color"), yellow);
+    finished(&mut example, &["t4", "t5"]);
+    assert_eq!(text(&engine, mark, "color"), green);
+}
