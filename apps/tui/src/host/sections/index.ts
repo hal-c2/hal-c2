@@ -20,6 +20,7 @@ import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
 import { secretsSection } from "./secrets.ts";
 import { slackSection } from "./slack.ts";
+import { snoozeOptionsSection } from "./snoozeOptions.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 import { textGenerationSection } from "./textGeneration.ts";
 
@@ -77,6 +78,7 @@ export function registerSettingsSections(
   sections.register("idleCompaction", idleCompactionSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("snoozeOptions", snoozeOptionsSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);

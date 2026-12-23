@@ -246,7 +246,8 @@ defmodule HalC2.MuseRuntimePropTest do
       late: [],
       trusted: false,
       host_trusted: nil,
-      notices: []
+      notices: [],
+      died: []
     }
 
   def command(%{turn: turn, next: next}) do
@@ -457,8 +458,11 @@ defmodule HalC2.MuseRuntimePropTest do
 
   def next_state(%{turn: nil} = state, _result, {:call, _, :host_exit, _}), do: state
 
-  def next_state(state, _result, {:call, _, :host_exit, _}),
-    do: state |> quote_held() |> end_turn("failed")
+  # The run says how `muse serve` ended.
+  def next_state(state, _result, {:call, _, :host_exit, _}) do
+    died = if state.turn.kind == :dry, do: [], else: [state.turn.msg]
+    %{state | died: state.died ++ died} |> quote_held() |> end_turn("failed")
+  end
 
   defp quote_held(state) do
     case Map.get(state.turn, :held, []) do
@@ -504,7 +508,8 @@ defmodule HalC2.MuseRuntimePropTest do
       subs: model.subs,
       limited: model.quota,
       host_trusted: model.host_trusted,
-      notices: model.notices
+      notices: model.notices,
+      died: model.died
     }
 
     reply == :ok and projection == expected and counted -- model.late == []
@@ -863,6 +868,11 @@ defmodule HalC2.MuseRuntimePropTest do
         ),
       limited: HalC2.Projection.Shell.thread_shell(state)["lastErrorClass"] == "usage_limit",
       host_trusted: with(%{"argv" => argv} <- last_host(), do: "--trust-workspace" in argv),
+      died:
+        for(
+          %{"failure" => "Muse Code was terminated by SIGKILL. " <> _} = run <- runs(state),
+          do: run["userMessageId"]
+        ),
       # What each run's notice of steers Muse never read quotes.
       notices:
         for(

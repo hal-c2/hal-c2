@@ -68,6 +68,46 @@ defmodule HalC2.SettingsSharedTest do
              %{"keybindings" => %{"at" => 1, "by" => "b"}}
   end
 
+  # Review of hal-c2#3641: every client reads a held list as at least one option, so a
+  # member's list no client can read is not taken up, and a hand-edited one is not shared.
+  # An option kind a newer version adds, which this one doesn't know.
+  @unknown %{"kind" => "every", "weekday" => "friday", "time" => "17:00"}
+
+  test "snooze options no client can read are neither taken from a member nor shared" do
+    options = [%{"kind" => "after", "minutes" => 120}]
+    someday = %{"kind" => "at", "day" => "someday", "time" => "09:00"}
+
+    for bad <- [[], [someday], [@unknown, someday], "soon", %{"kind" => "after"}] do
+      assert Shared.sanitize(%{"snoozeOptions" => record(1, "b", bad)}) == %{}
+
+      held = %{"snoozeOptions" => record(1, "b", options)}
+      assert Shared.local(held, %{"snoozeOptions" => bad}, ["snoozeOptions"], 2, "a") == held
+    end
+
+    assert Shared.sanitize(%{"snoozeOptions" => record(1, "b", options)}) ==
+             %{"snoozeOptions" => record(1, "b", options)}
+
+    assert Shared.sanitize(%{"snoozeOptions" => %{"at" => 1, "by" => "b"}}) ==
+             %{"snoozeOptions" => %{"at" => 1, "by" => "b"}}
+  end
+
+  test "a member's snooze list with options this version doesn't know is taken up whole" do
+    known = %{"kind" => "after", "minutes" => 120}
+    nine = List.duplicate(%{"kind" => "after", "minutes" => 60}, 9)
+
+    for options <- [[@unknown, known], nine] do
+      theirs = %{"snoozeOptions" => record(2, "b", options)}
+      assert Shared.sanitize(theirs) == theirs
+      assert Shared.merge(%{"snoozeOptions" => record(1, "a", [known])}, theirs) == theirs
+
+      # This member shares it on whole, as it holds it.
+      held = %{"snoozeOptions" => record(1, "a", [known])}
+      ours = Shared.local(held, %{"snoozeOptions" => options}, ["snoozeOptions"], 3, "a")
+      assert ours == %{"snoozeOptions" => record(3, "a", options)}
+      assert Shared.sanitize(ours) == ours
+    end
+  end
+
   test "a local write is stamped after everything seen, and only where the value changed" do
     records = %{"defaultRuntimeMode" => record(100, "b", "full-access")}
     assert Shared.stamp(records, 50) == 101
@@ -134,6 +174,41 @@ defmodule HalC2.SettingsSharedTest do
       Settings.merge_shared(%{"defaultRuntimeMode" => record(at, "zz", "full-access")})
       assert {^expected, 2} = Settings.get()
       refute_received {:hal_c2_settings, _, _}
+    end
+
+    test "a member's snooze list with an unknown option is kept whole, and editing it saves", %{
+      path: path
+    } do
+      known = %{"kind" => "after", "minutes" => 120}
+      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      :ok = Settings.watch(self())
+
+      Settings.merge_shared(%{
+        "snoozeOptions" =>
+          record(Shared.stamp(Settings.shared_records(), 0), "zz", [@unknown, known])
+      })
+
+      assert_receive {:hal_c2_settings, _, %{"snoozeOptions" => [@unknown, ^known]}}
+
+      assert %{"snoozeOptions" => %{"by" => "zz", "value" => [@unknown, ^known]}} =
+               Settings.shared_records()
+
+      assert JSON.decode!(File.read!(path))["snoozeOptions"] == [@unknown, known]
+
+      # A client writes back only the options it reads: the unknown one is let go, and the
+      # write is not refused. Saving the held list unchanged is no error either.
+      {settings, version} = Settings.get()
+      assert Settings.validate(settings) == :ok
+      edited = Map.put(settings, "snoozeOptions", [known, %{"kind" => "after", "minutes" => 30}])
+      assert Settings.validate(edited) == :ok
+      assert {:ok, _} = Settings.put(edited, version)
+
+      assert %{"snoozeOptions" => %{"value" => [^known, %{"minutes" => 30}]}} =
+               Settings.shared_records()
+
+      # What this MC saves itself still holds only options it knows.
+      assert {:error, %{"_tag" => "ServerSettingsError"}} =
+               Settings.validate(Map.put(edited, "snoozeOptions", [@unknown, known]))
     end
 
     test "a member's records that cannot be written are let go, and its next gossip brings them",

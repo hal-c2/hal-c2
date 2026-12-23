@@ -1145,12 +1145,13 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
-  step "the turn fails saying OpenCode exited unexpectedly", context do
+  step "the turn fails saying OpenCode was terminated by SIGKILL", context do
     state = World.await_runs(context, @thread, ["failed"])
 
     assert Enum.any?(
              StreamState.list(state, "provider-session"),
-             &((&1["lastError"] || "") =~ "exited unexpectedly")
+             &(&1["lastError"] ==
+                 "OpenCode was terminated by SIGKILL. Retry the turn; if it keeps failing, check the provider and server logs.")
            )
 
     context

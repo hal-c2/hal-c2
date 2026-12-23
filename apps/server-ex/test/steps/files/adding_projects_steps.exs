@@ -284,6 +284,37 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "a helper git started goes on writing once git is gone", context do
+    helper = CloneGate.leave_helper(context.gate, context.clone.dest)
+    Map.merge(context, %{helper: helper, wrote: File.ls!(context.clone.dest)})
+  end
+
+  step "the files git and the helper wrote are still there", context do
+    # git's gate ends with git, closing its connection; the helper still answers.
+    assert :gen_tcp.recv(context.gate, 0, 5_000) == {:error, :closed}
+    assert "README.md" in context.wrote
+    assert File.ls!(context.clone.dest) == context.wrote
+    late = Path.join(context.clone.dest, ".git/late")
+    CloneGate.order(context.helper, "write #{late}")
+    assert File.exists?(late)
+    context
+  end
+
+  step "the user cannot retry the clone, as the helper may still write", context do
+    {reply, context} = call(context, "projectClone.retry", %{"projectId" => context.clone.id})
+    assert {:error, error, _} = reply
+    assert error =~ "may still be writing to this folder (process #{context.helper.pid})"
+    assert current_clone(context)["phase"] == "cancelled"
+    assert File.ls!(context.clone.dest) == context.wrote
+    assert File.exists?(Path.join(context.clone.dest, ".git/late"))
+    context
+  end
+
+  step "the helper ends", context do
+    CloneGate.end_helper(context.helper)
+    context
+  end
+
   step "the folder {string} still exists and is empty", %{args: [path]} = context do
     dir =
       if base = context[:folder_base], do: Path.join(base, path), else: Host.path(context, path)
@@ -292,7 +323,16 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "retrying the clone removes the files and starts again", context do
+    retried(context)
+  end
+
   step "retrying the clone starts from that empty folder", context do
+    retried(context)
+  end
+
+  # git at the fetch has made only its `.git`.
+  defp retried(context) do
     {reply, context} = call(context, "projectClone.retry", %{"projectId" => context.clone.id})
     assert reply == {:ok, %{"applied" => true}}
     context = Map.put(context, :gate, CloneGate.await("fetch-#{context.clone.id}"))

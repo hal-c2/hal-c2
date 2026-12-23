@@ -74,12 +74,7 @@ step("a connected environment with the idle thread {string}", (ctx: World, title
   addThread(ctx, title);
 });
 
-// 15 July 2026, the pinned day of the environment's clock, is a Wednesday.
-step("the local time is Wednesday 10:00", (ctx: World) => {
-  const wednesday = new Date(2026, 6, 15, 10, 0, 0);
-  expect(wednesday.getDay()).toBe(3);
-  ctx.nowMs = wednesday.getTime();
-});
+// "the local time is Wednesday 10:00" is threads-snooze-options.steps.ts' (any day and time).
 
 // The other two states of the outline are threads.steps.ts' thread states.
 step("{string} has a turn queued that has not started", (ctx: World, title: string) => {

@@ -29,10 +29,12 @@ defmodule HalC2.Settings.Shared do
   @document ~w(defaultRuntimeMode defaultThreadEnvMode newWorktreesStartFromOrigin
                worktreeSubmodules worktreeCleanup responseStreamingMode
                sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
-               sidebarAutoSettleKeepPullRequests snoozeLimitedThreads
+               sidebarAutoSettleKeepPullRequests snoozeOptions snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
                usagePriceOverrides idleCompaction)
   @units ["keybindings" | @document]
+
+  alias HalC2.Settings.SnoozeOptions
 
   # The keys `HalC2.ProviderSecrets.seal/2` takes secrets out of. None of them may
   # ever be shared.
@@ -50,16 +52,24 @@ defmodule HalC2.Settings.Shared do
 
   @doc """
   The records with a local write, stamped `at` by `by`, for each of `units` whose value
-  in `values` (unit => value, absent when unset) is not the one its record holds.
+  in `values` (unit => value, absent when unset) is not the one its record holds. A
+  value no member would take up (`sanitize/1`), such as a hand-edited one, is not a
+  write: the unit keeps its record.
   """
   def local(records, values, units, at, by) do
     Enum.reduce(units, records, fn unit, acc ->
       held = Map.fetch(acc[unit] || %{}, "value")
 
       case Map.fetch(values, unit) do
-        ^held -> acc
-        {:ok, value} -> Map.put(acc, unit, %{"at" => at, "by" => by, "value" => value})
-        :error -> Map.put(acc, unit, %{"at" => at, "by" => by})
+        ^held ->
+          acc
+
+        {:ok, value} ->
+          record = %{"at" => at, "by" => by, "value" => value}
+          if valid?(unit, record), do: Map.put(acc, unit, record), else: acc
+
+        :error ->
+          Map.put(acc, unit, %{"at" => at, "by" => by})
       end
     end)
   end
@@ -108,9 +118,19 @@ defmodule HalC2.Settings.Shared do
 
   defp valid?(unit, record) do
     case Map.fetch(record, "value") do
-      :error -> true
-      {:ok, rules} when unit == "keybindings" -> is_list(rules) and Enum.all?(rules, &rule?/1)
-      {:ok, value} -> json?(value)
+      :error ->
+        true
+
+      {:ok, rules} when unit == "keybindings" ->
+        is_list(rules) and Enum.all?(rules, &rule?/1)
+
+      # Every client reads a held list as at least one option it understands; options
+      # only another version knows stay in it (`SnoozeOptions.readable?/1`).
+      {:ok, options} when unit == "snoozeOptions" ->
+        json?(options) and SnoozeOptions.readable?(options)
+
+      {:ok, value} ->
+        json?(value)
     end
   end
 
