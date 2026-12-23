@@ -7,6 +7,8 @@ defmodule HalC2.TerminalRaceTest do
 
   use ExUnit.Case, async: false
 
+  import HalC2.Test.Shell, only: [sh: 1]
+
   alias HalC2.Terminal
   alias HalC2.Terminal.Hub
 
@@ -225,6 +227,212 @@ defmodule HalC2.TerminalRaceTest do
     {:ok, %{"pid" => new}} = Terminal.restart(input)
     assert new != old
     refute File.exists?("/proc/#{old}")
+  end
+
+  describe "closing idle terminals" do
+    setup do
+      System.put_env("SHELL", "/bin/sh")
+      Application.put_env(:hal_c2, :terminal_quiet_ms, 0)
+      on_exit(fn -> Application.delete_env(:hal_c2, :terminal_quiet_ms) end)
+    end
+
+    # A shell of the test's own, at its first prompt.
+    defp prompt(input) do
+      input = Map.put(input, "env", %{"PS1" => "ready$ ", "ENV" => "", "HOME" => input["cwd"]})
+      {:ok, _} = Terminal.attach(input, self())
+      receive_until("ready$ ")
+      input
+    end
+
+    defp type(input, data), do: {:ok, nil} = Terminal.write(Map.put(input, "data", data))
+
+    # Asks to close and answers once the terminal has decided: `:closed` or `:open`.
+    defp close_idle(input, wanted? \\ fn -> true end) do
+      pid = session(input)
+      ref = Process.monitor(pid)
+      :ok = Terminal.close_idle(input["threadId"], wanted?)
+
+      # Two calls: the first is behind the reading, the second behind the closing.
+      try do
+        for _ <- 1..2, do: :sys.get_state(pid)
+        Process.demonitor(ref, [:flush])
+        :open
+      catch
+        :exit, _ ->
+          assert_receive {:DOWN, ^ref, _, _, :normal}
+          :closed
+      end
+    end
+
+    test "closes a shell at its prompt, keeping its output", %{input: input} do
+      input = prompt(input)
+      assert close_idle(input) == :closed
+      assert_receive {:hal_c2_terminal, _, %{"type" => "closed"}}
+      assert [{"term-1", output}] = Terminal.saved_scrollback(input["threadId"])
+      assert output =~ "ready$ "
+
+      {:ok, %{"status" => "running", "history" => history}} = Terminal.open(input)
+      assert history =~ "ready$ "
+    end
+
+    test "closes a shell beside its prompt theme's helper", %{input: input, tmp_dir: dir} do
+      input = prompt(input)
+      fifo = Path.join(dir, "helper")
+      {_, 0} = System.cmd("mkfifo", [fifo])
+      type(input, "set +m; { (read _ < #{sh(fifo)}) & }; echo he''re\n")
+      receive_until("here")
+      assert close_idle(input) == :closed
+    end
+
+    # What each leaves running once it has printed `here`, which the echoed line spells apart.
+    for {name, line, prompt?} <- [
+          {"a command", "sh -c 'echo he''re; exec sleep 60'", false},
+          {"a background job", "sleep 60 & echo he''re", true},
+          {"a job its subshell left behind", "(sleep 60 & echo he''re)", true},
+          {"a job that ignores hangups", "nohup sleep 60 >/dev/null 2>&1 & echo he''re", true},
+          {"a program in the shell's place", "exec sh -c 'echo he''re; exec sleep 60'", false},
+          {"a shell inside the shell", "PS1='he''re$ ' sh", false},
+          {"a busy shell", "echo he''re; while :; do :; done", false}
+        ] do
+      test "keeps #{name}", %{input: input} do
+        input = prompt(input)
+        type(input, unquote(line) <> "\n")
+        [_, rest] = String.split(receive_until("here"), "here", parts: 2)
+        if unquote(prompt?) and not (rest =~ "ready$ "), do: receive_until("ready$ ")
+        assert close_idle(input) == :open
+      end
+    end
+
+    test "keeps a stopped job", %{input: input} do
+      input = prompt(input)
+      type(input, "sh -c 'echo he''re; exec sleep 60'\n")
+      receive_until("here")
+      type(input, "\x1a")
+      receive_until("ready$ ")
+      assert close_idle(input) == :open
+    end
+
+    test "keeps a shell just started or just given a line", %{input: input} do
+      input = prompt(input)
+      Application.put_env(:hal_c2, :terminal_quiet_ms, 60_000)
+      assert close_idle(input) == :open
+      # Typing without Enter, or a client's answer to the shell, gives it nothing to run.
+      at = :sys.get_state(session(input)).worked_at
+      type(input, "ls -")
+      type(input, "\e[I")
+      assert :sys.get_state(session(input)).worked_at == at
+      type(input, "a\r")
+      assert :sys.get_state(session(input)).worked_at > at
+    end
+
+    test "keeps every shell when the processes can't be read, and off Linux", %{input: input} do
+      input = prompt(input)
+      Application.put_env(:hal_c2, :terminal_ps, "/no/such/ps")
+      assert close_idle(input) == :open
+      Application.delete_env(:hal_c2, :terminal_ps)
+
+      Application.put_env(:hal_c2, :os_type, {:unix, :darwin})
+      assert close_idle(input) == :open
+      Application.delete_env(:hal_c2, :os_type)
+
+      assert close_idle(input) == :closed
+    after
+      Application.delete_env(:hal_c2, :terminal_ps)
+      Application.delete_env(:hal_c2, :os_type)
+    end
+
+    test "keeps a shell once closing is no longer wanted", %{input: input} do
+      input = prompt(input)
+      assert close_idle(input, fn -> false end) == :open
+      # Wanted when asked, and not when it comes to closing.
+      asked = :counters.new(1, [])
+
+      wanted? = fn ->
+        :counters.add(asked, 1, 1)
+        :counters.get(asked, 1) == 1
+      end
+
+      assert close_idle(input, wanted?) == :open
+      assert :counters.get(asked, 1) == 2
+    end
+
+    # The reading of the processes is held up while the line arrives.
+    for {name, use} <- [
+          {"a line typed", quote(do: &Terminal.write(Map.put(&1, "data", "echo r''an\n")))},
+          {"an open", quote(do: &Terminal.open/1)},
+          {"an attach", quote(do: &Terminal.attach(&1, self()))}
+        ] do
+      test "#{name} while the processes are read keeps the terminal", %{
+        input: input,
+        tmp_dir: dir
+      } do
+        input = prompt(input)
+        test = self()
+        reading = hold_ps(dir)
+        pid = session(input)
+        :ok = Terminal.close_idle(input["threadId"], fn -> true end)
+        reading.()
+        task = Task.async(fn -> send(test, {:used, unquote(use).(input)}) end)
+        # Behind the reading in the terminal's mailbox, not answered yet.
+        wait_queued(pid)
+        File.write!(Path.join(dir, "go"), "")
+        Task.await(task)
+        assert_receive {:used, {:ok, _}}
+        :sys.get_state(pid)
+        assert session(input) == pid
+        assert :sys.get_state(pid).os_pid
+      end
+    end
+
+    test "an open that finds the terminal closing starts a new shell", %{input: input} do
+      input = prompt(input)
+      pid = session(input)
+      :sys.suspend(pid)
+      ref = make_ref()
+      send(pid, {:"$gen_call", {self(), ref}, {:close, false}})
+      opens = for id <- 1..3, do: Task.async(fn -> {id, Terminal.open(input)} end)
+      for _ <- opens, do: wait_queued(pid)
+      :sys.resume(pid)
+
+      assert [%{"pid" => os_pid, "status" => "running"} = first | rest] =
+               for({_, {:ok, snapshot}} <- Task.await_many(opens), do: snapshot)
+
+      assert Enum.all?(rest, &(&1["pid"] == os_pid))
+      assert first["history"] =~ "ready$ "
+      assert session(input) != pid
+    end
+
+    # A `ps` that says it was asked and answers once `go` is there.
+    defp hold_ps(dir) do
+      ps = Path.join(dir, "ps")
+      asked = Path.join(dir, "asked")
+      {_, 0} = System.cmd("mkfifo", [asked])
+
+      File.write!(ps, """
+      #!/bin/sh
+      cd '#{dir}'
+      echo asked > asked
+      while [ ! -e go ]; do sleep 0.02; done
+      exec /bin/ps "$@"
+      """)
+
+      File.chmod!(ps, 0o755)
+      Application.put_env(:hal_c2, :terminal_ps, ps)
+      on_exit(fn -> Application.delete_env(:hal_c2, :terminal_ps) end)
+      fn -> assert {"asked\n", 0} = System.cmd("cat", [asked]) end
+    end
+  end
+
+  # A message waits in the mailbox of `pid`, which is busy.
+  defp wait_queued(pid) do
+    case Process.info(pid, :message_queue_len) do
+      {_, 0} ->
+        Process.sleep(1)
+        wait_queued(pid)
+
+      _ ->
+        :ok
+    end
   end
 
   defp flush_terminal_events do

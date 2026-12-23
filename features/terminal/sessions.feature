@@ -82,7 +82,7 @@ Feature: Terminal sessions
         | not set, no bash  | "sh"        |
 
     # Upstream #22295: Bash on macOS started as a plain shell and never read "~/.bash_profile".
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Bash on macOS starts as a login shell
       Given the MC runs on macOS and the user's shell is Bash
       When a terminal opens
@@ -114,7 +114,7 @@ Feature: Terminal sessions
 
     # Upstream #19685: fish 4.1+ stalled about ten seconds on startup waiting for terminal replies;
     # terminals now add no-query-term to fish_features.
-    @backlog @mc
+    @mc
     Scenario: A fish shell shows its first prompt without waiting on terminal queries
       Given the user's shell is fish 4.1 or newer
       When a terminal opens
@@ -122,7 +122,7 @@ Feature: Terminal sessions
       And fish_features holds "no-query-term" beside any flags the user already set
 
     # Upstream #19685: an explicit query-term choice in fish_features is kept.
-    @backlog @mc
+    @mc
     Scenario: A fish shell keeps the user's own choice about terminal queries
       Given the user's environment sets fish_features to "query-term"
       When a terminal opens
@@ -341,21 +341,21 @@ Feature: Terminal sessions
       Then that worktree is kept
 
     # Upstream #18669: terminals open for threads whose ids are very long, such as subagents'.
-    @backlog @mc
+    @mc
     Scenario: A thread with a very long id gets a terminal
       Given a subagent thread whose id is 200 characters long
       When the user opens a terminal in it
       Then a shell starts in the thread's workspace
 
     # Upstream #9954: shells did not say which terminal they ran in, or said another one's name.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A new shell knows it runs in HAL-C2's terminal
       When a terminal opens
       Then the shell sees TERM_PROGRAM "hal-c2" and TERM_PROGRAM_VERSION the MC's version
       But a value the user set for either is kept
 
     # Upstream #24156: opening a thread's terminal after storage cleanup removed its managed worktree failed with a missing cwd.
-    @backlog @mc
+    @mc
     Scenario: Opening a terminal recreates a managed worktree removed by storage cleanup
       Given storage cleanup has removed an idle thread's managed worktree
       When a client opens, attaches to, or restarts that thread's terminal
@@ -371,7 +371,7 @@ Feature: Terminal sessions
 
     # Upstream #30969: normalizing $SHELL split on the first space, breaking login shell paths
     # that contain a space such as "/Users/Jane Doe/.local/bin/fish".
-    @backlog @mc
+    @mc
     Scenario: Terminals start a $SHELL whose path contains spaces
       Given the user's "$SHELL" path contains a space such as "/Users/Jane Doe/.local/bin/fish"
       When the MC opens an integrated terminal
@@ -495,26 +495,26 @@ Feature: Terminal sessions
   Rule: Settling a thread closes its idle shells and leaves running commands alone
 
     # Upstream #13673: closing every terminal on settle killed dev servers, so only shells at an idle prompt close.
-    @mc @backlog
+    @mc
     Scenario: Settling a thread closes its terminals that wait at an idle prompt
       Given a thread's only terminal is a shell waiting at an idle prompt
       When the user settles the thread
       Then that terminal is closed
 
-    @mc @backlog
+    @mc
     Scenario: Settling a thread keeps a terminal that is running a command
       Given a thread has a terminal running "sleep 60"
       When the user settles the thread
       Then that terminal keeps running
 
-    @mc @backlog
+    @mc
     Scenario: A closed terminal keeps its output and a reopened one starts a new shell
       Given a settled thread's idle terminal has been closed
       When the user opens that terminal again
       Then the terminal still shows the output from before it closed
       And a new shell starts in the same folder
 
-    @mc @backlog
+    @mc
     Scenario: A prompt helper forked from an idle shell is not a running command
       Given a terminal's shell is waiting at an idle prompt and its prompt theme has forked a copy of the shell
       When the terminal's running state is read

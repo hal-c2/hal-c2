@@ -2051,6 +2051,8 @@ defmodule HalC2.Orchestration do
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
   # with no runtime left has nothing to stop, only work a dead one left listed.
   defp release_settled(thread_id) do
+    close_settled_terminals(thread_id)
+
     if runtime_pids(thread_id) != [],
       do: release_session(thread_id, "Thread settled."),
       else: end_left_work(thread_id)
@@ -2925,12 +2927,32 @@ defmodule HalC2.Orchestration do
   Brings back a thread's worktree the storage sweep (or the user) removed, at the same
   path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the
   turn does not start, and the error says so without git's own output. A send that
-  would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`).
+  would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`). It holds the
+  worktree's lease, so it waits for a sweep removing the worktree, and for a terminal
+  making it again (`recreate_worktree/2`).
   """
   @spec restore_worktree(String.t()) :: :ok | {:error, map}
   def restore_worktree(thread_id) do
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", %{"worktreePath" => path}} when is_binary(path) ->
+        HalC2.WorkspaceLease.with_lease(path, fn -> recreate_worktree(thread_id, path) end)
+
+      _ ->
+        :ok
+    end
+  end
+
+  @doc """
+  `restore_worktree/1` for a caller that holds the lease of `folder`
+  (`HalC2.WorkspaceLease`) and starts something in it: does nothing unless `folder` is
+  the thread's worktree or inside it. Whoever asks first makes the worktree, and the
+  rest find it.
+  """
+  @spec recreate_worktree(String.t(), String.t()) :: :ok | {:error, map}
+  def recreate_worktree(thread_id, folder) do
     with {"thread", %{"worktreePath" => path, "branch" => branch} = row}
          when is_binary(path) and is_binary(branch) <- HalC2.Shell.row(node(), thread_id),
+         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
          false <- File.exists?(path),
          root when is_binary(root) <- project_root(row["projectId"]) do
       require Logger
@@ -2965,6 +2987,11 @@ defmodule HalC2.Orchestration do
   """
   @spec organize_plugin_thread(String.t(), String.t(), map) :: :ok | {:error, String.t()}
   def organize_plugin_thread(thread_id, plugin_id, changes) do
+    with :ok <- organize_fields_of(thread_id, plugin_id, changes),
+         do: if(changes["settled"] == true, do: close_settled_terminals(thread_id), else: :ok)
+  end
+
+  defp organize_fields_of(thread_id, plugin_id, changes) do
     at = Entities.now()
 
     HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -5756,6 +5783,26 @@ defmodule HalC2.Orchestration do
     do: HalC2.WorkspaceLease.with_lease({:archive, thread_id}, fun)
 
   defp archive_lease(_type, _thread_id, fun), do: fun.()
+
+  @doc """
+  Closes the idle terminals of a thread that is settled (`HalC2.Terminal.close_idle/2`),
+  whichever way it was; does nothing for one that is not. Unsettling it before they
+  close keeps them. With `at`, only if it was settled then: a turn that ends in a thread
+  settled before is no reason to close what the user opened in it since.
+  """
+  @spec close_settled_terminals(String.t(), String.t() | nil) :: :ok
+  def close_settled_terminals(thread_id, at \\ nil),
+    do: HalC2.Terminal.close_idle(thread_id, fn -> settled?(thread_id, at) end)
+
+  # A thread that can't be read is not known to be settled.
+  defp settled?(thread_id, at) do
+    thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
+
+    is_map(thread) and thread["settledOverride"] == "settled" and
+      (at == nil or thread["settledAt"] == at)
+  catch
+    :exit, _ -> false
+  end
 
   defp archived_at(thread_id) do
     thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]

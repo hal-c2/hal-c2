@@ -1488,6 +1488,11 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     HalC2.Space.Presence.agent_done(thread_id)
 
+    # An agent that asked to settle its thread has it settled by now.
+    if at = opts[:finished_at],
+      do:
+        HalC2.Streams.Tasks.start(fn -> Orchestration.close_settled_terminals(thread_id, at) end)
+
     # A delegated task reports back to the thread that asked for it, apart from the
     # rest so their failures cannot lose the report.
     HalC2.Streams.Tasks.start(fn ->

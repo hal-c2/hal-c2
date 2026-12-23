@@ -164,7 +164,9 @@ defmodule HalC2.TerminalPropTest do
   and the hub list exactly the terminals that exist, also after the hub restarts or a
   client crashes; a client that stops reading does not stall the others; a shared
   terminal is as large as its smallest attached client; a client resuming its attach
-  after the terminal closed is told so, and follows it, rather than opening it again.
+  after the terminal closed is told so, and follows it, rather than opening it again;
+  settling a thread closes exactly its terminals whose shell is idle, as `ps` lists it
+  at that moment, unless the thread is unsettled or the terminal used meanwhile.
   """
 
   use ExUnit.Case, async: false
@@ -186,6 +188,20 @@ defmodule HalC2.TerminalPropTest do
   @ended_keys for n <- 1..5, do: {"th-ended", "t#{n}"}
   @ended_limit 2
   # Around every length where the history file's name stops fitting, and a wildcard.
+  # What a shell may have running, as `ps` lists it (`ps_rows/2`), and whether it is idle:
+  # it is with a prompt theme's helper or a child it has yet to reap, and is not with a
+  # command in the foreground, in the background or left behind by a subshell, once
+  # replaced by another program, or while it works itself.
+  @activities %{
+    nothing: true,
+    helper: true,
+    zombie: true,
+    foreground: false,
+    background: false,
+    left_behind: false,
+    replaced: false,
+    working: false
+  }
   @scrollback_ids [
     "a",
     "*",
@@ -201,9 +217,11 @@ defmodule HalC2.TerminalPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            HalC2.Prop.scratch_home("terminal")
+            home = HalC2.Prop.scratch_home("terminal")
             shell = System.get_env("SHELL")
             System.put_env("SHELL", System.find_executable("cat"))
+            fake_ps(home)
+            Application.put_env(:hal_c2, :terminal_quiet_ms, 0)
             Process.put(:seen_pids, MapSet.new())
             Process.put(:clients, [])
 
@@ -217,6 +235,8 @@ defmodule HalC2.TerminalPropTest do
             note_pids()
             for pid <- Process.get(:clients), do: Process.exit(pid, :kill)
             HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :terminal_ps)
+            Application.delete_env(:hal_c2, :terminal_quiet_ms)
             leaked = Enum.reject(Process.get(:seen_pids), &gone?/1)
             if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
 
@@ -413,6 +433,7 @@ defmodule HalC2.TerminalPropTest do
   # --- model ----------------------------------------
 
   # terms: key => %{status: :running | :exited, tokens: [{text, times}], attached: [pid]}
+  # A term's activity is what its shell runs (`@activities`); a new shell runs nothing.
   # A token ends in "." so none is the start of another, and is counted without its line
   # ending: the PTY writes "t2" and its "\r\n" apart, and `inject` can land in between.
   # disk: key => tokens a closed terminal saved. clients: pid => %{stalled, watching}
@@ -466,6 +487,15 @@ defmodule HalC2.TerminalPropTest do
              let(
                key <- elements(running),
                do: {:call, __MODULE__, :die, [key, elements([:eof, :kill]), tokens_of(s, key)]}
+             )},
+            {3,
+             {:call, __MODULE__, :activity, [elements(running), elements(Map.keys(@activities))]}},
+            {4,
+             let(
+               {thread, _} <- elements(running),
+               do:
+                 {:call, __MODULE__, :settle_thread,
+                  [thread, settle_args(s, thread), meanwhile(s, thread, token)]}
              )}
           ],
           else: []
@@ -522,6 +552,31 @@ defmodule HalC2.TerminalPropTest do
 
   defp size, do: {integer(10, 200), integer(5, 60)}
 
+  # The thread's running shells, what each runs and has printed.
+  defp settle_args(s, thread),
+    do: for({{^thread, _} = k, %{status: :running} = t} <- s.terms, do: {k, t.activity, t.tokens})
+
+  # What happens between the thread settling and its terminals closing.
+  defp meanwhile(s, thread, token) do
+    key = elements(for {key, _, _} <- settle_args(s, thread), do: key)
+
+    frequency([
+      {4, :nothing},
+      {1, :unsettle},
+      {1, :no_process_list},
+      {1, {:open, key}},
+      {1, {:write, key, token}}
+    ])
+  end
+
+  defp settle_closes(_s, _thread, meanwhile) when meanwhile in [:unsettle, :no_process_list],
+    do: []
+
+  defp settle_closes(s, thread, meanwhile) do
+    used = if is_tuple(meanwhile), do: elem(meanwhile, 1)
+    for {key, activity, _} <- settle_args(s, thread), @activities[activity], key != used, do: key
+  end
+
   # Terminals in the model with who is attached, and what the hub should list.
   defp check_args(s) do
     {for({k, t} <- s.terms, do: {k, t.status, t.attached}),
@@ -572,6 +627,17 @@ defmodule HalC2.TerminalPropTest do
       precondition(s, {:call, __MODULE__, :detach, [attachment]}) and
         tokens == tokens_of(s, key)
 
+  def precondition(s, {:call, _, :activity, [key, _]}), do: running?(s, key)
+
+  def precondition(s, {:call, _, :settle_thread, [thread, args, meanwhile]}) do
+    args == settle_args(s, thread) and
+      case meanwhile do
+        {:open, key} -> running?(s, key)
+        {:write, key, token} -> running?(s, key) and token == "t#{s.n}."
+        _ -> true
+      end
+  end
+
   def precondition(s, {:call, _, :check, [args]}), do: args == check_args(s)
   def precondition(s, {:call, _, :sync, [args]}), do: args == sync_args(s)
   def precondition(_, _), do: true
@@ -608,9 +674,14 @@ defmodule HalC2.TerminalPropTest do
   def next_state(s, _, {:call, _, :open, [key]}) do
     s =
       case s.terms[key] do
-        nil -> start(s, key)
-        %{status: :exited} = t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
-        _ -> s
+        nil ->
+          start(s, key)
+
+        %{status: :exited} = t ->
+          put_in(s.terms[key], %{t | status: :running, activity: :nothing, tokens: []})
+
+        _ ->
+          s
       end
 
     update_in(s.terms[key], &%{&1 | size: fit(&1, @launch_size)})
@@ -624,7 +695,13 @@ defmodule HalC2.TerminalPropTest do
 
         # A new shell is as large as the smallest attached client.
         %{status: :exited} = t when cwd? and restart? ->
-          put_in(s.terms[key], %{t | status: :running, tokens: [], size: fit(t, t.size)})
+          put_in(s.terms[key], %{
+            t
+            | status: :running,
+              activity: :nothing,
+              tokens: [],
+              size: fit(t, t.size)
+          })
 
         _ ->
           s
@@ -694,7 +771,7 @@ defmodule HalC2.TerminalPropTest do
     s =
       case s.terms[key] do
         nil -> start(s, key, [])
-        t -> put_in(s.terms[key], %{t | status: :running, tokens: []})
+        t -> put_in(s.terms[key], %{t | status: :running, activity: :nothing, tokens: []})
       end
 
     update_in(s.terms[key], &%{&1 | size: fit(&1, @launch_size)})
@@ -729,6 +806,23 @@ defmodule HalC2.TerminalPropTest do
     |> next_state(r, {:call, m, :close, [key, false, tokens]})
   end
 
+  def next_state(s, _, {:call, _, :activity, [key, activity]}),
+    do: put_in(s.terms[key].activity, activity)
+
+  # Unsettling starts nothing: a closed terminal is one to open again.
+  def next_state(s, r, {:call, m, :settle_thread, [thread, _, meanwhile]}) do
+    closes = settle_closes(s, thread, meanwhile)
+
+    s =
+      case meanwhile do
+        {:open, key} -> next_state(s, r, {:call, m, :open, [key]})
+        {:write, key, token} -> next_state(s, r, {:call, m, :write, [key, token]})
+        _ -> s
+      end
+
+    Enum.reduce(closes, s, &next_state(&2, r, {:call, m, :close, [&1, false, nil]}))
+  end
+
   def next_state(s, _, {:call, _, :die, [key, _, _]}), do: put_in(s.terms[key].status, :exited)
 
   # A killed terminal never saved, so what the disk holds is unknown: expect nothing.
@@ -744,6 +838,7 @@ defmodule HalC2.TerminalPropTest do
 
     put_in(%{s | followers: followers, closed: MapSet.delete(s.closed, key)}.terms[key], %{
       status: :running,
+      activity: :nothing,
       tokens: tokens,
       attached: attached,
       size: size,
@@ -822,6 +917,9 @@ defmodule HalC2.TerminalPropTest do
   def postcondition(_, {:call, _, name, _}, result) when name in [:new_client, :kill_client],
     do: is_pid(result) or result == :ok
 
+  def postcondition(s, {:call, _, :settle_thread, [thread, _, meanwhile]}, result),
+    do: Enum.sort(result) == Enum.sort(settle_closes(s, thread, meanwhile))
+
   def postcondition(_, _call, result), do: result == :ok
 
   defp lookup_error?(result),
@@ -851,12 +949,7 @@ defmodule HalC2.TerminalPropTest do
             home = HalC2.Prop.scratch_home("terminal")
             shell = System.get_env("SHELL")
             System.put_env("SHELL", System.find_executable("cat"))
-            table = Path.join(home, "ps-table")
-            ps = Path.join(home, "ps")
-            File.write!(ps, "#!/bin/sh\nexec cat #{sh(table)}\n")
-            File.chmod!(ps, 0o755)
-            File.write!(table, "")
-            Application.put_env(:hal_c2, :terminal_ps, ps)
+            table = fake_ps(home)
             # The test asks the hub to look; its own timer stays out of the way.
             Application.put_env(:hal_c2, :terminal_poll_ms, 3_600_000)
 
@@ -905,6 +998,18 @@ defmodule HalC2.TerminalPropTest do
 
   # --- wrappers ----------------------------------------
 
+  # A `ps` that lists what the file it answers holds, and fails without one.
+  defp fake_ps(home) do
+    table = Path.join(home, "ps-table")
+    ps = Path.join(home, "ps")
+    File.write!(ps, "#!/bin/sh\nexec cat #{sh(table)}\n")
+    File.chmod!(ps, 0o755)
+    File.write!(table, "")
+    Application.put_env(:hal_c2, :terminal_ps, ps)
+    Process.put(:ps_table, table)
+    table
+  end
+
   # Lists `children` (`{group, command}`) under the shell for the next look, with the terminal
   # held by `foreground`'s group, and returns `{busy, command}` as the terminal holds them
   # once the hub has looked.
@@ -919,11 +1024,16 @@ defmodule HalC2.TerminalPropTest do
       |> Enum.map(fn {{group, name}, n} ->
         pgid = if group == :own, do: own_group + n, else: shell_group
 
-        "#{shell + n * 100_000} #{shell} #{pgid} #{if foreground == :shell, do: shell_group, else: own_group} #{name}"
+        "#{shell + n * 100_000} #{shell} #{pgid} #{if foreground == :shell, do: shell_group, else: own_group} S #{name}"
       end)
 
     tpgid = if foreground == :shell, do: shell_group, else: own_group
-    File.write!(table, Enum.join(["#{shell} 1 #{shell_group} #{tpgid} cat" | rows], "\n") <> "\n")
+
+    File.write!(
+      table,
+      Enum.join(["#{shell} 1 #{shell_group} #{tpgid} Ss+ cat" | rows], "\n") <> "\n"
+    )
+
     :ok = Hub.refresh()
     state = :sys.get_state(pid_of(key))
     {state.subprocess, state.child_label}
@@ -1056,6 +1166,108 @@ defmodule HalC2.TerminalPropTest do
     note_pids()
     settle(key, tokens)
     Terminal.close(input(key, %{"deleteHistory" => delete?}))
+  end
+
+  # The shell of `key` starts or ends what `activity` names; `settle_thread/3` lists it.
+  def activity(_key, _activity), do: :ok
+
+  # The thread settles: its terminals decide by what `ps` lists now, `meanwhile` queued
+  # behind their reading of it. Returns the ones that closed.
+  def settle_thread(thread, shells, meanwhile) do
+    note_pids()
+    for {key, _, tokens} <- shells, do: settle(key, tokens)
+    table = Process.get(:ps_table)
+
+    if meanwhile == :no_process_list,
+      do: File.rm!(table),
+      else:
+        File.write!(
+          table,
+          Enum.map_join(shells, &ps_rows(term_state(elem(&1, 0)).os_pid, elem(&1, 1)))
+        )
+
+    settled = self()
+    used = if is_tuple(meanwhile), do: pid_of(elem(meanwhile, 1))
+    if used, do: :sys.suspend(used)
+
+    pids = for {key, _, _} <- shells, pid = pid_of(key), do: {key, pid, Process.monitor(pid)}
+    # Asked by this process it is settled, and by a terminal about to close no longer.
+    :ok = Terminal.close_idle(thread, fn -> self() == settled or meanwhile != :unsettle end)
+
+    ref = make_ref()
+
+    case meanwhile do
+      {:open, key} -> send(used, {:"$gen_call", {self(), ref}, {:open, launch(key)}})
+      {:write, _, token} -> send(used, {:"$gen_call", {self(), ref}, {:write, token <> "\n"}})
+      _ -> :ok
+    end
+
+    if used do
+      :sys.resume(used)
+
+      receive do
+        {^ref, {:ok, _}} -> :ok
+      after
+        @wait -> flunk("#{inspect(meanwhile)} was not answered")
+      end
+    end
+
+    closed = for {key, pid, down} <- pids, closed_idle?(pid, down), do: key
+    # The hub has heard of each.
+    Hub.summaries()
+    File.write!(table, "")
+    closed
+  end
+
+  # The first answer comes behind the reading, the second behind the closing.
+  defp closed_idle?(pid, down) do
+    for _ <- 1..2, do: :sys.get_state(pid)
+    Process.demonitor(down, [:flush])
+    false
+  catch
+    :exit, _ ->
+      receive do
+        {:DOWN, ^down, _, _, reason} -> reason == :normal
+      after
+        @wait -> flunk("a closing terminal did not stop")
+      end
+  end
+
+  # What `ps` lists of a shell and what it runs: pid, parent, group, the terminal's
+  # foreground group, state and name.
+  defp ps_rows(shell, activity) do
+    # Past any real pid (Linux's highest is 2^22): the next shell's may be this one's + 1.
+    own = shell + 10_000_000
+    child = shell + 20_000_000
+
+    rows =
+      case activity do
+        :nothing ->
+          [{shell, 1, shell, shell, "Ss+", "cat"}]
+
+        :replaced ->
+          [{shell, 1, shell, shell, "Ss+", "vim"}]
+
+        :working ->
+          [{shell, 1, shell, shell, "Rs+", "cat"}]
+
+        :helper ->
+          [{shell, 1, shell, shell, "Ss+", "cat"}, {child, shell, shell, shell, "S+", "cat"}]
+
+        :zombie ->
+          [{shell, 1, shell, shell, "Ss+", "cat"}, {child, shell, own, shell, "Z", "vim"}]
+
+        :foreground ->
+          [{shell, 1, shell, own, "Ss", "cat"}, {child, shell, own, own, "S+", "vim"}]
+
+        :background ->
+          [{shell, 1, shell, shell, "Ss+", "cat"}, {child, shell, own, shell, "S", "vim"}]
+
+        :left_behind ->
+          [{shell, 1, shell, shell, "Ss+", "cat"}, {child, 1, own, shell, "S", "vim"}]
+      end
+
+    Enum.map_join(rows, &(&1 |> Tuple.to_list() |> Enum.join(" ") |> Kernel.<>("\n")))
   end
 
   # A client detaches while the terminal is closing, its detach queued behind the close;
