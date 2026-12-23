@@ -986,6 +986,45 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # A directory where the new file is written before it takes the old one's place.
+  step "the file of saved tasks cannot be written", context do
+    File.mkdir!(tasks_file(context) <> ".tmp")
+    Map.put(context, :scheduler, Process.whereis(ScheduledTasks))
+  end
+
+  step "the file of saved tasks can be written again", context do
+    File.rmdir!(tasks_file(context) <> ".tmp")
+    context
+  end
+
+  step "task {string} says the saved tasks could not be written", %{args: [name]} = context do
+    task = current(context, name)
+    assert unwritten?(context, task["triggerError"]), inspect(task)
+    context
+  end
+
+  step "each is refused, saying the saved tasks could not be written", context do
+    assert [_, _, _] = context.replies
+
+    for reply <- context.replies do
+      assert {:error, message, %{"_tag" => "ScheduledTaskError"}} = reply
+      assert unwritten?(context, message), message
+    end
+
+    context
+  end
+
+  step "task {string} is saved with its run and says nothing is wrong",
+       %{args: [name]} = context do
+    ran = context.run_count + 1
+    assert %{"runCount" => ^ran, "lastRunStatus" => "succeeded"} = task = current(context, name)
+    refute task["triggerError"]
+    assert [%{"runCount" => ^ran, "lastRunStatus" => "succeeded"}] = stored(context, name)
+    # The one that ran it, never restarted.
+    assert Process.whereis(ScheduledTasks) == context.scheduler
+    context
+  end
+
   step "a client can save a new task {string}", %{args: [name]} = context do
     context = task(context, name)
     assert [%{"runCount" => 0}] = stored(context, name)
@@ -1799,6 +1838,12 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   defp unread?(context, message) do
     is_binary(message) and message =~ "could not read #{tasks_file(context)}" and
       message =~ "Fix the file"
+  end
+
+  # The same for a file that could not be written.
+  defp unwritten?(context, message) do
+    is_binary(message) and message =~ "could not write #{tasks_file(context)}" and
+      message =~ "disk is not full"
   end
 
   defp restarted_scheduler(context) do

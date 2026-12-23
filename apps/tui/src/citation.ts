@@ -4,7 +4,7 @@ import {
   type AssistantCitation,
 } from "@hal-c2/contracts";
 
-import { markdownLines, plainText } from "./host/styledText.ts";
+import { LAYOUT, markdownLines, plainText } from "./host/styledText.ts";
 import { THEME } from "./theme.ts";
 
 /** All but `A-Za-z0-9-._~` as %XX of its UTF-8, as the desktop writes it. */
@@ -88,4 +88,95 @@ export function citationOf(
     prefix: reply.slice(Math.max(0, part.start - ASSISTANT_CITATION_CONTEXT_LENGTH), part.start),
     suffix: reply.slice(part.end, part.end + ASSISTANT_CITATION_CONTEXT_LENGTH),
   } as AssistantCitation;
+}
+
+const CITATION_LINK =
+  /\[Assistant quote\]\((?:hal-c2|t3)-citation:\/\/v1\/([^/\s)?]+)\/([^/\s)?]+)\/([^/\s)?]+)\?([^\s)]+)\)/g;
+
+const citationOfLink = (match: RegExpMatchArray): AssistantCitation | null => {
+  const query = new URLSearchParams(match[4]);
+  const text = query.get("text") ?? "";
+  if (text.trim() === "" || text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) return null;
+  const comment = query.get("comment");
+  try {
+    return {
+      version: 1,
+      environmentId: decodeURIComponent(match[1]!),
+      threadId: decodeURIComponent(match[2]!),
+      messageId: decodeURIComponent(match[3]!),
+      text,
+      start: Number(query.get("start") ?? 0),
+      end: Number(query.get("end") ?? 0),
+      prefix: query.get("prefix") ?? "",
+      suffix: query.get("suffix") ?? "",
+      ...(comment ? { comment } : {}),
+    } as AssistantCitation;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * A sent message apart from its quotes: the words the user wrote, with `❝` where a quote sat
+ * inside a sentence, and the quotes in order.
+ */
+export function splitCitations(message: string): {
+  readonly words: string;
+  readonly citations: ReadonlyArray<AssistantCitation>;
+} {
+  const citations: AssistantCitation[] = [];
+  if (!message.includes("-citation://v1/")) return { words: message, citations };
+  const words = message.replace(CITATION_LINK, (link: string, ...groups: unknown[]) => {
+    const citation = citationOfLink([link, ...groups] as unknown as RegExpMatchArray);
+    if (!citation) return link;
+    citations.push(citation);
+    const at = groups.at(-2) as number;
+    const before = message.slice(message.lastIndexOf("\n", at - 1) + 1, at);
+    const after = message.slice(at + link.length).split("\n", 1)[0]!;
+    return before.trim() === "" && after.trim() === "" ? "" : "❝";
+  });
+  return { words: words.replace(/\n{3,}/g, "\n\n").trim(), citations };
+}
+
+/** Text as a quote is looked for in it: without its layout. */
+const squash = (text: string) => text.split(LAYOUT).join("");
+
+/**
+ * What the timeline draws between two lines of a reply that another client's quote of them
+ * leaves out: list and task markers.
+ */
+const DRAWN_BETWEEN = String.raw`(?:[-*+•]|\d+[.)]|\[[xX]?\])*`;
+
+export interface CitedPlace {
+  /** The quoted text as drawn, without its layout, and which of its occurrences in the reply. */
+  readonly needle: string;
+  readonly nth: number;
+}
+
+/**
+ * Where a citation's text is in a reply as it reads now (`renderedReply`), or null when it
+ * is gone, or is there more than once and the words around it do not tell which.
+ */
+export function locateCitation(rendered: string, citation: AssistantCitation): CitedPlace | null {
+  const reply = squash(rendered);
+  const lines = citation.text.split("\n").map(squash).filter(Boolean);
+  if (lines.length === 0) return null;
+  const quoted = lines.map((line) => line.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  // A lookahead, so occurrences that overlap are all found.
+  const found = [...reply.matchAll(new RegExp(`(?=(${quoted.join(DRAWN_BETWEEN)}))`, "g"))].map(
+    (match) => ({ at: match.index, needle: match[1]! }),
+  );
+  const fitting =
+    found.length === 1
+      ? found
+      : found.filter(
+          ({ at, needle }) =>
+            reply.slice(0, at).endsWith(squash(citation.prefix)) &&
+            reply.slice(at + needle.length).startsWith(squash(citation.suffix)),
+        );
+  if (fitting.length !== 1) return null;
+  const { at, needle } = fitting[0]!;
+  let nth = 0;
+  for (let i = reply.indexOf(needle); i < at; i = reply.indexOf(needle, i + 1)) nth += 1;
+  return { needle, nth };
 }

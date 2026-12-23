@@ -351,7 +351,9 @@ Rectangle {
                     })
                     background: Rectangle {
                         radius: Theme.radiusSm
-                        color: projectRow.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                        color: projectRow.hovered || projectRow.visualFocus ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                        border.width: projectRow.visualFocus ? 1 : 0
+                        border.color: Theme.palette.color("focus", "#3b82f6")
                     }
                     contentItem: Item {
                         ShellIcon {

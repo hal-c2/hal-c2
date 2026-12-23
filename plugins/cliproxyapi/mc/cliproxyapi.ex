@@ -224,7 +224,8 @@ defmodule HalC2Plugins.CliProxyApi do
     Process.flag(:trap_exit, true)
     dir = Host.data_dir(@id)
     # Hubs configured in core settings before they moved here, adopted once.
-    Hubs.migrate_legacy(dir, Agent.get(@settings, & &1))
+    # Until they are, a key no hub names may be one of theirs.
+    if Hubs.migrate_legacy(dir, Agent.get(@settings, & &1)) == :ok, do: Hubs.forget_unnamed(dir)
 
     state = %{
       settings: Agent.get(@settings, & &1),
@@ -699,26 +700,15 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   defp handle("addHub", input, state) do
-    case Hubs.add(state.dir, input) do
-      {:ok, _hub} ->
-        state = hubs_changed(state)
-        {:ok, view(state), state}
-
-      {:error, message} ->
-        {:error, message, state}
-    end
+    state.dir |> Hubs.add(input) |> hubs_changed(state)
   end
 
   defp handle("removeHub", %{"id" => id}, state) when is_binary(id) do
-    Hubs.remove(state.dir, id)
-    state = hubs_changed(state)
-    {:ok, view(state), state}
+    state.dir |> Hubs.remove(id) |> hubs_changed(state)
   end
 
   defp handle("toggleHub", %{"id" => id, "enabled" => enabled}, state) when is_binary(id) do
-    Hubs.set_enabled(state.dir, id, enabled == true)
-    state = hubs_changed(state)
-    {:ok, view(state), state}
+    state.dir |> Hubs.set_enabled(id, enabled == true) |> hubs_changed(state)
   end
 
   defp handle("clearLogs", _input, state) do
@@ -807,11 +797,14 @@ defmodule HalC2Plugins.CliProxyApi do
             false
         end)
 
-  # The ledger is the state; Limits reads it again now rather than at the
-  # next health check.
-  defp hubs_changed(state) do
+  # The page's answer to a change of the hubs. The ledger is the state; Limits reads it
+  # again now rather than at the next health check.
+  defp hubs_changed({:error, message}, state), do: {:error, message, state}
+
+  defp hubs_changed(_changed, state) do
     Host.usage_limit_sources_changed(@id)
-    %{state | hubs: Hubs.list(state.dir)}
+    state = %{state | hubs: Hubs.list(state.dir)}
+    {:ok, view(state), state}
   end
 
   # --- the proxy ---

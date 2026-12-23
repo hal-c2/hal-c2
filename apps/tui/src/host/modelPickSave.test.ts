@@ -59,9 +59,15 @@ interface HeldSave {
   readonly base: number | undefined;
   /**
    * Answers as the MC does: refuses a stale base, else moves the thread on one revision;
-   * or fails as a dropped link does.
+   * or fails as a dropped link does. `asOf` is the thread the MC judged the save on, when
+   * its answer is slow to arrive.
    */
-  readonly answer: (outcome?: "answered" | "failed") => Promise<void>;
+  readonly answer: (outcome?: "answered" | "failed", asOf?: OrchestrationThread) => Promise<void>;
+}
+
+/** A message the fake MC has been asked to take and not yet answered. */
+interface HeldSend {
+  readonly answer: () => Promise<void>;
 }
 
 /** A mode change the fake MC has been asked for and not yet answered. */
@@ -70,7 +76,11 @@ interface HeldMode {
   readonly answer: (outcome?: "moved" | "failed") => Promise<void>;
 }
 
-function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
+function boot(
+  start: OrchestrationThread = thread(),
+  providers = PROVIDERS,
+  { holdSends = false } = {},
+) {
   const fake = fakeClient({
     detail: start,
     providers: providers as never,
@@ -78,6 +88,7 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
   });
   const held: HeldSave[] = [];
   const heldModes: HeldMode[] = [];
+  const heldSends: HeldSend[] = [];
   /** The thread as the MC holds it, which the client may not have heard yet. */
   let mc = start;
   fake.override("setInteractionMode", (_threadId, interactionMode) => {
@@ -96,7 +107,7 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
   });
   // The MC refuses a message whose base the thread has moved past; one whose pick is not
   // what the thread runs moves it on, and says to which revision.
-  fake.override("sendReply", async (_detail, _text, _images, selection, _contexts, base) => {
+  const takeMessage = (selection: ModelSelection | undefined, base: number | undefined) => {
     if (base !== undefined && base !== mc.selectionRevision) {
       const message = "This thread changed elsewhere. Check it and send again.";
       throw Object.assign(new Error(message), {
@@ -113,15 +124,29 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
     if (!selection || Bun.deepEquals(selection, mc.modelSelection)) return undefined;
     mc = withSelection(mc, { modelSelection: selection } as Partial<OrchestrationThread>);
     return mc.selectionRevision;
+  };
+  fake.override("sendReply", (_detail, _text, _images, selection, _contexts, base) => {
+    const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
+    const answer = async () => {
+      try {
+        resolve(takeMessage(selection, base));
+      } catch (error) {
+        reject(error);
+      }
+      await tick();
+    };
+    if (holdSends) heldSends.push({ answer });
+    else void answer();
+    return promise;
   });
   fake.override("setThreadModel", (_threadId, selection, base) => {
     const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
     held.push({
       selection,
       base,
-      answer: async (outcome = "answered") => {
+      answer: async (outcome = "answered", asOf = mc) => {
         if (outcome === "failed") reject(new Error("connection lost"));
-        else if (base !== undefined && base !== mc.selectionRevision) {
+        else if (base !== undefined && base !== asOf.selectionRevision) {
           const message = "This thread changed elsewhere. Check it and send again.";
           reject(
             Object.assign(new Error(message), {
@@ -129,8 +154,8 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
                 message,
                 detail: {
                   code: "selection-stale",
-                  selectionRevision: mc.selectionRevision,
-                  modelSelection: mc.modelSelection,
+                  selectionRevision: asOf.selectionRevision,
+                  modelSelection: asOf.modelSelection,
                 },
               },
             }),
@@ -159,6 +184,12 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
     host.dispatch("composer.model.select", { instanceId: "codex", model });
     await tick();
   };
+  const send = async () => {
+    host.dispatch("composer.text.set", { text: "go" });
+    host.dispatch("composer.submit");
+    await tick();
+  };
+  const sends = () => fake.calls.filter((call) => call.method === "sendReply");
   const pickEffort = async (value: string) => {
     host.dispatch("composer.option.set", { id: "reasoningEffort", value });
     await tick();
@@ -168,15 +199,20 @@ function boot(start: OrchestrationThread = thread(), providers = PROVIDERS) {
     host,
     held,
     heldModes,
+    heldSends,
     composer,
     status,
     pick,
     pickEffort,
+    send,
+    sends,
     /** The MC's thread reaches the client. */
     deliver: async () => {
       fake.emitThread(mc);
       await tick();
     },
+    /** The thread as the MC holds it now. */
+    mcThread: () => mc,
     /** Another client changes the thread on the MC; this client has not heard yet. */
     elsewhere: (modelSelection: ModelSelection) => {
       mc = withSelection(mc, { modelSelection } as Partial<OrchestrationThread>);
@@ -400,6 +436,167 @@ describe("saving a model pick on a thread", () => {
     // Another account cannot join the running turn.
     await t.pick("gpt-5-codex");
     expect(t.status().text).toBe("Model → gpt-5-codex (next turn)");
+    t.host.destroy();
+  });
+});
+
+const selection = (model: string, effort?: string): ModelSelection => ({
+  instanceId: ProviderInstanceId.make("codex"),
+  model,
+  ...(effort ? { options: [{ id: "reasoningEffort", value: effort }] } : {}),
+});
+
+/** What the composer shows, as the MC would hold it. */
+const shown = (t: ReturnType<typeof boot>) => t.composer().selectedModel;
+
+// A refusal names what the thread runs. When that is what the user has picked by then,
+// the pick stays, from the revision the refusal names, whichever command was refused.
+describe("a refusal that names the newer pick", () => {
+  /** Another client runs the thread on what this client's composer then holds. */
+  const elsewhereRunsThePick = (t: ReturnType<typeof boot>) =>
+    t.elsewhere(selection("gpt-5-codex", "low"));
+
+  it("keeps a pick made before the other change showed, when an older save is refused", async () => {
+    const t = boot();
+    await t.pick("gpt-5");
+    await t.pickEffort("low");
+    // Picked on the row this client has, while the first save is on its way.
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+    t.elsewhere(selection("gpt-5", "high"));
+    await t.deliver();
+    elsewhereRunsThePick(t);
+
+    await t.held[0]!.answer();
+    expect(shown(t)).toBe("gpt-5-codex");
+    expect(t.status().kind).not.toBe("warning");
+    // It goes on from the revision the refusal named, and the send carries it.
+    await t.held[1]!.answer();
+    expect(t.held[1]!.base).toBe(2);
+    await t.send();
+    expect(t.sends().map((call) => [call.args[3], call.args[5]])).toEqual([
+      [selection("gpt-5-codex", "low"), 3],
+    ]);
+    t.host.destroy();
+  });
+
+  it("keeps a pick made after the other change showed, when its own save is refused", async () => {
+    const t = boot();
+    await t.pick("gpt-5");
+    t.elsewhere(selection("gpt-5", "high"));
+    await t.deliver();
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+    elsewhereRunsThePick(t);
+
+    await t.held[0]!.answer();
+    await t.held[1]!.answer();
+    expect(t.held[1]!.base).toBe(2);
+    expect(shown(t)).toBe("gpt-5-codex");
+    expect(t.status().kind).not.toBe("warning");
+
+    // The row catches up, and a later change made elsewhere still replaces the pick.
+    await t.deliver();
+    expect(shown(t)).toBe("gpt-5-codex");
+    t.elsewhere(selection("gpt-5", "high"));
+    await t.deliver();
+    expect(shown(t)).toBe("gpt-5");
+    t.host.destroy();
+  });
+
+  it("sends a waiting message against the revision a refused save named", async () => {
+    const t = boot();
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+    await t.send();
+    t.elsewhere(selection("gpt-5-codex", "low"));
+    await t.held[0]!.answer();
+    // The save of the effort pick, waiting behind the first, goes on the named revision.
+    await t.held[1]?.answer();
+
+    expect(t.sends().map((call) => [call.args[3], call.args[5]])).toEqual([
+      [selection("gpt-5-codex", "low"), 2],
+    ]);
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
+    t.host.destroy();
+  });
+
+  it("keeps a newer pick when a send of the older one is refused", async () => {
+    const t = boot(thread(), PROVIDERS, { holdSends: true });
+    await t.pick("gpt-5");
+    await t.pickEffort("high");
+    await t.held[0]!.answer();
+    await t.held[1]?.answer();
+    await t.deliver();
+    await t.send();
+    t.elsewhere(selection("gpt-5", "low"));
+    await t.deliver();
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+    t.elsewhere(selection("gpt-5-codex", "low"));
+
+    await t.heldSends[0]!.answer();
+    expect(shown(t)).toBe("gpt-5-codex");
+    expect(t.status().text).toContain("Check it and send again.");
+    await t.held.at(-1)!.answer();
+    expect(shown(t)).toBe("gpt-5-codex");
+    await t.send();
+    await t.heldSends[1]!.answer();
+    expect(t.sends()[1]!.args[3]).toMatchObject(selection("gpt-5-codex", "low"));
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
+    t.host.destroy();
+  });
+
+  it("keeps the sent pick when the refused send names it, and sends it again", async () => {
+    const t = boot(thread(), PROVIDERS, { holdSends: true });
+    await t.pick("gpt-5-codex");
+    await t.held[0]!.answer();
+    await t.send();
+    // Another client moves the thread away and back to the model being sent.
+    t.elsewhere(selection("gpt-5", "high"));
+    const picked = t.sends()[0]!.args[3] as ModelSelection;
+    t.elsewhere(picked);
+
+    await t.heldSends[0]!.answer();
+    expect(shown(t)).toBe("gpt-5-codex");
+    await t.send();
+    await t.heldSends[1]!.answer();
+    expect(t.sends()[1]!.args[3]).toEqual(picked);
+    expect(t.sends()[1]!.args[5]).toBe(3);
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
+    t.host.destroy();
+  });
+
+  it("leaves a pick made on a later row than the refusal names", async () => {
+    const t = boot();
+    await t.pick("gpt-5-codex");
+    t.elsewhere(selection("gpt-5-codex", "low"));
+    const judged = t.mcThread();
+    t.elsewhere(selection("gpt-5", "high"));
+    await t.deliver();
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+
+    // The first save's answer arrives late, naming the revision before the newer pick's.
+    await t.held[0]!.answer("answered", judged);
+    expect(shown(t)).toBe("gpt-5-codex");
+    expect(t.held[1]!.base).toBe(2);
+    await t.held[1]!.answer();
+    expect(t.status().kind).not.toBe("warning");
+    expect(shown(t)).toBe("gpt-5-codex");
+    t.host.destroy();
+  });
+
+  it("drops a pick the refusal names with other options, and says so", async () => {
+    const t = boot();
+    await t.pick("gpt-5-codex");
+    await t.pickEffort("low");
+    t.elsewhere(selection("gpt-5-codex", "high"));
+    await t.held[0]!.answer();
+    await t.held[1]!.answer();
+
+    expect(t.status()).toMatchObject({ kind: "warning" });
+    expect(t.status().text).toContain("Pick again.");
     t.host.destroy();
   });
 });

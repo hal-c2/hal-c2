@@ -60,6 +60,9 @@ config :hal_c2, model_manifest_url: "hal-c2-test-no-model-manifest.json"
 # point this at a directory of fake ones.
 config :hal_c2, power_supply_dir: nil
 
+# Nothing keeps this machine awake (`HalC2.KeepAwake`); tests that need it set a fake.
+config :hal_c2, keep_awake: false
+
 # fj's stored credentials are never read from this machine; tests that need them
 # point this at their own keys.json.
 config :hal_c2, fj_keys_paths: []
@@ -67,6 +70,10 @@ config :hal_c2, fj_keys_paths: []
 # Provider model lists are never read again on a clock; tests that need it start
 # `HalC2.ModelRefresh` with their own interval.
 config :hal_c2, model_refresh_ms: false
+
+# Codex's login files are not looked at on a clock either; tests that need it start
+# `HalC2.Codex.LoginWatch` with their own interval.
+config :hal_c2, codex_login_check_ms: false
 
 # The cluster process never gossips on its own clock; tests that need it send it
 # `:gossip`.

@@ -13,9 +13,11 @@ PROPCHECK_VERBOSE=1 mix prop              # progress and the command distributio
 MIX_ENV=prop mix propcheck.clean          # forget stored counterexamples
 ```
 
-A failed property stores its counterexample (`_build/propcheck.ctex`) and the next run
-tries it first, so a fix is checked against the case that found the bug. Clean it
-when the generator, not the code, was wrong.
+A failed property stores its counterexample (a file in `_build/propcheck/`) and the next
+run of that property tries it first, so a fix is checked against the case that found the
+bug. Runs sharing a checkout can overlap: each writes its own files and deletes only the
+ones it has tried (`support/counter_examples.ex`). Clean the directory when the generator,
+not the code, was wrong.
 
 ## What gets a property test
 
@@ -40,7 +42,7 @@ module that is both the ExUnit case and the `:proper_statem` callback module:
   `postcondition/3` describe the model. Keep the model as small as the promise:
   plain maps and lists, never a copy of the implementation.
 - Commands call wrapper functions in the test module (`{:call, __MODULE__, :append,
-[...]}`), which call the real API. Keep arguments small and printable; they are
+  [...]}`), which call the real API. Keep arguments small and printable; they are
   what a shrunk counterexample shows.
 - `next_state/3` runs twice, symbolically during generation (results are
   `{:var, n}`) and for real during execution. Never inspect a result there except to

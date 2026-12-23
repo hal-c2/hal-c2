@@ -349,7 +349,9 @@ step("{string} has since moved to {string}, which this client cannot reach", mov
 step("{string} has since moved to {string}, which is still loading its list", movedUnlisted(true));
 
 // A copied link is pasted where the palette asks for one ("Open a thread link…").
-step("the user follows the link", async (ctx: MovingWorld) => {
+step("the user follows the link", async (ctx: MovingWorld & { replyLink?: string }) => {
+  // A link in a reply on screen is clicked where it reads; a copied one is pasted.
+  if (ctx.replyLink !== undefined) return clickText(ctx, ctx.replyLink);
   await chooseCommand(ctx, "Open a thread link…");
   expect(ctx.host!.state.get("ask")).toMatchObject({ label: "thread link" });
   await typeText(ctx, ctx.link!);

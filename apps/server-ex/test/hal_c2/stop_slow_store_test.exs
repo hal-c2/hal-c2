@@ -153,7 +153,10 @@ defmodule HalC2.StopSlowStoreTest do
     store = held_write()
     send(try, :go)
 
-    assert_receive {:trace, ^try, :return_from, {Orchestration, :execute_effect, 3}, :ok}, 5_000
+    assert_receive {:trace, ^try, :return_from, {Orchestration, :execute_effect, 3},
+                    {:ok, :held}},
+                   5_000
+
     assert System.monotonic_time(:millisecond) < deadline
     assert_received {:stop, {:interrupt, nil}}
     release(store)

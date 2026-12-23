@@ -84,6 +84,15 @@ describe("ServerSettings observability (moved to the observability plugin)", () 
   });
 });
 
+describe("ServerSettings keep awake", () => {
+  it("is on in settings saved before it existed, and can be turned off", () => {
+    expect(decodeServerSettings({}).keepAwakeWhileAgentsWork).toBe(true);
+    const off = { keepAwakeWhileAgentsWork: false };
+    expect(encodeServerSettings(decodeServerSettings(off))).toMatchObject(off);
+    expect(decodeServerSettingsPatch(off)).toEqual(off);
+  });
+});
+
 describe("ServerSettings native subagents", () => {
   it("keeps the provider's own subagents by default", () => {
     expect(decodeServerSettings({}).nativeSubagents).toBe("provider");

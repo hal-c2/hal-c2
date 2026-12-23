@@ -52,13 +52,15 @@ defmodule HalC2Plugins.Maintenance.Runs do
   @doc """
   The status a run's report leaves it in. A run that applied nothing has nothing
   to publish; one that did waits for the user (`draft`), stays local (`local`), or
-  is published at once (`automatic`, `publishing` until it is).
+  is published at once (`automatic`, `publishing` until it is). `commit` is the one
+  its branch was at, or nil when that is not known.
   """
-  def reported(run, report, applied, body, publishing) do
-    with :ok <- reportable(run), do: {:ok, reported_as(run, report, applied, body, publishing)}
+  def reported(run, report, applied, body, publishing, commit) do
+    with :ok <- reportable(run),
+         do: {:ok, reported_as(run, report, applied, body, publishing, commit)}
   end
 
-  defp reported_as(run, report, applied, body, publishing) do
+  defp reported_as(run, report, applied, body, publishing, commit) do
     status =
       cond do
         run["mode"] == "report" or applied == 0 -> "done"
@@ -72,6 +74,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
       "status" => status,
       "report" => report,
       "body" => body,
+      "reportCommit" => commit,
       "applied" => applied,
       "error" => nil
     })
@@ -110,8 +113,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
   def claim(%{"dismissed" => true}), do: {:error, "That run was dismissed."}
 
   def claim(%{"status" => status} = run) when status in ~w(waiting kept),
-    do:
-      {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
+    do: {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
 
   def claim(%{"status" => "publishing"}), do: {:error, "Its pull request is being opened."}
 

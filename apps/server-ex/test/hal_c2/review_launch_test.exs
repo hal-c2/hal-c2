@@ -22,6 +22,7 @@ defmodule HalC2.ReviewLaunchTest do
     """
     echo "runtime=${XDG_RUNTIME_DIR-unset} bus=${DBUS_SESSION_BUS_ADDRESS-unset}"
     if [ -e #{HalC2.Test.Shell.sh(runtime)} ]; then echo reachable; else echo hidden; fi
+    #{HalC2.Test.Shell.fds()}
     read _
     """
   end
@@ -113,12 +114,12 @@ defmodule HalC2.ReviewLaunchTest do
 
     assert is_binary(sub.scope)
     assert is_map(sub.durable) == durable?
-    assert heard(sub, []) == ["runtime=unset bus=unset", "hidden"]
+    assert heard(sub, []) == ["runtime=unset bus=unset", "hidden", "fds 0 1 2"]
     Subprocess.stop(sub)
   end
 
-  # What the program wrote, up to its second line or its end.
-  defp heard(_sub, [_, _ | _] = lines), do: lines
+  # What the program wrote, up to its third line or its end.
+  defp heard(_sub, [_, _, _ | _] = lines), do: lines
 
   defp heard(sub, lines) do
     receive do

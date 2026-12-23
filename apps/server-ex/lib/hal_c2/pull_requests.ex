@@ -30,6 +30,7 @@ defmodule HalC2.PullRequests do
     Forgejo,
     GitHub,
     GitLab,
+    GitLabReview,
     Held,
     Hosts,
     Identities,
@@ -117,6 +118,8 @@ defmodule HalC2.PullRequests do
     "request-changes" => "request changes on",
     "comment" => "comment on"
   }
+
+  @empty_review "A review needs a summary or at least one comment."
 
   @reviewer_refusal "You need write access on this repository to ask for a review."
 
@@ -1101,7 +1104,7 @@ defmodule HalC2.PullRequests do
              "provider" => project.kind,
              "capabilities" =>
                case project.kind do
-                 "gitlab" -> GitLab.capabilities()
+                 "gitlab" -> GitLab.capabilities(detail["viewerPermissions"]["verdicts"])
                  "azure-devops" -> Azure.capabilities()
                  _ -> GitHub.capabilities()
                end,
@@ -1907,10 +1910,30 @@ defmodule HalC2.PullRequests do
 
   def submit_review(input) do
     review_refusal(input) ||
-      if(ref_kind(input) == "forgejo",
-        do: submit_forgejo_review(input),
-        else: submit_review_on_host(input)
-      )
+      case ref_kind(input) do
+        "forgejo" -> submit_forgejo_review(input)
+        "gitlab" -> submit_gitlab_review(input)
+        _ -> submit_review_on_host(input)
+      end
+  end
+
+  # GitLab decides who may approve: it depends on the project's rules.
+  defp submit_gitlab_review(input) do
+    change(
+      input,
+      "submitReview",
+      fn project, ctx ->
+        if empty_review?(input),
+          do: refuse("submitReview", @empty_review),
+          else: GitLabReview.submit(project, ctx.number, input)
+      end,
+      ["gitlab"]
+    )
+  end
+
+  defp empty_review?(input) do
+    input["verdict"] != "approve" and String.trim(input["body"] || "") == "" and
+      input["comments"] in [nil, []]
   end
 
   defp submit_forgejo_review(input) do
@@ -1937,8 +1960,8 @@ defmodule HalC2.PullRequests do
       verdict = input["verdict"]
       comments = input["comments"] || []
 
-      if verdict != "approve" and String.trim(input["body"] || "") == "" and comments == [] do
-        refuse("submitReview", "A review needs a summary or at least one comment.")
+      if empty_review?(input) do
+        refuse("submitReview", @empty_review)
       else
         # Only an author is held to comments (`GitHub.permissions/1`).
         with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
@@ -1958,9 +1981,18 @@ defmodule HalC2.PullRequests do
   def reply_to_thread(input) do
     unless_blank(input["body"], "replyToThread", "A reply cannot be empty.", fn ->
       host_refusal(input, "replyToThread", :reply) ||
-        change(input, "replyToThread", fn _project, ctx ->
-          GitHub.reply(ctx, input["threadId"], input["body"])
-        end)
+        change(
+          input,
+          "replyToThread",
+          fn
+            %{kind: "gitlab"} = project, ctx ->
+              GitLab.reply(project, ctx.number, input["threadId"], input["body"])
+
+            _project, ctx ->
+              GitHub.reply(ctx, input["threadId"], input["body"])
+          end,
+          ["github", "gitlab"]
+        )
     end)
   end
 
@@ -1969,18 +2001,28 @@ defmodule HalC2.PullRequests do
       set_thread_resolution_on_host(input)
   end
 
+  # GitLab is asked and its refusal shown, as it lets a thread's author resolve it too.
   defp set_thread_resolution_on_host(input) do
-    change(input, "setThreadResolution", fn _project, ctx ->
-      with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
-        if viewer["resolve"],
-          do: GitHub.resolve(ctx, input["threadId"], input["resolved"]),
-          else:
-            refuse(
-              "setThreadResolution",
-              "You need write access on this repository, or to have opened this change request, to resolve a review conversation."
-            )
-      end
-    end)
+    change(
+      input,
+      "setThreadResolution",
+      fn
+        %{kind: "gitlab"} = project, ctx ->
+          GitLab.resolve(project, ctx.number, input["threadId"], input["resolved"])
+
+        _project, ctx ->
+          with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
+            if viewer["resolve"],
+              do: GitHub.resolve(ctx, input["threadId"], input["resolved"]),
+              else:
+                refuse(
+                  "setThreadResolution",
+                  "You need write access on this repository, or to have opened this change request, to resolve a review conversation."
+                )
+          end
+      end,
+      ["github", "gitlab"]
+    )
   end
 
   # Anyone who can read a pull request may react to it.

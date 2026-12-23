@@ -9,7 +9,8 @@ defmodule HalC2Plugins.Maintenance do
   it works in a new worktree on a `maintenance/<date>` branch, committing one
   category at a time behind the repository's own gates. Its agent ends with the
   `maintenance_report` tool (`HalC2Plugins.Maintenance.Report` checks the report
-  and redacts it); the report is the pull request's body. What a run does after
+  and redacts it); the report is the pull request's body, under a note of the commits
+  made after it (`HalC2Plugins.Maintenance.AfterReport`). What a run does after
   reporting is publishing's choice: keep the branch in HAL-C2, wait for the user to
   open the pull request, or open it at once. Only this plugin pushes and opens it,
   never the agent, and never from or to the default branch, nor while the worktree
@@ -29,7 +30,7 @@ defmodule HalC2Plugins.Maintenance do
   use GenServer
 
   alias HalC2.Plugins.Host
-  alias HalC2Plugins.Maintenance.{Report, RunDueNode, Runs, Schedule}
+  alias HalC2Plugins.Maintenance.{AfterReport, Report, RunDueNode, Runs, Schedule}
 
   @id "maintenance"
   @flow_id "maintenance"
@@ -210,7 +211,7 @@ defmodule HalC2Plugins.Maintenance do
 
   @impl HalC2.Plugins.Extension
   def agent_tools(%{thread_id: thread_id}) when is_binary(thread_id) do
-    if GenServer.call(__MODULE__, {:ours?, thread_id}), do: [report_tool()], else: []
+    if GenServer.call(__MODULE__, {:of_thread, thread_id}), do: [report_tool()], else: []
   end
 
   def agent_tools(_context), do: []
@@ -263,9 +264,13 @@ defmodule HalC2Plugins.Maintenance do
     }
   end
 
+  # The branch's commit is read before the report is kept, so one made meanwhile counts
+  # as made after it.
   @impl HalC2.Plugins.Extension
   def call_agent_tool(@report_tool, arguments, %{thread_id: thread_id}) do
-    with {:ok, run} <- GenServer.call(__MODULE__, {:report, thread_id, arguments}) do
+    commit = commit_now(GenServer.call(__MODULE__, {:of_thread, thread_id}))
+
+    with {:ok, run} <- GenServer.call(__MODULE__, {:report, thread_id, arguments, commit}) do
       run = if run["status"] == "publishing", do: published_now(run), else: run
       {:ok, %{"reported" => true, "status" => run["status"], "next" => next(run)}}
     end
@@ -273,6 +278,16 @@ defmodule HalC2Plugins.Maintenance do
 
   def call_agent_tool(name, _arguments, _context),
     do: {:error, "maintenance has no tool #{name}."}
+
+  # The commit a run's branch is at, or nil when it has none or git does not say.
+  defp commit_now(%{"branch" => branch} = run) when is_binary(branch) do
+    case worktree(run) do
+      {:ok, path} -> AfterReport.reported_at(path, branch)
+      _ -> nil
+    end
+  end
+
+  defp commit_now(_run), do: nil
 
   # An automatic run is published by the agent's own report call, so the agent
   # hears how it went.
@@ -511,8 +526,9 @@ defmodule HalC2Plugins.Maintenance do
   # Pushes a claimed run's branch and opens its pull request against its base,
   # with the report as the body, in the caller. Only a maintenance branch that is
   # checked out in the run's worktree, with nothing left uncommitted there and
-  # commits on its base, is pushed. `{:uncommitted, message}` is the refusal a
-  # commit answers.
+  # commits on its base, is pushed. The description is made for one commit and that
+  # commit is pushed, so one that lands meanwhile stays local rather than going up
+  # unnamed. `{:uncommitted, message}` is the refusal a commit answers.
   defp publish(run) do
     result =
       try do
@@ -520,10 +536,11 @@ defmodule HalC2Plugins.Maintenance do
              {:ok, path} <- worktree(run),
              {:ok, _} <- branch_checked_out(path, run),
              :ok <- committed(path),
-             {:ok, _} <- ahead(path, run),
-             {:ok, _} <-
-               git(path, ["push", "-u", "origin", "#{run["branch"]}:refs/heads/#{run["branch"]}"]),
-             do: open_pull_request(path, run)
+             {:ok, commit} <- AfterReport.tip(path, run["branch"]),
+             {:ok, base} <- ahead(path, run, commit),
+             since = AfterReport.since(path, run["reportCommit"], commit, base),
+             {:ok, _} <- push(path, run["branch"], commit),
+             do: open_pull_request(path, run, Report.described(run["body"] || "", since))
       rescue
         e -> {:error, "Opening the pull request raised: " <> Exception.message(e)}
       end
@@ -639,27 +656,38 @@ defmodule HalC2Plugins.Maintenance do
     end
   end
 
-  defp ahead(path, run) do
+  # The ref of the run's base that `commit` has commits on.
+  defp ahead(path, run, commit) do
     base =
       if match?({:ok, _}, git(path, ["rev-parse", "--verify", "-q", "origin/#{run["base"]}"])),
         do: "origin/#{run["base"]}",
         else: run["base"]
 
-    case git(path, ["rev-list", "--count", "--end-of-options", "#{base}..HEAD"]) do
+    case git(path, ["rev-list", "--count", "--end-of-options", "#{base}..#{commit}"]) do
       {:ok, "0"} -> {:error, "#{run["branch"]} has no commits on #{run["base"]}."}
-      {:ok, count} -> {:ok, count}
+      {:ok, _count} -> {:ok, base}
       error -> error
     end
   end
 
+  # Pushes `commit` as `branch`. `push -u` sets no upstream when it is given a commit, so
+  # what it would set is set after; a pull request does not fail for want of it.
+  defp push(path, branch, commit) do
+    with {:ok, _} = pushed <- git(path, ["push", "origin", "#{commit}:refs/heads/#{branch}"]) do
+      git(path, ["config", "branch.#{branch}.remote", "origin"])
+      git(path, ["config", "branch.#{branch}.merge", "refs/heads/#{branch}"])
+      pushed
+    end
+  end
+
   # The body goes on stdin, so no file of it is left behind.
-  defp open_pull_request(path, run) do
+  defp open_pull_request(path, run, body) do
     fields = %{
       "repository" => run["repository"],
       "base" => run["base"],
       "head" => run["branch"],
       "title" => "chore: repository maintenance #{run["date"]}",
-      "body" => run["body"] || ""
+      "body" => body
     }
 
     case Host.open_pull_request(@id, path, fields) do
@@ -960,8 +988,8 @@ defmodule HalC2Plugins.Maintenance do
     {:reply, {:ok, starting, state.settings}, state}
   end
 
-  def handle_call({:ours?, thread_id}, _from, state),
-    do: {:reply, Enum.any?(state.runs, &(&1["threadId"] == thread_id)), state}
+  def handle_call({:of_thread, thread_id}, _from, state),
+    do: {:reply, Enum.find(state.runs, &(&1["threadId"] == thread_id)), state}
 
   # A scheduled start stops pending once it is decided here. One refused only for
   # the runs at once gives its slot back, so the repository stays due rather than
@@ -1018,7 +1046,7 @@ defmodule HalC2Plugins.Maintenance do
     {:reply, :ok, state}
   end
 
-  def handle_call({:report, thread_id, arguments}, _from, state) do
+  def handle_call({:report, thread_id, arguments, commit}, _from, state) do
     case Enum.find(state.runs, &(&1["threadId"] == thread_id)) do
       nil ->
         {:reply, {:error, "This thread is not a maintenance run."}, state}
@@ -1033,7 +1061,8 @@ defmodule HalC2Plugins.Maintenance do
                  report,
                  Report.applied(report),
                  Report.markdown(report, run),
-                 state.settings["publishing"]
+                 state.settings["publishing"],
+                 commit
                ) do
           {:reply, {:ok, reported}, put_runs(state, replaced(state.runs, reported))}
         else

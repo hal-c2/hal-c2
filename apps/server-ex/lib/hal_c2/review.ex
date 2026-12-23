@@ -7,7 +7,8 @@ defmodule HalC2.Review do
   Untracked files are shown by adding them intent-to-add to a copy of the index, so
   the user's own index is never touched. Listing them can be slow in a large checkout,
   so a client may first ask with `trackedOnly` for the tracked changes alone, then
-  again for all of them. A listing that fails or passes its cap leaves them out and
+  again for all of them. A listing that fails or passes its cap leaves them out, and
+  files that come to too much to read are left out one by one, the largest first; either
   marks the working tree incomplete, without file statistics, as those would not
   cover every change. Only directories inside this MC's
   projects may be reviewed, links resolved. A folder under no version control has
@@ -19,6 +20,10 @@ defmodule HalC2.Review do
   @patch_max 120_000
   @file_max 1024 * 1024
   @metadata_max 16 * 1024 * 1024
+  # Both listings of `typed_stats/1`, some four times the counts alone.
+  @stats_max 4 * @metadata_max
+  # Git reads every untracked file it diffs whole (upstream #36302).
+  @untracked_max 256 * 1024 * 1024
   @truncated_marker "\n\n[truncated]"
   @diff_args ~w(diff --find-renames --no-color --no-ext-diff --no-textconv --minimal --src-prefix=a/ --dst-prefix=b/)
 
@@ -145,10 +150,12 @@ defmodule HalC2.Review do
   defp dirty_diff(root, paths, file, diff) do
     case untracked(root, paths, file) do
       [] -> diff.("HEAD", [])
-      :unlisted -> %{diff.("HEAD", []) | files: nil, truncated: true}
+      :unlisted -> incomplete(diff.("HEAD", []))
       untracked -> with_intent_index(root, untracked, &diff.("HEAD", &1))
     end
   end
+
+  defp incomplete(diff), do: %{diff | files: nil, truncated: true}
 
   defp untracked(root, paths, file) do
     max = Application.get_env(:hal_c2, :review_untracked_listing_max, @metadata_max)
@@ -161,7 +168,9 @@ defmodule HalC2.Review do
       {:ok, %{status: 0, truncated: false, out: out}} ->
         out
         |> String.split(<<0>>, trim: true)
-        |> Enum.filter(&(file == nil or &1 == file["path"]))
+        # A nested repository is listed as a folder, `vendor/lib/`, and diffed without
+        # the slash (upstream #29693).
+        |> Enum.filter(&(file == nil or &1 in [file["path"], "#{file["path"]}/"]))
 
       _ ->
         :unlisted
@@ -169,18 +178,24 @@ defmodule HalC2.Review do
   end
 
   defp with_intent_index(root, untracked, fun) do
-    # A staged deletion stays deleted; re-adding it would hide it.
+    # A staged deletion stays deleted; re-adding it would hide it. Paired with a staged
+    # copy as a rename it is one still (upstream #29571).
     deleted =
-      case Git.ok(root, ~w(diff --cached --name-only --diff-filter=D -z HEAD --),
+      case Git.ok(root, ~w(diff --cached --no-renames --name-only --diff-filter=D -z HEAD --),
              max_bytes: @metadata_max
            ) do
         {:ok, out} -> MapSet.new(String.split(out, <<0>>, trim: true))
         _ -> MapSet.new()
       end
 
-    case Enum.reject(untracked, &MapSet.member?(deleted, &1)) do
+    {to_add, omitted?} =
+      untracked
+      |> Enum.reject(&(MapSet.member?(deleted, &1) or commitless?(root, &1)))
+      |> within_budget(root)
+
+    case to_add do
       [] ->
-        fun.([])
+        if omitted?, do: incomplete(fun.([])), else: fun.([])
 
       to_add ->
         {:ok, index} = Git.ok(root, ~w(rev-parse --git-path index))
@@ -206,19 +221,59 @@ defmodule HalC2.Review do
 
           # Outside a sparse checkout's folders git refuses to add a path to the index,
           # and the scratch index takes untracked files from anywhere (upstream #29880).
-          Git.ok(
-            root,
-            config ++
-              ~w(-c core.sparseCheckout=false --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul),
-            env: env,
-            input: Enum.map_join(to_add, &(&1 <> <<0>>))
-          )
+          added =
+            Git.ok(
+              root,
+              config ++
+                ~w(-c core.sparseCheckout=false --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul),
+              env: env,
+              input: Enum.map_join(to_add, &(&1 <> <<0>>))
+            )
 
-          fun.(env)
+          # One path git cannot add, such as a file gone since it was listed, adds none.
+          if omitted? or not match?({:ok, _}, added),
+            do: incomplete(fun.(env)),
+            else: fun.(env)
         after
           File.rm(scratch)
         end
     end
+  end
+
+  # A nested repository without a commit has nothing a diff can name: git refuses to add
+  # it, or from 2.53 adds it and then fails the whole diff (upstream #28632).
+  defp commitless?(root, path) do
+    String.ends_with?(path, "/") and
+      match?(
+        {:ok, %{status: 1}},
+        Git.run(Path.join(root, path), ~w(rev-parse --verify --quiet HEAD))
+      )
+  end
+
+  # The untracked paths that come to `@untracked_max` bytes at most, smallest first, so
+  # which ones fit does not depend on their names, and whether any was left out.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp within_budget(paths, root) do
+    sized =
+      paths
+      |> Enum.flat_map(fn path ->
+        case File.lstat(Path.join(root, path)) do
+          {:ok, %{type: :regular, size: size}} -> [{size, path}]
+          # Gone since it was listed.
+          {:error, :enoent} -> []
+          _ -> [{0, path}]
+        end
+      end)
+      |> Enum.sort()
+
+    {_bytes, fitting} =
+      Enum.reduce_while(sized, {0, []}, fn {size, path}, {bytes, fitting} ->
+        if bytes + size > @untracked_max,
+          do: {:halt, {bytes, fitting}},
+          else: {:cont, {bytes + size, [path | fitting]}}
+      end)
+
+    {fitting, length(fitting) < length(sized)}
   end
 
   # A copy is newer than the index it copies, and Git trusts the stat of any entry
@@ -227,17 +282,20 @@ defmodule HalC2.Review do
   # index keeps those entries racy, so Git compares their contents.
   defp backdate(scratch, mtime), do: File.touch!(scratch, max(mtime - 1, 0))
 
-  # Numstat first, for complete file statistics; then the patch, capped at `limit`.
+  # Numstat first, for complete file statistics, with each file's change type; then the
+  # patch, capped at `limit`.
   defp tracked_diff(root, ref, paths, limit, ignore_ws, env) do
     args = @diff_args ++ ignore_ws
 
     stat =
-      case Git.run(root, args ++ ["--numstat", "-z", "--end-of-options", ref, "--"] ++ paths,
+      case Git.run(
+             root,
+             args ++ ["--raw", "--numstat", "-z", "--end-of-options", ref, "--"] ++ paths,
              env: env,
-             max_bytes: @metadata_max
+             max_bytes: @stats_max
            ) do
         {:ok, %{status: 0, out: out}} ->
-          {:ok, ref, numstat(out)}
+          {:ok, ref, typed_stats(out)}
 
         {:ok, %{err: err}} when ref == "HEAD" ->
           if unborn?(err), do: unborn_stat(root, args, paths, env), else: :error
@@ -273,11 +331,11 @@ defmodule HalC2.Review do
     with {:ok, tree} <- Git.ok(root, ~w(hash-object -t tree /dev/null)),
          tree = String.trim(tree),
          {:ok, out} <-
-           Git.ok(root, args ++ ["--numstat", "-z", tree, "--"] ++ paths,
+           Git.ok(root, args ++ ["--raw", "--numstat", "-z", tree, "--"] ++ paths,
              env: env,
-             max_bytes: @metadata_max
+             max_bytes: @stats_max
            ) do
-      {:ok, tree, numstat(out)}
+      {:ok, tree, typed_stats(out)}
     else
       _ -> :error
     end
@@ -290,6 +348,41 @@ defmodule HalC2.Review do
       (String.contains?(err, "unknown revision") and
          String.contains?(err, "path not in the working tree"))
   end
+
+  # `--raw --numstat -z`: every file's raw entry comes before the first count.
+  defp typed_stats(out) do
+    {types, counts} = out |> String.split(<<0>>) |> change_types(%{})
+
+    for stat <- counts |> parse_numstat([]) |> Enum.reverse(),
+        do: Map.put(stat, "changeType", Map.get(types, stat["path"], "change"))
+  end
+
+  # A raw entry is `:<modes and hashes> <status>` and its path, two for a rename. Only
+  # its place tells a path from an entry, as a name may look like one.
+  defp change_types([":" <> entry | rest], types) do
+    status = entry |> String.split(" ") |> List.last()
+
+    case {status, rest} do
+      {"R" <> score, [_from, to | rest]} ->
+        type = if score == "100", do: "rename-pure", else: "rename-changed"
+        change_types(rest, Map.put(types, to, type))
+
+      {"A", [path | rest]} ->
+        change_types(rest, Map.put(types, path, "new"))
+
+      {"D", [path | rest]} ->
+        change_types(rest, Map.put(types, path, "deleted"))
+
+      {_, [path | rest]} ->
+        change_types(rest, Map.put(types, path, "change"))
+
+      # Cut short.
+      {_, []} ->
+        {types, []}
+    end
+  end
+
+  defp change_types(counts, types), do: {types, counts}
 
   @doc "Parses `git diff --numstat -z` into `ReviewDiffFileStat`s, renames included."
   def numstat(out), do: out |> String.split(<<0>>) |> parse_numstat([]) |> Enum.reverse()
@@ -423,7 +516,7 @@ defmodule HalC2.Review do
 
             if String.contains?(data, <<0>>),
               do: {:error, git_error(input, "Cannot expand binary file '#{input["newPath"]}'.")},
-              else: {:ok, data}
+              else: {:ok, without_ident(data, input["newPath"], root)}
 
           {:ok, %{type: :regular}} ->
             {:error,
@@ -433,6 +526,28 @@ defmodule HalC2.Review do
             {:error, git_error(input, "Diff path '#{input["newPath"]}' is not a file.")}
         end
     end
+  end
+
+  # Where a file has the `ident` attribute, git writes `$Id$` as `$Id: <hash> $` on
+  # checkout and diffs it as `$Id$`, which is what the lines beside the diff must hold
+  # (upstream #36774). A file with a filter of its own is left as it is: what git diffs
+  # is then that program's answer, and the MC runs none.
+  defp without_ident(data, path, root) do
+    case Regex.replace(~r/\$Id:[^$\n]*\$/, data, "$Id$") do
+      ^data -> data
+      collapsed -> if ident?(root, path), do: collapsed, else: data
+    end
+  end
+
+  # Asked as a pathspec: `check-attr` answers `ident` and `ident=set` alike, and
+  # only the first is git's keyword.
+  defp ident?(root, path) do
+    spec = ":(top,literal,attr:ident !filter)#{path}"
+
+    match?(
+      {:ok, <<_, _::binary>>},
+      Git.ok(root, ["ls-files", "--cached", "--others", "-z", "--", spec])
+    )
   end
 
   defp or_error({:ok, _} = ok, _input, _detail), do: ok

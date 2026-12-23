@@ -1040,7 +1040,11 @@ defmodule HalC2.ThreadArchive do
       {:ok, store} = Store.start_link(path: folded, name: nil)
 
       try do
-        {:ok, _} = HalC2.Import.V2.run(source, store, only: [id])
+        {:ok, report} = HalC2.Import.V2.run(source, store, only: [id])
+
+        # An archive is whole or damaged: nothing of a damaged one is imported.
+        with [damaged | _] <- report.unreadable ++ report.retimed,
+             do: raise(HalC2.Import.V2.describe(damaged))
 
         for {kind, eid, entity} <- StreamState.rows(StreamState.load(folded, id)) do
           if kind == "provider-thread" and is_map(entity["nativeThreadRef"]),

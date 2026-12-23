@@ -19,13 +19,17 @@ defmodule HalC2.ProviderAuth do
   A flow keeps the way it signs in (`kind/1`) from its start. A settings change
   that signs the instance in another way, such as a Codex instance switched to the
   Codex CLI's own login, cancels it and drops whatever login it may have written
-  (the module's `discard/3`, when it has one), whatever step it had reached; a flow
+  (the module's `drop/2`, when it has one), whatever step it had reached; a flow
   that finishes after such a change saves nothing either and ends cancelled, not
-  succeeded. A flow cancelled any other way, or that expires, keeps nothing it
-  wrote either, even once its sign-in finished. Either way the instance keeps the
-  login it had when the flow started: the module's `before/1` notes it, and its
-  `discard/3` puts it back. The idle state then names the new way's credential owner
-  and methods.
+  succeeded. The idle state then names the new way's credential owner and methods.
+  A flow cancelled any other way, or that expires, keeps nothing it wrote either,
+  even once its sign-in finished.
+
+  A module with a `drop/2` signs in beside the instance's login, not over it: only its
+  `signed_in/2` puts the new login in place, so a flow that is not kept leaves the
+  instance's as it is, one written meanwhile included. Such a flow ends once the
+  programs its worker ran have stopped, and `drop/2` then removes what they wrote. When
+  they do not stop in time the flow says so, and is dropped again once they have.
 
   A flow belongs to the client that started it (its `owner/2`; `nil` is the MC
   itself, which may act on any flow). Only the owner answers or cancels it, and while it runs no one else starts
@@ -33,7 +37,7 @@ defmodule HalC2.ProviderAuth do
   Subscribers get the whole state with the owner under `"_owner"`, and each socket
   shows its client `view/2` of it. Signing out is anyone's, and runs off this process
   so that nothing starts meanwhile. So does anything that must not race a flow's
-  rollback (`hold/2`), such as a ChatGPT account's move: it commits only while no
+  new login (`hold/2`), such as a ChatGPT account's move: it commits only while no
   flow runs, and none starts until it is done.
   """
 
@@ -44,6 +48,9 @@ defmodule HalC2.ProviderAuth do
   @registry HalC2.ProviderAuth.Registry
   @supervisor HalC2.ProviderAuth.Supervisor
   @active ~w(starting waiting verifying)
+  # How long an ended flow's programs get to stop: longer than a connection takes to
+  # close its program's input, signal it and end its group (`HalC2.Subprocess.stop/2`).
+  @stop_ms 10_000
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
 
@@ -107,9 +114,16 @@ defmodule HalC2.ProviderAuth do
 
     Enum.any?(running(), fn {other, server} ->
       (other == instance or (key != nil and login_key(other) == key)) and
-        GenServer.call(server, :changing?, 5_000)
+        ask(server, :changing?)
     end)
+  end
+
+  # A process too busy to answer is ending a sign-in whose agent is slow to stop
+  # (`end_flow/3`), so the answer is yes; one that has gone has nothing running.
+  defp ask(server, question) do
+    GenServer.call(server, question, 5_000)
   catch
+    :exit, {:timeout, _} -> true
     :exit, _ -> false
   end
 
@@ -178,11 +192,10 @@ defmodule HalC2.ProviderAuth do
 
   @doc """
   Runs `commit` for `instance` while no sign-in or sign-out of it runs, and none
-  starts until `commit` returns: a flow's rollback (`discard/3`) puts back what the
-  flow found when it started, so anything `commit` writes would otherwise be undone
-  by a flow that was already running, and a flow started meanwhile would note a
-  login `commit` was about to change. One process decides both, so nothing starts
-  between the check and the commit. Returns what `commit` returns, else `{:error,
+  starts until `commit` returns: a flow that is kept puts its login in place of the
+  instance's, so one that finished meanwhile would replace what `commit` writes, or
+  the login it is moving. One process decides both, so nothing starts between the
+  check and the commit. Returns what `commit` returns, else `{:error,
   :signing_in}` while a sign-in runs, `{:error, :changing}` while a sign-out or
   another hold runs, or `{:error, :failed}` when `commit` crashed. `instance` need
   not sign in here yet: a Codex instance a ChatGPT account moves to becomes one.
@@ -201,11 +214,9 @@ defmodule HalC2.ProviderAuth do
   @doc "Whether a sign-in is running for an instance."
   def signing_in?(instance) do
     case lookup(instance) do
-      [{server, _}] -> GenServer.call(server, :signing_in?, 5_000)
+      [{server, _}] -> ask(server, :signing_in?)
       [] -> false
     end
-  catch
-    :exit, _ -> false
   end
 
   @doc """
@@ -264,13 +275,16 @@ defmodule HalC2.ProviderAuth do
        watchers: %{},
        flow: nil,
        stopping: nil,
+       # The ended flows whose programs have not stopped yet, by the monitor of each.
+       leaving: %{},
        kind: kind(instance)
      })}
   end
 
   # A process from before a release upgrade watches no settings, and neither it nor
   # its flow knows its kind: both take the instance's current one, and the idle
-  # state is read again once settings are watched.
+  # state is read again once settings are watched. A flow from before sign-ins had a home
+  # of their own runs in the instance's (`in_place?`), and a login it noted goes.
   @impl true
   def code_change(_old_vsn, state, _extra) do
     kind = kind(state.instance)
@@ -280,19 +294,11 @@ defmodule HalC2.ProviderAuth do
      state
      |> Map.put_new(:kind, kind)
      |> Map.update!(:flow, fn
-       %{} = flow -> Map.put_new(flow, :kind, kind)
+       %{} = flow -> Map.merge(%{kind: kind, in_place?: true}, Map.delete(flow, :before))
        nil -> nil
-     end)}
+     end)
+     |> Map.put_new(:leaving, %{})}
   end
-
-  # A flow's note of the login the instance had (`before/1`) can hold the login
-  # itself, which a crash report or `:sys.get_status/1` must not print.
-  @impl true
-  def format_status(%{state: %{flow: %{before: %{login: login}}}} = status)
-      when is_binary(login),
-      do: put_in(status, [:state, :flow, :before, :login], :redacted)
-
-  def format_status(status), do: status
 
   # The methods of the way the instance signs in now, as `{:methods, kind, result}`;
   # an instance that does not sign in here has none.
@@ -566,38 +572,52 @@ defmodule HalC2.ProviderAuth do
   end
 
   def handle_info({:EXIT, worker, reason}, %{flow: %{worker: worker} = flow} = state) do
-    module = auth_module(flow.kind)
     outlived? = flow.kind != kind(state.instance)
 
+    # The worker stopped what it ran before it ended.
     state =
       case reason do
         # A sign-in that outlived the way it signs in saves nothing and does not
         # succeed, even if it ended before this process heard of the change.
         _ when outlived? ->
-          dropped = if drop_login?(flow, reason), do: discard(state.instance, flow, reason)
-          finish(state, "cancelled", text(state, :mode_changed), dropped)
+          unkept(state, "cancelled", text(state, :mode_changed), ended(reason))
 
         :normal ->
           succeeded(state, text(state, :succeeded))
 
         {:shutdown, {:signed_in, result}} ->
-          succeeded(state, module.signed_in(state.instance, result) || text(state, :succeeded))
+          case auth_module(flow.kind).signed_in(state.instance, result) do
+            {:error, message} ->
+              unkept(state, "failed", message)
+
+            message ->
+              drop(state, flow, :stopped)
+              succeeded(state, message || text(state, :succeeded))
+          end
 
         {:shutdown, {:succeeded, message}} ->
           succeeded(state, message)
 
         {:shutdown, {:failed, message}} ->
-          finish(state, "failed", message)
+          unkept(state, "failed", message)
 
         other ->
           Logger.warning("#{state.instance} sign-in failed: #{inspect(other)}")
-          finish(state, "failed", "Sign-in failed. Start again.")
+          unkept(state, "failed", "Sign-in failed. Start again.")
       end
 
     maybe_stop(%{state | flow: nil})
   end
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
+
+  # A program of an ended flow has stopped at last: what it wrote since goes.
+  def handle_info({:DOWN, ref, :process, _pid, _}, %{leaving: leaving} = state)
+      when is_map_key(leaving, ref) do
+    {flow, leaving} = Map.pop!(leaving, ref)
+    drop(state, flow, :stopped)
+    maybe_stop(%{state | leaving: leaving})
+  end
 
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
     maybe_stop(%{state | watchers: Map.delete(state.watchers, pid)})
@@ -607,55 +627,39 @@ defmodule HalC2.ProviderAuth do
 
   # --- helpers ---------------------------------------------------------------------
 
-  # Whether a flow that is not kept drops a login. One with a note of what the
-  # instance had (`before/1`) does, whatever it reached: its `discard/3` puts that
-  # back. With no note (an ACP agent's, or a flow from before a release upgrade), it
-  # drops what its worker ended having written.
-  defp drop_login?(%{before: %{}}, _reason), do: true
-  defp drop_login?(flow, reason), do: left_login?(flow, reason)
-
-  # Whether a flow's worker ended having written a login: an account to save, or a
-  # ChatGPT sign-in from before a release upgrade, which saved its account itself.
-  defp left_login?(_flow, {:shutdown, {:signed_in, _result}}), do: true
-  defp left_login?(%{kind: :codex}, reason), do: saved?(reason)
-  defp left_login?(_flow, _reason), do: false
-
-  defp saved?(:normal), do: true
-  defp saved?({:shutdown, {:succeeded, _message}}), do: true
-  defp saved?(_reason), do: false
-
-  # Drops what a flow that is not kept may have written (`discard/3`, for the modules
-  # whose sign-in writes something HAL-C2 keeps), given what the flow found
-  # (`before/1`). It removes a file and a record of the MC's own, never calling the
-  # agent, so it runs on this process. `{:error, message}` when what the instance had
-  # could not be put back, which the flow ends with (`finish/4`), else `:ok`.
-  defp discard(instance, flow, reason) do
+  # Drops what the ended `flow` left beside the instance's login, for the modules whose
+  # sign-in writes one HAL-C2 keeps. It only removes files, never calling the
+  # agent, so it runs on this process. What the user has to know of it, or nil. `ended`
+  # is `:finished` when the sign-in itself succeeded, `:running` when its programs may
+  # still write, else `:stopped`.
+  defp drop(state, flow, ended) do
     module = auth_module(flow.kind)
-    result = with {:shutdown, {:signed_in, result}} <- reason, do: result, else: (_ -> nil)
 
-    case exports?(module, :discard, 3) && module.discard(instance, result, flow[:before]) do
-      {:error, message} -> {:error, message}
-      _ -> :ok
+    cond do
+      not exports?(module, :drop, 2) ->
+        nil
+
+      flow.in_place? ->
+        module.drop_in_place(state.instance, ended == :finished)
+
+      true ->
+        module.drop(state.instance, flow.id)
+        if ended == :running, do: text(state, :not_stopped)
     end
   end
 
-  # What the instance has before a flow starts (`before/1` of the modules whose
-  # sign-in writes a login HAL-C2 keeps, `{:ok, note}` or `{:error, detail}`), else
-  # `{:ok, nil}`.
-  defp before(module, instance),
-    do: if(exports?(module, :before, 1), do: module.before(instance), else: {:ok, nil})
+  defp ended(:normal), do: :finished
+  defp ended({:shutdown, {how, _}}) when how in [:signed_in, :succeeded], do: :finished
+  defp ended(_reason), do: :stopped
 
   defp exports?(module, function, arity),
     do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
 
-  # The sign-in may have written its login before the switch reached this process
-  # (Codex writes it before it reports the sign-in complete), maybe over one the
-  # instance had: it goes either way, and the one the instance had comes back.
   defp end_outlived(%{flow: %{kind: kind}} = state, kind), do: state
   defp end_outlived(%{flow: nil} = state, _kind), do: state
 
   defp end_outlived(state, _kind),
-    do: end_flow(state, "cancelled", text(state, :mode_changed), true)
+    do: end_flow(state, "cancelled", text(state, :mode_changed))
 
   # The idle state of the way the instance signs in now: its credential owner, and its
   # methods once they are read again.
@@ -710,18 +714,15 @@ defmodule HalC2.ProviderAuth do
     kind = kind(instance)
     advertised? = methods == [] or Enum.any?(methods, &(&1["id"] == method_id))
 
-    with true <-
-           (method_id != nil and advertised?) ||
-             {:error, "The provider did not advertise this sign-in method."},
-         # A login that cannot be read cannot be put back, so the flow does not start.
-         {:ok, before} <- before(auth_module(kind), instance) do
-      run_flow(method_id, owner, kind, before, state)
+    if method_id != nil and advertised? do
+      run_flow(method_id, owner, kind, state)
     else
-      {:error, detail} -> {:reply, error(instance, "start", detail), state}
+      detail = "The provider did not advertise this sign-in method."
+      {:reply, error(instance, "start", detail), state}
     end
   end
 
-  defp run_flow(method_id, owner, kind, before, state) do
+  defp run_flow(method_id, owner, kind, state) do
     flow_id = HalC2.Environment.uuid4()
     timeout = Application.get_env(:hal_c2, :provider_auth_timeout_ms, 300_000)
     expires = System.system_time(:millisecond) + timeout
@@ -739,7 +740,7 @@ defmodule HalC2.ProviderAuth do
       owner: owner,
       expires: expires,
       kind: kind,
-      before: before
+      in_place?: false
     }
 
     state =
@@ -776,28 +777,58 @@ defmodule HalC2.ProviderAuth do
     end
   end
 
-  # Ends a flow that is not kept. Its worker may already have exited, its EXIT queued
-  # before the unlink: a login it wrote is dropped (`drop_login?/2`), as is any when
-  # `drop?`.
-  defp end_flow(%{flow: flow} = state, phase, message, drop? \\ false) do
+  # Ends the running flow, which is not kept: its worker is killed, and the programs it
+  # ran are waited for, so none writes a login once `drop/3` has looked. The worker may
+  # already have exited, its EXIT queued before the unlink.
+  defp end_flow(%{flow: flow} = state, phase, message) do
+    programs = programs(flow)
     Process.unlink(flow.worker)
     Process.exit(flow.worker, :kill)
 
-    reason =
+    ended =
       receive do
-        {:EXIT, worker, reason} when worker == flow.worker -> reason
+        {:EXIT, worker, reason} when worker == flow.worker -> ended(reason)
       after
-        0 -> nil
+        0 -> :stopped
       end
 
-    dropped = if drop? or drop_login?(flow, reason), do: discard(state.instance, flow, reason)
-    finish(%{state | flow: nil}, phase, message, dropped)
+    running = await_stopped(programs)
+    leaving = if flow.in_place?, do: %{}, else: Map.new(running, &{&1, flow})
+    state = unkept(state, phase, message, if(running == [], do: ended, else: :running))
+    %{state | flow: nil, leaving: Map.merge(state.leaving, leaving)}
   end
 
-  # A flow whose rollback (`discard/3`) failed ends failed, saying what the instance
-  # is left with, whatever ended it.
-  defp finish(state, _phase, _message, {:error, message}), do: finish(state, "failed", message)
-  defp finish(state, phase, message, _dropped), do: finish(state, phase, message)
+  # Monitors of a flow's worker and the programs it runs (the connections linked to it),
+  # for the modules whose sign-in writes a login HAL-C2 keeps. A program started after this
+  # and before the worker's end is not seen, but was never asked to sign in.
+  defp programs(flow) do
+    with true <- exports?(auth_module(flow.kind), :drop, 2),
+         {:links, links} <- Process.info(flow.worker, :links) do
+      for pid <- [flow.worker | links], is_pid(pid), pid != self(), do: Process.monitor(pid)
+    else
+      _ -> []
+    end
+  end
+
+  # Waits for the monitored programs to stop; the monitors of those that have not in time.
+  defp await_stopped(refs) do
+    timeout = Application.get_env(:hal_c2, :provider_auth_stop_ms, @stop_ms)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    Enum.reject(refs, fn ref ->
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} -> true
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> false
+      end
+    end)
+  end
+
+  # Drops a flow that is not kept (`drop/3`) and says how it ended.
+  defp unkept(state, phase, message, ended \\ :stopped) do
+    note = drop(state, state.flow, ended)
+    finish(state, phase, if(note, do: String.trim("#{message} #{note}"), else: message))
+  end
 
   # A finished flow keeps its id, so clients can tell which sign-in ended.
   defp finish(state, phase, message) do
@@ -823,8 +854,8 @@ defmodule HalC2.ProviderAuth do
   defp methods(%{methods: nil}), do: %{}
   defp methods(%{methods: methods}), do: %{"methods" => methods}
 
-  defp maybe_stop(%{watchers: watchers, flow: nil, stopping: nil} = state)
-       when map_size(watchers) == 0,
+  defp maybe_stop(%{watchers: watchers, flow: nil, stopping: nil, leaving: leaving} = state)
+       when map_size(watchers) == 0 and map_size(leaving) == 0,
        do: {:stop, :normal, state}
 
   defp maybe_stop(state), do: {:noreply, state}
@@ -905,6 +936,9 @@ defmodule HalC2.ProviderAuth do
 
       :mode_changed ->
         "ChatGPT sign-in was cancelled: this Codex no longer signs in through HAL-C2."
+
+      :not_stopped ->
+        "This Codex keeps the account it had, but the Codex that ran the sign-in has not stopped yet."
 
       :no_link ->
         "Wait for the ChatGPT sign-in link before you paste a callback address."
