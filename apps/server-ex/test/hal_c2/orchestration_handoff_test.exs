@@ -1503,7 +1503,9 @@ defmodule HalC2.Orchestration.HandoffTest do
             {"native_fork", "rolled_back", %{"lastRunOrdinal" => nil}, 0},
             # The conversation could not be forked, and the run that opened another failed.
             {"native_fork", "failed", %{"lastRunOrdinal" => 0}, 1},
-            {"native_fork", "failed", %{"lastRunOrdinal" => 2, "nativeSinceRunOrdinal" => 2}, 1},
+            {"native_fork", "failed", %{"lastRunOrdinal" => 2, "nativeSinceRunOrdinal" => 3}, 1},
+            # Codex went on in another conversation, and a rewind went back to the fork's.
+            {"native_fork", "failed", %{"lastRunOrdinal" => 2, "nativeSinceRunOrdinal" => 2}, 0},
             # The fork took the transcript, not the conversation.
             {"portable_context", "failed", %{"lastRunOrdinal" => 2}, 1}
           ] do
@@ -1916,6 +1918,156 @@ defmodule HalC2.Orchestration.HandoffTest do
       steps = [{"pt", "/clear"}, {"po", "two"}, {:rewind, 0}]
       {[], plan} = restored(steps, Map.put(own, "lastRunOrdinal", 1), cart())
       assert times(plan, imported) == [1, 1]
+    end
+
+    # Run 2 opened it and was not answered; background work keeps it.
+    test "the conversation after an imported session's rewind to its start holds none of it" do
+      steps = [{"pt", "one"}, {:rewind, 0}, {"pt", "two", "failed", %{}}]
+
+      fields = %{
+        "firstRunOrdinal" => nil,
+        "importedTranscript" => "1:2:3:4",
+        "nativeSinceRunOrdinal" => 2,
+        "lastRunOrdinal" => 2,
+        "unconfirmedRunId" => "run-2",
+        "unconfirmedSince" => 0,
+        "pendingBackgroundTasks" => [%{"taskId" => "task-1", "taskType" => "local_bash"}]
+      }
+
+      {_, plan} = restored(steps, fields, cart())
+      refute plan.new_conversation
+      assert times(plan, ["Fix the cart", "Fixed the total"]) == [1, 1]
+    end
+
+    # What run `next` is handed on "pt", whose conversation a native fork opened in run
+    # `target`: the user's messages, how often each imported one, and the plan. The runs
+    # before `target` are the source's, copied: "source-pt" ran them in the conversation
+    # that was forked, "source-po" in another.
+    defp forked(steps, target, fields) do
+      transfer =
+        {"context-transfer",
+         %{
+           "id" => "transfer",
+           "type" => "fork",
+           "status" => "consumed",
+           "targetRunId" => "run-#{target}",
+           "resolution" => %{"strategy" => "native_fork"}
+         }}
+
+      fields = Map.merge(%{"firstRunOrdinal" => target}, fields)
+      {messages, plan} = restored(steps, fields, cart() ++ [transfer])
+      {messages, times(plan, ["Fix the cart", "Fixed the total"]), plan}
+    end
+
+    @busy %{"pendingBackgroundTasks" => [%{"taskId" => "task-1", "taskType" => "local_bash"}]}
+
+    test "a fork whose own /clear is back gets the imported history once" do
+      steps = [{"source-pt", "one"}, {"pt", "two"}, {"pt", "/clear"}]
+
+      # Another agent's rewind leaves its conversation as its `/clear` left it.
+      others = steps ++ [{"po", "four"}, {:rewind, 1}]
+      assert {["one"], [1, 1], plan} = forked(others, 2, %{"lastRunOrdinal" => 3})
+      refute plan.new_conversation
+
+      assert {["six"], [0, 0], _} =
+               forked(others ++ [{"pt", "five"}, {"po", "six"}], 2, %{"lastRunOrdinal" => 5})
+
+      # Its own takes its conversation back too, which then holds all of it again.
+      own = steps ++ [{"pt", "four"}, {:rewind, 2}]
+      assert {[], [0, 0], _} = forked(own, 2, %{"lastRunOrdinal" => 2})
+    end
+
+    test "a fork keeps what its source's conversation held when another's /clear is back" do
+      steps = [{"source-pt", "one"}, {"pt", "two"}, {"po", "three"}, {"po", "/clear"}]
+
+      gone_on = steps ++ [{"pt", "five", "completed", %{from: 3}}, {"po", "six"}, {:rewind, 3}]
+      assert {["three"], [0, 0], plan} = forked(gone_on, 2, %{"lastRunOrdinal" => 5})
+      assert plan.unconfirmed_since == 2
+
+      not_since = steps ++ [{:rewind, 3}]
+      assert {["three"], [0, 0], _} = forked(not_since, 2, %{"lastRunOrdinal" => 2})
+    end
+
+    # Run 5 was sent the unconfirmed handoff of run 2 again, so only the fork is sure.
+    test "a fork whose first handoff was sent again still holds its source's messages" do
+      steps = [
+        {"source-pt", "one"},
+        {"pt", "two", "failed", %{}},
+        {"po", "three"},
+        {"po", "/clear"},
+        {"pt", "five"},
+        {"po", "six"},
+        {:rewind, 3}
+      ]
+
+      assert {["two", "three"], [0, 0], plan} =
+               forked(steps, 2, Map.put(@busy, "lastRunOrdinal", 5))
+
+      refute plan.new_conversation
+      assert plan.unconfirmed_since == 1
+    end
+
+    test "a /clear that stands in the fork is not touched by one rewound in its source" do
+      steps = [{"source-pt", "one"}, {"source-po", "/clear"}, {"pt", "three"}, {"po", "four"}]
+      assert {["four"], [0, 0], _} = forked(steps, 3, %{"lastRunOrdinal" => 3})
+    end
+
+    # Nothing says what the source's conversation held from before the `/clear`.
+    test "a fork gets all from before a /clear it copied once that is back" do
+      steps = [{"source-pt", "one"}, {"source-po", "/clear"}, {"pt", "three"}, {"po", "four"}]
+      steps = steps ++ [{:rewind, 1}]
+      assert {["one"], [1, 1], _} = forked(steps, 3, %{"lastRunOrdinal" => 3})
+
+      # Nor when its own first run never started.
+      unstarted = List.replace_at(steps, 2, {"pt", "three", "failed", %{"startedAt" => nil}})
+      mark = %{"lastRunOrdinal" => 3, "unconfirmedRunId" => "run-3", "unconfirmedSince" => 2}
+      assert {["one"], [1, 1], _} = forked(unstarted, 3, mark)
+    end
+
+    test "a fork whose first turn is unconfirmed holds its source's messages" do
+      steps = fn extra ->
+        [{"source-pt", "one"}, {"pt", "two", "failed", extra}, {"po", "three"}] ++
+          [{"po", "/clear"}, {"po", "five"}, {:rewind, 3}]
+      end
+
+      mark = %{"lastRunOrdinal" => 2, "unconfirmedRunId" => "run-2", "unconfirmedSince" => 1}
+
+      # Its turn never started, or background work keeps its conversation.
+      for {extra, fields} <- [{%{"startedAt" => nil}, mark}, {%{}, Map.merge(mark, @busy)}] do
+        assert {["two", "three"], [0, 0], plan} = forked(steps.(extra), 2, fields)
+        refute plan.new_conversation
+      end
+
+      # Otherwise it is left for a new one, which gets the whole thread once.
+      assert {["one", "two", "three"], [1, 1], plan} = forked(steps.(%{}), 2, mark)
+      assert plan.new_conversation
+    end
+
+    # A conversation opened in place of a fork that failed was handed the thread from its
+    # start, and nothing says it is not the fork's but that.
+    test "a conversation handed the source's messages did not hold them before" do
+      steps = [
+        {"source-pt", "one"},
+        {"pt", "two", "failed", %{"startedAt" => nil}},
+        {"po", "/clear"},
+        {"pt", "four", "completed", %{from: 1}},
+        {"po", "five"},
+        {:rewind, 2}
+      ]
+
+      assert {["one" | _], [1, 1], _} = forked(steps, 2, %{"lastRunOrdinal" => 4})
+    end
+
+    # Codex keeps the thread it reverted: the one run 3 opened, as run 2 never made the fork.
+    test "a conversation opened after a fork that never was is empty once rewound" do
+      steps = [
+        {"source-pt", "one"},
+        {"pt", "two", "failed", %{"startedAt" => nil}},
+        {"pt", "three", "completed", %{from: 1}},
+        {:rewind, 0}
+      ]
+
+      assert {[], [1, 1], _} = forked(steps, 2, %{"lastRunOrdinal" => nil})
     end
   end
 

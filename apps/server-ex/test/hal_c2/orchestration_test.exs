@@ -6049,6 +6049,20 @@ defmodule HalC2.OrchestrationTest do
       assert ["completed", "rolled_back"] = Enum.map(runs(current(thread_id)), & &1["status"])
     end
 
+    # The next conversation is not the one the thread was imported with, or a fork's.
+    test "a Claude thread rewound to its start begins its next conversation after it",
+         %{work: work} do
+      thread_id = launch_in(work, "hello", "claudeAgent")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      assert {:ok, _} = rollback(thread_id, 0, %{"restoreFiles" => false})
+
+      assert [%{"nativeThreadRef" => nil, "nativeSinceRunOrdinal" => 3}] =
+               StreamState.list(current(thread_id), "provider-thread")
+    end
+
     test "files are only restored in a worktree of the thread's own" do
       thread_id = launch("write a.txt")
       await_statuses(thread_id, ["completed"])
@@ -6310,6 +6324,35 @@ defmodule HalC2.OrchestrationTest do
 
       assert [%{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}}] =
                StreamState.list(state, "context-transfer")
+    end
+
+    # A note that may not have arrived is no reason to hand over again what the source's
+    # conversation held.
+    test "a note that goes with a native fork leaves the fork its source's messages" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} =
+        HalC2.Streams.commit(fork_id, :thread, [
+          {"thread", fork_id, %{"s" => %{"restartNote" => "The server stopped."}}}
+        ])
+
+      ids = %{
+        driver: "claudeAgent",
+        run: "run-2",
+        message: "msg-fork-1",
+        thread: fork_id,
+        provider_thread: "provider-thread:claudeAgent:#{fork_id}"
+      }
+
+      message = %{text: "go on", attachments: []}
+      at = "2026-10-01T10:02:00Z"
+      plan = Orchestration.Handoff.plan(current(fork_id), nil, ids, 2, at, message)
+
+      assert %{thread: _, turn: _} = plan.fork
+      assert plan.context =~ "The server stopped."
+      assert plan.unconfirmed_since == 1
     end
 
     # hal-c2#2581: the fork muted each stored link, and a link that is not an object
@@ -6996,6 +7039,50 @@ defmodule HalC2.OrchestrationTest do
       # The rewound conversation, not a new one.
       assert Enum.any?(replies(state), &(&1 =~ "-before-native-turn-1 history False"))
       assert told(List.last(prompts.("codex"))) == [0, 0, 0]
+    end
+
+    test "a fork Claude never opened is made again after another agent's rewind" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      # Claude ends before it takes the message.
+      command = Application.get_env(:hal_c2, :claude_command)
+      Application.put_env(:hal_c2, :claude_command, ["false"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "failed"])
+      Application.put_env(:hal_c2, :claude_command, command)
+
+      codex = %{"modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}}
+      {:ok, _} = send_message(fork_id, "m3", "say three", codex)
+      _ = await_statuses(fork_id, ["completed", "failed", "completed"])
+      assert {:ok, _} = rollback(fork_id, 1, %{"restoreFiles" => false})
+
+      assert [%{"status" => "pending"}] =
+               StreamState.list(current(fork_id), "context-transfer")
+
+      {:ok, _} = send_message(fork_id, "m4", "where are we", claude())
+
+      state =
+        await_statuses(fork_id, ["rolled_back", "rolled_back", "rolled_back", "completed"])
+
+      assert Enum.any?(replies(state), &(&1 =~ "fork True history False"))
+    end
+
+    # The fork's own conversation is still there, past what the other agent was handed.
+    test "a rewind of another agent leaves the fork the conversation it was made in" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "completed"])
+      {:ok, _} = send_message(fork_id, "m3", "say three", claude())
+      state = await_statuses(fork_id, ["completed", "completed", "completed"])
+      [fork] = StreamState.list(state, "context-transfer")
+      assert %{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}} = fork
+
+      assert {:ok, _} = rollback(fork_id, 1, %{"restoreFiles" => false})
+      assert [^fork] = StreamState.list(current(fork_id), "context-transfer")
     end
 
     test "a fork that starts a new conversation is sent the imported messages once (#3752)",
