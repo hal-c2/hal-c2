@@ -650,7 +650,16 @@ defmodule HalC2.ThreadMove do
     Streams.flush_shell(id)
     # What it ended while it was moving, it did not report on: a page was waiting to see.
     if released, do: HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(id) end)
+
+    if released, do: tell_results(id)
     released
+  end
+
+  # A moving thread takes no result of a task it delegated: it hears those once it is
+  # not moving any more, here or where it arrived.
+  defp tell_results(id) do
+    if Application.get_env(:hal_c2, :auto_actions, true),
+      do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.flush_pending(id) end)
   end
 
   @doc """
@@ -801,11 +810,15 @@ defmodule HalC2.ThreadMove do
       :ok ->
         hook(:taking, id)
 
-        ThreadArchive.import_archive(archive,
-          project: opts[:project],
-          from: Atom.to_string(from),
-          move: opts[:move]
-        )
+        imported =
+          ThreadArchive.import_archive(archive,
+            project: opts[:project],
+            from: Atom.to_string(from),
+            move: opts[:move]
+          )
+
+        with {:ok, _} <- imported, do: tell_results(id)
+        imported
 
       _ ->
         {:error, "The move of #{title} was called off. #{title} was not moved."}

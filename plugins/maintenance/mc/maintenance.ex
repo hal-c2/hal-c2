@@ -12,7 +12,9 @@ defmodule HalC2Plugins.Maintenance do
   and redacts it); the report is the pull request's body. What a run does after
   reporting is publishing's choice: keep the branch in HAL-C2, wait for the user to
   open the pull request, or open it at once. Only this plugin pushes and opens it,
-  never the agent, and never from or to the default branch.
+  never the agent, and never from or to the default branch, nor while the worktree
+  holds work its branch does not: a merge waiting on its commit, or files changed
+  or untracked (ignored ones never).
 
   The schedule runs through the shipped `maintenance` flow (`trigger.schedule` into
   `maintenance.runDue`, `HalC2Plugins.Maintenance.RunDueNode`). Saving schedule
@@ -31,6 +33,7 @@ defmodule HalC2Plugins.Maintenance do
 
   @id "maintenance"
   @flow_id "maintenance"
+  @named_files 5
   @flow_stream "flow:plugin:#{@id}:#{@flow_id}"
   @schedule_node "schedule"
   @cleared_schedule_keys ~w(runAt everyMinutes everyMs webhook)
@@ -179,7 +182,12 @@ defmodule HalC2Plugins.Maintenance do
     do: GenServer.call(__MODULE__, {:dismiss, run_id})
 
   def call("publish", %{"runId" => run_id}, _context) when is_binary(run_id) do
-    with {:ok, run} <- GenServer.call(__MODULE__, {:claim, run_id}), do: publish(run)
+    with {:ok, run} <- GenServer.call(__MODULE__, {:claim, run_id}) do
+      case publish(run) do
+        {:uncommitted, message} -> {:error, message}
+        result -> result
+      end
+    end
   end
 
   def call(method, _input, _context), do: {:error, "maintenance has no method #{method}."}
@@ -222,7 +230,7 @@ defmodule HalC2Plugins.Maintenance do
     %{
       "name" => @report_tool,
       "description" =>
-        "Report this maintenance run, once, at its end, even when nothing changed. Your report becomes the pull request body. Give a summary, one entry per category of the run with what you applied (each commit's title and sha), what you deferred (the item, why, and the command a human would run) and findings to discuss, and the gate you ran with its result. Summarise tool output; never include tokens or keys.",
+        "Report this maintenance run, once, at its end, even when nothing changed (again only if the answer asks you to). Your report becomes the pull request body. Give a summary, one entry per category of the run with what you applied (each commit's title and sha), what you deferred (the item, why, and the command a human would run) and findings to discuss, and the gate you ran with its result. Summarise tool output; never include tokens or keys.",
       "inputSchema" => %{
         "type" => "object",
         "required" => ["summary", "categories", "gate"],
@@ -270,13 +278,24 @@ defmodule HalC2Plugins.Maintenance do
   # hears how it went.
   defp published_now(run) do
     case publish(run) do
-      {:ok, run} -> run
-      {:error, message} -> Map.merge(run, %{"status" => "waiting", "publishError" => message})
+      {:ok, run} ->
+        run
+
+      {reason, message} ->
+        Map.merge(run, %{
+          "status" => "waiting",
+          "publishError" => message,
+          "uncommitted" => reason == :uncommitted
+        })
     end
   end
 
   defp next(%{"status" => "published", "prUrl" => url}),
     do: "The pull request is open: #{url}. You are done; do not push or change it."
+
+  defp next(%{"status" => "waiting", "uncommitted" => true, "publishError" => error}),
+    do:
+      "The pull request was not opened: #{error} Commit what belongs on your branch and delete or restore the rest, then call #{@report_tool} again with the whole report: that opens it. Do not push or open it yourself."
 
   defp next(%{"status" => "waiting", "publishError" => error}) when is_binary(error),
     do:
@@ -426,7 +445,8 @@ defmodule HalC2Plugins.Maintenance do
         [
           "You work on the branch #{run["branch"]}, made from #{run["base"]}, in this worktree. Commit only on #{run["branch"]}. Never commit to, merge into or push #{run["base"]} or any other branch. Do not push at all, and do not open a pull request: HAL-C2 does that once the user decides.",
           "Make one commit per category, titled `chore(deps): …`, `fix(security): …`, `docs: …` or `test: …`. Commit a category only after the repository's own gates pass (its test, lint and typecheck commands, from its docs, CI configuration or task runner). An item that makes a gate fail is reverted and deferred, with why.",
-          "Always defer major version bumps, and any dependency pinned with a comment saying why, to the report. Never apply them."
+          "Always defer major version bumps, and any dependency pinned with a comment saying why, to the report. Never apply them.",
+          "Leave nothing uncommitted: before you report, commit what belongs on the branch and delete or restore the rest, such as gate logs and scratch files. The pull request is not opened over uncommitted work."
         ]
       end
 
@@ -490,13 +510,16 @@ defmodule HalC2Plugins.Maintenance do
 
   # Pushes a claimed run's branch and opens its pull request against its base,
   # with the report as the body, in the caller. Only a maintenance branch that is
-  # checked out in the run's worktree and has commits on its base is pushed.
+  # checked out in the run's worktree, with nothing left uncommitted there and
+  # commits on its base, is pushed. `{:uncommitted, message}` is the refusal a
+  # commit answers.
   defp publish(run) do
     result =
       try do
         with :ok <- writable(),
              {:ok, path} <- worktree(run),
              {:ok, _} <- branch_checked_out(path, run),
+             :ok <- committed(path),
              {:ok, _} <- ahead(path, run),
              {:ok, _} <-
                git(path, ["push", "-u", "origin", "#{run["branch"]}:refs/heads/#{run["branch"]}"]),
@@ -509,9 +532,13 @@ defmodule HalC2Plugins.Maintenance do
       {:ok, url} ->
         GenServer.call(__MODULE__, {:published, run["id"], url})
 
-      {:error, message} ->
-        GenServer.call(__MODULE__, {:publish_failed, run["id"], message})
-        {:error, message}
+      {reason, message} ->
+        GenServer.call(
+          __MODULE__,
+          {:publish_failed, run["id"], message, reason == :uncommitted}
+        )
+
+        {reason, message}
     end
   end
 
@@ -548,6 +575,69 @@ defmodule HalC2Plugins.Maintenance do
 
   defp branch_checked_out(_path, run),
     do: {:error, "#{run["branch"] || "No branch"} is not a maintenance branch; it is not pushed."}
+
+  # Nothing in the worktree at `path` is left out of its branch. A merge is asked
+  # for apart from the files: one resolved to HEAD's tree changes none. What counts
+  # as changed is what Create PR counts: untracked files too, a submodule whatever
+  # `diff.ignoreSubmodules` says, ignored files never. git only warns of a folder it
+  # may not read, and lists nothing for it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp committed(path) do
+    with {:ok, git_dir, _} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
+         {:ok, status, warned} <-
+           read_git(path, ~w(status --porcelain -z --no-renames --untracked-files=normal
+                             --ignore-submodules=none)),
+         :ok <- read_whole(warned) do
+      files =
+        for <<_::binary-size(3), file::binary>> <- :binary.split(status, <<0>>, [:global]),
+            do: file
+
+      case File.stat(Path.join(String.trim_trailing(git_dir, "\n"), "MERGE_HEAD")) do
+        {:ok, _} ->
+          {:uncommitted,
+           "A merge in the worktree waits on its commit#{named(files)}. " <>
+             "Commit it before opening the pull request."}
+
+        {:error, :enoent} when files == [] ->
+          :ok
+
+        {:error, :enoent} ->
+          {:uncommitted,
+           "The worktree has uncommitted changes#{named(files)}. " <>
+             "Commit or remove them before opening the pull request."}
+
+        {:error, reason} ->
+          {:error, "Could not look for a merge in the worktree: #{:file.format_error(reason)}."}
+      end
+    end
+  end
+
+  defp named([]), do: ""
+
+  defp named(files) do
+    {shown, rest} = Enum.split(files, @named_files)
+    more = if rest == [], do: "", else: " and #{length(rest)} more"
+
+    names =
+      Enum.map_join(shown, ", ", &if(String.valid?(&1), do: Report.redact(&1), else: inspect(&1)))
+
+    " (#{names}#{more})"
+  end
+
+  defp read_whole(warned) do
+    if warned =~ "could not open directory",
+      do: {:error, "git could not read the whole worktree: " <> said(warned)},
+      else: :ok
+  end
+
+  # git's answer for parsing, and apart from it what it warned of, in English.
+  defp read_git(cwd, args) do
+    case HalC2.Git.run(cwd, args) do
+      {:ok, %{status: 0, out: out, err: err}} -> {:ok, out, err}
+      {:ok, %{err: err}} -> {:error, "git #{hd(args)} failed: " <> said(err)}
+      {:error, reason} -> {:error, "git #{hd(args)} failed: " <> reason}
+    end
+  end
 
   defp ahead(path, run) do
     base =
@@ -980,8 +1070,8 @@ defmodule HalC2Plugins.Maintenance do
   def handle_call({:published, run_id, url}, _from, state),
     do: step(state, run_id, &Runs.published(&1, url))
 
-  def handle_call({:publish_failed, run_id, message}, _from, state),
-    do: step(state, run_id, &Runs.publish_failed(&1, message))
+  def handle_call({:publish_failed, run_id, message, uncommitted}, _from, state),
+    do: step(state, run_id, &Runs.publish_failed(&1, message, uncommitted))
 
   # Whether `run` may start beside the runs there are: `{:busy, message}` when only
   # the runs at once keep it from starting.

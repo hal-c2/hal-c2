@@ -815,7 +815,8 @@ defmodule HalC2.Web.Socket do
     {module, fun, args} =
       cond do
         method in @mc_scoped_methods ->
-          {HalC2.Rpc, :handle_with_scopes, [method, payload || %{}, state.scopes]}
+          {HalC2.Rpc, :handle_with_scopes,
+           [method, payload || %{}, scopes_for(mc, method, state.scopes)]}
 
         method in ["hal-c2.createPairingLink", "server.getOpenShellStatus"] ->
           {HalC2.Rpc, :handle, [method, payload || %{}, state.scopes]}
@@ -848,10 +849,15 @@ defmodule HalC2.Web.Socket do
     try do
       # Each call runs in its own task; some (a provider update, a scheduled task run)
       # take minutes.
-      :erpc.call(mc, module, fun, args, timeout)
+      mc |> :erpc.call(module, fun, args, timeout) |> older_refusal(mc, method)
     catch
       :error, {:erpc, :timeout} ->
         {:error, "#{method} timed out"}
+
+      # A release so old that it does not check this method against the caller's scopes.
+      :error, {:exception, reason, [{HalC2.Rpc, :handle_with_scopes, _, _} | _]}
+      when mc != node() and reason in [:undef, :function_clause] ->
+        {:error, needs_update(mc)}
 
       :error, {:erpc, reason} ->
         {:error, "MC unavailable: #{reason}"}
@@ -862,6 +868,46 @@ defmodule HalC2.Web.Socket do
         Logger.error("#{method} failed: #{Exception.format(kind, reason)}")
         {:error, "The MC failed to finish this; its log has the details."}
     end
+  end
+
+  # The caller's scopes as `mc` is sent them. A member from before the scope split asks
+  # `orchestration:operate` of a settings write where a current one asks the scopes split
+  # from it, `providers:manage` for one that changes what a provider runs. Only that
+  # member can compare the write with its settings, so a caller without
+  # `providers:manage` is sent there without the parent, and the member refuses. A
+  # current one never reads the parent for a settings write, so nothing changes there.
+  # What the other methods need of the split scopes, `local_scopes/2` has checked.
+  defp scopes_for(mc, "hal-c2.writeSettings", scopes) when mc != node() and is_list(scopes) do
+    may = HalC2.Auth.Scopes.effective(scopes)
+    if "providers:manage" in may, do: scopes, else: may -- ["orchestration:operate"]
+  end
+
+  defp scopes_for(_mc, _method, scopes), do: scopes
+
+  # A refusal naming no `requiredPermission` is an older member's. The caller held what
+  # `local_scopes/2` asks, so one for want of `orchestration:operate` means that member
+  # cannot tell whether the call is allowed: the caller is told what to do about it, not
+  # to get a scope it may well have.
+  defp older_refusal({:error, %{"requiredPermission" => _}} = reply, _mc, _method), do: reply
+
+  defp older_refusal(
+         {:error, %{"requiredScope" => "orchestration:operate"} = refusal},
+         mc,
+         method
+       )
+       when mc != node() and method in @mc_scoped_methods,
+       do: {:error, %{refusal | "message" => needs_update(mc)}}
+
+  defp older_refusal(reply, _mc, _method), do: reply
+
+  defp needs_update(mc) do
+    label =
+      Enum.find_value(HalC2.Shell.environments(), "that machine", fn {member, descriptor} ->
+        if member == mc and is_binary(descriptor["label"]), do: ~s("#{descriptor["label"]}")
+      end)
+
+    "HAL-C2 on #{label} is too old to check whether this device may do this. " <>
+      "Update HAL-C2 on #{label}, then try again."
   end
 
   # --- subscriptions -------------------------------------------------------------

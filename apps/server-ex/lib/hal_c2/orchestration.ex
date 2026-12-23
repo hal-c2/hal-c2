@@ -4360,6 +4360,7 @@ defmodule HalC2.Orchestration do
 
   # A stop that reached the thread: stopped, or with no turn left to stop.
   defp stop_reached?(:ok), do: true
+  defp stop_reached?({:error, @not_interruptible}), do: true
   defp stop_reached?({:error, message} = refusal) when is_binary(message), do: no_turn?(refusal)
   defp stop_reached?(_refusal), do: false
 
