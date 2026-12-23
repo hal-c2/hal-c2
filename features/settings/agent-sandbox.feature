@@ -13,6 +13,7 @@
 #   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
 #   hal-c2/hal-c2#3631 (a sandboxed review starts without the user's session in its environment)
+#   hal-c2/hal-c2#3707 (a review's agent that is a mise shim, agent_sandbox/shim.ex)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
 #   Decisions:
@@ -73,6 +74,27 @@ Feature: Running agents in a sandbox
     When the review's agent starts
     Then it answers from a systemd scope of its own
     And it cannot reach the user's session
+
+  # mise reads the user's configuration and trust records to find the program a shim stands
+  # for, which a review must not see: the MC asks it before the sandbox (hal-c2/hal-c2#3707).
+  @mc
+  Scenario: A review starts the Claude the user's mise runs, without the user's mise
+    Given the MC runs on Linux under a systemd user manager
+    And Claude, run through a shim of the user's mise, reviews "shop" in the built-in sandbox
+    And the code under review has a mise configuration with a Claude of its own
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And it is the Claude the user's mise runs, not the one of the code under review
+    And it cannot reach the user's mise configuration, trust records or variables
+
+  @mc
+  Scenario: A review whose Claude the user's mise cannot find says what to do
+    Given the MC runs on Linux under a systemd user manager
+    And Claude, run through a shim of the user's mise, reviews "shop" in the built-in sandbox
+    And the user's mise has no Claude installed
+    When the review's agent starts
+    Then the review fails saying mise finds no Claude and what to do
+    And no agent was started for it
 
   @mc
   Scenario: A sandboxed agent does not see the user's home folder

@@ -826,3 +826,29 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn the_preview_writes_a_merge_request_as_gitlab_does() {
+    let repository = |host: &str| (host.to_owned(), "acme/app".to_owned());
+    let mut prs = PullRequests::new();
+    prs.set_repositories(Repositories {
+        own: repository("gitlab.com"),
+        readable: ["gitlab.com", "git.acme.dev", "github.com"]
+            .map(repository)
+            .into(),
+    });
+    let mut preview = |reference: &str| {
+        prs.set_reference(reference);
+        prs.preview()
+    };
+    assert_eq!(preview("12"), "gitlab.com/acme/app !12");
+    // A self-managed GitLab is known by its link.
+    assert_eq!(
+        preview("https://git.acme.dev/acme/app/-/merge_requests/3"),
+        "git.acme.dev/acme/app !3"
+    );
+    assert_eq!(
+        preview("https://github.com/acme/app/pull/4"),
+        "github.com/acme/app #4"
+    );
+}

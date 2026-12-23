@@ -41,13 +41,16 @@ defmodule HalC2.CliProxyApiPropTest do
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead. Pure properties below also cover takeover restoration,
-  device sign-in transitions, the recent-request sanitization boundary, the hub
-  ledger with what Limits reads from it beside the plugin's own proxy, and what a
+  device sign-in transitions, the recent-request sanitization boundary, the hub ledger
+  (its keys, its secret references, changes that could not be saved or were cut short)
+  with what Limits reads from it beside the plugin's own proxy, and what a
   picker lists of the models the proxy serves (`HalC2Plugins.CliProxyApi.Models`).
   """
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
+
+  @moduletag timeout: :infinity
 
   alias HalC2Plugins.CliProxyApi.{Hubs, Instances, Models, OAuth, Proxy, Requests, Usage}
   alias HalC2Plugins.CliProxyApi.UsageLimits
@@ -474,104 +477,294 @@ defmodule HalC2.CliProxyApiPropTest do
 
   # -- Hubs ----------------------------------------------------------------------
 
-  @hub_urls ["https://a.example", "https://b.example:8318", "http://127.0.0.1:8317"]
+  # Each address and the place it names: the ledger holds one hub for each place.
+  @place_of %{
+    "https://a.example" => :a,
+    "http://A.example/" => :a,
+    "https://a.example/one" => :a_one,
+    "https://A.example/one/" => :a_one,
+    "https://a.example/two" => :a_two,
+    "https://b.example:8318" => :b,
+    "http://127.0.0.1:8317" => :local,
+    "https://a.example/management.html" => :a,
+    "https://a.example/one/management.html#/login" => :a_one
+  }
   @hub_keys ["key-1-secret", "key-2-secret"]
+  @hub_references for name <- ["one", "two"],
+                      do: %{"provider" => "work", "reference" => "op://vault/#{name}/key"}
   # Which proxy each address reaches, written out rather than computed.
   @proxy_of %{
     "https://a.example" => :a,
+    "http://A.example/" => :a_plain,
+    "https://a.example/one" => :a_one,
+    "https://A.example/one/" => :a_one,
+    "https://a.example/two" => :a_two,
     "https://b.example:8318" => :b,
     "http://127.0.0.1:8317" => :local,
     "http://localhost:8317/" => :local,
     "http://[::1]:8317" => :local,
-    "https://c.example" => :c
+    "https://c.example" => :c,
+    "https://a.example/management.html" => :a,
+    "https://a.example/one/management.html#/login" => :a_one,
+    "https://a.example/one/management.html/" => :a_one
   }
 
-  property "the hub ledger is what was added, keys beside it and never in it, and Limits reads each proxy once",
+  @work %{
+    "kind" => "one_password",
+    "label" => "Work",
+    "config" => %{"account" => "team.1password.com"}
+  }
+
+  property "the hub ledger is what was added, a key goes with the address it was saved with, and Limits reads each proxy once",
     numtests: HalC2.Prop.numtests(200) do
     forall ops <- list(hub_op()) do
-      dir =
-        Path.join(
-          HalC2.Prop.scratch_home("cliproxyapi-hubs"),
-          "case-#{System.unique_integer([:positive])}"
-        )
+      HalC2.Prop.explain(
+        fn ->
+          dir = Path.join(HalC2.Prop.scratch_home("cliproxyapi-hubs"), "plugin")
+          File.mkdir_p!(dir)
+          HalC2.Prop.start_services([HalC2.Settings])
+          HalC2.Settings.update(&Map.put(&1, "secretProviders", %{"work" => @work}))
+          start = hub_step(dir, {:permit, true}, %{hubs: [], permitted: true, was: [], left: %{}})
 
-      File.mkdir_p!(dir)
+          held =
+            Enum.reduce_while(ops, true, fn op, _ ->
+              model = hub_step(dir, op, Process.get(:hub_model, start))
+              Process.put(:hub_model, model)
+              if hubs_match?(dir, model), do: {:cont, true}, else: {:halt, {:failed, op}}
+            end)
 
-      model =
-        Enum.reduce(ops, [], fn op, model ->
-          model = hub_step(dir, op, model)
-          true = hubs_match?(dir, model)
-          model
-        end)
+          Process.delete(:hub_model)
+          HalC2.Prop.stop_services()
 
-      hubs_match?(dir, model)
+          (held == true)
+          |> when_fail(IO.puts("Ops: #{inspect(ops)}\nHeld: #{inspect(held)}"))
+          |> aggregate(Enum.map(ops, &elem(&1, 0)))
+        end,
+        fn -> %{ops: ops} end
+      )
     end
   end
 
+  # `:unsaved` is a change whose ledger cannot be saved, `:cut_short` what a crash before
+  # the ledger was saved, or before the old key was forgotten, leaves behind, `:overtaken`
+  # a hub added by reference while the reference's provider is being removed, `:start` the
+  # plugin starting, and `:permit` the user granting or withdrawing its permission.
   defp hub_op do
-    oneof([
-      {:add, oneof(@hub_urls), oneof(@hub_keys), oneof([nil, "Team hub", "  Ops  "])},
-      {:remove, oneof(@hub_urls)},
-      {:toggle, oneof(@hub_urls), boolean()},
-      {:drop_key, oneof(@hub_urls)}
+    frequency([
+      {4, hub_change()},
+      {1, {:unsaved, hub_change()}},
+      {1, {:drop_key, hub_url()}},
+      {1, {:cut_short, oneof(@hub_references)}},
+      {1, {:overtaken, hub_url(), oneof(@hub_references)}},
+      {1, {:start, nil}},
+      {1, {:permit, boolean()}}
     ])
   end
 
-  # The model: [{id, hub, key}] in the order `Hubs.list/1` answers. Adding a
-  # hub at an address already there updates it and moves it last, switched on.
-  defp hub_step(dir, {:add, url, key, label}, model) do
-    input = %{"url" => url, "key" => key}
-    input = if label, do: Map.put(input, "label", label), else: input
-    {:ok, hub} = Hubs.add(dir, input)
-    true = hub["id"] == Hubs.id_for_url(url)
-    model = Enum.reject(model, fn {id, _, _} -> id == hub["id"] end)
-    model ++ [{hub["id"], hub, key}]
+  defp hub_change do
+    frequency([
+      {4,
+       {:add, hub_url(), oneof(@hub_keys ++ @hub_references), oneof([nil, "Team hub", "  Ops  "])}},
+      {2, {:remove, hub_url()}},
+      {1, {:toggle, hub_url(), boolean()}}
+    ])
   end
 
-  defp hub_step(dir, {:remove, url}, model) do
-    id = Hubs.id_for_url(url)
-    :ok = Hubs.remove(dir, id)
+  defp hub_url, do: oneof(Map.keys(@place_of))
 
-    Enum.reject(model, fn
-      {^id, _, _} -> true
-      _ -> false
-    end)
+  # The model's `hubs`: [{id, hub, key}] in the order `Hubs.list/1` answers, `key` nil once
+  # its file is gone. Adding a hub at a place already there updates it under its id and
+  # moves it last, switched on; any other gets an id no hub has. `was` is every hub ever
+  # held with the key it was saved with: what a reading that began then goes on with.
+  # `left` are the references no hub names that are still kept, by name.
+  defp hub_step(dir, {:add, _url, key, _label} = op, %{permitted: false} = model)
+       when is_map(key) do
+    {:error, _} = hub_change(dir, op, model.hubs)
+    model
   end
 
-  defp hub_step(dir, {:toggle, url, enabled}, model) do
-    id = Hubs.id_for_url(url)
-    :ok = Hubs.set_enabled(dir, id, enabled)
+  defp hub_step(dir, op, model) when elem(op, 0) in [:add, :remove, :toggle],
+    do: changed(dir, op, model)
 
-    Enum.map(model, fn
-      {^id, hub, key} -> {id, Map.put(hub, "enabled", enabled), key}
-      other -> other
-    end)
+  defp hub_step(dir, {:unsaved, change}, model) do
+    # A folder where the ledger is written before it is moved into place.
+    blocker = Path.join(dir, "hubs.json.tmp")
+    File.rm_rf!(blocker)
+    File.mkdir_p!(Path.join(blocker, "full"))
+    {:error, _} = hub_change(dir, change, model.hubs)
+    File.rm_rf!(blocker)
+    forgotten(model)
   end
 
   defp hub_step(dir, {:drop_key, url}, model) do
-    id = Hubs.id_for_url(url)
-    File.rm(Path.join([dir, "hub-keys", Base.url_encode64(id, padding: false) <> ".key"]))
+    case hub_at(model.hubs, url) do
+      {id, %{"keyFile" => name}, _} ->
+        File.rm(hub_key_path(dir, name))
 
-    Enum.map(model, fn
-      {^id, hub, _key} -> {id, hub, ""}
-      other -> other
+        hubs =
+          for {hub_id, hub, key} <- model.hubs,
+              do: {hub_id, hub, if(hub_id == id, do: nil, else: key)}
+
+        %{model | hubs: hubs}
+
+      _ ->
+        model
+    end
+  end
+
+  defp hub_step(dir, {:cut_short, reference}, model) do
+    name = "left-#{System.unique_integer([:positive])}"
+    File.mkdir_p!(Path.join(dir, "hub-keys"))
+    File.write!(hub_key_path(dir, name), "left-behind")
+    put_reference(name, reference)
+    put_in(model.left[name], reference)
+  end
+
+  # The provider is gone from what a write starts from, not yet from what a read answers.
+  # Once it is removed, no reference to it is left for the one set up after it.
+  defp hub_step(dir, {:overtaken, url, reference}, model) do
+    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    held = path |> File.read!() |> JSON.decode!()
+    File.write!(path, JSON.encode!(Map.put(held, "secretProviders", %{})))
+    {:error, _} = hub_change(dir, {:add, url, reference, nil}, model.hubs)
+
+    {:ok, _} = HalC2.Settings.update(& &1)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "secretProviders", %{"work" => @work}))
+
+    hubs =
+      for {id, hub, key} <- model.hubs,
+          do: {id, hub, if(is_map_key(hub, "secret"), do: nil, else: key)}
+
+    %{model | hubs: hubs, left: %{}}
+  end
+
+  defp hub_step(dir, {:start, nil}, model) do
+    :ok = Hubs.forget_unnamed(dir)
+    forgotten(model)
+  end
+
+  defp hub_step(_dir, {:permit, permitted}, model) do
+    granted = if permitted, do: ["providers:configure"], else: []
+    put_plugin(&Map.put(&1, "granted", granted))
+    %{model | permitted: permitted}
+  end
+
+  defp changed(dir, op, model) do
+    {:ok, hubs} = hub_change(dir, op, model.hubs)
+    was = for {_, hub, key} <- hubs, do: {hub, key}
+    kept = for {_, %{"secret" => name}, _} <- hubs, do: name
+
+    left =
+      for {_, %{"secret" => name}, key} <- model.hubs,
+          name not in kept and key != nil,
+          into: model.left,
+          do: {name, key}
+
+    forgotten(%{model | hubs: hubs, was: Enum.uniq(was ++ model.was), left: left})
+  end
+
+  # Without its permission the plugin cannot drop a reference yet.
+  defp forgotten(%{permitted: true} = model), do: %{model | left: %{}}
+  defp forgotten(model), do: model
+
+  # Makes one change through `Hubs`: `{:ok, hubs}` as the model's hubs are then, or the
+  # error it answered.
+  defp hub_change(dir, {:add, url, key, label}, hubs) do
+    input = %{"url" => url, "key" => key}
+    input = if label, do: Map.put(input, "label", label), else: input
+
+    with {:ok, hub} <- Hubs.add(dir, input) do
+      ids = for {id, _, _} <- hubs, do: id
+
+      true =
+        case hub_at(hubs, url) do
+          nil -> hub["id"] not in ids
+          {id, _, _} -> hub["id"] == id
+        end
+
+      true = hub["url"] == url
+      {:ok, Enum.reject(hubs, fn {id, _, _} -> id == hub["id"] end) ++ [{hub["id"], hub, key}]}
+    end
+  end
+
+  defp hub_change(dir, {:remove, url}, hubs) do
+    id = hub_id(hubs, url)
+    with :ok <- Hubs.remove(dir, id), do: {:ok, Enum.reject(hubs, &(elem(&1, 0) == id))}
+  end
+
+  defp hub_change(dir, {:toggle, url, enabled}, hubs) do
+    id = hub_id(hubs, url)
+
+    with :ok <- Hubs.set_enabled(dir, id, enabled) do
+      {:ok,
+       Enum.map(hubs, fn
+         {^id, hub, key} -> {id, Map.put(hub, "enabled", enabled), key}
+         other -> other
+       end)}
+    end
+  end
+
+  defp hub_id(hubs, url) do
+    case hub_at(hubs, url) do
+      {id, _, _} -> id
+      nil -> "cliproxy-gone"
+    end
+  end
+
+  # The hub at the place `url` names, or nil.
+  defp hub_at(hubs, url),
+    do: Enum.find(hubs, fn {_, hub, _} -> @place_of[hub["url"]] == @place_of[url] end)
+
+  defp hub_key_path(dir, name),
+    do: Path.join([dir, "hub-keys", Base.url_encode64(name, padding: false) <> ".key"])
+
+  defp put_plugin(fun) do
+    HalC2.Settings.update(fn settings ->
+      Map.update(settings, "plugins", %{"cliproxyapi" => fun.(%{})}, fn plugins ->
+        Map.put(plugins, "cliproxyapi", fun.(plugins["cliproxyapi"] || %{}))
+      end)
+    end)
+  end
+
+  defp put_reference(name, reference) do
+    put_plugin(fn config ->
+      Map.update(config, "secretReferences", %{name => reference}, &Map.put(&1, name, reference))
     end)
   end
 
   defp hubs_match?(dir, model) do
-    listed = Hubs.list(dir)
-    expected = Enum.map(model, fn {_, hub, _} -> hub end)
+    expected = Enum.map(model.hubs, fn {_, hub, _} -> hub end)
     enabled = Enum.reject(expected, &(&1["enabled"] == false))
+    settings = HalC2.Settings.settings()
+    references = get_in(settings, ["plugins", "cliproxyapi", "secretReferences"]) || %{}
+
+    named =
+      for {_, %{"secret" => name}, key} when key != nil <- model.hubs, into: %{}, do: {name, key}
 
     keys_kept_out =
       case File.read(Path.join(dir, "hubs.json")) do
-        {:ok, text} -> Enum.all?(@hub_keys, &(not String.contains?(text, &1)))
-        _ -> model == []
+        {:ok, text} ->
+          Enum.all?(@hub_keys, &(not String.contains?(text <> inspect(settings), &1)))
+
+        _ ->
+          model.hubs == []
       end
 
-    listed == expected and Hubs.enabled(dir) == enabled and
-      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out and
+    Hubs.list(dir) == expected and Hubs.enabled(dir) == enabled and keys_kept_out and
+      references == Map.merge(named, model.left) and
+      Enum.all?(model.hubs, fn {_, hub, key} -> asked_with(dir, hub, references) == key end) and
+      Enum.all?(model.was, fn {hub, key} -> asked_with(dir, hub, references) in [nil, key] end) and
       Enum.all?(owns(), &(UsageLimits.targets(dir, &1) == expected_targets(enabled, &1)))
+  end
+
+  # The key `hub` is asked with, or the reference it is read from, or nil for none.
+  defp asked_with(_dir, %{"secret" => name}, references), do: references[name]
+
+  defp asked_with(dir, hub, _references) do
+    case Hubs.read_key(dir, hub) do
+      {:ok, key} -> key
+      {:error, _} -> nil
+    end
   end
 
   # The plugin's own proxy as the plugin's server hands it to Limits: on its way,

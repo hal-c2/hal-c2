@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/providerIcons.js" as ProviderIcons
 
 // The usage page (UsageController publishes `usage`): cost or tokens over a
 // window, merged across the chosen environments, or how much of each
@@ -40,11 +41,23 @@ Rectangle {
         return page.metric === "tokens" ? page.tokens(row.totalTokens) : page.usd(row.costUsd);
     }
 
+    // A row's part of the whole window, 0 to 1; 0 when nothing was used.
+    function share(row) {
+        const whole = page.metric === "tokens" ? page.summary?.totalTokens : page.summary?.costUsd;
+        const part = page.metric === "tokens" ? row.totalTokens : row.costUsd;
+        return whole > 0 ? Math.max(0, Math.min(1, part / whole)) : 0;
+    }
+
+    // `12.3%`; a part too small to round to a tenth still says it is there.
+    function percent(part) {
+        return part > 0 && part < 0.0005 ? qsTr("<0.1%") : qsTr("%1%").arg((part * 100).toFixed(1));
+    }
+
     // The colour a provider's line is drawn in:
     // Codex in the text colour, Grok between it and the chart's muted chrome.
     function providerColor(id) {
         if (id === "claude")
-            return "#d97757";
+            return ProviderIcons.fill("claudeAgent", ProviderIcons.darkFor(page.foreground));
         return id === "grok" ? Qt.tint(page.color, Qt.alpha(page.foreground, 0.72)) : page.foreground;
     }
 
@@ -91,6 +104,10 @@ Rectangle {
         return left ? qsTr("%1 · next expires in %2").arg(banked).arg(left) : banked;
     }
 
+    // The columns of shares and amounts, so they line up down the page.
+    readonly property int shareWidth: Math.round(44 * Theme.fontScale)
+    readonly property int amountWidth: Math.round(84 * Theme.fontScale)
+
     color: Theme.palette.color("canvas", "#0b0b0d")
 
     // The one chosen: a raised fill and the accent's ink, as every settings
@@ -102,6 +119,16 @@ Rectangle {
         checked: selected
         hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
         tint: selected ? Theme.palette.color("accentText", "#60a5fa") : Theme.palette.color("text", "#e4e4e7")
+    }
+
+    // A row's part of the total, in a column of its own.
+    component Share: Label {
+        required property real part
+
+        horizontalAlignment: Text.AlignRight
+        text: page.percent(part)
+        color: page.muted
+        font.pixelSize: Theme.type.meta.size
     }
 
     component Section: Label {
@@ -154,7 +181,8 @@ Rectangle {
                 Layout.minimumWidth: 0
                 // Whole pixels: a width rounded down from the text's would elide it.
                 Layout.maximumWidth: Math.ceil(implicitWidth)
-                visible: !page.limitsShown
+                // Beside the chip only where the title keeps its room.
+                visible: !page.limitsShown && !(pageChip.visible && pageContent.width < 480 * Theme.fontScale)
                 text: page.model ? page.model.windowLabel : ""
                 color: page.muted
                 font.pixelSize: Theme.type.meta.size
@@ -174,6 +202,7 @@ Rectangle {
                 })))
 
                 objectName: "usageEnvironment"
+                Accessible.name: qsTr("Environment")
                 visible: page.model !== null && page.model.environments.length > 1
                 outline: true
                 textRole: "label"
@@ -217,18 +246,20 @@ Rectangle {
             }
 
             Item {
+                visible: !page.limitsShown
                 width: 12
                 height: 1
             }
 
+            // Limits are what is left now: they have no window to pick.
             Repeater {
-                model: [[1, qsTr("Past 24h")], [7, qsTr("7 days")], [30, qsTr("30 days")], [90, qsTr("90 days")]]
+                model: page.limitsShown ? [] : [[1, qsTr("Past 24h")], [7, qsTr("7 days")], [30, qsTr("30 days")], [90, qsTr("90 days")]]
 
                 delegate: Toggle {
                     required property var modelData
 
+                    objectName: "usageWindow_" + modelData[0]
                     text: modelData[1]
-                    enabled: !page.limitsShown
                     selected: page.model !== null && page.model.windowDays === modelData[0]
                     onClicked: Shell.dispatch("usage.window", { days: modelData[0] })
                 }
@@ -249,17 +280,25 @@ Rectangle {
             }
         }
 
-        // Why there is nothing to show, or that history is still being read.
-        ShellEmptyState {
-            id: usageMessage
-
-            objectName: "usageMessage"
-            Layout.alignment: Qt.AlignHCenter
+        // Why there is nothing to show, or that history is still being read, and
+        // what will show here and when.
+        Item {
+            Layout.fillWidth: true
             Layout.topMargin: Theme.space.xxl
-            visible: title.length > 0
-            status: page.model && page.model.scanning && !page.limitsShown ? "loading" : "empty"
-            iconName: "chart-no-axes-column"
-            title: page.model ? page.model.message : ""
+            implicitHeight: usageMessage.implicitHeight
+            visible: usageMessage.title.length > 0
+
+            ShellEmptyState {
+                id: usageMessage
+
+                objectName: "usageMessage"
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(implicitWidth, parent.width)
+                status: page.model && page.model.scanning && !page.limitsShown ? "loading" : "empty"
+                iconName: "chart-no-axes-column"
+                title: page.model ? page.model.message : ""
+                description: page.model?.detail ?? ""
+            }
         }
 
         ScrollView {
@@ -276,16 +315,17 @@ Rectangle {
                 Repeater {
                     model: page.limitsShown ? page.limits.pools : []
 
-                    delegate: ColumnLayout {
+                    delegate: Column {
                         id: pool
 
                         required property var modelData
 
                         Layout.fillWidth: true
+                        topPadding: Theme.space.sm
                         spacing: Theme.space.sm
 
                         RowLayout {
-                            Layout.topMargin: 8
+                            width: parent.width
                             spacing: Theme.space.sm
 
                             ProviderIcon {
@@ -293,6 +333,8 @@ Rectangle {
                             }
 
                             Label {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
                                 text: pool.modelData.label
                                 color: page.foreground
                                 font.pixelSize: Theme.type.body.size
@@ -308,8 +350,8 @@ Rectangle {
 
                                 required property var modelData
 
-                                Layout.fillWidth: true
-                                implicitHeight: cardColumn.implicitHeight + 20
+                                width: parent.width
+                                height: cardColumn.implicitHeight + 20
 
                                 ColumnLayout {
                                     id: cardColumn
@@ -344,25 +386,29 @@ Rectangle {
                                     }
 
                                     // One share per account, the soonest reset first.
-                                    RowLayout {
+                                    Row {
+                                        id: accounts
+
                                         Layout.fillWidth: true
+                                        Layout.fillHeight: true
                                         spacing: 2
 
                                         Repeater {
+                                            id: accountList
+
                                             model: card.modelData.accounts
 
-                                            delegate: ColumnLayout {
+                                            delegate: Column {
                                                 id: account
 
                                                 required property var modelData
 
-                                                Layout.fillWidth: true
-                                                Layout.preferredWidth: 1
+                                                width: (accounts.width - accounts.spacing * (accountList.count - 1)) / Math.max(1, accountList.count)
                                                 spacing: 2
 
                                                 Rectangle {
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: 6
+                                                    width: parent.width
+                                                    height: 6
                                                     radius: Theme.radiusPill
                                                     color: Theme.palette.color("surfaceRaised", "#1f1f24")
 
@@ -380,7 +426,7 @@ Rectangle {
                                                 }
 
                                                 Label {
-                                                    Layout.fillWidth: true
+                                                    width: parent.width
                                                     text: qsTr("%1 · %2%").arg(account.modelData.name).arg(Math.round(100 - account.modelData.usedPercent))
                                                     color: page.muted
                                                     font.pixelSize: Theme.type.caption.size
@@ -403,7 +449,7 @@ Rectangle {
                                 required property var modelData
 
                                 objectName: "usageCredits_" + credit.modelData.key
-                                Layout.fillWidth: true
+                                width: parent.width
                                 spacing: 8
 
                                 Label {
@@ -427,7 +473,6 @@ Rectangle {
                                 Label {
                                     objectName: "resetStatus"
                                     Layout.fillWidth: true
-                                    visible: text.length > 0
                                     text: credit.modelData.status
                                     color: page.foreground
                                     font.pixelSize: Theme.type.meta.size
@@ -446,6 +491,8 @@ Rectangle {
 
                     Label {
                         objectName: "usageTotal"
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                         text: page.summary ? page.amount(page.summary) : ""
                         color: page.foreground
                         font.pixelSize: Theme.type.display.size
@@ -453,6 +500,8 @@ Rectangle {
                     }
 
                     Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
                         text: {
                             if (!page.summary)
                                 return "";
@@ -465,6 +514,36 @@ Rectangle {
                         }
                         color: page.muted
                         font.pixelSize: Theme.type.meta.size
+                    }
+
+                    // Each provider's part of the total, the rows below its key.
+                    Row {
+                        id: providerShare
+
+                        readonly property var shown: (page.summary?.providers ?? []).filter(provider => page.share(provider) > 0)
+
+                        objectName: "providerShare"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 8
+                        Layout.topMargin: Theme.space.sm
+                        Layout.bottomMargin: Theme.space.xs
+                        visible: shown.length > 1
+                        spacing: 2
+                        Accessible.ignored: true
+
+                        Repeater {
+                            model: providerShare.shown
+
+                            delegate: Rectangle {
+                                required property var modelData
+
+                                objectName: "providerShare_" + modelData.id
+                                width: Math.max(2, (providerShare.width - providerShare.spacing * (providerShare.shown.length - 1)) * page.share(modelData))
+                                height: providerShare.height
+                                radius: 2
+                                color: page.providerColor(modelData.id)
+                            }
+                        }
                     }
 
                     Repeater {
@@ -499,10 +578,19 @@ Rectangle {
                                 elide: Text.ElideRight
                             }
 
+                            Share {
+                                Layout.preferredWidth: page.shareWidth
+                                visible: providerShare.visible
+                                part: page.share(providerRow.modelData)
+                            }
+
                             Label {
                                 text: page.amount(providerRow.modelData)
                                 color: page.foreground
                                 font.pixelSize: Theme.type.body.size
+                                horizontalAlignment: Text.AlignRight
+                                Layout.preferredWidth: page.amountWidth
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -513,7 +601,7 @@ Rectangle {
                     Repeater {
                         model: page.summary ? (page.summary.beside ?? []) : []
 
-                        delegate: ColumnLayout {
+                        delegate: Column {
                             id: besideRow
 
                             required property var modelData
@@ -522,7 +610,7 @@ Rectangle {
                             spacing: Theme.space.xs
 
                             RowLayout {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 spacing: Theme.space.sm
 
                                 Label {
@@ -549,12 +637,12 @@ Rectangle {
                                     required property var modelData
 
                                     objectName: "besideAccount"
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: Theme.space.lg
+                                    width: parent.width
                                     spacing: Theme.space.sm
 
                                     Label {
                                         Layout.fillWidth: true
+                                        Layout.leftMargin: Theme.space.lg
                                         text: qsTr("%1  %2").arg(accountRow.modelData.label).arg(page.requests(accountRow.modelData.requests))
                                         color: page.muted
                                         font.pixelSize: Theme.type.caption.size
@@ -635,25 +723,63 @@ Rectangle {
                     Repeater {
                         model: page.summary ? page.summary.models : []
 
-                        delegate: RowLayout {
+                        // Named and counted on one line, its part of the total a bar
+                        // under it in its provider's colour.
+                        delegate: Column {
                             id: modelRow
+                            objectName: "usageModelRow"
 
                             required property var modelData
+                            readonly property bool unpriced: page.metric === "cost" && modelData.unpriced
+                            readonly property real part: page.share(modelData)
 
                             Layout.fillWidth: true
+                            spacing: Theme.space.xs
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelRow.modelData.model
-                                color: page.foreground
-                                font.pixelSize: Theme.type.meta.size
-                                elide: Text.ElideRight
+                            RowLayout {
+                                width: parent.width
+                                spacing: Theme.space.sm
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelRow.modelData.model
+                                    color: page.foreground
+                                    font.pixelSize: Theme.type.meta.size
+                                    elide: Text.ElideRight
+                                }
+
+                                Share {
+                                    objectName: "modelShare"
+                                    Layout.preferredWidth: page.shareWidth
+                                    visible: !modelRow.unpriced
+                                    part: modelRow.part
+                                }
+
+                                Label {
+                                    objectName: "modelAmount"
+                                    Layout.preferredWidth: page.amountWidth
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignRight
+                                    text: modelRow.unpriced ? qsTr("Unpriced") : page.amount(modelRow.modelData)
+                                    color: page.foreground
+                                    font.pixelSize: Theme.type.meta.size
+                                }
                             }
 
-                            Label {
-                                text: page.metric === "cost" && modelRow.modelData.unpriced ? qsTr("Unpriced") : page.amount(modelRow.modelData)
-                                color: page.foreground
-                                font.pixelSize: Theme.type.meta.size
+                            Rectangle {
+                                width: parent.width
+                                height: 4
+                                radius: 2
+                                visible: !modelRow.unpriced
+                                color: Theme.palette.color("surfaceRaised", "#1f1f24")
+
+                                Rectangle {
+                                    objectName: "modelShareBar"
+                                    width: modelRow.part > 0 ? Math.max(2, parent.width * modelRow.part) : 0
+                                    height: parent.height
+                                    radius: 2
+                                    color: page.providerColor(modelRow.modelData.provider)
+                                }
                             }
                         }
                     }
@@ -684,7 +810,7 @@ Rectangle {
                             spacing: 8
 
                             Label {
-                                Layout.preferredWidth: 64
+                                Layout.preferredWidth: Math.round(64 * Theme.fontScale)
                                 text: periodRow.modelData.label
                                 elide: Text.ElideRight
                                 color: page.muted
@@ -705,7 +831,7 @@ Rectangle {
                             }
 
                             Label {
-                                Layout.preferredWidth: 72
+                                Layout.preferredWidth: page.amountWidth
                                 horizontalAlignment: Text.AlignRight
                                 text: page.amount(periodRow.modelData)
                                 elide: Text.ElideRight
@@ -753,6 +879,8 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
+                verticalAlignment: Text.AlignTop
                 text: qsTr("This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.")
                 color: page.muted
                 font.pixelSize: Theme.type.body.size

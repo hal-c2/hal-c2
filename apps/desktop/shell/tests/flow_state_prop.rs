@@ -176,9 +176,11 @@ proptest! {
         let mut listed = [true; 3];
         let mut seen = listed;
         let mut index_offset = [0i64; 2];
-        for machine in 0..MACHINES.len() {
-            index_copy(&mut state, machine, &listed, 0);
-        }
+        prop_assert_eq!(&state.json()["listing"], &json!(true));
+        // Only this machine's list says whether there are flows here.
+        index_copy(&mut state, 1, &listed, 0);
+        prop_assert_eq!(&state.json()["listing"], &json!(true));
+        index_copy(&mut state, 0, &listed, 0);
         // The open flow's index in FLOWS, whether its copy is live, whether
         // one ever came, and whether the index listed it since it opened.
         let mut open: Option<usize> = None;
@@ -376,6 +378,8 @@ proptest! {
                 open.map_or("", |f| MACHINES[home(f)])
             );
             prop_assert_eq!(published["loading"].as_bool().unwrap(), open.is_some() && !had_copy);
+            // Once it came, nothing makes this machine's list unknown again.
+            prop_assert_eq!(&published["listing"], &json!(false));
 
             // Every machine's flows, each on its machine, available while
             // that machine is online.

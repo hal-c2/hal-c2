@@ -470,6 +470,12 @@ Feature: Threads that work on or link pull requests
     Then the user is told "Use a pull request URL, checkout command, 123, or #123."
     And neither local nor worktree can be chosen
 
+  # hal-c2 #3476: GitLab writes a merge request `!42`, not `#42`.
+  @desktop
+  Scenario: A GitLab merge request to start a thread on is named as GitLab writes it
+    When the user types "https://gitlab.com/acme/shop/-/merge_requests/42" to start a pull request thread
+    Then the dialog shows "!42 · feature/tax to main"
+
   @desktop
   Scenario: Clearing the reference asks for one
     Given the user typed "42" to start a pull request thread
@@ -1121,7 +1127,8 @@ Feature: Threads that work on or link pull requests
     When it merges or closes, is unwatched, brings ten comment-only wakes in a row, or cannot be read eight times in a row
     Then watching stops and the agent is told why
 
-  @backlog @mc
+  # The MC: only reads the host refused access to count, so an outage never ends a watch either.
+  @mc
   Scenario: A rate limit never ends a watch
     Given a watched pull request whose host refuses reads until a reset time
     When the watch comes due before the reset
@@ -1130,14 +1137,14 @@ Feature: Threads that work on or link pull requests
 
   # Upstream #18432: commit reads for a pull request leave out each commit's file list and
   # signature check, which nothing uses and which pushed large pull requests past the limit.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo pull request with large commits can still be watched
     Given a watched Forgejo pull request with a merge commit that touches thousands of files
     When the watch comes due
     Then the pull request is read
     And the watch does not fail because the host's answer was too large
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Threads watching the same pull request share one read
     Given two threads in one project watch the same pull request
     When the watches are checked
@@ -1145,7 +1152,7 @@ Feature: Threads that work on or link pull requests
 
   # Upstream #22022: GitHub answers "unknown" while it recomputes mergeability, so an unchanged
   # pull request was recorded twice as it went unknown and back.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: GitHub recomputing mergeability is not a change to the pull request
     Given a watched open GitHub pull request is mergeable
     When GitHub reports its mergeability as unknown and then mergeable again, and the pull request was not updated
@@ -1160,7 +1167,7 @@ Feature: Threads that work on or link pull requests
     And a pull request with checks still running is read each time
     And one nothing seems to have changed on is still read in full every 30 minutes, to catch edited review comments
 
-  @backlog @mc
+  @mc
   Scenario: A bot editing its review comment wakes the agent
     Given a watched pull request with a bot's summary comment the agent has already seen
     When the bot edits that comment, which keeps its id and creation time
@@ -1174,7 +1181,8 @@ Feature: Threads that work on or link pull requests
     Then the agent is told the required checks passed again, with the new count
     And changing the head commit or a failing gate clears what the watch remembers
 
-  @backlog @mc
+  # The MC: the subscriptions stay on the links, and a thread brought back hears what it missed.
+  @mc
   Scenario Outline: Putting a thread away stops its watches
     Given a thread watching a pull request
     When the thread is <action>
@@ -1187,7 +1195,8 @@ Feature: Threads that work on or link pull requests
       | settled automatically |
       | archived              |
 
-  @backlog @mc
+  # The MC: a stopped thread's watches end until its next run, which hears what it missed.
+  @mc
   Scenario: Stop also stops what the thread delegated and watches
     Given a thread with delegated tasks still running and a pull request watch
     When the user stops the thread
@@ -1203,7 +1212,7 @@ Feature: Threads that work on or link pull requests
     Then the tool says the parent thread owns the pull request
     And a watch left on a subagent ends on the next pass
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A new subagent does not inherit its parent's pull request links
     Given a parent thread linked to pull request 123
     When it delegates a task
@@ -1268,14 +1277,14 @@ Feature: Threads that work on or link pull requests
     And a pull request from another repository acts through that repository's project
 
   # Upstream #33389: reject PR watches when hosting dependencies are unavailable.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A watch requires the tools to read the pull request
     Given the MC has no glab command
     When an agent asks to watch a GitLab merge request
     Then the request names the missing command and saves no watch
 
   # Upstream #33214: a watched PR stops holding its thread once its checks finish.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Finished checks release the thread without ending the watch
     Given the agent has finished and only its pull request watch is keeping the thread working
     When the last check finishes or needs human approval
@@ -1283,7 +1292,7 @@ Feature: Threads that work on or link pull requests
     And the watch can still wake the agent for comments or conflicts
 
   # Upstream #33214: a watched PR stops holding its thread once its checks finish.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A push invalidates the previous checks
     Given the agent pushes a fix while an earlier check read is in flight
     When the old result arrives as the agent finishes

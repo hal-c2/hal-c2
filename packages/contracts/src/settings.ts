@@ -87,6 +87,76 @@ export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 export const IdleCompactionMode = Schema.Literals(["onReturn", "beforeCacheExpires", "off"]);
 export type IdleCompactionMode = typeof IdleCompactionMode.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 3;
+/** How many snooze options an environment keeps. The MC refuses a longer list. */
+export const MAX_SNOOZE_OPTIONS = 8;
+/** The longest "after" snooze option: thirty days. */
+export const MAX_SNOOZE_OPTION_MINUTES = 30 * 24 * 60;
+export const SnoozeOptionDay = Schema.Literals([
+  "today",
+  "tomorrow",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+]);
+export type SnoozeOptionDay = typeof SnoozeOptionDay.Type;
+/** A wall-clock time, 24-hour `HH:MM`. */
+export const SnoozeOptionTime = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/));
+/**
+ * One snooze choice: a span from now, or a set time on a day. A day's choice wakes at its
+ * next occurrence; a "today" choice is not offered once its time has passed.
+ */
+export const SnoozeOption = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("after"),
+    minutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_SNOOZE_OPTION_MINUTES })),
+  }),
+  Schema.Struct({ kind: Schema.Literal("at"), day: SnoozeOptionDay, time: SnoozeOptionTime }),
+]);
+export type SnoozeOption = typeof SnoozeOption.Type;
+export const SnoozeOptions = Schema.Array(SnoozeOption).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_SNOOZE_OPTIONS),
+);
+export type SnoozeOptions = typeof SnoozeOptions.Type;
+/** The options an environment starts with, and what a reset brings back. */
+export const DEFAULT_SNOOZE_OPTIONS: SnoozeOptions = [
+  { kind: "after", minutes: 60 },
+  { kind: "after", minutes: 180 },
+  { kind: "at", day: "today", time: "18:00" },
+  { kind: "at", day: "tomorrow", time: "09:00" },
+  { kind: "at", day: "monday", time: "09:00" },
+];
+const decodeSnoozeOption = Schema.decodeUnknownOption(SnoozeOption);
+/**
+ * The snooze options a stored `snoozeOptions` holds, read leniently so one bad entry, or a
+ * list a newer client wrote, never stops the rest of the settings reading: entries a client
+ * cannot read are dropped and at most eight kept; no list, an empty one (the MC refuses
+ * to save one, but a hand-edited file or an older MC can hold it), or one with nothing
+ * readable in it, is the defaults, so the snooze menu always offers a choice.
+ */
+export function readSnoozeOptions(stored: unknown): SnoozeOptions {
+  if (!Array.isArray(stored)) return DEFAULT_SNOOZE_OPTIONS;
+  const options = stored.flatMap((entry) => {
+    const decoded = decodeSnoozeOption(entry);
+    return decoded._tag === "Some" ? [decoded.value] : [];
+  });
+  if (options.length === 0) return DEFAULT_SNOOZE_OPTIONS;
+  return options.slice(0, MAX_SNOOZE_OPTIONS);
+}
+/** `snoozeOptions` as settings read it: never a decode failure ({@link readSnoozeOptions}). */
+const SnoozeOptionsSetting = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    SnoozeOptions,
+    SchemaTransformation.transform<SnoozeOptions, unknown>({
+      decode: readSnoozeOptions,
+      encode: (options) => options,
+    }),
+  ),
+);
 export const MIN_GLASS_OPACITY = 40;
 export const MAX_GLASS_OPACITY = 100;
 export const GlassOpacity = Schema.Int.check(
@@ -879,6 +949,11 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   /**
+   * The computer does not go to sleep on its own while agents work. The MC holds idle
+   * sleep off where the system has a way to (Linux with systemd, macOS).
+   */
+  keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * Whether agents may drive the in-app preview browser. Turning this off
    * withholds the MCP credential, so the `hal-c2` server (and with it every
    * `preview_*` tool) is never attached to a provider session, and the prompt
@@ -964,6 +1039,10 @@ export const ServerSettings = Schema.Struct({
   ),
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
+  ),
+  /** The snooze choices every client of the environment offers, soonest first once resolved. */
+  snoozeOptions: SnoozeOptionsSetting.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_OPTIONS)),
   ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1254,6 +1333,7 @@ export const ServerSettingsPatch = Schema.Struct({
   nativeSubagents: Schema.optionalKey(NativeSubagents),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
+  keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   mcpConnectors: Schema.optionalKey(Schema.Array(McpConnector)),
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -1289,6 +1369,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarShowSettledPluginThreads: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  snoozeOptions: Schema.optionalKey(SnoozeOptions),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   compactIdleThreads: Schema.optionalKey(Schema.Boolean),

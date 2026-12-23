@@ -24,6 +24,9 @@ mix hal_c2.pair http://<private-ip>:<port>
 hal-c2-service pair http://<private-ip>:<port>   # the installed MC file
 ```
 
+In a terminal the command prints the link and a QR code of it. A script that captures its
+output, as in `link=$(hal-c2-service pair)`, gets the link alone.
+
 Scan the QR code on your phone or paste the pairing URL into the receiving app's
 pairing field. A loopback address such as `127.0.0.1` reaches only the device opening
 the link, so Settings shows no QR code for one.
@@ -76,8 +79,8 @@ inviter before sending its encrypted description. Older MCs that use bearer admi
 join an MC with this protocol; update the joining machine first. From a command line:
 
 ```bash
-hal-c2-service cluster invite      # prints the link
-hal-c2-service cluster join LINK   # on the machine that joins
+hal-c2-service cluster invite        # prints the command to run on the machine that joins
+hal-c2-service cluster join 'LINK'   # on that machine; keep the quotes, the link has an & in it
 ```
 
 Machines of a cluster connect whatever HAL-C2 versions they run, but keep them on one
@@ -208,7 +211,16 @@ mix hal_c2.pair --tailscale
 hal-c2-service pair --tailscale   # the installed MC file
 ```
 
-The pairing link uses an address such as `https://machine.tailnet.ts.net/`.
+The pairing link uses an address such as `https://machine.tailnet.ts.net/`. You get it once
+your MC has answered at that address, so the MC must be running and the tailnet must have
+[HTTPS certificates](https://login.tailscale.com/admin/dns) turned on. The first time can take
+up to half a minute, while Tailscale fetches the machine's certificate; if it takes longer,
+no link is made and you can try again a minute later.
+
+On a machine where Tailscale runs with userspace networking, as in many containers, your MC
+cannot open its own Tailscale address. You then get the link without that check, and opening
+it the first time can take as long.
+
 The mapping created for it persists across restarts, and publishing a page
 [over Tailscale](sites.md#who-can-open-the-link) creates the same one. Remove its
 default-port mapping with:

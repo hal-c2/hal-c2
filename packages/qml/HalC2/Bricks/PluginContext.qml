@@ -24,7 +24,7 @@ QtObject {
 
     function expect(request, done) {
         context.answers[request] = true;
-        PluginChannel.expect(request, (result, error) => {
+        PluginChannel.expect(request, context, (result, error) => {
             delete context.answers[request];
             done(result, error);
         });
@@ -48,7 +48,7 @@ QtObject {
         const watch = McPlugins.watch(environment ?? context.environment, context.pluginId, topic);
         if (watch >= 0) {
             context.watches[watch] = true;
-            PluginChannel.follow(watch, onValue);
+            PluginChannel.follow(watch, context, onValue);
         }
         return watch;
     }

@@ -396,6 +396,11 @@ defmodule HalC2.JsonRpc.Connection do
 
   def handle_info(:write_failed, state), do: broke(state)
 
+  def handle_info({:invalid_line, line}, state) do
+    send(state.handler, {:json_rpc, self(), {:invalid, line}})
+    {:noreply, state}
+  end
+
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
   # The program's exit can arrive before its output ends; kept for the eof above.
@@ -465,15 +470,6 @@ defmodule HalC2.JsonRpc.Connection do
 
     %{state | exit_status: status, stderr: stderr, oom: oom}
   end
-
-  @doc """
-  The failure a connection's exit `reason` names when an out-of-memory kill in the
-  program's scope ended it ("Killed: out of memory."), else nil: for a provider's runtime
-  to fail its turn with rather than a bare exit.
-  """
-  @spec oom_failure(term) :: String.t() | nil
-  def oom_failure({:shutdown, {:ended, %{"oom" => true, "message" => message}}}), do: message
-  def oom_failure(_reason), do: nil
 
   # The calls still waiting fail with `:closed`, or with an error the program's end
   # names, marked `"ended" => true`: an error reply of the program's own never is.
@@ -562,7 +558,11 @@ defmodule HalC2.JsonRpc.Connection do
   defp method_name({method, _tag}), do: method
   defp method_name(method), do: method
 
-  defp handle_line(line, state) do
+  # A blank line between messages is no message (upstream #28851).
+  defp handle_line(line, state),
+    do: if(String.trim(line) == "", do: state, else: handle_message(line, state))
+
+  defp handle_message(line, state) do
     # The running tools the log has seen, so it keeps a tool's start and end only.
     tools = HalC2.ProviderLog.native(Map.get(state, :log), line, Map.get(state, :log_tools, %{}))
     state = Map.put(state, :log_tools, tools)
@@ -577,6 +577,12 @@ defmodule HalC2.JsonRpc.Connection do
           do: send(state.handler, {:json_rpc, self(), {:response_after_restart, method, reply}})
 
         %{state | pending: pending, earlier: earlier, methods: Map.delete(state.methods, id)}
+
+      # A program that dies as it writes leaves half a line, or a last word that is no
+      # message: its exit, which says more, gets `@grace_ms` to arrive first.
+      {:invalid, line} when is_binary(line) ->
+        Process.send_after(self(), {:invalid_line, line}, @grace_ms)
+        state
 
       message ->
         send(state.handler, {:json_rpc, self(), message})

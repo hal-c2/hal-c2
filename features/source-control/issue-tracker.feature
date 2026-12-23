@@ -8,6 +8,7 @@
 #   apps/server-ex/lib/hal_c2/issues.ex (issues through gh: list, detail, update, comment)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (issues, projects, providers, threads for plugins)
 #   docs/user/issue-tracker.md
+#   https://github.com/hal-c2/hal-c2/issues/3906 (the Issues page on a phone or in a narrow window)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features source-control/issue-tracker.feature
@@ -99,6 +100,15 @@ Feature: Issue tracker
       Given "acme/api" has the open issue #7, blocked by #5, in the milestone "Beta"
       When the user opens #7
       Then they get #7 with its body, milestone and the issue blocking it
+
+    # The page's QML tests cover this (tst_IssuesNarrow); the feature runners have no step
+    # that narrows a plugin's page.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: In a narrow window the Issues page shows the issue under the list
+      Given a narrow window
+      And "acme/api" has the open issue #7 "Add limits"
+      When the user opens #7
+      Then its body and buttons are shown under the list of issues
 
   Rule: Triage agents propose; the user decides what reaches GitHub
 

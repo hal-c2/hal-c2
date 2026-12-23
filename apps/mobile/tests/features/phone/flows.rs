@@ -19,6 +19,7 @@ use crate::phone::thread::data_of;
 use crate::phone::{PhoneWorld, Scenario};
 use crate::steps::flows::{self as desktop, PluginFlow, calls, flows, listed};
 use crate::steps::flows_fake::{self as fake, spec_labelled};
+use crate::steps::stream::FakeStreams;
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -716,6 +717,29 @@ pub fn register(steps: &mut Steps) {
             |w| format!("the list of flows; the screen says: {}", says(w)),
         )
     });
+    steps.surface_step(
+        "the user opens the Flows page before the environment has listed its flows",
+        |world, _, _| {
+            if !ours(world) {
+                return desktop::open_unlisted(world);
+            }
+            up(world)?;
+            world.mc.part::<FakeStreams>().slow = true;
+            world.touch("flows")
+        },
+    );
+    steps.surface_step(
+        "the Flows page says it is loading the flows",
+        |world, _, _| {
+            if !ours(world) {
+                return desktop::says_loading(world);
+            }
+            world.wait_until(
+                |w| w.texts().iter().any(|t| t == "Loading the flows…"),
+                |w| format!("the flows to be loading; the screen says: {}", says(w)),
+            )
+        },
+    );
     steps.surface_step(&format!("the Flows page lists {Q}"), |world, c, _| {
         if !ours(world) {
             return desktop::page_lists(world, &c[0]);

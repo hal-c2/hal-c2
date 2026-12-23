@@ -731,6 +731,74 @@ defmodule HalC2.AcpTest do
     assert inspect(:persistent_term.get({HalC2.Acp, instance, :models}, nil)) =~ "acme/fast"
   end
 
+  # Regression: the periodic check was told which failures the last one held back, and knew
+  # nothing of a refresh by hand that found the agent ready since.
+  test "any read that finds an agent ready makes its next failed check a first one",
+       %{tmp_dir: dir} do
+    instance = "acpRegistry_held"
+    refuses = Path.join(dir, "refuses")
+    agent = Path.join(dir, "held-agent")
+
+    File.write!(agent, """
+    #!/usr/bin/env python3
+    import json, os, sys
+    def answer(**said):
+        request = json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **said}), flush=True)
+    answer(result={"protocolVersion": 1, "agentInfo": {"version": "1.0.0"}, "agentCapabilities": {}})
+    if os.path.exists("#{refuses}"):
+        answer(error={"code": -32603, "message": "busy"})
+    else:
+        model = {"id": "model", "currentValue": "m", "options": [{"value": "m", "name": "M"}]}
+        answer(result={"sessionId": "s", "configOptions": [model]})
+    sys.stdin.read()
+    """)
+
+    File.chmod!(agent, 0o755)
+    Application.put_env(:hal_c2, :acp_commands, %{instance => [agent]})
+    platform = %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./held"}}
+    build = %{"version" => "1.0.0", "distribution" => %{"binary" => platform}}
+    index = [Map.merge(build, %{"id" => "held-agent", "name" => "Held agent"})]
+    :persistent_term.put({HalC2.Acp.Catalog, :index}, {System.system_time(:millisecond), index})
+
+    on_exit(fn ->
+      HalC2.Acp.forget(instance)
+      Application.delete_env(:hal_c2, :acp_commands)
+      :persistent_term.erase({HalC2.Acp.Catalog, :index})
+    end)
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          instance => %{
+            "driver" => "acpRegistry",
+            "enabled" => true,
+            "config" => %{"agentId" => "held-agent"}
+          }
+        })
+      )
+
+    :ok = HalC2.Acp.reload(instance)
+    refute HalC2.Acp.failed?(instance)
+
+    File.write!(refuses, "")
+    assert HalC2.Acp.periodic_check([instance]) == [instance]
+    File.rm!(refuses)
+    :ok = HalC2.Acp.reload(instance)
+    File.write!(refuses, "")
+    assert HalC2.Acp.periodic_check([instance]) == [instance]
+    refute HalC2.Acp.failed?(instance)
+
+    File.rm!(refuses)
+    assert HalC2.Acp.periodic_check([instance]) == []
+    File.write!(refuses, "")
+    assert HalC2.Acp.periodic_check([instance]) == [instance]
+    refute HalC2.Acp.failed?(instance)
+
+    assert HalC2.Acp.periodic_check([instance]) == []
+    assert HalC2.Acp.failed?(instance)
+  end
+
   # Starts a registry probe read whose agent holds `initialize` on a FIFO, then
   # answers `session/new` with `session_python` (Python that calls `answer/2`).
   # Returns the reload task and the FIFO to release the probe with.

@@ -21,7 +21,8 @@
 #     openai/codex codex-rs app-server thread/resume (path and cwd overrides; a rollout missing from
 #     the state database is found by its file name), pi-mono docs/sessions.md and
 #     docs/session-format.md (the header's cwd; a missing cwd is refused), Gemini CLI session
-#     management (chats kept per project), opencode.ai/docs/cli (opencode export and import).
+#     management (chats kept per project), opencode.ai/docs/cli (opencode export and import;
+#     OpenCode 2's session export and session import).
 #   Shared domain: threads/moving-between-machines.feature owns the move itself, its refusals and
 #   its export file; threads/migration-and-handoffs.feature owns the handoff transcript and its
 #   budget; providers/session-import.feature owns importing history made outside HAL-C2.
@@ -90,6 +91,31 @@ Feature: Carrying an agent's own session to another machine
     Examples: Antigravity
       | provider    | where it lives                                                     | where the copy goes                                           | resumes                              |
       | Antigravity | the profile HAL-C2 keeps for that Antigravity instance on "laptop" | the profile of the matching Antigravity instance on "desktop" | resumes the copy by the session's id |
+
+  @mc @plugin-opencode
+  Scenario: An OpenCode 2 session is carried to a destination that also has OpenCode 2
+    Given "laptop" has OpenCode 2 and "desktop" has OpenCode 2
+    And "Alpha" runs on OpenCode with a native session on "laptop"
+    When "Alpha" moves to "desktop"
+    Then a copy of the session is placed in the destination's OpenCode, through its session import, bound to "~/src/shop"
+    And OpenCode on "laptop" still has the session in "~/code/shop"
+    And on the next message the agent on "desktop" resumes the imported session by its id
+    And it is not sent a transcript of the conversation
+
+  @mc @plugin-opencode
+  Scenario Outline: An OpenCode session the destination's version cannot read is handed over
+    Given "laptop" has OpenCode <here> and "desktop" has OpenCode <there>
+    And "Alpha" runs on OpenCode with a native session on "laptop"
+    When "Alpha" moves to "desktop"
+    Then no session is copied to "desktop"
+    And OpenCode on "desktop" has nothing of the session
+    And OpenCode on "laptop" still has the session in "~/code/shop"
+    And on the next message a new OpenCode session starts on "desktop" with the handoff
+
+    Examples:
+      | here | there |
+      | 1    | 2     |
+      | 2    | 1     |
 
   @mc
   Scenario Outline: A provider whose session cannot be carried hands the conversation over

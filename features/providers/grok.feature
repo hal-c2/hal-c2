@@ -35,6 +35,7 @@
 #   https://github.com/pingdotgg/t3code/pull/19573
 #   https://github.com/pingdotgg/t3code/pull/35434
 #   https://github.com/pingdotgg/t3code/pull/35502
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-grok @mc @priority-low
 Feature: Grok
@@ -479,6 +480,19 @@ Feature: Grok
     When the user switches the thread back to Grok and sends a message
     Then the history is handed to Grok within that model's window
     And the turn is not refused for lack of context allowance
+
+  # hal-c2#3706: the turn named an exit code but neither a signal nor what Grok printed.
+  Scenario Outline: A Grok process that dies mid-turn says how it ended
+    Given Grok is in the middle of a turn
+    When the Grok process <ends>
+    Then the turn's failure is "Grok <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # Legacy: apps/server/src/provider/Layers/GrokAdapter (a dead session is retired, then resumed)
   # Upstream #10607: a terminated Grok session is retired so the next turn resumes it
