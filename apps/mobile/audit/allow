@@ -10,7 +10,6 @@ a11y-target-size HalC2/Bricks/CommandPalette.qml  # #582
 a11y-target-size HalC2/Bricks/Composer.qml  # #582
 a11y-target-size HalC2/Bricks/DesktopUpdateSettings.qml  # #582
 a11y-target-size HalC2/Bricks/DiffPanel.qml  # #582
-a11y-target-size HalC2/Bricks/Markdown.qml  # #582
 a11y-target-size HalC2/Bricks/Notifications.qml  # #582
 a11y-target-size HalC2/Bricks/PullRequestsPanel.qml  # #582
 a11y-target-size HalC2/Bricks/SettingsNav.qml  # #582
@@ -36,4 +35,3 @@ focus-indicator-missing HalC2/Bricks/DiffPanel.qml  # #3746
 focus-indicator-missing HalC2/Bricks/PullRequestsPanel.qml  # #3746
 layout-offscreen plugins/code-review/ui/ReviewsPage.qml  # #3746
 layout-occluded HalC2/Bricks/Sidebar.qml  # hal-c2/ljos-ui#1682, a row under the new-thread palette
-health-fault plugins/code-review/ui/ReviewRowMark.ljos:48  # #3745
