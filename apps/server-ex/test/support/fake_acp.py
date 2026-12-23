@@ -108,27 +108,11 @@ def set_directory(sid, cwd):
     with open(directory_file(sid), "w") as f:
         f.write(cwd)
 
-# `export <id>` and `import <file>` are OpenCode's own (`opencode export`, `opencode
-# import`), over the sessions in FAKE_ACP_SESSIONS: an export is the session's `info`
-# (its id, and the directory it belongs to) with its messages, and an import keeps
-# the id and belongs to the directory it is run in.
-if len(sys.argv) > 2 and sys.argv[1] in ("export", "import") and os.environ.get("FAKE_ACP_SESSIONS"):
-    if sys.argv[1] == "export":
-        sid = sys.argv[2]
-        if not os.path.exists(os.path.join(SESSIONS, "%s.json" % sid)):
-            sys.stderr.write("Session not found: %s\n" % sid)
-            sys.exit(1)
-        print(json.dumps({"info": {"id": sid, "directory": open(directory_file(sid)).read()},
-                          "messages": messages(sid)}))
-    else:
-        data = json.load(open(sys.argv[2]))
-        sid = data["info"]["id"]
-        save(sid, data["messages"])
-        set_directory(sid, os.getcwd())
-        with open(os.path.join(SESSIONS, "imports.jsonl"), "a") as f:
-            f.write(json.dumps({"id": sid, "directory": data["info"]["directory"], "cwd": os.getcwd()}) + "\n")
-        print("Imported session: %s" % sid)
-    sys.exit(0)
+# OpenCode's own commands over those sessions (`fake_opencode_cli.py`).
+if sys.argv[1:2] and sys.argv[1] in ("export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
+    sys.dont_write_bytecode = True
+    import fake_opencode_cli
+    fake_opencode_cli.run(sys.argv[1:])
 
 # A session's title, in <id>.title: PATCH /session/:id sets it, and a session still
 # untitled at a prompt gets one of OpenCode's own, as its title model writes. A title
