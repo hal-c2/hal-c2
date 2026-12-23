@@ -339,6 +339,7 @@ Item {
     }
 
     component Title: Label {
+        objectName: "onboardingStepTitle"
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.pixelSize: Theme.type.display.size
@@ -873,9 +874,7 @@ Item {
             spacing: Theme.space.sm
 
             StatusIcon {
-                name: "circle-dashed"
-                color: Theme.palette.color("info", "#3b82f6")
-                motion: "spin"
+                agentState: "working"
             }
             Detail {
                 text: looking.text

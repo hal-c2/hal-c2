@@ -1188,10 +1188,17 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(&format!("it is titled {Q}"), |world, c, _| {
         let brick = window(world)?;
-        let title = brick.item(world, "onboardingTitle")?;
-        let read = brick.text_of(world, title, "text");
-        expect!(read == c[0], "it is titled \"{read}\"");
-        Ok(())
+        let title = move |w: &World| {
+            brick
+                .find_visible(w, "onboardingStepTitle")
+                .ok()
+                .flatten()
+                .map(|title| brick.text_of(w, title, "text"))
+        };
+        world.wait_for_with(
+            |w| title(w).as_ref() == Some(&c[0]),
+            |w| format!("the step titled \"{}\"; it is {:?}", c[0], title(w)),
+        )
     });
     steps.step(
         "it says it imports projects and conversations from Claude Code and Codex on the selected computers",
@@ -1235,8 +1242,12 @@ pub fn register(steps: &mut Steps) {
                 Settings::of(&engine).write_device(&engine, "fontSizeInterface", json!(number(2))),
                 "the text size was not saved"
             );
-            window(world)?;
-            world.resize(number(0) as f64, number(1) as f64)?;
+            // The layout takes the window's size, as the app's does.
+            let (width, height) = (number(0) as f64, number(1) as f64);
+            let shell = format!(
+                "import HalC2.Bricks\nDefaultShell {{ width: {width}; height: {height} }}\n"
+            );
+            Brick::show(world, &shell, width, height)?;
             world.sync()
         },
     );
@@ -1252,8 +1263,10 @@ pub fn register(steps: &mut Steps) {
                 left >= 0.0 && top >= 0.0 && right <= width && bottom <= height,
                 "the card is ({left}, {top}) to ({right}, {bottom}) in {width} by {height}"
             );
-            for name in ["onboardingTitle", "onboardingSkip", "onboardingImport"] {
-                let item = brick.item(world, name)?;
+            for name in ["onboardingStepTitle", "onboardingSkip", "onboardingImport"] {
+                let Some(item) = brick.find_visible(world, name)? else {
+                    fail!("{name} does not show");
+                };
                 let from = brick.at(world, item, 0.0, 0.0)?;
                 let to = brick.at(world, item, 1.0, 1.0)?;
                 expect!(
