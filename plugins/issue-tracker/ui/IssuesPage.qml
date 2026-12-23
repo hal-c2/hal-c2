@@ -339,7 +339,7 @@ Item {
                     Flow {
                         id: controls
 
-                        readonly property real wanted: Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing)
+                        readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
                         Layout.fillWidth: head.stacked
                         Layout.preferredWidth: wanted
@@ -794,7 +794,7 @@ Item {
                                 }
 
                                 Flow {
-                                    readonly property real wanted: Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing)
+                                    readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
                                     Layout.fillWidth: page.narrow
                                     Layout.preferredWidth: wanted

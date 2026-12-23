@@ -270,5 +270,23 @@ Item {
             compare(find("issueTrackerList").width, 400);
             compare(Math.round(find("issueTrackerDetail").mapToItem(loader.item, 0, 0).x), 401);
         }
+
+        // At most text sizes a picker's width has a fraction. The controls still get
+        // room for all of them: the last one does not fall to a second row.
+        function test_the_controls_of_a_wide_page_stay_on_one_row_at_every_text_size() {
+            plugin.environments = ["local", "a-machine-elsewhere"];
+            openPage({
+                width: 1900,
+                scale: 1
+            }, test.tracker);
+            const wrapped = [];
+            for (let step = 0; step < 60; step++) {
+                Theme.fontScale = 1 + step * 0.0113;
+                wait(1);
+                if (find("issueTrackerPrioritise").y !== 0)
+                    wrapped.push(Theme.fontScale.toFixed(4));
+            }
+            compare(wrapped.join(", "), "");
+        }
     }
 }
