@@ -667,7 +667,8 @@ defmodule HalC2.Orchestration.Delegation do
   # monitor its task does not wait on (`owed_work?/1`), is left to that timer
   # (`HalC2.Orchestration.IdleSessions`): the work ends with the process.
   defp release_finished(child_id) do
-    if Registry.lookup(HalC2.Claude.Registry, child_id) != [] and
+    if Process.whereis(HalC2.Claude.Registry) != nil and
+         Registry.lookup(HalC2.Claude.Registry, child_id) != [] and
          not running_work?(stream(child_id)),
        do: Orchestration.release_session(child_id, "Task finished.")
   end

@@ -823,6 +823,17 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task that finishes while Claude's runtimes are down" do
+    # A settled Claude child's process is given back, looked up where it may not be.
+    test "settles as it would with them up" do
+      :ok = delegate("completed")
+      :ok = stop_supervised(HalC2.Claude.Registry)
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+  end
+
   describe "a task whose child failed with a plain-text failure" do
     # An adapter that ends a run with a string failure leaves no error item, only the
     # failure on the run itself (`TurnWriter`): the result still says why.

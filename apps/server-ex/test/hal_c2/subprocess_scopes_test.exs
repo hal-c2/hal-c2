@@ -244,8 +244,9 @@ defmodule HalC2.SubprocessScopesTest do
              } = diag["agentScopes"]
     end
 
-    # A job in a session of its own, the program ending when its stdin closes; says its pid.
-    @moved_job "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $!; read _"
+    # A job in a session of its own, the program ending when its stdin closes; says its
+    # pid once it is there.
+    @moved_job "setsid sh -c 'echo $$; exec sleep 600 </dev/null >/dev/null 2>&1' & read _"
 
     # Upstream #34505: with no scope to hold it, only the program's mark reaches it.
     @tag skip: not File.dir?("/proc/self")
