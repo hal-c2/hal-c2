@@ -38,6 +38,13 @@ config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
 
+# Claude's reset credits are never asked for, nor this machine's Claude login read; tests
+# that need them point this at a fake server and CLAUDE_CONFIG_DIR at a fake login.
+config :hal_c2, claude_reset_credits_url: nil
+
+# A redemption's limits are read again at once when a read fails.
+config :hal_c2, reset_confirm_waits_ms: [0, 0]
+
 # Usage pricing never fetches the LiteLLM table; tests that price point this at a file.
 config :hal_c2, usage_rates_url: "hal-c2-test-no-usage-rates.json"
 

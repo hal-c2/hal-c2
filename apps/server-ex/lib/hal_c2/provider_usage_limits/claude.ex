@@ -13,10 +13,14 @@ defmodule HalC2.ProviderUsageLimits.Claude do
   The event names the model-scoped bucket by type (`seven_day_overage_included`)
   while `get_usage` names it by the model, so the probe hands back the name it saw
   for events to reuse; until a probe has named it, such events are dropped.
+
+  The resets banked on the account come with the probe
+  (`HalC2.ProviderUsageLimits.ClaudeResetCredits`).
   """
 
   alias HalC2.Claude.Session
   alias HalC2.ProviderUsageLimits, as: Limits
+  alias HalC2.ProviderUsageLimits.ClaudeResetCredits
 
   @session 5 * 60
   @week 7 * 24 * 60
@@ -134,6 +138,9 @@ defmodule HalC2.ProviderUsageLimits.Claude do
   prompt, so nothing reaches the model, and it runs without the user's hooks or MCP
   servers since it recurs every few minutes. It is `instance`'s own `claude`, with the
   variables its account lives under.
+
+  `skip_behaviors` leaves out what Claude Code reads from every local transcript, which
+  takes longer than the check may when there are gigabytes of them (upstream #16358).
   """
   def probe(checked_at, instance \\ "claudeAgent") do
     Process.flag(:trap_exit, true)
@@ -162,7 +169,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
     with {:ok, session} <- Session.start_link(opts) do
       try do
         result =
-          case Session.control(session, "get_usage", %{}, 20_000) do
+          case Session.control(session, "get_usage", %{"skip_behaviors" => true}, 20_000) do
             {:ok, response} -> limits(response, checked_at)
             _ -> {Limits.unavailable(checked_at, "probeFailed"), nil}
           end
@@ -175,11 +182,10 @@ defmodule HalC2.ProviderUsageLimits.Claude do
             Limits.remember_account(instance, account, key(account, env))
 
             Limits.remember_commands(instance, commands(init["commands"]))
+            put_reset_credits(result, instance, init["account"])
         after
-          1_000 -> :ok
+          1_000 -> result
         end
-
-        result
       catch
         :exit, _ -> {Limits.unavailable(checked_at, "probeFailed"), nil}
       after
@@ -189,6 +195,15 @@ defmodule HalC2.ProviderUsageLimits.Claude do
       _ -> {Limits.unavailable(checked_at, "probeFailed"), nil}
     end
   end
+
+  # Read after `get_usage`, for which Claude Code renewed a sign-in token that had run out.
+  defp put_reset_credits({limits, name}, instance, account)
+       when not is_map_key(limits, "unavailable") do
+    credits = ClaudeResetCredits.read(instance, account)
+    {Limits.put_present(limits, "resetCredits", credits), name}
+  end
+
+  defp put_reset_credits(result, _instance, _account), do: result
 
   @doc false
   # `auth` fields for the account `initialize` reports. `env` is the environment

@@ -1509,6 +1509,21 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  @doc """
+  The file Claude Code keeps instance `instance`'s account in: `.claude.json` inside a
+  config directory someone chose, or beside the default one, in the user's home.
+  """
+  @spec account_file(String.t()) :: String.t()
+  def account_file(instance \\ "claudeAgent") do
+    dir = config_dir(instance)
+
+    chosen? =
+      home_path(instance) || trim(HalC2.Settings.instance_env(instance)["CLAUDE_CONFIG_DIR"]) ||
+        trim(System.get_env("CLAUDE_CONFIG_DIR"))
+
+    Path.join(if(chosen?, do: dir, else: Path.dirname(dir)), ".claude.json")
+  end
+
   @doc "The instance's own config directory (`homePath`) when it sets one."
   @spec home_path(String.t()) :: String.t() | nil
   def home_path(instance \\ "claudeAgent"),
@@ -1790,6 +1805,15 @@ defmodule HalC2.Claude.Provider do
       {nil, _} -> true
       {min, {:ok, v}} -> Version.compare(v, min) != :lt
       {_, :error} -> false
+    end
+  end
+
+  @doc "The version of the `claude` instance `instance` runs, or \"unknown\"."
+  @spec cli_version(String.t()) :: String.t()
+  def cli_version(instance) do
+    case executable(instance) do
+      nil -> "unknown"
+      path -> version(path)
     end
   end
 

@@ -21,10 +21,17 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   service started (restarts included). Another API key behind the same account is
   another account (#2326).
 
-  A redemption runs against its own instance's CLI: a failed one keeps that
-  instance's idempotency key for its retry, whatever the other instance does
-  meanwhile, a finished one starts the next attempt on a new key, and only a
-  finished one reads that instance's limits again.
+  A reset credit is spent at most once each time it is asked for. A redemption runs
+  against its own instance's account: one whose answer was lost keeps its idempotency
+  key for the next time it is asked for, whatever other redemptions do meanwhile and
+  across restarts, one in the middle of the attempt included. An answered one starts the
+  next attempt on a new key, and only an answered one reads that instance's limits
+  again. Requests made at once are one attempt with one answer. Nothing is asked of the
+  provider that no request asked for. Claude's credits are counted on the provider's side
+  too (`HalC2.Test.FakeClaudeCredits`).
+
+  A check that fails keeps the last good windows, but not the ones read for a Codex
+  workspace the saved login has left since (upstream #17711).
   """
 
   use ExUnit.Case, async: false
@@ -34,6 +41,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   alias HalC2.ProviderUsageLimits, as: Limits
   alias HalC2.ProviderUsageLimits.Claude
   alias HalC2.Settings
+  alias HalC2.Test.FakeClaudeCredits
 
   @moduletag timeout: :infinity
 
@@ -89,6 +97,18 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       codex_command: ["python3", @fake_codex],
       claude_command: ["python3", @fake_claude]
     )
+  end
+
+  # A server cannot start inside a case, so one serves them all and `setup/0` banks anew.
+  setup_all do
+    dir = Path.expand("../../tmp/prop/claude-credits-#{System.pid()}", __DIR__)
+    :persistent_term.put(__MODULE__, FakeClaudeCredits.start(dir, []))
+    FakeClaudeCredits.stop()
+
+    on_exit(fn ->
+      :persistent_term.erase(__MODULE__)
+      File.rm_rf!(dir)
+    end)
   end
 
   # The failed-check marker over any run of turn readings and checks, through the pure
@@ -181,7 +201,12 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     System.put_env("FAKE_CODEX_CONSUME_FAIL", Path.join(home, "consume-fails"))
     Application.put_env(:hal_c2, :codex_command, ["python3", @fake_codex])
     Application.put_env(:hal_c2, :claude_command, ["python3", @fake_claude])
-    HalC2.Prop.start_services([Settings, Limits])
+    System.put_env("CODEX_HOME", home)
+    System.put_env("FAKE_CODEX_WORKSPACE", "personal")
+    sign_in_to("personal")
+    FakeClaudeCredits.bank(fake(), home, banked())
+    # Killed where it stands, as a crash would, also in the middle of an attempt.
+    HalC2.Prop.start_services([Settings, Supervisor.child_spec(Limits, shutdown: :brutal_kill)])
 
     {:ok, _} =
       Settings.put(
@@ -220,10 +245,22 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   defp teardown do
     if Process.whereis(HalC2.Plugins) == self(), do: Process.unregister(HalC2.Plugins)
     HalC2.Prop.stop_services()
+    FakeClaudeCredits.stop()
 
     for var <-
-          ~w(FAKE_CODEX_ACCOUNT FAKE_CODEX_CONSUME_OUTCOME FAKE_CODEX_CONSUME_LOG FAKE_CODEX_CONSUME_FAIL),
+          ~w(CODEX_HOME FAKE_CODEX_WORKSPACE FAKE_CODEX_ACCOUNT FAKE_CODEX_CONSUME_OUTCOME
+             FAKE_CODEX_CONSUME_LOG FAKE_CODEX_CONSUME_FAIL),
         do: System.delete_env(var)
+  end
+
+  defp fake, do: :persistent_term.get(__MODULE__)
+
+  # Two kinds of reset that refill nothing, so using one leaves the fake's windows as they
+  # are.
+  @banked %{"g1" => 2, "g2" => 1}
+  defp banked do
+    for {id, kind} <- [{"g1", "full"}, {"g2", "fable"}],
+        do: id |> FakeClaudeCredits.grant(kind, @banked[id]) |> Map.put("clears", [])
   end
 
   # --- model ------------------------------------------------------------------
@@ -231,13 +268,21 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # windows: instance => window id => {usedPercent, resetsAt, mins}; names: the
   # overage bucket name each Claude instance's probe saw; frozen: instances a
   # probe found unsupported, whose turn updates are ignored; pending: the Codex
-  # instances whose last redemption failed, so their next one retries its key.
+  # instances whose last redemption failed, so their next one retries its key;
+  # banked: Claude's resets left on the account, offered: those the last check of
+  # claudeAgent found; unanswered: the resets asked for whose answer never came, and
+  # whether the account counted them; read_for: the Codex instances whose windows are
+  # known to be of the workspace their login was for.
   def initial_state do
     %{
       windows: Map.new(@instances, fn instance -> {instance, @baseline[@driver[instance]]} end),
       names: %{"claudeAgent" => "Fable 1", "claude-work" => "Opus 2"},
       frozen: MapSet.new(),
       pending: MapSet.new(),
+      banked: @banked,
+      offered: Map.keys(@banked),
+      unanswered: %{},
+      read_for: MapSet.new(@codex),
       # The last account signed in to @other since the service started, as plugins
       # compare the next one with (`HalC2.Plugins.provider_account/1`).
       signed_in: nil
@@ -264,7 +309,15 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
        {:call, __MODULE__, :claude_event_during_probe,
         [oneof(@instances), oneof(@claude), oneof(~w(five_hour seven_day)), integer(0, 100)]}},
       {1, {:call, __MODULE__, :unsupported_probe, []}},
-      {2, {:call, __MODULE__, :consume, [oneof(@codex), boolean()]}},
+      {3, {:call, __MODULE__, :failing_probe, [oneof(@codex), boolean()]}},
+      {3, {:call, __MODULE__, :consume, [oneof(@codex), boolean(), integer(1, 3)]}},
+      {4,
+       {:call, __MODULE__, :use_claude_reset,
+        [
+          oneof([nil | Map.keys(@banked)]),
+          oneof([:answered, :lost, :refused, :killed]),
+          integer(1, 2)
+        ]}},
       {1, {:call, __MODULE__, :code_change_old, []}},
       {2,
        {:call, __MODULE__, :sandboxed_report, [oneof(@instances), integer(0, 100), boolean()]}},
@@ -274,6 +327,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     ])
   end
 
+  # The versions that upgrade is from never used a Claude reset.
+  def precondition(state, {:call, _, :code_change_old, []}), do: state.unanswered == %{}
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :update, [instance, id, percent, resets?, mins?]}) do
@@ -318,19 +373,60 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
         |> probed(checked)
         |> next_state(result, {:call, mod, :claude_event, [instance, type, percent]})
 
-  def next_state(state, _result, {:call, _, :consume, [instance, true]}),
+  def next_state(state, _result, {:call, _, :consume, [instance, true, _count]}),
     do: Map.update!(state, :pending, &MapSet.put(&1, instance))
 
-  def next_state(state, _result, {:call, _, :consume, [instance, false]}) do
+  def next_state(state, _result, {:call, _, :consume, [instance, false, _count]}) do
     state
     |> Map.update!(:pending, &MapSet.delete(&1, instance))
     |> probed(instance)
+  end
+
+  def next_state(state, result, {:call, mod, :use_claude_reset, [named, how, _count]}) do
+    grant = grant(state, named)
+
+    case how do
+      _ when grant == nil ->
+        state
+
+      :refused ->
+        put_in(state.unanswered[grant], state.unanswered[grant] || false)
+
+      :lost ->
+        state |> counted(grant) |> put_in([:unanswered, grant], true)
+
+      :killed ->
+        state
+        |> counted(grant)
+        |> put_in([:unanswered, grant], true)
+        |> next_state(result, {:call, mod, :restart, []})
+
+      :answered ->
+        state
+        |> counted(grant)
+        |> Map.update!(:unanswered, &Map.delete(&1, grant))
+        |> probed("claudeAgent")
+    end
   end
 
   def next_state(state, _result, {:call, _, :unsupported_probe, []}) do
     state
     |> put_in([:windows, "codex"], %{})
     |> Map.update!(:frozen, &MapSet.put(&1, "codex"))
+  end
+
+  # A failed check keeps the windows, but not those of a workspace the login has left. That
+  # is told once: what turns report from then on is the new workspace's.
+  def next_state(state, _result, {:call, _, :failing_probe, [instance, switched?]}) do
+    state = Map.update!(state, :frozen, &MapSet.delete(&1, instance))
+
+    if switched? and instance in state.read_for do
+      state
+      |> put_in([:windows, instance], %{})
+      |> Map.update!(:read_for, &MapSet.delete(&1, instance))
+    else
+      state
+    end
   end
 
   def next_state(state, _result, {:call, _, :code_change_old, []}),
@@ -344,31 +440,66 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   def next_state(state, _result, {:call, _, :account, [name]}),
     do: %{state | signed_in: identity(name) || state.signed_in}
 
-  # A restart probes every instance again and forgets the accounts and the keys of
-  # failed redemptions with the rest of its state.
+  # A restart probes every instance again and forgets the accounts with the rest of its
+  # state, but not the keys of redemptions without an answer.
   def next_state(state, _result, {:call, _, :restart, []}) do
     probed = Enum.reduce(@instances, state, &probed(&2, &1))
-    %{probed | pending: MapSet.new(), signed_in: nil}
+    %{probed | signed_in: nil}
   end
 
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :read, _}, view), do: view == state.windows
 
-  # The attempt lands in its own instance's log, as the pending key or as a new one.
-  def postcondition(state, {:call, _, :consume, [instance, fail?]}, {reply, before, later}) do
+  # The attempt lands in its own instance's log once, as the pending key or as a new one,
+  # and everyone who asked hears the same.
+  def postcondition(
+        state,
+        {:call, _, :consume, [instance, fail?, count]},
+        {replies, before, later}
+      ) do
     retried? = instance in state.pending
 
     reply_ok =
       if fail?,
-        do: match?({:error, %{"instanceId" => ^instance}}, reply),
-        else: reply == {:ok, %{"outcome" => "noCredit"}}
+        do: match?({:error, %{"instanceId" => ^instance}}, hd(replies)),
+        else: hd(replies) == {:ok, %{"outcome" => "noCredit"}}
 
-    reply_ok and length(later) == length(before) + 1 and
+    reply_ok and replies == List.duplicate(hd(replies), count) and
+      length(later) == length(before) + 1 and
       if(retried?,
         do: List.last(later) == List.last(before),
         else: List.last(later) not in before
       )
+  end
+
+  # One claim at most, for the reset meant and under the key it was last asked with, and
+  # the account counts each request a user made once.
+  def postcondition(
+        state,
+        {:call, _, :use_claude_reset, [named, how, count]} = call,
+        {replies, before, later, spent}
+      ) do
+    grant = grant(state, named)
+    retried? = Map.has_key?(state.unanswered, grant)
+
+    claimed_ok =
+      case Enum.drop(later, length(before)) do
+        [] -> grant == nil
+        [{^grant, key}] when retried? -> key == before |> Map.new() |> Map.get(grant)
+        [{^grant, key}] -> key not in Enum.map(before, &elem(&1, 1))
+        _ -> false
+      end
+
+    reply_ok =
+      if grant != nil and how == :answered,
+        do: hd(replies) == {:ok, %{"outcome" => "reset"}},
+        else: match?({:error, %{"instanceId" => "claudeAgent"}}, hd(replies))
+
+    banked = next_state(state, nil, call).banked
+
+    claimed_ok and reply_ok and replies == List.duplicate(hd(replies), count) and
+      Enum.all?(@banked, fn {id, left} -> Enum.count(spent, &(&1 == id)) == left - banked[id] end)
   end
 
   def postcondition(state, {:call, _, :account, [name]}, heard) do
@@ -384,7 +515,29 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   defp identity(name) when name in [:a, :a_pro], do: "a@example.com"
   defp identity(:b), do: "b@example.com"
 
-  defp probed(state, instance) do
+  # The reset a request means: the one it names, if it can still be used or was asked for
+  # before, else one without an answer yet, else the next one offered.
+  defp grant(state, nil),
+    do: Enum.min(Map.keys(state.unanswered), fn -> List.first(state.offered) end)
+
+  defp grant(state, named),
+    do: if(named in state.offered or Map.has_key?(state.unanswered, named), do: named)
+
+  # The account counts an attempt the first time it arrives.
+  defp counted(state, grant),
+    do: if(state.unanswered[grant], do: state, else: update_in(state.banked[grant], &(&1 - 1)))
+
+  defp probed(%{} = state, "claudeAgent" = instance) do
+    offered = for {id, left} <- Enum.sort(state.banked), left > 0, do: id
+    redrawn(%{state | offered: offered}, instance)
+  end
+
+  defp probed(state, instance) when instance in @codex,
+    do: state |> Map.update!(:read_for, &MapSet.put(&1, instance)) |> redrawn(instance)
+
+  defp probed(state, instance), do: redrawn(state, instance)
+
+  defp redrawn(state, instance) do
     state
     |> put_in([:windows, instance], @baseline[@driver[instance]])
     |> Map.update!(:frozen, &MapSet.delete(&1, instance))
@@ -552,12 +705,87 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     result
   end
 
-  # Redeems on `instance`, failing once if asked; {reply, its log before, after}.
-  def consume(instance, fail?) do
+  # A check that Codex fails, after its login moved to another workspace if `switched?`.
+  def failing_probe(instance, switched?) do
+    if switched?, do: sign_in_to("business")
+    Application.put_env(:hal_c2, :codex_command, ["false"])
+    result = Limits.refresh([instance])
+    Application.put_env(:hal_c2, :codex_command, ["python3", @fake_codex])
+    sign_in_to("personal")
+    result
+  end
+
+  defp sign_in_to(workspace) do
+    path = Path.join(System.fetch_env!("CODEX_HOME"), "auth.json")
+    File.write!(path, JSON.encode!(%{"tokens" => %{"account_id" => workspace}}))
+  end
+
+  # Redeems on `instance` for `count` clients at once, failing once if asked;
+  # {replies, its log before, after}.
+  def consume(instance, fail?, count) do
     if fail?, do: File.write!(System.get_env("FAKE_CODEX_CONSUME_FAIL"), "")
     before = consumed(instance)
-    reply = Limits.consume_reset_credit(%{"instanceId" => instance})
-    {reply, before, consumed(instance)}
+    replies = Task.await_many(ask_at_once(%{"instanceId" => instance}, count), :infinity)
+    {replies, before, consumed(instance)}
+  end
+
+  # Uses the Claude reset `named` (nil for whichever comes next) for `count` clients at
+  # once: `:lost` is counted and its answer lost, `:refused` is turned down uncounted, and
+  # `:killed` has the service die once Anthropic has the request, before its answer.
+  # {replies, claims before, after, resets counted so far}.
+  def use_claude_reset(named, how, count) do
+    fake = fake()
+    before = FakeClaudeCredits.claims(fake)
+    FakeClaudeCredits.answer(fake, %{lost: [:lost], refused: [{429, %{}}]}[how] || [])
+    if how == :killed, do: FakeClaudeCredits.hold(fake, self())
+
+    input = Limits.put_present(%{"instanceId" => "claudeAgent"}, "creditId", named)
+    tasks = [%{ref: first} | _] = ask_at_once(input, count)
+
+    # Without a reset to use nothing is claimed, and the answer comes at once.
+    if how == :killed do
+      receive do
+        {:claim, handler} -> kill_during_claim(handler)
+        {^first, _reply} = answered -> requeue(first, answered)
+      end
+    end
+
+    replies = Task.await_many(tasks, :infinity)
+    FakeClaudeCredits.answer(fake, [])
+    FakeClaudeCredits.hold(fake, nil)
+    {replies, before, FakeClaudeCredits.claims(fake), FakeClaudeCredits.spent(fake)}
+  end
+
+  # Puts a task's answer back for `Task.await_many/2`, ahead of the task's end.
+  defp requeue(ref, answered) do
+    receive do: ({:DOWN, ^ref, _, _, _} = down -> send(self(), answered) && send(self(), down))
+  end
+
+  defp kill_during_claim(handler) do
+    HalC2.Prop.restart_service(Limits, fn ->
+      send(handler, :go)
+      receive do: ({:claimed, ^handler} -> :ok)
+    end)
+
+    Limits.refresh(nil)
+  end
+
+  # Requests that are all waiting before the service handles the first.
+  defp ask_at_once(input, count) do
+    :ok = :sys.suspend(Limits)
+    tasks = for _ <- 1..count, do: Task.async(fn -> Limits.consume_reset_credit(input) end)
+    await_queued(Process.whereis(Limits), count)
+    :ok = :sys.resume(Limits)
+    tasks
+  end
+
+  defp await_queued(pid, count) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    unless Enum.count(messages, &match?({:"$gen_call", _, {:redeem, _, _, _, _}}, &1)) == count do
+      Process.sleep(1)
+      await_queued(pid, count)
+    end
   end
 
   defp consumed(instance) do
@@ -576,8 +804,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     pid = Process.whereis(Limits)
 
     :sys.replace_state(pid, fn state ->
-      {keys, state} = Map.pop(state, :redeem_keys)
-      state |> Map.put(:claude_names, "Fable 1") |> Map.put(:redeem_key, keys["codex"])
+      {keys, state} = state |> Map.delete(:redeemed) |> Map.pop(:redeem_keys)
+      state |> Map.put(:claude_names, "Fable 1") |> Map.put(:redeem_key, keys[{"codex", nil}])
     end)
 
     :ok = :sys.suspend(pid)

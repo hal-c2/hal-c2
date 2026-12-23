@@ -207,13 +207,13 @@ Feature: Subscription limits
     When the user uses the reset credit again
     Then Codex receives the same redemption rather than a second one
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude's banked reset credit restores the limit
     Given Claude has a banked reset credit
     When the user uses the reset credit
     Then Claude's limits are checked again and show the reset
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude's reset credits are shown with its limits
     Given Claude has a banked reset credit
     When the user views limits
@@ -221,19 +221,12 @@ Feature: Subscription limits
 
   # macOS keeps Claude's sign-in token in the Keychain, which the MC does not read, so the
   # reset credits stay off there and no request is sent.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude's reset credits are not offered on macOS and no request is sent for them
     Given the MC runs on macOS with Claude signed in
     When the user views limits
     Then Claude shows no reset credits
     And no request for Claude's reset credits is sent
-
-  # The MC does not bank Claude's reset credits yet, so this refusal still holds. Drop this
-  # scenario once the Claude redemption scenarios above pass.
-  @mc @plugin-claude
-  Scenario: Claude reset credits are refused until the MC banks them
-    When the user uses a reset credit on Claude
-    Then the user is told "This provider does not bank reset credits."
 
   @mc
   Scenario Outline: Reset credits are refused where they do not exist
@@ -243,6 +236,7 @@ Feature: Subscription limits
     Examples:
       | target                        | message                                               |
       | a provider that is not set up | Provider instance not found.                          |
+      | Grok                          | This provider does not bank reset credits.            |
       | a Codex instance that is off  | Provider instance not found.                          |
       | a hub that is disabled        | The usage limit source is missing or disabled.        |
       | a hub without naming a credit | The reset credit request is incomplete.               |
@@ -554,7 +548,7 @@ Feature: Subscription limits
       | in two workspaces                                             | keeps its own row and its reset credit goes to neither workspace |
       | in two workspaces, one of whose limits cannot be read         | keeps its own row and its reset credit goes to neither workspace |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Last good limits are not kept for a login that switched workspace
     Given Codex reported the limits of "Personal" a minute ago
     And the login has since switched to "Business"
@@ -657,7 +651,7 @@ Feature: Subscription limits
     When the user sets the widget to show only the weekly window for Claude
     Then the widget shows Claude's weekly window only
 
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude limits load for a user with gigabytes of transcripts
     Given the user has gigabytes of Claude transcripts
     When the MC reads Claude's limits
@@ -709,7 +703,7 @@ Feature: Subscription limits
     Then Codex is not out of usage
   # Upstream #34780: a single transient failure when reading refreshed limits after redeeming a
   # reset credit reported the redemption as unconfirmed instead of retrying.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Redeeming a reset credit retries transient limit-read failures before calling it unconfirmed
     Given the user redeems a reset credit for a provider account
     When reading the refreshed usage limits fails once with a transient error and succeeds on the retry
@@ -888,7 +882,7 @@ Feature: Subscription limits
   # allowance; both kinds were offered as one.
   Rule: Claude offers each kind of banked reset on its own
 
-    @backlog @mc @plugin-claude
+    @mc @plugin-claude
     Scenario: Claude's weekly and Fable resets are offered and used apart
       Given Claude has one weekly reset and two Fable resets banked
       When the user looks at Claude's limits

@@ -358,6 +358,10 @@ for line in sys.stdin:
                 send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Not logged in · Please run /login"}})
                 continue
             # FAKE_CLAUDE_USAGE=empty has limits but returns none, until the file it names is gone.
+            # FAKE_CLAUDE_TRANSCRIPTS: gigabytes of them, so a read that also scans them for
+            # `behaviors` outlasts any deadline.
+            if os.environ.get("FAKE_CLAUDE_TRANSCRIPTS") and not msg["request"].get("skip_behaviors"):
+                continue
             empty = os.environ.get("FAKE_CLAUDE_USAGE_EMPTY")
             usage = {"rate_limits_available": False, "rate_limits": None} if os.environ.get("FAKE_CLAUDE_USAGE") == "unsupported" else {"rate_limits_available": True, "rate_limits": {}} if empty and os.path.exists(empty) else {
                 "rate_limits_available": True,
@@ -365,6 +369,12 @@ for line in sys.stdin:
                     "five_hour": {"utilization": 30, "resets_at": "2026-09-24T15:00:00.123456+00:00"},
                     "seven_day": {"utilization": 55.5, "resets_at": None},
                     "model_scoped": [{"display_name": "Fable 1", "utilization": 12, "resets_at": "2026-09-30T00:00:00Z"}]}}
+            # FAKE_CLAUDE_REFILLED names a file listing the windows a banked reset has refilled.
+            refilled = os.environ.get("FAKE_CLAUDE_REFILLED")
+            if refilled and os.path.exists(refilled) and usage.get("rate_limits"):
+                for name in open(refilled).read().split():
+                    window = usage["rate_limits"][name]
+                    (window[0] if name == "model_scoped" else window)["utilization"] = 0
             # FAKE_CLAUDE_MONTHLY=<percent>: the account's monthly spending limit, that used.
             if os.environ.get("FAKE_CLAUDE_MONTHLY") and isinstance(usage.get("rate_limits"), dict) and usage["rate_limits"]:
                 usage["rate_limits"]["extra_usage"] = {"is_enabled": True, "utilization": float(os.environ["FAKE_CLAUDE_MONTHLY"]), "resets_at": "2026-10-01T00:00:00Z"}

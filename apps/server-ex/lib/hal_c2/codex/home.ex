@@ -90,6 +90,17 @@ defmodule HalC2.Codex.Home do
 
   defp managed?(instance), do: HalC2.Codex.ChatGpt.managed?(instance)
 
+  @doc "The home `instance`'s Codex runs in, where it keeps its login; see `env/1`."
+  @spec login_home(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def login_home(instance) do
+    with {:ok, home} <- env(instance) do
+      case Map.new(home ++ instance_env(instance)) do
+        %{"CODEX_HOME" => home} when home != "" -> {:ok, expand(home)}
+        _ -> {:ok, default_home()}
+      end
+    end
+  end
+
   @doc """
   The home shared by every account of `instance`'s Codex home, or nil for the
   default. A `CODEX_HOME` set only in the instance's environment variables is

@@ -1020,7 +1020,10 @@ for line in sys.stdin:
         if given and os.path.exists(given):
             with open(given) as f:
                 main = json.load(f)
+        # FAKE_CODEX_WORKSPACE is the workspace (`accountId`) the quota belongs to.
+        workspace = os.environ.get("FAKE_CODEX_WORKSPACE")
         send({"id": mid, "result": {
+            **({"accountId": workspace} if workspace else {}),
             "rateLimits": {"limitId": "codex_spark", "primary": {"usedPercent": 99}},
             "rateLimitsByLimitId": {"codex": main, "codex_spark": {"limitId": "codex_spark", "primary": {"usedPercent": 99}}},
             "rateLimitResetCredits": credits}})

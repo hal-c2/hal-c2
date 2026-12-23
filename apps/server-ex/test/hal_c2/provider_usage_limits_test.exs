@@ -1,8 +1,12 @@
 defmodule HalC2.ProviderUsageLimitsTest do
   use ExUnit.Case, async: false
 
+  import Bitwise, only: [&&&: 2]
+  import ExUnit.CaptureLog
+
   alias HalC2.ProviderUsageLimits, as: Limits
-  alias HalC2.ProviderUsageLimits.{Claude, Codex}
+  alias HalC2.ProviderUsageLimits.{Claude, ClaudeResetCredits, Codex}
+  alias HalC2.Test.FakeClaudeCredits, as: Credits
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -637,6 +641,36 @@ defmodule HalC2.ProviderUsageLimitsTest do
   end
 
   # Upstream #36189: a quota answer had three seconds of the probe's time, however much was left.
+  test "a failed check keeps no limits of a workspace the login has left", %{dir: dir} do
+    on_exit(fn -> for var <- ~w(CODEX_HOME FAKE_CODEX_WORKSPACE), do: System.delete_env(var) end)
+    System.put_env("CODEX_HOME", dir)
+    System.put_env("FAKE_CODEX_WORKSPACE", "personal")
+
+    sign_in = fn workspace ->
+      login = %{"tokens" => %{"account_id" => workspace}}
+      File.write!(Path.join(dir, "auth.json"), JSON.encode!(login))
+    end
+
+    sign_in.("personal")
+    start()
+    assert %{"windows" => [_, _] = windows, "resetCredits" => %{}} = Limits.get("codex")
+
+    Application.put_env(:hal_c2, :codex_command, ["false"])
+    :ok = Limits.refresh(["codex"])
+    assert %{"windows" => ^windows} = Limits.get("codex")
+
+    sign_in.("business")
+    :ok = Limits.refresh(["codex"])
+    dropped = Limits.get("codex")
+    assert %{"windows" => [], "unavailable" => %{"reason" => "probeFailed"}} = dropped
+    refute Map.has_key?(dropped, "resetCredits")
+
+    # What a turn reports from then on is the new workspace's, which a failed check keeps.
+    Limits.update("codex", [Map.put(hd(windows), "usedPercent", 7)])
+    :ok = Limits.refresh(["codex"])
+    assert %{"windows" => [%{"id" => "primary", "usedPercent" => 7}]} = Limits.get("codex")
+  end
+
   test "a Codex check waits for a slow quota answer until the probe's own deadline" do
     World.put_env("FAKE_CODEX_LIMITS_DELAY_MS", "3500")
     start()
@@ -702,7 +736,9 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert {:error,
             %{
               "_tag" => "ProviderSetupError",
-              "detail" => "Codex could not redeem the reset credit."
+              "detail" =>
+                "Codex did not say whether the reset credit was used. Check your limits first; " <>
+                  "using it again repeats this attempt and spends no second credit."
             }} =
              Limits.consume_reset_credit(%{"instanceId" => "codex"})
 
@@ -717,7 +753,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert first == retry
     assert next != first
 
-    assert {:error, %{"detail" => "This provider does not bank reset credits."}} =
+    assert {:error, %{"detail" => "No reset credit left."}} =
              Limits.consume_reset_credit(%{"instanceId" => "claudeAgent"})
 
     assert {:error, %{"detail" => "Provider instance not found."}} =
@@ -799,15 +835,325 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert first != second
   end
 
-  test "a hot upgrade keeps the built-in instance's pending redemption" do
-    assert {:ok, %{redeem_keys: %{"codex" => "k"}} = upgraded} =
-             Limits.code_change(0, %{redeem_key: "k", claude_names: %{}, providers: %{}}, nil)
+  test "a hot upgrade keeps pending redemptions, and saves them" do
+    old = %{claude_names: %{}, providers: %{}}
 
+    assert {:ok, %{redeem_keys: keys} = upgraded} =
+             Limits.code_change(0, Map.put(old, :redeem_key, "k"), nil)
+
+    assert keys == %{{"codex", nil} => "k"}
     refute Map.has_key?(upgraded, :redeem_key)
+    assert saved() == [["codex", nil, "k"]]
 
-    assert {:ok, %{redeem_keys: %{}}} =
-             Limits.code_change(0, %{redeem_key: nil, claude_names: %{}, providers: %{}}, nil)
+    # From when every Codex instance had one, in memory only.
+    assert {:ok, %{redeem_keys: keys} = upgraded} =
+             Limits.code_change(0, Map.put(old, :redeem_keys, %{"codex-work" => "w"}), nil)
+
+    assert keys == %{{"codex-work", nil} => "w"}
+    assert saved() == [["codex-work", nil, "w"]]
+    assert {:ok, ^upgraded} = Limits.code_change(0, upgraded, nil)
+
+    assert {:ok, %{redeem_keys: keys}} =
+             Limits.code_change(0, Map.put(old, :redeem_key, nil), nil)
+
+    assert keys == %{}
   end
+
+  # --- a credit is spent once each time it is asked for ------------------------------
+
+  @tag :capture_log
+  test "a redemption whose answer was lost is the same one after a restart", %{dir: dir} do
+    start()
+    fail_next_redemption(dir)
+    assert {:error, _} = Limits.consume_reset_credit(%{"instanceId" => "codex"})
+    assert [["codex", nil, key]] = saved()
+    assert (File.stat!(attempts_file()).mode &&& 0o777) == 0o600
+
+    stop_supervised!(HalC2.ProviderUsageLimits)
+    start()
+    # A restart asks for nothing by itself.
+    assert consumed(dir) == [key]
+
+    assert {:ok, %{"outcome" => "reset"}} =
+             Limits.consume_reset_credit(%{"instanceId" => "codex"})
+
+    assert consumed(dir) == [key, key]
+    assert saved() == []
+  end
+
+  @tag :capture_log
+  test "a redemption that cannot be saved is not asked for", %{dir: dir} do
+    start()
+    File.mkdir_p!(attempts_file())
+
+    assert {:error, %{"detail" => "HAL-C2 could not save the attempt, so no credit was used."}} =
+             Limits.consume_reset_credit(%{"instanceId" => "codex"})
+
+    assert consumed(dir) == []
+  end
+
+  test "two clients asking at once spend one credit and get the same answer", %{dir: dir} do
+    start()
+
+    replies = at_once([%{"instanceId" => "codex"}, %{"instanceId" => "codex", "creditId" => "x"}])
+    assert replies == [ok: %{"outcome" => "reset"}, ok: %{"outcome" => "reset"}]
+    assert [first] = consumed(dir)
+
+    # One who asks after that answer asks for another.
+    assert {:ok, _} = Limits.consume_reset_credit(%{"instanceId" => "codex"})
+    assert [^first, second] = consumed(dir)
+    assert second != first
+  end
+
+  test "a request that waited too long for its turn uses no credit", %{dir: dir} do
+    start()
+    long_ago = System.monotonic_time() - System.convert_time_unit(61, :second, :native)
+
+    assert {:error, %{"detail" => "HAL-C2 was busy, so no credit was used. Try again."}} =
+             GenServer.call(Limits, {:redeem, "codex", "codex", nil, long_ago})
+
+    assert consumed(dir) == []
+  end
+
+  test "the new limits are read up to three times before a reset is unconfirmed", %{dir: dir} do
+    start()
+    flag = Path.join(dir, "limits-fail")
+    System.put_env("FAKE_CODEX_LIMITS_FAIL", flag)
+    on_exit(fn -> System.delete_env("FAKE_CODEX_LIMITS_FAIL") end)
+
+    File.write!(flag, "2")
+
+    assert {:ok, %{"outcome" => "reset"}} =
+             Limits.consume_reset_credit(%{"instanceId" => "codex"})
+
+    assert %{"usedPercent" => 0} = hd(Limits.get("codex")["windows"])
+
+    File.write!(flag, "3")
+
+    assert {:error, %{"detail" => detail}} =
+             Limits.consume_reset_credit(%{"instanceId" => "codex"})
+
+    assert detail ==
+             "The reset was applied, but Codex could not confirm the new limits. Refresh to check."
+
+    # It was applied, so asking again is another redemption.
+    assert saved() == []
+  end
+
+  describe "Claude's banked resets" do
+    setup %{dir: dir} do
+      fake =
+        Credits.start(dir, [
+          Credits.grant("week-1", "weekly", 1, "2099-02-01T00:00:00Z"),
+          Credits.grant("fable-1", "fable", 2, "2099-03-01T00:00:00Z")
+        ])
+
+      on_exit(&Credits.stop/0)
+      start()
+      %{fake: fake}
+    end
+
+    test "are offered by kind, and a named one refills only its own limit", %{fake: fake} do
+      credits = Limits.get("claudeAgent")["resetCredits"]
+      assert %{"availableCount" => 3, "nextCreditId" => "week-1"} = credits
+      assert credits["nextExpiresAt"] == "2099-02-01T00:00:00.000Z"
+
+      assert [
+               %{"creditId" => "week-1", "label" => "Weekly reset", "availableCount" => 1},
+               %{
+                 "creditId" => "fable-1",
+                 "label" => "Fable reset",
+                 "availableCount" => 2,
+                 "expiresAt" => "2099-03-01T00:00:00.000Z"
+               }
+             ] = credits["options"]
+
+      assert {:ok, %{"outcome" => "reset"}} = use_reset("fable-1")
+      assert Credits.spent(fake) == ["fable-1"]
+      assert used() == [30, 55.5, 0]
+
+      assert [%{"creditId" => "week-1"}, %{"creditId" => "fable-1", "availableCount" => 1}] =
+               Limits.get("claudeAgent")["resetCredits"]["options"]
+
+      # With none named, the one Claude would use next.
+      assert {:ok, %{"outcome" => "reset"}} = use_reset()
+      assert Credits.spent(fake) == ["fable-1", "week-1"]
+      assert used() == [30, 0, 0]
+    end
+
+    @tag :capture_log
+    test "are spent once when Claude's answer is lost, also across a restart", %{fake: fake} do
+      Credits.answer(fake, [:lost])
+      assert {:error, %{"detail" => detail}} = use_reset("fable-1")
+      assert detail =~ "Claude did not say whether the reset credit was used."
+
+      stop_supervised!(HalC2.ProviderUsageLimits)
+      start()
+
+      # The one left unanswered comes before the one Claude would use next.
+      assert {:ok, %{"outcome" => "reset"}} = use_reset()
+      assert [{"fable-1", id}, {"fable-1", id}] = Credits.claims(fake)
+      assert Credits.spent(fake) == ["fable-1"]
+    end
+
+    test "are spent once when two clients ask at once", %{fake: fake} do
+      claude = %{"instanceId" => "claudeAgent"}
+      replies = at_once([claude, Map.put(claude, "creditId", "week-1")])
+      assert replies == [ok: %{"outcome" => "reset"}, ok: %{"outcome" => "reset"}]
+      assert [{"week-1", _}] = Credits.claims(fake)
+
+      # Another kind of reset is a request of its own.
+      replies = at_once([Map.put(claude, "creditId", "fable-1"), claude])
+      assert [{:ok, _}, {:ok, _}] = replies
+      assert Credits.spent(fake) == ["week-1", "fable-1"]
+    end
+
+    test "that are not offered are not asked for", %{fake: fake} do
+      assert {:error, %{"detail" => "No reset credit left."}} = use_reset("../other")
+      assert Credits.claims(fake) == []
+    end
+
+    test "say what Claude answered, and nothing private", %{fake: fake} do
+      log =
+        capture_log(fn ->
+          for {answer, expected} <- [
+                {{200, %{"result" => "cooldown"}},
+                 "Claude resets are cooling down. Try again later."},
+                {{429, %{}}, "Claude is rate limiting resets. Try again soon."},
+                {{401, %{}}, "Sign in to Claude again to redeem resets."},
+                {{200, %{"result" => "unavailable"}}, "Claude did not say"},
+                {{500, %{"error" => "org-private"}}, "Claude did not say"}
+              ] do
+            Credits.answer(fake, [answer])
+            assert {:error, error} = use_reset("week-1")
+            assert error["detail"] =~ expected
+            for private <- Credits.private(), do: refute(inspect(error) =~ private)
+          end
+
+          # The server is gone: the reason would name its address, which holds the organization.
+          Application.put_env(:hal_c2, :claude_reset_credits_url, "http://127.0.0.1:1")
+          assert {:error, error} = use_reset("week-1")
+          assert error["detail"] =~ "Claude did not say"
+        end)
+
+      for private <- Credits.private(), do: refute(log =~ private)
+
+      # None of these said the reset was used up, so they were all the same attempt.
+      assert [{"week-1", id} | rest] = Credits.claims(fake)
+      assert Enum.all?(rest, &(&1 == {"week-1", id}))
+
+      Application.put_env(:hal_c2, :claude_reset_credits_url, fake.url)
+
+      for {result, outcome} <- [
+            {"not_limited", "nothingToReset"},
+            {"already_used", "alreadyRedeemed"},
+            {"ineligible", "noCredit"}
+          ] do
+        Credits.answer(fake, [{200, %{"result" => result}}])
+        assert {:ok, %{"outcome" => ^outcome}} = use_reset("week-1")
+      end
+
+      # Each of those answers ended its attempt.
+      assert Credits.claims(fake) |> Enum.uniq() |> length() == 3
+      assert Credits.spent(fake) == []
+    end
+
+    test "are not read on macOS, for a token from the environment or without a plan",
+         %{fake: fake} do
+      asked = length(Credits.requests(fake))
+      account = %{"subscriptionType" => "max"}
+      assert %{} = ClaudeResetCredits.read("claudeAgent", account)
+      assert length(Credits.requests(fake)) == asked + 1
+
+      for other <- [%{}, nil, Map.put(account, "apiKeySource", "ANTHROPIC_API_KEY")],
+          do: assert(ClaudeResetCredits.read("claudeAgent", other) == nil)
+
+      System.put_env("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-other")
+      on_exit(fn -> System.delete_env("CLAUDE_CODE_OAUTH_TOKEN") end)
+      assert ClaudeResetCredits.read("claudeAgent", account) == nil
+      System.delete_env("CLAUDE_CODE_OAUTH_TOKEN")
+
+      Application.put_env(:hal_c2, :host_os, :darwin)
+      assert ClaudeResetCredits.read("claudeAgent", account) == nil
+      assert {:error, %{"detail" => "Sign in to Claude again" <> _}} = use_reset("week-1")
+      assert length(Credits.requests(fake)) == asked + 1
+    end
+
+    test "count only what can be used now" do
+      now = ~U[2026-12-23 12:00:00Z]
+
+      block = fn grants, next ->
+        ClaudeResetCredits.credits(
+          %{"eligible" => true, "grants" => grants, "next_grant_id" => next},
+          now
+        )
+      end
+
+      good = Credits.grant("full-1", "full", 1, nil)
+
+      unusable = [
+        Credits.grant("old", "weekly", 1, "2026-12-23T11:59:59Z"),
+        Credits.grant("odd", "weekly", 1, "soon"),
+        Credits.grant("no/slash", "weekly", 1),
+        Map.put(Credits.grant("paused", "weekly", 1), "paused", true),
+        Map.put(Credits.grant("later", "weekly", 1), "usable_now", false),
+        Map.put(Credits.grant("bad", "weekly", 1), "resets_left", "2"),
+        "garbage"
+      ]
+
+      assert %{"availableCount" => 1, "nextCreditId" => "full-1", "options" => [option]} =
+               credits = block.([good | unusable], "full-1")
+
+      assert option["label"] == "Full reset"
+      refute Map.has_key?(option, "expiresAt")
+      refute Map.has_key?(credits, "nextExpiresAt")
+      assert block.(unusable, "old") == %{"availableCount" => 0}
+      assert ClaudeResetCredits.credits(%{"eligible" => false}, now) == nil
+      assert ClaudeResetCredits.credits(nil, now) == nil
+    end
+  end
+
+  defp use_reset(credit \\ nil) do
+    input = %{"instanceId" => "claudeAgent"}
+    Limits.consume_reset_credit(if(credit, do: Map.put(input, "creditId", credit), else: input))
+  end
+
+  defp used, do: for(window <- Limits.get("claudeAgent")["windows"], do: window["usedPercent"])
+
+  # Asks for each input while the service is held, so all are waiting when it starts on one.
+  defp at_once(inputs) do
+    :ok = :sys.suspend(Limits)
+    pid = Process.whereis(Limits)
+    tasks = Enum.map(inputs, &Task.async(fn -> Limits.consume_reset_credit(&1) end))
+    await_queued(pid, length(inputs))
+    :ok = :sys.resume(Limits)
+    Task.await_many(tasks, 60_000)
+  end
+
+  defp await_queued(pid, count) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    unless Enum.count(messages, &match?({:"$gen_call", _, {:redeem, _, _, _, _}}, &1)) == count do
+      Process.sleep(5)
+      await_queued(pid, count)
+    end
+  end
+
+  defp fail_next_redemption(dir) do
+    flag = Path.join(dir, "fail-once")
+    File.write!(flag, "")
+    System.put_env("FAKE_CODEX_CONSUME_FAIL", flag)
+  end
+
+  defp consumed(dir) do
+    case File.read(Path.join(dir, "consumed")) do
+      {:ok, log} -> String.split(log)
+      {:error, :enoent} -> []
+    end
+  end
+
+  defp attempts_file, do: Path.join(HalC2.Paths.data_dir(), "reset-credit-attempts.json")
+  defp saved, do: attempts_file() |> File.read!() |> JSON.decode!()
 
   defp put_codex_work(fields) do
     {:ok, _} =

@@ -281,6 +281,26 @@ defmodule HalC2.ProviderUsageLimits.Codex do
       Limits.unavailable(checked_at, "probeFailed", "Codex could not be started to read usage.")
   end
 
+  # The workspace a quota answer is for, when the saved login can later tell of a switch.
+  defp workspace(_instance, nil), do: nil
+  defp workspace(instance, id), do: if(login_workspace(instance) == id, do: id)
+
+  @doc """
+  The ChatGPT workspace `instance`'s saved login is for, as Codex's quota answer names it
+  (`accountId`); nil when Codex keeps the login elsewhere (the system's keyring).
+  """
+  # The file is the one Codex keeps for the instance the user set up.
+  # sobelow_skip ["Traversal.FileModule"]
+  def login_workspace(instance) do
+    with {:ok, home} <- HalC2.Codex.Home.login_home(instance),
+         {:ok, content} <- File.read(Path.join(home, "auth.json")),
+         {:ok, %{"tokens" => %{"account_id" => id}}} when is_binary(id) <- JSON.decode(content) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
   # The limit says how to sign in rather than that the read failed.
   defp signed_out(instance, managed?, checked_at) do
     message =
@@ -297,6 +317,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
     case call(conn, "account/rateLimits/read", nil, remaining(deadline)) do
       {:ok, %{} = response} ->
         remember_usage_plan(instance, account["account"] || %{}, response)
+        Limits.remember_workspace(instance, workspace(instance, response["accountId"]))
         limits(response, checked_at)
 
       failure ->
@@ -384,7 +405,11 @@ defmodule HalC2.ProviderUsageLimits.Codex do
 
   def account(_), do: %{}
 
-  @doc "Redeems one of `instance`'s reset credits; `key` names the attempt, so a retry reuses it."
+  @doc """
+  Redeems one of `instance`'s reset credits; `key` names the attempt, so a retry reuses it.
+  `{:refused, message}` never reached Codex; `{:error, reason}` may have been applied. The
+  reason is safe to log.
+  """
   def consume(key, instance \\ "codex") do
     with_app_server(instance, fn conn ->
       case call(conn, "account/rateLimitResetCredit/consume", %{"idempotencyKey" => key}, 20_000) do
@@ -392,10 +417,16 @@ defmodule HalC2.ProviderUsageLimits.Codex do
         when outcome in ["reset", "nothingToReset", "noCredit", "alreadyRedeemed"] ->
           {:ok, outcome}
 
-        other ->
-          {:error, other}
+        {:error, %{"code" => code}} when is_integer(code) ->
+          {:error, {:code, code}}
+
+        {:error, reason} when is_atom(reason) ->
+          {:error, reason}
+
+        _ ->
+          {:error, :unconfirmed}
       end
-    end) || {:error, :spawn}
+    end) || {:refused, "Codex could not redeem the reset credit."}
   end
 
   # Runs `fun` against a fresh, initialized app-server of `instance` (its executable,
