@@ -27,6 +27,7 @@ defmodule HalC2.PullRequestReadsPropTest do
   @host "github.com"
   @repositories ["acme/web", "acme/docs"]
   @last_good 600_000
+  @kept 660_000
 
   property "a remembered read is never stale, foreign or lost",
     numtests: HalC2.Prop.numtests(300),
@@ -54,8 +55,9 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   # kept: `%{key => %{at, value, expired}}`; flights: `[%{key, joinable, readers}]`, the
   # first of `readers` (`{id, opened_at}`) being the one that reads; count: the readers
-  # and answers so far, which name the next.
-  def initial_state, do: %{now: 0, kept: %{}, flights: [], count: 0}
+  # and answers so far, which name the next; told: the time a caller last gave the store,
+  # which lets go of what is `@kept` older once it keeps something else.
+  def initial_state, do: %{now: 0, told: 0, kept: %{}, flights: [], count: 0}
 
   def command(state) do
     frequency(
@@ -68,7 +70,10 @@ defmodule HalC2.PullRequestReadsPropTest do
       ] ++
         for %{readers: readers} <- state.flights do
           ids = Enum.map(readers, &elem(&1, 0))
-          outcome = frequency([{4, {:ok, answer(state)}}, {1, :failure}, {1, :crash}, {1, :killed}])
+
+          outcome =
+            frequency([{4, {:ok, answer(state)}}, {1, :failure}, {1, :crash}, {1, :killed}])
+
           {3, {:call, __MODULE__, :finish, [ids, outcome]}}
         end
     )
@@ -81,7 +86,13 @@ defmodule HalC2.PullRequestReadsPropTest do
   defp key do
     let {account, repository, {number, what}} <-
           {oneof([:a, :b]), oneof(@repositories),
-           oneof([{1, :detail}, {1, :summary}, {2, :summary}, {1, {:diff, nil}}, {nil, {:list, 1}}])} do
+           oneof([
+             {1, :detail},
+             {1, :summary},
+             {2, :summary},
+             {1, {:diff, nil}},
+             {nil, {:list, 1}}
+           ])} do
       {account, @host, repository, number, what}
     end
   end
@@ -110,7 +121,7 @@ defmodule HalC2.PullRequestReadsPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :open, [id, key, now, ttl]}) do
-    state = %{state | count: state.count + 1}
+    state = %{state | count: state.count + 1, told: now}
 
     cond do
       held(state, key, now, ttl) ->
@@ -132,7 +143,9 @@ defmodule HalC2.PullRequestReadsPropTest do
 
     case outcome do
       gone when gone in [:crash, :killed] and waiting != [] ->
-        flights = Enum.map(state.flights, &if(&1 == flight, do: %{&1 | readers: waiting}, else: &1))
+        flights =
+          Enum.map(state.flights, &if(&1 == flight, do: %{&1 | readers: waiting}, else: &1))
+
         %{state | flights: flights}
 
       {:ok, value} when flight.joinable ->
@@ -144,7 +157,7 @@ defmodule HalC2.PullRequestReadsPropTest do
   end
 
   def next_state(state, _result, {:call, _, :fresh, [key, now, value, drop]}) do
-    state = %{state | count: state.count + 1}
+    state = %{state | count: state.count + 1, told: now}
 
     case drop do
       nil ->
@@ -171,7 +184,13 @@ defmodule HalC2.PullRequestReadsPropTest do
          else: (_ -> nil)
   end
 
+  # What the store still has when it is given something more to keep.
+  defp unpruned(state),
+    do: Map.filter(state.kept, fn {_, kept} -> state.told - kept.at <= @kept end)
+
   defp keep(state, key, at, value) do
+    state = %{state | kept: unpruned(state)}
+
     if stands?(key, state.kept[key], at, value),
       do: state,
       else: put_in(state.kept[key], %{at: at, value: value, expired: false})
@@ -182,13 +201,21 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   defp stands?({_, _, _, _, :summary}, kept, at, value) do
     cond do
-      kept.value["state"] != value["state"] -> kept.value["state"] == "merged"
-      kept.value["updatedAt"] != value["updatedAt"] -> kept.value["updatedAt"] > value["updatedAt"]
-      true -> kept.at > at
+      kept.value["state"] != value["state"] ->
+        kept.value["state"] == "merged"
+
+      kept.value["updatedAt"] != value["updatedAt"] ->
+        kept.value["updatedAt"] > value["updatedAt"]
+
+      true ->
+        kept.at > at
     end
   end
 
   defp stands?(_key, kept, at, _value), do: kept.at > at
+
+  # Kinds of one pull request are only ever forgotten.
+  defp drop_in(state, :expire, {_, _, _} = scope), do: drop_in(state, :forget, scope)
 
   defp drop_in(state, how, scope) do
     kept =
@@ -231,7 +258,7 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   def postcondition(state, {:call, _, :finish, [ids, outcome]}, result) do
     %{key: key, readers: [{_, at} | _]} = flight = flight(state, ids)
-    kept = state.kept[key]
+    kept = unpruned(state)[key]
 
     case outcome do
       gone when gone in [:crash, :killed] ->
@@ -277,6 +304,8 @@ defmodule HalC2.PullRequestReadsPropTest do
             {:finish, {:ok, value}} -> {:ok, value}
             {:finish, :failure} -> {:error, {:failed, "down"}}
             {:finish, :crash} -> exit(:crashed)
+          after
+            60_000 -> exit(:never_told_to_finish)
           end
         end
 
@@ -308,7 +337,15 @@ defmodule HalC2.PullRequestReadsPropTest do
       do: Process.exit(pid, :kill),
       else: send(pid, {:finish, outcome})
 
+    if outcome in [:crash, :killed], do: let_go(pid)
+
     Enum.map(if(outcome in [:crash, :killed], do: Enum.take(waiting, 1), else: ids), &said/1)
+  end
+
+  # The store knows its reader is gone, so what comes next does not wait on it.
+  defp let_go(pid) do
+    {:monitors, monitors} = Process.info(Process.whereis(Reads), :monitors)
+    if {:process, pid} in monitors, do: let_go(pid)
   end
 
   defp said(id) do

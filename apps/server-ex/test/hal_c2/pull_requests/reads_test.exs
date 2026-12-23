@@ -38,6 +38,8 @@ defmodule HalC2.PullRequests.ReadsTest do
           receive do
             {:answer, answer} -> answer
             :raise -> exit(:shutdown)
+          after
+            30_000 -> exit(:never_told_what_to_answer)
           end
         end)
 
@@ -183,6 +185,25 @@ defmodule HalC2.PullRequests.ReadsTest do
     for n <- 1..40, do: Reads.fetch(key(:diff, number: n), @now + n, 0, says(page))
     {entries, bytes} = Reads.size()
     assert entries < 40 and bytes <= 32 * 1024 * 1024
+  end
+
+  # Found by the property: old answers were told by the time of the one arriving.
+  test "an answer that comes very late does not drop the newer ones" do
+    slow = reader(key(:detail, number: 1))
+    assert_receive {:reading, ^slow}
+    later = @now + 662_000
+    assert {:ok, :new, ^later} = Reads.fetch(key(:detail), later, 15_000, says(:new))
+
+    send(slow, {:answer, {:ok, :old}})
+    assert_receive {:answered, ^slow, {:ok, :old, @now}}
+    assert {:ok, :new, ^later} = Reads.last_good(key(:detail), later, 0)
+  end
+
+  test "a clock set back does not keep an answer from being remembered again" do
+    ahead = @now + 3_600_000
+    assert {:ok, :ahead, ^ahead} = Reads.fetch(key(:detail), ahead, 15_000, says(:ahead))
+    assert {:ok, :new, @now} = Reads.fetch(key(:detail), @now, 15_000, says(:new))
+    assert {:ok, :new, @now} = Reads.fetch(key(:detail), @now, 15_000, says(:again))
   end
 
   test "an answer too large to keep is returned whole and read again" do

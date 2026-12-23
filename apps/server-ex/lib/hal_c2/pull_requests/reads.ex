@@ -44,7 +44,7 @@ defmodule HalC2.PullRequests.Reads do
   """
   def fetch(key, now, ttl, read) do
     case call({:take, key, now, ttl}, :down) do
-      {:held, at, body} -> {:ok, :erlang.binary_to_term(body), at}
+      {:held, at, body} -> {:ok, value(body), at}
       {:failed, error} -> error
       {:read, ref} -> lead(ref, key, now, read)
       :down -> with {:ok, value} <- read.(), do: {:ok, value, now}
@@ -79,7 +79,7 @@ defmodule HalC2.PullRequests.Reads do
   """
   def last_good(key, now, age) do
     case call({:last_good, key, now, age}, nil) do
-      {at, body} -> {:ok, :erlang.binary_to_term(body), at}
+      {at, body} -> {:ok, value(body), at}
       nil -> nil
     end
   end
@@ -122,7 +122,7 @@ defmodule HalC2.PullRequests.Reads do
     case result do
       {:ok, value} ->
         case call({:done, ref, entry(key, now, value)}, :ok) do
-          {:held, at, body} -> {:ok, :erlang.binary_to_term(body), at}
+          {:held, at, body} -> {:ok, value(body), at}
           :ok -> {:ok, value, now}
         end
 
@@ -133,6 +133,10 @@ defmodule HalC2.PullRequests.Reads do
   end
 
   defp entry(key, at, value), do: {rank(key, value), at, :erlang.term_to_binary(value)}
+
+  # Only ever a body `entry/3` made, in this VM.
+  # sobelow_skip ["Misc.BinToTerm"]
+  defp value(body), do: :erlang.binary_to_term(body)
 
   defp rank({_, _, _, _, :summary}, summary),
     do: {if(summary["state"] == "merged", do: 1, else: 0), summary["updatedAt"] || ""}
@@ -153,14 +157,25 @@ defmodule HalC2.PullRequests.Reads do
   # `kept`: `%{key => {rank, at, body}}`; `expired`: the kept keys only `last_good/3`
   # answers from. `flights`: `%{ref => {key, waiting}}`, the ref monitoring its reader.
   # `current`: the flight a new reader of a key joins. `epochs`: how often
-  # answers of a kind were dropped, those of every kind under `:all`.
+  # answers of a kind were dropped, those of every kind under `:all`. `now`: the clock as
+  # callers last told it.
   @impl true
   def init(nil) do
-    {:ok, %{kept: %{}, expired: MapSet.new(), bytes: 0, flights: %{}, current: %{}, epochs: %{}}}
+    {:ok,
+     %{
+       kept: %{},
+       expired: MapSet.new(),
+       bytes: 0,
+       flights: %{},
+       current: %{},
+       epochs: %{},
+       now: 0
+     }}
   end
 
   @impl true
   def handle_call({:take, key, now, ttl}, {pid, _} = from, state) do
+    state = %{state | now: now}
     held = if key not in state.expired, do: aged(state, key, now, ttl)
 
     case {held, state.current[key]} do
@@ -207,7 +222,8 @@ defmodule HalC2.PullRequests.Reads do
 
   def handle_call(:token, _from, state), do: {:reply, state.epochs, state}
 
-  def handle_call({:put, key, entry, token}, _from, state) do
+  def handle_call({:put, key, {_, at, _} = entry, token}, _from, state) do
+    state = %{state | now: max(state.now, at)}
     kinds = [:all, kind(elem(key, 4))]
     current? = token != nil and Map.take(token, kinds) == Map.take(state.epochs, kinds)
     {:reply, :ok, if(current?, do: keep(state, key, entry), else: state)}
@@ -280,6 +296,8 @@ defmodule HalC2.PullRequests.Reads do
   end
 
   defp keep(state, key, {rank, at, body} = entry) do
+    state = prune(state)
+
     case state.kept[key] do
       {kept_rank, kept_at, _} when {kept_rank, kept_at} > {rank, at} ->
         state
@@ -287,18 +305,14 @@ defmodule HalC2.PullRequests.Reads do
       _ ->
         state = remove(state, [key])
 
-        if byte_size(body) > @max_entry_bytes do
-          state
-        else
-          bound(
-            %{
+        if byte_size(body) > @max_entry_bytes,
+          do: state,
+          else:
+            evict(%{
               state
               | kept: Map.put(state.kept, key, entry),
                 bytes: state.bytes + byte_size(body)
-            },
-            at
-          )
-        end
+            })
     end
   end
 
@@ -314,10 +328,9 @@ defmodule HalC2.PullRequests.Reads do
     }
   end
 
-  defp bound(state, now) do
-    old = for {key, {_, at, _}} <- state.kept, abs(now - at) > @kept, do: key
-    state |> remove(old) |> evict()
-  end
+  # Either way of the clock, as `aged/4`.
+  defp prune(state),
+    do: remove(state, for({key, {_, at, _}} <- state.kept, abs(state.now - at) > @kept, do: key))
 
   defp evict(state) do
     if map_size(state.kept) > @max_entries or state.bytes > @max_bytes do
