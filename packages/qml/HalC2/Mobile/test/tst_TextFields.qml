@@ -16,6 +16,10 @@ Item {
     height: 800
     Material.theme: Theme.appearance === "dark" ? Material.Dark : Material.Light
 
+    // The tests' theme, whose colours can be set; the shells compile this file too, and
+    // theirs has no such member.
+    readonly property var theme: Theme
+
     Component {
         id: pairing
 
@@ -77,8 +81,8 @@ Item {
             })
 
         function cleanup() {
-            Theme.appearance = "dark";
-            Theme.colors = {};
+            test.theme.appearance = "dark";
+            test.theme.colors = {};
         }
 
         function test_a_field_takes_the_themes_colours_data() {
@@ -95,8 +99,8 @@ Item {
         }
 
         function test_a_field_takes_the_themes_colours(data) {
-            Theme.appearance = data.appearance;
-            Theme.colors = standard[data.appearance];
+            test.theme.appearance = data.appearance;
+            test.theme.colors = standard[data.appearance];
             const shown = createTemporaryObject(data.component, test, {
                 width: 412
             });
