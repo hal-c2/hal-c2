@@ -2430,6 +2430,12 @@ pub fn device_can_continue(world: &mut World) -> Outcome<bool> {
     Ok(true)
 }
 
+/// No Device tab is open and the welcome wizard is: its steps are worded as
+/// this tab's setup wizard's are.
+fn in_welcome_wizard(world: &World) -> bool {
+    world.peek_part::<Panel>().and_then(|p| p.0).is_none() && super::onboarding::wizard_open(world)
+}
+
 fn register_setup(steps: &mut Steps) {
     steps.step("the user shows the Device tab", |world, _, _| {
         look(world)?;
@@ -2548,6 +2554,9 @@ fn register_setup(steps: &mut Steps) {
         wizard_can_continue(world)
     });
     steps.step("the user cannot continue", |world, _, _| {
+        if in_welcome_wizard(world) {
+            return super::onboarding::wizard_holds(world);
+        }
         world.sync()?;
         let next = item_flag(world, "wizardContinue", "enabled")?;
         let done = item_flag(world, "wizardDone", "visible")?
@@ -2693,6 +2702,9 @@ fn register_setup(steps: &mut Steps) {
         )
     });
     steps.step(&format!("the wizard says {Q}"), |world, c, _| {
+        if in_welcome_wizard(world) {
+            return super::onboarding::wizard_says(world, &c[0]);
+        }
         let wanted = c[0].clone();
         world.wait_for_with(|w| tab_says(w, &wanted), describe_words)
     });
@@ -3575,6 +3587,9 @@ fn register_tools(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} reads {Q}"), |world, c, _| {
+        if in_welcome_wizard(world) {
+            return super::onboarding::computer_reads(world, &c[0], &c[1]);
+        }
         world.mc.answer_held();
         let (wanted, panel) = (c[1].clone(), device_panel(world)?);
         world.wait_for_with(

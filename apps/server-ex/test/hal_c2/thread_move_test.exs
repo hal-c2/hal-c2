@@ -2,7 +2,8 @@ defmodule HalC2.ThreadMoveTest do
   # Regressions `prop/hal_c2/thread_move_prop_test.exs` found.
   use ExUnit.Case, async: false
 
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Effects, Entities}
+  alias HalC2.StreamState
   alias HalC2.Test.{Machines, Mc}
   alias HalC2.Test.Mc.World
 
@@ -143,6 +144,38 @@ defmodule HalC2.ThreadMoveTest do
     HalC2.StreamState.get(state, "subagent")["task"]["completionDelivery"]["state"] ==
       "delivered" and
       Map.has_key?(HalC2.StreamState.get(state, "message"), "message:delegate-result:task")
+  end
+
+  # A device stays on its machine, so a thread that left must not keep it from the others.
+  test "a thread that moves away releases its devices, and only its own", %{context: context} do
+    {_context, id, mover} = hold_move(context, :sending, ["desktop"], fn _id -> :ok end)
+    Mc.ensure(HalC2.WorkspaceLease)
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.Devices)
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "enableDeviceSupport", true), version)
+    # Subscribing after the settings were sent also waits for them to be read.
+    {:ok, _} = HalC2.Devices.subscribe(self())
+
+    for thread <- [id, "stays"] do
+      {:ok, _} =
+        GenServer.call(
+          HalC2.Devices,
+          {:open,
+           %{
+             "threadId" => thread,
+             "hostId" => "local",
+             "deviceId" => "phone-" <> thread,
+             "platform" => "android",
+             "openedAt" => Entities.now()
+           }}
+        )
+    end
+
+    send(mover, :release)
+    assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
+
+    assert_receive {:hal_c2_devices, _, %{"sessions" => [%{"threadId" => "stays"}]}}, 5_000
   end
 
   # A rename while the thread was moving used to be taken, and lost on the destination.
@@ -367,6 +400,47 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["desktop"]
   end
 
+  # #3738: what is left to record of a rewind is noted on this machine, so a thread that
+  # moved with its later turns still showing would never have them taken back.
+  test "a rewind still to record is recorded before the thread leaves", %{context: context} do
+    context = Machines.cluster(context, "laptop", ["desktop"])
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    peer_root = Path.join(Machines.home(context, "desktop"), "shop")
+    Machines.on(context, "desktop", Machines, :shop_checkout, [peer_root])
+    Machines.on(context, "desktop", Machines, :create_project, ["shop", "shop", peer_root])
+    context = World.create_thread(context, "Plan", "shop")
+    id = World.thread_id(context, "Plan")
+
+    provider = %{
+      "id" => "provider-thread-1",
+      "threadId" => id,
+      "driver" => "codex",
+      "providerInstanceId" => "codex",
+      "nativeThreadRef" => nil,
+      "status" => "idle"
+    }
+
+    in_provider = %{"providerThreadId" => provider["id"]}
+
+    context =
+      context
+      |> World.put_entity("Plan", "provider-thread", provider["id"], %{"s" => provider})
+      |> World.add_run("Plan", "completed", nil, in_provider)
+      |> World.add_run("Plan", "completed", nil, in_provider)
+
+    [_, later] = runs(Machines.on(context, "laptop", HalC2.Streams, :state, [id]))
+    leave_rewind(id, later, root)
+
+    assert {:ok, %{"status" => "moved"}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert [%{"status" => "completed"}, %{"status" => "rolled_back"}] =
+             runs(Machines.on(context, "desktop", HalC2.Streams, :state, [id]))
+  end
+
   # A restart of the destination's plugin host left it with no providers until its
   # first scan finished, so a move arriving in that window was refused as if the
   # machine had no Codex. Found by prop/hal_c2/thread_move_prop_test.exs
@@ -579,6 +653,46 @@ defmodule HalC2.ThreadMoveTest do
 
     context = World.create_thread(context, "Plan", "shop")
     {context, World.thread_id(context, "Plan")}
+  end
+
+  defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+  # A rewind over `run` which its provider made and the store then refused to record.
+  defp leave_rewind(id, run, cwd) do
+    effect = %{
+      "id" => "effect:rewind",
+      "threadId" => id,
+      "type" => "provider-thread.rollback",
+      "lane" => "provider",
+      "status" => "failed",
+      "attempts" => 5,
+      "delays" => [],
+      "error" => "the disk is full",
+      "args" => %{"command" => %{"threadId" => id, "restoreFiles" => false}},
+      "progress" => %{
+        "providerThreadId" => run["providerThreadId"],
+        "target" => run["ordinal"] - 1,
+        "runs" => [Map.take(run, ~w(id rootNodeId))],
+        "stale" => [],
+        "carried" => false,
+        "patch" => %{},
+        "undo" => nil,
+        "cwd" => cwd
+      },
+      "createdAt" => Entities.now(),
+      "order" => 0,
+      "updatedAt" => Entities.now()
+    }
+
+    Application.put_env(:hal_c2, :effect_retry_ms, 0)
+    on_exit(fn -> Application.delete_env(:hal_c2, :effect_retry_ms) end)
+    on_exit(fn -> Machines.refuse_changes(nil) end)
+    HalC2.Store.put_meta("effect:#{id}:effect:rewind", JSON.encode!(effect))
+    Machines.refuse_changes(id)
+    Mc.ensure(Effects)
+    :ok = Effects.drain(id)
+    Machines.refuse_changes(nil)
+    assert [_] = Effects.unfinished(id)
   end
 
   # The machines that hold the thread, not a forwarding record.

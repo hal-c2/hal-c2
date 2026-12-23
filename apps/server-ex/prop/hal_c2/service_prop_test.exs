@@ -23,8 +23,8 @@ defmodule HalC2.ServicePropTest do
   reads from it what they wrote, except what the service sets for itself, so no file moves
   the folders of a default home.
 
-  A unit T3 Code left is any home's to remove or replace, and says nothing about who can
-  reach it. The other home's name ends in a space, which every command keeps.
+  A unit T3 Code left is any home's to remove or replace, but not to restart, and says
+  nothing about who can reach it. The other home's name ends in a space, which every command keeps.
   """
 
   use ExUnit.Case, async: false
@@ -321,9 +321,17 @@ defmodule HalC2.ServicePropTest do
   def postcondition(%{unit: nil}, {:call, _, :restart, _}, {result, _calls}),
     do: result == {:ok, "Background service: not installed"}
 
-  # No command of this MC's starts T3 Code's service.
-  def postcondition(%{unit: %{home: :t3_code}}, {:call, _, :restart, _}, {result, calls}),
-    do: result == {:ok, "Background service: not installed"} and calls == []
+  # No command of this MC's starts T3 Code's service: a restart says which one it found, as
+  # `status` does, and how to replace it.
+  def postcondition(
+        %{unit: %{home: :t3_code}} = state,
+        {:call, _, :restart, [home]},
+        {result, calls}
+      ) do
+    match?({:error, _}, result) and calls == [] and
+      String.contains?(elem(result, 1), t3_code_unit(state.platform)) and
+      String.contains?(elem(result, 1), "Run `hal-c2-mc install #{flag(home)}` to replace it.")
+  end
 
   def postcondition(%{unit: %{home: :t3_code}}, {:call, _, :uninstall, _}, {result, _calls}),
     do: result == {:ok, "Background service removed."}
@@ -374,6 +382,7 @@ defmodule HalC2.ServicePropTest do
       end
 
     status["installed"] == (unit != nil) and status["localNetwork"] == lan and
+      foreign == String.ends_with?(status["unitPath"], t3_code_unit(state.platform)) and
       status["problems"] == problems and status["current"] == current and
       String.contains?(text, says)
   end
@@ -515,16 +524,13 @@ defmodule HalC2.ServicePropTest do
 
   # T3 Code's unit, from before HAL-C2 came to this machine.
   def t3_code(platform) do
-    path =
-      case platform do
-        :linux -> ".config/systemd/user/t3code.service"
-        :darwin -> "Library/LaunchAgents/com.t3tools.t3code.service.plist"
-      end
-
-    path = Path.join([Process.get(:service_case).root, "user", path])
+    path = Path.join([Process.get(:service_case).root, "user", t3_code_unit(platform)])
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, "ExecStart=/usr/bin/t3 serve\n")
   end
+
+  defp t3_code_unit(:linux), do: ".config/systemd/user/t3code.service"
+  defp t3_code_unit(:darwin), do: "Library/LaunchAgents/com.t3tools.t3code.service.plist"
 
   def restart(home), do: run(home, ["restart"])
   def uninstall(home), do: run(home, ["uninstall"])

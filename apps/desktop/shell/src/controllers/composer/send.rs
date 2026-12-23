@@ -13,8 +13,8 @@ use super::attachments::{file_records, image_records};
 use super::kept::{self, Attachment, Excerpt, Send, Unsent};
 use super::text::{self, IMPLEMENT_PREFIX, launch_title, newest_user_message};
 use super::{
-    Composer, SettingMode, back, later, now_iso, setting, string, thread_of, toast, toast_error,
-    unanswered, uuid,
+    Composer, SettingMode, back, later, now_iso, setting, stand_on_refusal, string, thread_of,
+    toast, toast_error, unanswered, uuid,
 };
 use crate::bridge::Bridge;
 use crate::composer_model::{self as model, Instance};
@@ -867,6 +867,13 @@ impl Composer {
             &environment_id,
             Json::Object(command),
             back(&self.me, move |c, engine, result| {
+                // Before the rows are read again (`own_answered`), which
+                // would count the changes made elsewhere against the pick.
+                if let Err(error) = &result
+                    && selection_stale(error)
+                {
+                    stand_on_refusal(engine, &send.target, &error.detail);
+                }
                 if let Some(own) = &own {
                     c.own_answered(engine, &send.target, own, result.as_ref().ok());
                 }
@@ -1034,8 +1041,10 @@ impl Composer {
         }
         let restored = prompts.join("\n\n");
         // A pick made after the send went is the user's newer choice: it is
-        // saved on its own (`save_pick`), judged against its own base.
-        let newer_pick = self.unsaved_picks.contains(target);
+        // saved on its own (`save_pick`), judged against its own base. One a
+        // queued send carried stays too while the thread runs it.
+        let newer_pick =
+            self.unsaved_picks.contains(target) || stand_on_refusal(engine, target, detail);
         kept::edit_draft(engine, target, |kept| {
             attachments.append(&mut kept.attachments);
             kept.attachments = attachments;

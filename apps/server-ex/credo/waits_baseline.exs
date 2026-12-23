@@ -9,7 +9,6 @@
   {"lib/hal_c2/acp/auth.ex", [ask: :wait, await_authenticate: :wait, terminal_loop: :wait]},
   {"lib/hal_c2/attachments/github_media.ex", [await_response: :loop, upstream_chunks: :loop]},
   {"lib/hal_c2/codex/chatgpt.ex", [await_completed: :wait]},
-  {"lib/hal_c2/codex/provider.ex", [load: :wait]},
   {"lib/hal_c2/codex/thread_runtime.ex", [drop_goal_reports: :wait]},
   {"lib/hal_c2/devices/proxy.ex",
    [

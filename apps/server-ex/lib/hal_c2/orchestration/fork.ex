@@ -10,13 +10,15 @@ defmodule HalC2.Orchestration.Fork do
   """
 
   alias HalC2.{Orchestration, Patch, StreamState}
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Entities, Rollback}
 
   # What a thread's history is made of; each belongs to a run.
   @history ~w(run-attempt node message turn-item plan checkpoint mcp-app-context)
 
   @spec fork(map) :: :ok | {:error, String.t()}
   def fork(%{"sourceThreadId" => source_id, "targetThreadId" => target_id} = command) do
+    # The turns a rewind dropped are no part of the history, recorded yet or not.
+    Rollback.finish_left(source_id)
     source = state(source_id)
     thread = live(source, source_id)
 
@@ -122,6 +124,8 @@ defmodule HalC2.Orchestration.Fork do
 
   @spec merge_back(map) :: :ok | {:error, String.t()}
   def merge_back(%{"sourceThreadId" => fork_id, "targetThreadId" => parent_id} = command) do
+    # As in `fork/1`: the parent is handed none of the turns a rewind dropped.
+    Rollback.finish_left(fork_id)
     fork = state(fork_id)
     thread = live(fork, fork_id)
 

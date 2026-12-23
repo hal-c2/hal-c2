@@ -24,6 +24,7 @@ defmodule HalC2.StorePropTest do
   use PropCheck.StateM
 
   import HalC2.Prop.Generators
+  import HalC2.Prop.PatchGenerators, only: [damaged_patch: 0]
 
   alias HalC2.Store
 
@@ -55,7 +56,7 @@ defmodule HalC2.StorePropTest do
   # --- model ------------------------------------------------------------------
 
   # streams: id => %{kind: "thread" | "project", events: [event] oldest first}
-  # shell: id => {kind, row}
+  # shell: id => {kind, row, the seq it was made at}
   # messages: stream id => %{message id => {role, text, created_at, typed?}}, typed? nil
   # on one only an older MC wrote.
   # imported: stream id => %{message id => row}, the messages `storing_thread/2` stored.
@@ -92,7 +93,7 @@ defmodule HalC2.StorePropTest do
         {6, {:call, __MODULE__, :append, [batches(state), at()]}},
         {1,
          {:call, __MODULE__, :append_failing,
-          [batches(state), oneof([:first, :last]), stream_id()]}},
+          [batches(state), oneof([:first, :last]), stream_id(), unwritable()]}},
         {2, {:call, __MODULE__, :put_meta, [meta_key(), utf8()]}},
         {1, {:call, __MODULE__, :delete_meta, [meta_key()]}},
         {1,
@@ -113,6 +114,7 @@ defmodule HalC2.StorePropTest do
          {:call, __MODULE__, :put_shell,
           [stream_id(), integer(0, max(state.seq, 1)), oneof(["thread", "project"]), entity()]}},
         {1, {:call, __MODULE__, :list_shell, []}},
+        {2, {:call, __MODULE__, :stale_shell, []}},
         {3, {:call, __MODULE__, :search_messages, [needle(), integer(1, 6)]}},
         {2, {:call, __MODULE__, :typed_messages_since, []}},
         {1, {:call, __MODULE__, :untyped_messages?, []}}
@@ -150,12 +152,15 @@ defmodule HalC2.StorePropTest do
               [imported_id(), message_ids(), text(), oneof([:ok, :before, :after]), state.clock]}},
             {1, {:call, __MODULE__, :mark_read, []}},
             {2, {:call, __MODULE__, :read?, []}},
-            {3, {:call, __MODULE__, :corrupt, [integer(1, max(state.seq, 1)), damaged_patch()]}}
+            {3, {:call, __MODULE__, :corrupt, [integer(1, max(state.seq, 1)), damage()]}}
           ],
           else: []
         )
     )
   end
+
+  # A change the store refuses: a value that is no JSON, or an object that is no patch.
+  defp unwritable, do: oneof([{:not_json}, damaged_patch()])
 
   # A stream keeps the kind it was created with, so a batch names a new stream's kind
   # and repeats an existing one's.
@@ -299,8 +304,8 @@ defmodule HalC2.StorePropTest do
   def next_state(state, _result, {:call, _, :put_snapshot, [id, seq, value]}),
     do: if(known?(state, id), do: put_in(state.snapshots[id], {seq, value}), else: state)
 
-  def next_state(state, _result, {:call, _, :put_shell, [id, _seq, kind, row]}),
-    do: if(known?(state, id), do: put_in(state.shell[id], {kind, row}), else: state)
+  def next_state(state, _result, {:call, _, :put_shell, [id, seq, kind, row]}),
+    do: if(known?(state, id), do: put_in(state.shell[id], {kind, row, seq}), else: state)
 
   def next_state(state, _result, {:call, _, :index_messages, [id, messages, clock]}) do
     if known?(state, id) do
@@ -415,10 +420,11 @@ defmodule HalC2.StorePropTest do
   # Opening the store fills every folded text it lacks.
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | unfolded: %{}}
 
-  # A patch the store cannot read is read as the void patch (`HalC2.StreamState.void?/1`).
+  # A patch the store cannot read is read as the void patch (`HalC2.StreamState.void?/1`),
+  # and says so.
   def next_state(state, _result, {:call, _, :corrupt, [seq, _damage]}) do
     void = fn %{seq: at} = event ->
-      if at == seq, do: %{event | patch: %{"s" => nil}}, else: event
+      if at == seq, do: Map.merge(event, %{patch: %{"s" => nil}, damaged: true}), else: event
     end
 
     %{
@@ -518,9 +524,19 @@ defmodule HalC2.StorePropTest do
 
   def postcondition(state, {:call, _, :list_shell, []}, result) do
     expected =
-      for {id, {kind, row}} <- state.shell, do: {id, kind, json_roundtrip(row)}
+      for {id, {kind, row, _seq}} <- state.shell, do: {id, kind, json_roundtrip(row)}
 
     Enum.sort(result) == Enum.sort(expected)
+  end
+
+  # The rows a boot after a crash makes again: those older than their stream's last event,
+  # and those of streams that have events and no row.
+  def postcondition(state, {:call, _, :stale_shell, []}, {behind, missing}) do
+    last = for {id, %{events: [_ | _] = events}} <- state.streams, do: {id, List.last(events).seq}
+
+    Enum.sort(missing) == for({id, _} <- Enum.sort(last), state.shell[id] == nil, do: id) and
+      Enum.sort(behind) ==
+        for({id, seq} <- Enum.sort(last), {_, _, at} <- [state.shell[id]], at < seq, do: id)
   end
 
   # Search finds exactly the indexed texts that contain the needle, newest first, whatever
@@ -533,9 +549,9 @@ defmodule HalC2.StorePropTest do
           {mid, {role, text, created_at, _typed?}} <- messages,
           folded = Map.get(state.unfolded, {id, mid}, HalC2.TextFold.fold(text)),
           folded != nil and String.contains?(folded, needle),
-          do: {id, role, text, created_at}
+          do: {id, mid, role, text, created_at}
 
-    result == expected |> Enum.sort_by(&elem(&1, 3), :desc) |> Enum.take(limit)
+    result == expected |> Enum.sort_by(&elem(&1, 4), :desc) |> Enum.take(limit)
   end
 
   # A count holds what was typed and not deleted since, whatever else was indexed.
@@ -828,8 +844,8 @@ defmodule HalC2.StorePropTest do
 
   # A batch the store cannot encode, before or after the others: the whole call rolls
   # back, including a stream it would have created.
-  def append_failing(batches, where, stream_id) do
-    bad = {:thread, stream_id, [{"thread", "e1", {:not_json}}]}
+  def append_failing(batches, where, stream_id, patch) do
+    bad = {:thread, stream_id, [{"thread", "e1", patch}]}
     Store.append(if(where == :first, do: [bad | batches], else: batches ++ [bad]))
   end
 
@@ -845,6 +861,7 @@ defmodule HalC2.StorePropTest do
   def get_snapshot(id), do: Store.get_snapshot(Store.home_path(), id)
   def put_shell(id, seq, kind, row), do: Store.put_shell(id, seq, {kind, row})
   def list_shell, do: Store.list_shell(Store.home_path())
+  def stale_shell, do: Store.stale_shell(Store.home_path())
 
   # Indexing is a cast; a call to the store from the same process returns after it.
   def index_messages(id, messages, clock) do
@@ -937,17 +954,22 @@ defmodule HalC2.StorePropTest do
   # Stopping and starting again must keep everything acknowledged.
   def restart, do: HalC2.Prop.restart_service(Store)
 
-  # Stored patches no MC writes: torn JSON, JSON that is no object, and a compressed
-  # one whose bytes are not zstd or whose JSON is no object.
-  defp damaged_patch,
-    do: oneof(["", "{\"s\":", "[1,2]", "42", "null", "\"s\"", :bad_zstd, :zstd_list])
+  # Stored patches no MC writes: torn JSON, JSON that is no object or an object no patch
+  # is, and a compressed one whose bytes are not zstd or whose JSON is no patch.
+  defp damage do
+    oneof([
+      oneof(["", "{\"s\":", "[1,2]", "42", "null", "\"s\"", :bad_zstd]),
+      {oneof([:plain, :zstd]), oneof([[1], damaged_patch()])}
+    ])
+  end
 
   # Overwrites the patch of the event at `seq` from a connection of its own.
   def corrupt(seq, damage) do
     bytes =
       case damage do
         :bad_zstd -> {:blob, <<0, 1, 2, 3>>}
-        :zstd_list -> {:blob, IO.iodata_to_binary([0 | :zstd.compress("[1]")])}
+        {:plain, value} -> JSON.encode!(value)
+        {:zstd, value} -> {:blob, IO.iodata_to_binary([0 | :zstd.compress(JSON.encode!(value))])}
         text -> text
       end
 

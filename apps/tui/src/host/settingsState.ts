@@ -173,6 +173,10 @@ export function buildTuiSettingsState(input: {
       ...(input.loadBalancing
         ? [{ title: "Load balancing", rows: loadBalancingRows(input.loadBalancing, width) }]
         : []),
+      {
+        title: "Agent sessions",
+        rows: [row("press i", "import Claude Code and Codex conversations", width)],
+      },
       ...(input.extra ?? []).map((group) => ({
         title: group.title,
         rows: group.rows.flatMap(([label, value]) => wrappedRows(label, value || "—", width)),

@@ -3848,6 +3848,43 @@ defmodule HalC2.Test.Mc.World do
     path
   end
 
+  @doc """
+  Makes reading the last event of `stream` in an earlier install's log at `path` fail, as
+  a damaged database file does, until `mend_log/1`. An event that can be read but not
+  understood does not stop an import (`HalC2.Import.V2`).
+  """
+  def break_log(path, stream) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      ALTER TABLE orchestration_events RENAME TO whole_events;
+      CREATE VIEW orchestration_events AS
+        SELECT sequence, aggregate_kind, stream_id, event_type, occurred_at,
+          application_event_version,
+          CASE WHEN sequence = (SELECT MAX(sequence) FROM whole_events WHERE stream_id = '#{stream}')
+            THEN json('not json ' || sequence) ELSE payload_json END AS payload_json
+        FROM whole_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
+  @doc "Makes the log `break_log/2` broke readable again."
+  def mend_log(path) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      DROP VIEW orchestration_events;
+      ALTER TABLE whole_events RENAME TO orchestration_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
   # --- providers on fakes (added by W9) -------------------------------------------
 
   @fakes __DIR__
@@ -3859,8 +3896,8 @@ defmodule HalC2.Test.Mc.World do
   and Grok, OpenCode, Cursor and Pi on `fake_acp.py`. Each fake appends what it is
   sent to its log (`provider_log/2`). Starts the registries and the supervisor provider
   sessions run under, and the settings. `:claude_layout` / `:codex_layout` put the
-  executable where an installer would (`:native` for Claude's own, `:npm`), else a
-  plain `bin/`. Idempotent; everything is undone when the scenario ends.
+  executable where an installer would (`:native` for Claude's own, `:standalone` for
+  Codex's own, `:npm`), else a plain `bin/`. Idempotent; everything is undone when the scenario ends.
   """
   def fake_providers(context, opts \\ [])
   def fake_providers(%{fakes: %{}} = context, _opts), do: context
@@ -3971,6 +4008,9 @@ defmodule HalC2.Test.Mc.World do
         :npm ->
           Path.join([dir, "npm", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"])
 
+        :standalone ->
+          Path.join([dir, "codex-home", "packages", "standalone", "current", "bin", name])
+
         _ ->
           Path.join([dir, "bin", name])
       end
@@ -4002,7 +4042,7 @@ defmodule HalC2.Test.Mc.World do
 
         link(real, Path.join([prefix, "bin", name]))
 
-      :native ->
+      _own_installer ->
         link(real, Path.join([dir, "bin", name]))
     end
   end
@@ -4032,6 +4072,7 @@ defmodule HalC2.Test.Mc.World do
           {HalC2.Claude.Provider, :health},
           {HalC2.ProviderUpdates, :claude_channel, "latest"},
           {HalC2.ProviderUpdates, :claude_channel, "stable"},
+          {HalC2.ProviderUpdates, :codex_channel, "latest"},
           {HalC2.ProviderUpdates, "codex"},
           {HalC2.ProviderUpdates, "claudeAgent"},
           # The update a scenario was offered, and how its last update went.

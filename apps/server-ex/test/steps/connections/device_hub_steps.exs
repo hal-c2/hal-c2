@@ -713,6 +713,41 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     |> agent_call("device_open", %{"platform" => "ios"})
   end
 
+  step "the device agent the MC started for an earlier open has exited", context do
+    context =
+      context
+      |> mac([Map.put(@simulator, "booted", false)])
+      |> agent_call("device_open", %{"platform" => "ios"})
+
+    assert {"ok\n", 0} = drive(context)
+    origin = agent_origin()
+    agent = hold_open(origin)
+    agent_post("/fake/exit", %{})
+    assert_receive {:tcp_closed, ^agent}, 5_000
+    Map.merge(context, %{exited_agent: origin, installs: installs(context)})
+  end
+
+  step "the MC starts the device agent again and hands out its new address", context do
+    # The command the agent got reaches the new daemon, which holds the device for it.
+    assert agent_origin() != context.exited_agent
+    assert {"ok\n", 0} = drive(context)
+    assert Map.values(agent_json("/fake/sessions")) == ["SIM-1"]
+    assert ["--config", config | _] = agent_config(context)
+    assert %{"daemonBaseUrl" => address} = config |> File.read!() |> JSON.decode!()
+    assert address == agent_origin()
+    context
+  end
+
+  step "a device agent that is still healthy is reused without installing its tools again",
+       context do
+    origin = agent_origin()
+    context = agent_call(context, "device_open", %{"platform" => "ios"})
+    assert {"ok\n", 0} = drive(context)
+    assert agent_origin() == origin
+    assert installs(context) == context.installs
+    context
+  end
+
   step "the device opens in the thread for the user to watch", context do
     assert %{"structuredContent" => %{"device" => device}} = context.agent_result
     assert %{"id" => "SIM-1", "platform" => "ios", "booted" => true} = device
@@ -848,6 +883,126 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  step "the device hub answers the screenshot with an HTTP error", context do
+    hub_post("/fake/config", %{"rejectScreenshot" => 404})
+    context
+  end
+
+  step "the agent is told the hub refused the screenshot, with advice to list devices or reopen the device",
+       context do
+    assert agent_error(context) ==
+             "Device screenshot failed: the device hub refused it. The device hub answered HTTP 404. " <>
+               "Call device_list for current ids, or device_open to open the device again."
+
+    context
+  end
+
+  step "both the text and the structured result carry that message", context do
+    assert %{"structuredContent" => %{"message" => message}} = context.agent_result
+    assert message == agent_error(context)
+    context
+  end
+
+  step "an agent asks for a screenshot on a host that does not exist", context do
+    context
+    |> device_hosts([{"mini", "Oliver's Mac"}])
+    |> agent_call("device_screenshot", %{"hostId" => "studio", "deviceId" => "emulator-5554"})
+  end
+
+  step "the agent is told which hosts there are instead of only that the screenshot failed",
+       context do
+    assert agent_error(context) ==
+             "No device host is called studio. The hosts are This machine (local), Oliver's Mac (mini)."
+
+    context
+  end
+
+  # A host's devices are served by its own MC, so an SSH host answers with why it has none.
+  step ~r/^the hosts are (?<hosts>.+)$/, %{args: [hosts]} = context do
+    case hosts do
+      ~s("Oliver's Mac" and "Build box") ->
+        device_hosts(context, [{"mini", "Oliver's Mac"}, {"build", "Build box"}])
+
+      ~s(two hosts both labelled "EAS Simulator") ->
+        device_hosts(context, [{"eas-1", "EAS Simulator"}, {"eas-2", "EAS Simulator"}])
+    end
+  end
+
+  step "an agent lists the devices on the host {string}", %{args: [host]} = context do
+    agent_call(context, "device_list", %{"hostId" => host})
+  end
+
+  step ~s(it sees the devices of "Oliver's Mac"), context do
+    assert %{"structuredContent" => listed} = context.agent_result
+    assert %{"hosts" => [%{"id" => "mini"}], "devices" => []} = listed
+    # The same answer its id gives, and not this machine's devices.
+    by_id = agent_call(context, "device_list", %{"hostId" => "mini"})
+    assert by_id.agent_result["structuredContent"] == listed
+    assert [_ | _] = HalC2.Devices.state()["devices"]
+    context
+  end
+
+  step "it is told no host is called that, with each host's label and id", context do
+    assert agent_error(context) ==
+             "No device host is called Studio. The hosts are This machine (local), " <>
+               "Oliver's Mac (mini), Build box (build)."
+
+    context
+  end
+
+  step "it is told the label is shared, with those hosts' ids to choose", context do
+    assert agent_error(context) ==
+             "More than one device host is called EAS Simulator: EAS Simulator (eas-1), " <>
+               "EAS Simulator (eas-2). Pass the id of the one you mean as hostId."
+
+    context
+  end
+
+  # Both MCs' hubs list the same devices, so only the picture's width tells whose it is.
+  step "an iOS or Android device is hosted on a remote device host", context do
+    context =
+      context
+      |> booted("Android")
+      |> put_env("FAKE_HUB_SIMULATORS", JSON.encode!([Map.put(@simulator, "booted", true)]))
+      |> rpc("device.configure", %{"enabled" => true})
+
+    assert {:ok, %{"hostStatus" => "ready", "hubBasePath" => own}} = context.reply
+
+    owner = Mc.start_peer(context.mc)
+    :ok = :erpc.call(owner, System, :put_env, ["FAKE_HUB_SCREEN_WIDTH", "1080"])
+    {:ok, state} = :erpc.call(owner, HalC2.Devices, :configure, [%{"enabled" => true}])
+    assert %{"hostStatus" => "ready", "hubBasePath" => hub} = state
+    assert hub != own
+    Mc.peer_environment(owner)
+    Map.merge(context, %{owner: owner, owner_hub: hub})
+  end
+
+  step "the user requests a screenshot from the device panel", context do
+    shots =
+      for {vendor, id} <- [{"serve-sim", @simulator["id"]}, {"serve-emu", "emulator-5580"}] do
+        path = "/vendor/#{vendor}/api/screenshot?device=#{id}"
+        # The credential goes no further than the MC the panel is connected to.
+        {path, http(context, "POST", "#{context.owner_hub}#{path}&token=#{HalC2.Web.token()}")}
+      end
+
+    Map.put(context, :shots, shots)
+  end
+
+  step "the MC captures the screenshot through that device's selected host", context do
+    origin = :erpc.call(context.owner, HalC2.Devices, :hub_origin, [])
+    {:ok, 200, body} = hub_get(origin, "/fake/requests")
+    seen = body |> JSON.decode!() |> Enum.map(& &1["url"])
+
+    for {path, response} <- context.shots do
+      assert %{status: 200, body: png} = response
+      assert <<0x89, "PNG", _::binary-size(12), 1080::32, _::binary>> = png
+      assert path in seen
+    end
+
+    refute Enum.any?(hub_requests(), &(&1["url"] =~ "screenshot"))
+    context
+  end
+
   step "the agent is told to open a device first", context do
     assert agent_error(context) == "No device is open in this thread. Call device_open first."
     context
@@ -864,6 +1019,66 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     {:ok, 200, body} = hub_get("/api/devices")
     assert JSON.decode!(body)["emulators"] == []
     refute Enum.any?(HalC2.Devices.state()["devices"], & &1["booted"])
+    context
+  end
+
+  # --- letting go of a device --------------------------------------------------------------
+
+  step "an agent in thread {string} has opened the iOS Simulator {string}",
+       %{args: [thread, name]} = context do
+    simulator = Map.merge(@simulator, %{"id" => "SIM-17", "name" => name, "booted" => false})
+
+    context
+    |> write_settings(%{"enableAgentDeviceAccess" => true})
+    |> mac([simulator])
+    |> Map.put(:agent_thread, thread)
+    |> agent_opens(name)
+    |> tap(&assert drive(&1) == {"ok\n", 0})
+  end
+
+  step "the agent closes the device", context do
+    agent_call(context, "device_close", %{})
+  end
+
+  step "thread {string} no longer holds the device", %{args: [thread]} = context do
+    refute context.agent_result["isError"]
+    assert sessions(thread) == []
+    assert agent_json("/fake/sessions") == %{}
+    context
+  end
+
+  step "an agent in thread {string} can open {string}", %{args: [thread, name]} = context do
+    context = context |> Map.put(:agent_thread, thread) |> agent_opens(name)
+    assert [%{"deviceId" => "SIM-17"}] = sessions(thread)
+    assert drive(context) == {"ok\n", 0}
+    context
+  end
+
+  step "the device stays booted", context do
+    assert %{"booted" => true} = hub_simulator("SIM-17")
+    assert %{"booted" => true} = device("SIM-17")
+    refute Enum.any?(hub_requests(), &(&1["url"] =~ "shutdown"))
+    context
+  end
+
+  step "the device's host cannot release the agent's session", context do
+    assert drive(context) == {"ok\n", 0}
+    agent_post("/fake/config", %{"failRelease" => ["emulator-5554"]})
+    context
+  end
+
+  step "the close fails", context do
+    assert agent_error(context) =~ "Device emulator-5554 could not be released"
+    refute JSON.encode!(context.agent_result) =~ "fake-token"
+    context
+  end
+
+  step "the device is still listed in the thread", context do
+    context = agent_call(context, "device_list", %{})
+
+    assert [%{"hostId" => "local", "deviceId" => "emulator-5554"}] =
+             context.agent_result["structuredContent"]["open"]
+
     context
   end
 
@@ -1438,6 +1653,98 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  step ~r/^the permission "(?<permission>\w+)" stands for several Android permissions$/,
+       %{args: [permission]} = context do
+    names = %{
+      "contacts" => ~w(READ_CONTACTS WRITE_CONTACTS),
+      "photos" => ~w(READ_MEDIA_IMAGES READ_EXTERNAL_STORAGE)
+    }
+
+    Map.put(context, :permission, {permission, names[permission]})
+  end
+
+  step ~r/^a client sets it to granted for "(?<app>[^"]+)" on a booted Android device$/,
+       %{args: [app]} = context do
+    {permission, names} = context.permission
+
+    context =
+      action(context, "Android", %{
+        "type" => "setPermission",
+        "appId" => app,
+        "permission" => permission,
+        "decision" => "grant"
+      })
+
+    # Each of them was asked for, a refused one not stopping the rest.
+    granted =
+      Regex.scan(~r/^adb shell pm grant #{app} android\.permission\.(\w+)$/m, calls(context))
+
+    assert Enum.map(granted, &List.last/1) == names
+    context
+  end
+
+  step "the MC answers with the device's error for the first that failed", context do
+    {_, [first | _]} = context.permission
+
+    assert {:error, message,
+            %{
+              "_tag" => "DeviceOperationError",
+              "operation" => "permission",
+              "exitCode" => 255,
+              "cause" => cause
+            }} = context.reply
+
+    assert message == "Device permission failed: The device command failed (exit code 255)."
+    assert cause == "Unknown permission for com.example.missing: android.permission.#{first}\n"
+    context
+  end
+
+  step "the MC answers with the device's detail, as one of them applied", context do
+    assert {:ok, %{"deviceId" => "emulator-5580", "settings" => %{"appearance" => "light"}}} =
+             context.reply
+
+    context
+  end
+
+  # An emulator, which is tilted, and a physical tablet, whose rotation is locked.
+  step "an Android tablet whose natural screen is wider than it is tall", context do
+    File.write!(
+      Path.join(context.devices.bin, "wm-size"),
+      "Physical size: 1600x2560\nOverride size: 2560x1600\n"
+    )
+
+    tablets =
+      for id <- ["emulator-5580", "R5CT20ABCDE"],
+          do: %{
+            "id" => id,
+            "name" => "Tablet #{id}",
+            "version" => "Android 15.0",
+            "platform" => "android",
+            "booted" => true,
+            "physical" => id == "R5CT20ABCDE"
+          }
+
+    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!(tablets))
+  end
+
+  step "a client sets its orientation to portrait", context do
+    orient(context, "portrait")
+  end
+
+  step "the screen is taller than it is wide", context do
+    for {width, height} <- tablet_screens(context), do: assert(height > width)
+    context
+  end
+
+  step "landscape makes it wider than it is tall", context do
+    for side <- ["landscape_left", "landscape_right"] do
+      context = orient(context, side)
+      for {width, height} <- tablet_screens(context), do: assert(width > height, side)
+    end
+
+    context
+  end
+
   # --- the proxy, in more detail ----------------------------------------------------------
 
   step "a session with the read scope and without the operate scope", context do
@@ -1767,6 +2074,86 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  step "a shut-down Android device whose emulator exits while booting", context do
+    avds(context, ["Crash"])
+    Map.put(context, :target, {"Crash", "android"})
+  end
+
+  step "the open fails with the emulator's own output, cut to 2,000 characters", context do
+    assert {:error, message, %{"_tag" => "DeviceBootError", "cause" => output}} = context.reply
+
+    assert output =~ "The emulator exited while booting.\n\nemulator -avd Crash"
+    assert output =~ ~r/PANIC: x+…$/
+    assert String.length(output) == 2_000
+    refute output =~ "s3cret"
+
+    assert message ==
+             "Device Crash failed to boot: The simulator or emulator could not start. " <>
+               "Check its configuration on the environment server.\n\n" <> output
+
+    Map.put(context, :told, message)
+  end
+
+  step "an agent that opened it is told the same", context do
+    context = write_settings(context, %{"enableAgentDeviceAccess" => true})
+    context = agent_call(context, "device_open", %{"deviceId" => "Crash"})
+    assert agent_error(context) == context.told
+    context
+  end
+
+  step "the device hub found a connected Android phone", context do
+    phone = %{
+      "id" => "R5CT20ABCDE",
+      "name" => "Pixel 9",
+      "version" => "Android 15.0",
+      "platform" => "android",
+      "booted" => true,
+      "physical" => true
+    }
+
+    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([phone]))
+  end
+
+  step "listing the Android virtual devices fails", context do
+    script(Path.join([context.devices.sdk, "emulator", "emulator"]), """
+    #!/bin/sh
+    echo "PANIC: Cannot find AVD system path" >&2
+    exit 1
+    """)
+
+    rpc(context, "device.list", %{})
+  end
+
+  step "the phone is still listed and can be opened", context do
+    assert {:ok, %{"hostStatus" => "ready", "devices" => [%{"id" => "R5CT20ABCDE"}]} = listed} =
+             context.reply
+
+    context = open(context, "t1", "R5CT20ABCDE", "android")
+    assert [%{"deviceId" => "R5CT20ABCDE"}] = sessions("t1")
+    Map.put(context, :listed, listed)
+  end
+
+  step "the device list warns that virtual devices could not be listed", context do
+    assert %{"hostStatusDetail" => warning, "hostStatuses" => statuses} = context.listed
+    assert %{"local" => %{"status" => "ready", "detail" => ^warning}} = statuses
+    assert warning =~ "Could not list the Android virtual devices"
+    refute warning =~ "PANIC"
+    context
+  end
+
+  step "a later listing succeeds", context do
+    avds(context, ["Pixel_9"])
+    rpc(context, "device.list", %{})
+  end
+
+  step "the warning is gone", context do
+    assert {:ok, %{"hostStatus" => "ready", "devices" => devices} = listed} = context.reply
+    assert ["Pixel_9", "R5CT20ABCDE"] = devices |> Enum.map(& &1["id"]) |> Enum.sort()
+    refute Map.has_key?(listed, "hostStatusDetail")
+    assert listed["hostStatuses"]["local"] == %{"status" => "ready"}
+    context
+  end
+
   step "a device is booting for a thread", context do
     avds(context, ["Hang"])
     devices()
@@ -1809,6 +2196,39 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   end
 
   # --- hub restarts -------------------------------------------------------------------------
+
+  # A hub that takes the seconds the MC gives it to stop, and is killed after them.
+  step "the device hub and the detached agent-device daemon are both running", context do
+    context =
+      context
+      |> put_env("FAKE_HUB_IGNORES_TERM", "1")
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+      |> agent_call("device_open", %{"deviceId" => "Pixel_9"})
+
+    assert {"ok\n", 0} = drive(context)
+    assert {:ok, 200, _} = hub_get("/readyz")
+    context
+  end
+
+  step "the MC shuts down while the device hub takes several seconds to stop", context do
+    hub = hold_open(HalC2.Devices.hub_origin())
+    agent = hold_open(agent_origin())
+    Mc.stop(context.mc)
+    Map.merge(context, %{held_hub: hub, held_agent: agent})
+  end
+
+  step "the MC stops the agent-device daemon concurrently without waiting for the device hub to exit first",
+       context do
+    # A process that ends closes its connections: the daemon's closed before the hub's.
+    closed =
+      for _ <- 1..2 do
+        assert_receive {:tcp_closed, socket}, 5_000
+        socket
+      end
+
+    assert closed == [context.held_agent, context.held_hub]
+    context
+  end
 
   step "the device hub is running", context do
     context = rpc(context, "device.list", %{})
@@ -1925,6 +2345,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
       agent-device@*) entry=agent-device/bin/agent-device.mjs; fake=fake_agent_device.mjs ;;
       *) echo "404 Not Found - $spec" >&2; exit 1 ;;
     esac
+    echo "$spec" >> #{sh(bin)}/installs.log
     mkdir -p "$(dirname "$prefix/node_modules/$entry")"
     cp #{sh(@support)}"/$fake" "$prefix/node_modules/$entry"
     # The accessibility helper serve-sim bundles, unless the scenario's install lacks it.
@@ -1943,6 +2364,10 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     [ -f #{sh(bin)}/adb-fails ] && { echo "error: device offline" >&2; exit 1; }
     case "$*" in
       "shell cmd uimode night") echo "Night mode: no" ;;
+      "shell wm size") cat #{sh(bin)}/wm-size 2>/dev/null ;;
+      # No permission of an app that is not installed; the shop declares the older one of Photos.
+      "shell pm "*" com.example.missing "* | "shell pm "*" com.example.shop "*READ_MEDIA_IMAGES)
+        echo "Unknown permission for $4: $5" >&2; exit 255 ;;
       "shell settings put "*) echo "$6" > #{sh(bin)}/"adb-$4-$5" ;;
       "shell settings get "*)
         if [ -f #{sh(bin)}/"adb-$4-$5" ]; then cat #{sh(bin)}/"adb-$4-$5"
@@ -2114,6 +2539,14 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  # The SSH hosts in the settings, as `{id, label}`.
+  defp device_hosts(context, hosts) do
+    hosts =
+      for {id, label} <- hosts, do: %{"id" => id, "label" => label, "target" => "me@#{id}"}
+
+    write_settings(context, %{"deviceHosts" => hosts})
+  end
+
   defp devices do
     Mc.ensure(HalC2.Settings)
     Mc.ensure(HalC2.Devices)
@@ -2168,8 +2601,8 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     Enum.find(JSON.decode!(body)["simulators"], &(&1["id"] == id))
   end
 
-  defp hub_get(path) do
-    request = {String.to_charlist(HalC2.Devices.hub_origin() <> path), []}
+  defp hub_get(origin \\ HalC2.Devices.hub_origin(), path) do
+    request = {String.to_charlist(origin <> path), []}
 
     case :httpc.request(:get, request, [timeout: 5_000], body_format: :binary) do
       {:ok, {{_, status, _}, _, body}} -> {:ok, status, body}
@@ -2249,6 +2682,61 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     {result, context}
   end
 
+  defp agent_opens(context, name) do
+    context = agent_call(context, "device_list", %{})
+    listed = context.agent_result["structuredContent"]["devices"]
+    assert %{"id" => id} = Enum.find(listed, &(&1["name"] == name))
+    context = agent_call(context, "device_open", %{"deviceId" => id})
+    assert %{"structuredContent" => %{"agentDevice" => _}} = context.agent_result
+    context
+  end
+
+  # Runs the command `device_open` gave the agent, which holds the device for its session.
+  defp drive(context) do
+    %{"command" => command, "targetArgs" => args} =
+      context.agent_result["structuredContent"]["agentDevice"]
+
+    System.cmd(command, ["snapshot" | args], stderr_to_stdout: true)
+  end
+
+  # The arguments of that command from `--config` on.
+  defp agent_config(context) do
+    args = context.agent_result["structuredContent"]["agentDevice"]["targetArgs"]
+    Enum.drop_while(args, &(&1 != "--config"))
+  end
+
+  # The packages the MC installed, one per line.
+  defp installs(context), do: File.read!(Path.join(context.devices.bin, "installs.log"))
+
+  # A connection to a fake, which tells this process with `:tcp_closed` that the fake ended.
+  defp hold_open(origin) do
+    %URI{port: port} = URI.parse(origin)
+    {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: true])
+    socket
+  end
+
+  # Where the fake agent-device daemon listens.
+  defp agent_origin do
+    file = Path.join([HalC2.Paths.data_dir(), "device", "agent-device", "daemon.json"])
+    "http://127.0.0.1:#{file |> File.read!() |> JSON.decode!() |> Map.fetch!("httpPort")}"
+  end
+
+  defp agent_json(path) do
+    {:ok, {{_, 200, _}, _, body}} =
+      :httpc.request(:get, {String.to_charlist(agent_origin() <> path), []}, [timeout: 5_000],
+        body_format: :binary
+      )
+
+    JSON.decode!(body)
+  end
+
+  defp agent_post(path, value) do
+    request =
+      {String.to_charlist(agent_origin() <> path), [], ~c"application/json", JSON.encode!(value)}
+
+    {:ok, {{_, 200, _}, _, _}} = :httpc.request(:post, request, [timeout: 5_000], [])
+  end
+
   defp agent_error(context) do
     assert %{"isError" => true, "content" => [%{"text" => text}]} = context.agent_result
     %{"message" => message} = JSON.decode!(text)
@@ -2279,6 +2767,31 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
     |> Map.merge(%{action: input, platform: String.downcase(platform)})
     |> rpc("device.action", input)
+  end
+
+  # Turns both tablets.
+  defp orient(context, orientation) do
+    for id <- ["emulator-5580", "R5CT20ABCDE"], reduce: context do
+      context ->
+        input = %{"deviceId" => id, "type" => "setOrientation", "value" => orientation}
+        context = rpc(context, "device.action", input)
+        assert {:ok, %{"deviceId" => ^id}} = context.reply
+        context
+    end
+  end
+
+  # Each tablet's screen after its last turn. Android counts quarter turns from the natural
+  # 2560x1600, and an odd number of them swaps the sides.
+  defp tablet_screens(context) do
+    calls = calls(context)
+    quarters = %{"0:9.81:0" => 0, "9.81:0:0" => 1, "0:-9.81:0" => 2, "-9.81:0:0" => 3}
+    [_, gravity] = List.last(Regex.scan(~r/^adb emu sensor set acceleration (\S+)$/m, calls))
+
+    [_, locked] =
+      List.last(Regex.scan(~r/^adb shell cmd window user-rotation lock (\d)$/m, calls))
+
+    for turns <- [quarters[gravity], String.to_integer(locked)],
+        do: if(rem(turns, 2) == 1, do: {1600, 2560}, else: {2560, 1600})
   end
 
   # The accessibility helper serve-sim bundles, run on SIM-1.

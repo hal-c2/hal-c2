@@ -321,44 +321,6 @@ defmodule HalC2.Pair do
     Enum.join([program | Enum.map(HalC2.Paths.home_args(home), &shell_word/1)], " ")
   end
 
-  # The link is the address with `/pair#token=` after it, so an address with its own query or
-  # fragment, without a scheme and host, with a space or a port no socket has, would mint
-  # a token into a link nothing opens. Credentials would be printed in the link, and
-  # `http://trusted@other-host` reads as the wrong destination.
-  # `URI.new/1`, not `URI.parse/1`: parse lends `http://host:abc` the scheme's
-  # default port and keeps illegal host characters and raw escapes, so each of
-  # those would pass the checks below and mint a token into an unopenable link.
-  # URI.new still lets an empty port (`http://host:`) through as the default,
-  # so the raw authority is checked for a colon nothing follows. It is also
-  # lenient about a bracketless-bracket host (`http://[::1]3780` parses with
-  # host "::1]3780") and malformed percent-escapes (`http://host/%zz`), so
-  # the host must be a hostname or an IP literal and every `%` must be
-  # followed by two hex digits.
-  defp base_url?(url) do
-    case URI.new(url) do
-      {:ok,
-       %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil}}
-      when scheme in ["http", "https"] and host not in [nil, ""] and port in 1..65_535 ->
-        host_ok?(host) and
-          not String.match?(url, ~r/\s/u) and
-          not String.match?(url, ~r/%(?![0-9A-Fa-f]{2})/) and
-          not String.match?(url, ~r{://[^/?#]*:(?:$|[/?#])})
-
-      _ ->
-        false
-    end
-  rescue
-    # Not UTF-8 (reachable from an Elixir caller, if not a terminal): an
-    # address this command refuses, not a crash.
-    ArgumentError -> false
-    FunctionClauseError -> false
-  end
-
-  defp host_ok?(host) do
-    String.match?(host, ~r/^[A-Za-z0-9.\-]+$/) or
-      match?({:ok, _}, :inet.parse_address(String.to_charlist(host)))
-  end
-
   # A refused address is echoed rebuilt from its parsed form, without its
   # credentials, query or fragment (a pasted pairing link carries a live token
   # in those): the message lands in logs and script output. An address with no
@@ -388,7 +350,7 @@ defmodule HalC2.Pair do
         {:error,
          "`#{command_name()} --tailscale` pairs through the tailnet name; it takes no BASE_URL"}
 
-      match?([_], rest) and not base_url?(hd(rest)) ->
+      match?([_], rest) and not HalC2.Web.link_base?(hd(rest)) ->
         {:error,
          "BASE_URL must be an http or https address with a host, a port from 1 to 65535 if any, and no credentials, spaces, query or fragment, such as http://127.0.0.1:3780, not #{redacted(hd(rest))}"}
 

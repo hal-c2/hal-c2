@@ -542,16 +542,19 @@ defmodule HalC2.ProviderCli do
     end
   end
 
-  # What a CLI said as it died, or nil for a failure that is not its end: an answer it
-  # gave, or a wait that ran out.
-  defp died(%{"ended" => true} = reason), do: reason["stderr"] || ""
-  defp died({:shutdown, {:exited, _status, said}}), do: to_string(said)
-  defp died({:shutdown, {:ended, reason}}), do: died(reason)
-  defp died({:shutdown, :cannot_start}), do: "could not be started"
-  defp died({:spawn, _}), do: "could not be started"
-  defp died({:exited, said}), do: said
-  defp died(reason) when reason in [:closed, :epipe, :enoent], do: ""
-  defp died(_reason), do: nil
+  @doc """
+  What a CLI said as it died, or nil for a failure that is not its end: an answer it
+  gave, or a wait that ran out.
+  """
+  @spec died(term) :: String.t() | nil
+  def died(%{"ended" => true} = reason), do: reason["stderr"] || ""
+  def died({:shutdown, {:exited, _status, said}}), do: to_string(said)
+  def died({:shutdown, {:ended, reason}}), do: died(reason)
+  def died({:shutdown, :cannot_start}), do: "could not be started"
+  def died({:spawn, _}), do: "could not be started"
+  def died({:exited, said}), do: said
+  def died(reason) when reason in [:closed, :epipe, :enoent], do: ""
+  def died(_reason), do: nil
 
   # One line of what a CLI printed: its error, else the last thing it said, to the end of
   # the sentence. Advice after it (how to reinstall) is for a copy the user need not mend.

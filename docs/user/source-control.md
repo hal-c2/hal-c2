@@ -133,6 +133,10 @@ Open **Pull requests** to review changes and comments, request reviewers, check 
 or merge. You can edit review titles and descriptions and your own comments where the host allows it.
 GitLab calls these merge requests.
 
+**Request changes** on a merge request needs GitLab 18.9 or later. GitLab takes a review one comment
+at a time, with the approval last: if one is refused, HAL-C2 says what was posted, and sending the
+same review again posts only the rest.
+
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
 
@@ -220,6 +224,9 @@ passing again, merge conflicts, leaving the merge queue (on GitHub), and merges 
 which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and see
 its choices with `list_pull_request_subscriptions`. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
+
+While the checks of a pull request it is woken for still run, a thread whose agent is done stays in
+Working and does not settle by itself. Stop ends that wait, and the wakes until the thread's next run.
 
 ## GitHub stacks
 

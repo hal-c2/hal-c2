@@ -2,7 +2,9 @@ import type {
   OrchestrationThread,
   ProviderApprovalDecision,
   TimestampFormat,
+  KnownComposerContextRecord,
 } from "@hal-c2/contracts";
+import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
 import {
@@ -22,7 +24,7 @@ import { relativeTime, THEME, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
-  buildUserInputAnswers,
+  type UserInputQuestion,
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
@@ -35,6 +37,11 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { chunk, styled } from "./styledText.ts";
+import type { AssistantCitation } from "@hal-c2/contracts";
+import { locateCitation, renderedReply, type CitedPlace } from "../citation.ts";
+import { deriveTimelineEntries } from "../timeline.ts";
+import { parseThreadLink } from "../threadLinks.ts";
+import { threadLinkLabels } from "./linkedThread.ts";
 import {
   nextThreadAlerts,
   OPEN_THREAD_ACTION,
@@ -59,6 +66,8 @@ import {
 
 /** Options a question panel shows at once, scrolled around the highlight. */
 export const USER_INPUT_OPTION_WINDOW = 8;
+/** The most pages of earlier turns a followed citation asks for. */
+const CITATION_PAGES = 20;
 /** How long a copied code block or table shows that it was copied. */
 const COPIED_MARK_MS = 2000;
 
@@ -72,6 +81,8 @@ export interface ThreadViewOptions {
   readonly nowMs: () => number;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: () => TimestampFormat;
+  /** The MC's own environment id, once its config has said. */
+  readonly environmentId?: () => string | null;
   readonly palette?: Palette;
   /** The terminal draws inline images: load previews for image attachments. */
   readonly inlineImages?: boolean;
@@ -83,6 +94,12 @@ export interface ThreadViewOptions {
   readonly promptText?: () => string;
   /** Empty the prompt's text (its attachments stay) once a reply was sent. */
   readonly clearPromptText?: () => void;
+  /** Add what was written for a closed question to its thread's draft. */
+  readonly giveBack?: (
+    threadId: string,
+    text: string,
+    records: ReadonlyArray<KnownComposerContextRecord>,
+  ) => void;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
@@ -127,25 +144,52 @@ export interface ThreadView {
   /** Resolves once attachment links and previews asked for so far have landed. */
   readonly settled: () => Promise<void>;
   /** The question the composer shows (open, not set aside): how many options it lists. */
-  readonly question: () => { readonly visibleOptions: number; readonly primary: string } | null;
+  readonly question: () => {
+    readonly visibleOptions: number;
+    readonly primary: string;
+    /** Enter would answer the question shown. */
+    readonly ready: boolean;
+  } | null;
+  /** A review comment for the open question's answer; false with no question open. */
+  readonly addAnswerContext: (record: KnownComposerContextRecord) => boolean;
 }
 
 interface QuestionState {
   readonly requestId: string | null;
   readonly deferred: boolean;
   readonly questionIndex: number;
-  readonly optionIndex: number;
+  /** Where the user moved the highlight; null before any move. */
+  readonly optionIndex: number | null;
   readonly selections: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** The answer typed for the question shown. */
   readonly customAnswer: string;
+  /** The answers typed for each question, by question id. */
+  readonly typed: Readonly<Record<string, string>>;
+  /** Review comments added to each question's answer. */
+  readonly comments: Readonly<Record<string, ReadonlyArray<ReviewComment>>>;
+  /** The thread that asked, and its questions in the order it asked them. */
+  readonly threadId: string | null;
+  readonly asked: ReadonlyArray<UserInputQuestion>;
 }
+
+type ReviewComment = Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
+
+type HeldAnswer = Pick<
+  QuestionState,
+  "questionIndex" | "selections" | "typed" | "comments" | "threadId" | "asked"
+>;
 
 const NO_QUESTION: QuestionState = {
   requestId: null,
   deferred: false,
   questionIndex: 0,
-  optionIndex: 0,
+  optionIndex: null,
   selections: {},
   customAnswer: "",
+  typed: {},
+  comments: {},
+  threadId: null,
+  asked: [],
 };
 
 type DiffStatus = "loading" | "ready" | "empty" | "error";
@@ -207,6 +251,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
+  // A citation being followed, while earlier turns are asked for until its reply is held.
+  let following: {
+    readonly citation: AssistantCitation;
+    pages: number;
+    /** The page state when the last page was asked for: until it moves, that one is out. */
+    asked: StoreState["threadPage"];
+  } | null = null;
+  let cited: { readonly messageId: string; readonly place: CitedPlace | null } | null = null;
   // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
   let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
@@ -218,10 +270,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let toldGone: string | null = null;
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
-  /** Half-written answers by request: leaving the thread keeps what was typed, an answer sent drops it. */
-  const draftedAnswers = new Map<string, string>();
-  /** The request an answer is on its way for (blocks a second submit). */
-  let answering: string | null = null;
+  /**
+   * Half-written answers by request, kept while the request waits on a thread
+   * that is not shown, and dropped once it is over.
+   */
+  const heldAnswers = new Map<string, HeldAnswer>();
+  /** The requests an answer is on its way for, or went to, until they are over (blocks a second submit). */
+  const answering = new Map<string, "sending" | "sent">();
   let revertIndex = 0;
   let revertConfirming = false;
   /** The picker lists the user's messages ("Edit from a message") instead of checkpoints. */
@@ -276,6 +331,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  /** Thread links as they read now, looked up once per list the MC sends. */
+  let labelled: {
+    readonly shell: StoreState["shell"];
+    readonly own: string | null;
+    readonly label: (url: string) => string | null;
+  } | null = null;
+  /** The thread links on screen: a rename of one of those redraws. */
+  const linkedUrls = new Set<string>();
+  const linkLabel = (url: string) => {
+    const shell = store.getState().shell;
+    const own = options.environmentId?.() ?? null;
+    if (labelled?.shell !== shell || labelled.own !== own) {
+      labelled = { shell, own, label: threadLinkLabels(shell, own) };
+    }
+    return labelled.label(url);
+  };
   const threadEffort = (threadId: string) => {
     const value = shellThread(threadId)?.modelSelection?.options?.find(
       (option) => option.id === "reasoning_effort",
@@ -336,7 +407,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const waitingOnBackground = () =>
     detail ? shellThread(detail.id)?.waitingOnBackground === true : false;
   /** What the timeline shows from the shell row, to tell when it changed. */
-  const rowFacts = () => JSON.stringify([threadError(), waitingOnBackground()]);
+  const rowFacts = () =>
+    JSON.stringify([threadError(), waitingOnBackground(), [...linkedUrls].map(linkLabel)]);
   /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
     (timeline?.items ?? []).flatMap((item) =>
@@ -355,6 +427,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const publishTimeline = () => {
+    linkedUrls.clear();
     timeline = buildTimelineState({
       detail,
       hasOlderTurns: page?.hasMore ?? false,
@@ -367,6 +440,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      linkLabels: (url) => {
+        const label = linkLabel(url);
+        if (parseThreadLink(url)) linkedUrls.add(url);
+        return label;
+      },
+      cited,
       threadEffort,
       parent: parentThread(),
       paneWidth,
@@ -392,6 +471,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         null,
     });
     state.set("timeline", timeline);
+    shownRow = rowFacts();
   };
 
   // --- image viewer --------------------------------------------------------
@@ -503,11 +583,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   ];
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
-  const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
-    // Any scroll the user makes cancels a Ctrl+Home still waiting on pages.
+  const requestScroll = (
+    to: "top" | "bottom" | null,
+    by = 0,
+    page = 0,
+    reveal: { readonly key: string; readonly line: number } | null = null,
+  ) => {
+    // Any scroll the user makes cancels a Ctrl+Home or a citation still waiting on pages.
     pendingStart = null;
+    following = null;
     scrollSeq += 1;
-    state.set("timelineScroll", { seq: scrollSeq, to, by, page });
+    state.set("timelineScroll", { seq: scrollSeq, to, by, page, reveal });
   };
 
   // --- command output -----------------------------------------------------
@@ -629,6 +715,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Back to the newest rows and the bottom, from wherever the window and scroll are. */
   const showEnd = () => {
+    cited = null;
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
   };
@@ -678,6 +765,75 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       pendingStart = null;
       scrollToFirstRows();
     }
+  };
+
+  const followCitation = (citation: AssistantCitation) => {
+    following = { citation, pages: 0, asked: null };
+    pendingStart = null;
+    pendingOlder = null;
+    settleCitation();
+  };
+
+  /** Asks for earlier pages until the cited reply is held, then shows it. */
+  const settleCitation = () => {
+    if (!following) return;
+    const { citation } = following;
+    const selected = store.getState().selection;
+    if (selected?.kind !== "thread" || selected.id !== citation.threadId) {
+      following = null;
+      return;
+    }
+    // The cited thread is still opening.
+    if (detail?.id !== citation.threadId) return;
+    const reply = detail.messages.find(
+      (message) => message.id === citation.messageId && message.role === "assistant",
+    );
+    if (reply)
+      return showCited(reply.id as string, locateCitation(renderedReply(reply.text), citation));
+    if (page?.loadingOlder || (following.pages > 0 && page === following.asked)) return;
+    if (following.pages > 0 && page?.error) {
+      store.setStatus("Could not load the cited response", "error");
+    } else if (page?.hasMore && following.pages < CITATION_PAGES) {
+      following.pages += 1;
+      following.asked = page;
+      client.loadOlderThreadTurns(detail.id as never);
+      return;
+    } else {
+      store.setStatus("Could not open the cited response", "warning");
+    }
+    following = null;
+  };
+
+  /** Mounts the rows around the cited reply, opens the fold over it, and scrolls to the quote. */
+  const showCited = (messageId: string, place: CitedPlace | null) => {
+    following = null;
+    if (!detail) return;
+    const rows = deriveTimelineEntries(
+      detail.messages,
+      detail.activities,
+      detail.latestTurn ?? null,
+    );
+    const index = rows.findIndex((row) =>
+      (row.kind === "turn-fold" ? row.hiddenRows : [row]).some(
+        (held) => held.kind === "message" && held.message.id === messageId,
+      ),
+    );
+    const row = rows[index];
+    if (!row) return store.setStatus("Could not open the cited response", "warning");
+    const expandedFolds = new Set(view.expandedFolds);
+    if (row.kind === "turn-fold") {
+      const startsOpen =
+        interruptedTurns.has(row.turnId) ||
+        (detail.latestTurn?.state === "error" && detail.latestTurn.turnId === row.turnId);
+      if (startsOpen) expandedFolds.delete(row.id);
+      else expandedFolds.add(row.id);
+    }
+    const end = Math.min(rows.length, index + TIMELINE_WINDOW_SIZE / 2);
+    cited = { messageId, place };
+    setView({ expandedFolds, windowEnd: end === rows.length ? null : end });
+    const item = timeline?.items.find((entry) => entry.cited !== undefined);
+    if (item) requestScroll(null, 0, 0, { key: item.key, line: item.cited! });
+    if (!place) store.setStatus("The quoted text has changed", "warning");
   };
 
   const showNewer = () => {
@@ -787,8 +943,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const last =
       question.questionIndex >= questions.length - 1 &&
       questions.every(
-        (entry, index) =>
-          index === question.questionIndex || (question.selections[entry.id]?.length ?? 0) > 0,
+        (entry, index) => index === question.questionIndex || answerOf(entry) !== null,
       );
     if (!last) return "Next question";
     return questions.length > 1 ? "Submit answers" : "Submit answer";
@@ -807,8 +962,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     const selected = question.selections[current.id] ?? [];
     const count = current.options.length;
+    const at = highlight();
     const start = Math.min(
-      Math.max(0, question.optionIndex - USER_INPUT_OPTION_WINDOW + 1),
+      Math.max(0, at - USER_INPUT_OPTION_WINDOW + 1),
       Math.max(0, count - USER_INPUT_OPTION_WINDOW),
     );
     const total = pending.questions.length;
@@ -831,7 +987,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         .map((option, offset) => {
           const index = start + offset;
           const isSelected = selected.includes(option.label);
-          const highlighted = index === question.optionIndex;
+          const highlighted = index === at;
           const box = current.multiSelect
             ? isSelected
               ? "[x]"
@@ -856,6 +1012,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           };
         }),
       customAnswer: question.customAnswer,
+      comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
       headerLine: styled(
         chunk(`${current.header}  `, { fg: palette.accent }),
         total > 1
@@ -927,16 +1084,150 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     );
   };
 
+  /**
+   * The highlighted option, which Enter takes. Until the user moves, it is the
+   * one already picked, else the first; a request of several questions has none,
+   * so Enter alone never moves past a question with no answer.
+   */
+  const highlight = (): number => {
+    if (question.optionIndex !== null) return question.optionIndex;
+    const pending = activeQuestion();
+    const current = pending?.questions[question.questionIndex];
+    if (!pending || !current) return -1;
+    const picked = current.options.findIndex((option) =>
+      question.selections[current.id]?.includes(option.label),
+    );
+    if (picked >= 0) return picked;
+    return current.multiSelect || pending.questions.length === 1 ? 0 : -1;
+  };
+
+  /** What the panel shows for one question: what was typed for it, and no move made yet. */
+  const shownQuestion = (
+    pending: PendingUserInput | null,
+    index: number,
+    typed: QuestionState["typed"],
+  ) => {
+    const entry = pending?.questions[index];
+    return {
+      questionIndex: index,
+      optionIndex: null,
+      customAnswer: (entry && typed[entry.id]) ?? entry?.initialAnswer ?? "",
+    };
+  };
+
+  /** Keeps what the user did on the open question for when the thread is opened again. */
+  const holdAnswer = () => {
+    const { requestId, questionIndex, selections, typed, comments, threadId, asked } = question;
+    if (!requestId) return;
+    heldAnswers.set(requestId, { questionIndex, selections, typed, comments, threadId, asked });
+  };
+
+  /** Puts what the user wrote for a question nobody answered back in its thread's draft. */
+  const giveBack = (threadId: string, { asked, typed, comments }: HeldAnswer) => {
+    const text = asked
+      .flatMap((entry) => {
+        const written = typed[entry.id]?.trim();
+        return written && written !== entry.initialAnswer?.trim() ? [written] : [];
+      })
+      .join("\n\n");
+    const records = asked.flatMap((entry) => comments[entry.id] ?? []);
+    if (text || records.length > 0) options.giveBack?.(threadId, text, records);
+  };
+
+  /**
+   * Lets go of the held answers whose request is over, giving back those nobody
+   * answered. Only the shown thread says how its requests ended.
+   */
+  const settleHeld = () => {
+    if (!detail) return;
+    for (const [requestId, held] of heldAnswers) {
+      if (held.threadId !== detail.id) continue;
+      if (questions.some((pending) => pending.requestId === requestId)) continue;
+      const over = detail.activities.findLast(
+        (entry) =>
+          entry.kind === "user-input.resolved" &&
+          (entry.payload as { requestId?: string }).requestId === requestId,
+      );
+      const sending = answering.get(requestId);
+      // A send still out may yet deliver it; its failure settles again.
+      if (!over || sending === "sending") continue;
+      heldAnswers.delete(requestId);
+      answering.delete(requestId);
+      const status = (over.payload as { requestStatus?: string }).requestStatus;
+      if (sending !== "sent" && status && status !== "resolved") giveBack(detail.id, held);
+    }
+  };
+
+  /**
+   * The question's answer, or null while it has none: typed text, else the
+   * picks, and for the open single-choice question the highlighted option.
+   */
+  const answerOf = (entry: UserInputQuestion): string | string[] | null => {
+    const open = entry.id === activeQuestion()?.questions[question.questionIndex]?.id;
+    const typed = question.typed[entry.id];
+    const picked = question.selections[entry.id] ?? [];
+    // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
+    if (entry.initialAnswer !== undefined) {
+      const reached = open || picked.length > 0 || typed !== undefined;
+      return reached ? (typed ?? entry.initialAnswer) : null;
+    }
+    const custom = typed?.trim();
+    if (custom) return custom;
+    if (entry.multiSelect) return picked.length > 0 ? [...picked] : null;
+    return (open ? entry.options[highlight()]?.label : picked[0]) ?? null;
+  };
+
+  /** The question a comment made now belongs to: the one open in the composer. */
+  const commentedQuestion = () =>
+    question.deferred ? undefined : activeQuestion()?.questions[question.questionIndex];
+
+  const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
+    const current = commentedQuestion();
+    if (!current || record.kind !== "review-comment") return false;
+    const held = question.comments[current.id] ?? [];
+    setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
+    return true;
+  };
+
+  const removeAnswerContext = (): boolean => {
+    const current = commentedQuestion();
+    const held = current ? (question.comments[current.id] ?? []) : [];
+    if (!current || held.length === 0) return false;
+    setQuestion({ comments: { ...question.comments, [current.id]: held.slice(0, -1) } });
+    return true;
+  };
+
+  /** Each answer followed by its comments' links, and the records the links name. */
+  const withComments = (answers: Record<string, string | string[]>) => {
+    const records: ReviewComment[] = [];
+    const linked = { ...answers };
+    for (const [id, comments] of Object.entries(question.comments)) {
+      if (comments.length === 0) continue;
+      records.push(...comments);
+      const links = comments.map((record) => formatComposerContextReference(record)).join(" ");
+      const answer = linked[id];
+      linked[id] = Array.isArray(answer)
+        ? [...answer, links]
+        : [answer, links].filter(Boolean).join(" ");
+    }
+    return {
+      answers: linked,
+      context: records.length > 0 ? { version: 1 as const, records } : undefined,
+    };
+  };
+
   const moveOption = (delta: number) => {
     const current = activeQuestion()?.questions[question.questionIndex];
     const count = current?.options.length ?? 0;
     if (count === 0) return;
-    setQuestion({ optionIndex: (question.optionIndex + delta + count) % count });
+    const highlighted = highlight();
+    const from = highlighted < 0 && delta < 0 ? 0 : highlighted;
+    setQuestion({ optionIndex: (from + delta + count) % count });
   };
 
   const toggleOption = () => {
     const current = activeQuestion()?.questions[question.questionIndex];
-    const option = current?.options[question.optionIndex];
+    const option = current?.options[highlight()];
     if (!current || !option) return;
     const selected = question.selections[current.id] ?? [];
     const next = current.multiSelect
@@ -951,59 +1242,62 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const pending = activeQuestion();
     const current = pending?.questions[question.questionIndex];
     if (!detail || !pending || !current) return;
-    // A typed answer wins; otherwise single choice takes the highlighted option.
-    const custom = question.customAnswer.trim();
-    let selections = question.selections;
-    if (!current.multiSelect) {
-      // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
-      const answer =
-        current.initialAnswer !== undefined
-          ? question.customAnswer
-          : custom.length > 0
-            ? custom
-            : current.options[question.optionIndex]?.label;
-      if (answer !== undefined) selections = { ...selections, [current.id]: [answer] };
-    }
-    if ((selections[current.id]?.length ?? 0) === 0) {
+    const answer = answerOf(current);
+    if (answer === null) {
       store.setStatus("Pick an option or type an answer first.", "info");
       return;
     }
+    // Only picks are stored; typed text stays in `typed`, so erasing it leaves nothing.
+    // A text edit is marked as sent on.
+    const picks =
+      current.initialAnswer !== undefined
+        ? [""]
+        : !current.multiSelect && !question.typed[current.id]?.trim()
+          ? [answer as string]
+          : null;
+    const selections = picks
+      ? { ...question.selections, [current.id]: picks }
+      : question.selections;
     if (question.questionIndex < pending.questions.length - 1) {
       setQuestion({
         selections,
-        questionIndex: question.questionIndex + 1,
-        optionIndex: 0,
-        customAnswer: pending.questions[question.questionIndex + 1]?.initialAnswer ?? "",
+        ...shownQuestion(pending, question.questionIndex + 1, question.typed),
       });
       return;
     }
     // One was passed over (Tab): nothing is sent until it has an answer.
-    const skipped = pending.questions.findIndex(
-      (entry) => (selections[entry.id]?.length ?? 0) === 0,
-    );
+    question = { ...question, selections };
+    const skipped = pending.questions.findIndex((entry) => answerOf(entry) === null);
     if (skipped >= 0) {
-      setQuestion({ selections, questionIndex: skipped, optionIndex: 0, customAnswer: "" });
+      setQuestion({
+        selections,
+        ...shownQuestion(pending, skipped, question.typed),
+      });
       return;
     }
-    if (answering === pending.requestId) return;
+    if (answering.has(pending.requestId)) return;
     const requestId = pending.requestId;
-    answering = requestId;
-    question = { ...question, selections };
+    answering.set(requestId, "sending");
     store.setStatus("Sending answer…", "busy");
     const threadId = detail.id;
+    const { answers, context } = withComments(
+      Object.fromEntries(pending.questions.map((entry) => [entry.id, answerOf(entry)!])),
+    );
     // A model picked just before answering is saved first, so the answer runs on it.
     void (options.ownChangesSettled?.(threadId) ?? Promise.resolve())
       .then(() =>
         client.respondUserInput(
           threadId as never,
           requestId as never,
-          buildUserInputAnswers(pending.questions, selections),
+          answers,
+          ...(context ? [context] : []),
         ),
       )
       .then(
         () => {
-          draftedAnswers.delete(requestId);
-          if (question.requestId !== requestId) return;
+          answering.set(requestId, "sent");
+          // The request may have ended before the MC's reply to the send.
+          if (question.requestId !== requestId) return settleHeld();
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
           setQuestion({ deferred: true });
@@ -1013,8 +1307,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           else store.setStatus("Answer sent.", "success");
         },
         (error) => {
-          if (answering === requestId) answering = null;
-          if (question.requestId === requestId) {
+          answering.delete(requestId);
+          if (question.requestId !== requestId) settleHeld();
+          else {
+            setQuestion({ deferred: false });
             store.setStatus(`answer failed: ${errorText(error)}`, "error");
           }
         },
@@ -1406,17 +1702,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       // The error and Waiting come from the shell row, which changes without the thread.
       const facts = rowFacts();
       if (facts !== shownRow) {
-        shownRow = facts;
         publishTimeline();
       }
       return;
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
     detail = next.detail;
-    shownRow = rowFacts();
     page = next.threadPage;
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
+      cited = null;
       pendingOlder = null;
       approvalIndex = 0;
       if (diff.open) closeDiff();
@@ -1429,16 +1724,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
     const requestId = activeQuestion()?.requestId ?? null;
     if (requestId !== question.requestId) {
+      holdAnswer();
+      const held = (requestId ? heldAnswers.get(requestId) : undefined) ?? NO_QUESTION;
+      if (requestId) heldAnswers.delete(requestId);
       question = {
         ...NO_QUESTION,
         requestId,
-        customAnswer:
-          (requestId ? draftedAnswers.get(requestId) : undefined) ??
-          activeQuestion()?.questions[0]?.initialAnswer ??
-          "",
+        deferred: requestId !== null && answering.has(requestId),
+        selections: held.selections,
+        typed: held.typed,
+        comments: held.comments,
+        threadId: requestId === null ? null : (detail?.id ?? null),
+        asked: activeQuestion()?.questions ?? [],
+        ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
       };
-      answering = null;
     }
+    settleHeld();
     if (threadChanged) {
       for (const held of commandOutputs.values()) if (held.timer) clearTimeout(held.timer);
       commandOutputs.clear();
@@ -1447,6 +1748,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishTimeline();
     settleOlderPage();
     settleStart();
+    settleCitation();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -1504,23 +1806,34 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const delta = Number(field(payload, "delta") ?? 1);
         const to = question.questionIndex + (delta < 0 ? -1 : 1);
         if (to < 0 || to >= total) return true;
-        setQuestion({ questionIndex: to, optionIndex: 0, customAnswer: "" });
+        setQuestion(shownQuestion(activeQuestion(), to, question.typed));
         return true;
       }
-      case "userInput.toggle":
-        if (!activeQuestion()?.questions[question.questionIndex]?.multiSelect) return false;
+      case "userInput.toggle": {
+        const current = activeQuestion()?.questions[question.questionIndex];
+        // Once something is typed, Space is the answer field's own.
+        if (!current?.multiSelect || question.typed[current.id]?.trim()) return false;
         toggleOption();
         return true;
+      }
       case "userInput.answer.set": {
         const text = field(payload, "text");
-        question = { ...question, customAnswer: typeof text === "string" ? text : "" };
-        if (question.requestId) {
-          if (question.customAnswer === "") draftedAnswers.delete(question.requestId);
-          else draftedAnswers.set(question.requestId, question.customAnswer);
+        const customAnswer = typeof text === "string" ? text : "";
+        const current = activeQuestion()?.questions[question.questionIndex];
+        const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
+        let selections = question.selections;
+        // Typing an answer of one's own lets go of the picks, as on the desktop.
+        if (current && current.initialAnswer === undefined && customAnswer.trim()) {
+          const { [current.id]: _, ...others } = selections;
+          selections = others;
         }
+        question = { ...question, customAnswer, typed, selections };
         publishUserInput();
         return true;
       }
+      // The palette's "Remove last context chip", while the question holds one.
+      case "composer.context.remove":
+        return removeAnswerContext();
       case "userInput.submit":
         submitAnswer();
         return true;
@@ -1528,7 +1841,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (activeQuestion()) setQuestion({ deferred: true });
         return true;
       case "userInput.reopen":
-        if (!activeQuestion() || !question.deferred || answering === question.requestId) {
+        if (!activeQuestion() || !question.deferred || answering.has(question.requestId!)) {
           return false;
         }
         setQuestion({ deferred: false });
@@ -1545,6 +1858,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.tick":
         publishTimeline();
+        return true;
+      case "citation.follow": {
+        const citation = field(payload, "citation") as AssistantCitation | undefined;
+        if (citation) followCitation(citation);
+        return true;
+      }
+      case "citation.cancel":
+        following = null;
         return true;
       case "timeline.showOlder":
         showOlder();
@@ -1842,12 +2163,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await diagrams.settled();
       await codeColours.settled();
     },
+    addAnswerContext,
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred
         ? {
-            visibleOptions: Math.min(current.options.length, USER_INPUT_OPTION_WINDOW),
+            // The rows the panel asks for: its options and the comments under them.
+            visibleOptions:
+              Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) +
+              (question.comments[current.id]?.length ?? 0),
             primary: answerButton(),
+            ready: answerOf(current) !== null,
           }
         : null;
     },

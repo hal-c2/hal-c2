@@ -534,10 +534,11 @@ fn register_loads(steps: &mut Steps) {
         let server = dev_server(world)?;
         server.listen();
         server.hold();
+        let before = requests(world);
         panel(world)?.click(world, "browserReload")?;
         wait_for_engine(
             world,
-            |w| requests(w) > 0,
+            |w| requests(w) > before,
             |_| "the page to be asked for again".to_owned(),
         )
     });
@@ -545,8 +546,13 @@ fn register_loads(steps: &mut Steps) {
         "the failure is cleared while the new load runs",
         |world, _, _| {
             let brick = panel(world)?;
-            wait_for_engine(world, |w| failure(w, brick).is_empty(), |w| state(w, brick))?;
-            expect!(loading(world, brick), "{}", state(world, brick));
+            // The server holds the new load, so it cannot end by itself: a
+            // load the engine starts over reads idle for a moment between.
+            wait_for_engine(
+                world,
+                |w| failure(w, brick).is_empty() && loading(w, brick),
+                |w| state(w, brick),
+            )?;
             dev_server(world)?.release();
             wait_for_title(world, "Dev server")
         },

@@ -91,4 +91,65 @@ defmodule HalC2.Acp.OpenCodeTest do
     assert OpenCode.turn_message(server, "ses_a", nil) == "msg_1"
     assert OpenCode.turn_message(server, "ses_a", "msg_5") == nil
   end
+
+  describe "whether a program has a server" do
+    # A command no other test uses: what is known of one is kept for the MC.
+    defp command, do: ["/opencode-#{System.unique_integer([:positive])}", "acp"]
+    defp died, do: {:shutdown, {:exited, 1, "Unrecognized flag: --port"}}
+
+    test "is asked until its version says" do
+      command = command()
+      assert OpenCode.serves?(command) == nil
+
+      assert {asked, env, %{url: url, password: password}} =
+               OpenCode.serve(command, [{"KEEP", "1"}])
+
+      assert ["--port", port, "--hostname", "127.0.0.1"] = asked -- command
+      assert url == "http://127.0.0.1:#{port}"
+      assert {"OPENCODE_SERVER_PASSWORD", password} in env and {"KEEP", "1"} in env
+
+      # Told the command as it was started, flags and all, it is the same program.
+      assert OpenCode.learn(asked, "2.0.0") == false
+      assert OpenCode.serves?(command) == false
+      assert OpenCode.serve(command, [{"KEEP", "1"}]) == {command, [{"KEEP", "1"}], nil}
+
+      assert OpenCode.learn(command, "1.14.19") == true
+      assert {_, _, %{url: _}} = OpenCode.serve(command, [])
+    end
+
+    test "is not told by a version that is no release's" do
+      command = command()
+
+      for version <- [nil, "", "local", "0.0.0-dev", "0.0.0-main-202612010000"],
+          do: assert(OpenCode.learn(command, version) == nil)
+
+      assert OpenCode.serves?(command) == nil
+      assert OpenCode.learn(command, "v2.4.5-beta.1") == false
+      assert OpenCode.learn(command, "0.0.0-dev") == nil
+      assert OpenCode.serves?(command) == false
+    end
+
+    test "is told by its death when it was asked, once" do
+      command = command()
+      OpenCode.serve(command, [])
+      refute OpenCode.refused?({:timeout, "initialize"})
+      assert OpenCode.serves?(command) == nil
+
+      OpenCode.serve(command, [])
+      assert OpenCode.refused?(died())
+      assert OpenCode.serves?(command) == false
+
+      # Started without one, it died of something else.
+      OpenCode.serve(command, [])
+      refute OpenCode.refused?(died())
+      refute OpenCode.refused?(died())
+    end
+
+    test "is kept for each program apart" do
+      {one, two} = {command(), command()}
+      OpenCode.learn(one, "2.4.5")
+      assert OpenCode.serves?(two) == nil
+      assert {_, _, %{url: _}} = OpenCode.serve(two, [])
+    end
+  end
 end

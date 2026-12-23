@@ -3043,6 +3043,94 @@ Item {
             compare(plugin.opened, ["local/ask"]);
         }
 
+        function test_a_person_in_a_small_office_is_still_large_enough_to_press() {
+            plugin.publish([person("t", "Fix the parser", "working", "testing")]);
+            tryVerify(() => page.settled);
+            // The smallest scale of whole device pixels that is full size.
+            const ratio = page.game.devicePixelRatio;
+            const full = Math.ceil(ratio) / ratio;
+            page.game.zoom = full / page.game.fitScale;
+            tryVerify(() => Math.abs(page.game.pixelScale - full) < 0.001, 5000, "the office is drawn at full size");
+            const hit = find("officePerson:t");
+            const onScreen = hit.mapToItem(loader, 0, 0, hit.width, hit.height);
+            verify(onScreen.width >= 23.99 && onScreen.height >= 23.99, onScreen.width + " by " + onScreen.height);
+        }
+
+        function test_a_person_in_an_office_drawn_small_keeps_clear_of_its_neighbours() {
+            plugin.publish([person("t", "Fix the parser", "working", "testing")]);
+            tryVerify(() => page.settled);
+            loader.height = 200;
+            tryVerify(() => page.game.pixelScale < 0.9, 1000, "the whole office is drawn below full size");
+            const hit = find("officePerson:t");
+            // 24 of the office's own pixels, not 24 on screen, which would
+            // reach over the empty floor around the person.
+            compare(hit.width, 24);
+            compare(hit.height, 24);
+        }
+
+        // Two people a tile apart, whose targets reach over each other, in an
+        // office `height` pixels tall.
+        function sideBySide(height) {
+            plugin.publish([person("a", "Fix the parser", "working", "testing"), person("b", "Write the docs", "working", "typing")]);
+            tryVerify(() => page.settled);
+            const [left, row] = openFloor(2);
+            standAt(actor("a"), left, row);
+            standAt(actor("b"), left + 1, row);
+            loader.height = height;
+            tryVerify(() => page.game.pixelScale < 1.5, 1000, "the office is drawn small");
+            waitForRendering(loader.item);
+            const a = find("officePerson:a"), b = find("officePerson:b");
+            verify(a.mapToItem(b, a.width, 0).x > 2, "their targets overlap");
+        }
+
+        // Where `who`'s body is on its own target, `dx` of the office's
+        // pixels right of its middle.
+        function pressBody(who, dx) {
+            const hit = find("officePerson:" + who);
+            mouseClick(hit, hit.width / 2 + dx, hit.height - 10);
+        }
+
+        function test_a_press_opens_the_person_it_is_on_not_a_neighbour_data() {
+            return [
+                { tag: "in a small office", height: 320 },
+                { tag: "drawn below full size", height: 200 }
+            ];
+        }
+
+        function test_a_press_opens_the_person_it_is_on_not_a_neighbour(row) {
+            sideBySide(row.height);
+            for (const who of ["a", "b"]) {
+                for (const dx of [-5, 0, 5]) {
+                    plugin.opened = [];
+                    pressBody(who, dx);
+                    compare(plugin.opened, ["local/" + who], who + " pressed " + dx + " from its middle");
+                }
+            }
+        }
+
+        function test_the_card_names_the_person_the_pointer_is_on_not_a_neighbour() {
+            sideBySide(200);
+            for (const who of ["a", "b", "a"]) {
+                for (const dx of [-5, 5]) {
+                    const hit = find("officePerson:" + who);
+                    mouseMove(hit, hit.width / 2 + dx, hit.height - 10);
+                    tryCompare(page, "hovered", who);
+                }
+            }
+            compare(find("officeCardTitle").text, "Fix the parser");
+            mouseMove(loader.item, 1, 1);
+            tryCompare(page, "hovered", "");
+        }
+
+        function test_a_person_who_leaves_under_the_pointer_is_not_named() {
+            sideBySide(200);
+            const hit = find("officePerson:a");
+            mouseMove(hit, hit.width / 2, hit.height - 10);
+            tryCompare(page, "hovered", "a");
+            page.environment = "";
+            compare([page.hovered, page.pointed, page.pointer], ["", "", ""]);
+        }
+
         function test_hovering_a_person_names_it_and_what_it_does() {
             plugin.publish([person("t", "Fix the parser", "working", "testing")]);
             runUntil(() => arrived(actor("t")));

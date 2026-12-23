@@ -794,3 +794,26 @@ describe("waitsOnBackground", () => {
     ).not.toHaveProperty("waitingOnBackground");
   });
 });
+
+describe("a question's activity", () => {
+  it("says how its request ended, whatever its item's status", () => {
+    const base = projection();
+    const item = {
+      ...base.turnItems[0]!,
+      id: TurnItemId.make("item-question"),
+      type: "user_input_request",
+      requestId: "request-1",
+      questions: [],
+      status: "completed",
+    };
+    const detail = presentTuiThread({
+      ...base,
+      runtimeRequests: [{ id: "request-1", status: "cancelled" }],
+      turnItems: [item],
+      visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item }],
+    } as never);
+    expect(detail.activities.map((entry) => [entry.kind, entry.payload])).toEqual([
+      ["user-input.resolved", expect.objectContaining({ requestStatus: "cancelled" })],
+    ]);
+  });
+});

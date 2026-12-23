@@ -1,6 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
-import { citationOf, formatAssistantCitationLink, renderedReply, replyParts } from "./citation.ts";
+import {
+  citationOf,
+  formatAssistantCitationLink,
+  renderedReply,
+  replyParts,
+  locateCitation,
+  splitCitations,
+} from "./citation.ts";
+import { highlightLines, markdownLines } from "./host/styledText.ts";
+import { THEME } from "./theme.ts";
 
 describe("replyParts", () => {
   it("splits paragraphs and sentences, with their offsets in the reply", () => {
@@ -52,5 +61,58 @@ describe("a quote of a Markdown reply", () => {
     expect(citation.suffix).toBe("\n- second item");
     // The Markdown puts the same words elsewhere: offsets taken from it would miss.
     expect(markdown.slice(citation.start, citation.end)).not.toBe(citation.text);
+  });
+});
+
+describe("a sent message's quotes", () => {
+  const link =
+    "[Assistant quote](hal-c2-citation://v1/env/t1/m1?text=slow+query&start=0&end=10&prefix=&suffix=&comment=Why%3F)";
+
+  it("are taken out of the words, leaving a mark where one sat in a sentence", () => {
+    const { words, citations } = splitCitations(`Look at ${link} again.\n\n${link}`);
+    expect(words).toBe("Look at ❝ again.");
+    expect(citations.map((entry) => [entry.text, entry.comment])).toEqual([
+      ["slow query", "Why?"],
+      ["slow query", "Why?"],
+    ]);
+  });
+
+  it("are found in a reply only where the place is certain", () => {
+    const [citation] = splitCitations(link).citations;
+    expect(locateCitation("A slow\n  query here.", citation!)).toEqual({
+      needle: "slowquery",
+      nth: 0,
+    });
+    expect(locateCitation("A quick one.", citation!)).toBeNull();
+    expect(locateCitation("slow query, slow query", citation!)).toBeNull();
+    expect(
+      locateCitation("slow query, slow query", { ...citation!, prefix: "slow query, " } as never),
+    ).toEqual({ needle: "slowquery", nth: 1 });
+  });
+
+  it("are found across list items and table cells, whose markers another client leaves out", () => {
+    const markdown =
+      "- first item\n- second item\n\n1. one\n2. two\n\n- [x] done\n- [ ] open\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+    const [citation] = splitCitations(link).citations;
+    const drawn = markdownLines(markdown, THEME, 40);
+    const marked = (text: string) => {
+      const place = locateCitation(renderedReply(markdown), { ...citation!, text });
+      const found = place && highlightLines(drawn, place.needle, place.nth, THEME.selectedBg);
+      return found?.lines
+        .map((line) =>
+          line.chunks
+            .filter((part) => part.bg === THEME.selectedBg)
+            .map((part) => part.text)
+            .join(""),
+        )
+        .join(" ")
+        .replace(/[\s\u2500-\u257f]+/g, " ")
+        .trim();
+    };
+    expect(marked("first item\nsecond item")).toBe("first item - second item");
+    expect(marked("one\ntwo")).toBe("one 2. two");
+    expect(marked("done\nopen")).toBe("done - [ ] open");
+    expect(marked("a\nb\n1\n2")).toBe("a b 1 2");
+    expect(marked("first item\none")).toBeUndefined();
   });
 });

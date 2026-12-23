@@ -45,6 +45,8 @@ export interface World extends StepContext {
   columns?: number;
   rows?: number;
   fake?: ReturnType<typeof fakeClient>;
+  /** A client of a real MC (`realMc.ts`), used instead of the fake. */
+  hostClient?: HostOptions["client"];
   host?: Host;
   app?: QmlTestApp;
   /** What the host logged (unknown actions). */
@@ -116,7 +118,7 @@ export async function boot(
     workingSection: memoryWorkingSection(true),
     ...ctx.hostOptions,
     features: { downloadsDir, ...ctx.hostOptions?.features },
-    client: fake.client,
+    client: ctx.hostClient ?? fake.client,
     size: { columns, rows },
     log: (message) => logs.push(message),
     onQuit: () => {

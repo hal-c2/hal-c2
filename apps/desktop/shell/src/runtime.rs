@@ -1,15 +1,17 @@
 //! `Runtime` in `HalC2.Shell`, desktop-qt's ShellRuntime: which shell a
-//! window shows, the user's `<config>/shell.ljos` or `<config>/shell.qml`
-//! or the built-in one, and why the user's is not shown.
+//! window shows, the user's `<config>/shell.ljos` or `<config>/shell.qml`,
+//! the built-in one or one shipped with the app ([`Layout`]), and why the
+//! user's is not shown.
 //!
 //! Each window's root is `Main` (qml/Main.ljos), a `ShellLoader` of Ljós
-//! whose source is the user's shell, as this module names it, and whose
-//! fallback is the built-in shell. The loader shows the shell's `Window` as
-//! the window, and the application's user QML (`App::user_qml`,
-//! src/main.rs) applies a save of the user's files to it with its state
-//! kept. This module follows each window's loader: the `Window` it shows
-//! is the window the controllers know (`controller::attach_root`), and
-//! `usingUserShell` and `lastError` say what it shows and why.
+//! whose source is the layout chosen ([`set_layout`]), the user's shell
+//! unless another is, and whose fallback is the built-in shell. The loader
+//! shows the shell's `Window` as the window, and the application's user QML
+//! (`App::user_qml`, src/main.rs) applies a save of the user's files to it
+//! with its state kept. This module follows each window's loader: the
+//! `Window` it shows is the window the controllers know
+//! (`controller::attach_root`), and `usingUserShell` and `lastError` say
+//! what it shows and why.
 //!
 //! A loader is made once per window, in that window's scope
 //! ([`Bridge::in_scope`]), and every shell it makes after that is made in
@@ -52,6 +54,21 @@ pub fn user_shell_name(config_dir: &Path) -> &'static str {
         .copied()
         .find(|name| config_dir.join(name).is_file())
         .unwrap_or(USER_SHELLS[1])
+}
+
+/// The layout every window shows. Which one is the user's to say
+/// (`controllers::shell_layouts`); without a word it is their own file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// The user's shell in the config dir ([`user_shell`]); the built-in one
+    /// stands in for it while there is none or it does not load.
+    #[default]
+    Yours,
+    /// The built-in shell, whatever the config dir holds.
+    BuiltIn,
+    /// One the app ships, by its address beside Main.ljos
+    /// (`minimal/shell.qml`, from `apps/desktop/examples`).
+    Shipped(&'static str),
 }
 
 /// `ShellLoader.status`: the source's shell is shown.
@@ -115,6 +132,9 @@ struct Shown {
     going: Option<ObjectId>,
 }
 
+/// What [`on_shown`] calls.
+type ShownHook = Rc<dyn Fn(&Engine)>;
+
 #[derive(Default)]
 struct RuntimeState {
     /// The config dir, the user's shell's, when there is one.
@@ -123,6 +143,11 @@ struct RuntimeState {
     shown: RefCell<Vec<Shown>>,
     /// The loader the host shows while the app runs ([`open`]).
     view: Cell<Option<ObjectId>>,
+    layout: Cell<Layout>,
+    /// While the loaders are given another layout: what they say on the way
+    /// is not yet news ([`on_shown`]).
+    choosing: Cell<bool>,
+    shown_hooks: RefCell<Vec<ShownHook>>,
 }
 
 impl RuntimeState {
@@ -151,14 +176,111 @@ pub fn install(engine: &Engine, config_dir: Option<&Path>) {
     name_user_shell(engine);
 }
 
-/// The name the loaders give the user's shell now: `shell.qml`, as
-/// Main.ljos has it, when there is no config dir.
-fn user_shell_source(engine: &Engine) -> &'static str {
+/// The source of the loaders now. The user's shell is `shell.qml`, as
+/// Main.ljos has it, when there is no config dir; the built-in one is none,
+/// which the loader shows its fallback for.
+fn source(engine: &Engine) -> &'static str {
+    let state = RuntimeState::of(engine);
+    match state.layout.get() {
+        Layout::Yours => state
+            .config_dir
+            .borrow()
+            .as_deref()
+            .map_or(USER_SHELLS[1], user_shell_name),
+        Layout::BuiltIn => "",
+        Layout::Shipped(source) => source,
+    }
+}
+
+/// The source `loader` has.
+fn source_of(engine: &Engine, loader: ObjectId) -> String {
+    match engine.read_by_name(loader, "source") {
+        Value::Url(url) => url.as_str().to_owned(),
+        other => engine.to_js_string(&other).to_string(),
+    }
+}
+
+fn set_source(engine: &Engine, loader: ObjectId, source: &str) {
+    let _ = engine.write_by_name(loader, "source", Value::Url(Atom::from(source)));
+}
+
+/// Gives `loader` the layout chosen, unless it has it already, by its name
+/// or by its address ([`reload`]).
+fn point(engine: &Engine, loader: ObjectId) {
+    let name = source(engine);
+    let now = source_of(engine, loader);
+    if now == name || (!name.is_empty() && now == engine.resolve_url(loader, name)) {
+        return;
+    }
+    set_source(engine, loader, name);
+}
+
+/// The layout the windows are given.
+pub fn layout(engine: &Engine) -> Layout {
+    RuntimeState::of(engine).layout.get()
+}
+
+/// Shows `layout` in every window, and in those opened from now on. The
+/// shell a loader makes dispatches as it is made, so no controller may be
+/// running. [`layout_failure`] then says whether it loaded.
+pub fn set_layout(engine: &Engine, layout: Layout) {
+    let state = RuntimeState::of(engine);
+    state.layout.set(layout);
+    let choosing = state.choosing.replace(true);
+    for loader in loaders(engine) {
+        // What a shell does as it is made may choose again: each loader is
+        // given the layout that is chosen by then.
+        if engine.is_alive(loader) {
+            point(engine, loader);
+        }
+    }
+    state.choosing.set(choosing);
+    sync(engine);
+}
+
+/// Why the layout chosen is not the one shown: it did not load, or went
+/// wrong since, and the built-in one stands in for it. None before a window
+/// is open, and for a user with no shell of their own.
+pub fn layout_failure(engine: &Engine) -> Option<String> {
+    let loader = *loaders(engine).first()?;
+    let expected = match layout(engine) {
+        Layout::Yours => user_shell_exists(engine),
+        Layout::BuiltIn => false,
+        Layout::Shipped(_) => true,
+    };
+    if !expected || !engine.is_alive(loader) || is_ready(engine, loader) {
+        return None;
+    }
+    Some(loader_error(engine, loader)).filter(|why| !why.is_empty())
+}
+
+/// Why the last save of the user's files was refused, for a user with a shell
+/// of their own: their layout is then an earlier version, not the file they
+/// have. None once a save applies. A plugin's fault is not of a save: it is
+/// named by its address, and the user's files by their path in the config dir.
+pub fn refused_save(engine: &Engine) -> Option<String> {
+    let fault = engine.last_reload_error()?;
+    let dir = RuntimeState::of(engine).config_dir.borrow().clone()?;
+    (user_shell(&dir).is_some() && dir.join(&fault.file).exists()).then(|| fault.to_string())
+}
+
+/// Calls `f` after the first window's shell, or what it says of itself,
+/// changed: another one loaded, one failed, the user's file came or went.
+pub fn on_shown(engine: &Engine, f: impl Fn(&Engine) + 'static) {
     RuntimeState::of(engine)
-        .config_dir
+        .shown_hooks
+        .borrow_mut()
+        .push(Rc::new(f));
+}
+
+/// The open windows' loaders, the first window's first.
+fn loaders(engine: &Engine) -> Vec<ObjectId> {
+    RuntimeState::of(engine)
+        .shown
         .borrow()
-        .as_deref()
-        .map_or(USER_SHELLS[1], user_shell_name)
+        .iter()
+        .map(|s| s.loader)
+        .collect()
 }
 
 /// `userShellPath`: the user's shell as it is named now.
@@ -294,36 +416,33 @@ pub fn window_closed(engine: &Engine, id: &str) {
     }
 }
 
-/// Makes the user's shell again, or the built-in one when the user's does
-/// not load: `Runtime.reload()`, as ShellRuntime's. Every window's loader
-/// looks at its source anew.
+/// Makes the layout chosen again, or the built-in one when it does not
+/// load: `Runtime.reload()`, as ShellRuntime's. Every window's loader looks
+/// at its source anew. The built-in layout has none to look at.
 pub fn reload(engine: &Engine) {
-    let loaders: Vec<ObjectId> = RuntimeState::of(engine)
-        .shown
-        .borrow()
-        .iter()
-        .map(|s| s.loader)
-        .collect();
-    for loader in loaders {
+    let state = RuntimeState::of(engine);
+    // Told once, below, when every window has its shell again.
+    let choosing = state.choosing.replace(true);
+    for loader in loaders(engine) {
         // A ShellLoader loads again only when its source changes, and an
         // empty source would make the built-in shell first. So the source
         // goes between two spellings of the same file, the name and its
         // address, and the user's shell is made once (the built-in one only
         // when it fails). A shell named otherwise since (a `shell.ljos`
         // written beside a `shell.qml`) is a new source either way.
-        let name = user_shell_source(engine);
-        let address = engine.resolve_url(loader, name);
-        let now = match engine.read_by_name(loader, "source") {
-            Value::Url(url) => url.as_str().to_owned(),
-            other => engine.to_js_string(&other).to_string(),
-        };
-        let next = if now == name {
-            address
+        let name = source(engine);
+        if name.is_empty() {
+            continue;
+        }
+        if source_of(engine, loader) == name {
+            set_source(engine, loader, &engine.resolve_url(loader, name));
         } else {
-            name.to_owned()
-        };
-        let _ = engine.write_by_name(loader, "source", Value::Url(Atom::from(next.as_str())));
+            set_source(engine, loader, name);
+        }
     }
+    state.choosing.set(choosing);
+    // The user's file may have come or gone with no loader the wiser.
+    sync(engine);
 }
 
 /// After the app applied a save of the user's files (or failed to): a
@@ -365,9 +484,9 @@ pub fn user_shell_failed(engine: &Engine) -> Option<String> {
 
 /// The loader for the window of `bridge`, made in its scope so that it,
 /// and every shell it makes, reads the window's own singletons. Its source
-/// is the user's shell as it is named now, not Main.ljos's `shell.qml`.
+/// is the layout chosen, not Main.ljos's `shell.qml`.
 fn make_loader(engine: &Engine, bridge: Bridge) -> Result<ObjectId, String> {
-    let source = Value::Url(Atom::from(user_shell_source(engine)));
+    let source = Value::Url(Atom::from(source(engine)));
     bridge
         .in_scope(engine, || {
             engine.create_from_url(MAIN, None, vec![("source".to_owned(), source)])
@@ -375,7 +494,8 @@ fn make_loader(engine: &Engine, bridge: Bridge) -> Result<ObjectId, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Window `id`'s loader `new` goes on for `old`.
+/// Window `id`'s loader `new` goes on for `old`. It is made as the first was,
+/// so another layout chosen since is given to it before anything follows it.
 fn replaced(engine: &Engine, id: &str, old: ObjectId, new: ObjectId) {
     {
         let state = RuntimeState::of(engine);
@@ -388,6 +508,7 @@ fn replaced(engine: &Engine, id: &str, old: ObjectId, new: ObjectId) {
         };
         entry.loader = new;
     }
+    point(engine, new);
     follow(engine, new);
 }
 
@@ -452,7 +573,9 @@ fn shown(engine: &Engine, loader: ObjectId) {
 
 /// `usingUserShell` and `lastError` from the first window's loader and
 /// the last reload: a save that did not apply says why, then a user's
-/// shell that does not load does. A user with no shell is no error.
+/// shell that does not load does. A user with no shell is no error, and a
+/// shipped layout that fails is told of where it was chosen
+/// ([`layout_failure`]), not as the user's.
 fn sync(engine: &Engine) {
     let Some(loader) = RuntimeState::of(engine)
         .shown
@@ -465,19 +588,33 @@ fn sync(engine: &Engine) {
     if !engine.is_alive(loader) {
         return;
     }
-    let using = engine.read_by_name(loader, "status").to_number() as i32 == READY;
+    let yours = layout(engine) == Layout::Yours;
+    let using = yours && is_ready(engine, loader);
     let error = match engine.last_reload_error() {
         Some(fault) => fault.to_string(),
-        None if user_shell_exists(engine) => loader_error(engine, loader),
+        None if yours && user_shell_exists(engine) => loader_error(engine, loader),
         None => String::new(),
     };
     name_user_shell(engine);
     let cx = Cx::new(engine, runtime(engine));
     let _ = cx.set(ShellRuntime::USING_USER_SHELL, using);
     let _ = cx.set(ShellRuntime::LAST_ERROR, Atom::from(error.as_str()));
+    let state = RuntimeState::of(engine);
+    if state.choosing.get() {
+        return;
+    }
+    let hooks = state.shown_hooks.borrow().clone();
+    for hook in hooks {
+        hook(engine);
+    }
 }
 
-fn user_shell_exists(engine: &Engine) -> bool {
+fn is_ready(engine: &Engine, loader: ObjectId) -> bool {
+    engine.read_by_name(loader, "status").to_number() as i32 == READY
+}
+
+/// Whether the config dir has a shell of the user's own.
+pub fn user_shell_exists(engine: &Engine) -> bool {
     RuntimeState::of(engine)
         .config_dir
         .borrow()

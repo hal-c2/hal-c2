@@ -4,6 +4,7 @@
 #   plugins/maintenance/mc/maintenance.ex (starting runs, the prompt's rules, publishing, scheduling)
 #   plugins/maintenance/mc/run_due_node.ex (the maintenance.runDue flow step)
 #   plugins/maintenance/mc/report.ex (report shape, redaction, the pull request body)
+#   plugins/maintenance/mc/after_report.ex (what happened to the branch since its report)
 #   plugins/maintenance/mc/runs.ex (how a run moves)
 #   plugins/maintenance/mc/schedule.ex (when a scheduled run is due and trigger.schedule mapping)
 #   plugins/maintenance/skill/SKILL.md (the maintain skill its agents follow)
@@ -282,6 +283,45 @@ Feature: Repository maintenance
       When the user opens its pull request
       Then its branch is pushed to "acme/api"
       And the run is published with the pull request's address
+
+    @mc
+    Scenario: The pull request names a commit made after its report
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has an uncommitted change to "package.json"
+      And the user opens its pull request
+      And its agent commits what is uncommitted
+      When the user opens its pull request
+      Then the run is published with the pull request's address
+      And its description says only "chore(deps): keep what was left" came after the report and its checks
+
+    @mc
+    Scenario: A report made again covers the commits before it
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has an uncommitted change to "package.json"
+      And the user opens its pull request
+      And its agent commits what is uncommitted
+      And its agent reports the commit, a deferred major bump and a passing gate
+      When the user opens its pull request
+      Then the run is published with the pull request's address
+      And its description is the report and nothing else
+
+    @mc
+    Scenario: The pull request says its branch was rewritten after the report
+      Given a maintenance run on "acme/api" waiting with a commit
+      And the commit its agent reported is amended
+      When the user opens its pull request
+      Then the run is published with the pull request's address
+      And its description says its branch was rewritten after the report, naming no commit
+
+    @mc
+    Scenario: A commit that lands while the pull request opens is not pushed unnamed
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has an uncommitted change to "package.json"
+      And its agent commits what is uncommitted
+      And another commit lands on its branch once its description is made
+      When the user opens its pull request
+      Then the run is published with the pull request's address
+      And its description says only "chore(deps): keep what was left" came after the report and its checks
 
     @mc
     Scenario: An agent that reports over uncommitted work commits and reports again

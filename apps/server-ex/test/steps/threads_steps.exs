@@ -4926,6 +4926,9 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # What the records that cannot be read hold in these scenarios: nothing may repeat it.
+  @t3_private "my-secret"
+
   step "a T3 Code install on this machine holds the threads {string} and {string}",
        %{args: [a, b]} = context do
     home = Path.join(context.mc.home, "t3")
@@ -5238,35 +5241,23 @@ defmodule HalC2.Steps.Threads do
     # busy disk.
     :ok = Exqlite.Sqlite3.execute(db, "BEGIN")
 
-    # The last one's time cannot be read, which stops the import there; a payload that
-    # cannot be read would be left out instead (`HalC2.Import.V2`).
     for k <- 1..n do
-      at = if k == n, do: "not a time", else: "2026-09-01T12:00:00.000Z"
-      :ok = Exqlite.Sqlite3.bind(stmt, [id, JSON.encode!(t3_more_message(id, k)), at])
+      payload = JSON.encode!(t3_more_message(id, k))
+      :ok = Exqlite.Sqlite3.bind(stmt, [id, payload, "2026-09-01T12:00:00.000Z"])
       :done = Exqlite.Sqlite3.step(db, stmt)
     end
 
     :ok = Exqlite.Sqlite3.execute(db, "COMMIT")
     :ok = Exqlite.Sqlite3.release(db, stmt)
     :ok = Exqlite.Sqlite3.close(db)
+    World.break_log(log, id)
     Map.put(context, :t3_more, n)
   end
 
   step "the last message of {string} in that install can be read again",
-       %{args: [title]} = context do
+       %{args: [_title]} = context do
     {log, _} = context.v2_log
-    {:ok, db} = Exqlite.Sqlite3.open(log)
-
-    {:ok, stmt} =
-      Exqlite.Sqlite3.prepare(
-        db,
-        "UPDATE orchestration_events SET occurred_at = '2026-09-01T12:00:00.000Z' WHERE stream_id = ?1 AND sequence = (SELECT MAX(sequence) FROM orchestration_events)"
-      )
-
-    :ok = Exqlite.Sqlite3.bind(stmt, [context.t3.ids[title]])
-    :done = Exqlite.Sqlite3.step(db, stmt)
-    :ok = Exqlite.Sqlite3.release(db, stmt)
-    :ok = Exqlite.Sqlite3.close(db)
+    World.mend_log(log)
     context
   end
 
@@ -5307,18 +5298,114 @@ defmodule HalC2.Steps.Threads do
   step "the more messages of {string} are gone from that install",
        %{args: [title]} = context do
     {log, _} = context.v2_log
-    {:ok, db} = Exqlite.Sqlite3.open(log)
+    World.mend_log(log)
 
-    {:ok, stmt} =
-      Exqlite.Sqlite3.prepare(db, """
-      DELETE FROM orchestration_events
-      WHERE stream_id = ?1 AND occurred_at IN ('2026-09-01T12:00:00.000Z', 'not a time')
-      """)
+    t3_change(context, """
+    DELETE FROM orchestration_events
+    WHERE stream_id = '#{context.t3.ids[title]}' AND occurred_at = '2026-09-01T12:00:00.000Z'
+    """)
+  end
 
-    :ok = Exqlite.Sqlite3.bind(stmt, [context.t3.ids[title]])
-    :done = Exqlite.Sqlite3.step(db, stmt)
-    :ok = Exqlite.Sqlite3.release(db, stmt)
-    :ok = Exqlite.Sqlite3.close(db)
+  step "{string} holds a message and its agent session in that install whose times cannot be read",
+       %{args: [title]} = context do
+    t3_change(context, """
+    UPDATE orchestration_events SET occurred_at = 'not a time'
+    WHERE stream_id = '#{context.t3.ids[title]}'
+      AND json_extract(payload_json, '$.id') IN ('#{context.t3.ids[title]}-m2', 'pt-t3')
+    """)
+  end
+
+  # From before an earlier install moved the thread to version 2, with the details that
+  # move left out.
+  step "{string} holds a snooze and a pin from before it was migrated, the snooze unreadable",
+       %{args: [title]} = context do
+    id = context.t3.ids[title]
+    pin = JSON.encode!(%{"threadId" => id, "pinnedAt" => "2026-09-01T09:00:00.000Z"})
+
+    t3_change(context, """
+    INSERT INTO orchestration_events (sequence, aggregate_kind, stream_id, event_type,
+      payload_json, occurred_at, application_event_version)
+    VALUES
+      (-2, 'thread', '#{id}', 'thread.created', '{"threadId":"#{id}","title":"Old"}',
+        '2026-09-01T09:00:00.000Z', 1),
+      (-1, 'thread', '#{id}', 'thread.snoozed', '{"snoozedUntil":"#{@t3_private}',
+        '2026-09-01T09:00:00.000Z', 1),
+      (0, 'thread', '#{id}', 'thread.pinned', '#{pin}', '2026-09-01T09:00:00.000Z', 1);
+    """)
+  end
+
+  step "{string} holds {int} records in that install that cannot be read, and its subagent's thread {int}",
+       %{args: [title, own, subagents]} = context do
+    rows =
+      for {id, count} <- [{context.t3.ids[title], own}, {context.t3.sub, subagents}],
+          n <- 1..count do
+        ~s|('thread', '#{id}', 'message.sent', '{"text":"#{@t3_private} #{n}', | <>
+          "'2026-09-01T11:00:09.000Z', 2)"
+      end
+
+    t3_change(context, """
+    INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json,
+      occurred_at, application_event_version)
+    VALUES #{Enum.join(rows, ", ")};
+    """)
+  end
+
+  step "the user is told {string} kept those two records without their times",
+       %{args: [title]} = context do
+    assert ["Alpha: kept 2 records whose time could not be read." | records] =
+             t3_told(context, title)
+
+    assert [
+             "  event 3 (message.sent): its time cannot be read",
+             "  event 4 (provider-thread.updated): its time cannot be read"
+           ] = records
+
+    context
+  end
+
+  step "the user is told once that the snooze of {string} was left out",
+       %{args: [title]} = context do
+    assert [
+             "Alpha: left out 1 record that could not be read.",
+             "  event -1 (thread.snoozed): its payload is not JSON (" <> _
+           ] = t3_told(context, title)
+
+    context
+  end
+
+  step "{string} is pinned as it was before", %{args: [title]} = context do
+    assert World.thread(context, title)["pinnedAt"] == "2026-09-01T09:00:00.000Z"
+    context
+  end
+
+  # Counted whole and cut at twenty, over the thread and its subagent's.
+  step "the user is told {string} lacks {int} records, the first {int} of them named",
+       %{args: [title, count, named]} = context do
+    assert [heading | lines] = t3_told(context, title)
+    assert heading == "#{title}: left out #{count} records that could not be read."
+    {records, [more]} = Enum.split(lines, named)
+    assert length(records) == named
+    assert more == "  and #{count - named} more"
+
+    for {line, n} <- Enum.with_index(records, 10),
+        do: assert(line =~ ~r/^  event #{n} \(message\.sent\): its payload is not JSON \(/)
+
+    context
+  end
+
+  step "the user is told {string} lacks {int} records, {int} of them its subagent's",
+       %{args: [title, count, subagents]} = context do
+    assert [heading | records] = t3_told(context, title)
+    assert heading == "#{title}: left out #{count} records that could not be read."
+    assert length(records) == count
+    {own, sub} = Enum.split(records, count - subagents)
+    assert Enum.all?(own, &String.starts_with?(&1, "  event "))
+    assert Enum.all?(sub, &String.starts_with?(&1, "  Look into the cart, event "))
+    context
+  end
+
+  step "nothing those records held is shown", context do
+    refute inspect(context.t3_answer, limit: :infinity, printable_limit: :infinity) =~ @t3_private
     context
   end
 
@@ -5405,6 +5492,22 @@ defmodule HalC2.Steps.Threads do
     assert {:ok, %{"imported" => [^id], "failed" => []}} = Task.await(task, 30_000)
 
     t3_whole(context, title)
+  end
+
+  # Changes the install's log, as damage or an earlier version would have left it.
+  defp t3_change(context, sql) do
+    {log, _} = context.v2_log
+    {:ok, db} = Exqlite.Sqlite3.open(log)
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+    context
+  end
+
+  # What the picker prints of the records of `title` that could not be read.
+  defp t3_told(context, title) do
+    id = context.t3.ids[title]
+    assert {:ok, %{"imported" => [^id], "failed" => []} = answer} = context.t3_answer
+    HalC2.Import.Picker.unreadable(%{"id" => id, "title" => title}, answer)
   end
 
   defp t3_failure(context, title) do
