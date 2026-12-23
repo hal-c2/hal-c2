@@ -110,8 +110,11 @@ defmodule HalC2.Steps.Connections.Pairing do
         _ -> []
       end
 
+    said = Path.join(root, "said")
+
     {out, status} =
       run(wrapper, [command | args], [
+        {"SAID", said},
         {"STAND_IN_CODE", Path.join(Mix.Project.build_path(), "lib/*/ebin")},
         {"STAND_IN_CONFIG", Path.expand("../../../config", __DIR__)},
         {"RELEASE_ROOT", root} | home
@@ -130,29 +133,29 @@ defmodule HalC2.Steps.Connections.Pairing do
       {0, [base | _]} ->
         context
         |> Map.put(:base, base)
-        |> Map.put(:printed, link_line(out))
+        |> Map.put(:printed, link_line(out, File.read!(said)))
         |> Map.put(:pair_output, [out])
 
       {0, []} ->
         context
         |> Map.put(:base, "http://127.0.0.1:#{context.mc.port}")
-        |> Map.put(:printed, link_line(out))
+        |> Map.put(:printed, link_line(out, File.read!(said)))
         |> Map.put(:pair_output, [out])
 
       {_, _} ->
-        Map.put(context, :pair_output, {:error, out})
+        Map.put(context, :pair_output, {:error, String.trim(out <> File.read!(said))})
     end
   end
 
   # `System.cmd/3` that fails the scenario, and kills the command, when it has not exited
-  # within a minute, so a stand-in that hangs fails the run instead of hanging it.
+  # within a minute, so a stand-in that hangs fails the run instead of hanging it. What it
+  # says on standard error goes to the file `SAID` in `env` names.
   defp run(executable, args, env) do
     port =
-      Port.open({:spawn_executable, executable}, [
+      Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        :stderr_to_stdout,
-        args: args,
+        args: ["-c", ~S(exec "$0" "$@" 2>"$SAID"), executable | args],
         env: Enum.map(env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
       ])
 
@@ -976,10 +979,10 @@ defmodule HalC2.Steps.Connections.Pairing do
   # The link is the first line; the second says when it expires, as an ISO 8601 time.
   defp assert_expiry_line("Expires " <> iso), do: assert({:ok, _, 0} = DateTime.from_iso8601(iso))
 
-  # The link of the command's output, which also says when it expires.
-  defp link_line(out) do
-    assert [link, expires] = String.split(out, "\n", trim: true)
-    assert_expiry_line(expires)
+  # The link a captured command printed: alone, as when it expires goes to standard error.
+  defp link_line(out, said) do
+    assert [link] = String.split(out, "\n", trim: true)
+    assert_expiry_line(String.trim(said))
     link
   end
 
