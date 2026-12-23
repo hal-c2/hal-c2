@@ -200,10 +200,10 @@ Feature: Settings search and navigation
 
       Examples:
         | heading     | sections                                                                |
-        | App         | General, Appearance, Keybindings, Notifications                         |
+        | App         | General, Snooze options, Appearance, Keybindings                        |
         | Agents      | Providers, Integrations, MCP connectors, Scheduled Tasks, Archive       |
         | Code        | New threads, Review sandboxes, Source Control, Storage                  |
-        | Connections | Connections, Pairing, Maintenance, Cluster                              |
+        | Connections | Connections, Cluster                                                    |
         | Plugins     | Plugins, SnapShots                                                      |
 
     @backlog @desktop @mobile

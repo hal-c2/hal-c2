@@ -2611,9 +2611,9 @@ settings/search-and-navigation.feature: The page names where the user is [the Pr
 settings/search-and-navigation.feature: The page names where the user is [the open source licenses page, Open source licenses]
 settings/search-and-navigation.feature: The project section appears only while editing a project
 settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Agents, Providers, Integrations, MCP connectors, Scheduled Tasks, Archive]
-settings/search-and-navigation.feature: The settings navigation lists each section under its concern [App, General, Appearance, Keybindings, Notifications]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [App, General, Snooze options, Appearance, Keybindings]
 settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Code, New threads, Review sandboxes, Source Control, Storage]
-settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Connections, Connections, Pairing, Maintenance, Cluster]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Connections, Connections, Cluster]
 settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Plugins, Plugins, SnapShots]
 settings/search-and-navigation.feature: The slash key starts a settings search
 settings/search-and-navigation.feature: Thread confirmations are listed in the order of the page

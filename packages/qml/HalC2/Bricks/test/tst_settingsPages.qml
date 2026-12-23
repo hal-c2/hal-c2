@@ -16,4 +16,13 @@ TestCase {
         compare(listed.filter(section => Pages.groups.indexOf(section.group) < 0).map(section => section.label), []);
         compare(listed.filter(section => Lucide.path(section.icon) === "").map(section => section.label), []);
     }
+
+    // The desktop's scenario (settings/search-and-navigation.feature) has no
+    // rows for these: only the phone publishes what they need.
+    function test_the_phones_own_sections_join_their_concern() {
+        const rows = Pages.navRows({ notifications: {}, pairing: {}, maintenance: {} });
+        const under = group => rows.filter(row => row.group === group).map(row => row.label);
+        compare(under("App"), ["General", "Appearance", "Keybindings", "Notifications"]);
+        compare(under("Connections"), ["Pairing", "Maintenance"]);
+    }
 }

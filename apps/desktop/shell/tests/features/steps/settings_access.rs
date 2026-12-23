@@ -181,10 +181,8 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
-    // A section that needs something of the environment is listed only where
-    // that is there, so the sections in the list keep the order named.
     steps.step(&format!("the {Q} heading lists (.+)"), |world, c, _| {
-        let named: Vec<&str> = c[1].split(", ").collect();
+        let expected: Vec<&str> = c[1].split(", ").collect();
         let groups = groups(world)?;
         let listed: Vec<&Vec<String>> = groups
             .iter()
@@ -198,11 +196,6 @@ pub fn register(steps: &mut Steps) {
             listed.len(),
             describe_rows(world)
         );
-        let expected: Vec<&str> = named
-            .iter()
-            .copied()
-            .filter(|name| listed[0].iter().any(|label| label == name))
-            .collect();
         expect!(
             *listed[0] == expected,
             "{} lists {}",
