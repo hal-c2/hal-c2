@@ -6,6 +6,7 @@
 #   plugins/planner/mc/slack.ex (status updates, proposals and slash commands in Slack)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (Host.issues, Host.pull_requests, Host.launch_thread, Host.slack)
 #   docs/user/planner.md
+#   https://github.com/hal-c2/hal-c2/issues/3722 (the planner on a phone or in a narrow window)
 
 @plugin-planner
 Feature: Planner
@@ -303,6 +304,17 @@ Feature: Planner
       Given the view "All tasks" shows every field
       When the user scrolls the list sideways to its end
       Then the column of the last field is shown
+
+    # The page's QML tests cover this (tst_PlannerNarrow); the feature runners have no step
+    # that narrows a plugin's page.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: In a narrow window an open task takes the place of the view
+      Given a narrow window
+      And the plan has "API"
+      When the user opens "API"
+      Then the panel of "API" is shown in place of the view
+      When the user closes the panel of "API"
+      Then the view is shown again
 
     @desktop @mobile @tui @priority-high
     Scenario: The user edits a task from any view

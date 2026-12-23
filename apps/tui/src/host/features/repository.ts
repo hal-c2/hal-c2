@@ -13,6 +13,7 @@ import type {
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
+import { sigil } from "../../linkNames.ts";
 
 const NEW = "__new__";
 
@@ -246,10 +247,13 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         void kit.track(
           client.resolvePullRequest(workspace.cwd, reference).then(
             (pullRequest) => {
-              kit.status(`#${pullRequest.number} ${pullRequest.title}`, "info");
+              kit.status(
+                `${sigil(pullRequest.url)}${pullRequest.number} ${pullRequest.title}`,
+                "info",
+              );
               kit.menu({
                 // What is about to be checked out, before choosing where.
-                title: `#${pullRequest.number} ${pullRequest.title} · ${pullRequest.headBranch} → ${pullRequest.baseBranch}`,
+                title: `${sigil(pullRequest.url)}${pullRequest.number} ${pullRequest.title} · ${pullRequest.headBranch} → ${pullRequest.baseBranch}`,
                 options: [
                   {
                     label: "Check out here",
@@ -271,7 +275,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                       threadId: workspace.threadId as ThreadId,
                     }),
                     (prepared) =>
-                      `#${prepared.pullRequest.number} is on ${prepared.branch}${prepared.worktreePath ? ` in ${prepared.worktreePath}` : ""}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."}`,
+                      `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.worktreePath ? ` in ${prepared.worktreePath}` : ""}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."}`,
                     "Checkout failed",
                   ),
               });
@@ -329,7 +333,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         .then(
           () =>
             kit.status(
-              `${actionDone[action] ?? action} #${entry.number}.${notice ? ` ${notice}` : ""}`,
+              `${actionDone[action] ?? action} ${sigil(entry.url)}${entry.number}.${notice ? ` ${notice}` : ""}`,
               "success",
             ),
           // The host's own words: it says why, and what already holds.
@@ -363,11 +367,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             told ??
               (truncated
                 ? "This repository has more people with access than are listed here. Ask for the rest on the host."
-                : `Reviewers of #${entry.number}: choose one to ask, or again to take the request back.`),
+                : `Reviewers of ${sigil(entry.url)}${entry.number}: choose one to ask, or again to take the request back.`),
             told ? "success" : "info",
           );
           kit.menu({
-            title: `#${entry.number} reviewers`,
+            title: `${sigil(entry.url)}${entry.number} reviewers`,
             searchable: true,
             index,
             options: candidates.map((candidate) => ({
@@ -396,7 +400,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                       reviewerMenu(
                         entry,
                         at,
-                        `${requested ? "Asked" : "Took back the request to"} ${candidate.login} for #${entry.number}.`,
+                        `${requested ? "Asked" : "Took back the request to"} ${candidate.login} for ${sigil(entry.url)}${entry.number}.`,
                       ),
                     (error: unknown) => kit.status(reasonText(error), "error"),
                   ),
@@ -424,11 +428,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             told ??
               (truncated
                 ? "This repository has more labels than are listed here. Apply the rest on the host."
-                : `Labels of #${entry.number}: choose one to put on, or again to take it off.`),
+                : `Labels of ${sigil(entry.url)}${entry.number}: choose one to put on, or again to take it off.`),
             told ? "success" : "info",
           );
           kit.menu({
-            title: `#${entry.number} labels`,
+            title: `${sigil(entry.url)}${entry.number} labels`,
             searchable: true,
             index,
             options: candidates.map((candidate) => ({
@@ -455,7 +459,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                       labelMenu(
                         entry,
                         at,
-                        `${applied ? "Put the label" : "Took the label"} ${candidate.name} ${applied ? "on" : "off"} #${entry.number}.`,
+                        `${applied ? "Put the label" : "Took the label"} ${candidate.name} ${applied ? "on" : "off"} ${sigil(entry.url)}${entry.number}.`,
                       ),
                     (error: unknown) => kit.status(reasonText(error), "error"),
                   ),
@@ -535,11 +539,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       });
     }
     if (options.length === 0) {
-      kit.status(`Nothing to do with #${entry.number} here.`, "info");
+      kit.status(`Nothing to do with ${sigil(entry.url)}${entry.number} here.`, "info");
       return;
     }
     kit.menu({
-      title: `#${entry.number} ${detail.title}`,
+      title: `${sigil(entry.url)}${entry.number} ${detail.title}`,
       options,
       onChoose: (value) => {
         if (value === "reviewers") return reviewerMenu(entry);
@@ -572,7 +576,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           });
         } else if (action === "revert") {
           kit.menu({
-            title: `Open a revert of #${entry.number}?`,
+            title: `Open a revert of ${sigil(entry.url)}${entry.number}?`,
             options: [
               { label: "Open the revert", description: "A new pull request.", value: "go" },
               { label: "Cancel", description: "", value: "no" },
@@ -619,14 +623,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             title: "pull requests",
             searchable: true,
             options: entries.map((entry) => ({
-              label: `#${entry.number} ${entry.title}`,
+              label: `${sigil(entry.url)}${entry.number} ${entry.title}`,
               description: `${entry.headBranch} → ${entry.baseBranch}${entry.isDraft ? " · draft" : ""}`,
               value: String(entry.number),
             })),
             onChoose: (value) => {
               const entry = entries.find((candidate) => String(candidate.number) === value);
               if (!entry) return;
-              kit.status(`Reading #${entry.number}…`, "busy");
+              kit.status(`Reading ${sigil(entry.url)}${entry.number}…`, "busy");
               void kit.track(
                 client
                   .pullRequestDetail({
@@ -637,11 +641,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                   })
                   .then(
                     (detail) => {
-                      kit.status(`#${entry.number} ${detail.title}`, "info");
+                      kit.status(`${sigil(entry.url)}${entry.number} ${detail.title}`, "info");
                       actionMenu(entry, detail);
                     },
                     (error: unknown) =>
-                      kit.status(`Could not read #${entry.number}: ${reasonText(error)}`, "error"),
+                      kit.status(
+                        `Could not read ${sigil(entry.url)}${entry.number}: ${reasonText(error)}`,
+                        "error",
+                      ),
                   ),
               );
             },
@@ -669,7 +676,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 const installed =
                   item.status === "available"
                     ? `installed${version ? ` ${version}` : ""}`
-                    : `not installed: ${item.installHint}`;
+                    : `unavailable: ${item.installHint}`;
                 const auth =
                   "auth" in item
                     ? item.auth.status === "authenticated"

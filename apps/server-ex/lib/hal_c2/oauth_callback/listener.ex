@@ -11,6 +11,9 @@ defmodule HalC2.OAuthCallback.Listener do
   code upgrades never find a process waiting inside this module.
 
   Stops automatically when the coordinator exits or its cluster node goes away.
+
+  A coordinator on this MC owns the listening sockets, so it can close them
+  itself when the listener dies without `terminate/2`.
   """
 
   use GenServer, restart: :temporary
@@ -39,6 +42,7 @@ defmodule HalC2.OAuthCallback.Listener do
 
     with :ok <- check_port(spec.port),
          {:ok, sockets, bound} <- listen(spec.host, spec.port) do
+      hand_over(sockets, spec.coordinator)
       for socket <- sockets, do: acceptor(socket)
 
       {:ok,
@@ -269,6 +273,13 @@ defmodule HalC2.OAuthCallback.Listener do
       end
     end
   end
+
+  # A socket is a port, which only a process on its own node can own.
+  defp hand_over(sockets, coordinator) when node(coordinator) == node() do
+    for socket <- sockets, do: :gen_tcp.controlling_process(socket, coordinator)
+  end
+
+  defp hand_over(_sockets, _coordinator), do: :ok
 
   defp acceptor(socket) do
     HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, self()})

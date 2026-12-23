@@ -36,6 +36,42 @@ defmodule HalC2.PullRequests.Opened do
 
   def urls(_input, _output), do: []
 
+  # `git push`, with git's own `-C`/`-c` before it, and the stack tools that push.
+  @pushes ~r/(?:^|[\s;&|(`'"])(?:git(?:\s+-[cC]\s+\S+)*\s+push|gh\s+stack\s+(?:push|submit)|cafe\s+stack\s+submit|jj\s+git\s+push)(?=$|[\s;&|)`'"])/
+
+  @doc """
+  The change that marks `thread`'s open pull requests as pushed to at `at` (`pushedAt`)
+  when the command `input` pushes, or nil: which of them it pushed to is not known, and
+  what each shows is from before until a read says otherwise
+  (`HalC2.Projection.PullRequests.checks_awaited?/1`, upstream #33214).
+  """
+  def pushed(stream, thread_id, input, at) when is_binary(input) do
+    thread = StreamState.get(stream, "thread")[thread_id]
+    links = if thread && Regex.match?(@pushes, input), do: Links.of(thread), else: []
+
+    marked =
+      Enum.map(links, fn
+        %{"source" => "stack-dismissed"} = link -> link
+        %{"snapshot" => %{"state" => "open"}} = link -> Map.put(link, "pushedAt", at)
+        link -> link
+      end)
+
+    if marked != links do
+      {kind, id, patch} =
+        HalC2.Orchestration.upsert(
+          stream,
+          "thread",
+          thread_id,
+          &Map.put(&1, "pullRequests", Links.store(thread, marked))
+        )
+
+      # Host state, not activity: it leaves the thread's `updatedAt` where it is.
+      {kind, id, Map.put(patch, "q", true)}
+    end
+  end
+
+  def pushed(_stream, _thread_id, _input, _at), do: nil
+
   @doc """
   Links each of `urls` that thread `thread_id` does not carry yet. `thread` is the
   thread's entity or sidebar row when the caller holds one, saving a read of its stream;

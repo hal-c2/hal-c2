@@ -8,7 +8,7 @@ defmodule HalC2.Steps.Files.Search do
   import ExUnit.Assertions
 
   alias HalC2.Test.{CallTrace, Mc}
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Host, World}
 
   step "{string} holds {string}, {string}, {string} and {string}",
        %{args: [project, a, b, c, d]} = context do
@@ -402,6 +402,228 @@ defmodule HalC2.Steps.Files.Search do
     assert path in context.listing, inspect(context.listing)
     context
   end
+
+  # Upstream #36588. The file is one the outer repository ignores, so only its whole path
+  # names it.
+  step "an ignored nested worktree has a newline in its directory name", context do
+    root = World.project(context).root
+    World.put_os_env("GIT_CONFIG_GLOBAL", "/dev/null")
+    write(root, ".gitignore", "trees/\n")
+    commit(root)
+    git(root, ["worktree", "add", "-q", "-b", "nested", "trees/one\ntwo"])
+
+    for name <- ["new.txt", "shot.png"],
+        do: write(root, "trees/one\ntwo/src/#{name}", contents(name))
+
+    Map.put(
+      context,
+      :exact_paths,
+      for(name <- ["new.txt", "shot.png"], do: "trees/one\ntwo/src/#{name}")
+    )
+  end
+
+  step "the user looks up a file by its exact project path", context do
+    Enum.reduce(context.exact_paths, Map.put(context, :looked_up, []), fn path, context ->
+      context = search_entries(context, nil, path, "files", 50)
+      update_in(context.looked_up, &(&1 ++ [{path, context.listing}]))
+    end)
+  end
+
+  # A thread's link opens the path the search answers with, and `@` attaches it: a text
+  # file by its path, an image by its bytes.
+  step "the file can be attached or opened from a thread link", context do
+    for {path, found} <- context.looked_up, do: assert(found == [path])
+    [text, image] = for {_path, [found]} <- context.looked_up, do: found
+    input = %{"cwd" => World.project(context).root}
+
+    {read, context} =
+      World.call(context, "projects.readFile", Map.put(input, "relativePath", text))
+
+    assert {:ok, %{"relativePath" => ^text, "contents" => "export {};\n"}} = read
+
+    {read, context} =
+      World.call(
+        context,
+        "projects.readFile",
+        Map.merge(input, %{"relativePath" => image, "encoding" => "base64"})
+      )
+
+    assert {:ok, %{"contents" => bytes}} = read
+    assert Base.decode64!(bytes) == contents(image)
+    context
+  end
+
+  # Upstream #24578.
+  step "the project has file and directory aliases matching {string} and an ignored alias",
+       %{args: [name]} = context do
+    root = World.project(context).root
+    write(root, "real/inner-#{name}.txt", "export {};\n")
+    write(root, "target.txt", "export {};\n")
+    write(root, ".gitignore", "#{name}-ignored\n")
+    File.ln_s!("target.txt", Path.join(root, "#{name}-file"))
+    File.ln_s!("real", Path.join(root, "#{name}-folder"))
+    File.ln_s!("target.txt", Path.join(root, "#{name}-ignored"))
+    context
+  end
+
+  # The Files panel sends what is typed, a mention in the composer its `@` too.
+  step "the user searches for {string} in Files or with @", %{args: [query]} = context do
+    Mc.ensure(HalC2.Workspace)
+
+    Enum.reduce([query, "@" <> query], Map.put(context, :searches, []), fn query, context ->
+      {reply, context} =
+        World.call(context, "projects.searchEntries", %{
+          "cwd" => World.project(context).root,
+          "query" => query,
+          "limit" => 50
+        })
+
+      assert {:ok, %{"entries" => entries}} = reply
+      update_in(context.searches, &(&1 ++ [for(e <- entries, do: {e["path"], e["kind"]})]))
+    end)
+  end
+
+  step "each visible alias appears once with its target's kind", context do
+    assert [_, _] = context.searches
+
+    for found <- context.searches do
+      aliases = Enum.filter(found, fn {path, _kind} -> path =~ ~r/^link/ end)
+      assert Enum.sort(aliases) == [{"link-file", "file"}, {"link-folder", "directory"}]
+    end
+
+    context
+  end
+
+  step "the search does not descend through directory aliases", context do
+    for found <- context.searches do
+      paths = Enum.map(found, &elem(&1, 0))
+      # The file in the folder is found where it is, and only there.
+      assert Enum.filter(paths, &(&1 =~ "inner")) == ["real/inner-link.txt"]
+    end
+
+    context
+  end
+
+  # One project for each, as a `core.excludesFile` takes the place of the global file, and
+  # files only that one ignores. The user's git settings are the scenario's own.
+  step "a repository ignores untracked files through {string}, {string}, or the global git ignore file",
+       %{args: [".git/info/exclude" = exclude, "core.excludesFile" = setting]} = context do
+    home = Host.home(context)
+    World.put_os_env("XDG_CONFIG_HOME", Path.join(home, ".config"))
+    World.put_os_env("GIT_CONFIG_GLOBAL", Path.join(home, ".gitconfig"))
+    write(home, ".config/git/ignore", "global-*.txt\n")
+    write(home, "rules", "setting-*.txt\n")
+
+    names = ["exclude", "setting", "global"]
+    context = Enum.reduce(names, context, &World.create_project(&2, &1))
+    roots = for name <- names, do: World.project(context, name).root
+    [by_exclude, by_setting, _by_global] = roots
+    # An empty setting is no file at all, so this one has only its `info/exclude`.
+    git(by_exclude, ["config", setting, ""])
+    write(by_exclude, exclude, "exclude-*.txt\n")
+    git(by_setting, ["config", setting, Path.join(home, "rules")])
+
+    for {name, root} <- Enum.zip(names, roots) do
+      for n <- 1..20, do: write(root, "src/#{name}-#{n}.txt", "needle\n")
+      for name <- ["seen-1.txt", "seen-2.txt"], do: write(root, "src/#{name}", "needle\n")
+    end
+
+    Map.merge(context, %{looked_in: roots, visible: ["src/seen-1.txt", "src/seen-2.txt"]})
+  end
+
+  step "a repository ignores the folder of a project in it, which has tracked and untracked files and a {string}",
+       %{args: [dependencies]} = context do
+    World.put_os_env("GIT_CONFIG_GLOBAL", "/dev/null")
+    context = World.create_project(context, "home")
+    home = World.project(context, "home").root
+    root = Path.join(home, "site")
+    write(root, "src/tracked.txt", "needle\n")
+    commit(home)
+    write(home, ".gitignore", "*\n")
+    write(root, "src/untracked.txt", "needle\n")
+    for n <- 1..20, do: write(root, "src/#{dependencies}/dep/#{n}.txt", "needle\n")
+    context = World.create_project(context, "site", %{"workspaceRoot" => root})
+    Map.merge(context, %{looked_in: [root], visible: ["src/tracked.txt", "src/untracked.txt"]})
+  end
+
+  step "a repository on Linux or macOS contains a file or directory whose name includes a literal backslash",
+       context do
+    # One of its own: the files "shop" holds would share the page.
+    context = World.create_project(context, "names")
+    root = World.project(context, "names").root
+    visible = ["src/in\\folder/seen.txt", "src/with\\backslash.txt"]
+    for path <- visible, do: write(root, path, "needle\n")
+    Map.merge(context, %{looked_in: [root], visible: visible})
+  end
+
+  # Everything under "src" by each way there is to ask, a page just large enough for what
+  # should be there. Contents are read by ripgrep, and by git where it is not installed.
+  step "a client lists files, searches filenames, or searches file contents", context do
+    Mc.ensure(HalC2.Workspace)
+    page = %{"query" => "src/", "kind" => "file", "limit" => length(context.visible)}
+    contents = %{"query" => "needle", "limit" => length(context.visible)}
+
+    asked = [
+      {"projects.listEntries", %{}, "rg"},
+      {"projects.searchEntries", page, "rg"},
+      {"projects.searchContents", contents, "rg"},
+      {"projects.searchContents", contents, "rg-not-installed"}
+    ]
+
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :ripgrep) end)
+
+    for(root <- context.looked_in, ask <- asked, do: {root, ask})
+    |> Enum.reduce(Map.put(context, :answers, []), fn {root, {method, input, rg}}, context ->
+      Application.put_env(:hal_c2, :ripgrep, rg)
+      {reply, context} = World.call(context, method, Map.put(input, "cwd", root))
+      assert {:ok, %{"truncated" => truncated} = answer} = reply
+
+      paths =
+        for %{"path" => "src/" <> _ = path} = found <- answer["entries"] || answer["matches"],
+            found["kind"] != "directory",
+            do: path
+
+      update_in(context.answers, &[{{root, method, rg}, Enum.sort(paths), truncated} | &1])
+    end)
+  end
+
+  step "those ignored untracked files are excluded and do not crowd out visible results when paging",
+       context do
+    assert length(context.answers) == 12
+
+    for {asked, paths, truncated} <- context.answers,
+        do: assert({asked, paths, truncated} == {asked, context.visible, false})
+
+    context
+  end
+
+  # A page is just large enough for them, so one of the others would take the place of one.
+  step "the project's tracked and untracked files are all found, and none in {string}", context do
+    assert length(context.answers) == 4
+
+    for {asked, paths, truncated} <- context.answers,
+        do: assert({asked, paths, truncated} == {asked, context.visible, false})
+
+    context
+  end
+
+  step "the returned path keeps the literal backslash instead of rewriting it to a forward slash",
+       context do
+    assert length(context.answers) == 4
+
+    for {asked, paths, _} <- context.answers,
+        do: assert({asked, paths} == {asked, context.visible})
+
+    context
+  end
+
+  defp commit(root) do
+    git(root, ~w(add -A))
+    git(root, ~w(-c user.name=t -c user.email=t@example.com commit -qm files --allow-empty))
+  end
+
+  defp git(root, args),
+    do: assert({_, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true))
 
   # The paths under `dir` the trace saw opened or read, in order.
   defp opened_under(dir) do

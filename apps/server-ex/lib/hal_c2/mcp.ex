@@ -800,12 +800,17 @@ defmodule HalC2.Mcp do
 
   # A call outside its tool's advertised input schema never reaches the tool:
   # refused as an `invalid_request` tool failure, as the Node server's
-  # toolkits refused it before their handlers ran. Tools this MC does not
+  # toolkits refused it before their handlers ran. What it accepts reaches the
+  # tool as `HalC2.Mcp.Tools.arguments/2` reads it. Tools this MC does not
   # advertise (a plugin's, an unknown name) keep their own answers.
-  defp validate(name, arguments) do
-    case Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)) do
-      %{"inputSchema" => schema} -> HalC2.Mcp.Schema.validate(schema, arguments)
-      _ -> :ok
+  defp accept(name, arguments) do
+    with %{"inputSchema" => schema} <-
+           Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)),
+         :ok <- HalC2.Mcp.Schema.validate(schema, arguments) do
+      HalC2.Mcp.Tools.arguments(name, arguments)
+    else
+      nil -> {:ok, arguments}
+      error -> error
     end
   end
 
@@ -847,14 +852,18 @@ defmodule HalC2.Mcp do
         tool_arguments: arguments
       })
 
-    valid = validate(name, arguments)
+    case accept(name, arguments) do
+      {:ok, arguments} ->
+        begin_accepted_call(request, name, arguments, caller, tool_use)
 
-    cond do
-      match?({:error, _}, valid) ->
+      {:error, message} ->
         {:done,
-         {200, %{},
-          result(request["id"], content({:error, "invalid_request", elem(valid, 1)}, name))}}
+         {200, %{}, result(request["id"], content({:error, "invalid_request", message}, name))}}
+    end
+  end
 
+  defp begin_accepted_call(request, name, arguments, caller, tool_use) do
+    cond do
       name == "delegate_task" and native_subagent?(caller, tool_use) ->
         {:done,
          {200, %{},
@@ -926,13 +935,18 @@ defmodule HalC2.Mcp do
 
   @doc """
   A failed tool call as an MCP result: an `OrchestratorMcpFailure` with `code` and
-  `message`, and what `extra` adds (a plugin tool's `plugin` and `details`).
+  `message`, and what `extra` adds (a plugin tool's `plugin` and `details`). It is both
+  the text and the structured result, as a tool's answer is: clients read either.
   """
   def failure_result(code, message, extra \\ %{}) do
     failure =
       Map.merge(extra, %{"_tag" => "OrchestratorMcpFailure", "code" => code, "message" => message})
 
-    %{"content" => [%{"type" => "text", "text" => JSON.encode!(failure)}], "isError" => true}
+    %{
+      "content" => [%{"type" => "text", "text" => JSON.encode!(failure)}],
+      "structuredContent" => failure,
+      "isError" => true
+    }
   end
 
   # A Claude subagent shares its thread's credential, so its calls arrive as the

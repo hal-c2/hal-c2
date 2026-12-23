@@ -20,6 +20,8 @@ Item {
     property string window: "15m"
     property string refusal: ""
     property var collapsed: ({})
+    // Without room for a process's name beside its figures, they go below it.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
 
     readonly property var groups: live?.groups ?? []
     readonly property var buckets: history?.buckets ?? []
@@ -158,6 +160,7 @@ Item {
         font.pixelSize: Theme.type.meta.size
         horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
+        wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
         color: page.muted
         font.features: ({
             "tnum": 1
@@ -178,12 +181,16 @@ Item {
 
         spacing: Theme.space.xs
 
-        RowLayout {
+        GridLayout {
             width: parent.width
-            spacing: Theme.space.sm
+            columns: page.narrow ? 1 : 2
+            columnSpacing: Theme.space.sm
+            rowSpacing: 0
 
             Label {
+                Layout.fillWidth: page.narrow
                 font.pixelSize: Theme.type.meta.size
+                wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                 text: timeline.title
                 color: page.foreground
             }
@@ -191,6 +198,7 @@ Item {
             Figure {
                 Layout.fillWidth: true
                 text: timeline.summary
+                horizontalAlignment: page.narrow ? Text.AlignLeft : Text.AlignRight
                 wrapMode: Text.Wrap
             }
         }
@@ -233,10 +241,19 @@ Item {
         anchors.margins: Theme.space.md
         spacing: Theme.space.sm
 
-        RowLayout {
+        GridLayout {
+            id: head
+
+            // The controls go below the title once it has too little room beside them.
+            readonly property bool stacked: width < controls.wanted + title.implicitWidth + columnSpacing
+
             Layout.fillWidth: true
+            columns: stacked ? 1 : 2
+            rowSpacing: Theme.space.xs
 
             Label {
+                id: title
+
                 Layout.fillWidth: true
                 text: qsTr("Resource monitor")
                 color: page.foreground
@@ -244,17 +261,27 @@ Item {
                 font.weight: Font.DemiBold
             }
 
-            ShellComboBox {
-                visible: page.plugin.environments.length > 1
-                model: page.plugin.environments.map(environment => page.environmentLabel(environment))
-                currentIndex: page.plugin.environments.indexOf(page.environment)
-                onActivated: index => page.environment = page.plugin.environments[index]
-            }
+            Flow {
+                id: controls
 
-            ShellButton {
-                objectName: "resourceSampleNow"
-                text: qsTr("Sample now")
-                onClicked: page.refresh()
+                readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
+
+                Layout.fillWidth: head.stacked
+                Layout.preferredWidth: wanted
+                spacing: head.columnSpacing
+
+                ShellComboBox {
+                    visible: page.plugin.environments.length > 1
+                    model: page.plugin.environments.map(environment => page.environmentLabel(environment))
+                    currentIndex: page.plugin.environments.indexOf(page.environment)
+                    onActivated: index => page.environment = page.plugin.environments[index]
+                }
+
+                ShellButton {
+                    objectName: "resourceSampleNow"
+                    text: qsTr("Sample now")
+                    onClicked: page.refresh()
+                }
             }
         }
 
@@ -298,11 +325,15 @@ Item {
                     Layout.fillWidth: true
                     spacing: Theme.space.md
 
-                    RowLayout {
+                    GridLayout {
                         width: parent.width
-                        spacing: Theme.space.xs
+                        columns: width < windows.implicitWidth + timelineTitle.implicitWidth + columnSpacing ? 1 : 2
+                        columnSpacing: Theme.space.xs
+                        rowSpacing: Theme.space.xs
 
                         Label {
+                            id: timelineTitle
+
                             font.pixelSize: Theme.type.meta.size
                             Layout.fillWidth: true
                             text: qsTr("Resource timeline")
@@ -311,22 +342,28 @@ Item {
                             elide: Text.ElideRight
                         }
 
-                        Repeater {
-                            model: ["5m", "15m", "30m", "1h"]
+                        RowLayout {
+                            id: windows
 
-                            ShellButton {
-                                required property string modelData
-                                readonly property bool selected: page.window === modelData
+                            spacing: Theme.space.xs
 
-                                objectName: "resourceWindow:" + modelData
-                                text: modelData
-                                subtle: true
-                                checked: selected
-                                hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
-                                tint: selected ? Theme.palette.color("accentText", "#60a5fa") : page.foreground
-                                onClicked: {
-                                    page.window = modelData;
-                                    page.refresh();
+                            Repeater {
+                                model: ["5m", "15m", "30m", "1h"]
+
+                                ShellButton {
+                                    required property string modelData
+                                    readonly property bool selected: page.window === modelData
+
+                                    objectName: "resourceWindow:" + modelData
+                                    text: modelData
+                                    subtle: true
+                                    checked: selected
+                                    hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
+                                    tint: selected ? Theme.palette.color("accentText", "#60a5fa") : page.foreground
+                                    onClicked: {
+                                        page.window = modelData;
+                                        page.refresh();
+                                    }
                                 }
                             }
                         }
@@ -433,12 +470,14 @@ Item {
                         Repeater {
                             model: group.folded ? [] : group.modelData.processes
 
-                            RowLayout {
+                            GridLayout {
                                 id: row
 
                                 required property var modelData
 
                                 width: parent.width
+                                columns: page.narrow ? 4 : 5
+                                rowSpacing: 0
 
                                 Label {
                                     font.pixelSize: Theme.type.meta.size
@@ -451,23 +490,26 @@ Item {
                                     font.pixelSize: Theme.type.meta.size
                                     objectName: "resourceProcess:" + (row.modelData.identity?.pid ?? "")
                                     Layout.fillWidth: true
+                                    Layout.columnSpan: page.narrow ? 3 : 1
                                     text: row.modelData.command || row.modelData.name || ""
                                     color: page.foreground
                                     elide: Text.ElideMiddle
                                 }
 
                                 Figure {
+                                    Layout.fillWidth: page.narrow
+                                    Layout.columnSpan: page.narrow ? 2 : 1
                                     Layout.preferredWidth: page.cpuWidth
                                     text: page.percent(row.modelData.cpuPercent)
                                 }
 
                                 Figure {
-                                    Layout.preferredWidth: page.memoryWidth
+                                    Layout.preferredWidth: page.narrow ? row.width * 0.38 : page.memoryWidth
                                     text: page.bytes(row.modelData.residentBytes)
                                 }
 
                                 Figure {
-                                    Layout.preferredWidth: page.writeWidth
+                                    Layout.preferredWidth: page.narrow ? row.width * 0.38 : page.writeWidth
                                     text: "%1/s".arg(page.bytes(row.modelData.ioWriteBytesPerSecond))
                                     color: page.ioTone(row.modelData)
                                 }

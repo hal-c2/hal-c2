@@ -2351,7 +2351,7 @@ fn register_threads(steps: &mut Steps) {
     steps.step(
         "its thread is listed with the planner mark and the state of its run",
         |world, _, _| {
-            marked(world, "Running", "the row mark to say Running".to_owned())?;
+            marked(world, "Working", "the row mark to say Working".to_owned())?;
             // The mark follows the run.
             let fake = state(&mut world.mc);
             let Some(run) = fake.runs.last_mut() else {

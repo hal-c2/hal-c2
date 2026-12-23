@@ -160,7 +160,7 @@ Feature: Source control from the terminal
     Then the prompt has a rounded border in the accent colour
     And the prompt's first row reads "commit ▸ Commit message…"
     And "commit ▸ " is in the accent colour and "Commit message…" in the dim colour
-    And the prompt's second row reads "Enter commit · Esc cancel" in the dim colour
+    And the prompt's second row reads "Enter commit · ^F files: 1 of 1 · Esc cancel" in the dim colour
 
   @tui
   Scenario: A commit-and-push with nothing to commit just pushes

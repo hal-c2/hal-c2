@@ -371,6 +371,91 @@ defmodule HalC2.Plugins.Host do
     do: {:error, "providerInstances has no method #{inspect(method)} taking that input."}
 
   @doc """
+  The credentials plugin `id` reads from the user's secret providers
+  (`HalC2.SecretProviders`) instead of keeping them itself, each by a name of the
+  plugin's own. The reference, `%{"provider", "reference"}`, is kept in the plugin's own
+  config (`plugins.<id>.secretReferences`), where clients see it as written, and is
+  dropped when the user removes its provider. Needs `providers:configure`.
+
+    * `"put"` `%{"name", "reference"}` → `%{}`: keeps the reference, in place of the one
+      the name had. Refused, changing nothing, when its provider is not set up or the
+      reference is not written as that provider writes them. It is not read here: whether
+      there is anything to read shows at `"read"`.
+    * `"keep"` `%{"names"}` → `%{}`: forgets every reference but those.
+    * `"read"` `%{"name"}` → `%{"value"}`: what `HalC2.SecretResolver` holds for it, or
+      an error fit for the user while it is being read or when it could not be. The
+      value is the plugin's to use, never to show, log or store.
+  """
+  def secret_references(id, "put", %{"name" => name, "reference" => reference})
+      when is_binary(name) do
+    reference = if is_map(reference), do: Map.take(reference, ["provider", "reference"])
+
+    # Checked against the settings it goes into: the user can remove the provider as this
+    # is asked. By itself, since one already held under another name would not be checked.
+    # What raises here is answered as the error, and changes nothing.
+    put = fn settings ->
+      providers = Map.take(settings, ["secretProviders"])
+      alone = update_references(providers, id, fn _ -> %{name => reference} end)
+
+      case HalC2.SecretProviders.validate(alone, providers) do
+        :ok -> update_references(settings, id, &Map.put(&1, name, reference))
+        {:error, message} -> raise ArgumentError, message
+      end
+    end
+
+    with :ok <- permit(id, "providers:configure"),
+         true <-
+           HalC2.SecretProviders.reference?(reference) || {:error, "Not a secret reference."},
+         :ok <- saved(HalC2.Settings.update(put)),
+         do: {:ok, %{}}
+  end
+
+  def secret_references(id, "keep", %{"names" => names}) when is_list(names) do
+    with :ok <- permit(id, "providers:configure") do
+      kept = get_in(HalC2.Settings.settings(), ["plugins", id, "secretReferences"]) || %{}
+      keep = fn settings -> update_references(settings, id, &Map.take(&1, names)) end
+
+      if Map.take(kept, names) == kept,
+        do: {:ok, %{}},
+        else: with(:ok <- saved(HalC2.Settings.update(keep)), do: {:ok, %{}})
+    end
+  end
+
+  def secret_references(id, "read", %{"name" => name}) do
+    with :ok <- permit(id, "providers:configure") do
+      settings = HalC2.Settings.settings()
+
+      case get_in(settings, ["plugins", id, "secretReferences", name]) do
+        nil ->
+          {:error, "The secret provider this credential was read from was removed."}
+
+        reference ->
+          case HalC2.SecretResolver.status(reference, settings) do
+            {:ok, value} ->
+              {:ok, %{"value" => value}}
+
+            {:error, message} ->
+              {:error, message}
+
+            _ ->
+              label = HalC2.SecretProviders.label(settings, reference["provider"])
+              {:error, "Still reading the credential from the secret provider \"#{label}\"."}
+          end
+      end
+    end
+  end
+
+  def secret_references(_id, method, _input),
+    do: {:error, "secretReferences has no method #{inspect(method)} taking that input."}
+
+  defp update_references(settings, id, fun) do
+    plugins = settings["plugins"] || %{}
+    config = plugins[id] || %{}
+    config = Map.put(config, "secretReferences", fun.(config["secretReferences"] || %{}))
+    Map.put(settings, "plugins", Map.put(plugins, id, config))
+  end
+
+  @doc """
   Ephemeral in-memory routing overrides plugin `id` attaches to existing local or
   user-owned provider instances (`HalC2.Plugins.ProviderRoutes`). Never writes to
   `settings.json`, and vanishes immediately when the plugin stops, is disabled,
@@ -1226,6 +1311,70 @@ defmodule HalC2.Plugins.Host do
   def stop_thread(id, thread_id) do
     with :ok <- permit(id, "threads:organize"),
          do: HalC2.Orchestration.stop_plugin_thread(thread_id, id)
+  end
+
+  @doc """
+  Whether a thread the plugin started has a run under way on this MC, so its agent can
+  still finish what it was asked. A plugin that restarted learns here which of its
+  threads worked on without it: the end of a turn that came meanwhile is not told again
+  (`thread_run/2` says how it ended). Needs `threads:organize`; without it, or for
+  another's thread, false.
+  """
+  def thread_running?(id, thread_id) do
+    with :ok <- permit(id, "threads:organize"),
+         :ok <- own_thread(id, thread_id) do
+      HalC2.Streams.read(thread_id, fn stream ->
+        stream
+        |> HalC2.StreamState.list("run")
+        |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  @doc """
+  How the latest run of a thread the plugin started went, for a plugin that may have
+  missed its `turn.finished` event: `:running` while one is under way, else
+  `{:ended, ended}` in that event's words, with `"status"`, `"endedAt"`, and for a
+  failure `"error"`, `"errorClass"` and `"resetAt"` as far as they are known. A run the
+  MC cut off as it stopped or started again, which no event tells of, has `"cutOffBy"`
+  (`"shutdown"` or `"restart"`) too. The end is here before its event is sent, so a
+  plugin that acts on both must act on one of them alone. Nil when no run of the thread
+  left the queue. Needs `threads:organize`; without it, or for another's thread, nil.
+  """
+  def thread_run(id, thread_id) do
+    with :ok <- permit(id, "threads:organize"),
+         :ok <- own_thread(id, thread_id) do
+      HalC2.Streams.read(thread_id, fn stream ->
+        runs = HalC2.StreamState.list(stream, "run")
+
+        if Enum.any?(runs, &HalC2.Orchestration.run_under_way?/1),
+          do: :running,
+          else: ended_run(stream, runs)
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  # One still queued, or cancelled in the queue, never ran; one that failed before its
+  # provider started did end.
+  defp ended_run(stream, runs) do
+    ended? = fn run ->
+      run["completedAt"] != nil and (run["status"] != "cancelled" or run["startedAt"] != nil)
+    end
+
+    if run = runs |> Enum.filter(ended?) |> HalC2.Projection.Shell.latest_run() do
+      items = HalC2.StreamState.list(stream, "turn-item")
+
+      failure =
+        HalC2.Projection.ThreadError.latest_root_provider_failure(run, items) || run["failure"]
+
+      ended = %{"status" => run["status"], "endedAt" => run["completedAt"]}
+      cut_off = Map.reject(%{"cutOffBy" => run["cutOffBy"]}, fn {_, by} -> by == nil end)
+      {:ended, ended |> Map.merge(cut_off) |> Map.merge(HalC2.Plugins.failure_event(failure))}
+    end
   end
 
   @doc """

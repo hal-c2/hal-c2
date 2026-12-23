@@ -459,6 +459,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "projects.listEntries" ->
         {%{"cwd" => f.root}, context}
 
+      "projects.listIgnoredFiles" ->
+        {%{"cwd" => f.root}, context}
+
       "projects.readFile" ->
         {%{"cwd" => f.root, "relativePath" => "README.md"}, context}
 

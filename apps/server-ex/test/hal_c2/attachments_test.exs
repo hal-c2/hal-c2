@@ -144,6 +144,67 @@ defmodule HalC2.AttachmentsTest do
     assert {:ok, [_]} = Attachments.claim("t", [image])
   end
 
+  describe "a message claimed by its id" do
+    defp named(id, bytes \\ @png),
+      do: %{"type" => "image", "id" => id, "name" => "shot.png", "sizeBytes" => byte_size(bytes)}
+
+    defp stored, do: Attachments.dir() |> Path.join("*") |> Path.wildcard() |> Enum.sort()
+
+    test "names the copies it made when it is claimed again, whatever became of the upload" do
+      {id, token} = upload()
+      :ok = Attachments.store(token, @png)
+      assert {:ok, [copy]} = Attachments.claim("t", [named(id)], "m1")
+      {:ok, nil} = Attachments.delete(%{"attachmentId" => id})
+      before = stored()
+
+      assert {:ok, [^copy]} = Attachments.claim("t", [named(id)], "m1")
+      assert stored() == before
+      assert {:error, _} = Attachments.claim("t", [named(id)], "m2")
+    end
+
+    test "copies again over a copy that was cut short" do
+      {id, token} = upload()
+      :ok = Attachments.store(token, @png)
+      {:ok, [copy]} = Attachments.claim("t", [named(id)], "m1")
+      File.write!(Attachments.path(copy), "half")
+
+      assert {:ok, [^copy]} = Attachments.claim("t", [named(id)], "m1")
+      assert File.read!(Attachments.path(copy)) == @png
+    end
+
+    test "keeps its earlier copies when claiming it again fails" do
+      {id, token} = upload()
+      :ok = Attachments.store(token, @png)
+      {:ok, [copy]} = Attachments.claim("t", [named(id)], "m1")
+      {second, second_token} = upload()
+      :ok = Attachments.store(second_token, @png)
+      before = stored()
+      never = named("pending-00000000-0000-0000-0000-000000000000")
+
+      assert {:error, _} = Attachments.claim("t", [named(id), named(second), never], "m1")
+      assert stored() == before
+      assert Attachments.path(copy)
+    end
+  end
+
+  test "a message is within what a provider takes at 100 files and 80 MiB of images" do
+    image = &%{"type" => "image", "sizeBytes" => &1}
+    file = %{"type" => "file", "mimeType" => "text/plain", "sizeBytes" => 50 * 1024 * 1024}
+
+    assert :ok = Attachments.within_limits(List.duplicate(file, 100))
+
+    assert {:error, "You can attach up to 100" <> _} =
+             Attachments.within_limits(List.duplicate(file, 101))
+
+    assert :ok = Attachments.within_limits(List.duplicate(image.(10 * 1024 * 1024), 8))
+    past = [image.(1) | List.duplicate(image.(10 * 1024 * 1024), 8)]
+    assert {:error, "Images can total up to 80 MiB" <> _} = Attachments.within_limits(past)
+
+    # An image sent as a file reaches the provider as an image all the same.
+    as_file = %{"type" => "file", "mimeType" => "IMAGE/PNG", "sizeBytes" => 1}
+    assert {:error, _} = Attachments.within_limits([as_file | tl(past)] ++ [image.(1)])
+  end
+
   test "the HTTP routes take an upload and serve an asset" do
     {id, token} = upload()
     conn = conn(:post, "/api/attachments/upload/" <> token, @png) |> HalC2.Web.Router.call([])
@@ -443,6 +504,256 @@ defmodule HalC2.AttachmentsTest do
     File.ln_s!(secret, path)
 
     assert {:error, 404, "The file is gone."} = serve_url(url)
+  end
+
+  describe "a page's URL" do
+    setup do
+      # A checkout beside the MC's home, as projects on a real machine are.
+      root = Path.join(files(), "checkout")
+      File.mkdir_p!(Path.join(root, "docs/img"))
+      File.write!(Path.join(root, "docs/page.html"), "<h1>Page</h1>")
+      File.write!(Path.join(root, "docs/page.css"), "h1 {}")
+      File.write!(Path.join(root, "docs/img/logo.svg"), "<svg/>")
+      File.write!(Path.join(files(), "outside.css"), "SECRET")
+      %{root: root, docs: Path.join(root, "docs")}
+    end
+
+    defp page_token(root, extra \\ %{}) do
+      resource =
+        Map.merge(
+          %{"_tag" => "draft-workspace-file", "cwd" => root, "path" => "docs/page.html"},
+          extra
+        )
+
+      {:ok, %{"relativeUrl" => "/api/assets/" <> rest}} =
+        Attachments.create_url(%{"resource" => resource})
+
+      rest |> String.split("/") |> hd()
+    end
+
+    defp beside(token, name) do
+      case Attachments.serve(token, %{}, name) do
+        {:ok, 200, _headers, stream} ->
+          {:ok, bytes, _chunks} = collect_stream(stream)
+          bytes
+
+        {:error, 404, _message} ->
+          :refused
+      end
+    end
+
+    test "serves the files in and under its folder that a page is made of", c do
+      token = page_token(c.root)
+      assert beside(token, "page.html") == "<h1>Page</h1>"
+      assert beside(token, "page.css") == "h1 {}"
+      assert beside(token, "img/logo.svg") == "<svg/>"
+      assert beside(token, "gone.css") == :refused
+      File.mkdir_p!(Path.join(c.docs, "folder.css"))
+      assert beside(token, "folder.css") == :refused
+    end
+
+    test "sandboxes a page or an SVG beside it, as under a URL of its own", c do
+      File.write!(Path.join(c.docs, "more.htm"), "<script>1</script>")
+      token = page_token(c.root)
+
+      for name <- ["page.html", "more.htm", "img/logo.svg"] do
+        assert {:ok, 200, headers, stream} = Attachments.serve(token, %{}, name)
+        assert {"x-content-type-options", "nosniff"} in headers
+        assert {_, csp} = List.keyfind(headers, "content-security-policy", 0)
+        assert csp =~ ~r/default-src 'none'.*sandbox$/
+        collect_stream(stream)
+      end
+    end
+
+    test "leads nowhere but down, to no hidden file and to no other kind", c do
+      for {path, bytes} <- [
+            {"secret.css", "SECRET"},
+            {"docs/.env", "SECRET"},
+            {"docs/.hidden.css", "SECRET"},
+            {"docs/.git/a.css", "SECRET"},
+            {"docs/notes.md", "SECRET"},
+            {"docs/paper.pdf", "SECRET"},
+            {"docs/data.json", "SECRET"},
+            {"docs/a\\..\\b.css", "SECRET"}
+          ] do
+        full = Path.join(c.root, path)
+        File.mkdir_p!(Path.dirname(full))
+        File.write!(full, bytes)
+      end
+
+      token = page_token(c.root)
+
+      for name <- [
+            nil,
+            "",
+            ".",
+            "..",
+            "../secret.css",
+            "img/../../secret.css",
+            "img/../page.css",
+            "./page.css",
+            "/page.css",
+            "img//logo.svg",
+            Path.join(c.docs, "page.css"),
+            "..\\secret.css",
+            "a\\..\\b.css",
+            "page.css" <> <<0>>,
+            "page.css" <> <<0>> <> ".css",
+            <<0xFF, ".css">>,
+            ".env",
+            ".hidden.css",
+            ".git/a.css",
+            "notes.md",
+            "paper.pdf",
+            "data.json",
+            # The names are the file system's, in its letter case.
+            ".ENV",
+            "NOTES.MD"
+          ],
+          do: assert({name, beside(token, name)} == {name, :refused})
+    end
+
+    test "follows a link only to a file the page could have named", c do
+      File.write!(Path.join(c.root, "shared.css"), "shared")
+      File.write!(Path.join(c.root, "notes.md"), "SECRET")
+      File.mkdir_p!(Path.join(c.root, ".private"))
+      File.write!(Path.join(c.root, ".private/a.css"), "SECRET")
+
+      for {link, target} <- [
+            {"shared.css", Path.join(c.root, "shared.css")},
+            {"outside.css", Path.join(files(), "outside.css")},
+            {"kind.css", Path.join(c.root, "notes.md")},
+            {"hidden.css", Path.join(c.root, ".private/a.css")},
+            {"up", files()}
+          ],
+          do: File.ln_s!(target, Path.join(c.docs, link))
+
+      token = page_token(c.root)
+      assert beside(token, "shared.css") == "shared"
+
+      for name <- ["outside.css", "kind.css", "hidden.css", "up/outside.css"],
+          do: assert({name, beside(token, name)} == {name, :refused})
+    end
+
+    test "serves the files beside a page that is in a hidden folder itself", c do
+      File.mkdir_p!(Path.join(c.root, ".report"))
+      File.write!(Path.join(c.root, ".report/page.html"), "<h1>Page</h1>")
+      File.write!(Path.join(c.root, ".report/page.css"), "h1 {}")
+      token = page_token(c.root, %{"path" => ".report/page.html"})
+      assert beside(token, "page.css") == "h1 {}"
+    end
+
+    # Swaps what is at `at` for a link to `target`, at the `moment`th time the hook runs
+    # after the name has been checked.
+    def swap(at, target, moment, runs, _opening) do
+      :counters.add(runs, 1, 1)
+
+      if :counters.get(runs, 1) == moment do
+        File.rm_rf!(at)
+        File.ln_s!(target, at)
+      end
+    end
+
+    test "serves nothing for a file or folder swapped for a link as it is opened", c do
+      on_exit(fn -> Application.delete_env(:hal_c2, :asset_open_hook) end)
+      File.mkdir_p!(Path.join(files(), "img"))
+      File.write!(Path.join(files(), "img/logo.svg"), "SECRET")
+      token = page_token(c.root)
+
+      # Before the file's identity is noted, and after.
+      for moment <- [1, 2],
+          {name, at, target} <- [
+            {"page.css", "page.css", "outside.css"},
+            {"img/logo.svg", "img", "img"}
+          ] do
+        at = Path.join(c.docs, at)
+        File.rm_rf!(at)
+        File.mkdir_p!(Path.join(c.docs, "img"))
+        File.write!(Path.join(c.docs, name), "own")
+        assert beside(token, name) == "own"
+
+        args = [at, Path.join(files(), target), moment, :counters.new(1, [])]
+        Application.put_env(:hal_c2, :asset_open_hook, {__MODULE__, :swap, args})
+        assert {moment, name, beside(token, name)} == {moment, name, :refused}
+        assert {:ok, _target} = File.read_link(at)
+        Application.delete_env(:hal_c2, :asset_open_hook)
+        assert {name, beside(token, name)} == {name, :refused}
+      end
+    end
+
+    test "serves nothing of the MC's own, for a project that holds its home", c do
+      home = Application.fetch_env!(:hal_c2, :home)
+      File.write!(Path.join(home, "page.css"), "SECRET")
+      File.write!(Path.join(files(), "index.html"), "<h1>Home</h1>")
+      token = page_token(files(), %{"path" => "index.html"})
+      assert beside(token, "index.html") == "<h1>Home</h1>"
+      assert beside(token, "checkout/docs/page.css") == "h1 {}"
+      assert beside(token, "#{Path.basename(home)}/page.css") == :refused
+      assert File.dir?(c.root)
+    end
+
+    test "has no files beside it for a download, a media file or an absolute path", c do
+      page = Path.join(c.docs, "page.html")
+
+      for extra <- [
+            %{"disposition" => "attachment"},
+            %{"_tag" => "media-file", "threadId" => "t", "path" => page},
+            %{"path" => page}
+          ] do
+        token = page_token(c.root, extra)
+        assert beside(token, "page.html") == "<h1>Page</h1>"
+        assert beside(token, "page.css") == :refused
+      end
+    end
+
+    test "is the only kind that has files beside it", c do
+      token = page_token(c.root, %{"path" => "docs/page.css"})
+      assert beside(token, "page.css") == "h1 {}"
+      assert beside(token, "page.html") == :refused
+    end
+  end
+
+  test "an image's address comes with its size, of the file that was signed" do
+    dir = files()
+    png = <<137, 80, 78, 71, 13, 10, 26, 10, 13::32, "IHDR", 640::32, 480::32, 8, 6, 0, 0, 0>>
+    size = %{"width" => 640, "height" => 480}
+    File.write!(Path.join(dir, "shot.png"), png)
+    File.write!(Path.join(dir, "page.html"), png)
+
+    answer = fn name ->
+      {:ok, answer} =
+        Attachments.create_url(%{
+          "resource" => %{
+            "_tag" => "media-file",
+            "threadId" => "t",
+            "path" => Path.join(dir, name)
+          }
+        })
+
+      answer
+    end
+
+    assert answer.("shot.png")["imageDimensions"] == size
+    refute Map.has_key?(answer.("page.html"), "imageDimensions")
+
+    {id, token} = upload(png)
+    :ok = Attachments.store(token, png)
+
+    {:ok, [claimed]} =
+      Attachments.claim("t", [
+        %{
+          "type" => "image",
+          "id" => id,
+          "name" => "shot.png",
+          "mimeType" => "image/png",
+          "sizeBytes" => byte_size(png)
+        }
+      ])
+
+    assert {:ok, %{"imageDimensions" => ^size}} =
+             Attachments.create_url(%{
+               "resource" => %{"_tag" => "attachment", "attachmentId" => claimed["id"]}
+             })
   end
 
   test "an HTML media file is served sandboxed, never sniffed into place" do

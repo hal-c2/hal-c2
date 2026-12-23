@@ -1051,6 +1051,63 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  defp failures(ctx) do
+    for %{"type" => "error", "failure" => %{} = failure} <-
+          HalC2.StreamState.list(Acp.stream(thread(ctx)), "turn-item"),
+        do: failure
+  end
+
+  # A turn is on its way to the prompt: which one, the agent's own next words say.
+  step ~r/^an ACP (?:turn is running|agent session is running a turn)$/, context do
+    context |> acme() |> Map.put(:thread, "Acme")
+  end
+
+  step "the agent ends the prompt with stop reason {string}", %{args: [reason]} = context do
+    run_on_acme(context, "stop because #{reason}")
+  end
+
+  step "the turn fails with code {string} and an explanation instead of showing as completed",
+       %{args: [reason]} = context do
+    assert [%{"status" => "failed"}] = Acp.await_runs(thread(context), 1)
+
+    assert [%{"message" => message}] =
+             for(%{"code" => ^reason} = failure <- failures(context), do: failure)
+
+    assert message =~ "The agent"
+    # What it wrote before it stopped is kept.
+    assert Acp.assistant_text(thread(context)) =~ "as far as it got"
+    context
+  end
+
+  step "the agent writes a blank or whitespace-only line between JSON-RPC messages on stdout",
+       context do
+    run_on_acme(context, ~s(print ["", " \\t", "\\r"]))
+  end
+
+  step "the blank line is skipped and the session continues normally", context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert Acp.assistant_text(thread(context)) =~ "printed"
+    Acp.follow_up(context, context.thread, "hello")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert [_] = Acp.launches(context, "acme")
+    context
+  end
+
+  step "a malformed non-blank line still fails the session", context do
+    Acp.follow_up(context, context.thread, ~s(print ["{not json"] then hold))
+
+    assert [_, _, %{"status" => "failed", "failure" => failure}] =
+             Acp.await_runs(thread(context), 3)
+
+    assert failure =~ "sent output that is not a protocol message"
+
+    # The next message runs on a new process.
+    Acp.follow_up(context, context.thread, "hello again")
+    assert [_, _, _, %{"status" => "completed"}] = Acp.await_runs(thread(context), 4)
+    assert [_, _] = Acp.launches(context, "acme")
+    context
+  end
+
   step "{string} is told to cancel the turn", %{args: [_]} = context do
     [run] = Acp.await_runs(thread(context), 1)
     assert run["status"] in ["interrupted", "cancelled"]
@@ -3859,6 +3916,44 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     Map.merge(ctx, %{pkg_agent: id})
   end
 
+  step "the registry installed {string} with uv and PATH offers an unrelated {string}",
+       %{args: [tool, namesake]} = context do
+    ctx = Acp.serve_registry(context)
+
+    Acp.publish(ctx, [
+      agent(ctx, namesake, "Fast", %{"uvx" => %{"package" => "#{tool}==1.2.0"}})
+    ])
+
+    ctx = manager_control(ctx, "uv-control.json", %{"commands" => [tool]})
+    ran = Path.join(ctx.fake_managers, "namesake.ran")
+    script = Path.join(ctx.fake_managers, namesake)
+    File.write!(script, "#!/bin/sh\necho ran > #{sh(ran)}\nexit 1\n")
+    File.chmod!(script, 0o755)
+    assert System.find_executable(namesake) == script
+
+    ctx = prepare_agent(ctx, namesake)
+    assert {:ok, %{"prepared" => true}} = ctx.reply
+    Map.merge(ctx, %{pkg_agent: namesake, namesake_ran: ran})
+  end
+
+  step "the user starts the registry agent {string}", %{args: [id]} = context do
+    Acp.add_registry_instance(id, id)
+    context |> Acp.launch("Pkg", id, "hello") |> Map.put(:thread, "Pkg")
+  end
+
+  step "the MC runs the managed {string}", %{args: [command]} = context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert [_ | _] = launches = Acp.launches(context, "acme")
+
+    for %{"argv0" => exe} <- launches do
+      assert Path.basename(exe) == command
+      assert String.starts_with?(exe, tools(context, context.pkg_agent) <> "/")
+    end
+
+    refute File.exists?(context.namesake_ran)
+    context
+  end
+
   step "the package of {string} was installed at the registry's version",
        %{args: [id]} = context do
     ctx = Acp.serve_registry(context)
@@ -4507,6 +4602,50 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  # Copilot says it is idle once its reply is done and answers the prompt only when the
+  # shell exits: SIGUSR2 plays the first, then the second (the fake's `background_done`).
+  step "Copilot CLI runs over ACP and launches an asynchronous background shell during a turn",
+       context do
+    ctx = context |> copilot() |> Acp.launch("Copilot", "copilot", "start an async shell")
+    ctx = Map.put(ctx, :thread, "Copilot")
+
+    Acp.await_stream(thread(ctx), fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "turn-item"), &(&1["input"] == "npm run dev"))
+    end)
+
+    ctx
+  end
+
+  step "Copilot finishes its assistant reply and signals idle while the background shell is still alive",
+       context do
+    copilot_signal(context)
+  end
+
+  step "the turn settles as finished without waiting for the async shell to exit", context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert Acp.assistant_text(thread(context)) =~ "the shell runs on"
+    # Neither the shell nor Copilot was stopped to get there.
+    refute Enum.any?(Acp.log(context, "copilot"), &(&1["event"] == "shell exited"))
+    assert Acp.requests(context, "copilot", "session/cancel") == []
+
+    # The shell's end, and the prompt's answer with it, touch no later turn.
+    copilot_signal(context)
+    Acp.follow_up(context, context.thread, "hello")
+
+    assert [%{"status" => "completed"}, %{"status" => "completed"}] =
+             Acp.await_runs(thread(context), 2)
+
+    assert Enum.any?(Acp.log(context, "copilot"), &(&1["event"] == "shell exited"))
+    assert [_] = Acp.launches(context, "copilot")
+    context
+  end
+
+  defp copilot_signal(context) do
+    [%{"pid" => pid}] = Acp.launches(context, "copilot")
+    {_, 0} = System.cmd("kill", ["-USR2", "#{pid}"])
+    context
+  end
+
   # As the composer sends it: the MC picks how the message goes. The shared step
   # "the user sends {string}" calls this through `context.send_message`.
   defp send_auto(context, text) do
@@ -4690,6 +4829,47 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     group = context.helper["pgid"]
     refute group in [1, pgid(System.pid()), String.to_integer(System.pid())]
     System.cmd("kill", ["-KILL", "#{context.unrelated}"])
+    context
+  end
+
+  # The agent leaves a helper that ignores the stop's SIGTERM: with the agent gone, the
+  # stop scans /proc for who is left of its group. The churn's processes come and go for
+  # as long as that takes.
+  step "an ACP thread is stopped on Linux while unrelated short-lived processes exit concurrently",
+       context do
+    ctx = context |> acme() |> run_on_acme("leave one behind")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    [%{"pid" => agent}] = Acp.launches(ctx, "acme")
+    [%{"pid" => helper}] = Enum.filter(Acp.log(ctx, "acme"), &(&1["event"] == "helper"))
+    on_exit_kill(helper)
+
+    churn =
+      Port.open({:spawn_executable, "/bin/sh"}, [
+        :exit_status,
+        args: ["-c", "echo up; i=0; while [ $i -lt 3000 ]; do /bin/true; i=$((i+1)); done"]
+      ])
+
+    assert_receive {^churn, {:data, _}}, 5_000
+    :ok = HalC2.Orchestration.release_session(thread(ctx))
+    Map.merge(ctx, %{stopped: [agent, helper], churn: churn})
+  end
+
+  step ~r{^the MC scans /proc to tear down the ACP process tree$}, context do
+    Enum.each(context.stopped, &await_exit/1)
+    churn = context.churn
+    assert_receive {^churn, {:exit_status, 0}}, 20_000
+    context
+  end
+
+  step ~r{^vanished /proc entries are skipped without ENOENT and a follow-up message in the session succeeds$},
+       context do
+    Acp.follow_up(context, context.thread, "hello")
+
+    assert [%{"status" => "completed"}, %{"status" => "completed"}] =
+             Acp.await_runs(thread(context), 2)
+
+    # The stopped agent's successor resumed its session.
+    assert [_, _] = Acp.launches(context, "acme")
     context
   end
 
@@ -5028,6 +5208,72 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     })
 
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    context
+  end
+
+  # The agent also takes "B" and then answers the switch to it with an error.
+  step "an ACP thread runs on model {string}", %{args: [model]} = context do
+    ctx = acme(context, %{"models" => [[model, model], ["B", "B"]], "takeThenFail" => ["B"]})
+    ctx = run_on_acme(ctx, "which model", model: model)
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    assert Acp.assistant_text(thread(ctx)) == "model: #{model}"
+    ctx
+  end
+
+  step "switching it to model {string} failed after the agent had taken the new model",
+       %{args: [model]} = context do
+    on_model(context, model)
+    assert [_, %{"status" => "failed"}] = Acp.await_runs(thread(context), 2)
+
+    assert Enum.any?(
+             Acp.requests(context, "acme", "session/set_config_option"),
+             &(&1["params"]["value"] == model)
+           )
+
+    context
+  end
+
+  step "the user switches back to {string} and sends a message", %{args: [model]} = context do
+    on_model(context, model)
+  end
+
+  step "the agent runs the turn on {string}", %{args: [model]} = context do
+    assert [%{"id" => first}, _, %{"id" => last, "status" => "completed"}] =
+             Acp.await_runs(thread(context), 3)
+
+    said =
+      for %{"role" => "assistant", "runId" => run, "text" => text} <-
+            HalC2.StreamState.list(Acp.stream(thread(context)), "message"),
+          into: %{},
+          do: {run, text}
+
+    assert said[first] == "model: #{model}"
+    assert said[last] == "model: #{model}"
+    context
+  end
+
+  defp on_model(context, model) do
+    Acp.follow_up(context, context.thread, "which model", %{
+      "modelSelection" => %{"instanceId" => "acme", "model" => model}
+    })
+  end
+
+  step "a thread uses an ACP agent whose advertised commands include {string}",
+       %{args: ["/" <> name]} = context do
+    commands = [%{"name" => name, "description" => "Summarize the conversation"}]
+    ctx = context |> acme(%{"commands" => commands}) |> run_on_acme("offer commands then stop")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the user runs {string} in the thread", %{args: [command]} = context do
+    Acp.follow_up(context, context.thread, command)
+  end
+
+  step "the MC forwards {string} to the ACP agent instead of rejecting it as unsupported",
+       %{args: [command]} = context do
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert %{"text" => ^command} = context |> user_prompts_of("acme") |> List.last() |> hd()
     context
   end
 
@@ -5735,6 +5981,50 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
     [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
     assert init["clientCapabilities"]["terminal"] == false
+    context
+  end
+
+  # The fake announces the call and asks for it by id alone, then asks for a terminal.
+  step "{string} announced a tool that does not run a command", %{args: [_]} = context do
+    call = %{
+      "title" => "Edit notes.md",
+      "kind" => "edit",
+      "locations" => [%{"path" => "notes.md"}]
+    }
+
+    context |> acme() |> Map.merge(%{mode: "approval-required", announced: call})
+  end
+
+  step "{string} asked permission naming only that tool call, and the user approved it",
+       %{args: [_]} = context do
+    spec = %{
+      "toolCall" => context.announced,
+      "bare" => true,
+      "options" => [
+        %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
+        %{"optionId" => "deny", "name" => "Deny", "kind" => "reject_once"}
+      ],
+      "then" => "terminal/create"
+    }
+
+    ctx = permit(context, spec, "accept")
+
+    assert [%{"requestKind" => "file-change", "prompt" => "notes.md"}] =
+             Acp.stream(thread(ctx))
+             |> HalC2.StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "approval_request"))
+
+    assert [%{"answer" => %{"outcome" => %{"optionId" => "allow"}}}] = ctx.permits
+    ctx
+  end
+
+  step "{string} asks the client to run a command in a terminal", %{args: [_]} = context do
+    assert [%{"then_answer" => _}] = context.permits
+    context
+  end
+
+  step "the command is not covered by that approval", context do
+    assert [%{"then_answer" => %{"code" => -32601}}] = context.permits
     context
   end
 

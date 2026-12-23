@@ -25,6 +25,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
 
   # --- the repository and its pull request ----------------------------------------------
 
+  @mergeable %{
+    "it is mergeable" => true,
+    "it is not mergeable" => false,
+    "it says nothing" => nil
+  }
+
+  step ~r/^a Forgejo pull request whose host says (?<answer>.+)$/, %{args: [answer]} = context do
+    forgejo(context, pull: %{"mergeable" => Map.fetch!(@mergeable, answer)})
+  end
+
   step "an open pull request in a Forgejo repository that is archived", context do
     forgejo(context, repo: %{"archived" => true})
   end

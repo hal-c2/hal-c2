@@ -550,10 +550,21 @@
   },
   {
     "name": "link_pull_request",
-    "description": "Register every pull request you open for this thread, including each layer of a stack, right after creating it. Links a pull request to this thread so HAL-C2 tracks it, shows its status beside the thread, and settles the thread when it merges. Pass the URL, or repository plus number. Linking an already-linked pull request succeeds with alreadyLinked=true.",
+    "description": "Register every pull request you open for this thread, including each layer of a stack, right after creating it. Links a pull request to this thread so HAL-C2 tracks it, shows its status beside the thread, and settles the thread when it merges. Pass the URL, or repository plus number; for several at once use link_pull_requests. Linking an already-linked pull request succeeds with alreadyLinked=true.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
         "url": {
           "anyOf": [
             {
@@ -601,6 +612,37 @@
     }
   },
   {
+    "name": "link_pull_requests",
+    "description": "Link several pull requests to this thread in one call, as link_pull_request links one: use it for a whole stack or a list. The answer gives the numbers newly linked and those already linked by repository, and the addresses that are not pull requests in invalidUrls; one of those stops none of the others.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Pull request URLs, up to 100. A repeated one counts once."
+        }
+      },
+      "required": ["urls"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "list_scheduled_tasks",
     "description": "List the scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Give scheduledTaskId to look up one task, and projectId to require the project too: a task is returned only when every given id matches it. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
     "inputSchema": {
@@ -622,6 +664,17 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
         "state": {
           "anyOf": [
             {
@@ -2075,13 +2128,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 50
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 50 (a larger limit reads 50)."
         }
       },
       "additionalProperties": true
@@ -2089,7 +2142,7 @@
   },
   {
     "name": "hal_c2_project_clone",
-    "description": "Clone a repository using the app's source-control service. This only clones; register the returned cwd with hal_c2_project_create. An existing destination is not adopted or removed on failure.",
+    "description": "Clone a repository using the app's source-control service. This only clones; register the returned cwd with hal_c2_project_create. An existing destination is not adopted or removed on failure. A clone may take up to 50 minutes; one that outlasts this call answers status \"running\", and a message in this thread says how it ended.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2317,13 +2370,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 100 (a larger limit reads 100)."
         }
       },
       "additionalProperties": true
@@ -2740,13 +2793,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 20 when omitted, up to 100 (a larger limit reads 100)."
         }
       },
       "additionalProperties": true
@@ -3682,7 +3735,7 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 50
+          "description": "Maximum number of matches to return, up to 50 (a larger limit reads 50)."
         }
       },
       "required": ["query"],
@@ -4073,13 +4126,13 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 200
+              "minimum": 1
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Entries on the page: 100 when omitted, up to 200 (a larger limit reads 200)."
         },
         "refKind": {
           "anyOf": [
@@ -4116,7 +4169,7 @@
   },
   {
     "name": "task_cancel",
-    "description": "Interrupt a running delegated task (taskId as task_status takes it), drop its pending result message, and cancel what its child thread has queued, including messages a user sent it. Fails with task_not_cancellable if the task already finished; use task_status for its result. A child the interrupt did not stop keeps working, and interruptFailed says why; nothing it does after reaches you.",
+    "description": "Interrupt a running delegated task (taskId as task_status takes it), drop its pending result message, and cancel what its child thread has queued, including messages a user sent it. A follow-up still queued behind another turn is only taken out of the queue. Fails with task_not_cancellable if the task already finished; use task_status for its result. A child the interrupt did not stop keeps working, and interruptFailed says why; nothing it does after reaches you.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4151,7 +4204,7 @@
   },
   {
     "name": "task_status",
-    "description": "Read a HAL-C2-owned delegated task created by this parent thread. status is starting while the child's run waits on its provider to start the turn, and running while the task works, preparing its workspace included. taskId is the id delegate_task returned; its id without the node:subagent: prefix, or the task's childThreadId, names it too. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. model is the model the task asked for; executedModel the one the provider reported running its latest turn on. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to carry on with other work and end your turn, without waiting or polling; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
+    "description": "Read a HAL-C2-owned delegated task created by this parent thread. status is queued while a follow-up waits behind another turn of the child, starting while the child's run waits on its provider to start the turn, and running while the task works, preparing its workspace included. taskId is the id delegate_task returned; its id without the node:subagent: prefix, or the task's childThreadId, names it too. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. model is the model the task asked for; executedModel the one the provider reported running its latest turn on. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to carry on with other work and end your turn, without waiting or polling; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4169,6 +4222,17 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
         "url": {
           "anyOf": [
             {
@@ -4216,11 +4280,53 @@
     }
   },
   {
+    "name": "unlink_pull_requests",
+    "description": "Unlink every pull request of this thread whose last known state, as list_thread_pull_requests gives it, is one of states, in one call. One whose state is not known yet stays linked. The answer gives the unlinked numbers by repository and state, their count, and how many stay linked.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["open", "merged", "closed"]
+          },
+          "minItems": 1,
+          "description": "Unlink the pull requests in any of these states."
+        }
+      },
+      "required": ["states"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "subscribe_pull_request",
     "description": "Get woken in this thread when a pull request on GitHub or Forgejo needs attention: a review or comment from someone the repository trusts (reviews, comments), checks that start failing or pass again after failing (checks), a conflict with its base branch (conflicts), leaving the merge queue (merge_queue), a merge (merged) or a close (closed). Links the pull request to this thread if it is not linked yet, as link_pull_request does. Pass the URL, or repository plus number, and the events to be woken for; omit events for all of them. Subscribing again replaces the events. A message arrives only while this thread is idle, with everything that happened since the last one; news of an event left out is not told later.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
         "url": {
           "anyOf": [
             {
@@ -4296,6 +4402,17 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        },
         "url": {
           "anyOf": [
             {
@@ -4370,7 +4487,19 @@
     "description": "List the pull requests whose news wakes this thread, with the events each is subscribed to and its last known state. Every linked pull request is subscribed to every event until unsubscribe_pull_request or subscribe_pull_request narrows it.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+        }
+      },
       "additionalProperties": true
     }
   },
@@ -4797,8 +4926,7 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 50,
-          "description": "Maximum number of matching pages to return (default 20)."
+          "description": "Maximum number of matching pages to return (default 20, up to 50; a larger limit reads 50)."
         }
       },
       "required": ["spaceId", "query"],

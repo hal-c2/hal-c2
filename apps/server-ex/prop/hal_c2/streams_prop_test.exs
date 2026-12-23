@@ -47,6 +47,8 @@ defmodule HalC2.StreamsPropTest do
   there) changes nothing the row shows: until something else changes, every row the
   stream puts is the one it put before, so the shell has nothing to send
   (hal-c2/hal-c2#2453), whether the stream stayed up, restarted or went cold since.
+  Asked to make its row again, as a boot after a crash does, it puts and stores the row
+  of its log once, whether or not a write was due (hal-c2/hal-c2#3888).
   """
 
   use ExUnit.Case, async: false
@@ -210,6 +212,7 @@ defmodule HalC2.StreamsPropTest do
       {2, {:call, __MODULE__, :bulk, [stream(), oneof([600, @max_replay + 1])]}},
       {6, {:call, __MODULE__, :open_read, [oneof(@readers), stream()]}},
       {3, {:call, __MODULE__, :shell_row, [stream()]}},
+      {2, {:call, __MODULE__, :remake_shell, [stream()]}},
       {3, {:call, __MODULE__, :debounce, [stream()]}}
     ]
 
@@ -711,6 +714,8 @@ defmodule HalC2.StreamsPropTest do
   def next_state(state, result, {:call, _, :shell_row, [id]}),
     do: state |> put_in([:shell, id], result) |> flushed(id)
 
+  def next_state(state, _result, {:call, _, :remake_shell, [id]}), do: flushed(state, id)
+
   # Every timer has fired, the pending one writing the row.
   def next_state(state, _result, {:call, _, :debounce, [id]}), do: flushed(state, id)
 
@@ -893,6 +898,13 @@ defmodule HalC2.StreamsPropTest do
       %{^id => %{now: seen}} -> tagged(:row_kept, kept?(seen, got))
       _ -> true
     end
+  end
+
+  # A stream with no thread has no row to put or store.
+  def postcondition(_state, {:call, _, :remake_shell, [_id]}, %{now: now} = got) do
+    if now,
+      do: tagged(:remade_row, got.put == [now] and got.stored == now),
+      else: tagged(:no_row_made, got.put == [] and got.stored == nil)
   end
 
   # Only the pending timer writes the row, as it is; one a flush or an earlier timer
@@ -1123,6 +1135,21 @@ defmodule HalC2.StreamsPropTest do
     :ok = Streams.flush_shell(id)
     pushed = ShellRecorder.take(Process.get(:shell), id)
     %{pushed: pushed, now: Streams.read(id, &Projection.row(Store.path(), id, &1))}
+  end
+
+  # What the stream put as it made its row again, the row stored then, and its row now.
+  def remake_shell(id) do
+    :ok = Streams.flush_shell(id)
+    _ = ShellRecorder.take(Process.get(:shell), id)
+    :ok = Streams.remake_shell(id)
+    put = ShellRecorder.take(Process.get(:shell), id)
+    stored = List.keyfind(Store.list_shell(Store.path()), id, 0)
+
+    %{
+      put: put,
+      stored: with({^id, kind, row} <- stored, do: {kind, row}),
+      now: Streams.read(id, &Projection.row(Store.path(), id, &1))
+    }
   end
 
   # Deletions of entities that never were: each one is recorded, so enough of them

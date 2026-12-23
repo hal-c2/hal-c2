@@ -369,6 +369,11 @@ impl World {
     fn start(&mut self) {
         let engine = crate::surface::engine();
         install_text_compiler(&engine);
+        // The shell's Window is in the one scene TestWindow shows, with no
+        // host to give it its own. Ljós would draw it over that scene's
+        // overlay, and a press in a popup would go to what is behind it
+        // (hal-c2/ljos-ui#1714): as part of the scene, it is under them.
+        ljos_quick::register_window_contained(&engine, |_, _| true);
         // Before the shell starts, for its timers to start on the window's clock.
         let mut window = TestWindow::new(&engine, WINDOW.0, WINDOW.1);
         let (stall, platform) = (self.stall.clone(), Platform::of(&engine));
