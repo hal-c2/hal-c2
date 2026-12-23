@@ -335,6 +335,7 @@ defmodule HalC2.Steps.Threads do
           "id" => item,
           "threadId" => World.thread_id(context, thread),
           "runId" => run,
+          "ordinal" => System.unique_integer([:positive, :monotonic]),
           "type" => "subagent",
           "status" => "running"
         }
@@ -6735,6 +6736,7 @@ defmodule HalC2.Steps.Threads do
         "id" => id,
         "threadId" => World.thread_id(context, thread),
         "runId" => context.recorded_turn,
+        "ordinal" => System.unique_integer([:positive, :monotonic]),
         "type" => "command_execution",
         "status" => "running",
         "input" => "gh run watch --exit-status",
