@@ -625,7 +625,12 @@ defmodule HalC2.Codex.Installation do
   # package's own `bin/codex`, just extracted and checked against its SHA-256.
   # sobelow_skip ["CI.System"]
   defp validate(executable, version) do
-    task = Task.async(fn -> System.cmd(executable, ["--version"], stderr_to_stdout: true) end)
+    env = HalC2.Subprocess.Env.overlay()
+
+    task =
+      Task.async(fn ->
+        System.cmd(executable, ["--version"], stderr_to_stdout: true, env: env)
+      end)
 
     case Task.yield(task, 90_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, {out, 0}} ->

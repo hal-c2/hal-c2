@@ -83,6 +83,13 @@ defmodule HalC2.SourceControl.BitbucketRedirectsTest do
     assert length(FakeHttp.requests(log)) == 4
   end
 
+  test "a create that is redirected is not sent again", %{log: log} do
+    assert {:error, {:failed, _}} =
+             SourceControl.bitbucket_request("/first", method: :post, body: %{"scm" => "git"})
+
+    assert [%{"method" => "POST", "path" => "/2.0/first"}] = FakeHttp.requests(log)
+  end
+
   test "an answer over 8 MB is refused" do
     assert SourceControl.bitbucket_request("/huge") ==
              {:error, {:failed, "Bitbucket answered with more than 8 MB."}}

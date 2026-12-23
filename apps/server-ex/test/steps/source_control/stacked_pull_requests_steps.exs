@@ -570,12 +570,31 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
       merged_at: nil,
       behind: 3,
       permission: "WRITE",
+      owner: "acme",
       maintainer: false
     }
   end
 
   @doc "Marks a stack layer draft, as GitHub's stack read reports it (for the shared draft step)."
   def mark_draft(context, number), do: update_layer(context, number, &%{&1 | draft: true})
+
+  @doc """
+  Rebases a stack of three layers whose branches are in a repository of `owner`, on which
+  GitHub reports no permission; answers the context and the layers rebased.
+  """
+  def rebase_unreported(context, owner) do
+    layers = for n <- 40..42, do: %{layer(n) | permission: nil, owner: owner}
+
+    context =
+      context
+      |> Map.merge(%{stack: %{base: "main", layers: layers, number: @stack_number}, rebased: %{}})
+      |> answer_stack()
+
+    {stack, context} = read_stack(context, context.pr_number)
+    heads = for l <- stack["layers"], do: Map.take(l, ["number", "headSha"])
+    context = run(context, %{"action" => "update-branch", "updateMethod" => "rebase"}, heads)
+    {context, rebases(context)}
+  end
 
   # The stack as GitHub's REST API and the rebase's GraphQL reads give it.
   defp answer_stack(context) do
@@ -604,7 +623,10 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
       Map.new(layers, fn l ->
         {"pr#{l.number}",
          %{
-           "headRepository" => %{"viewerPermission" => l.permission},
+           "headRepository" => %{
+             "viewerPermission" => l.permission,
+             "owner" => %{"login" => l.owner}
+           },
            "maintainerCanModify" => l.maintainer
          }}
       end)
@@ -673,7 +695,7 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
         %{"args" => ["stacks/#{number}"], "stdout" => stack},
         %{
           "args" => ["api graphql"],
-          "stdin" => ["headRepository { viewerPermission } maintainerCanModify"],
+          "stdin" => ["headRepository { viewerPermission owner { login } } maintainerCanModify"],
           "stdout" => %{"data" => %{"repository" => access}}
         }
       ] ++ List.flatten(rebase_rules)

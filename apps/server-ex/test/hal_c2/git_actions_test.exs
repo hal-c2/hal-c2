@@ -859,6 +859,101 @@ defmodule HalC2.GitActionsTest do
     refute create =~ "--head feature/tax"
   end
 
+  # The branch is cut from the remote's main, one commit ahead of the local one.
+  defp branch_past_local_main!(repo) do
+    git!(repo, ~w(checkout -q -b feature/tax))
+
+    for {file, message} <- [{"theirs.txt", "someone else"}, {"mine.txt", "mine"}] do
+      File.write!(Path.join(repo, file), file <> "\n")
+      git!(repo, ["add", file])
+      git!(repo, ["commit", "-q", "-m", message])
+    end
+
+    git!(repo, ~w(config branch.feature/tax.gh-merge-base main))
+  end
+
+  # The commits and diff the writer was given, without the style's recent subjects.
+  defp pr_changes(dir) do
+    [_, changes] = dir |> Path.join("claude.log") |> File.read!() |> String.split("\nCommits:\n")
+    changes
+  end
+
+  test "a pull request is written from the base as its remote has it, whatever the remote's name",
+       %{repo: repo} do
+    dir = Path.dirname(repo)
+    fake_gh!(dir, "[]")
+    branch_past_local_main!(repo)
+    git!(repo, ~w(remote rename origin company))
+    git!(repo, ~w(push -q company HEAD~1:main))
+
+    assert {{:ok, _}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
+    changes = pr_changes(dir)
+    assert changes =~ "mine.txt"
+    refute changes =~ "someone else"
+    refute changes =~ "theirs.txt"
+  end
+
+  test "a pull request is written from the local base when the remote has none", %{repo: repo} do
+    dir = Path.dirname(repo)
+    fake_gh!(dir, "[]")
+    branch_past_local_main!(repo)
+    git!(repo, ~w(update-ref -d refs/remotes/origin/main))
+
+    assert {{:ok, _}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
+    changes = pr_changes(dir)
+    assert changes =~ "someone else"
+    assert changes =~ "mine.txt"
+  end
+
+  test "the description's file goes when the action is killed while the host is asked", %{
+    repo: repo
+  } do
+    dir = Path.dirname(repo)
+    fake_gh!(dir, "[]")
+    started = Path.join(dir, "started")
+    {_, 0} = System.cmd("mkfifo", [started])
+
+    # Says it runs and which file it was given, then hangs.
+    File.write!(Path.join(dir, "gh"), """
+    #!/bin/sh
+    if [ "$1 $2" = "pr list" ]; then echo '[]'; exit 0; fi
+    if [ "$1 $2" = "pr create" ]; then
+      for last; do :; done
+      echo "$$ $(cat "$last") $last" > #{sh(started)}
+      exec sleep 60
+    fi
+    echo '{}'
+    """)
+
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m tax))
+
+    me = self()
+
+    pid =
+      spawn(fn ->
+        Process.put(:scratch_notify, me)
+
+        GitActions.run(%{"cwd" => repo, "action" => "create_pr", "actionId" => "a1"}, fn _ ->
+          :ok
+        end)
+      end)
+
+    [gh, said] =
+      started |> HalC2.Test.Fifo.read!() |> String.trim() |> String.split(" ", parts: 2)
+
+    on_exit(fn -> System.cmd("kill", [gh], stderr_to_stdout: true) end)
+    assert "- says hello " <> file = said
+    assert File.exists?(file)
+
+    Process.exit(pid, :kill)
+    folder = Path.dirname(file)
+    assert_receive {:scratch_removed, ^folder}, 5_000
+    refute File.exists?(folder)
+  end
+
   # The reuse side of the same finding: when the fork's own pull request is
   # already open, it is the one opened — not the base repository's
   # same-named one listed before it, and nothing new is created. The fork

@@ -506,6 +506,11 @@ export const PullRequestViewerPermissions = Schema.Struct({
    * changed on this host at all.
    */
   labels: Schema.optional(Schema.Boolean),
+  /**
+   * Why something above is missing, in words to show beside what is offered, when the host did not
+   * say what this viewer may do. Absent when it did.
+   */
+  notice: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestViewerPermissions = typeof PullRequestViewerPermissions.Type;
 
@@ -1126,6 +1131,12 @@ export const PullRequestActionInput = Schema.Struct({
   mergeMethod: Schema.optional(PullRequestMergeMethod),
   /** Only read for `update-branch`, where absent means the host's own default. */
   updateMethod: Schema.optional(PullRequestUpdateMethod),
+  /**
+   * The head commit the viewer was shown, the detail's `headSha`. Read for `approve-workflows`,
+   * which approves nothing once the head has moved past it; absent means the host's head when the
+   * request arrives.
+   */
+  expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestActionInput = typeof PullRequestActionInput.Type;
 
@@ -1273,6 +1284,16 @@ export const PullRequestReactionInput = Schema.Struct({
   reacted: Schema.Boolean,
 });
 export type PullRequestReactionInput = typeof PullRequestReactionInput.Type;
+
+export const PullRequestReviewerCandidatesInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  /**
+   * Finds people by name or handle among everyone the host lets be asked, past the first page. A
+   * host that cannot search ignores it and answers its list, which the menu narrows itself.
+   */
+  query: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+});
+export type PullRequestReviewerCandidatesInput = typeof PullRequestReviewerCandidatesInput.Type;
 
 /**
  * Asking for a review and taking the request back are one operation with `requested` turned

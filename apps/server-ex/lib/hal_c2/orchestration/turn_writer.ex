@@ -1677,6 +1677,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                 open ++
                 ending_item(stream, state.turn.ids, opts[:item], at) ++
                 leftover_ended(stream, opts[:leftover], at) ++
+                HalC2.Orchestration.Delegation.returned(stream, run, failure) ++
                 ended(
                   stream,
                   state.turn.ids,

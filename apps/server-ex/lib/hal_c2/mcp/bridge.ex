@@ -201,7 +201,7 @@ defmodule HalC2.Mcp.Bridge do
 
   defp forward(line, envelope, state) do
     server = self()
-    headers = headers(state)
+    headers = Map.merge(headers(state), HalC2.Mcp.Protocol.headers(envelope))
     post = state.post
     endpoint = state.endpoint
     ref = make_ref()
@@ -211,13 +211,19 @@ defmodule HalC2.Mcp.Bridge do
         {result, session_id} =
           try do
             case post.(endpoint, headers, line, fn payload ->
+                   if match?(%{"id" => id} when id != nil, payload) and
+                        payload["id"] == envelope["id"],
+                      do: Process.put(:answered, true)
+
                    send(server, {:payload, ref, payload})
                  end) do
               {:ok, status, resp_headers} when status in 200..299 ->
                 {:ok, resp_headers["mcp-session-id"]}
 
               {:ok, status, resp_headers} ->
-                {{:http_error, status}, resp_headers["mcp-session-id"]}
+                # A refusal the endpoint worded itself is the request's one answer.
+                outcome = if Process.get(:answered), do: :ok, else: {:http_error, status}
+                {outcome, resp_headers["mcp-session-id"]}
 
               {:error, reason} ->
                 {{:error, reason}, nil}

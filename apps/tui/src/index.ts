@@ -13,6 +13,7 @@ import { connectTui } from "./clusterClient.ts";
 import type { TuiOptions } from "./connection.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost } from "./host/host.ts";
+import { drawnTypes } from "./host/drawnTypes.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
@@ -287,6 +288,7 @@ async function main(): Promise<void> {
       pluginDirs: [...userConfig.pluginDirs],
       ...(userConfig.keymap ? { keymap: userConfig.keymap } : {}),
       singletons: { Shell: host.Shell, Theme: host.Theme },
+      types: drawnTypes,
       watch: process.env.HAL_C2_TUI_DEV === "1",
       onWarning: host.reportWarning,
       onError: host.reportError,

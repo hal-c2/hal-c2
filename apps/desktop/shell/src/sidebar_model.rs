@@ -1667,6 +1667,67 @@ fn ago(iso: &str, now_ms: i64) -> String {
     }
 }
 
+/// How many threads are working, how many need the user (an approval or an
+/// answer) and how many failed or hit a usage limit and were not put away,
+/// for a shell's status line. One that neither needs the user nor failed is
+/// working for as long as the Working section (`shelf`) keeps it, the moment
+/// after it stops included, so a shell showing both agrees with itself. Over
+/// every project, whichever the list is scoped to and however it
+/// is laid out; a thread on a machine that is out of reach counts for none,
+/// since what it last said may no longer hold.
+///
+/// `needsYouNext` and `failedNext` are the threads to go to from those two
+/// counts: the longest waiting, or the one after the open thread when that is
+/// among them, so going there again and again visits each. Null when the open
+/// thread is the only one.
+fn tally(
+    threads: &[Thread],
+    shelf: Option<&WorkingTracker>,
+    offline: &HashSet<String>,
+    open: &Nullable,
+    now_ms: i64,
+) -> Value {
+    let is_working =
+        |thread: &Thread| shelf.map_or_else(|| working(thread), |s| s.is_working(thread));
+    let mut at_work = 0;
+    let (mut needs_you, mut failed) = (Vec::new(), Vec::new());
+    for thread in threads
+        .iter()
+        .filter(|t| lists(t) && !offline.contains(&t.environment_id))
+    {
+        let entry = || (thread.updated_at.as_str(), thread.key());
+        match status(thread) {
+            "approval" | "input" => needs_you.push(entry()),
+            "failed" | "limited"
+                if thread.settled_override.as_deref() != Some("settled")
+                    && !effective_snoozed(thread, now_ms) =>
+            {
+                failed.push(entry());
+            }
+            _ if is_working(thread) => at_work += 1,
+            _ => {}
+        }
+    }
+    let next = |waiting: &mut Vec<(&str, String)>| {
+        waiting.sort();
+        let at = waiting
+            .iter()
+            .position(|(_, key)| Some(key.as_str()) == open.as_deref());
+        match at {
+            Some(_) if waiting.len() == 1 => None,
+            Some(at) => Some(waiting[(at + 1) % waiting.len()].1.clone()),
+            None => waiting.first().map(|(_, key)| key.clone()),
+        }
+    };
+    json!({
+        "working": at_work,
+        "needsYou": needs_you.len(),
+        "needsYouNext": next(&mut needs_you),
+        "failed": failed.len(),
+        "failedNext": next(&mut failed),
+    })
+}
+
 pub fn build(
     threads: &[Thread],
     input: &Input,
@@ -2064,6 +2125,17 @@ pub fn build(
     // While the Working section is on the inbox keeps its own order: no
     // arranging.
     field("workingShelf", working_shelf.is_some().into());
+    let open = &input.active_thread_key;
+    field(
+        "tally",
+        tally(
+            threads,
+            working_shelf,
+            &input.offline_environments,
+            open,
+            now_ms,
+        ),
+    );
     field("snoozed", snoozed);
     field("settled", settled);
     field("settledTotal", sections.settled.len().into());
