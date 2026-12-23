@@ -6,9 +6,10 @@ defmodule HalC2.WorkspaceSearchPropTest do
   lead and whether or not they are committed. None is ever the MC's own, outside the
   project or in `.git`.
 
-  The project is a repository, a folder of one, a linked worktree or a plain folder. One
-  difference stands: ripgrep does not read hidden files, which the others find. A file
-  git tracks is listed after it is deleted, until that is committed too.
+  The project is a repository, a folder of one at its top or further down, a linked
+  worktree or a plain folder. One difference stands: ripgrep does not read hidden files,
+  which the others find, but for one a rule says to keep. A file git tracks is listed
+  after it is deleted, until that is committed too.
 
   Files also change while others are listing the project (`change_under/2`): each of those
   gets the files as they were or as they are now, and whoever asks next as they are now.
@@ -23,7 +24,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
   @moduletag timeout: :infinity
   @moduletag skip: match?({:win32, _}, :os.type())
 
-  @layouts [:repository, :folder, :linked, :plain]
+  @layouts [:repository, :folder, :deep, :linked, :plain]
   @folders ["", "src", "d\\e"]
   # A pattern in an ignore file cannot name a file with a newline in its name.
   @plain_names ["a.txt", "b\\c.txt", ".dot.txt"]
@@ -81,6 +82,9 @@ defmodule HalC2.WorkspaceSearchPropTest do
         :folder ->
           {top, Path.join(top, "app")}
 
+        :deep ->
+          {top, Path.join(top, "pkg/app")}
+
         :linked ->
           git(top, ["worktree", "add", "-q", "-b", "linked", Path.join(dir, "linked")])
           {Path.join(dir, "linked"), Path.join(dir, "linked")}
@@ -107,6 +111,8 @@ defmodule HalC2.WorkspaceSearchPropTest do
       outside: Path.join(dir, "outside"),
       rules: %{
         gitignore: Path.join(top, ".gitignore"),
+        between: Path.join(top, "pkg/.gitignore"),
+        own: Path.join(root, ".gitignore"),
         exclude: Path.join(dir, "repo/.git/info/exclude"),
         user: Path.join(home, "rules")
       }
@@ -118,7 +124,8 @@ defmodule HalC2.WorkspaceSearchPropTest do
   # --- model ------------------------------------------------------------------------
 
   # `entries` holds each `{folder, name}` that is there, a file or a link to a target;
-  # `rules` the patterns in each of the files git reads them from; `tracked` the entries
+  # `rules` the patterns in each of the files git reads them from, the last one first,
+  # each to ignore an entry or to keep it; `tracked` the entries
   # that were committed, there or not.
   def state(layout),
     do: %{layout: layout, entries: %{}, rules: %{}, tracked: MapSet.new()}
@@ -129,7 +136,7 @@ defmodule HalC2.WorkspaceSearchPropTest do
     frequency([
       {6, {:call, __MODULE__, :put, [entry(), oneof([:file, :file, {:link, target()}])]}},
       {2, {:call, __MODULE__, :remove, [entry()]}},
-      {3, {:call, __MODULE__, :ignore, [source(), pattern()]}},
+      {3, {:call, __MODULE__, :ignore, [source(), oneof([:hide, :hide, :keep]), pattern()]}},
       {1, {:call, __MODULE__, :unignore, [source()]}},
       {1, {:call, __MODULE__, :commit, []}},
       {1, {:call, __MODULE__, :restart, []}},
@@ -139,10 +146,23 @@ defmodule HalC2.WorkspaceSearchPropTest do
   end
 
   defp entry, do: {oneof(@folders), oneof(@plain_names ++ @odd_names)}
-  defp source, do: oneof([:gitignore, :exclude, :user])
+  defp source, do: oneof([:gitignore, :between, :own, :exclude, :user])
 
-  defp pattern,
-    do: oneof([{:named, oneof(@plain_names)}, {:at, {oneof(@folders), oneof(@plain_names)}}])
+  defp pattern do
+    oneof([
+      {:named, oneof(@plain_names)},
+      {:at, {oneof(@folders), oneof(@plain_names)}},
+      {:folder, oneof(["app" | @folders -- [""]])}
+    ])
+  end
+
+  # The files git reads rules from in a project, the one that wins over the others first.
+  defp sources(:folder), do: [:own, :gitignore, :exclude, :user]
+  defp sources(:deep), do: [:own, :between, :gitignore, :exclude, :user]
+  defp sources(_top), do: [:gitignore, :exclude, :user]
+
+  # Where there is no such file of its own, it is the one at the top.
+  defp source(layout, source), do: if(source in sources(layout), do: source, else: :gitignore)
 
   defp target do
     oneof([
@@ -160,11 +180,11 @@ defmodule HalC2.WorkspaceSearchPropTest do
 
   def next_state(state, _result, {:call, _, :remove, [entry]}), do: changed(state, entry, :gone)
 
-  def next_state(state, _result, {:call, _, :ignore, [source, pattern]}),
-    do: update_in(state.rules[source], &[pattern | &1 || []])
+  def next_state(state, _result, {:call, _, :ignore, [source, sign, pattern]}),
+    do: update_in(state.rules[source(state.layout, source)], &[{pattern, sign} | &1 || []])
 
   def next_state(state, _result, {:call, _, :unignore, [source]}),
-    do: put_in(state.rules[source], [])
+    do: put_in(state.rules[source(state.layout, source)], [])
 
   # Git goes on tracking a file that has come to be ignored.
   def next_state(%{layout: layout} = state, _result, {:call, _, :commit, []})
@@ -203,21 +223,47 @@ defmodule HalC2.WorkspaceSearchPropTest do
           kind = kind(state, entry, what),
           do: {path(entry), kind}
 
-    files = for {entry, :file} <- state.entries, {path(entry), "file"} in listed, do: path(entry)
+    files = for {entry, :file} <- state.entries, {path(entry), "file"} in listed, do: entry
+
+    # ripgrep reads a hidden file that a rule says to keep.
+    read = for {_, name} = entry <- files, not hidden?(name) or kept?(state, entry), do: entry
 
     %{
       listed: Enum.sort(listed),
       named: Enum.sort(listed),
-      git: Enum.sort(files),
-      ripgrep: files |> Enum.reject(&String.starts_with?(Path.basename(&1), ".")) |> Enum.sort()
+      git: files |> Enum.map(&path/1) |> Enum.sort(),
+      ripgrep: read |> Enum.map(&path/1) |> Enum.sort()
     }
   end
 
+  defp kept?(%{layout: :plain}, _entry), do: false
+  defp kept?(state, entry), do: verdict(state, entry) == :keep
+
+  defp hidden?(name), do: String.starts_with?(name, ".")
+
   defp ignored?(%{layout: :plain}, _entry), do: false
 
-  defp ignored?(state, {_folder, name} = entry) do
-    Enum.any?(state.rules, fn {_source, patterns} ->
-      {:named, name} in patterns or {:at, entry} in patterns
+  # Nothing in an ignored folder can be kept.
+  defp ignored?(state, {folder, _name} = entry),
+    do:
+      verdict(state, [{:folder, folder}]) == :hide or verdict(state, entry) == :hide or
+        project_ignored?(state)
+
+  # The project's own rules are not read for the folder it is.
+  defp project_ignored?(%{layout: layout} = state) do
+    layout in [:folder, :deep] and
+      verdict(update_in(state.rules, &Map.delete(&1, :own)), [{:folder, "app"}]) == :hide
+  end
+
+  # That of the last pattern that matches, in the first file that has one.
+  defp verdict(state, {_folder, name} = entry),
+    do: verdict(state, [{:named, name}, {:at, entry}])
+
+  defp verdict(state, patterns) do
+    Enum.find_value(sources(state.layout), fn source ->
+      Enum.find_value(state.rules[source] || [], fn {pattern, sign} ->
+        if pattern in patterns, do: sign
+      end)
     end)
   end
 
@@ -254,8 +300,9 @@ defmodule HalC2.WorkspaceSearchPropTest do
 
   def remove(entry), do: put(entry, :gone)
 
-  def ignore(source, pattern) do
-    File.write!(rules(source), rule(pattern) <> "\n", [:append])
+  def ignore(source, sign, pattern) do
+    sign = if sign == :keep, do: "!", else: ""
+    File.write!(rules(source), sign <> rule(source, pattern) <> "\n", [:append])
     Workspace.invalidate(root())
   end
 
@@ -360,11 +407,15 @@ defmodule HalC2.WorkspaceSearchPropTest do
   defp target_path(:gone), do: root() <> "/gone"
 
   # A backslash in a pattern is written twice.
-  defp rule({:named, name}), do: String.replace(name, "\\", "\\\\")
+  defp rule(_source, {:named, name}), do: String.replace(name, "\\", "\\\\")
+  defp rule(_source, {:folder, name}), do: String.replace(name, "\\", "\\\\") <> "/"
 
-  defp rule({:at, entry}) do
+  # A `.gitignore` counts from its own folder, the others from the top.
+  defp rule(source, {:at, entry}) do
     %{root: root, top: top} = Process.get(:project)
-    prefix = String.replace_prefix(root, top, "")
+    file = rules(source)
+    from = if Path.basename(file) == ".gitignore", do: Path.dirname(file), else: top
+    prefix = String.replace_prefix(root, from, "")
     String.replace("#{prefix}/#{path(entry)}", "\\", "\\\\")
   end
 
@@ -372,7 +423,11 @@ defmodule HalC2.WorkspaceSearchPropTest do
   defp path({folder, name}), do: folder <> "/" <> name
   defp full(entry), do: root() <> "/" <> path(entry)
   defp root, do: Process.get(:project).root
-  defp rules(source), do: Process.get(:project).rules[source]
+
+  defp rules(source) do
+    %{layout: layout, rules: rules} = Process.get(:project)
+    rules[source(layout, source)]
+  end
 
   defp git(cwd, args),
     do: assert({_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true))

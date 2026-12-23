@@ -879,7 +879,7 @@ defmodule HalC2.Workspace do
   @content_max_bytes 20_000_000
 
   defp ripgrep(rg, root, query, regex, input) do
-    {cwd, prefix, rules} = ripgrep_rules(root)
+    {cwd, prefix, rules, handed_over} = ripgrep_rules(root)
 
     # No `RIPGREP_CONFIG_PATH`: one that follows links would lead out of the project. Nor
     # the user's git ignore file, which ripgrep would hold a folder without git to.
@@ -888,10 +888,14 @@ defmodule HalC2.Workspace do
         ["--max-count", "#{@content_max_per_file}", "--max-filesize", "1M"] ++
         if(input["caseSensitive"] == true, do: ["--case-sensitive"], else: ["--ignore-case"]) ++
         if(input["wholeWord"] == true, do: ["--word-regexp"], else: []) ++
-        if(regex, do: [], else: ["--fixed-strings"]) ++
-        rules ++ ["-e", query, "--", String.trim_trailing(prefix, "/")]
+        if(regex, do: [], else: ["--fixed-strings"]) ++ rules
 
-    {result, out} = collect(&stream([rg | args], cwd, &1))
+    what = ["-e", query, "--", String.trim_trailing(prefix, "/")]
+
+    {result, out} =
+      with_ignore_file(handed_over, fn file ->
+        collect(&stream([rg | args] ++ file ++ what, cwd, &1))
+      end)
 
     case result do
       # It also exits so for a file it cannot read, having searched the others.
@@ -908,32 +912,104 @@ defmodule HalC2.Workspace do
     end
   end
 
-  # Where ripgrep runs for `root`, what it calls the root there, and the arguments that
-  # have it leave out what the entries do. It reads every `.gitignore` itself, but of the
-  # other rules only some: not a `core.excludesFile` the repository sets, say. So it is
-  # given the files git reads, which count from the top of the repository.
+  # Where ripgrep runs for `root`, what it calls the root there, the arguments that have
+  # it leave out what the entries do, and further rules for it to be given in a file
+  # (`with_ignore_file/2`). It reads every `.gitignore` itself, but of the other rules only
+  # some: not a `core.excludesFile` the repository sets, say. So it is given the files git
+  # reads, which count from the top of the repository.
   defp ripgrep_rules(root) do
     case HalC2.Git.ok(root, ~w(rev-parse --show-cdup --git-path info/exclude)) do
       {:ok, out} ->
         [up, exclude] = String.split(out, "\n", parts: 2)
         top = Path.expand(up, root)
-        below = Path.relative_to(root, top)
         exclude = Path.expand(String.replace_suffix(exclude, "\n", ""), root)
-
         # The last one wins, as `info/exclude` does for git.
-        rules =
-          for file <- [global_ignore_file(root, top), exclude],
-              file && File.regular?(file),
-              rule <- ["--ignore-file", file],
-              do: rule
+        files = [global_ignore_file(root, top), exclude]
 
-        {top, if(top == root, do: "./", else: "./#{below}/"), rules}
+        if top == root,
+          do: {top, "./", ignore_files(files), ""},
+          else: ripgrep_rules_below(top, Path.relative_to(root, top), files)
 
       _ ->
         # ripgrep takes any `.git` above for a repository, one git refuses too, and would
         # go by the `.gitignore` files the walk does not read.
-        {root, "./", ["--no-ignore-vcs" | Enum.flat_map(@walk_skip, &["--glob", "!" <> &1])]}
+        rules = ["--no-ignore-vcs" | Enum.flat_map(@walk_skip, &["--glob", "!" <> &1])]
+        {root, "./", rules, ""}
     end
+  end
+
+  # For the project `below` the top of its repository, the rules above it are given too.
+  # ripgrep 14 also holds a rule anchored to the top (`/app/a.txt`) to the folder it is
+  # asked to search, so that `app/app/a.txt` is missed, and 13 leaves such a rule out.
+  defp ripgrep_rules_below(top, below, files) do
+    prefix = "./#{below}/"
+
+    if match?({:ok, _}, HalC2.Git.ok(top, ~w(check-ignore --no-index -q --) ++ ["./" <> below])) do
+      # The folder is itself ignored, and all in it. ripgrep searches a folder it is given
+      # whatever the rules say of it.
+      {top, prefix, ["--glob", "!*"], ""}
+    else
+      rules = ["--no-ignore-parent", "--no-ignore-exclude"]
+      between = below |> Path.dirname() |> ancestors() |> Enum.reverse()
+
+      {top, prefix, rules ++ ignore_files(files ++ [gitignore(top)]),
+       Enum.map_join(between, "", &rules_from_top(top, &1))}
+    end
+  end
+
+  defp ignore_files(files) do
+    for file <- files, file && File.regular?(file), arg <- ["--ignore-file", file], do: arg
+  end
+
+  # Git reads none through a link.
+  defp gitignore(folder) do
+    file = Path.join(folder, ".gitignore")
+    if match?({:ok, %{type: :regular}}, File.lstat(file)), do: file
+  end
+
+  # The rules in the `.gitignore` of a `folder`, written to count from the top.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp rules_from_top(top, folder) do
+    with file when is_binary(file) <- gitignore(Path.join(top, folder)),
+         {:ok, rules} <- File.read(file) do
+      # Its name may hold what means something in a pattern. `*` will do, as nothing but
+      # what is in this very folder is searched.
+      folder = String.replace(folder, ~r{[^/]+}, "*")
+
+      rules
+      |> String.replace_prefix("\uFEFF", "")
+      |> String.split(["\r\n", "\n"])
+      |> Enum.map_join("", &rule_from_top(&1, folder))
+    else
+      _ -> ""
+    end
+  end
+
+  defp rule_from_top("#" <> _comment, _folder), do: ""
+  defp rule_from_top("!" <> rule, folder), do: rule_from_top(rule, folder, "!")
+  defp rule_from_top(rule, folder), do: rule_from_top(rule, folder, "")
+
+  defp rule_from_top(rule, folder, sign) do
+    cond do
+      # ripgrep reads no further than a line that is not UTF-8.
+      not String.valid?(rule) or rule =~ ~r{^[ /]*$} -> ""
+      # A slash before the end anchors a rule to its folder.
+      rule =~ ~r{/(?! *$)} -> "#{sign}/#{folder}/#{String.replace_prefix(rule, "/", "")}\n"
+      true -> "#{sign}/#{folder}/**/#{rule}\n"
+    end
+  end
+
+  # Runs `fun` with the arguments that give ripgrep `rules`, over those it was given
+  # before them.
+  defp with_ignore_file("", fun), do: fun.([])
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_ignore_file(rules, fun) do
+    HalC2.Scratch.with_dir("search", fn dir ->
+      file = Path.join(dir, "ignore")
+      File.write!(file, rules)
+      fun.(["--ignore-file", file])
+    end)
   end
 
   defp global_ignore_file(root, top) do

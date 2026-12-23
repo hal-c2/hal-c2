@@ -27,8 +27,9 @@ defmodule HalC2.WorkspaceSearchTest do
   end
 
   describe "ignore rules" do
-    # Each way git is told to ignore a file, beside `.gitignore`.
+    # Each way git is told to ignore a file from the top of a repository.
     for {rule, name} <- [
+          gitignore: "the .gitignore at the top",
           exclude: ".git/info/exclude",
           repository: "the repository's core.excludesFile",
           user: "the user's core.excludesFile",
@@ -57,6 +58,59 @@ defmodule HalC2.WorkspaceSearchTest do
           for engine <- @engines, do: assert({[_, _, _], false} = holding(top, engine, 3))
         end
       end
+    end
+
+    # ripgrep 13 and 14 each go wrong on the rules above the folder they search, in ways of
+    # their own. CI's is 14.
+    test "a .gitignore between the top and the project counts from its own folder", context do
+      %{root: root, home: home} = context
+      # Most of the characters have a meaning in a pattern.
+      above = "pkg/.a [1]{é}"
+      project = "#{above}/web"
+      ignore(:exclude, root, home, "*.tmp\n*.bak\n")
+      ignore(:gitignore, root, home, "!kept.tmp\n*.log\n*.out\n")
+
+      write(root, "#{above}/.gitignore", """
+      # *.txt
+
+      !kept.log
+      !back.out
+      a-*.txt
+      !a-kept.txt
+      /web/top.txt
+      web/deep/slash.txt
+      web/web/
+      **/star.txt
+      \\!odd.txt
+      !kept.bak
+      kept.bak
+      """)
+
+      write(root, "#{project}/.gitignore", "!deeper.out\n/own.txt\n")
+
+      ignored =
+        ~w(b.tmp b.bak kept.bak b.log b.out a-1.txt star.txt !odd.txt) ++
+          ~w(deep/a-1.txt deep/star.txt deep/slash.txt web/seen.txt top.txt own.txt)
+
+      found =
+        ~w(seen.txt kept.tmp kept.log back.out deeper.out a-kept.txt slash.txt) ++
+          ~w(deep/seen.txt deep/kept.log deep/deeper.out deep/a-kept.txt deep/top.txt) ++
+          ~w(deep/own.txt deep/web/deep/slash.txt)
+
+      for file <- ignored ++ found, do: write(root, "#{project}/#{file}", "needle\n")
+      # Another project's rules are not this one's.
+      write(root, "other/.gitignore", "seen.txt\n")
+
+      assert_finds(Path.join(root, project), found)
+    end
+
+    test "nothing is found in a project that is itself ignored", %{root: root, home: home} do
+      write(root, "pkg/web/one.txt", "needle\n")
+      git(root, ~w(add -A))
+      write(root, "pkg/web/deep/two.txt", "needle\n")
+      assert_finds(Path.join(root, "pkg/web"), ["deep/two.txt", "one.txt"])
+      ignore(:gitignore, root, home, "pkg/\n")
+      assert_finds(Path.join(root, "pkg/web"), [])
     end
 
     test "the repository's own rules win over the user's", %{root: root, home: home} do
@@ -543,6 +597,7 @@ defmodule HalC2.WorkspaceSearchTest do
     File.write!(path, contents)
   end
 
+  defp ignore(:gitignore, root, _home, rules), do: write(root, ".gitignore", rules)
   defp ignore(:exclude, root, _home, rules), do: write(root, ".git/info/exclude", rules)
   defp ignore(:default, _root, home, rules), do: write(home, ".config/git/ignore", rules)
 
