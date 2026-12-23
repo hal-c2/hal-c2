@@ -574,7 +574,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
   step "the pull requests are listed again without the user asking", context do
     before = for {r, _} <- fixture(), into: %{}, do: {r, length(listings_of(context, r))}
-    context |> Map.put(:listed_before, before) |> list()
+    context |> Map.put(:listed_before, before) |> list_after_turns()
+  end
+
+  # A turn just finished in every project, so no listing is answered from memory.
+  defp list_after_turns(context) do
+    for {title, _} <- fixture(),
+        project = World.project(context, title),
+        do: HalC2.PullRequests.turn_finished(project.root)
+
+    list(context)
   end
 
   step "{string} is not asked of GitHub again", %{args: [repository]} = context do
@@ -605,7 +614,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     move_clock(context, context.until)
     before = length(listings_of(context, context.failing))
     logged = gave_up_logged(context, context.failing)
-    context = list(context)
+    context = list_after_turns(context)
     assert length(listings_of(context, context.failing)) > before
     assert gave_up_logged(context, context.failing) == logged + 1
     until = now(context) + hold
@@ -662,7 +671,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     # It shrank to the same size again, which is kept afresh for the next listing.
     worked = context |> listings_of(repository) |> List.last() |> get_in(["variables", "first"])
     before = length(listings_of(context, repository))
-    context = list(context)
+    context = list_after_turns(context)
     again = context |> listings_of(repository) |> Enum.drop(before)
     assert again != [] and Enum.all?(again, &(&1["variables"]["first"] <= worked))
     context
@@ -757,8 +766,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   defp clock(context) do
     ref = :atomics.new(1, signed: true)
     :atomics.put(ref, 1, DateTime.to_unix(~U[2026-11-03 10:00:00Z], :millisecond))
-    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(ref, 1) end)
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    # GitHub's holds and what the MC remembers of its reads run on the same time.
+    for key <- [:github_clock, :pull_requests_clock] do
+      Application.put_env(:hal_c2, key, fn -> :atomics.get(ref, 1) end)
+      ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+    end
+
     Map.put(context, :clock, ref)
   end
 

@@ -452,7 +452,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   # GitHub itself dismisses a viewed mark when the file changes after it; on GitLab the
   # head moves on to a new version of the file.
+  # The marks are next read once the last read of them is too old to answer.
   step "the author pushes a change to {string}", %{args: [path]} = context do
+    context = Shared.clock_at(context, 16_000)
+
     if context[:gitlab],
       do: gl_push(context, path),
       else: context |> put_in([:viewed, path], "DISMISSED") |> answer_review()
@@ -1298,13 +1301,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
-  # The user retitles it on GitLab, as no change to it is made through the MC yet, then
-  # refreshes it.
+  # The user retitles it on GitLab, as no change to it is made through the MC yet, and it
+  # shows once the last read is too old to answer; then they refresh it.
   step "a change the user makes to it, or a refresh, reads it afresh", context do
     context =
       context
       |> put_in([:gitlab_mr, "title"], "Cart totals, rounded")
       |> answer_ci()
+      |> Shared.clock_at(16_000)
       |> open_gitlab()
 
     assert context.detail["title"] == "Cart totals, rounded"
