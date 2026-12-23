@@ -5,7 +5,7 @@ defmodule HalC2.Attachments do
 
   A client asks the thread's MC for a signed upload URL, sends the bytes to it,
   and names the upload in its message; the message's MC then claims it into the
-  thread (`claim/2`), and providers read the file from `path/1`. Asset URLs are
+  thread (`claim/3`), and providers read the file from `path/1`. Asset URLs are
   signed the same way and serve an attachment or a project file.
 
   A client reaches every MC through one: signed URLs name the MC that issued
@@ -244,7 +244,7 @@ defmodule HalC2.Attachments do
   end
 
   @doc """
-  Gives back what `claim/2` returned for `attachments` when the MC then refuses what
+  Gives back what `claim/3` returned for `attachments` when the MC then refuses what
   named them: the thread's copies go, and the pending uploads they were copied from stay,
   so the client can send them again. Attachments the thread already had are not touched.
   Not for a message claimed by its id, whose copies an earlier send of it may name.
@@ -507,7 +507,7 @@ defmodule HalC2.Attachments do
   @doc """
   The files `fold_long_text/3` folded a message's `text` into, among its
   `attachments`: those the MC marked as its folds whose name a cut mark in `text`
-  names. Only the MC marks a file (`claim/2` drops a client's mark), so text quoting a cut mark, or a
+  names. Only the MC marks a file (`claim/3` drops a client's mark), so text quoting a cut mark, or a
   pasted text of the same name, never makes another file a fold.
   """
   def folded_into(text, attachments) when is_binary(text) and is_list(attachments) do

@@ -23,7 +23,6 @@ defmodule HalC2.AssetStreamProofTest do
       "HalC2.Attachments.store/2" => @storage,
       "HalC2.Attachments.delete/1" => @storage,
       "HalC2.Attachments.delete_thread/1" => @storage,
-      "HalC2.Attachments.claim/2" => @storage,
       "HalC2.Attachments.claim/3" => @storage,
       "HalC2.Attachments.within_limits/1" => @storage,
       "HalC2.Attachments.release/2" => @storage,

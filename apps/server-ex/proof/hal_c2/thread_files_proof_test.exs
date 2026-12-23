@@ -38,7 +38,6 @@ defmodule HalC2.ThreadFilesProofTest do
     ],
     covers: %{
       "HalC2.Attachments.fold_long_text/3" => ~w(fold),
-      "HalC2.Attachments.claim/2" => ~w(fold answer-claim),
       "HalC2.Attachments.claim/3" => ~w(fold answer-claim),
       "HalC2.Attachments.copy_into/2" => ~w(copy copy-failed),
       "HalC2.Attachments.delete_thread/1" => ~w(cleanup rmfiles),

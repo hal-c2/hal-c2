@@ -38,7 +38,8 @@ defmodule HalC2.Attachments.AppIcon do
   def resolve(app, now \\ System.monotonic_time(:millisecond)) do
     if not control_name?(app) do
       # Where an icon is looked for is part of what was asked.
-      key = :erlang.md5(:erlang.term_to_binary({app, darwin?(), tools_dir(), data_dirs()}))
+      key =
+        :crypto.hash(:sha256, :erlang.term_to_binary({app, darwin?(), tools_dir(), data_dirs()}))
 
       with :error <- kept(key, now),
            do: GenServer.call(__MODULE__, {:search, key, app, now}, :infinity)
