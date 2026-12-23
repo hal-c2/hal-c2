@@ -265,6 +265,14 @@ defmodule HalC2.Test.FakeOpenShell do
   def refuse_delete(%{store: store}, count),
     do: Agent.update(store, &Map.put(&1, :refuse_delete, count))
 
+  @doc """
+  How the next pieces of a file put in a sandbox (`Client.write_file/5`) are answered,
+  one entry each: `:ok`, or `{status, message}`, a gRPC error answered once the piece
+  was written, as a gateway that lost the command's relay (#3924). `[]` heals it.
+  """
+  def answer_pieces(%{store: store}, answers),
+    do: Agent.update(store, &Map.put(&1, :pieces, answers))
+
   @doc "The providers in the fake's store, by name: `%{type, credentials, labels}`."
   def providers(%{store: store}), do: Agent.get(store, & &1.providers)
 
@@ -940,15 +948,21 @@ defmodule HalC2.Test.FakeOpenShell do
       %Pb.ExecSandboxInput{payload: {:start, start}} = Pb.ExecSandboxInput.decode(first)
       notify(config, "ExecSandboxInteractive", start)
 
+      answer = answer(start.command, config)
+
       case Agent.get(config.store, & &1.sandboxes[start.sandbox]) do
         nil ->
           error(conn, 5, "sandbox not found")
 
         _ ->
+          # An error goes in the response headers, so they wait for the command's end.
           conn =
-            conn
-            |> put_resp_header("content-type", "application/grpc")
-            |> send_chunked(200)
+            if answer == :ok,
+              do:
+                conn
+                |> put_resp_header("content-type", "application/grpc")
+                |> send_chunked(200),
+              else: conn
 
           io = %{
             conn: conn,
@@ -956,7 +970,8 @@ defmodule HalC2.Test.FakeOpenShell do
             pending: rest,
             eof: false,
             taken: 0,
-            max_input: config[:max_input]
+            max_input: config[:max_input],
+            silent: answer != :ok
           }
 
           Process.put(:fake_io, io)
@@ -975,9 +990,26 @@ defmodule HalC2.Test.FakeOpenShell do
             :throw, :input_refused -> :ok
           end
 
-          Process.get(:fake_io).conn
+          conn = Process.get(:fake_io).conn
+
+          case answer do
+            :ok -> conn
+            {status, message} -> error(conn, status, message)
+          end
       end
     end
+
+    # How the exec of `command` ends: `FakeOpenShell.answer_pieces/2` for a file's piece.
+    defp answer(["sh", "-c", "cat >" <> _, "sh", _path], config) do
+      Agent.get_and_update(config.store, fn store ->
+        case store[:pieces] || [] do
+          [answer | rest] -> {answer, Map.put(store, :pieces, rest)}
+          [] -> {:ok, store}
+        end
+      end)
+    end
+
+    defp answer(_command, _config), do: :ok
 
     # The handler's view of the stream, kept in the process dictionary so the
     # `fn command, io` contract stays a plain function of its arguments.
@@ -1056,7 +1088,10 @@ defmodule HalC2.Test.FakeOpenShell do
     defp event(event) do
       io = Process.get(:fake_io)
       # A stream the client already reset is an error, as a write to a closed pipe.
-      case chunk(io.conn, frame(Pb.ExecSandboxEvent.encode(event))) do
+      case !io.silent && chunk(io.conn, frame(Pb.ExecSandboxEvent.encode(event))) do
+        false ->
+          :ok
+
         {:ok, conn} ->
           Process.put(:fake_io, %{io | conn: conn})
           :ok

@@ -1,0 +1,199 @@
+defmodule HalC2.SourceControl.PublishTest do
+  use ExUnit.Case, async: false
+
+  import HalC2.Test.Shell, only: [sh: 1]
+
+  alias HalC2.SourceControl
+  alias HalC2.Test.{Env, FakeHttp}
+
+  @moduletag :tmp_dir
+
+  # A checkout with one commit, whose SSH and HTTPS addresses on github.com both lead to a
+  # folder that is not there unless a test makes it.
+  setup %{tmp_dir: dir} do
+    cwd = Path.join(dir, "notes")
+    File.mkdir_p!(cwd)
+    git!(cwd, ~w(init -q -b main))
+    git!(cwd, ~w(config user.name t))
+    git!(cwd, ~w(config user.email t@example.test))
+    git!(cwd, ~w(commit -q --allow-empty -m one))
+
+    for address <- ["https://github.com/", "git@github.com:"],
+        do: git!(cwd, ["config", "--add", "url.#{dir}/hosted/.insteadOf", address])
+
+    {:ok, cwd: cwd, log: Path.join(dir, "calls.log")}
+  end
+
+  defp git!(cwd, args) do
+    {out, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+    String.trim(out)
+  end
+
+  # `exe` as a script that logs its arguments and then runs `body`.
+  defp cli(%{tmp_dir: dir, log: log}, exe, body) do
+    path = Path.join(dir, "fake-#{exe}")
+    File.write!(path, "#!/bin/sh\necho \"$*\" >> #{sh(log)}\n#{body}\n")
+    File.chmod!(path, 0o755)
+    Env.put_app(:"#{exe}_command", path)
+  end
+
+  defp calls(log) do
+    case File.read(log) do
+      {:ok, text} -> String.split(text, "\n", trim: true)
+      _ -> []
+    end
+  end
+
+  defp bitbucket(answer) do
+    {base, log} = FakeHttp.start(%{"/2.0/repositories/acme/notes" => answer})
+    Env.put_system("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Env.put_system("HAL_C2_BITBUCKET_ACCESS_TOKEN", "token")
+    log
+  end
+
+  defp publish(cwd, provider, repository, more) do
+    %{"cwd" => cwd, "provider" => provider, "repository" => repository, "protocol" => "https"}
+    |> Map.merge(more)
+    |> SourceControl.publish()
+  end
+
+  defp refusal(cwd, provider, repository, more \\ %{}) do
+    assert {:error, %{"_tag" => "SourceControlRepositoryError", "detail" => detail}} =
+             publish(cwd, provider, repository, more)
+
+    detail
+  end
+
+  describe "before the host is asked" do
+    test "a folder that is not a repository, or a remote name git refuses, creates nothing",
+         %{tmp_dir: dir, cwd: cwd} = context do
+      cli(context, "gh", "echo https://github.com/acme/notes")
+      bare = Path.join(dir, "plain")
+      File.mkdir_p!(bare)
+
+      # The folder is under this repository's own checkout, which git would find.
+      Env.put_system("GIT_CEILING_DIRECTORIES", dir)
+      assert refusal(bare, "github", "acme/notes") =~ "is not a git repository"
+      assert refusal(cwd, "github", "acme/notes", %{"remoteName" => "a b"}) =~ "remote name"
+      assert refusal(cwd, "github", "acme/notes", %{"remoteName" => "-f"}) =~ "remote name"
+      assert calls(context.log) == []
+    end
+
+    test "a Bitbucket name that is not workspace/repository creates nothing", %{cwd: cwd} do
+      log = bitbucket({200, %{}})
+
+      for name <- ["notes", "acme/", "/notes", "acme/tools/notes", "acme/..", "."] do
+        assert refusal(cwd, "bitbucket", name) =~
+                 "Bitbucket repositories must be specified as workspace/repository."
+      end
+
+      assert FakeHttp.requests(log) == []
+    end
+  end
+
+  describe "the create" do
+    test "one that is not answered is not asked again, and may have happened",
+         %{cwd: cwd} = context do
+      cli(context, "gh", "echo 'HTTP 502: Bad Gateway' >&2; exit 1")
+
+      detail = refusal(cwd, "github", "acme/notes")
+      assert detail =~ "HTTP 502"
+      assert detail =~ "may have been created: look for it on GitHub before publishing again."
+      assert calls(context.log) == ["repo create acme/notes --private"]
+      assert git!(cwd, ~w(remote)) == ""
+    end
+
+    test "one the host refused did not happen", %{cwd: cwd} = context do
+      cli(context, "gh", "echo 'GraphQL: Name already exists on this account' >&2; exit 1")
+
+      detail = refusal(cwd, "github", "acme/notes")
+      assert detail =~ "Name already exists"
+      refute detail =~ "may have been created"
+    end
+
+    test "only a repository asked to be public is", %{cwd: cwd} do
+      log = bitbucket({400, %{"error" => %{"message" => "Repository already exists."}}})
+
+      for visibility <- ["private", "internal", "secret", nil, "public"] do
+        assert refusal(cwd, "bitbucket", "acme/notes", %{"visibility" => visibility}) =~
+                 "Repository already exists."
+      end
+
+      assert for(
+               %{"body" => body} <- FakeHttp.requests(log),
+               do: JSON.decode!(body)["is_private"]
+             ) ==
+               [true, true, true, true, false]
+    end
+
+    test "GitLab's answer for a group named by a number is that group's, not the id's",
+         %{cwd: cwd} = context do
+      cli(context, "glab", ~S(echo '{"id":42,"full_path":"someone/else"}'))
+
+      assert refusal(cwd, "gitlab", "42/notes") =~ ~s(GitLab has no group "42")
+      assert calls(context.log) == ["api namespaces/42"]
+    end
+  end
+
+  describe "after the repository exists" do
+    test "a host that does not say where it is, is asked once", %{cwd: cwd} = context do
+      # It is created, and neither its answer nor the lookup after it can be read.
+      cli(
+        context,
+        "gh",
+        ~S([ "$2" = view ] && { echo 'no such repository' >&2; exit 1; }; echo ok)
+      )
+
+      detail = refusal(cwd, "github", "acme/notes")
+      assert detail =~ "acme/notes was created on GitHub, but its address could not be read"
+      assert detail =~ "rather than publish again"
+
+      assert ["repo create acme/notes --private", "repo view acme/notes " <> _] =
+               calls(context.log)
+    end
+
+    test "a Bitbucket answer that cannot be read still says it was created", %{cwd: cwd} do
+      log =
+        bitbucket(fn
+          %{method: "POST"} = conn -> Plug.Conn.send_resp(conn, 201, "<html>")
+          _ -> {404, %{}}
+        end)
+
+      assert refusal(cwd, "bitbucket", "acme/notes") =~ "acme/notes was created on Bitbucket, but"
+      assert [%{"method" => "POST"}, %{"method" => "GET"}] = FakeHttp.requests(log)
+    end
+
+    test "a push that fails says where the repository is and leaves its remote",
+         %{cwd: cwd} = context do
+      cli(context, "gh", "echo https://github.com/acme/notes")
+
+      detail = refusal(cwd, "github", "acme/notes")
+
+      assert detail =~
+               ~s(acme/notes was created on GitHub at https://github.com/acme/notes and is the ) <>
+                 ~s(remote "origin", but the first push failed: )
+
+      assert detail =~ "Push again rather than publish again."
+      # It went over HTTPS already.
+      refute detail =~ "set-url"
+      assert git!(cwd, ~w(config remote.origin.url)) == "https://github.com/acme/notes"
+      assert calls(context.log) == ["repo create acme/notes --private"]
+    end
+
+    test "a remote the user already had for it is never moved to HTTPS",
+         %{cwd: cwd} = context do
+      cli(context, "gh", "echo https://github.com/acme/notes")
+      git!(cwd, ~w(remote add mine git@github.com:acme/notes.git))
+      # What ssh says when the host refuses the key, from git's own `ssh`.
+      git!(cwd, ~w(config --unset-all url.#{context.tmp_dir}/hosted/.insteadOf))
+      git!(cwd, ["config", "core.sshCommand", "echo 'Permission denied (publickey).' >&2; false"])
+
+      detail = refusal(cwd, "github", "acme/notes", %{"protocol" => "auto"})
+      assert detail =~ ~s(is the remote "mine", but the first push failed: )
+      assert detail =~ "Permission denied (publickey)"
+      assert detail =~ "run: git remote set-url mine https://github.com/acme/notes"
+      assert git!(cwd, ~w(config remote.mine.url)) == "git@github.com:acme/notes.git"
+      assert git!(cwd, ~w(remote)) == "mine"
+    end
+  end
+end

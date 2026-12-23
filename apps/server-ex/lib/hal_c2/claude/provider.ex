@@ -43,6 +43,15 @@ defmodule HalC2.Claude.Provider do
     "max" => "Max"
   }
 
+  # The names Claude Code expands to models of its own, and the variable that says what
+  # each one runs (upstream #34938).
+  @alias_env %{
+    "opus" => "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "sonnet" => "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "haiku" => "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "fable" => "ANTHROPIC_DEFAULT_FABLE_MODEL"
+  }
+
   # A fetched manifest may leave Claude out; the release's own catalog then stands.
   defp catalog do
     HalC2.ModelManifest.catalog("claudeAgent") ||
@@ -332,6 +341,40 @@ defmodule HalC2.Claude.Provider do
       System.get_env(key)
   end
 
+  @doc """
+  The host of the custom API endpoint instance `instance`'s Claude sends its requests to,
+  nil when that is Anthropic's own or not a web address.
+  """
+  @spec custom_endpoint_host(String.t()) :: String.t() | nil
+  def custom_endpoint_host(instance) do
+    with url when is_binary(url) <- trim(env_value(instance, "ANTHROPIC_BASE_URL")),
+         {:ok, %URI{scheme: scheme, host: host}} <- URI.new(url),
+         true <- scheme in ["http", "https"] and host not in [nil, "", "api.anthropic.com"] do
+      host
+    else
+      _ -> nil
+    end
+  end
+
+  @cache_ttl "CLAUDE_CODE_PROMPT_CACHE_TTL"
+  @subagent_cache_ttl "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"
+
+  @doc """
+  The prompt cache lifetime the user chose for subagents of instance `instance` at
+  `cwd` (nil for a project whose settings are not read), "5m" or "1h": Claude Code's
+  variable for it, else the setting `subagentPromptCacheTtl`. Nil when neither says, and
+  when the instance sets its conversations' lifetime itself, which Claude then follows.
+  """
+  @spec subagent_cache_ttl(String.t(), String.t() | nil) :: String.t() | nil
+  def subagent_cache_ttl(instance, cwd) do
+    if trim(env_value(instance, @cache_ttl)) == nil do
+      case trim(env_value(instance, @subagent_cache_ttl)) do
+        ttl when ttl in ["5m", "1h"] -> ttl
+        _ -> HalC2.Claude.Skills.subagent_cache_ttl(config_dir(instance, cwd), cwd)
+      end
+    end
+  end
+
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
@@ -438,11 +481,8 @@ defmodule HalC2.Claude.Provider do
     env = effective_env(id)
 
     cond do
-      truthy?(env["CLAUDE_CODE_USE_BEDROCK"]) ->
-        {:authenticated, %{"type" => "bedrock", "label" => "Amazon Bedrock"}}
-
-      truthy?(env["CLAUDE_CODE_USE_VERTEX"]) ->
-        {:authenticated, %{"type" => "vertex", "label" => "Google Vertex AI"}}
+      cloud = cloud_backend(env) ->
+        {:authenticated, cloud}
 
       present?(env["ANTHROPIC_API_KEY"]) or present?(env["ANTHROPIC_AUTH_TOKEN"]) ->
         label =
@@ -458,7 +498,7 @@ defmodule HalC2.Claude.Provider do
             {:authenticated, %{}}
 
           :signed_out ->
-            {:unauthenticated, sign_in_hint()}
+            {:unauthenticated, sign_in_hint(id)}
 
           :unreadable ->
             if older?(version, @auth_status_floor), do: {:authenticated, %{}}, else: :unknown
@@ -466,8 +506,38 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp sign_in_hint,
-    do: "Claude is not signed in. Run `claude auth login` on this machine to sign in."
+  # An instance with a config directory of its own signs in there: a bare
+  # `claude auth login` would sign in `~/.claude` instead (upstream #32951).
+  defp sign_in_hint(id) do
+    own = home_path(id) || trim(HalC2.Settings.instance_env(id)["CLAUDE_CONFIG_DIR"])
+    inherited = if trim(System.get_env("CLAUDE_CONFIG_DIR")), do: config_dir(id)
+
+    where =
+      case own || inherited do
+        nil -> ""
+        # A shell expands it to the same place.
+        "~/" <> _ = dir -> ", with CLAUDE_CONFIG_DIR set to #{dir},"
+        # A relative one is under the MC's folder, not the one the user signs in from.
+        dir -> ", with CLAUDE_CONFIG_DIR set to #{expand_home(dir)},"
+      end
+
+    "Claude is not signed in. Run `claude auth login` on this machine#{where} to sign in."
+  end
+
+  @doc "The `auth` fields of the cloud `env` (`effective_env/1`) runs Claude on, nil for none."
+  @spec cloud_backend(map) :: map | nil
+  def cloud_backend(env) do
+    cond do
+      truthy?(env["CLAUDE_CODE_USE_BEDROCK"]) ->
+        %{"type" => "bedrock", "label" => "Amazon Bedrock"}
+
+      truthy?(env["CLAUDE_CODE_USE_VERTEX"]) ->
+        %{"type" => "vertex", "label" => "Google Vertex AI"}
+
+      true ->
+        nil
+    end
+  end
 
   defp truthy?(value),
     do: is_binary(value) and String.downcase(String.trim(value)) in ["1", "true", "yes"]
@@ -786,7 +856,9 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp run_version(path) do
-    case System.cmd(path, ["--version"], stderr_to_stdout: true) do
+    env = HalC2.Subprocess.Env.overlay()
+
+    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: env) do
       {output, 0} -> {:ok, version_token(output) || "unknown"}
       # A program that cannot be executed at all (a launcher whose interpreter
       # is gone) fails before it can say anything: an empty failure is the OS's.
@@ -1021,11 +1093,12 @@ defmodule HalC2.Claude.Provider do
   # Capabilities for a Claude custom model slug: manifest capabilities by exact
   # or longest slug/alias prefix (dropping `contextWindow` when the slug already
   # carries a `[...]` suffix), otherwise only the CLI effort levels that
-  # `launch/3`'s unknown-model branch actually honors.
+  # `launch/3`'s unknown-model branch actually honors, which are also those of one named
+  # like an alias of Claude Code's (`custom_alias?/2`).
   def custom_model_capabilities(slug) when is_binary(slug) do
     trimmed = String.trim(slug)
 
-    case match_manifest_entry(trimmed) do
+    case if(is_map_key(@alias_env, trimmed), do: nil, else: match_manifest_entry(trimmed)) do
       {_kind, entry} ->
         caps = manifest_profile(entry)["capabilities"]
         if suffixed?(trimmed), do: drop_context_window(caps), else: caps
@@ -1418,7 +1491,7 @@ defmodule HalC2.Claude.Provider do
         %{
           model: model,
           effort: if(Map.has_key?(@effort_labels, options["effort"]), do: options["effort"]),
-          settings: %{},
+          settings: alias_settings(model, instance),
           prompt_effort: nil,
           context_window: 200_000
         }
@@ -1602,11 +1675,99 @@ defmodule HalC2.Claude.Provider do
   @spec known?(String.t() | nil, String.t()) :: boolean
   def known?(model, instance \\ "claudeAgent"), do: spec(model, instance) != nil
 
+  @doc """
+  The name Claude Code takes `model` by on `instance`: the row it listed for a catalog
+  model that Bedrock or Vertex serves under an id of its own, else `model` as it is.
+  """
+  @spec cli_name(String.t(), String.t()) :: String.t()
+  def cli_name(model, instance \\ "claudeAgent") do
+    with false <- custom_alias?(model, instance),
+         nil <- listed(model, instance),
+         {:exact, entry} <- match_manifest_entry(model),
+         name when is_binary(name) <- cloud_name(entry, instance) do
+      name <> (List.first(Regex.run(~r/\[[^\]]*\]$/, model) || []) || "")
+    else
+      _ -> model
+    end
+  end
+
+  # What the row of a cloud backend is called whose model is `entry`: Bedrock adds a
+  # region and a version to the catalog's id (`us.anthropic.claude-opus-4-6-v1`) and
+  # Vertex a date (`claude-haiku-4-5@20251001`). Claude Code sent the plain id there
+  # runs its default model, without a word, when `availableModels` lacks it (upstream
+  # #24695). The `default` row says nothing about which model was picked.
+  defp cloud_name(entry, instance) do
+    Enum.find_value(reported(instance) || [], fn
+      %{"value" => value} = row when is_binary(value) and value not in ["", "default"] ->
+        id = unsuffixed(text(row["resolvedModel"]) || value)
+
+        catalog_id =
+          id
+          |> String.replace(~r/^(?:[a-z-]+\.)?anthropic\./, "")
+          |> String.replace(~r/-v\d+(?::\d+)?$/, "")
+          |> String.replace(~r/@[^@]*$/, "")
+
+        if catalog_id != id and find(catalog_id)["slug"] == entry["slug"],
+          do: unsuffixed(value)
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp unsuffixed(id), do: String.replace(id, ~r/\[[^\]]*\]$/, "")
+
+  @doc """
+  Whether `model` is one the user added to `instance` under a name Claude Code takes for
+  a model of its own (`opus`). Where Claude Code lists that name, it is the user's only
+  behind an endpoint of theirs: Anthropic has no model called just `opus`.
+  """
+  @spec custom_alias?(term, String.t()) :: boolean
+  def custom_alias?(model, instance \\ "claudeAgent")
+
+  def custom_alias?(model, instance) when is_map_key(@alias_env, model) do
+    settings = HalC2.Settings.settings()
+
+    added =
+      get_in(settings, ["providerInstances", instance, "config", "customModels"]) ||
+        get_in(settings, ["providers", "claudeAgent", "customModels"])
+
+    slugs =
+      for custom <- List.wrap(added),
+          slug <- [if(is_map(custom), do: custom["slug"], else: custom)],
+          is_binary(slug),
+          do: String.trim(slug)
+
+    model in slugs and
+      (custom_endpoint?(instance) or
+         not Enum.any?(reported(instance) || [], &(&1["value"] == model)))
+  end
+
+  def custom_alias?(_model, _instance), do: false
+
+  @doc """
+  The settings that keep Claude Code from running a model of its own for a custom model
+  named like one. They are for `--settings`, whose `env` no settings file overrides.
+  """
+  @spec alias_settings(term, String.t()) :: map
+  def alias_settings(model, instance \\ "claudeAgent") do
+    if custom_alias?(model, instance),
+      do: %{"env" => %{@alias_env[model] => model}},
+      else: %{}
+  end
+
   # The slug, capabilities and adapter settings `model` runs with on `instance`: the
-  # row Claude Code listed for it, else the manifest's model.
+  # row Claude Code listed for it, else the manifest's model. A custom model named like
+  # one of Claude Code's own has neither.
   defp spec(model, instance) do
+    if custom_alias?(model, instance), do: nil, else: known_spec(model, instance)
+  end
+
+  defp known_spec(model, instance) do
     case listed(model, instance) do
       nil ->
+        name = is_binary(model) && cli_name(model, instance)
+
         case match_manifest_entry(model) do
           {:exact, entry} ->
             profile = manifest_profile(entry)
@@ -1614,15 +1775,19 @@ defmodule HalC2.Claude.Provider do
 
             if suffixed?(model) do
               %{
-                "slug" => model,
+                "slug" => name,
                 "capabilities" => drop_context_window(profile["capabilities"]),
                 "adapter" => Map.drop(adapter, ["modelId", "modelSuffixes", "fixedModelSuffix"])
               }
             else
               %{
-                "slug" => entry["slug"],
+                "slug" => if(name == model, do: entry["slug"], else: name),
                 "capabilities" => profile["capabilities"],
-                "adapter" => adapter
+                "adapter" =>
+                  if(name == model,
+                    do: adapter,
+                    else: Map.drop(adapter, ["modelId", "fixedModelSuffix"])
+                  )
               }
             end
 
@@ -1720,8 +1885,10 @@ defmodule HalC2.Claude.Provider do
   """
   @spec too_old(String.t() | nil, String.t()) :: String.t() | nil
   def too_old(model, instance \\ "claudeAgent") do
-    with nil <- listed(model, instance),
+    with false <- custom_alias?(model, instance),
+         nil <- listed(model, instance),
          %{} = entry <- find(model),
+         nil <- cloud_name(entry, instance),
          min when is_binary(min) <- get_in(entry, ["adapter", "claudeCode", "minVersion"]),
          path when is_binary(path) <- executable(instance),
          {:ok, version} <- Version.parse(version(path)),

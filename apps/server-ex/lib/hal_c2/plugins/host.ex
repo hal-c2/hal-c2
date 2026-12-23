@@ -1154,7 +1154,9 @@ defmodule HalC2.Plugins.Host do
   with `sandboxed: true`: `HalC2.ReviewSandbox.open/1` for the `"os"` and `"microvm"`
   tiers, whose checkout and clone must be in the plugin's `data_dir/1`, else
   `HalC2.OpenShell.Review.open/1` (`spec` is theirs without `:thread_id`).
-  `{:ok, %{sandbox, deadline}}` or `{:error, message}`.
+  `{:ok, %{sandbox, deadline}}` or `{:error, message}`, the message of an OpenShell
+  sandbox that was made and then lost as `%{"message" => message, "lost" => true}`: the
+  review may get through in a new one, on a thread of its own.
   """
   def open_sandbox(id, thread_id, spec) do
     args = Map.merge(spec, %{thread_id: thread_id, owner: id})

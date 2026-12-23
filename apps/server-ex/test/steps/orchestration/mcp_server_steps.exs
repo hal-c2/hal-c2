@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc.World
 
@@ -237,6 +238,34 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   step("the agent of {string} lists the tools", %{args: [caller]} = context,
     do: Map.put(context, :mcp_response, World.mcp(context, caller, "tools/list"))
   )
+
+  step "a tool accepts a numeric version with a fixed set of choices", context do
+    alias HalC2.Steps.Plugins.Fixtures
+
+    plain = ~s(query: %{type: "string"})
+    source = Fixtures.source("jira-tools")
+    assert source =~ plain
+    version = plain <> ~s(, version: %{type: "number", enum: [1, 2]})
+
+    context
+    |> Fixtures.install("jira-tools", String.replace(source, plain, version))
+    |> Fixtures.enable("jira-tools")
+    |> World.create_thread("caller")
+  end
+
+  step(
+    "a client requests the tool definitions",
+    context,
+    do: Map.put(context, :mcp_response, World.mcp(context, "caller", "tools/list"))
+  )
+
+  step "the version is advertised as a number without an enumeration", context do
+    assert {200, %{"result" => %{"tools" => tools}}} = context.mcp_response
+    assert %{"inputSchema" => schema} = Enum.find(tools, &(&1["name"] == "jira_search"))
+    assert schema["properties"]["version"] == %{"type" => "number"}
+    assert schema["properties"]["query"] == %{"type" => "string"}
+    context
+  end
 
   step "every thread, queue, project, worktree, pull request, schedule, delegation, preview and device tool is listed",
        context do
@@ -601,6 +630,78 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   # --- browser origins (upstream #35810) ---------------------------------------------
 
   # The MCP transport serves no browser page, so every Origin is one MCP refuses.
+  step "an authenticated MCP client speaks only protocol version {string}",
+       %{args: [version]} = context do
+    context = World.providers(context)
+
+    %{authorization: authorization} =
+      HalC2.Mcp.server(World.thread_id(context, "caller"), "codex")
+
+    Map.merge(context, %{client_version: version, client_authorization: authorization})
+  end
+
+  step "the client sends a {string} request to {string}", %{args: [method, path]} = context do
+    Map.merge(context, %{mcp_path: path, discovered: stateless(context, path, method)})
+  end
+
+  step "the MC responds with valid discovery metadata instead of HTTP 400", context do
+    assert {200, %{"id" => 1, "result" => result}, headers} = context.discovered
+    assert %{"resultType" => "complete", "ttlMs" => 0, "cacheScope" => "private"} = result
+    assert result["supportedVersions"] == [context.client_version, "2025-06-18"]
+    assert %{"tools" => %{}} = result["capabilities"]
+    assert result["instructions"] =~ HalC2.Mcp.instructions()
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "hal-c2"
+    refute List.keymember?(headers, "mcp-session-id", 0)
+
+    # What it discovered holds: with no `initialize`, its tools are listed and run.
+    path = context.mcp_path
+    assert {200, %{"result" => list}, _} = stateless(context, path, "tools/list")
+    assert %{"resultType" => "complete", "ttlMs" => 0, "cacheScope" => "private"} = list
+    assert "hal_c2_thread_list" in Enum.map(list["tools"], & &1["name"])
+
+    call = %{"name" => "hal_c2_thread_list", "arguments" => %{}}
+    assert {200, %{"result" => called}, _} = stateless(context, path, "tools/call", call)
+    assert %{"resultType" => "complete", "structuredContent" => %{}} = called
+    refute called["isError"]
+
+    # And what the version asks of a server that cannot answer.
+    assert {404, %{"error" => %{"code" => -32_601}}, _} = stateless(context, path, "prompts/list")
+    lying = [{"mcp-method", "tools/list"}]
+    assert {400, %{"error" => error}, _} = stateless(context, path, "server/discover", %{}, lying)
+    assert error["code"] == -32_020
+
+    later = %{context | client_version: "2099-01-01"}
+    assert {400, %{"error" => error}, _} = stateless(later, path, "server/discover")
+    assert %{"code" => -32_022, "data" => %{"supported" => supported}} = error
+    assert supported == result["supportedVersions"]
+    context
+  end
+
+  step "clients speaking {string} keep their existing behaviour", %{args: [version]} = context do
+    ask = &post_mcp(context, context.mcp_path, &1, &2)
+    client = %{"protocolVersion" => version, "capabilities" => %{}}
+
+    assert {200, %{"result" => result}, headers} = ask.(request("initialize", client), [])
+    assert result["protocolVersion"] == version
+    assert {_, session} = List.keyfind(headers, "mcp-session-id", 0)
+    assert HalC2.Mcp.session?(session)
+
+    headers = [{"mcp-session-id", session}, {"mcp-protocol-version", version}]
+
+    assert {200, %{"result" => %{"tools" => tools} = list}, _} =
+             ask.(request("tools/list"), headers)
+
+    assert "hal_c2_thread_list" in Enum.map(tools, & &1["name"])
+    assert Map.keys(list) == ["tools"]
+    assert {200, %{"result" => pong}, _} = ask.(request("ping"), headers)
+    assert pong == %{}
+
+    assert {200, %{"error" => %{"code" => -32_601}}, _} =
+             ask.(request("server/discover"), headers)
+
+    context
+  end
+
   step "a browser origin is not allowed to use MCP", context do
     Map.put(context, :origin, "https://page.example")
   end
@@ -1432,6 +1533,73 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "a tool answers with a structured result and the same JSON as its text, plus the text {string}",
+       %{args: [said]} = context do
+    structured = %{"taskId" => "task-1", "status" => "failed"}
+
+    result = %{
+      "structuredContent" => structured,
+      "content" => [
+        %{"type" => "text", "text" => JSON.encode!(structured)},
+        %{"type" => "text", "text" => said}
+      ],
+      "isError" => true
+    }
+
+    {base, _log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/mcp" => fn conn ->
+          case JSON.decode!(conn.assigns.fake_http_body) do
+            %{"id" => id, "method" => "tools/call"} ->
+              {200, %{"jsonrpc" => "2.0", "id" => id, "result" => result}}
+
+            %{"id" => id} ->
+              {200, %{"jsonrpc" => "2.0", "id" => id, "result" => %{}}}
+
+            _ ->
+              {202, %{}}
+          end
+        end
+      })
+
+    Map.merge(context, %{
+      tool_result: result,
+      terminal_env: %{
+        "HAL_C2_ACP_MCP_ENDPOINT" => base <> "/mcp",
+        "HAL_C2_ACP_MCP_AUTHORIZATION" => "Bearer terminal"
+      }
+    })
+  end
+
+  step "the tool is called from a terminal", context do
+    call =
+      HalC2.Mcp.BridgeCli.command("acp-mcp-call", ["task_status", "{}"], context.terminal_env)
+
+    Map.put(context, :cli, call)
+  end
+
+  step "the printed result holds the structured result and {string}",
+       %{args: [said]} = context do
+    assert {:ok, output} = context.cli
+    printed = JSON.decode!(output)
+    assert printed["structuredContent"] == context.tool_result["structuredContent"]
+    assert said in Enum.map(printed["content"], & &1["text"])
+    assert printed["isError"]
+    Map.put(context, :printed, printed)
+  end
+
+  step "not the JSON a second time as text", context do
+    structured = context.tool_result["structuredContent"]
+
+    for %{"text" => text} <- context.printed["content"] do
+      refute JSON.decode(text) == {:ok, structured}
+    end
+
+    {:ok, output} = context.cli
+    assert length(String.split(output, structured["taskId"])) == 2
+    context
+  end
+
   step "the terminal call is made with arguments that are not a JSON object", context do
     env = %{
       "HAL_C2_ACP_MCP_ENDPOINT" => HalC2.Mcp.endpoint(),
@@ -1713,9 +1881,53 @@ defmodule HalC2.Steps.Orchestration.McpServer do
        context do
     instructions = claude_system_prompt(context, model: "claude-haiku", effort: nil)
     assert instructions =~ "link_pull_request"
-    assert instructions =~ "every pull request you create or work on"
+    assert instructions =~ "every pull request you create, take over or push to"
     assert instructions =~ "every layer"
     Map.put(context, :agent_instructions, instructions)
+  end
+
+  step "the agent's instructions say delegate_task is for another provider's model, settings the user asked for, a worktree, or work past the turn",
+       context do
+    told(context, [
+      "Use it for another provider's model, for settings the user asked for, for a worktree of its own, and for work that outlasts this turn."
+    ])
+  end
+
+  step "the agent's instructions say to link a pull request it creates, takes over or pushes to, and not one it only reads or reviews",
+       context do
+    told(context, [
+      "every pull request you create, take over or push to for this thread, and not one you only read or review",
+      "immediately after creating a PR or taking one over"
+    ])
+  end
+
+  step "the agent's instructions say to open the browser preview only when the current request asks for browser work",
+       context do
+    told(context, [
+      "Open the preview only when the current request asks for browser work, never unasked"
+    ])
+  end
+
+  step "the agent's instructions say to check and record its own edit in the browser preview when the current request asks for browser work",
+       context do
+    told(context, [
+      "only when the current request asks for browser work",
+      "When it does ask, check your edit there and record it with the `preview_recording_*` tools."
+    ])
+  end
+
+  step "the agent's instructions say an independent review round is a new delegated task",
+       context do
+    told(context, [
+      "For an independent review round, start a new `delegate_task` with the full context"
+    ])
+  end
+
+  step "they say a follow-up that needs the same child's context is sent to that child's thread",
+       context do
+    told(context, [
+      "send a follow-up that needs the same child's context to its `childThreadId` with `hal_c2_thread_send`"
+    ])
   end
 
   step "they tell it to list the thread's pull requests before finishing", context do
@@ -1797,6 +2009,31 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   defp request(method, params \\ %{}),
     do: JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params})
+
+  # A request of the version `context.client_version`, as its client sends it over HTTP;
+  # `headers` replace its own.
+  defp stateless(context, path, method, params \\ %{}, headers \\ []) do
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => context.client_version,
+      "io.modelcontextprotocol/clientCapabilities" => %{}
+    }
+
+    named = for name <- List.wrap(params["name"]), do: {"mcp-name", name}
+    own = [{"mcp-protocol-version", context.client_version}, {"mcp-method", method}] ++ named
+    post_mcp(context, path, request(method, Map.put(params, "_meta", meta)), own ++ headers)
+  end
+
+  defp post_mcp(context, path, body, headers) do
+    conn = Plug.Test.conn(:post, path, body)
+
+    conn =
+      [{"authorization", context.client_authorization}, {"content-type", "application/json"}]
+      |> Enum.concat(headers)
+      |> Enum.reduce(conn, fn {k, v}, conn -> Plug.Conn.put_req_header(conn, k, v) end)
+      |> HalC2.Web.Entry.call([])
+
+    {conn.status, JSON.decode!(conn.resp_body), conn.resp_headers}
+  end
 
   # A Claude thread whose finished turn's agent was handed the server `name`, which answers;
   # its credential in `context.credential`.
@@ -2129,6 +2366,254 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  # An OpenCode server's catalog. Each of its first five models has an older release of its
+  # family, one more model is deprecated, and three are hidden, one of them an old release.
+  step "provider {string} offers {int} current models, legacy models and hidden models",
+       %{args: ["opencode", count]} = context do
+    current = for n <- 1..count, do: "model-#{String.pad_leading("#{n}", 2, "0")}"
+    older = for slug <- Enum.take(current, 5), do: slug <> "-old"
+    hidden = ["hidden-1", "hidden-2", hd(older)]
+
+    release = fn slug, fields ->
+      {slug, Map.merge(%{"id" => slug, "name" => slug, "status" => "active"}, fields)}
+    end
+
+    models =
+      for(
+        slug <- current,
+        do: release.(slug, %{"family" => slug, "release_date" => "2026-09-22"})
+      ) ++
+        for(
+          slug <- older,
+          family = String.trim_trailing(slug, "-old"),
+          do: release.(slug, %{"family" => family, "release_date" => "2025-11-24"})
+        ) ++
+        [release.("gone", %{"status" => "deprecated"})] ++
+        for slug <- ["hidden-1", "hidden-2"], do: release.(slug, %{})
+
+    {url, _log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/provider" =>
+          {200,
+           %{
+             "all" => [%{"id" => "zen", "name" => "Zen", "models" => Map.new(models)}],
+             "connected" => ["zen"]
+           }}
+      })
+
+    zen = &("zen/" <> &1)
+
+    World.merge_settings(%{
+      "providers" => %{
+        "opencode" => %{
+          "enabled" => true,
+          "serverUrl" => url,
+          "customModels" => ["zen/my-own"]
+        }
+      }
+    })
+
+    HalC2.Acp.reload("opencode")
+    offered = World.provider(context, "opencode")["models"]
+    assert length(offered) == length(models) + 1
+
+    order = Enum.map(["model-30", "model-20"], zen)
+
+    context
+    |> preferences([
+      %{"type" => "order", "provider" => "opencode", "modelOrder" => order}
+      | for(
+          slug <- hidden,
+          do: %{
+            "type" => "hidden",
+            "provider" => "opencode",
+            "model" => zen.(slug),
+            "hidden" => true
+          }
+        )
+    ])
+    |> Map.merge(%{
+      opencode_current: order ++ (Enum.map(current, zen) -- order),
+      opencode_legacy: Enum.map(tl(older) ++ ["gone"], zen),
+      opencode_hidden: Enum.map(hidden, zen)
+    })
+  end
+
+  step "the user marked one legacy OpenCode model as a favourite", context do
+    favourite = hd(context.opencode_legacy)
+
+    context
+    |> preferences([
+      %{
+        "type" => "favorite",
+        "provider" => "opencode",
+        "model" => favourite,
+        "favorite" => true
+      }
+    ])
+    |> Map.put(:opencode_favourite, favourite)
+  end
+
+  step "{string} lists its first {int} current models in the user's order, the favourite and any custom models",
+       %{args: [instance, count]} = context do
+    ids = listed_ids(context, instance)
+    chosen = [context.opencode_favourite, "zen/my-own"]
+    assert ids -- chosen == Enum.take(context.opencode_current, count)
+    assert chosen -- ids == []
+    context
+  end
+
+  # What the user hid is not counted: they left it out themselves.
+  step "the models left out are counted", context do
+    opencode = provider(context, "opencode")
+    assert opencode["modelsTruncated"]
+    left_out = opencode["modelCount"] - length(opencode["models"])
+    listed = listed_ids(context, "opencode")
+    assert left_out == length(context.opencode_current -- listed)
+    assert opencode["legacyModelCount"] == length(context.opencode_legacy -- listed)
+    context
+  end
+
+  # The background's caller runs on Codex, so it is asked again from threads on OpenCode.
+  step "no legacy or hidden model is listed unless it is a favourite, custom or the caller's own",
+       context do
+    left_out = context.opencode_legacy ++ context.opencode_hidden
+    among = fn context -> Enum.filter(listed_ids(context, "opencode"), &(&1 in left_out)) end
+    assert among.(context) == [context.opencode_favourite]
+
+    for {own, n} <- Enum.with_index([List.last(context.opencode_legacy), "zen/hidden-1"]) do
+      thread = "on opencode #{n}"
+
+      context =
+        context
+        |> World.create_thread(thread, "demo", %{
+          "modelSelection" => %{"instanceId" => "opencode", "model" => own}
+        })
+        |> capabilities(thread, %{})
+
+      assert Enum.sort(among.(context)) == Enum.sort([context.opencode_favourite, own])
+    end
+
+    context
+  end
+
+  step "the capabilities left the OpenCode model {string} out of the list",
+       %{args: [model]} = context do
+    names = for(n <- 1..40, do: "zen/model-#{n}") ++ [model]
+    World.put_os_env("FAKE_ACP_MODELS", JSON.encode!(names))
+    context = context |> World.fake_providers() |> acp_agent(%{})
+    World.merge_settings(%{"providers" => %{"opencode" => %{"enabled" => true}}})
+    HalC2.Acp.reload("opencode")
+    assert Enum.any?(World.provider(context, "opencode")["models"], &(&1["slug"] == model))
+
+    context = capabilities(context, "caller", %{})
+    assert provider(context, "opencode")["modelsTruncated"]
+    refute model in listed_ids(context, "opencode")
+    context
+  end
+
+  step "the agent of {string} delegates a task to OpenCode with {string}",
+       %{args: [caller, model]} = context do
+    assert {:ok, %{"childThreadId" => child}} =
+             World.mcp_tool(context, caller, "delegate_task", %{
+               "task" => "hello",
+               "target" => %{"providerInstanceId" => "opencode", "model" => model}
+             })
+
+    put_in(context, [:threads, "subagent"], child)
+  end
+
+  step "the subagent runs on {string}", %{args: [model]} = context do
+    [run] =
+      context |> World.await_runs("subagent", ["completed"]) |> HalC2.StreamState.list("run")
+
+    assert run["modelSelection"] == %{"instanceId" => "opencode", "model" => model}
+
+    # The agent's session was put on it.
+    assert model in for(
+             %{"in" => %{"params" => %{"configId" => "model", "value" => value}}} <-
+               World.provider_log(context, "acp"),
+             do: value
+           )
+
+    context
+  end
+
+  # OpenCode, enabled before its command was installed. It logs apart from the healthy Grok.
+  step "the cached state of a provider says it was not found", context do
+    context = World.fake_providers(context)
+    late = Path.join(context.mc.home, "late-opencode")
+
+    World.merge_settings(%{
+      "providers" => %{
+        "grok" => %{"enabled" => true},
+        "opencode" => %{"enabled" => true, "binaryPath" => late}
+      }
+    })
+
+    HalC2.Acp.reload("grok")
+    refute World.provider(context, "grok")["status"] == "error"
+    context |> Map.merge(%{late: late, late_log: late <> ".jsonl"}) |> not_found()
+  end
+
+  step("the user has since fixed it", context, do: fixed(context))
+
+  step "an agent delegates a task or creates threads on that provider", context do
+    target = %{"providerInstanceId" => "opencode"}
+    healthy = length(World.provider_log(context, "acp"))
+
+    delegate = fn ->
+      World.mcp_tool(context, "caller", "delegate_task", %{"task" => "hello", "target" => target})
+    end
+
+    delegated = delegate.()
+    after_one = probes(context)
+    again = delegate.()
+    after_two = probes(context)
+
+    context = context |> not_found() |> fixed()
+    before = probes(context)
+
+    created =
+      World.mcp_tool(context, "caller", "create_threads", %{
+        "threads" => [
+          %{"prompt" => "say one", "target" => target},
+          %{"prompt" => "say two", "target" => %{"driverKind" => "opencode"}}
+        ]
+      })
+
+    Map.merge(context, %{
+      delegated: [delegated, again],
+      created: created,
+      probed: %{
+        delegate: after_one,
+        delegate_again: after_two - after_one,
+        create_threads: probes(context) - before
+      },
+      healthy_log: healthy
+    })
+  end
+
+  step "the MC probes the provider once more and goes on if it is healthy", context do
+    assert %{delegate: 1, create_threads: 1} = context.probed
+    assert [{:ok, %{"childThreadId" => child}}, {:ok, _}] = context.delegated
+    assert {:ok, %{"threads" => [_, _] = threads}} = context.created
+
+    for id <- [child | Enum.map(threads, & &1["threadId"])] do
+      context = put_in(context, [:threads, "on it"], id)
+      [run] = context |> World.await_runs("on it", ["completed"]) |> HalC2.StreamState.list("run")
+      assert run["modelSelection"]["instanceId"] == "opencode"
+    end
+
+    context
+  end
+
+  step "healthy providers are not probed again", context do
+    assert context.probed.delegate_again == 0
+    assert length(World.provider_log(context, "acp")) == context.healthy_log
+    context
+  end
+
   step "provider {string} is switched off", %{args: ["claude"]} = context do
     World.put_settings(context, %{"providers" => %{"claudeAgent" => %{"enabled" => false}}})
 
@@ -2441,6 +2926,13 @@ defmodule HalC2.Steps.Orchestration.McpServer do
         World.mcp_tool(context, caller, "orchestrator_capabilities", args)
       )
 
+  defp preferences(context, changes) do
+    {_, context} =
+      World.call!(context, "hal-c2.updateModelPreferences", %{"changes" => changes})
+
+    context
+  end
+
   defp provider(context, instance) do
     assert {:ok, %{"providers" => providers}} = context.mcp_result
     Enum.find(providers, &(&1["providerInstanceId"] == instance))
@@ -2513,6 +3005,55 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     index = Enum.find_index(args, &(&1 == "--append-system-prompt"))
     assert index, "the Claude launch carries no system prompt"
     Enum.at(args, index + 1)
+  end
+
+  defp told(context, rules) do
+    # As one line: how the text wraps is no part of a rule.
+    instructions =
+      context
+      |> claude_system_prompt(model: "claude-haiku", effort: nil)
+      |> String.replace(~r/\s+/, " ")
+
+    for rule <- rules, do: assert(instructions =~ rule)
+    context
+  end
+
+  # The provider's last probe found no command.
+  defp not_found(context) do
+    File.rm(context.late)
+    HalC2.Acp.reload("opencode")
+    assert %{"status" => "error"} = World.provider(context, "opencode")
+    context
+  end
+
+  # The command is there now, and nothing has looked again.
+  defp fixed(context) do
+    File.write!(context.late, """
+    #!/bin/sh
+    export FAKE_ACP_TRACE=#{sh(context.late_log)}
+    exec #{sh(context.fakes.acp)} "$@"
+    """)
+
+    File.chmod!(context.late, 0o755)
+    assert %{"status" => "error"} = World.provider(context, "opencode")
+    context
+  end
+
+  # How often OpenCode was probed: the sessions it opened in the MC's scratch folder for it.
+  defp probes(context) do
+    case File.read(context.late_log) do
+      {:ok, log} ->
+        log
+        |> String.split("\n", trim: true)
+        |> Enum.map(&JSON.decode!/1)
+        |> Enum.count(
+          &(get_in(&1, ["in", "method"]) == "session/new" and
+              &1["in"]["params"]["cwd"] =~ "hal-c2-acp")
+        )
+
+      {:error, :enoent} ->
+        0
+    end
   end
 
   # A bridge over `post`, collecting its output lines in an agent and telling the test

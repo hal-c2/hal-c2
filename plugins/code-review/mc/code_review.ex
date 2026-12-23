@@ -1989,6 +1989,9 @@ defmodule HalC2Plugins.CodeReview do
   # so who stands behind the pull request is read again at the next look. `:behind`: the
   # forge's head ref is not at the head it lists, and that could not be had either, so
   # the review is tried again at a later look (`behind_due?/2`), its approval kept.
+  # `{:lost, tag}`: its sandbox was made and then lost, so the review is run again in a
+  # new one, counted with the retries of a dropped connection (`@turn_retries`), and
+  # past them fails as `tag` says.
   def handle_cast({:start_failed, key, thread_id, message, approval}, state),
     do: {:noreply, start_failed(state, key, thread_id, message, approval)}
 
@@ -2021,6 +2024,29 @@ defmodule HalC2Plugins.CodeReview do
 
   # The run `thread_id` of the review at `key` did not start: the review is failed,
   # so it can be tried again and its place among the `concurrency` runs frees.
+  defp start_failed(state, key, thread_id, message, {:lost, tag}) do
+    case state.reviews[key] do
+      %{"threadId" => ^thread_id, "status" => "running"} = review ->
+        retries = review["turnRetries"] || 0
+
+        if retries < @turn_retries do
+          close_sandbox(%{"threadId" => thread_id, "sandboxed" => true})
+          settle(thread_id)
+
+          state
+          |> requeue(Map.put(review, "turnRetries", retries + 1))
+          |> failed_run()
+          |> pump()
+          |> changed()
+        else
+          start_failed(state, key, thread_id, message, tag)
+        end
+
+      _ ->
+        state
+    end
+  end
+
   defp start_failed(state, key, thread_id, message, approval) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
@@ -3884,8 +3910,8 @@ defmodule HalC2Plugins.CodeReview do
       {:error, {:behind, why}} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :behind})
 
-      {:error, {:unboxed, why}} ->
-        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(why), :unboxed})
+      {:error, {:sandbox, why, tag}} ->
+        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(why), tag})
 
       {:error, error} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(error)})
@@ -4101,7 +4127,9 @@ defmodule HalC2Plugins.CodeReview do
 
         case error do
           {:error, why} ->
-            if Host.sandboxes_ready?(@id, tier), do: error, else: {:error, {:unboxed, why}}
+            tag = if Host.sandboxes_ready?(@id, tier), do: :approved, else: :unboxed
+            tag = if match?(%{"lost" => true}, why), do: {:lost, tag}, else: tag
+            {:error, {:sandbox, why, tag}}
 
           _ ->
             error

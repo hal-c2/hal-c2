@@ -98,6 +98,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.CommandTail,
       # The checkouts rollbacks are restoring files in, which starting turns wait on.
       HalC2.Checkpoint.Restores,
+      # Removes the private indexes killed MCs left in the repositories captures reach.
+      HalC2.Checkpoint.IndexFiles,
       # The recorded side effects of accepted commands, replayed or cancelled
       # for what the last boot left unfinished.
       HalC2.Orchestration.Effects,
@@ -155,6 +157,7 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
       HalC2.SourceControl.BitbucketGate,
+      HalC2.SourceControl.RecentTools,
       HalC2.PullRequests.Held,
       HalC2.PullRequests.Reads,
       HalC2.PullRequests.Branches,

@@ -4,7 +4,11 @@ import * as NodePath from "node:path";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { clip } from "../../format.ts";
-import { findLatestProposedPlan, proposedPlanTitle } from "../../proposedPlan.ts";
+import {
+  drawnPlanMarkdown,
+  findLatestProposedPlan,
+  proposedPlanTitle,
+} from "../../proposedPlan.ts";
 import { THEME } from "../../theme.ts";
 import { threadKey } from "../sidebarState.ts";
 import { chunk, styled, type StyledText } from "../styledText.ts";
@@ -330,7 +334,7 @@ export function createPlansFeature(kit: FeatureKit, options: PlansOptions): Feat
         case "plan.copy": {
           const plan = planOrSay();
           if (!plan) return true;
-          const copied = kit.copy(planText(plan.planMarkdown));
+          const copied = kit.copy(planText(drawnPlanMarkdown(plan)));
           kit.status(
             copied ? "Plan copied." : "This terminal has no clipboard access.",
             copied ? "success" : "warning",

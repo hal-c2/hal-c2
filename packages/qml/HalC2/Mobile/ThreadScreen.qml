@@ -15,7 +15,9 @@ import HalC2.Bricks
 // composer for the next message. The bar's git pill commits and pushes the
 // checkout as the desktop's header does. The pull requests are the phone's git
 // overview: where they are linked, refreshed and opened, and where a thread is
-// started on one. Files dropped anywhere on the centre or the composer join
+// started on one. The bar keeps the title readable: on a narrow phone, or with
+// large text, the panels it has no room for are in the thread's menu instead.
+// Files dropped anywhere on the centre or the composer join
 // the draft. Above the composer, the subagents of the turn while it works
 // (TurnAgents), which open to their list.
 Item {
@@ -34,11 +36,22 @@ Item {
     }
     readonly property bool panelShown: panelKind.length > 0
     readonly property bool muted: notifications !== null && (notifications.muted ?? []).indexOf(threadKey) >= 0
+    // The panels a thread opens, the last to leave the bar first, and those the
+    // bar has no room for.
+    readonly property var panels: !panelShown && threadKey.length > 0 ? ["diff", "files", "pull-requests"] : []
+    readonly property var foldedPanels: {
+        const beside = [muteButton, terminalButton, gitPill, menuButton].reduce((sum, item) => sum + (item.visible ? item.implicitWidth : 0), 0);
+        return panels.slice(Math.max(0, Math.floor((bar.actionsRoom - beside) / menuButton.implicitWidth)));
+    }
     // How much of the screen's bottom the composer takes: what lies over the
     // screen from below (the shell's toasts) stays above it.
     readonly property real composerHeight: composerView.visible ? composerView.height : 0
 
     signal backRequested
+
+    function barShows(kind: string): bool {
+        return panels.includes(kind) && !foldedPanels.includes(kind);
+    }
 
     objectName: "threadScreen"
 
@@ -49,6 +62,8 @@ Item {
         spacing: 0
 
         MobileBar {
+            id: bar
+
             Layout.fillWidth: true
             canGoBack: true
             title: screen.route !== null && screen.route.title ? screen.route.title : qsTr("Thread")
@@ -56,6 +71,8 @@ Item {
 
             // This thread's alerts on this phone, which the MC holds back while muted.
             MobileIconButton {
+                id: muteButton
+
                 objectName: screen.muted ? "unmuteAlerts" : "muteAlerts"
                 visible: screen.notifications?.supported === true && screen.threadKey.length > 0
                 iconName: screen.muted ? "bell-off" : "bell"
@@ -65,7 +82,7 @@ Item {
 
             MobileIconButton {
                 objectName: "openFiles"
-                visible: !screen.panelShown && screen.threadKey.length > 0
+                visible: screen.barShows("files")
                 iconName: "files"
                 label: qsTr("Files")
                 onClicked: Shell.dispatch("rightPanel.add", { kind: "files" })
@@ -73,6 +90,8 @@ Item {
 
             // A tap opens the terminal; held, its menu of terminals and scripts.
             MobileIconButton {
+                id: terminalButton
+
                 objectName: "threadTerminal"
                 visible: Terminals.available
                 iconName: "terminal"
@@ -83,7 +102,7 @@ Item {
 
             MobileIconButton {
                 objectName: "openDiff"
-                visible: !screen.panelShown && screen.threadKey.length > 0
+                visible: screen.barShows("diff")
                 iconName: "file-diff"
                 label: qsTr("Diff")
                 onClicked: Shell.dispatch("rightPanel.add", { kind: "diff" })
@@ -101,7 +120,7 @@ Item {
 
             MobileIconButton {
                 objectName: "openPullRequests"
-                visible: !screen.panelShown && screen.threadKey.length > 0
+                visible: screen.barShows("pull-requests")
                 iconName: "git-pull-request"
                 label: qsTr("Pull requests")
                 onClicked: Shell.dispatch("rightPanel.add", { kind: "pull-requests" })
@@ -117,13 +136,16 @@ Item {
             }
 
             MobileIconButton {
+                id: menuButton
+
                 objectName: "threadMenu"
                 iconName: "ellipsis"
                 label: qsTr("Thread actions")
-                // The menu the desktop's title opens: the thread's, or a draft's.
+                // The menu the desktop's title opens: the thread's, or a draft's,
+                // with the panels the bar has no room for.
                 onClicked: {
                     const point = mapToItem(null, width, height);
-                    Shell.dispatch("workspace.titleMenu", { x: point.x, y: point.y });
+                    Shell.dispatch("workspace.titleMenu", { x: point.x, y: point.y, panels: screen.foldedPanels });
                 }
             }
         }
@@ -282,6 +304,8 @@ Item {
                     required property string agentId
                     required property string title
                     required property string statusLabel
+                    // A key of AgentState.
+                    required property string agentState
                     required property string elapsed
                     required property string thread
                     readonly property bool opens: thread.length > 0
@@ -297,6 +321,11 @@ Item {
                     contentItem: RowLayout {
                         spacing: 12
 
+                        StatusIcon {
+                            objectName: "agentMark"
+                            agentState: agent.agentState
+                            listRow: agent
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
