@@ -66,6 +66,53 @@ defmodule HalC2.Web do
   end
 
   @doc """
+  Whether a link can be built on `url`, an address a user or client named: http or https
+  with a host, a port from 1 to 65535 if any, and no user name, spaces, query or
+  fragment. `path: :root` also refuses a path other than `/`, for a link whose reader
+  keeps only the scheme, host and port.
+  """
+  # The link is the address with `/…#token=` after it, so an address with its own query or
+  # fragment, without a scheme and host, with a space or a port no socket has, would mint
+  # a token into a link nothing opens. Credentials would be printed in the link, and
+  # `http://trusted@other-host` reads as the wrong destination.
+  # `URI.new/1`, not `URI.parse/1`: parse lends `http://host:abc` the scheme's
+  # default port and keeps illegal host characters and raw escapes, so each of
+  # those would pass the checks below and mint a token into an unopenable link.
+  # URI.new still lets an empty port (`http://host:`) through as the default,
+  # so the raw authority is checked for a colon nothing follows. It is also
+  # lenient about a bracketless-bracket host (`http://[::1]3780` parses with
+  # host "::1]3780") and malformed percent-escapes (`http://host/%zz`), so
+  # the host must be a hostname or an IP literal and every `%` must be
+  # followed by two hex digits.
+  @spec link_base?(String.t(), path: :any | :root) :: boolean
+  def link_base?(url, opts \\ []) do
+    case URI.new(url) do
+      {:ok,
+       %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
+           uri}
+      when scheme in ["http", "https"] and host not in [nil, ""] and port in 1..65_535 ->
+        (opts[:path] != :root or uri.path in [nil, "/"]) and
+          host_ok?(host) and
+          not String.match?(url, ~r/\s/u) and
+          not String.match?(url, ~r/%(?![0-9A-Fa-f]{2})/) and
+          not String.match?(url, ~r{://[^/?#]*:(?:$|[/?#])})
+
+      _ ->
+        false
+    end
+  rescue
+    # Not UTF-8 (reachable from an Elixir caller, if not a terminal): an
+    # address to refuse, not a crash.
+    ArgumentError -> false
+    FunctionClauseError -> false
+  end
+
+  defp host_ok?(host) do
+    String.match?(host, ~r/^[A-Za-z0-9.\-]+$/) or
+      match?({:ok, _}, :inet.parse_address(String.to_charlist(host)))
+  end
+
+  @doc """
   Where another device reaches this MC, for a link made here (a pairing link, a cluster
   invite): `{:ok, %{"address" => url, "localOnly" => boolean}}`. The address is
   `"baseUrl"` when the caller names one, else with `"tailscale" => true` this MC's
