@@ -861,6 +861,101 @@ defmodule HalC2.Workspace do
   def mc_credential?(path) when is_binary(path), do: hard_with?(real(path), mc_roots())
   def mc_credential?(_path), do: false
 
+  @doc """
+  What git is to leave alone in the repository around `cwd`: the MC's directories
+  inside it, so none of their files is listed, shown, stored, committed or written
+  over. Every git command that names files to a client, stages or restores takes its
+  pathspecs from here:
+
+    * `all` - the whole repository without them, to put after `--`;
+    * `exclude` - the exclusions alone, to follow pathspecs of the caller's own;
+    * `held` - pathspecs for the MC's directories themselves;
+    * `clean` - options for `git clean`, which deletes a wholly untracked folder
+      whatever a pathspec excludes from it.
+
+  Each is empty, and git is asked as if this were not here, unless an MC directory is
+  inside the repository. Decided from the MC's directories, never per file. A thread's
+  worktree under the data directory is a repository of its own and holds none. For a
+  `cwd` in a project registered inside an MC directory, whose files are the user's as
+  with `mc_protected?/1`, `all` is that project: what surrounds it is the MC's.
+  """
+  def git_scope(cwd) do
+    cwd = real(cwd)
+    top = repository_top(cwd)
+    {held, project} = if top, do: held_in(top, cwd), else: {[], nil}
+    exclude = Enum.map(held, &(":(top,exclude,literal)" <> &1))
+    whole = if project, do: ":(top,literal)" <> below(top, project), else: ":(top)"
+
+    %{
+      all: if(held == [], do: [], else: [whole | exclude]),
+      exclude: exclude,
+      held: Enum.map(held, &(":(top,literal)" <> &1)),
+      clean: Enum.flat_map(held, &["-e", clean_pattern(&1)])
+    }
+  end
+
+  # Read from the disk rather than asked of git, which would cost every repository a run.
+  defp repository_top(dir) do
+    git = Path.join(dir, ".git")
+
+    cond do
+      File.regular?(git) or File.exists?(Path.join(git, "HEAD")) -> dir
+      Path.dirname(dir) == dir -> nil
+      true -> repository_top(Path.dirname(dir))
+    end
+  end
+
+  defp held_in(top, cwd) do
+    mc = mc_roots()
+    roots = Enum.filter(mc.roots, &within?(top, &1))
+    project = Enum.find_value(roots -- mc.legacy, &project_in(&1, cwd))
+
+    held =
+      Enum.flat_map(roots, &if(project, do: beside(&1, project), else: [&1])) ++
+        Enum.filter(mc_links(), &within?(top, &1))
+
+    {held |> Enum.uniq() |> Enum.map(&below(top, &1)), project}
+  end
+
+  defp below(top, path),
+    do: path |> String.replace_prefix(top, "") |> String.trim_leading("/")
+
+  # The project registered inside the MC directory `root` that `cwd` is in.
+  defp project_in(root, cwd) do
+    if within?(root, cwd),
+      do:
+        Enum.find(registered_roots(), fn project ->
+          project != root and within?(root, project) and within?(project, cwd)
+        end)
+  end
+
+  # Everything at `path` but `project` and the folders leading to it.
+  defp beside(project, project), do: []
+
+  # `path` is an MC directory, or a folder in one.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp beside(path, project) do
+    if within?(path, project),
+      do:
+        for(name <- File.ls!(path), do: Path.join(path, name))
+        |> Enum.flat_map(&beside(&1, project)),
+      else: [path]
+  end
+
+  # The links the MC's directories are reached through: git sees such a link as a file
+  # of the repository it is in, and removing it would cut the MC off from its state.
+  defp mc_links do
+    for dir <- Enum.uniq(Map.values(HalC2.Paths.dirs())),
+        path <- dir |> Path.expand() |> Path.split() |> Enum.scan(&Path.join(&2, &1)),
+        match?({:ok, _}, :prim_file.read_link(path)),
+        uniq: true,
+        do: Path.join(real(Path.dirname(path)), Path.basename(path))
+  end
+
+  # A gitignore pattern for `path` alone, from the repository's top.
+  defp clean_pattern(""), do: "/*"
+  defp clean_pattern(path), do: "/" <> String.replace(path, ~r/[\\\[\]*?! ]/, "\\\\\\0")
+
   # The roots the checks below compare against, resolved once: a scan or a
   # search filters many files against one of these, never re-resolving the
   # MC's or the registered projects' roots per file.

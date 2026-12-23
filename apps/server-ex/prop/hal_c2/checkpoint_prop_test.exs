@@ -53,6 +53,98 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # The same law with the MC's own directories in the workspace (hal-c2#3163), in the
+  # repository's last commit or not, in a folder of their own or in one the user's
+  # files share: no checkpoint takes in what they hold, and no restore touches it.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "restoring a checkpoint leaves the MC's own directories in the workspace alone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, home, tracked, states] <-
+             [
+               snapshot(),
+               snapshot(),
+               oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"]),
+               boolean(),
+               vector(3, mc_state())
+             ] do
+      mc_state_round_trip(first, second, home, tracked, states)
+    end
+  end
+
+  # What the MC's directory holds: files named like the user's, one it always has.
+  defp mc_state do
+    let contents <- vector(length(@paths), content()) do
+      kept =
+        for {path, content} <- Enum.zip(@paths, contents), content != nil, do: {path, content}
+
+      Map.new([{"access-token", "secret\n"} | kept])
+    end
+  end
+
+  defp mc_state_round_trip(first, second, home, tracked, [one, two, three]) do
+    dir = scratch_dir()
+    mc = Path.join(dir, home)
+    previous = Application.get_env(:hal_c2, :home)
+
+    held = fn ->
+      for path <- ["access-token" | @paths],
+          {:ok, content} <- [File.read(Path.join(mc, path))],
+          into: %{},
+          do: {path, content}
+    end
+
+    put = fn state ->
+      File.rm_rf!(mc)
+
+      for {path, content} <- state do
+        File.mkdir_p!(Path.dirname(Path.join(mc, path)))
+        File.write!(Path.join(mc, path), content)
+      end
+    end
+
+    users = fn ->
+      dir
+      |> read_snapshot()
+      |> Map.reject(fn {path, _} -> String.starts_with?(path, home <> "/") end)
+    end
+
+    # As the last commit has them, which is not at all unless they were committed.
+    stored? = fn ref ->
+      git!(dir, ["--literal-pathspecs", "diff", "--name-only", "HEAD", ref, "--", home]) != ""
+    end
+
+    try do
+      Application.put_env(:hal_c2, :home, mc)
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      put.(one)
+      git!(dir, ~w(add README.md))
+      if tracked, do: git!(dir, ["--literal-pathspecs", "add", "--", home])
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+
+      write_snapshot(dir, first)
+      put.(two)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-first")
+      write_snapshot(dir, second)
+      put.(three)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-second")
+
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-first")
+      first_back = users.() == first and held.() == three
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-second")
+      second_back = users.() == second and held.() == three
+
+      first_back and second_back and not stored?.("refs/hal-c2/test/mc-first") and
+        not stored?.("refs/hal-c2/test/mc-second")
+    after
+      if previous,
+        do: Application.put_env(:hal_c2, :home, previous),
+        else: Application.delete_env(:hal_c2, :home)
+
+      File.rm_rf!(dir)
+    end
+  end
+
   # The same law with files the user marked skip-worktree (`git update-index
   # --skip-worktree`), in a plain checkout or a cone sparse one that leaves out
   # `docs/`, with or without `sparse.expectFilesOutsideOfPatterns`: the flagged

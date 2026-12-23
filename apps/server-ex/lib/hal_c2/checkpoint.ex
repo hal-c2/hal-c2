@@ -13,6 +13,7 @@ defmodule HalC2.Checkpoint do
   """
 
   alias HalC2.Orchestration.Entities
+  alias HalC2.Workspace
 
   @refs_prefix "refs/hal-c2/orchestration-v2/checkpoints"
   # Checkpoints written under the earlier `t3` ref prefix; recorded refs name them directly.
@@ -176,7 +177,7 @@ defmodule HalC2.Checkpoint do
            git(
              cwd,
              ~w(diff --numstat -z --no-color --no-ext-diff --no-textconv) ++
-               ["#{previous}^{commit}", "#{ref}^{commit}"]
+               ["#{previous}^{commit}", "#{ref}^{commit}", "--" | Workspace.git_scope(cwd).all]
            ) do
       numstat_files(numstat)
     else
@@ -312,9 +313,11 @@ defmodule HalC2.Checkpoint do
              cwd,
              # `diff.suppressBlankEmpty` would write blank context lines empty,
              # which readers of the patch drop, misnumbering what follows.
+             # A checkpoint from before they were left out may hold the MC's files.
              ~w(-c diff.suppressBlankEmpty=false diff --patch --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/) ++
                if(ignore_whitespace, do: ["--ignore-all-space"], else: []) ++
-               ["#{from_ref}^{commit}", "#{resolved(cwd, to_checkpoint["ref"])}^{commit}"],
+               ["#{from_ref}^{commit}", "#{resolved(cwd, to_checkpoint["ref"])}^{commit}", "--"] ++
+               Workspace.git_scope(cwd).all,
              max_bytes: @diff_max_bytes
            ) do
       {:ok, diff_result(thread_id, from, to, diff)}
@@ -439,10 +442,12 @@ defmodule HalC2.Checkpoint do
   defp restore_through(cwd, commit, ref, env, key) do
     opts = [env: env, stop_children: key]
 
-    with {:ok, tracked} <-
+    with :ok <- mc_kept(cwd, commit),
+         {:ok, tracked} <-
            git(
              cwd,
-             @private_index ++ ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", "."],
+             @private_index ++
+               ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--" | here(cwd)],
              opts
            ),
          # An empty index and checkpoint have nothing for the pathspec to match.
@@ -455,6 +460,38 @@ defmodule HalC2.Checkpoint do
          :ok <- File.mkdir_p(cwd) do
       :ok
     end
+  end
+
+  # Everything in the workspace but the MC's own files (`HalC2.Workspace.git_scope/1`):
+  # a capture stores none of them, and a restore leaves the live ones as they are.
+  defp here(cwd), do: ["." | Workspace.git_scope(cwd).exclude]
+
+  # A checkpoint with a file where a folder holding the MC's own now is: git would
+  # remove that folder, the MC's files with it, to write the file.
+  defp mc_kept(cwd, commit) do
+    above = Workspace.git_scope(cwd).held |> Enum.flat_map(&folders_above/1) |> Enum.uniq()
+    specs = Enum.map(above, &(":(top,literal)" <> &1))
+
+    with [_ | _] <- above,
+         {:ok, out} <- git(cwd, ["ls-tree", "-z", "--full-tree", commit, "--" | specs]),
+         name when name != nil <- Enum.find(above, &(&1 in files_listed(out))) do
+      {:error, {1, "the checkpoint has a file at #{name}, where the MC keeps its own files"}}
+    else
+      {:error, _} = error -> error
+      _ -> :ok
+    end
+  end
+
+  defp folders_above(":(top,literal)" <> path),
+    do: path |> Path.split() |> Enum.drop(-1) |> Enum.scan(&Path.join(&2, &1))
+
+  # What an `ls-tree` lists besides folders. Asked for a folder and one inside it, it
+  # lists what else the outer one holds too.
+  defp files_listed(out) do
+    for entry <- String.split(out, <<0>>, trim: true),
+        [mode, name] = String.split(entry, "\t", parts: 2),
+        not (mode =~ " tree "),
+        do: name
   end
 
   # Each populated submodule the checkpoint `commit` records restores to its own
@@ -491,10 +528,10 @@ defmodule HalC2.Checkpoint do
     if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
       with {:ok, names} <- manually_skipped(cwd, opts),
            {:ok, _} <- clear_flag(cwd, opts, @private_index, "--no-skip-worktree", names) do
-        git(cwd, restore ++ ~w(-- .), opts)
+        git(cwd, restore ++ ["--" | here(cwd)], opts)
       end
     else
-      git(cwd, restore ++ ~w(--ignore-skip-worktree-bits -- .), opts)
+      git(cwd, restore ++ ["--ignore-skip-worktree-bits", "--" | here(cwd)], opts)
     end
   end
 
@@ -502,7 +539,11 @@ defmodule HalC2.Checkpoint do
   # select. A git without `check-rules` (before 2.42) keeps the plain restore.
   defp manually_skipped(cwd, opts) do
     with {:ok, listing} <-
-           git(cwd, @private_index ++ ~w(ls-files --full-name --sparse -v -z -- .), opts) do
+           git(
+             cwd,
+             @private_index ++ ~w(ls-files --full-name --sparse -v -z --) ++ here(cwd),
+             opts
+           ) do
       skipped =
         for <<tag, _space, name::binary>> <- String.split(listing, <<0>>, trim: true),
             tag in [?S, ?s],
@@ -651,7 +692,11 @@ defmodule HalC2.Checkpoint do
   # `.git`; clean without a second `-f` never touches one, so it is not
   # left behind.
   defp left_behind(cwd, opts) do
-    case git(cwd, @private_index ++ ~w(ls-files --others --exclude-standard -z -- .), opts) do
+    case git(
+           cwd,
+           @private_index ++ ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
+           opts
+         ) do
       {:ok, out} ->
         left =
           out
@@ -671,7 +716,9 @@ defmodule HalC2.Checkpoint do
   end
 
   defp clean_once(cwd, opts) do
-    case git(cwd, @private_index ++ ~w(clean -fd -- .), opts) do
+    kept = Workspace.git_scope(cwd).clean
+
+    case git(cwd, @private_index ++ ~w(clean -fd) ++ kept ++ ~w(-- .), opts) do
       {:ok, _} ->
         :ok
 
@@ -1137,11 +1184,15 @@ defmodule HalC2.Checkpoint do
   # repository ignores stay out; with nothing tracked there is no checkpoint
   # to take.
   defp recover_ignored(cwd, opts, durable, error) do
-    with {:ok, tracked} <- git(cwd, @index_config ++ ~w(ls-files -z -- .), opts),
+    with {:ok, tracked} <- git(cwd, @index_config ++ ~w(ls-files -z --) ++ here(cwd), opts),
          true <- tracked != "",
-         {:ok, _} <- git(cwd, @index_config ++ durable ++ ~w(add -u -- .), opts),
+         {:ok, _} <- git(cwd, @index_config ++ durable ++ ~w(add -u --) ++ here(cwd), opts),
          {:ok, others} <-
-           git(cwd, @index_config ++ ~w(ls-files --others --exclude-standard -z -- .), opts) do
+           git(
+             cwd,
+             @index_config ++ ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
+             opts
+           ) do
       case String.split(others, <<0>>, trim: true) do
         [] ->
           :ok
@@ -1161,7 +1212,7 @@ defmodule HalC2.Checkpoint do
       @index_config ++
         durable ++
         ["add"] ++
-        if(sparse, do: ["--sparse"], else: []) ++ ["-A", "--", "." | exclusions],
+        if(sparse, do: ["--sparse"], else: []) ++ ["-A", "--"] ++ here(cwd) ++ exclusions,
       opts
     )
   end
@@ -1180,7 +1231,7 @@ defmodule HalC2.Checkpoint do
     with {:ok, %{status: 0, out: untracked, truncated: false}} <-
            HalC2.Git.run(
              cwd,
-             ~w(ls-files --others --exclude-standard -z -- .),
+             ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
              [max_bytes: @recovery_listing_max_bytes] ++ opts
            ) do
       # An untracked folder git will not descend into is listed as one entry

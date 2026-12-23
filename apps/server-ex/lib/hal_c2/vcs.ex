@@ -162,7 +162,13 @@ defmodule HalC2.Vcs do
   end
 
   defp status_with(cwd, untracked, opts),
-    do: Git.run(cwd, ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked}), opts)
+    do:
+      Git.run(
+        cwd,
+        ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++
+          HalC2.Workspace.git_scope(cwd).all,
+        opts
+      )
 
   defp now do
     case Application.get_env(:hal_c2, :vcs_clock) do
@@ -187,7 +193,9 @@ defmodule HalC2.Vcs do
   defp local_status(cwd, status) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
-    stats = numstat(cwd)
+    # What the listing left out of `status` is left out of the counts too.
+    scope = HalC2.Workspace.git_scope(cwd).all
+    stats = numstat(cwd, scope)
     default = default_branch(cwd, @host_default_wait)
 
     # Status lists paths from the repository's top, which a project nested in its
@@ -225,7 +233,7 @@ defmodule HalC2.Vcs do
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => working_tree,
-      "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
+      "branchChanges" => branch_changes(cwd, scope, branch.head, untracked, working_tree)
     }
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
   end
@@ -250,13 +258,15 @@ defmodule HalC2.Vcs do
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
-  defp branch_changes(cwd, head, untracked, working_tree) do
+  defp branch_changes(cwd, scope, head, untracked, working_tree) do
     base = head && Git.base_branch(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
          {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
-      tracked = numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--"])
+      tracked =
+        numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--" | scope])
+
       new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
 
       %{
@@ -695,15 +705,15 @@ defmodule HalC2.Vcs do
   @top_relative ~w(-c diff.relative=false)
 
   # Line counts against HEAD; before the first commit, staged plus unstaged.
-  defp numstat(cwd) do
-    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
+  defp numstat(cwd, scope) do
+    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --) ++ scope) do
       {:ok, %{status: 0, out: out}} ->
         parse_numstat(out)
 
       _ ->
         Map.merge(
-          numstat_of(cwd, ~w(diff --numstat -z)),
-          numstat_of(cwd, ~w(diff --cached --numstat -z)),
+          numstat_of(cwd, ~w(diff --numstat -z --) ++ scope),
+          numstat_of(cwd, ~w(diff --cached --numstat -z --) ++ scope),
           fn _, {a, b, p}, {c, d, q} -> {a + c, b + d, p || q} end
         )
     end
@@ -1609,9 +1619,17 @@ defmodule HalC2.Vcs do
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
-      do: remove_on_windows(cwd, path, input["force"] == true),
-      else: git_remove_worktree(cwd, path, input["force"] == true)
+    cond do
+      File.exists?(Path.join(path, ".git")) and HalC2.Workspace.git_scope(path).held != [] ->
+        {:error,
+         git_error(cwd, "vcs.removeWorktree", "'#{path}' holds the MC's own files and is kept")}
+
+      match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
+        remove_on_windows(cwd, path, input["force"] == true)
+
+      true ->
+        git_remove_worktree(cwd, path, input["force"] == true)
+    end
   end
 
   # The checks `git worktree remove` makes before it deletes anything, in its words, then
