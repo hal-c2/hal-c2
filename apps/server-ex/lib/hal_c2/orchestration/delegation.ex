@@ -549,7 +549,8 @@ defmodule HalC2.Orchestration.Delegation do
   (a usage limit, a stop, a restart held it): nothing will start it and its task does
   not end, so the caller resumes or cancels it. A run of the child that ends asks
   (`finished/3`); Recovery asks for a child it held whose turn it does not continue. A
-  queue that a usage limit's reset resumes needs neither.
+  queue that a usage limit's reset resumes needs neither. A caller that takes no message
+  now is told by the next `flush_pending/1`, if the queue is still held then.
   """
   def held_queue(child_id) do
     child = stream(child_id)
@@ -573,7 +574,8 @@ defmodule HalC2.Orchestration.Delegation do
            ),
          :ok <- LimitRecovery.arm(child),
          nil <- LimitRecovery.resumes_at(stream(child_id)) do
-      notify(held_command(parent_id, task, held, latest(runs -- held)))
+      command = held_command(parent_id, task, held, latest(runs -- held))
+      tell_held(parent_id, task, command)
     end
 
     :ok
@@ -583,24 +585,64 @@ defmodule HalC2.Orchestration.Delegation do
   # turn's next safe point, else a turn of its own; one its runtime would not take
   # into the turn waits behind it instead. Once per command id, also when two callers
   # tell it at once: a receipt is stored only after its dispatch, so they take turns.
-  defp notify(command) do
+  defp notify(command, send \\ &Orchestration.dispatch_once/1) do
     :global.trans(
       {{__MODULE__, command["commandId"]}, self()},
       fn ->
-        with {:error, _} <- Orchestration.dispatch_once(command) do
+        with {:error, _} <- send.(command) do
           command
           |> Map.update!("commandId", &(&1 <> ":queued"))
           |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
-          |> Orchestration.dispatch_once()
+          |> send.()
         end
       end,
       [node()]
     )
   end
 
+  # Sends the caller the notice of its child's held queue. One it refuses is marked on
+  # the task (`heldNoticeOwed`) for `flush_pending/1` to send again, then tried once more:
+  # the caller may have come to take messages before the mark was there to see. The mark
+  # goes once it is sent; it keeps the run a sent notice failed with (`returned/3`).
+  # Without a receipt, which would answer the next try with this refusal: the message id
+  # keeps a notice the caller has from being sent again.
+  defp tell_held(parent_id, task, command) do
+    case {notify(command, &Orchestration.dispatch/1), task["heldNoticeOwed"]} do
+      {{:error, reason}, nil} ->
+        Logger.warning("held queue notice waits, #{parent_id} takes none: #{inspect(reason)}")
+        update(parent_id, task["id"], %{"heldNoticeOwed" => %{}})
+        tell_held(parent_id, Map.put(task, "heldNoticeOwed", %{}), command)
+
+      {{:error, _}, _} ->
+        :ok
+
+      {_sent, nil} ->
+        :ok
+
+      # Not a mark made since: the run this started may have failed already.
+      {_sent, owed} ->
+        HalC2.Streams.transact(parent_id, :thread, fn state ->
+          clear = &if(&1["heldNoticeOwed"] == owed, do: Map.delete(&1, "heldNoticeOwed"))
+          sent = Orchestration.upsert(state, "subagent", task["id"], clear)
+          {Enum.reject([sent], &is_nil/1), :ok}
+        end)
+    end
+  end
+
   defp held_command(parent_id, task, held, last) do
     key = "#{task["id"]}:" <> (held |> Enum.map(& &1["id"]) |> Enum.sort() |> Enum.join(","))
     key = :crypto.hash(:sha256, key) |> Base.url_encode64(padding: false) |> binary_part(0, 22)
+
+    # The caller has this very notice from a run its provider being off failed: it is
+    # another message, as one it has is not sent again.
+    key =
+      case task["heldNoticeOwed"] do
+        %{"messageId" => "message:delegate-held:" <> refused, "runId" => run_id} ->
+          if String.starts_with?(refused, key), do: "#{key}:#{run_id}", else: key
+
+        _ ->
+          key
+      end
 
     title =
       String.trim(task["title"] || "") |> then(&if(&1 == "", do: "Delegated task", else: &1))
@@ -1040,8 +1082,16 @@ defmodule HalC2.Orchestration.Delegation do
       boot? and not begun?(child, task) -> {"failed", :unsent, nil}
       runs == [] or not begun?(child, task) -> nil
       not quiet?(child) or continuing?(child, continuations) -> nil
+      boot? and cut_short?(child, runs) -> nil
       true -> ended(last_end(child, runs, task), boot?)
     end
+  end
+
+  # Whether a stop cut the child short, though a message queued behind that turn was
+  # cancelled since and so is its latest run.
+  defp cut_short?(child, runs) do
+    ran = Enum.reject(runs, &(&1["status"] == "cancelled" and &1["startedAt"] == nil))
+    ran != [] and ended(last_end(child, ran), true) == nil
   end
 
   # At boot, a child the stop cut short did not end: `Recovery.continue/0` may resume it,
@@ -1929,8 +1979,9 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
-  # A caller that takes no message now (it is moving to another machine, its provider is
-  # turned off) has not heard the result: it waits for the next `flush_pending/1`.
+  # A caller that takes no message now (it is moving to another machine, its provider's
+  # plugin is gone, it is turned off and failed the result's run before) has not heard
+  # the result: it waits for the next `flush_pending/1`.
   defp refused_wake(parent_id, refused) do
     Logger.warning("delegated task result waits, #{parent_id} takes none: #{inspect(refused)}")
     "pending"
@@ -2061,14 +2112,82 @@ defmodule HalC2.Orchestration.Delegation do
   defp wake_in_flight?(_state, _parent_run_id), do: false
 
   @doc """
+  The changes that make what the message of `run` said of delegated tasks owed again, as
+  that run fails with `failure`: a provider that is off started no turn, so the agent
+  heard nothing. `flush_pending/1` sends them once the provider is back. A
+  caller that is itself a subagent fails its own task with that reason instead, for its
+  caller to act on: a result it is owed would keep that task open while nothing can run.
+  """
+  def returned(state, run, %{"code" => "provider_turned_off"}) do
+    message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+    tasks = StreamState.get(state, "subagent")
+
+    owe = fn task_id, fields ->
+      Orchestration.upsert(state, "subagent", task_id, fn task ->
+        Map.merge(task, Map.put(fields, "updatedAt", Entities.now()))
+      end)
+    end
+
+    case message do
+      %{"delegatedCompletion" => %{"taskIds" => task_ids}} ->
+        subagent? =
+          Enum.any?(
+            StreamState.list(state, "thread"),
+            &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
+          )
+
+        for task_id <- task_ids,
+            not subagent?,
+            get_in(tasks, [task_id, "completionDelivery", "state"]) == "delivered" do
+          owe.(task_id, %{
+            "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+            "refusedWakeRunId" => run["id"]
+          })
+        end
+
+      %{"id" => "message:delegate-held:" <> _ = id, "notification" => %{"source" => source}} ->
+        for task_id <- source["taskIds"] || [], tasks[task_id]["status"] not in @terminal do
+          owe.(task_id, %{"heldNoticeOwed" => %{"messageId" => id, "runId" => run["id"]}})
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  def returned(_state, _run, _failure), do: []
+
+  @doc """
+  Whether a thread whose stream is `state` has a task it delegated that has not ended,
+  or a result it has not been given: its sidebar row says so (`owedResults`), so what
+  looks for callers to tell (`HalC2.Orchestration.OwedResults`, Recovery) opens no other.
+  """
+  def owes?(state) do
+    Enum.any?(
+      StreamState.list(state, "subagent"),
+      &(&1["origin"] == "app_owned" and
+          (&1["status"] not in @terminal or
+             get_in(&1, ["completionDelivery", "state"]) == "pending"))
+    )
+  end
+
+  @doc """
   Wakes `parent_id` once for each run whose tasks ended while that run's wake
   was already with the caller, or while the caller took no message (`plan_wake/5` left
-  them `pending`): one follow-up wake carrying them all. Called as runs of the thread
-  end, when a wake that kept them waiting may have settled, once a move of the thread
-  is called off or done (`HalC2.ThreadMove`), and periodically for a caller that is itself a
+  them `pending`): one follow-up wake carrying them all. Also sends the notice of a
+  child's held queue the caller refused, if it is still held (`held_queue/1`). Called as
+  runs of the thread end, when a wake that kept them waiting may have settled, once a
+  move of the thread is called off or done (`HalC2.ThreadMove`), once the thread may take
+  what it refused (`HalC2.Orchestration.OwedResults`), at the MC's start
+  (`HalC2.Orchestration.Recovery`), and periodically for a caller that is itself a
   subagent, whose own task waits on it (`HalC2.Orchestration.IdleSessions`).
   """
   def flush_pending(parent_id) do
+    for %{"heldNoticeOwed" => %{}, "childThreadId" => child_id, "status" => status} <-
+          StreamState.list(stream(parent_id), "subagent"),
+        is_binary(child_id) and status not in @terminal,
+        do: held_queue(child_id)
+
     state = stream(parent_id)
     thread = StreamState.get(state, "thread")[parent_id] || %{}
 
@@ -2165,6 +2284,9 @@ defmodule HalC2.Orchestration.Delegation do
   defp wake_command(state, parent_id, thread, tasks) do
     first = hd(tasks)
     active = Enum.find(StreamState.list(state, "run"), &(&1["status"] in @active))
+    # A result whose run a provider being off failed (`returned/3`) is another message:
+    # the caller has the first.
+    again = if run_id = first["refusedWakeRunId"], do: ":#{run_id}", else: ""
 
     mode =
       if active && Enum.all?(tasks, &(&1["completionWake"] == "always")) &&
@@ -2176,9 +2298,10 @@ defmodule HalC2.Orchestration.Delegation do
 
     %{
       "type" => "message.dispatch",
-      "commandId" => "command:delegate-result:#{first["id"]}",
+      "commandId" => "command:delegate-result:#{first["id"]}#{again}",
       "threadId" => parent_id,
-      "messageId" => result_message_id(first["id"]),
+      "messageId" => result_message_id(first["id"]) <> again,
+      "resent" => Enum.any?(tasks, &(&1["refusedWakeRunId"] != nil)),
       "text" => wake_text(tasks),
       "attachments" => [],
       "createdBy" => "system",

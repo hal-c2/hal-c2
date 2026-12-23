@@ -17,7 +17,7 @@ mod DELEGATION is
   ops pending delivered acknowledged disposed : -> Delivery [ctor] .
   ops settled-only always : -> Wake [ctor] .
   ops nowait waiting got timedout dead : -> Wait [ctor] .
-  ops up down b1 b2 b3 b4 : -> Phase [ctor] .
+  ops up down b1 b2 b3 b4 b5 : -> Phase [ctor] .
   --- The child's provider: one that wakes itself when background work ends (Codex), one
   --- whose program does, and is heard to say what it still owes (Claude), or one that
   --- does not (Grok, and a subagent Codex spawned for the child, whose end the Codex
@@ -87,6 +87,9 @@ mod DELEGATION is
   op limit : Nat Bool -> Item [ctor] .
   op limits : Nat -> Item [ctor] .
   op no-wait : -> Item [ctor] .
+  --- The move is called off, and what the caller refused is yet to be sent (a process);
+  --- and a boot that does not send it, for the check that it must (hal-c2#3759).
+  ops telling untelling : -> Item [ctor] .
   --- A check for a quiet child, started off the provider's process (a process).
   op chk : -> Item [ctor] .
 
@@ -426,7 +429,12 @@ mod DELEGATION is
     => { mc(b4) task(cancelled, disposed, W) settles(s S) unlimit(C) } .
   crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
     if T =/= running .
-  crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(uncut(C)) } if not stop-due(C) .
+  crl [reconcile-after] : { mc(b4) C } => { mc(b5) resettle(uncut(C)) } if not stop-due(C) .
+  --- Last, a caller is sent what it had not been given when the MC stopped.
+  rl [boot-tell] : { mc(b5) C } => { mc(up) (if silent-boot(C) then C else flush(C) fi) } .
+  op silent-boot : Conf -> Bool .
+  eq silent-boot(untelling C) = true .
+  eq silent-boot(C) = false [owise] .
 
   op stop-asked : Conf -> Bool .
   eq stop-asked(stop-req C) = true .
@@ -449,9 +457,12 @@ mod DELEGATION is
 
   --- The user moves the idle caller to another machine, and the move is called off.
   rl [move] : moves(s F) parent(idle) mc(up) => moves(F) moving parent(idle) mc(up) .
-  --- HalC2.ThreadMove then sends it the results it refused (flush_pending/1).
-  rl [move-off] : { moving mc(up) C } => { mc(up) flush(C) } .
+  rl [move-off] : moving mc(up) => telling mc(up) .
+  --- HalC2.ThreadMove then sends it the results it refused (flush_pending/1), unless the
+  --- MC stops in between.
+  rl [tell] : { telling mc(up) C } => { mc(up) flush(C) } .
   op flush : Conf -> Conf .
+  eq flush(moving C) = moving C .
   eq flush(task(ended, pending, W) wakes(A) C) = task(ended, delivered, W) wakes(s A) C .
   eq flush(C) = C [owise] .
 
@@ -463,6 +474,7 @@ mod DELEGATION is
   eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
+  eq kill(telling C) = kill(C) .
   eq kill(due C) = kill(C) .
   eq kill(on-hold C) = kill(C) .
   eq kill(prompt(E) C) = kill(C) .
@@ -499,6 +511,13 @@ mod DELEGATION is
                             wakes(0) child(false, 0, 0) wait(nowait) call(always)
                             cancel-call faults(F) prov(P) bgs(1) moves(1) } .
 
+  --- As moving-start, with a boot that sends the caller nothing it refused before.
+  op untelling-start : Nat Prov -> Sys .
+  eq untelling-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                               settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                               call(always) cancel-call faults(F) prov(P) bgs(1) moves(1)
+                               untelling } .
+
   --- As async-start, with the user's Stop on the parent to come in place of a cancel.
   op stopped-start : Nat Prov -> Sys .
   eq stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
@@ -534,6 +553,15 @@ mod DELEGATION is
   op resting : Sys -> Bool .
   eq resting({ task(running, D, W) C }) = false .
   eq resting({ C }) = true [owise] .
+
+  --- The task's result waits for its caller, and nothing is left to send it.
+  op stranded : Sys -> Bool .
+  eq stranded({ mc(up) task(ended, pending, W) C }) = not to-tell(C) .
+  eq stranded({ C }) = false [owise] .
+  op to-tell : Conf -> Bool .
+  eq to-tell(moving C) = true .
+  eq to-tell(telling C) = true .
+  eq to-tell(C) = false [owise] .
 
   --- Settled twice, woken twice, woken though cancelled, or acknowledged to a caller
   --- that gave up waiting and never read it.
@@ -599,7 +627,7 @@ mod DELEGATION-PROPS is
   --- The MC boots with the task running and its child's work cut short, by the stop or
   --- yet to be by this boot; the boot is done; and the task ended without its caller
   --- being told.
-  --- The task's result waits for a caller that is moving; and the caller was sent it.
+  --- The task's result waits for a caller that refused it; and the caller was sent it.
   ops stopped over asked held cut-short booted untold waits sent : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
