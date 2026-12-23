@@ -119,6 +119,65 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
       assert Effects.effects(id) == []
     end
 
+    test "for good: a fork finishes it first, and starts without the dropped turns",
+         %{work: work} do
+      id = two_turns(work)
+      Machines.refuse_changes(id)
+      assert {:error, _} = rewind(id)
+
+      # Not while it cannot be: the fork would show turns the agent no longer knows.
+      assert_raise HalC2.Streams.Unrecorded, fn -> fork(id, "early-fork") end
+      assert StreamState.get(current("early-fork"), "thread") == %{}
+
+      Machines.refuse_changes(nil)
+      assert {:ok, _} = fork(id, "fork")
+
+      assert statuses(id) == ["completed", "rolled_back"]
+      assert Effects.effects(id) == []
+      assert undo_refs(work) == []
+      assert statuses("fork") == ["completed"]
+      assert asked(current("fork")) == ["write a.txt"]
+    end
+
+    test "for good: a fork merged back finishes it first, and hands over no dropped turn",
+         %{work: work} do
+      parent = two_turns(work)
+      [first | _] = runs(current(parent))
+      assert {:ok, _} = fork(parent, "fork", %{"type" => "run", "runId" => first["id"]})
+      :ok = HalC2.Streams.subscribe("fork", self(), nil)
+      send_message("fork", "msg-3", "write c.txt")
+      await_statuses("fork", ["completed", "completed"])
+      send_message("fork", "msg-4", "write d.txt")
+      [_, kept, _] = runs(await_statuses("fork", ~w(completed completed completed)))
+      :ok = Effects.drain("fork")
+      Machines.refuse_changes("fork")
+      checkpoint = HalC2.Checkpoint.checkpoint_id(HalC2.Checkpoint.scope_id("fork"), 2)
+
+      assert {:error, message} =
+               rewind("fork", %{"checkpointId" => checkpoint, "restoreFiles" => false})
+
+      assert message =~ "could not be recorded"
+      Machines.refuse_changes(nil)
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.merge_back",
+                 "commandId" => "cmd-merge-back",
+                 "sourceThreadId" => "fork",
+                 "targetThreadId" => parent,
+                 "sourcePoint" => %{"type" => "latest_stable"}
+               })
+
+      assert statuses("fork") == ["completed", "completed", "rolled_back"]
+
+      assert [%{"sourcePoint" => %{"runId" => merged}}] =
+               current(parent)
+               |> StreamState.list("context-transfer")
+               |> Enum.filter(&(&1["type"] == "merge_back"))
+
+      assert merged == kept["id"]
+    end
+
     test "for good: a restart finishes it, and keeps what was done since",
          %{work: work, log: log} do
       id = two_turns(work)
@@ -381,6 +440,16 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
     )
   end
 
+  defp fork(id, target_id, point \\ %{"type" => "latest_stable"}) do
+    Orchestration.dispatch(%{
+      "type" => "thread.fork",
+      "commandId" => "cmd-#{target_id}",
+      "sourceThreadId" => id,
+      "targetThreadId" => target_id,
+      "sourcePoint" => point
+    })
+  end
+
   # A rewind whose caller the MC's stop takes with it.
   defp ask_to_rewind(id, extra \\ %{}) do
     Task.async(fn ->
@@ -402,6 +471,9 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
     for %{"type" => "system_notice"} = item <- StreamState.list(current(id), "turn-item"),
         do: item["message"]
   end
+
+  defp asked(state),
+    do: for(%{"role" => "user"} = m <- StreamState.list(state, "message"), do: m["text"])
 
   defp current(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])

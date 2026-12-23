@@ -8,9 +8,10 @@ defmodule HalC2.Orchestration.Rollback do
 
   The last step cannot undo the provider's, so a rewind that reached the provider is
   only ever finished (#3738): what is left to record is noted on its effect
-  (`HalC2.Orchestration.Effects.note/2`), and a later try, the thread's next message or
-  rewind (`finish_left/1`), or the next boot records that and nothing else. One cut off
-  before the note is not run again over the user's files: the thread says what is known.
+  (`HalC2.Orchestration.Effects.note/2`), and a later try, the thread's next message,
+  rewind, fork, merge back or move (`finish_left/1`), or the next boot records that and
+  nothing else. One cut off before the note is not run again over the user's files: the
+  thread says what is known.
 
   Restoring files resets the whole checkout, so it needs a worktree only this
   thread uses, and a snapshot of the files as they are to go back to: without one
@@ -60,9 +61,12 @@ defmodule HalC2.Orchestration.Rollback do
 
   @doc """
   Finishes the thread's rewinds that could not be recorded when they ran. Called before
-  the thread goes on, as its provider already has. Raises when the store still refuses.
+  the thread goes on, as its provider already has.
+
+  Raises `HalC2.Streams.Unrecorded` while the store still refuses, as the caller's own
+  commit would: the caller lets it through, and what is left stays for the next one.
   """
-  @spec finish_left(String.t()) :: :ok
+  @spec finish_left(String.t()) :: :ok | no_return
   def finish_left(thread_id) do
     for %{"id" => id, "progress" => progress} = effect <- Effects.unfinished(thread_id) do
       record(effect, progress)

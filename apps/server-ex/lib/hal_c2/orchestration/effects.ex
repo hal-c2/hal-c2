@@ -355,7 +355,7 @@ defmodule HalC2.Orchestration.Effects do
   end
 
   defp sweep(record, state) do
-    left = record["status"] in ["pending", "running"]
+    left = record["status"] in ["pending", "running"] or unfinished?(record)
 
     cond do
       left and process_bound?(record["type"]) ->
@@ -368,7 +368,7 @@ defmodule HalC2.Orchestration.Effects do
 
         state
 
-      left or unfinished?(record) ->
+      left ->
         record = Map.merge(record, %{"status" => "pending", "interrupted" => true})
         enqueue_record(state, persist(record), nil, nil)
 
@@ -398,7 +398,7 @@ defmodule HalC2.Orchestration.Effects do
             effect.record["args"]["runId"] == run_id,
           do: id
 
-    {:reply, :ok, Enum.reduce(ids, state, &cancel_effect(&2, &1, caller))}
+    {:reply, :ok, cancel_effects(state, ids, caller)}
   end
 
   def handle_call({:cancel_thread, thread_id, except}, {caller, _}, state) do
@@ -407,7 +407,7 @@ defmodule HalC2.Orchestration.Effects do
           effect.record["threadId"] == thread_id and effect.record["type"] not in except,
           do: id
 
-    {:reply, :ok, Enum.reduce(ids, state, &cancel_effect(&2, &1, caller))}
+    {:reply, :ok, cancel_effects(state, ids, caller)}
   end
 
   def handle_call({:note, effect_id, progress}, _from, state) do
@@ -664,6 +664,13 @@ defmodule HalC2.Orchestration.Effects do
     %{state | running: Map.delete(state.running, key), effects: effects}
     |> pump(key)
     |> answer_drains()
+  end
+
+  # The running ones last: cancelling one starts what waits behind it on its lane, which
+  # must not run when it is to be cancelled too.
+  defp cancel_effects(state, ids, caller) do
+    {running, waiting} = Enum.split_with(ids, &(&1 in Map.values(state.running)))
+    Enum.reduce(waiting ++ running, state, &cancel_effect(&2, &1, caller))
   end
 
   # An effect cancelling itself on its way out (a turn start that gave up and
