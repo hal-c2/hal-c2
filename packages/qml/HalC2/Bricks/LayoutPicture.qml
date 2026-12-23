@@ -9,7 +9,8 @@ Rectangle {
     id: picture
 
     property string layout: ""
-    // The drawing is laid out 160 wide and scaled to the width it is given.
+    // The drawing is laid out 160 wide and scaled to the width it is given, on
+    // whole pixels (`px`): a mark this small is ragged between them.
     readonly property real unit: width / 160
     readonly property color ink: Theme.palette.color("ink", "#e4e4e7")
     readonly property color quiet: Theme.palette.color("inkTertiary", "#a1a1aa")
@@ -26,6 +27,10 @@ Rectangle {
     clip: true
     Accessible.ignored: true
 
+    function px(length) {
+        return length === 0 ? 0 : Math.max(1, Math.round(length * unit));
+    }
+
     // A bar, a pane or a line of text, placed in the drawing's units.
     component Block: Rectangle {
         property real atX: 0
@@ -34,11 +39,11 @@ Rectangle {
         property real tall: 3
         property real round: 1.5
 
-        x: atX * picture.unit
-        y: atY * picture.unit
-        width: wide * picture.unit
-        height: tall * picture.unit
-        radius: round * picture.unit
+        x: picture.px(atX)
+        y: picture.px(atY)
+        width: picture.px(wide)
+        height: picture.px(tall)
+        radius: picture.px(round)
         color: picture.quiet
     }
 
@@ -51,8 +56,8 @@ Rectangle {
         property real wide: 40
         property real corner: 3
 
-        x: atX * picture.unit
-        y: atY * picture.unit
+        x: picture.px(atX)
+        y: picture.px(atY)
 
         Block {
             wide: list.wide
@@ -85,8 +90,8 @@ Rectangle {
         property real tall: 80
         property real corner: 4
 
-        x: atX * picture.unit
-        y: atY * picture.unit
+        x: picture.px(atX)
+        y: picture.px(atY)
 
         Repeater {
             model: [0.9, 0.75, 0.5]
@@ -127,6 +132,8 @@ Rectangle {
                 wide: 44
                 tall: 100
                 round: 0
+                topLeftRadius: picture.radius
+                bottomLeftRadius: picture.radius
                 color: picture.sidebar
             }
             Block {
@@ -209,6 +216,8 @@ Rectangle {
                 wide: 160
                 tall: 13
                 round: 0
+                topLeftRadius: picture.radius
+                topRightRadius: picture.radius
                 color: Theme.palette.color("chrome", "#18181b")
             }
             Block {
@@ -222,6 +231,7 @@ Rectangle {
                 wide: 44
                 tall: 87
                 round: 0
+                bottomLeftRadius: picture.radius
                 color: picture.sidebar
             }
             Block {
@@ -254,12 +264,15 @@ Rectangle {
                 wide: 160
                 tall: 12
                 round: 0
+                topLeftRadius: picture.radius
+                topRightRadius: picture.radius
                 color: Theme.palette.color("chrome", "#18181b")
             }
             Block {
                 wide: 20
                 tall: 12
                 round: 0
+                topLeftRadius: picture.radius
                 color: picture.accent
             }
             Repeater {
@@ -422,6 +435,8 @@ Rectangle {
                 wide: 78
                 tall: 100
                 round: 0
+                topLeftRadius: picture.radius
+                bottomLeftRadius: picture.radius
                 color: picture.sidebar
             }
             Repeater {
@@ -558,7 +573,7 @@ Rectangle {
             ShellIcon {
                 anchors.centerIn: parent
                 name: "file-text"
-                size: Math.round(34 * picture.unit)
+                size: picture.px(34)
                 color: picture.quiet
             }
         }
