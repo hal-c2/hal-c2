@@ -27,6 +27,16 @@ settings show only that one is saved. Clear the field to remove it.
 After a lost connection, send another prompt to reconnect to the same OpenCode
 session.
 
+## Rewinding and forking on OpenCode 2
+
+OpenCode 2 cannot cut a session at an earlier message. When you revert a thread, or
+fork one from an earlier turn, HAL-C2 starts a new OpenCode session and gives it the
+history you kept; the timeline shows that handoff. A fork from the latest turn copies
+OpenCode's own session. Renaming a thread does not rename its session in OpenCode 2.
+
+Threads you started on OpenCode 1 go on after an update to OpenCode 2. If OpenCode 2
+does not have the old session, the thread continues in a new one with its history.
+
 ## Approvals
 
 OpenCode follows the shared [permission modes](./permission-modes.md). **Auto** has

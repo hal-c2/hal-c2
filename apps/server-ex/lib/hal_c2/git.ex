@@ -140,6 +140,14 @@ defmodule HalC2.Git do
     end)
   end
 
+  # The MC, its clients and its plugins read the diffs git writes, so the user's settings
+  # for reading diffs in a terminal must not change their form: blank context lines
+  # written empty, submodules shown as a log, other path prefixes, or paths from the
+  # folder git runs in. No flag undoes the first (upstream #29579, #29852).
+  @diff_format ~w(-c diff.suppressBlankEmpty=false -c diff.submodule=short
+                  -c diff.relative=false -c diff.noprefix=false -c diff.mnemonicPrefix=false
+                  -c diff.srcPrefix=a/ -c diff.dstPrefix=b/)
+
   defp run_git(cwd, args, opts) do
     # A bare repository among a project's files is not opened as the repository of the
     # folder it sits in, as its config and hooks would then run (a repository that is
@@ -189,7 +197,8 @@ defmodule HalC2.Git do
           "-c",
           "color.branch=false",
           "-c",
-          "color.grep=false" | args
+          "color.grep=false"
+          | @diff_format ++ args
         ]
 
     opts = Keyword.put(opts, :env, env)

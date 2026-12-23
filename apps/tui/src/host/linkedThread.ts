@@ -1,0 +1,71 @@
+// What a thread link in a message points at, and what it reads: the thread's title now.
+import { clip, oneLine, plainLines } from "../format.ts";
+import type { TuiShellSnapshot, TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { parseThreadLink, type ThreadLink } from "../threadLinks.ts";
+
+/** The most cells a title takes in a link's place. */
+const TITLE_CELLS = 60;
+export const UNREACHABLE_LINK = "Thread on another machine";
+export const GONE_LINK = "Thread no longer available";
+
+export type LinkedThread =
+  | { readonly kind: "listed"; readonly thread: TuiThreadShell }
+  /** It moved to a machine this client has no list from. */
+  | {
+      readonly kind: "moved";
+      readonly to: { readonly label: string; readonly environmentId: string };
+    }
+  /** The link names an environment this client is not connected to. */
+  | { readonly kind: "elsewhere" }
+  /** Not in any list held: not loaded yet, or deleted. */
+  | { readonly kind: "unlisted" };
+
+/** Looks links up in one shell snapshot, indexing its threads once, on the first link. */
+export function linkedThreads(
+  shell: TuiShellSnapshot | null,
+  ownEnvironmentId: string | null,
+): (link: ThreadLink) => LinkedThread {
+  let listed: Map<string, TuiThreadShell> | null = null;
+  return (link) => {
+    listed ??= new Map(shell?.threads.map((thread) => [thread.id as string, thread]));
+    const thread = listed.get(link.threadId);
+    if (thread) return { kind: "listed", thread };
+    const moved = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
+    if (moved) return { kind: "moved", to: moved };
+    const env = link.environmentId;
+    const connected =
+      env === "" ||
+      ownEnvironmentId === null ||
+      env === ownEnvironmentId ||
+      (shell?.machines?.some((machine) => machine.id === env && machine.online) ?? false);
+    return { kind: connected ? "unlisted" : "elsewhere" };
+  };
+}
+
+/**
+ * What the thread links of one drawing read, by address; null keeps the label as written.
+ * A title comes from another machine or an agent, so it is cleaned to one line of plain
+ * text and cut to fit. A link naming an environment whose list is held, and no thread in
+ * it, is one that was deleted; a link without an environment cannot say so.
+ */
+export function threadLinkLabels(
+  shell: TuiShellSnapshot | null,
+  ownEnvironmentId: string | null,
+): (url: string) => string | null {
+  const find = linkedThreads(shell, ownEnvironmentId);
+  const held = (env: string) =>
+    env !== "" &&
+    ownEnvironmentId !== null &&
+    (env === ownEnvironmentId ||
+      (shell?.projects.some((project) => project.machineId === env) ?? false));
+  return (url) => {
+    const link = parseThreadLink(url);
+    if (!link || !shell) return null;
+    const found = find(link);
+    if (found.kind === "listed") {
+      return clip(oneLine(plainLines(found.thread.title)).trim(), TITLE_CELLS) || null;
+    }
+    if (found.kind !== "unlisted") return UNREACHABLE_LINK;
+    return held(link.environmentId) ? GONE_LINK : null;
+  };
+}

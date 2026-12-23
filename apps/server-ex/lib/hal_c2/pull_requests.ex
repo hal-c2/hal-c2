@@ -13,8 +13,10 @@ defmodule HalC2.PullRequests do
   repository on that host, served through a checkout there.
 
   Who is signed in to each host is cached, and link previews for a few seconds
-  (`HalC2.PullRequests.Held`). Every change made here forgets the branches held as
-  having that pull request (`HalC2.PullRequests.Branches`) and bumps
+  (`HalC2.PullRequests.Held`). What GitHub and GitLab answered a view is kept for a
+  short while too (`HalC2.PullRequests.Reads`): `remembered/6` says for how long. Every
+  change made here forgets what is kept of that pull request, and the branches held as
+  having it (`HalC2.PullRequests.Branches`), and bumps
   `HalC2.PullRequests.Refreshes`, which clients follow to read again.
   """
 
@@ -28,9 +30,11 @@ defmodule HalC2.PullRequests do
     Forgejo,
     GitHub,
     GitLab,
+    GitLabReview,
     Held,
     Hosts,
     Identities,
+    Reads,
     Refreshes,
     ViewedMarks
   }
@@ -39,6 +43,19 @@ defmodule HalC2.PullRequests do
   alias HalC2.SourceControl.Cli
 
   @default_limit 99
+
+  # How long a view's read answers the ones after it, in milliseconds. A commit's diff
+  # only changes by GitHub cutting it differently.
+  @list_ttl 30_000
+  @detail_ttl 15_000
+  @diff_ttl 60_000
+  @commit_diff_ttl 600_000
+  # How old an answer may be when the host fails to give a newer one, or when it says
+  # the pull request merged, which nothing undoes.
+  @last_good 600_000
+
+  @kinds ~w(github gitlab forgejo azure-devops bitbucket)
+
   @ssh_hosts {__MODULE__, :ssh_hosts}
   @github_hosts {__MODULE__, :github_hosts}
 
@@ -101,6 +118,8 @@ defmodule HalC2.PullRequests do
     "request-changes" => "request changes on",
     "comment" => "comment on"
   }
+
+  @empty_review "A review needs a summary or at least one comment."
 
   @reviewer_refusal "You need write access on this repository to ask for a review."
 
@@ -249,12 +268,13 @@ defmodule HalC2.PullRequests do
   reads and reviews a Forgejo pull request: `detail`, `activity`, `routing` and
   `submitReview` answer it in the fields of GitHub's answers a reviewer uses
   (`HalC2.PullRequests.Forgejo`). The review page does not ask them for Forgejo yet,
-  as they leave out most of what it shows.
+  as they leave out most of what it shows. A plugin acts on what it reads, so `:fresh`
+  has the host asked each time (`remembered/6`).
   """
-  def plugin_handle(method, input) when method in ~w(detail activity routing submitReview) do
-    if is_map(input) and ref_kind(input) == "forgejo",
+  def plugin_handle(method, input) when is_map(input) do
+    if method in ~w(detail activity routing submitReview) and ref_kind(input) == "forgejo",
       do: forgejo(method, input),
-      else: handle(method, input)
+      else: handle(method, Map.put(input, :fresh, true))
   end
 
   def plugin_handle(method, input), do: handle(method, input)
@@ -540,12 +560,23 @@ defmodule HalC2.PullRequests do
   defp read_driven(project, {:ok, viewer}, input, cursor) do
     state = input["state"] || "open"
     limit = input["limit"] || @default_limit
-    before = cursor && cursor.boundary
 
-    case Hosts.list(project, %{state: state, query: input["query"], before: before}) do
-      {:ok, %{items: items, more: more}} ->
+    asked = %{
+      state: state,
+      query: input["query"],
+      before: cursor && cursor.boundary,
+      narrow: Hosts.narrowed(project, input["filters"], viewer)
+    }
+
+    read = fn ->
+      with {:ok, %{items: items}} = read <- Hosts.list(project, asked) do
         if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, items)
+        read
+      end
+    end
 
+    case remembered(project, nil, {:list, asked}, @list_ttl, input, read) do
+      {:ok, %{items: items, more: more}, at} ->
         kept =
           for item <- items,
               state == "all" or item["state"] == state,
@@ -580,8 +611,6 @@ defmodule HalC2.PullRequests do
             truncated and advances?(cursor, items) -> next_cursor(cursor, items, 0)
             true -> nil
           end
-
-        at = System.system_time(:millisecond)
 
         %{
           key: key(project),
@@ -647,27 +676,10 @@ defmodule HalC2.PullRequests do
       cursor: cursor
     }
 
-    # A repository GitHub keeps giving up on is held back from background reads
-    # (`HalC2.GitHub.Limits`). A listing is a view's read, so today a hand refresh
-    # passes the hold through `invalidate/1`; a caller that lists under
-    # `HalC2.GitHub.asked/1` goes through it here.
-    case Limits.repository(project.host, project.repository, github_now()) do
-      {:held, until, page, detail} ->
-        if HalC2.GitHub.asked?(),
-          do: read_list(project, viewer, input, cursor, Map.put(opts, :page, page)),
-          else: failed(project, held_back(project, until, detail))
+    read = fn -> read_host_list(project, opts) end
 
-      {:ok, page} ->
-        read_list(project, viewer, input, cursor, Map.put(opts, :page, page))
-    end
-  end
-
-  defp read_list(project, viewer, input, cursor, opts) do
-    case GitHub.list(ctx(project, nil), opts) do
-      {:ok, page} ->
-        Limits.repository_read(project.host, project.repository, page.page, github_now())
-        at = System.system_time(:millisecond)
-
+    case remembered(project, nil, {:list, opts}, @list_ttl, input, read) do
+      {:ok, page, at} ->
         # The boundary instant is asked for inclusively, so the rows already sent at
         # it come back and are dropped here.
         items =
@@ -694,24 +706,52 @@ defmodule HalC2.PullRequests do
             if(page.sorted and page.truncated, do: next_cursor(cursor, page.items, length(items)))
         }
 
-      {:error, {:failed, detail}} = error ->
-        case gave_up(project, detail) do
-          nil ->
-            failed(project, unreadable(project, error))
-
-          {until, new?} ->
-            # Once per hold, not on every poll that meets it.
-            if new?,
-              do:
-                Logger.warning(
-                  "#{project.repository} could not be read: #{detail}; read again at #{clock(until)}"
-                )
-
-            failed(project, held_back(project, until, detail))
-        end
+      {:error, {:held, until, detail}} ->
+        failed(project, held_back(project, until, detail))
 
       {:error, _} = error ->
         failed(project, unreadable(project, error))
+    end
+  end
+
+  # A repository GitHub keeps giving up on is held back from background reads
+  # (`HalC2.GitHub.Limits`): `{:error, {:held, until, detail}}`. A listing is a view's
+  # read, so today a hand refresh passes the hold through `invalidate/1`; a caller that
+  # lists under `HalC2.GitHub.asked/1` goes through it here.
+  defp read_host_list(project, opts) do
+    case Limits.repository(project.host, project.repository, github_now()) do
+      {:held, until, page, detail} ->
+        if HalC2.GitHub.asked?(),
+          do: read_host_list(project, opts, page),
+          else: {:error, {:held, until, detail}}
+
+      {:ok, page} ->
+        read_host_list(project, opts, page)
+    end
+  end
+
+  defp read_host_list(project, opts, page) do
+    case GitHub.list(ctx(project, nil), Map.put(opts, :page, page)) do
+      {:ok, read} ->
+        Limits.repository_read(project.host, project.repository, read.page, github_now())
+        {:ok, read}
+
+      {:error, {:failed, detail}} = error ->
+        with {until, new?} <- gave_up(project, detail) do
+          # Once per hold, not on every poll that meets it.
+          if new?,
+            do:
+              Logger.warning(
+                "#{project.repository} could not be read: #{detail}; read again at #{clock(until)}"
+              )
+
+          {:error, {:held, until, detail}}
+        else
+          nil -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1025,9 +1065,10 @@ defmodule HalC2.PullRequests do
 
   def summary(ref) do
     read(ref, "summary", fn project, ctx ->
-      at = System.system_time(:millisecond)
+      read = fn -> GitHub.summary(ctx) end
 
-      with {:ok, summary} <- GitHub.summary(ctx) do
+      with {:ok, summary, at} <-
+             remembered(project, ctx.number, :summary, @detail_ttl, ref, read) do
         {:ok,
          Map.merge(summary, %{
            "provider" => "github",
@@ -1050,46 +1091,23 @@ defmodule HalC2.PullRequests do
       ref,
       "detail",
       fn project, ctx ->
-        at = System.system_time(:millisecond)
-        token = Held.token()
-        read_at = now()
-        gitlab? = project.kind == "gitlab"
-        github? = project.kind == "github"
+        identity = if project.kind == "github", do: Task.async(fn -> identity(project) end)
+        project = keyed(project)
 
-        [detail, identity] =
-          Task.await_many(
-            [
-              Task.async(fn ->
-                case project.kind do
-                  "gitlab" -> GitLab.detail(project, ctx.number)
-                  "azure-devops" -> Azure.detail(project, ctx.number)
-                  _ -> GitHub.detail(ctx)
-                end
-              end),
-              Task.async(fn -> if github?, do: identity(project) end)
-            ],
-            :infinity
-          )
+        detail =
+          with {:error, _} = error <- read_detail(project, ctx, ref),
+               do: last_detail(error, project, ctx, ref)
 
-        with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
-          if gitlab?, do: ViewedMarks.forget_finished(project, [detail])
+        identity = identity && Task.await(identity, :infinity)
 
-          HalC2.PullRequests.Sync.seen([
-            %{
-              "host" => project.host,
-              "repository" => project.repository,
-              "number" => ctx.number,
-              "state" => detail["state"]
-            }
-          ])
-
+        with {:ok, detail, at} <- detail do
           {:ok,
            detail
            |> Map.merge(%{
              "provider" => project.kind,
              "capabilities" =>
                case project.kind do
-                 "gitlab" -> GitLab.capabilities()
+                 "gitlab" -> GitLab.capabilities(detail["viewerPermissions"]["verdicts"])
                  "azure-devops" -> Azure.capabilities()
                  _ -> GitHub.capabilities()
                end,
@@ -1104,6 +1122,101 @@ defmodule HalC2.PullRequests do
       end,
       ["github", "gitlab", "azure-devops"]
     )
+  end
+
+  # The host's detail read, whose answer also feeds the preview, the summary and the
+  # linked threads. Once the pull request moved to another head, what was read of the
+  # one before is dropped.
+  defp read_detail(project, ctx, ref) do
+    project = keyed(project)
+    before = last_good(project, ctx.number, :detail)
+
+    read = fn ->
+      held = Held.token()
+      reads = Reads.token()
+      at = now()
+
+      read =
+        case project.kind do
+          "gitlab" -> GitLab.detail(project, ctx.number)
+          "azure-devops" -> Azure.detail(project, ctx.number)
+          _ -> GitHub.detail(ctx)
+        end
+
+      with {:ok, detail, raw} <- read do
+        fields = preview_fields(detail, project)
+        Held.put_detail(held_key(project, ctx.number), fields, at, held)
+
+        case project.kind do
+          "github" ->
+            observed(project, ctx.number, Map.merge(detail, raw["summary"]), at, reads)
+
+          "gitlab" ->
+            ViewedMarks.forget_finished(project, [detail])
+
+          _ ->
+            :ok
+        end
+
+        HalC2.PullRequests.Sync.seen([
+          %{
+            "host" => project.host,
+            "repository" => project.repository,
+            "number" => ctx.number,
+            "state" => detail["state"]
+          }
+        ])
+
+        {:ok, detail}
+      end
+    end
+
+    answer = remembered(project, ctx.number, :detail, @detail_ttl, ref, read)
+
+    with {:ok, %{"headSha" => old}, _} <- before,
+         {:ok, %{"headSha" => new}, _} when new != old <- answer,
+         do:
+           Reads.forget_kinds(project.host, project.repository, ctx.number, [:diff, :files_viewed])
+
+    answer
+  end
+
+  # What a view is shown when the host fails to answer: the last good detail, with the
+  # time it was read. Not when the host refused it, and not to a plugin.
+  defp last_detail({:error, {reason, _}} = error, project, ctx, ref)
+       when reason in [:failed, :rate_limited, :timeout] do
+    if ref[:fresh] || refused?(error),
+      do: error,
+      else: last_good(project, ctx.number, :detail) || error
+  end
+
+  defp last_detail(error, _project, _ctx, _ref), do: error
+
+  defp last_good(project, number, what) do
+    key = reads_key(project, number, what)
+    key && Reads.last_good(key, now(), @last_good)
+  end
+
+  # Keeps what a wider read said of a GitHub pull request as its summary (`summary/1`).
+  defp observed(project, number, read, at, token) do
+    key = reads_key(project, number, :summary)
+    if key, do: Reads.put(key, at, Map.take(read, GitHub.summary_fields()), token)
+  end
+
+  @doc """
+  Those of `refs` (as `summaries/1` takes them) that a read here in the last ten minutes
+  found merged on GitHub, with their summaries: nothing undoes a merge, so the host need
+  not be asked again.
+  """
+  def merged(refs) do
+    for {host, refs} <- Enum.group_by(refs, &lower(&1["host"])),
+        project = keyed(%{kind: "github", host: host}),
+        ref <- refs,
+        project = Map.put(project, :repository, ref["repository"]),
+        {:ok, %{"state" => "merged"} = summary, _at} <-
+          [last_good(project, ref["number"], :summary)],
+        into: %{},
+        do: {ref, summary}
   end
 
   @doc """
@@ -1169,20 +1282,6 @@ defmodule HalC2.PullRequests do
     |> Map.merge(%{"projectId" => project.id, "repository" => project.repository})
   end
 
-  defp held_detail({:ok, detail, _head} = read, project, ctx, read_at, token) do
-    Held.put_detail(
-      held_key(project, ctx.number),
-      preview_fields(detail, project),
-      read_at,
-      token
-    )
-
-    read
-  end
-
-  # GitHub's rate limit is kept in `HalC2.GitHub.Limits`, which every `gh` call passes.
-  defp held_detail(error, _project, _ctx, _read_at, _token), do: error
-
   defp held_key(project, number),
     do: {lower(project.host), lower(project.repository), number, project.id}
 
@@ -1225,13 +1324,17 @@ defmodule HalC2.PullRequests do
       "checks",
       fn
         %{kind: "gitlab"} = project, ctx ->
-          GitLab.checks(project, ctx.number)
+          answer(
+            remembered(project, ctx.number, :checks, @detail_ttl, ref, fn ->
+              GitLab.checks(project, ctx.number)
+            end)
+          )
 
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
 
-        _project, ctx ->
-          with {:ok, detail, _head} <- GitHub.detail(ctx),
+        project, ctx ->
+          with {:ok, detail, _at} <- read_detail(project, ctx, ref),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
       ["github", "gitlab", "azure-devops"]
@@ -1301,47 +1404,64 @@ defmodule HalC2.PullRequests do
       read(
         ref,
         "filesViewed",
-        fn
-          %{kind: "gitlab"} = project, ctx -> ViewedMarks.files_viewed(project, ctx.number)
-          _project, ctx -> GitHub.files_viewed(ctx)
+        fn project, ctx ->
+          answer(
+            remembered(project, ctx.number, :files_viewed, @detail_ttl, ref, fn ->
+              if project.kind == "gitlab",
+                do: ViewedMarks.files_viewed(project, ctx.number),
+                else: GitHub.files_viewed(ctx)
+            end)
+          )
         end,
         ["github", "gitlab"]
       )
 
-  # Ticking a file says nothing about the pull request, so nobody is told to read again.
+  # Ticking a file says nothing about the pull request, so nobody is told to read again
+  # and only the marks are forgotten.
   def set_files_viewed(input),
     do:
       read(
         input,
         "setFilesViewed",
-        fn
-          %{kind: "gitlab"} = project, ctx ->
-            ViewedMarks.set_files_viewed(project, ctx.number, input["files"] || [])
-
-          _project, ctx ->
-            GitHub.set_files_viewed(ctx, input["files"] || [])
+        fn project, ctx ->
+          try do
+            if project.kind == "gitlab",
+              do: ViewedMarks.set_files_viewed(project, ctx.number, input["files"] || []),
+              else: GitHub.set_files_viewed(ctx, input["files"] || [])
+          after
+            Reads.forget_kinds(project.host, project.repository, ctx.number, [:files_viewed])
+          end
         end,
         ["github", "gitlab"]
       )
 
   @doc "`POST /api/pull-requests/diff`: a slice of the patch (`PullRequestDiffResult`)."
-  def diff(input),
-    do:
-      read(
-        input,
-        "diff",
-        fn
-          %{kind: "gitlab"} = project, ctx ->
-            GitLab.diff(project, ctx.number, input["cursor"], input["commit"])
+  def diff(input) do
+    cursor = input["cursor"]
+    commit = input["commit"]
 
-          %{kind: "azure-devops"} = project, ctx ->
-            Azure.diff(project, ctx.number, input["cursor"], input["commit"])
+    {what, ttl} =
+      if commit,
+        do: {{:commit_diff, commit, cursor}, @commit_diff_ttl},
+        else: {{:diff, cursor}, @diff_ttl}
 
-          _project, ctx ->
-            GitHub.diff(ctx, input["cursor"], input["commit"])
-        end,
-        ["github", "gitlab", "azure-devops"]
-      )
+    read(
+      input,
+      "diff",
+      fn project, ctx ->
+        answer(
+          remembered(project, ctx.number, what, ttl, input, fn ->
+            case project.kind do
+              "gitlab" -> GitLab.diff(project, ctx.number, cursor, commit)
+              "azure-devops" -> Azure.diff(project, ctx.number, cursor, commit)
+              _ -> GitHub.diff(ctx, cursor, commit)
+            end
+          end)
+        )
+      end,
+      ["github", "gitlab", "azure-devops"]
+    )
+  end
 
   @doc "`diff/1` on the MC that holds the project, for a request that reached any MC."
   def diff_on_project_mc(input) do
@@ -1530,12 +1650,31 @@ defmodule HalC2.PullRequests do
                 into: %{},
                 do: {{ref["repository"], ref["number"]}, seen}
 
+          token = Reads.token()
+          at = now()
+
           found =
             GitHub.summaries(
               ctx(project, nil),
               Enum.map(refs, &{&1["repository"], &1["number"]}),
               known
             )
+
+          keyed = keyed(project)
+
+          for {{repository, number}, summary} <- found do
+            case summary do
+              %{} ->
+                observed(%{keyed | repository: repository}, number, summary, at, token)
+
+              # Access that was taken away.
+              {:error, {:forbidden, _}} ->
+                Reads.forget(project.host, repository, number)
+
+              _ ->
+                :ok
+            end
+          end
 
           for ref <- refs,
               summary = found[{String.downcase(ref["repository"]), ref["number"]}],
@@ -1774,10 +1913,30 @@ defmodule HalC2.PullRequests do
 
   def submit_review(input) do
     review_refusal(input) ||
-      if(ref_kind(input) == "forgejo",
-        do: submit_forgejo_review(input),
-        else: submit_review_on_host(input)
-      )
+      case ref_kind(input) do
+        "forgejo" -> submit_forgejo_review(input)
+        "gitlab" -> submit_gitlab_review(input)
+        _ -> submit_review_on_host(input)
+      end
+  end
+
+  # GitLab decides who may approve: it depends on the project's rules.
+  defp submit_gitlab_review(input) do
+    change(
+      input,
+      "submitReview",
+      fn project, ctx ->
+        if empty_review?(input),
+          do: refuse("submitReview", @empty_review),
+          else: GitLabReview.submit(project, ctx.number, input)
+      end,
+      ["gitlab"]
+    )
+  end
+
+  defp empty_review?(input) do
+    input["verdict"] != "approve" and String.trim(input["body"] || "") == "" and
+      input["comments"] in [nil, []]
   end
 
   defp submit_forgejo_review(input) do
@@ -1804,8 +1963,8 @@ defmodule HalC2.PullRequests do
       verdict = input["verdict"]
       comments = input["comments"] || []
 
-      if verdict != "approve" and String.trim(input["body"] || "") == "" and comments == [] do
-        refuse("submitReview", "A review needs a summary or at least one comment.")
+      if empty_review?(input) do
+        refuse("submitReview", @empty_review)
       else
         # Only an author is held to comments (`GitHub.permissions/1`).
         with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
@@ -1825,9 +1984,18 @@ defmodule HalC2.PullRequests do
   def reply_to_thread(input) do
     unless_blank(input["body"], "replyToThread", "A reply cannot be empty.", fn ->
       host_refusal(input, "replyToThread", :reply) ||
-        change(input, "replyToThread", fn _project, ctx ->
-          GitHub.reply(ctx, input["threadId"], input["body"])
-        end)
+        change(
+          input,
+          "replyToThread",
+          fn
+            %{kind: "gitlab"} = project, ctx ->
+              GitLab.reply(project, ctx.number, input["threadId"], input["body"])
+
+            _project, ctx ->
+              GitHub.reply(ctx, input["threadId"], input["body"])
+          end,
+          ["github", "gitlab"]
+        )
     end)
   end
 
@@ -1836,18 +2004,28 @@ defmodule HalC2.PullRequests do
       set_thread_resolution_on_host(input)
   end
 
+  # GitLab is asked and its refusal shown, as it lets a thread's author resolve it too.
   defp set_thread_resolution_on_host(input) do
-    change(input, "setThreadResolution", fn _project, ctx ->
-      with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
-        if viewer["resolve"],
-          do: GitHub.resolve(ctx, input["threadId"], input["resolved"]),
-          else:
-            refuse(
-              "setThreadResolution",
-              "You need write access on this repository, or to have opened this change request, to resolve a review conversation."
-            )
-      end
-    end)
+    change(
+      input,
+      "setThreadResolution",
+      fn
+        %{kind: "gitlab"} = project, ctx ->
+          GitLab.resolve(project, ctx.number, input["threadId"], input["resolved"])
+
+        _project, ctx ->
+          with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
+            if viewer["resolve"],
+              do: GitHub.resolve(ctx, input["threadId"], input["resolved"]),
+              else:
+                refuse(
+                  "setThreadResolution",
+                  "You need write access on this repository, or to have opened this change request, to resolve a review conversation."
+                )
+          end
+      end,
+      ["github", "gitlab"]
+    )
   end
 
   # Anyone who can read a pull request may react to it.
@@ -1912,47 +2090,68 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
-  `pullRequests.invalidate`: forgets the held previews of the reference, or with no
-  reference every one and who is signed in. Readers are told to read again, except
-  for a refresh of review marks alone.
+  `pullRequests.invalidate`: forgets what is kept of the reference, or with no
+  reference of every one and who is signed in. Readers are told to read again, except
+  for a refresh of review marks alone, which forgets those alone.
   """
-  def invalidate(input) do
-    if input["filesViewedOnly"] != true do
-      if input["reference"] == nil, do: Identities.forget()
-      if input["reference"] == nil, do: :persistent_term.erase(@ssh_hosts)
-      if input["reference"] == nil, do: :persistent_term.erase(@github_hosts)
-      forget(input["reference"])
-      # A reader asking for fresh host state wants the thread links it feeds to follow.
-      if input["reference"], do: HalC2.PullRequests.Sync.request(input["reference"])
-      Refreshes.bump()
-    end
+  def invalidate(%{"filesViewedOnly" => true, "reference" => %{} = reference}) do
+    with {:ok, project} <- project_for(unpinned(reference), @kinds),
+         do:
+           Reads.forget_kinds(project.host, project.repository, reference["number"], [
+             :files_viewed
+           ])
 
     {:ok, nil}
   end
 
+  def invalidate(%{"filesViewedOnly" => true}) do
+    Reads.forget_kinds([:files_viewed])
+    {:ok, nil}
+  end
+
+  def invalidate(input) do
+    if input["reference"] == nil, do: Identities.forget()
+    if input["reference"] == nil, do: :persistent_term.erase(@ssh_hosts)
+    if input["reference"] == nil, do: :persistent_term.erase(@github_hosts)
+    forget(input["reference"])
+    # A reader asking for fresh host state wants the thread links it feeds to follow.
+    if input["reference"], do: HalC2.PullRequests.Sync.request(input["reference"])
+    Refreshes.bump()
+    {:ok, nil}
+  end
+
   # A hand refresh also lets a repository GitHub kept giving up on be read at once.
+  # Which account reads a reference does not matter to forgetting it, nor is worth a
+  # question to the host.
+  defp unpinned(reference), do: Map.delete(reference, "expectedAccountId")
+
   defp forget(nil) do
     Limits.release()
     Held.forget_all()
+    Reads.expire_all()
     Branches.forget()
   end
 
   defp forget(reference) do
-    with {:ok, project} <- project_for(reference) do
+    with {:ok, project} <- project_for(unpinned(reference), @kinds) do
       Limits.release(project.host, project.repository)
       Held.forget(project.host, project.repository, reference["number"])
+      Reads.expire(project.host, project.repository, reference["number"])
       Branches.forget_pull_request(project.repository, reference["number"])
     end
   end
 
   @doc """
-  A turn that ran in `cwd` may have pushed to its repository or changed its pull
-  requests: what is held of that repository's pull requests is dropped, and only that.
+  A turn that ran in `cwd`, or a git action there, may have pushed to its repository or
+  changed its pull requests: what is held of that repository's pull requests is dropped,
+  and only that.
   """
   def turn_finished(cwd) do
-    with true <- Held.holding?(),
-         %{host: host, repository: repository} <- remote(cwd),
-         do: Held.forget(host, repository)
+    with true <- Held.holding?() or Reads.holding?(),
+         %{host: host, repository: repository} <- remote(cwd) do
+      Held.forget(host, repository)
+      Reads.expire(host, repository)
+    end
 
     :ok
   end
@@ -2488,7 +2687,7 @@ defmodule HalC2.PullRequests do
   # The project that serves a reference: its own when the repository is its own,
   # else, for a reference that names a host, a checkout on that host. Only GitHub is
   # browsed; an operation names the other hosts it can serve in `kinds`.
-  defp project_for(ref, kinds \\ ["github"]) do
+  defp project_for(ref, kinds) do
     all = projects()
     own = Enum.find(all, &(&1.id == ref["projectId"]))
     repository = String.trim(ref["repository"] || "")
@@ -2546,11 +2745,17 @@ defmodule HalC2.PullRequests do
   defp verified(project, %{"expectedAccountId" => expected} = ref) when is_binary(expected) do
     host = ref["host"] && String.downcase(ref["host"])
     on_host? = is_binary(host) and on_host?(project, host)
-    pin = if on_host? and project.kind == "github", do: pin(project), else: &apply(&1, [])
+
+    token =
+      if on_host? and project.kind == "github", do: HalC2.GitHub.token(project.root, project.host)
+
+    pin = &HalC2.GitHub.pinned(project.host, token, &1)
 
     case on_host? && pin.(fn -> account(project) end) do
       {:ok, ^expected} ->
-        {:ok, Map.put(project, :pin, pin)}
+        # Its reads are kept apart by the token they ran with (`keyed/1`).
+        account = token && {{expected, :crypto.hash(:sha256, token)}, web_authority(project)}
+        {:ok, Map.merge(project, %{pin: pin, account: account})}
 
       _ ->
         refuse(
@@ -2561,11 +2766,6 @@ defmodule HalC2.PullRequests do
   end
 
   defp verified(project, _ref), do: {:ok, project}
-
-  defp pin(project) do
-    token = HalC2.GitHub.token(project.root, project.host)
-    fn body -> HalC2.GitHub.pinned(project.host, token, body) end
-  end
 
   # Whether `host`, as a reference names it, is the server of `project`. A Forgejo
   # reference keeps its server's web port, which a project's host does not, so the
@@ -2618,6 +2818,62 @@ defmodule HalC2.PullRequests do
 
   # --- plumbing -----------------------------------------------------------------------
 
+  # `what` of pull request `number` (nil for a listing) as `read` answers it, or as it
+  # did in the last `ttl`: `{:ok, value, read_at}`, or its error. The host is asked each
+  # time for a plugin and for what the user asked (`HalC2.GitHub.asked/1`), which act on
+  # the answer, and where the account is not known.
+  defp remembered(project, number, what, ttl, input, read) do
+    project = keyed(project)
+    key = reads_key(project, number, what)
+
+    answer =
+      cond do
+        key == nil -> with {:ok, value} <- read.(), do: {:ok, value, now()}
+        input[:fresh] || HalC2.GitHub.asked?() -> Reads.fresh(key, now(), read)
+        true -> Reads.fetch(key, now(), ttl, read)
+      end
+
+    # Access that was taken away is not answered from memory.
+    if refused?(answer), do: Reads.forget(project.host, project.repository, number)
+    answer
+  end
+
+  defp answer({:ok, value, _at}), do: {:ok, value}
+  defp answer(error), do: error
+
+  # The host refused the read, rather than failing to answer it.
+  defp refused?({:error, {reason, _detail}})
+       when reason in [:missing, :unauthenticated, :not_found],
+       do: true
+
+  defp refused?({:error, {:failed, detail}}) when is_binary(detail),
+    do: detail =~ ~r/HTTP 40[134]|bad credentials|Could not resolve to an? /i
+
+  defp refused?(_answer), do: false
+
+  defp reads_key(project, number, what) do
+    %{account: account} = project = keyed(project)
+    if account, do: {account, lower(project.host), lower(project.repository), number, what}
+  end
+
+  # `project` with the `:account` its reads are kept under: whom its host is asked as,
+  # and the server's port when it has one, or nil where that is not known and nothing
+  # is kept. Azure DevOps, Forgejo and Bitbucket have no cheap way to tell. Worked out
+  # once for reads that use several keys, as GitLab's runs `glab`.
+  defp keyed(%{account: _} = project), do: project
+
+  defp keyed(project) do
+    account =
+      case project.kind do
+        "github" -> HalC2.GitHub.account(project.host)
+        "gitlab" -> Hosts.credential(project)
+        _ -> nil
+      end
+
+    port = web_authority(project)
+    Map.put(project, :account, account && {account, if(port != project.host, do: port)})
+  end
+
   # A GitLab merge request's number goes into the API's paths, so it must be one.
   defp read(ref, operation, fun, kinds \\ ["github"]) do
     with {:ok, project} <- project_for(ref, kinds) do
@@ -2660,6 +2916,7 @@ defmodule HalC2.PullRequests do
         fun.(project, ctx)
       after
         Held.forget(project.host, project.repository, ctx.number)
+        Reads.forget(project.host, project.repository, ctx.number)
         Branches.forget_pull_request(project.repository, ctx.number)
       end
     end

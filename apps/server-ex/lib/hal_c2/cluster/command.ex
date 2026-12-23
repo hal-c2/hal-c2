@@ -10,6 +10,8 @@ defmodule HalC2.Cluster.Command do
 
   The joining machine must reach the inviting MC's address: its LAN or tailnet
   address (`HAL_C2_MC_HOST`), or with `--tailscale` its Tailscale Serve name.
+  A `BASE_URL` is that address by another name, such as `http://192.168.1.20:3780`: an
+  http or https address with a host and nothing after its port.
   """
 
   @doc "Runs a subcommand and prints its outcome; exits 1 on failure."
@@ -39,7 +41,11 @@ defmodule HalC2.Cluster.Command do
     {opts, rest} = OptionParser.parse!(args, strict: [tailscale: :boolean])
     input = %{"baseUrl" => List.first(rest), "tailscale" => opts[:tailscale] == true}
 
-    with {:ok, %{"link" => link} = invite} <- request(:post, "/api/cluster/invite", input) do
+    # The MC answers once its tailnet address does, which can take a new certificate.
+    timeout = 30_000 + if(opts[:tailscale], do: HalC2.TailscaleServe.longest_ms(), else: 0)
+
+    with {:ok, %{"link" => link} = invite} <-
+           request(:post, "/api/cluster/invite", input, timeout) do
       hint =
         if invite["localOnly"],
           do:

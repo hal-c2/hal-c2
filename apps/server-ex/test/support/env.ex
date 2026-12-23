@@ -32,4 +32,10 @@ defmodule HalC2.Test.Env do
       end
     end)
   end
+
+  @doc "`System.delete_env(name)` for the rest of the test."
+  def delete_system(name) do
+    put_system(name, "")
+    System.delete_env(name)
+  end
 end

@@ -20,7 +20,7 @@ const run = (extra: Partial<ThreadRun> = {}): ThreadRun => ({
 
 describe("the row mark", () => {
   test("says where the run is, in the words the desktop uses", () => {
-    expect(rowMark(run(), "action")).toBe("Running");
+    expect(rowMark(run(), "action")).toBe("Working");
     expect(rowMark(run({ kind: "work" }), "work")).toBe("Working");
     expect(rowMark(run({ status: "proposed", changes: 1 }), "action")).toBe("1 change");
     expect(rowMark(run({ status: "proposed", changes: 3 }), "action")).toBe("3 changes");
@@ -67,6 +67,15 @@ describe("the header", () => {
       apply: "Apply",
       problem: "",
     });
+  });
+
+  test("says an agent is working, on a task or on an action", () => {
+    const { threads, topics, headers } = setup();
+    threads.show("t1");
+    topics.get("threads")!({ t1: run() });
+    expect(headers.at(-1)?.status).toBe("API · The agent is working");
+    topics.get("threads")!({ t1: run({ kind: "work" }) });
+    expect(headers.at(-1)?.status).toBe("The agent is working on it");
   });
 
   test("follows the plan only while a work thread is open", () => {

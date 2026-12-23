@@ -13,7 +13,7 @@ defmodule HalC2.SourceControl.Forgejo do
   `"ssh_host"`; tea's own login list has the same shape.
   """
 
-  alias HalC2.SourceControl.{Cli, Http}
+  alias HalC2.SourceControl.{Cli, Http, Probe}
 
   @label "Forgejo / Gitea"
   @install_hint "Install `fj` 0.6 or later from https://codeberg.org/forgejo-contrib/forgejo-cli and run `fj --host <server-url> auth add-token`, or install `tea` 0.16 or later from https://gitea.com/gitea/tea and run `tea login add` for each Forgejo or Gitea server."
@@ -30,7 +30,7 @@ defmodule HalC2.SourceControl.Forgejo do
   @doc """
   `server.discoverSourceControl`'s Forgejo entry for the checkout at `cwd`: fj when it
   is installed and holds a login (or its storage could not be read), else tea, unless
-  tea is missing too and fj is not.
+  tea is not installed and fj is, or tea fails where fj works.
   """
   def discover(cwd) do
     remote_url = origin(cwd)
@@ -42,13 +42,20 @@ defmodule HalC2.SourceControl.Forgejo do
       (remote && match_login(logins, remote)) || Enum.find(logins, &(&1["default"] == "true")) ||
         List.first(logins)
 
-    fj = probe("fj", ["version"], cwd, fn -> fj_auth(cwd, credentials, login) end)
+    {fj_found, fj} =
+      probe("fj", ["version"], cwd, fn -> fj_auth(cwd, credentials, login) end)
 
     if fj["status"] == "available" and (login != nil or match?({:error, _}, credentials)) do
       fj
     else
-      tea = probe("tea", ["--version"], cwd, fn -> tea_auth(cwd) end)
-      if tea["status"] == "available" or fj["status"] == "missing", do: tea, else: fj
+      {tea_found, tea} = probe("tea", ["--version"], cwd, fn -> tea_auth(cwd) end)
+
+      cond do
+        tea["status"] == "available" or fj_found == :absent -> tea
+        # An fj that is there and broken keeps its say when there is no tea (upstream #23410).
+        fj["status"] == "available" or tea_found == :absent -> fj
+        true -> tea
+      end
     end
   end
 
@@ -60,26 +67,34 @@ defmodule HalC2.SourceControl.Forgejo do
       "installHint" => @install_hint
     }
 
-    case Cli.run(exe, version_args, cd: cwd, timeout: probe_timeout()) do
+    case Probe.run(exe, version_args, cd: cwd) do
       {:ok, out, err} ->
-        Map.merge(base, %{
-          "status" => "available",
-          "version" => option(Cli.first_line(out) || Cli.first_line(err)),
-          "detail" => option(nil),
-          "auth" => auth.()
-        })
+        {:found,
+         Map.merge(base, %{
+           "status" => "available",
+           "version" => option(Cli.first_line(out) || Cli.first_line(err)),
+           "detail" => option(nil),
+           "auth" => auth.()
+         })}
 
-      {:error, {_, detail}} ->
-        Map.merge(base, %{
-          "status" => "missing",
-          "version" => option(nil),
-          "detail" => option(detail),
-          "auth" => auth_json("unknown", nil, nil, nil)
-        })
+      :absent ->
+        {:absent, unusable(base, "#{exe} is not installed")}
+
+      {:failed, failure} ->
+        hint = "#{Probe.describe(failure)}. Run it on the server to see why, then rescan."
+        base = %{base | "installHint" => hint}
+        {:found, unusable(base, failure.said || Probe.describe(failure))}
     end
   end
 
-  defp probe_timeout, do: HalC2.SourceControl.probe_timeout("forgejo")
+  defp unusable(base, detail),
+    do:
+      Map.merge(base, %{
+        "status" => "missing",
+        "version" => option(nil),
+        "detail" => option(detail),
+        "auth" => auth_json("unknown", nil, nil, nil)
+      })
 
   defp fj_auth(_cwd, {:error, _}, _login),
     do:
@@ -93,7 +108,7 @@ defmodule HalC2.SourceControl.Forgejo do
   defp fj_auth(cwd, {:ok, _}, login) do
     args = if login, do: ["--host", login["url"], "whoami"], else: ["auth", "list"]
 
-    case login && Cli.run("fj", args, cd: cwd, timeout: probe_timeout()) do
+    case login && Probe.run("fj", args, cd: cwd) do
       {:ok, _, _} ->
         host = host_of(login["url"])
 
@@ -102,15 +117,36 @@ defmodule HalC2.SourceControl.Forgejo do
           {:error, {_, detail}} -> auth_json("unknown", nil, host, detail)
         end
 
+      # A host that could not be asked says nothing about the login (upstream #34777).
+      {:failed, failure} ->
+        cond do
+          match?({:timeout, _}, failure.why) or Probe.unreachable?(failure.output) ->
+            host = host_of(login["url"])
+
+            auth_json(
+              "unknown",
+              nil,
+              host,
+              "Could not reach #{HalC2.Redact.text(login["url"])} to verify the fj login."
+            )
+
+          true ->
+            fj_signed_out()
+        end
+
       _ ->
-        auth_json(
-          "unauthenticated",
-          nil,
-          nil,
-          "Authenticate this server with `fj --host <server-url> auth add-token`."
-        )
+        fj_signed_out()
     end
   end
+
+  defp fj_signed_out,
+    do:
+      auth_json(
+        "unauthenticated",
+        nil,
+        nil,
+        "Authenticate this server with `fj --host <server-url> auth add-token`."
+      )
 
   # tea lists its logins; the default one (else the first) is the account.
   defp tea_auth(cwd) do
@@ -128,8 +164,9 @@ defmodule HalC2.SourceControl.Forgejo do
           "Run `tea login add` to authenticate a Forgejo or Gitea server."
         )
 
+      # A list that could not be read says nothing about the logins.
       {:error, {_, detail}} ->
-        auth_json("unauthenticated", nil, nil, detail)
+        auth_json("unknown", nil, nil, detail)
     end
   end
 
@@ -271,7 +308,7 @@ defmodule HalC2.SourceControl.Forgejo do
 
   @doc "tea's logins (`tea login list`)."
   def tea_logins(cwd) do
-    case Cli.run("tea", ~w(login list --output json), cd: cwd) do
+    case Cli.run("tea", ~w(login list --output json), cd: cwd, timeout: 10_000) do
       {:ok, out, _} ->
         case JSON.decode(out) do
           {:ok, list} when is_list(list) ->

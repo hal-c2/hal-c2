@@ -37,7 +37,8 @@ A service installed by T3 Code or an earlier HAL-C2 release still shows up in
 `<mc> status` and can be removed with `<mc> uninstall`. `status` cannot tell whether
 other devices reach it. On its next start it copies your data once, as described in
 [Coming from T3 Code](./install.md#coming-from-t3-code), and then runs from the new
-directories. Run `<mc> install` to rewrite it for the current release.
+directories. `<mc> restart` leaves it alone: run `<mc> install` to replace it with the
+current release.
 A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-files)
 and names `HAL_C2_MC_HOME` or `HAL_C2_HOME` only if one was set when you installed the service.
 To keep the service's files somewhere else, install it with
@@ -77,6 +78,28 @@ answers on cannot be set there; use `--home-dir` and `--lan` for the last two. N
 variables that choose a folder, such as `HOME`, `XDG_DATA_HOME` or `HAL_C2_TMPDIR`; the
 folder for temporary files is in Settings › Storage.
 
+## Keep the computer awake while agents work
+
+While an agent works, HAL-C2 keeps the computer it runs on from going to sleep on its
+own, on Linux with systemd and on macOS. The computer may sleep again a minute after the
+last agent finishes or stops to wait for your answer. The screen still turns off and
+locks as you set it.
+
+To let it sleep during agent work, turn off **Settings › General › Keep awake while
+agents work**. The setting belongs to each machine.
+
+To put the computer to sleep yourself while agents work:
+
+- **On macOS**, choose Sleep or close the lid as usual.
+- **On Linux**, turn the setting off or stop the agents first. Until then the system
+  refuses, or asks for an administrator's password; `systemctl suspend` in a terminal
+  names HAL-C2 as the reason. Closing a laptop's lid still puts it to sleep where systemd
+  handles the lid, unless `LidSwitchIgnoreInhibited=no` is set in `logind.conf`. A desktop
+  that handles the lid itself, as KDE Plasma does, may refuse that too.
+
+On Linux, an MC you started over SSH cannot keep the computer awake while somebody is
+logged in at its screen. The background service can, when it runs as that person.
+
 ## Drive threads from a script
 
 With the MC running, scripts and terminals on the same machine can start and follow
@@ -101,7 +124,8 @@ boot and keeps running after logout. If this needs administrator permission,
 setup prints a recovery command before changing the service.
 
 macOS starts the service when you log in and stops it when you log out. Keep the
-Mac logged in and awake for unattended remote access. Installing over SSH while
+Mac logged in and awake for unattended remote access (it stays awake on its own only
+[while agents work](#keep-the-computer-awake-while-agents-work)). Installing over SSH while
 nobody is logged in at the Mac's screen can fail at the final start step; the
 service is still installed and will start at the next login.
 

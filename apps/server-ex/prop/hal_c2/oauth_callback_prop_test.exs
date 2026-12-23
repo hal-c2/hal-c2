@@ -295,12 +295,28 @@ defmodule HalC2.OAuthCallbackPropTest do
   def kill_listener_slot(slot) do
     %{ref: ref, port: port, coord: coord, mon: mon} = pop_slot!(slot)
     %{listeners: listeners} = :sys.get_state(coord)
+
+    sockets =
+      for {listener_pid, _} <- listeners,
+          socket <- :sys.get_state(listener_pid).sockets,
+          do: Port.monitor(socket)
+
     for {listener_pid, _} <- listeners, do: Process.exit(listener_pid, :kill)
 
     receive do
       {:hal_c2_oauth_callback_closed, ^ref, :listeners_closed} -> :ok
     after
       5_000 -> flunk("expected :listeners_closed notification")
+    end
+
+    # Closed by the coordinator (`:normal`), not left to the VM (`:killed`), which
+    # closes a dead owner's socket at no set time.
+    for socket <- sockets do
+      receive do
+        {:DOWN, ^socket, :port, _, reason} -> :normal = reason
+      after
+        5_000 -> flunk("the killed listener's socket stayed open")
+      end
     end
 
     await_down(mon)

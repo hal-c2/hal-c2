@@ -115,8 +115,8 @@ Feature: Models
     When the MC retries the checks that failed
     Then Grok is not read again
 
-  # Upstream #14152 adds Claude Sonnet 5.5. The bundled manifest does not list it yet.
-  @backlog @priority-high
+  # Upstream #14152 adds Claude Sonnet 5.5.
+  @priority-high
   Scenario: The Claude catalog lists Claude Sonnet 5.5
     Given the MC uses its bundled model manifest
     When the MC has read Claude's model list

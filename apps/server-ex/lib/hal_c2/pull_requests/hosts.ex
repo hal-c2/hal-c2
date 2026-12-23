@@ -143,8 +143,8 @@ defmodule HalC2.PullRequests.Hosts do
   @doc """
   One project's change requests in the requested state, newest update first:
   `{:ok, %{items: items, more: more?}}`, where `more?` says the host had rows
-  past the pages read. `opts`: `state`, `query`, and `before` (a continuation's
-  boundary instant; only rows no newer than it come back).
+  past the pages read. `opts`: `state`, `query`, `before` (a continuation's boundary
+  instant; only rows no newer than it come back), and `narrow` (`narrowed/3`).
   """
   def list(project, opts) do
     case project.kind do
@@ -156,8 +156,38 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
+  @doc """
+  The part of a listing's `filters` the host of `project` can apply itself, as `viewer`,
+  for `list/2`'s `narrow`. The rows still need filtering: a host may apply only some.
+  """
+  def narrowed(%{kind: "gitlab"}, filters, viewer) when is_map(filters) do
+    # GitLab wants every label it is given, so a choice between several stays with the
+    # caller, as does a name its `labels` reads as something else.
+    labels =
+      for [label] <- filters["labels"] || [],
+          label = String.trim(label),
+          label != "" and not String.contains?(label, ",") and
+            String.downcase(label) not in ["any", "none"],
+          do: label
+
+    author =
+      filters["author"] && HalC2.PullRequests.GitHub.author_filter(filters["author"], viewer)
+
+    if(labels == [], do: [], else: [{"labels", Enum.join(labels, ",")}]) ++
+      if(blank?(author), do: [], else: [{"author_username", author}]) ++
+      case filters["draft"] do
+        "only" -> [{"wip", "yes"}]
+        "hide" -> [{"wip", "no"}]
+        _ -> []
+      end
+  end
+
+  def narrowed(_project, _filters, _viewer), do: []
+
   # --- GitLab -------------------------------------------------------------------
 
+  # A page of a hundred merge requests carries their whole descriptions.
+  @gitlab_list_bytes 16 * 1024 * 1024
   @gitlab_states %{"open" => "opened", "closed" => "closed", "merged" => "merged", "all" => "all"}
 
   defp gitlab_list(project, opts) do
@@ -172,14 +202,15 @@ defmodule HalC2.PullRequests.Hosts do
         {"per_page", "100"}
       ] ++
         if(blank?(opts.query), do: [], else: [{"search", String.trim(opts.query)}]) ++
-        if(opts[:before], do: [{"updated_before", just_after(opts.before)}], else: [])
+        if(opts[:before], do: [{"updated_before", just_after(opts.before)}], else: []) ++
+        (opts[:narrow] || [])
 
     path = fn page ->
       "projects/#{URI.encode(project.repository, &URI.char_unreserved?/1)}/merge_requests?" <>
         URI.encode_query(query ++ [{"page", Integer.to_string(page)}])
     end
 
-    fetch = fn page -> glab_json_list(project, path.(page)) end
+    fetch = fn page -> glab_json_list(project, path.(page), max_bytes: @gitlab_list_bytes) end
 
     with {:ok, items, more} <- collect(fetch, &gitlab_item/1, 100, opts[:before]) do
       {:ok, %{items: items |> gitlab_approvals(project) |> by_update(), more: more}}
@@ -222,6 +253,10 @@ defmodule HalC2.PullRequests.Hosts do
 
   defp gitlab_decision(%{} = approval, item) do
     cond do
+      # Outranks an approval, as on GitHub.
+      approval.changes_requested ->
+        "changes-requested"
+
       is_integer(approval.left) and approval.left > 0 ->
         "review-required"
 
@@ -248,7 +283,8 @@ defmodule HalC2.PullRequests.Hosts do
     query =
       "query { project(fullPath: #{JSON.encode!(project.repository)}) " <>
         "{ mergeRequests(iids: [#{iids}], first: 100) { nodes { iid approved " <>
-        "approvalsRequired approvalsLeft approvedBy { nodes { username } } } } } }"
+        "approvalsRequired approvalsLeft approvedBy { nodes { username } } " <>
+        "reviewers { nodes { mergeRequestInteraction { reviewState } } } } } } }"
 
     case Cli.run("glab", ["api", "graphql", "-f", "query=" <> query],
            cd: project.root,
@@ -274,7 +310,13 @@ defmodule HalC2.PullRequests.Hosts do
                  approved: node["approved"] == true,
                  required: node["approvalsRequired"],
                  left: node["approvalsLeft"],
-                 by: by
+                 by: by,
+                 changes_requested:
+                   Enum.any?(
+                     get_in(node, ["reviewers", "nodes"]) || [],
+                     &(get_in(&1, ["mergeRequestInteraction", "reviewState"]) ==
+                         "REQUESTED_CHANGES")
+                   )
                }
 
                case Integer.parse(to_string(node["iid"])) do
@@ -373,10 +415,11 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
-  defp glab_json(root, host, path), do: cli_json("glab", ["api", path], root, host: host)
+  defp glab_json(root, host, path, opts \\ []),
+    do: cli_json("glab", ["api", path], root, [host: host] ++ opts)
 
-  defp glab_json_list(project, path) do
-    case glab_json(project.root, project.host, path) do
+  defp glab_json_list(project, path, opts) do
+    case glab_json(project.root, project.host, path, opts) do
       {:ok, rows} when is_list(rows) -> {:ok, rows}
       {:ok, _} -> {:error, {:failed, "GitLab answered in an unexpected shape."}}
       error -> error

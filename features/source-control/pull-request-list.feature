@@ -158,7 +158,7 @@ Feature: Browsing pull requests
 
   # Upstream #23922: only GitHub was asked to filter; other hosts listed their newest rows and the
   # MC dropped the misses, so a filtered page could hold two rows out of a hundred.
-  @backlog @mc
+  @mc
   Scenario Outline: The host narrows the list by label, author and draft where it can
     Given "acme/shop" is on <host> and has 100 open pull requests, 30 of them labelled "bug"
     When the user lists open pull requests with the label "bug"
@@ -166,8 +166,12 @@ Feature: Browsing pull requests
     And the 30 of them are listed
 
     Examples:
+      | host   |
+      | GitLab |
+
+    @backlog
+    Examples: Hosts the MC still filters itself
       | host    |
-      | GitLab  |
       | Forgejo |
       | GitCafe |
 
@@ -708,6 +712,13 @@ Feature: Browsing pull requests
   Scenario: Forgetting cached answers
     When the user refreshes the pull request list by hand
     Then the MC reads the pull requests afresh
+
+  # hal-c2 #3476: GitLab writes a merge request `!12`, not `#12`.
+  @desktop
+  Scenario: The pull requests page names a GitLab merge request as GitLab writes it
+    Given the listed pull request 12 is a GitLab merge request
+    When the user opens the pull requests page
+    Then the page draws the row's number as "!12"
 
   @desktop @mobile @backlog-mobile
   Scenario: The pull requests page with its filters
@@ -2236,14 +2247,14 @@ Feature: Browsing pull requests
     And the user lists closed pull requests
     Then GitLab was asked who the reader is once
 
-  @backlog @mc
+  @mc
   Scenario: The last good answer is kept when a refresh fails
     Given pull request 42 was read successfully a minute ago
     And GitHub now fails when asked about it
     When the user opens pull request 42
     Then the last good answer is shown
 
-  @backlog @mc
+  @mc
   Scenario: Reading the same pull request together is one request
     Given three clients ask for the detail of pull request 42 at once
     When the MC reads it
@@ -2359,7 +2370,7 @@ Feature: Browsing pull requests
     When the user keeps the thread open
     Then the pull request's details are read again about every ten minutes
 
-  @backlog @mc
+  @mc
   Scenario Outline: A pull request read a moment ago is answered without asking the host again
     Given the MC read <what> of pull request 42 <age> ago
     When a client asks for <what> of pull request 42 again
@@ -2373,7 +2384,7 @@ Feature: Browsing pull requests
       | the diff of one of its commits          | 8 minutes  |
       | which of its files the user has viewed  | 10 seconds |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A read that is older than its allowance goes to the host again
     Given the MC read <what> of pull request 42 <age> ago
     When a client asks for <what> of pull request 42 again
@@ -2386,7 +2397,7 @@ Feature: Browsing pull requests
       | its diff                                | 90 seconds |
       | the diff of one of its commits          | 11 minutes |
 
-  @backlog @mc
+  @mc
   Scenario: A failed read is not remembered
     Given the host failed to answer a read of pull request 42
     When a client asks for it again a moment later
@@ -2399,7 +2410,7 @@ Feature: Browsing pull requests
     And a client asks for pull request 42
     Then the answer comes without asking the host
 
-  @backlog @mc
+  @mc
   Scenario: An action on a pull request makes its remembered reads stale
     Given the MC remembers the details, diff and checks of pull request 42
     When the user comments on pull request 42
@@ -2449,20 +2460,20 @@ Feature: Browsing pull requests
     Then pull request 1 is flagged as awaiting the user's review
     And pull request 2 is not
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A summary is made from details the MC already holds
     Given the details of pull request 1 were read a moment ago
     When a client asks for the summary of pull request 1
     Then the summary carries the title, draft flag, line counts, mergeability, review decision and checks of those details
     And the host is not asked again
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An older answer never replaces a newer one
     Given the MC holds a summary of pull request 1 updated at 10:05
     When details of pull request 1 updated at 10:00 arrive late
     Then the summary still shows the 10:05 state
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A merged pull request just observed settles without another read
     Given the MC saw pull request 1 merge a moment ago
     When a client asks for its state to settle a thread
@@ -2577,7 +2588,7 @@ Feature: Browsing pull requests
     And it is still listed once the host's own search has answered
   # Upstream #32932: a GitHub remote spelled as an SSH alias looked for credentials under the
   # alias and listed no pull requests.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: Pull requests are listed for a GitHub remote spelled as an SSH alias
     Given the project "shop" has the remote "git@github-work:acme/shop.git" and "github-work" is an SSH alias of github.com
     And gh lists open pull requests for "acme/shop"
@@ -2586,7 +2597,7 @@ Feature: Browsing pull requests
   # Upstream #35070: every finished agent turn invalidated cached pull request listings across
   # every project, hammering GitHub API rate limits; turns now refresh only their own project
   # while a git push still refreshes cached listings so newly created pull requests appear.
-  @backlog @mc
+  @mc
   Scenario: A finished turn refreshes only its own project's pull request listings
     Given projects "alpha" and "beta" both have cached pull request listings
     When an agent turn finishes in "alpha"
@@ -2647,7 +2658,7 @@ Feature: Browsing pull requests
 
   # Upstream #24215: GitLab merge requests with long descriptions exceeded the CLI buffer limit
   # and caused the merge request list to fail as Unavailable.
-  @backlog @mc
+  @mc
   Scenario: GitLab merge requests with very long descriptions still load in the list
     Given a GitLab project has merge requests whose descriptions total several megabytes
     When the user opens the pull request list for that project

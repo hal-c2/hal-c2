@@ -1,4 +1,4 @@
-for file <- ~w(schedule report runs),
+for file <- ~w(schedule report runs after_report),
     do: Code.require_file("../../../../plugins/maintenance/mc/#{file}.ex", __DIR__)
 
 defmodule HalC2.MaintenancePropTest do
@@ -13,8 +13,13 @@ defmodule HalC2.MaintenancePropTest do
     runs or waits on the user, it reports only once, while running or after a turn
     ended unreported, and again from its pull request's refusal over uncommitted work
     until that opens, whatever failed or restarted in between, a turn stopped at a usage
-    limit leaves it running, a dismissed run is never published, and a run has finished
-    exactly when its status says its turn is over;
+    limit leaves it running, a dismissed run is never published, the commit kept with
+    its report is the last kept report's, and a run has finished exactly when its status
+    says its turn is over;
+  - what the pull request says of its report, against a real repository: whatever is
+    committed, merged, amended or reset between a report, another one and publishing, it
+    names the commits after the last report, or says the branch was rewritten, or that
+    HAL-C2 cannot tell, and says nothing exactly when the branch is where it was;
   - the schedule's laws: a slot is at or before now and the next one after it, one
     period apart, a run is due only for a slot later than the one handled, a plan
     starts no more due repositories than there is room for, keeping the rest due for
@@ -31,7 +36,7 @@ defmodule HalC2.MaintenancePropTest do
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.Maintenance.{Report, Runs, Schedule}
+  alias HalC2Plugins.Maintenance.{AfterReport, Report, Runs, Schedule}
 
   @finished ~w(done kept waiting failed cancelled skipped published)
 
@@ -66,7 +71,8 @@ defmodule HalC2.MaintenancePropTest do
       dismissed: false,
       url: nil,
       unreported: false,
-      uncommitted: false
+      uncommitted: false,
+      commit: nil
     }
 
   # Weighted towards the step a run in each status takes next, so that sequences
@@ -74,7 +80,11 @@ defmodule HalC2.MaintenancePropTest do
   def command(state) do
     frequency(
       for {name, args} <- [
-            report: [integer(0, 2), elements(~w(local draft automatic))],
+            report: [
+              integer(0, 2),
+              elements(~w(local draft automatic)),
+              elements([nil, "one", "two"])
+            ],
             turn_ends: [elements([nil, "usage_limit", "provider"])],
             cancel: [],
             dismiss: [],
@@ -83,19 +93,20 @@ defmodule HalC2.MaintenancePropTest do
             publish_failed: [boolean()],
             revive: []
           ],
-          do: {if(name in likely(state.status), do: 8, else: 1), {:call, __MODULE__, name, args}}
+          do: {if(name in likely(state), do: 8, else: 1), {:call, __MODULE__, name, args}}
     )
   end
 
-  defp likely("running"), do: [:report]
-  defp likely(status) when status in ~w(waiting kept), do: [:claim]
-  defp likely("publishing"), do: [:publish_failed, :revive]
-  defp likely(_status), do: []
+  defp likely(%{status: "running"}), do: [:report]
+  defp likely(%{status: "waiting", uncommitted: true}), do: [:report, :claim]
+  defp likely(%{status: status}) when status in ~w(waiting kept), do: [:claim]
+  defp likely(%{status: "publishing"}), do: [:publish_failed, :revive]
+  defp likely(_state), do: []
 
   def precondition(_state, _call), do: true
 
-  def report(applied, publishing),
-    do: step(&Runs.reported(&1, %{"summary" => "s"}, applied, "body", publishing))
+  def report(applied, publishing, commit),
+    do: step(&Runs.reported(&1, %{"summary" => "s"}, applied, "body", publishing, commit))
 
   def turn_ends(class), do: step(&Runs.finished(&1, "stopped", class))
   def cancel, do: step(&Runs.cancel/1)
@@ -148,6 +159,7 @@ defmodule HalC2.MaintenancePropTest do
         (model.status in ~w(running waiting publishing) and not model.dismissed) and
       Runs.working?(run) == (model.status == "running") and
       run["unreported"] == true == model.unreported and
+      run["reportCommit"] == model.commit and
       Runs.reportable(run) == :ok == reportable?(model) and
       Map.has_key?(run, "finishedAt") == (model.status != "running")
   end
@@ -160,10 +172,13 @@ defmodule HalC2.MaintenancePropTest do
 
   # The model: what each step does to a run in each status, written as a table
   # rather than as `Runs` matches its arguments.
-  defp accepts(s, :report, [applied, publishing]) do
-    if reportable?(s),
-      do: {:ok, %{reported(s, applied, publishing) | unreported: false, uncommitted: false}},
-      else: :refused
+  defp accepts(s, :report, [applied, publishing, commit]) do
+    if reportable?(s) do
+      s = reported(s, applied, publishing)
+      {:ok, %{s | unreported: false, uncommitted: false, commit: commit}}
+    else
+      :refused
+    end
   end
 
   defp accepts(%{status: "running"} = s, :turn_ends, ["usage_limit"]), do: {:ok, s}
@@ -201,6 +216,142 @@ defmodule HalC2.MaintenancePropTest do
       end
 
     %{s | status: status}
+  end
+
+  # --- the pull request and what came after its report ------------------------------------
+
+  @branch "maintenance/2026-12-23"
+  @body "The report.\n\n```\nan open fence"
+
+  # Subjects that would be markup, a mention or a reference if they were read as any.
+  @subjects ["chore: more", "fixes #12 @octocat", "a ``` b", "`", "<!-- x", "- x](y"]
+
+  # A report git did not answer for keeps no commit, as a run from before they were kept.
+  defp branch_step do
+    frequency([
+      {5, {:commit, elements(@subjects)}},
+      {1, :merge_base},
+      {3, {:amend, elements(@subjects)}},
+      {2, :reset},
+      {2, :report},
+      {1, :report_unknown}
+    ])
+  end
+
+  # Each case is a repository and a few git processes a step, so there are fewer.
+  property "a pull request says what its branch got after the last report",
+    numtests: HalC2.Prop.numtests(30) do
+    forall steps <- resize(12, list(branch_step())) do
+      dir =
+        Path.expand(
+          "../../tmp/prop/maintenance-#{System.pid()}-#{System.unique_integer([:positive])}",
+          __DIR__
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        git!(dir, ~w(init -q -b main))
+        git!(dir, ~w(commit -q --allow-empty -m start))
+        git!(dir, ["checkout", "-q", "-b", @branch])
+        git!(dir, ~w(commit -q --allow-empty -m applied))
+
+        # The branch's own commits, latest first, the one the last report was made at, and
+        # the run its first report was kept on.
+        state = {[git!(dir, ~w(rev-parse HEAD))], nil, start("fix")}
+
+        {commits, reported, run} =
+          Enum.reduce([:report | steps], state, &branch_step(&1, dir, &2))
+
+        {:ok, tip} = AfterReport.tip(dir, @branch)
+        since = AfterReport.since(dir, run["reportCommit"], tip, "main")
+        described = Report.described(run["body"], since)
+
+        (tip == hd(commits) and says?(described, commits, reported))
+        |> when_fail(IO.puts("Steps: #{inspect(steps)}\nDescription:\n#{described}"))
+        |> aggregate(if(is_tuple(since), do: [:commits], else: [since]))
+      after
+        File.rm_rf!(dir)
+      end
+    end
+  end
+
+  defp branch_step({:commit, subject}, dir, {commits, reported, run}) do
+    git!(dir, ["commit", "-q", "--allow-empty", "-m", subject])
+    {[git!(dir, ~w(rev-parse HEAD)) | commits], reported, run}
+  end
+
+  # The base got a commit that is not the branch's own; the merge of it is.
+  defp branch_step(:merge_base, dir, {commits, reported, run}) do
+    theirs = git!(dir, ["commit-tree", "main^{tree}", "-p", "main", "-m", "theirs"])
+    git!(dir, ["update-ref", "refs/heads/main", theirs])
+    git!(dir, ~w(merge -q --no-ff -m merged main))
+    {[git!(dir, ~w(rev-parse HEAD)) | commits], reported, run}
+  end
+
+  defp branch_step({:amend, subject}, dir, {[_ | commits], reported, run}) do
+    git!(dir, ["commit", "-q", "--amend", "--allow-empty", "-m", subject])
+    {[git!(dir, ~w(rev-parse HEAD)) | commits], reported, run}
+  end
+
+  defp branch_step(:reset, _dir, {[_only], _reported, _run} = state), do: state
+
+  defp branch_step(:reset, dir, {[_ | commits], reported, run}) do
+    git!(dir, ~w(reset -q --hard HEAD~1))
+    {commits, reported, run}
+  end
+
+  defp branch_step(:report, dir, {commits, _reported, run}),
+    do: {commits, hd(commits), report_at(run, AfterReport.reported_at(dir, @branch))}
+
+  defp branch_step(:report_unknown, dir, {commits, _reported, run}),
+    do: {commits, nil, report_at(run, AfterReport.reported_at(dir, "maintenance/gone"))}
+
+  # A run takes another report once its pull request was refused over uncommitted work.
+  defp report_at(run, commit) do
+    {:ok, run} = Runs.reported(run, %{"summary" => "s"}, 1, @body, "automatic", commit)
+    {:ok, run} = Runs.publish_failed(run, "refused", true)
+    run
+  end
+
+  defp says?(described, commits, reported) do
+    note = String.replace_suffix(described, @body, "")
+    after_it = Enum.take_while(commits, &(&1 != reported))
+
+    String.ends_with?(described, @body) and
+      cond do
+        reported == nil ->
+          note =~ ~r/\AHAL-C2 could not tell [^\n]+\n\n\z/
+
+        after_it == [] ->
+          note == ""
+
+        reported not in commits ->
+          note =~ ~r/\AThis branch was rewritten [^\n]+\n\n\z/
+
+        true ->
+          [_intro, list, ""] = String.split(note, "\n\n")
+          names?(String.split(list, "\n"), Enum.reverse(after_it))
+      end
+  end
+
+  # The first five, each by its short id with its subject in code, then how many more.
+  defp names?(lines, commits) do
+    {named, more} = Enum.split(lines, min(5, length(commits)))
+
+    Enum.all?(Enum.zip(named, commits), fn {line, commit} ->
+      [_, id, fence, inside] = Regex.run(~r/\A- ([0-9a-f]{4,40}) (`+)(.*[^`])\2\z/, line)
+      runs = List.flatten(Regex.scan(~r/`+/, inside))
+      String.starts_with?(commit, id) and fence not in runs
+    end) and
+      more == if(length(commits) > 5, do: ["- and #{length(commits) - 5} more"], else: [])
+  end
+
+  defp git!(dir, args) do
+    identity = ~w(-c user.name=Test -c user.email=test@example.com)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+    {out, 0} = System.cmd("git", identity ++ args, cd: dir, env: env, stderr_to_stdout: true)
+    String.trim(out)
   end
 
   # --- the schedule ----------------------------------------------------------------------

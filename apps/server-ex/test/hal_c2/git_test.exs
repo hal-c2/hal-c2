@@ -900,6 +900,55 @@ defmodule HalC2.GitTest do
     end
   end
 
+  # Upstream #29579 and #29852: every reader of a patch, and the clients', takes it in git's
+  # default form, whatever form the user reads diffs in.
+  test "git's diffs do not follow a checkout's diff settings", %{tmp_dir: dir} do
+    git = fn dir, args ->
+      {out, 0} =
+        System.cmd("git", ~w(-c user.name=t -c user.email=t@t) ++ args,
+          cd: dir,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_COUNT", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        )
+
+      String.trim(out)
+    end
+
+    sub = Path.join(dir, "sub")
+    File.mkdir_p!(sub)
+    for repo <- [dir, sub], do: git.(repo, ~w(init -q -b main))
+    git.(sub, ~w(commit -q --allow-empty -m one))
+    old = git.(sub, ~w(rev-parse HEAD))
+    File.write!(Path.join(dir, "a.txt"), "one\n\nthree\n")
+    git.(dir, ~w(add a.txt sub))
+    git.(dir, ~w(commit -q -m init))
+    File.write!(Path.join(dir, "a.txt"), "one\n\n3\n")
+    git.(sub, ~w(commit -q --allow-empty -m two))
+    new = git.(sub, ~w(rev-parse HEAD))
+
+    for {key, value} <- [
+          {"diff.suppressBlankEmpty", "true"},
+          {"diff.submodule", "log"},
+          {"diff.relative", "true"},
+          {"diff.noprefix", "true"},
+          {"diff.mnemonicPrefix", "true"},
+          {"diff.srcPrefix", "x/"},
+          {"diff.dstPrefix", "y/"}
+        ] do
+      git.(dir, ["config", key, value])
+
+      for cwd <- [dir, Path.join(dir, "folder")] do
+        File.mkdir_p!(cwd)
+        assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(cwd, ~w(diff HEAD))
+        assert out =~ "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n \n-three\n+3\n", key
+        assert out =~ "--- a/sub\n+++ b/sub\n", key
+        assert out =~ "-Subproject commit #{old}\n+Subproject commit #{new}\n", key
+      end
+
+      git.(dir, ["config", "--unset", key])
+    end
+  end
+
   # #1800: a fetch or checkout a pull request drives may not fill the disk while
   # it runs inside its deadline.
   test "a git that writes past its bound is stopped, with what it started", %{tmp_dir: dir} do

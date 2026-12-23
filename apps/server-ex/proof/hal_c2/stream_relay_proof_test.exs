@@ -89,6 +89,7 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server.sequence/1" => @read,
       "HalC2.Streams.Server.get/3" => @read,
       "HalC2.Streams.Server.flush_shell/1" => @shell,
+      "HalC2.Streams.Server.remake_shell/1" => @shell,
       "HalC2.Streams.Server handle_call {:commit, _, [], _}" => "commits nothing, sends nothing",
       "HalC2.Streams.Server handle_call {:more, _, _}" => @more,
       "HalC2.Streams.Server handle_call {:more, _, _, _}" => @more,
@@ -98,6 +99,7 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server handle_call :sequence" => @read,
       "HalC2.Streams.Server handle_call {:get, _, _}" => @read,
       "HalC2.Streams.Server handle_call :flush_shell" => @shell,
+      "HalC2.Streams.Server handle_call :remake_shell" => @shell,
       "HalC2.Streams.Server handle_info :shell" => @shell,
       "HalC2.Streams.Server handle_info {:shell, _}" => @shell,
       "HalC2.Streams.Server handle_info :timeout" =>

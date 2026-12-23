@@ -185,6 +185,12 @@ defmodule HalC2.Steps.Common do
     context
   end
 
+  # Those two and nothing else.
+  step "{string} and {string} are listed", %{args: names} = context do
+    assert Enum.sort(context.listing) == Enum.sort(names)
+    context
+  end
+
   step "{string} is returned", %{args: [name]} = context do
     assert name in context.listing, "#{name} is not in #{inspect(context.listing)}"
     context

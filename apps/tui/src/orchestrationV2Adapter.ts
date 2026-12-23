@@ -582,14 +582,21 @@ function itemPayload(
             : [],
       };
     }
-    case "user_input_request":
+    case "user_input_request": {
+      const request = projection.runtimeRequests.find(
+        (candidate) => candidate.id === item.requestId,
+      );
       return {
         requestId: item.requestId,
+        // How it ended tells an answer from a stopped or expired question; the item's
+        // own status may only be its run's.
+        ...(request ? { requestStatus: request.status } : {}),
         questions: item.questions.map((question) => ({
           ...question,
           multiSelect: question.multiSelect === true,
         })),
       };
+    }
     case "notification":
       // A delegated task's report names its worker: the row links to the worker's
       // thread and previews the result, as the subagent row does. Older ones, and

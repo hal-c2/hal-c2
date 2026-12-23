@@ -218,9 +218,9 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       """
       #{socat} -d0 TCP-LISTEN:#{proxy},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:#{@egress}/s &
       #{forwards}
-      i=0
-      until { #{checks}; } || [ $i -ge 300 ]; do
-        i=$((i + 1)); sleep 0.01
+      hal_c2_wait=0
+      until { #{checks}; } || [ $hal_c2_wait -ge 300 ]; do
+        hal_c2_wait=$((hal_c2_wait + 1)); sleep 0.01
       done
       exec "$@"
       """

@@ -471,6 +471,11 @@ step("{string} is shown", async (ctx: PluginWorld, id: string) => {
   if ((ctx.host?.state.get("userInput") as { pending?: boolean } | undefined)?.pending) {
     return expectQuestionShown(ctx as never, id);
   }
+  // A message for the user ("Could not load the cited response"): the status line cuts it.
+  if ((ctx.host?.state.get("status") as { text?: string } | undefined)?.text === id) {
+    expect(await snapshot(ctx)).toContain(id.slice(0, 24));
+    return;
+  }
   expect(await snapshot(ctx)).toContain(label(id));
 });
 

@@ -2,7 +2,7 @@
 
 Threads from the Node server's version 1 orchestrator reach the MC through
 [`HalC2.Import.PreviousInstall`](../../apps/server-ex/lib/hal_c2/import/previous_install.ex)
-(`mix hal_c2.import`, and the picker in the clients). The source database (`state.sqlite` or
+(`threads import`, the terminal picker) and `mix hal_c2.import`. The source database (`state.sqlite` or
 `statev2.sqlite`) is opened read-only, so whatever still runs on it is undisturbed. A thread that
 was logged only as version 1 events is folded by
 [`HalC2.Import.V1Thread`](../../apps/server-ex/lib/hal_c2/import/v1_thread.ex); the user guide

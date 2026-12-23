@@ -675,9 +675,8 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   step ~r/^the (?<name>GitHub|Azure) CLI takes longer than (?<seconds>\d+) seconds to answer when probed$/,
        %{args: [name, seconds]} = context do
     {kind, exe} = %{"GitHub" => {"github", "gh"}, "Azure" => {"azure-devops", "az"}}[name]
-    kinds = ~w(git jj github gitlab forgejo azure-devops)
-    limits = Map.new(kinds, &{&1, 60_000})
-    World.put_app_env(:source_control_probe_timeouts, %{limits | kind => 300})
+    limits = Map.new(~w(git jj gh glab fj tea az), &{&1, 60_000})
+    World.put_app_env(:source_control_probe_timeout, %{limits | exe => 300})
 
     context
     |> all_tools()
@@ -691,11 +690,12 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     item = Enum.find(context.discovery["sourceControlProviders"], &(&1["kind"] == kind))
     assert item["status"] == "missing"
     assert item["version"] == %{"_tag" => "None"}
-    assert item["detail"] == %{"_tag" => "Some", "value" => "#{exe} did not answer in time"}
+    assert %{"_tag" => "Some", "value" => detail} = item["detail"]
+    assert detail =~ ~r/#{exe} --version` timed out after 300 ms$/
     assert %{"status" => "unknown", "account" => %{"_tag" => "None"}} = item["auth"]
 
-    Application.delete_env(:hal_c2, :source_control_probe_timeouts)
-    assert SourceControl.probe_timeout(kind) == seconds * 1000
+    Application.delete_env(:hal_c2, :source_control_probe_timeout)
+    assert SourceControl.Probe.timeout(exe) == seconds * 1000
     context
   end
 
