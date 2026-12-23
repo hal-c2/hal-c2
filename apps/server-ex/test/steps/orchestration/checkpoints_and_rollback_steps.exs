@@ -2324,6 +2324,196 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- a rewind whose last step fails ------------------------------------------------------
+
+  step "the user has uncommitted work in the worktree of {string}",
+       %{args: [thread]} = context do
+    File.write!(Path.join(cwd(context, thread), "notes.txt"), "the user's notes\n")
+    context
+  end
+
+  step "the MC cannot store changes to {string}", %{args: [thread]} = context do
+    World.put_app_env(:effect_retry_ms, 1)
+    refuse_changes(context, thread)
+  end
+
+  step "the rewind ends with an error saying what was rewound and how to get the uncommitted work back",
+       context do
+    assert {:error, message, _} = context.reply
+    assert message =~ "Your files and the agent's conversation were rewound"
+    assert message =~ "could not be recorded: the disk is full"
+    assert message =~ "with your next message here, or when HAL-C2 restarts"
+    refute File.exists?(Path.join(cwd(context, context.run_title), "run-2.txt"))
+    assert_work_saved(context, message)
+  end
+
+  step "the thread still shows run {int}", %{args: [n]} = context do
+    assert runs_by_ordinal(World.state(context, context.run_title))[n]["status"] == "completed"
+    context
+  end
+
+  step "storage takes changes to {string} again and the user sends {string}",
+       %{args: [thread, text]} = context do
+    HalC2.Test.Machines.refuse_changes(nil)
+    Map.put(context, :next_run, World.finish_turn(context, thread, text))
+  end
+
+  step "run {int} is hidden and {string} continues after run {int}",
+       %{args: [hidden, text, last]} = context do
+    assert %{"status" => "completed", "ordinal" => ordinal} = context.next_run
+    assert ordinal == hidden + 1
+    runs = runs_by_ordinal(World.state(context, context.run_title))
+    assert runs[hidden]["status"] == "rolled_back"
+    assert runs[last]["status"] == "completed"
+    # The conversation the rewind cut before the first hidden run's turn.
+    start = List.last(World.codex_requests(context, "turn/start"))
+    assert start["threadId"] == "native-thread-1-before-native-turn-#{hidden}"
+    assert Enum.map_join(start["input"], "\n", &(&1["text"] || "")) == text
+    context
+  end
+
+  step "the agent was asked to rewind once", context do
+    assert rewind_requests(context) == ["thread/revert"]
+    context
+  end
+
+  step "the saved copy of the uncommitted work is removed", context do
+    assert rewind_undo_refs(context) == []
+    context
+  end
+
+  # The first try to record the rewind fails, and the MC stops before the next one, for
+  # which the effects worker's clock never comes round.
+  step "the MC stopped after rewinding {string} to run {int} but before recording it",
+       %{args: [thread, n]} = context do
+    File.write!(Path.join(cwd(context, thread), "notes.txt"), "the user's notes\n")
+    World.put_app_env(:effects_timer, {__MODULE__, :retry_waits, [self()]})
+    context = refuse_changes(context, thread)
+    context = Map.put(context, :rewound_in, cwd(context, thread))
+    asked = ask_to_rewind(context, thread, n)
+    assert_receive {:retry_waits, {:retry, _}}, 15_000
+    Mc.stop(context.mc)
+    Task.await(asked)
+    Application.delete_env(:hal_c2, :effects_timer)
+    HalC2.Test.Machines.refuse_changes(nil)
+    context
+  end
+
+  # Codex holds the rewind: it says so down a fifo (a receipt, not a poll).
+  step "the MC stopped while the agent was rewinding {string} to run {int}",
+       %{args: [thread, n]} = context do
+    dir = Mc.tmp_dir(context.mc, "revert-hold")
+    for fifo <- ~w(notify gate), do: {_, 0} = System.cmd("mkfifo", [Path.join(dir, fifo)])
+    ["env" | rest] = Application.get_env(:hal_c2, :codex_command)
+    World.put_app_env(:codex_command, ["env", "FAKE_CODEX_HOLD_REVERT=" <> dir | rest])
+    # The Codex running now knows nothing of the hold; the next one resumes the thread.
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    File.write!(Path.join(cwd(context, thread), "notes.txt"), "the user's notes\n")
+
+    cat = System.find_executable("cat")
+    args = [Path.join(dir, "notify")]
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: args])
+    context = Map.put(context, :rewound_in, cwd(context, thread))
+    asked = ask_to_rewind(context, thread, n)
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+    Mc.stop(context.mc)
+    Task.await(asked)
+    context
+  end
+
+  step "the user edited the files since", context do
+    File.write!(Path.join(context.rewound_in, "run-1.txt"), "a newer edit\n")
+    context
+  end
+
+  step "run {int} is hidden and the user's newer edits are untouched",
+       %{args: [n]} = context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.run_title))
+    runs = runs_by_ordinal(World.state(context, context.run_title))
+    assert runs[n]["status"] == "rolled_back"
+    assert runs[n - 1]["status"] == "completed"
+    assert_newer_edit(context)
+  end
+
+  step "the thread says it cannot tell whether the conversation was rewound and how to get the uncommitted work back",
+       context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.run_title))
+
+    assert [%{"title" => "Rewind not finished", "level" => "error", "message" => message}] =
+             for(
+               %{"type" => "system_notice"} = item <-
+                 World.entities(context, context.run_title, "turn-item"),
+               do: item
+             )
+
+    assert message =~ "HAL-C2 cannot tell whether the agent's conversation was rewound"
+    assert message =~ "The thread still shows the later turns"
+    Map.put(context, :notice, message)
+  end
+
+  step "the thread still shows run {int} and the user's newer edits are untouched",
+       %{args: [n]} = context do
+    assert runs_by_ordinal(World.state(context, context.run_title))[n]["status"] == "completed"
+    context = assert_newer_edit(context)
+    # Last, as following the notice puts the older files back.
+    assert_work_saved(context, context.notice)
+  end
+
+  @doc false
+  def retry_waits(test, _ms, message), do: send(test, {:retry_waits, message})
+
+  defp refuse_changes(context, thread) do
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Test.Machines.refuse_changes(nil) end)
+    HalC2.Test.Machines.refuse_changes(World.thread_id(context, thread))
+    context
+  end
+
+  # A rewind whose caller the MC's stop takes with it.
+  defp ask_to_rewind(context, thread, n) do
+    id = World.thread_id(context, thread)
+    scope = Checkpoint.scope_id(id)
+
+    command = %{
+      "type" => "checkpoint.rollback",
+      "threadId" => id,
+      "scopeId" => scope,
+      "checkpointId" => Checkpoint.checkpoint_id(scope, n),
+      "restoreFiles" => true
+    }
+
+    Task.async(fn ->
+      try do
+        HalC2.Orchestration.dispatch(command)
+      catch
+        :exit, _ -> :stopped
+      end
+    end)
+  end
+
+  defp assert_newer_edit(context) do
+    cwd = cwd(context, context.run_title)
+    assert File.read!(Path.join(cwd, "run-1.txt")) == "a newer edit\n"
+    context
+  end
+
+  # Runs the command `message` gives, which brings the uncommitted work back.
+  defp assert_work_saved(context, message) do
+    cwd = cwd(context, context.run_title)
+    assert [ref] = rewind_undo_refs(context)
+    assert message =~ "`git restore --source=#{ref} -- .` in #{cwd}"
+    refute File.exists?(Path.join(cwd, "notes.txt"))
+    git(cwd, ["restore", "--source=#{ref}", "--", "."])
+    assert File.read!(Path.join(cwd, "notes.txt")) == "the user's notes\n"
+    context
+  end
+
+  defp rewind_undo_refs(context) do
+    context
+    |> cwd(context.run_title)
+    |> git(["for-each-ref", "--format=%(refname)", "refs/hal-c2/orchestration-v2/rewind-undo"])
+    |> String.split("\n", trim: true)
+  end
+
   # --- index lock on restore -----------------------------------------------------------
 
   step "another git process holds the index lock of the workspace", context do

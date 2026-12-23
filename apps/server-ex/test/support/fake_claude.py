@@ -196,6 +196,10 @@ def answer_mcp_servers(msg):
 # FAKE_CLAUDE_ORPHANED names a background task the previous process left running. A
 # resumed process queues its first message behind a turn of its own that reports the
 # task stopped: its result has origin task-notification and echoes no message's uuid.
+# With FAKE_CLAUDE_ORPHANED_SILENT that turn runs no model request, as Claude Code
+# 2.1.355's does: its empty result (num_turns 0) comes before the message is even
+# queued. The message's own turn then answers once the test opens the gate file
+# "orphan-reported" in FAKE_CLAUDE_GATE.
 orphaned = os.environ.get("FAKE_CLAUDE_ORPHANED") if "--resume" in sys.argv else None
 resume_at = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--resume-session-at=")), None)
 # A subagent's messages are in a transcript of their own: Claude Code cannot resume the
@@ -536,17 +540,29 @@ for line in sys.stdin:
     # Claude Code says when it starts and finishes a prompt it was given a uuid for.
     lifecycle = lambda state: msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": state})
     if orphaned:
-        lifecycle("queued")
+        silent = os.environ.get("FAKE_CLAUDE_ORPHANED_SILENT")
+        report = "" if silent else "The survey stopped"
+        if not silent:
+            lifecycle("queued")
         send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": orphaned, "status": "stopped",
               "summary": "Orphaned by a previous Claude Code process exit"})
         send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
-        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}o", "role": "assistant", "content": [{"type": "text", "text": "The survey stopped"}]}})
-        send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "The survey stopped",
+        if not silent:
+            send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}o", "role": "assistant", "content": [{"type": "text", "text": report}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0 if silent else 1, "result": report,
               "origin": {"kind": "task-notification"}, "session_id": session})
+        if silent:
+            lifecycle("queued")
         # Then Claude starts the prompt it queued, unless it never runs one for it: the
         # user's message says so, not the history handed over before it.
         if "never start a turn" not in text.rsplit("</conversation_history>\n\n", 1)[-1]:
             lifecycle("started")
+        if silent:
+            gate = os.path.join(os.environ["FAKE_CLAUDE_GATE"], "orphan-reported")
+            for _ in range(3000):  # bounded: 30 s at most
+                if os.path.exists(gate):
+                    break
+                time.sleep(0.01)
         orphaned = None
     send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
     # The project's UserPromptSubmit hooks (.claude/settings.json) run on the prompt; one
@@ -562,8 +578,10 @@ for line in sys.stdin:
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         continue
     record("user", text)
-    # What the fake does is the user's message, not the history handed over before it.
+    # What the fake does is the user's message, not the history handed over before it,
+    # nor the note about background work that ended with an earlier process.
     full, text = text, text.rsplit("</conversation_history>\n\n", 1)[-1]
+    text = text.rsplit("</server_restart>\n\n", 1)[-1]
     # Claude runs a command only from the last block of a message in blocks: a command
     # in an earlier block, or ahead of an image, is words. The fake's other triggers
     # read the whole message.

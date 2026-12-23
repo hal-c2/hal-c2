@@ -550,6 +550,29 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  # An archive is whole or damaged, so what an import from an install would leave out or
+  # keep without its time stops this one.
+  test "a version 1 archive with an event that cannot be read is not imported", %{root: root} do
+    damage = fn change ->
+      Map.update!(
+        legacy(root),
+        "events",
+        &List.update_at(&1, 1, fn e -> Map.merge(e, change) end)
+      )
+    end
+
+    for {change, reason} <- [
+          {%{"payloadJson" => "[]"}, "its payload is not an object"},
+          {%{"occurredAt" => "not a time"}, "its time cannot be read"}
+        ] do
+      assert ThreadArchive.import_archive(damage.(change), project: "shop") ==
+               {:error,
+                "The import of Legacy failed: th-legacy, event 2 (message.updated): #{reason}. Nothing was imported."}
+
+      assert ThreadArchive.local_thread("th-legacy") == nil
+    end
+  end
+
   test "a thread from an earlier install reaches the store in one write", %{root: root} do
     # Room for five changes: its four entities fit in one write. An import that stored
     # its events (five changes) and then took its provider thread's session in a write

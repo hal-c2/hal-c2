@@ -143,9 +143,37 @@ defmodule HalC2.CodexTurnEndPropTest do
   property "a turn that compacts itself settles once and gets its context back after",
     numtests: HalC2.Prop.numtests(25),
     max_size: 12 do
-    forall cmds <-
-             commands(__MODULE__, %{initial_state() | log: [:start]} |> Map.put(:focus, :compact)) do
+    forall cmds <- commands(__MODULE__, compacting()) do
       run(cmds)
+    end
+  end
+
+  # The sequence the property above seldom reaches, run every time: Codex refuses the
+  # context back after a compaction between turns, and the next turn's start gives it
+  # back, once.
+  test "context refused after a compaction between turns goes back before the next turn" do
+    cmds =
+      [
+        refuse_inject: [],
+        end_turn: [:completed],
+        compact_idle: [],
+        next_turn: [1],
+        end_turn: [:completed],
+        next_turn: [2]
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {{name, args}, n} ->
+        {:set, {:var, n}, {:call, __MODULE__, name, args}}
+      end)
+
+    cmds = [{:init, compacting()} | cmds]
+
+    try do
+      start()
+      {history, state, result} = run_commands(__MODULE__, cmds)
+      assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    after
+      HalC2.Prop.stop_services()
     end
   end
 
@@ -332,6 +360,9 @@ defmodule HalC2.CodexTurnEndPropTest do
       log: nil,
       refusing: false
     }
+
+  # The state a compaction case starts from: the order of turns and context is compared.
+  defp compacting, do: Map.put(%{initial_state() | log: [:start]}, :focus, :compact)
 
   # Every call has the same arguments, so each request after an ambiguity is of its
   # group until the calls run out.
@@ -722,8 +753,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(state, _result, {:call, _, :compact, []}),
     do: %{state | compactions: state.compactions ++ ["completed"], compacted: true}
 
-  # Between turns, what a compaction dropped goes back at once.
-  def next_state(state, _result, {:call, _, :compact_idle, []}), do: restored(state)
+  # Between turns, what a compaction dropped goes back at once, or, refused, stays due.
+  def next_state(state, _result, {:call, _, :compact_idle, []}),
+    do: restored(%{state | compacted: true})
 
   # Codex acknowledges the stop and goes on past its deadline: the run and its provider
   # turn read stopped, the turn left over.
@@ -953,8 +985,14 @@ defmodule HalC2.CodexTurnEndPropTest do
       (expected.pt == nil or seen.pt == expected.pt) and
       (name != :recover or seen.on_time) and
       (name != :next_turn or seen.restarted == (state.upgraded or state.phase == :ended)) and
-      stopped_by?(state, call, seen)
+      stopped_by?(state, call, seen) and died?(state, call, seen)
   end
+
+  # A run whose app-server died says how it ended.
+  defp died?(%{phase: :running}, {:call, _, :end_turn, [:stream]}, seen),
+    do: String.starts_with?(seen.failure || "", "Codex was terminated by SIGKILL. ")
+
+  defp died?(_state, _call, _seen), do: true
 
   # A turn Codex reports interrupted reads as stopped by the hook that stopped it.
   defp stopped_by?(%{phase: :running} = state, {:call, _, :end_turn, [:interrupted]}, seen),
@@ -1566,6 +1604,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     %{
       run: run["status"],
+      failure: run["failure"],
       stopped_by: turn_items["turn-item:run:#{run["id"]}:signal:interrupt-result"]["message"],
       earlier: earlier,
       subs: Enum.map(subagents, & &1["status"]),

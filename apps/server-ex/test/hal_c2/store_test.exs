@@ -31,8 +31,10 @@ defmodule HalC2.StoreTest do
     :ok = stop_supervised(Store)
     assert_receive {:DOWN, ^checkpointer, :process, _, _}, 5_000
 
-    for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
-      File.chmod!(file, 0o644)
+    # A connection closed late (one a reader left to its garbage collection) can still
+    # take the WAL and SHM away here.
+    for file <- [path, path <> "-wal", path <> "-shm"] do
+      assert File.chmod(file, 0o644) in [:ok, {:error, :enoent}]
     end
 
     start_supervised!({Store, path: path})

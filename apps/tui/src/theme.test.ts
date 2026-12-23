@@ -61,6 +61,24 @@ describe("resolveThreadStatus", () => {
     );
   });
 
+  it.each([
+    ["preparing", "Setting up"],
+    ["queued", "Queued"],
+    ["starting", "Starting"],
+  ] as const)("Given a session still %s, then it reads %s", (startingAs, label) => {
+    const status = resolveThreadStatus(
+      tshell({ session: { status: "starting" } as never, startingAs }),
+    );
+    expect(status.label).toBe(label);
+  });
+
+  it("Given a run stopped by a usage limit, then it reads Limited and still ranks as failed", () => {
+    const failed = { session: { status: "error" } as never };
+    const limited = resolveThreadStatus(tshell({ ...failed, lastErrorClass: "usage_limit" }));
+    expect([limited.label, limited.key]).toEqual(["Limited", "error"]);
+    expect(resolveThreadStatus(tshell(failed)).label).toBe("Failed");
+  });
+
   it("Given no session, then it falls back to idle", () => {
     expect(resolveThreadStatus(tshell({ session: null })).key).toBe("idle");
   });

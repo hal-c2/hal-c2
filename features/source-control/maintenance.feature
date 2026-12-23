@@ -199,6 +199,87 @@ Feature: Repository maintenance
       When the user opens its pull request
       Then the run is published with the pull request's address
 
+    @mc
+    Scenario: A changed file keeps the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has an uncommitted change to "package.json"
+      When the user opens its pull request
+      Then the run waits again, told "The worktree has uncommitted changes (package.json)."
+      And nothing was pushed
+
+    @mc
+    Scenario: A changed submodule keeps the pull request waiting even when git is set to ignore it
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a changed submodule "dep" that git is set to ignore
+      When the user opens its pull request
+      Then the run waits again, told "The worktree has uncommitted changes (dep)."
+      And nothing was pushed
+
+    @mc
+    Scenario: A merge waiting on its commit keeps the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And a merge with no changes against HEAD waits in its worktree
+      When the user opens its pull request
+      Then the run waits again, told "A merge in the worktree waits on its commit."
+      And nothing was pushed
+
+    @mc
+    Scenario: A waiting merge is what is said, naming only some of the files
+      Given a maintenance run on "acme/api" waiting with a commit
+      And a merge with no changes against HEAD waits in its worktree
+      And its worktree has 7 untracked files
+      When the user opens its pull request
+      Then the run waits again, told "A merge in the worktree waits on its commit (note-1.txt, note-2.txt, note-3.txt, note-4.txt, note-5.txt and 2 more)."
+      And nothing was pushed
+
+    @mc
+    Scenario: A pull request is not opened when git cannot say what is uncommitted
+      Given a maintenance run on "acme/api" waiting with a commit
+      And git cannot read its worktree's index
+      When the user opens its pull request
+      Then the run waits again, told "git status failed"
+      And nothing was pushed
+
+    @mc
+    Scenario: A folder git may not read keeps the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a folder "private" that git may not read
+      When the user opens its pull request
+      Then the run waits again, told "git could not read the whole worktree"
+      And nothing was pushed
+
+    @mc
+    Scenario: A file git ignores does not keep the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a file git ignores
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
+    @mc
+    Scenario: The pull request opens once the work is committed
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has an uncommitted change to "package.json"
+      And the user opens its pull request
+      And its agent commits what is uncommitted
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
+    @mc
+    Scenario: An agent that reports over uncommitted work commits and reports again
+      Given "maintenance" publishes "automatic"
+      And a maintenance run on "acme/api"
+      And its agent committed "chore(deps): bump lodash to 4.17.21" on its branch
+      And its worktree has an uncommitted change to "package.json"
+      When its agent reports the commit, a deferred major bump and a passing gate
+      Then the maintenance agent is told to commit and report again
+      And nothing was pushed
+      When its agent commits what is uncommitted
+      And its agent reports the commit, a deferred major bump and a passing gate
+      Then the run is published with the pull request's address
+      And the maintenance agent is told the pull request is open
+
   Rule: The user can stop, dismiss and rerun
 
     @mc @desktop @backlog-desktop

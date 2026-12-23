@@ -35,14 +35,14 @@ Feature: Searching project files
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
 
   # Upstream #36588: find files in newline-named nested worktrees.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Exact paths reach nested worktrees with newlines in their names
     Given an ignored nested worktree has a newline in its directory name
     When the user looks up a file by its exact project path
     Then the file can be attached or opened from a thread link
 
   # Upstream #24578: workspace search finds symbolic links by their own names.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Workspace search finds symbolic links by their own names
     Given the project has file and directory aliases matching "link" and an ignored alias
     When the user searches for "link" in Files or with @
@@ -70,9 +70,7 @@ Feature: Searching project files
       Then "src/cart.ts" is returned
 
     # Legacy: apps/server/src/workspace/WorkspaceEntries.test.ts (supports typo-resistant file search through fff)
-    # The MC has no typo matching yet: its matcher takes the letters in order, so "compoesr"
-    # misses "Composer".
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: A name typed with two letters swapped still finds the file
       Given "shop" holds "src/Composer.tsx"
       When a client searches "shop" for files named "compoesr"
@@ -182,14 +180,22 @@ Feature: Searching project files
       Then the matches include "src/foo{bar}.ts"
 
     # Upstream #35673: workspace search only honored .gitignore, exposing untracked files ignored via .git/info/exclude or global excludes and letting them crowd out visible pages.
-    @backlog @mc
+    @mc
     Scenario: Workspace file listing and search honor local and global git ignore rules
       Given a repository ignores untracked files through ".git/info/exclude", "core.excludesFile", or the global git ignore file
       When a client lists files, searches filenames, or searches file contents
       Then those ignored untracked files are excluded and do not crowd out visible results when paging
 
+    # Whoever opens an ignored folder as a project wants its files: a folder of a home
+    # folder kept in git with "*" in its .gitignore, say.
+    @mc
+    Scenario: A project in a folder its repository ignores still lists and searches its files
+      Given a repository ignores the folder of a project in it, which has tracked and untracked files and a "node_modules"
+      When a client lists files, searches filenames, or searches file contents
+      Then the project's tracked and untracked files are all found, and none in "node_modules"
+
     # Upstream #35672: on POSIX hosts, workspace search rewrote literal backslashes in filenames to forward slashes, making such files unopenable.
-    @backlog @mc
+    @mc
     Scenario: Workspace file listing and search preserve literal backslashes in POSIX filenames
       Given a repository on Linux or macOS contains a file or directory whose name includes a literal backslash
       When a client lists files, searches filenames, or searches file contents

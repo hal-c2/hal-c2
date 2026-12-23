@@ -3,11 +3,24 @@
 // height. Pure; the desktop's AgentsModel is the reference for the words.
 import { PROVIDER_DISPLAY_NAMES, type ProviderDriverKind } from "@hal-c2/contracts";
 
+import {
+  AGENT_STATES,
+  type AgentStateKey,
+  subagentStateKey,
+  subagentStateWord,
+} from "../agentStates.ts";
 import { clip, padClip } from "../format.ts";
 import type { TuiSubagent } from "../orchestrationV2Adapter.ts";
 
 /** What a worker is doing, as the panel colours it. */
-export type AgentState = "blocked" | "working" | "idle" | "completed" | "failed" | "stopped";
+export type AgentState =
+  | "blocked"
+  | "working"
+  | "queued"
+  | "idle"
+  | "completed"
+  | "failed"
+  | "stopped";
 
 /** A worker's thread waits on the user: an approval, or an answer to a question. */
 export interface AgentBlock {
@@ -42,7 +55,7 @@ export interface TuiAgentRow {
 }
 
 export interface TuiAgentsState {
-  /** "1 blocked · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
+  /** "1 needs approval · 2 working · 3 done" ("!1 ●2 ✓3" when narrow), or "" with no workers. */
   readonly summary: string;
   readonly rows: ReadonlyArray<TuiAgentRow>;
   /** Every worker's id in the panel's order, the window's and the rest. */
@@ -70,6 +83,7 @@ const PLACEHOLDER = /^Child task ended with status\b/i;
 const GLYPHS: Record<AgentState, string> = {
   blocked: "!",
   working: "●",
+  queued: "◌",
   idle: "○",
   completed: "✓",
   failed: "✗",
@@ -138,7 +152,8 @@ export function agentTitle(agent: Pick<TuiSubagent, "title" | "prompt">): string
 
 function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentState {
   if (LIVE.has(agent.status)) {
-    return block && (block.approval || block.question) ? "blocked" : "working";
+    if (block && (block.approval || block.question)) return "blocked";
+    return agent.status === "pending" ? "queued" : "working";
   }
   switch (agent.status) {
     case "idle":
@@ -154,25 +169,20 @@ function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentSta
 
 /** The title line before the summary ("Agents · "), as AgentsPanel draws it. */
 const SUMMARY_LEAD = "Agents · ";
-const SUMMARY_WORDS: Record<AgentState, string> = {
-  blocked: "blocked",
-  working: "working",
-  idle: "idle",
-  completed: "done",
-  failed: "failed",
-  stopped: "stopped",
-};
-
-const STATE_LABELS: Record<Exclude<AgentState, "blocked">, string> = {
-  working: "Working",
-  idle: "Idle · resumable",
-  completed: "Completed",
-  failed: "Failed",
-  stopped: "Stopped",
-};
+/** The map's state for a row: a blocked worker waits on an approval or an answer. */
+const stateKey = (state: AgentState, block: AgentBlock | undefined): AgentStateKey =>
+  state === "blocked"
+    ? subagentStateKey("waiting", block?.approval ? null : "question")
+    : state === "completed"
+      ? "done"
+      : state;
 
 const stateLabel = (state: AgentState, block: AgentBlock | undefined) =>
-  state === "blocked" ? (block?.approval ? "Needs approval" : "Needs answer") : STATE_LABELS[state];
+  subagentStateWord(stateKey(state, block));
+
+/** Still to end: it waits on the user, has yet to start, or works. */
+const isLive = (state: AgentState) =>
+  state === "blocked" || state === "working" || state === "queued";
 
 /** Its latest word: a live worker's progress, an ended one's answer, never the MC's placeholder. */
 function activity(agent: TuiSubagent, live: boolean): string {
@@ -193,7 +203,13 @@ const ended = (agent: TuiSubagent) => ms(agent.completedAt ?? agent.updatedAt);
  * then idle, then what ended (latest first).
  */
 function rank(state: AgentState): number {
-  return state === "blocked" ? 0 : state === "working" ? 1 : state === "idle" ? 2 : 3;
+  return state === "blocked"
+    ? 0
+    : state === "working" || state === "queued"
+      ? 1
+      : state === "idle"
+        ? 2
+        : 3;
 }
 
 export function buildTuiAgentsState(input: {
@@ -256,7 +272,7 @@ export function buildTuiAgentsState(input: {
   const below = hiddenBelow > 0 && spare > 0 ? hiddenBelow : 0;
 
   const rows = shown.map(({ agent, block, state }, offset): TuiAgentRow => {
-    const live = state === "blocked" || state === "working";
+    const live = isLive(state);
     const startedAt = ms(agent.startedAt);
     const until = live ? input.nowMs : ended(agent);
     const elapsed =
@@ -291,10 +307,20 @@ export function buildTuiAgentsState(input: {
 
   const count = (state: AgentState) => ordered.filter((entry) => entry.state === state).length;
   // Blocked first: it is what the user has to act on.
-  const counts = (["blocked", "working", "idle", "completed", "failed", "stopped"] as const)
+  const counts = (
+    ["blocked", "working", "queued", "idle", "completed", "failed", "stopped"] as const
+  )
     .map((state) => [state, count(state)] as const)
     .filter(([, n]) => n > 0);
-  const words = counts.map(([state, n]) => `${n} ${SUMMARY_WORDS[state]}`).join(" · ");
+  // In words, approvals and answers are counted apart, as each worker's row says them.
+  const keys = ordered.map(({ state, block }) => stateKey(state, block));
+  const words = (
+    ["approval", "input", "working", "queued", "idle", "done", "failed", "stopped"] as const
+  )
+    .map((key) => [key, keys.filter((each) => each === key).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([key, n]) => `${n} ${AGENT_STATES[key].word.toLowerCase()}`)
+    .join(" · ");
   // A narrow panel counts by glyph, as the rows show them: "!1 ●2 ✓3".
   const summary =
     Bun.stringWidth(`${SUMMARY_LEAD}${words}`) <= inner
@@ -309,7 +335,7 @@ export function buildTuiAgentsState(input: {
     above,
     below,
     selectedIndex,
-    live: ordered.some(({ state }) => state === "working" || state === "blocked"),
+    live: ordered.some(({ state }) => isLive(state)),
     blocked: count("blocked"),
     compact,
   };

@@ -53,6 +53,7 @@ Dialog {
             id: field
 
             objectName: "addProjectPath"
+            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("/home/you/code/project")
             // Material's hint colour is too faint to read on the theme's fields.

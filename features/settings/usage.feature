@@ -93,7 +93,7 @@ Feature: Usage and limits
 
     # Upstream #22558: a Codex session resumed in a new process starts its counters again;
     # its first request was dropped as inconsistent and its cost lost.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: A Codex session resumed in a new process counts its first request
       Given a Codex session was resumed later in a new Codex process
       When a client asks for the usage summary
@@ -102,7 +102,7 @@ Feature: Usage and limits
 
     # Upstream #22558: after a context compaction Codex records the new context size with no
     # input or output; that is not a request and not a malformed record.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: A Codex compaction is not counted as a request or a bad record
       Given a Codex session compacted its context
       When a client asks for the usage summary
@@ -154,7 +154,7 @@ Feature: Usage and limits
       And a folder both instances share is counted once
 
     # Upstream #29366: Codex rollout entries whose cumulative counters rewound to an earlier snapshot were dropped as negative deltas and left a permanent missing-usage warning.
-    @backlog @mc
+    @mc
     Scenario: Codex usage bills a request whose cumulative counters rewind to an earlier snapshot
       Given a Codex rollout records a request whose cumulative token total is lower than the previous snapshot and differs from its last-turn total
       When the MC summarises usage from session history
@@ -323,7 +323,7 @@ Feature: Usage and limits
       Then the user is asked to select an environment to see and change its model prices
 
     # Upstream #21055: model prices fall back to GitHub's API.
-    @backlog @mc
+    @mc
     Scenario: Prices are fetched another way when the usual address cannot be reached
       Given the address the MC fetches model prices from cannot be reached
       When the user refreshes usage prices
@@ -332,7 +332,7 @@ Feature: Usage and limits
 
     # Upstream #24834: Antigravity's Gemini 4 Argon usage was "Unpriced": a price source listing
     # the model under several providers, only some with a fast tier, was read as a conflict.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A model listed with and without a fast tier still has a price
       Given the price list has "gemini-4-argon" twice at one base rate, once with a fast tier
       When the MC reads usage of "gemini-4-argon"
@@ -512,7 +512,7 @@ Feature: Usage and limits
       Then each day lists its tokens and estimated cost
 
     # One line per provider, each measured from zero, as the web's UsageProviderChart. Drawing
-    # them and following the pointer are UsageChart.qml's own (tst_UsagePage.qml).
+    # them and following the pointer are UsageChart.qml's own.
     @desktop
     Scenario: The usage chart draws each provider and reads out a day on hover
       Given Codex and Claude both have usage in the past 7 days
@@ -548,9 +548,10 @@ Feature: Usage and limits
         | 24-hour | 00:00    |
         | 12-hour | 12 AM    |
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: Each model shows its share of the cost
-      Given the user views cost for the past 7 days
+      Given Codex and Claude both have usage in the past 7 days
+      When the user views cost for the past 7 days
       Then each model shows what percentage of the total cost it makes up
 
     # Legacy: packages/shared/src/usageFormat.ts (formatTokens, formatPercent, formatDayShort)
@@ -709,6 +710,21 @@ Feature: Usage and limits
       When the user views limits
       Then the Codex limit says to sign in with "codex login"
       And it does not say "Could not read limits."
+
+    @desktop
+    Scenario: Without limits to show the page says what will show there, and when
+      Given no provider reports limits
+      When the user views limits
+      Then the usage page says "Limits show here once a provider reports them."
+
+    # Limits are what is left now, so a window would change nothing there.
+    @desktop
+    Scenario: Limits offer no window to pick
+      Given the user views cost for the past 30 days
+      When the user views limits
+      Then the usage page offers no window
+      When the user views cost for the past 30 days
+      Then the usage page offers the past 30 days, chosen
 
     @shared @backlog-mobile
     Scenario: Without limits to show the page says so

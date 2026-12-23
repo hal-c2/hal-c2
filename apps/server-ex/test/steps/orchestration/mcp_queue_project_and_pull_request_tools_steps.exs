@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
+  alias HalC2.Test.CloneGate
   alias HalC2.Test.Mc.World
 
   @long String.duplicate("x", 20_000)
@@ -458,42 +459,9 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
-  # Stored projects, written as data: registering 120 real checkouts would
-  # only slow the paging scenarios down.
-  step "this MC has 120 projects that are not deleted", context do
-    existing =
-      Enum.count(
-        HalC2.Shell.rows(),
-        fn {{mc, _}, {kind, row}} -> mc == node() and kind == "project" and !row["deletedAt"] end
-      )
-
-    at = World.iso_from_now(0)
-    root = World.project(context, "demo").root
-
-    ids =
-      for n <- Enum.to_list(1..max(120 - existing, 0)//1) do
-        id = "paged-#{n}"
-
-        project = %{
-          "id" => id,
-          "title" => id,
-          "workspaceRoot" => root,
-          "scripts" => [],
-          "createdAt" => at,
-          "updatedAt" => at,
-          "deletedAt" => nil
-        }
-
-        {:ok, _} =
-          HalC2.Streams.commit(id, :project, [{"project", id, HalC2.Patch.diff(nil, project)}])
-
-        :ok = HalC2.Streams.flush_shell(id)
-        id
-      end
-
-    if ids != [], do: World.await_row(List.last(ids), & &1)
-    context
-  end
+  step("this MC has 120 projects that are not deleted", context,
+    do: hundred_twenty_projects(context)
+  )
 
   step(
     "the agent of {string} lists the projects without a limit",
@@ -511,6 +479,74 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
              context.mcp_result
 
     assert length(projects) == count
+    context
+  end
+
+  # Upstream #30976: each list holds more than its largest page, so a page cut to anything
+  # but that maximum would show.
+  step "an agent calls {string}, {string}, or {string} with a limit above its maximum",
+       %{args: [projects, queue, previews]} = context do
+    HalC2.Test.Mc.ensure(HalC2.Preview)
+    context = hundred_twenty_projects(context)
+
+    for n <- 1..101 do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(
+          World.message_command(context, "t2", "later #{n}", %{
+            "dispatchMode" => %{"type" => "queue_after_active"}
+          })
+        )
+    end
+
+    for _ <- 1..51,
+        do: {:ok, _} = HalC2.Preview.open(%{"threadId" => World.thread_id(context, "caller")})
+
+    limit = %{"limit" => 5_000}
+
+    Map.put(context, :pages, %{
+      "projects" => World.mcp_tool(context, "caller", projects, limit),
+      "items" =>
+        World.mcp_tool(
+          context,
+          "caller",
+          queue,
+          Map.put(limit, "threadId", World.thread_id(context, "t2"))
+        ),
+      "sessions" => World.mcp_tool(context, "caller", previews, limit)
+    })
+  end
+
+  step "the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation",
+       context do
+    for {field, most} <- [{"projects", 100}, {"items", 100}, {"sessions", 50}] do
+      assert {:ok, %{^field => page, "nextCursor" => ^most}} = context.pages[field]
+      assert length(page) == most
+    end
+
+    context
+  end
+
+  step "an agent updates the project's default model with null options", context do
+    tool(context, "caller", "hal_c2_project_update", %{
+      "projectId" => World.project(context, "demo").id,
+      "defaultModelSelection" => %{
+        "instanceId" => "codex",
+        "model" => "gpt-5.4",
+        "options" => nil
+      }
+    })
+  end
+
+  step "the update succeeds as if the options were omitted", context do
+    assert {:ok, _project} = context.mcp_result
+    id = World.project(context, "demo").id
+    selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
+    row = World.await_row(id, &(&1["defaultModelSelection"] != nil))
+    assert row["defaultModelSelection"] == selection
+
+    assert StreamState.get(HalC2.Streams.state(id), "project")[id]["defaultModelSelection"] ==
+             selection
+
     context
   end
 
@@ -669,6 +705,50 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  # A client's clone, started after the agent's and given up on, is the receipt that its
+  # two minutes (here a fraction of a second) have passed while the agent's still runs.
+  step "the agent of {string} clones a repository that takes five minutes to transfer",
+       %{args: [caller]} = context do
+    ExUnit.Callbacks.on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+    context = Map.put(context, :gate_port, CloneGate.listen())
+    World.put_app_env(:clone_timeout, 300)
+
+    slow = gated_clone(context, "slow")
+
+    clone =
+      Task.async(fn -> World.mcp_tool(context, caller, "hal_c2_project_clone", slow) end)
+
+    gate = CloneGate.await("slow")
+
+    assert {:error, %{"detail" => detail}} =
+             HalC2.SourceControl.clone(gated_clone(context, "client"))
+
+    assert detail =~ "timed out"
+    Map.merge(context, %{cloner: caller, clone: slow["destinationPath"], cloning: {clone, gate}})
+  end
+
+  step "the clone keeps running until git finishes", context do
+    {clone, gate} = context.cloning
+    assert Task.yield(clone, 0) == nil
+    CloneGate.release(gate, "ok")
+    assert {:ok, %{"cwd" => cwd}} = Task.await(clone, 30_000)
+    assert cwd == context.clone
+    assert File.read!(Path.join(cwd, "README.md")) == "slow\n"
+    context
+  end
+
+  step "a clone that does time out fails saying it timed out", context do
+    World.put_app_env(:agent_clone_timeout, 300)
+    stuck = gated_clone(context, "stuck")
+
+    assert {:error, "orchestration_error", message} =
+             World.mcp_tool(context, context.cloner, "hal_c2_project_clone", stuck)
+
+    assert message =~ "timed out"
+    refute File.exists?(stuck["destinationPath"])
+    context
+  end
+
   # --- worktrees -------------------------------------------------------------------
 
   step("the agent of {string} asks for its worktree status", %{args: [caller]} = context,
@@ -798,6 +878,44 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     assert StreamState.get(state, "message")[queued["userMessageId"]]["text"] ==
              "carry on in the worktree"
 
+    context
+  end
+
+  # The agent ends its turn after the handoff, as its tool tells it to; the fake one does
+  # so once it is steered.
+  step "the continuation starts in the worktree", context do
+    assert {:ok, %{"worktreePath" => path}} = context.mcp_result
+    [before, _continuation] = World.runs(context, "caller") |> Enum.sort_by(& &1["ordinal"])
+    assert before["status"] == "running"
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        World.message_command(context, "caller", "end the turn", %{
+          "dispatchMode" => %{"type" => "steer_active", "targetRunId" => before["id"]}
+        })
+      )
+
+    World.await_thread(context, "caller", fn state ->
+      run = Enum.max_by(StreamState.list(state, "run"), & &1["ordinal"])
+      run["id"] != before["id"] and run["status"] == "completed"
+    end)
+
+    assert %{"cwd" => ^path} =
+             context
+             |> World.codex_requests("turn/start")
+             |> Enum.find(&match?([%{"text" => "carry on in the worktree"} | _], &1["input"]))
+
+    Map.put(context, :run_before, before["id"])
+  end
+
+  step "the thread does not show the run before the handoff as interrupted", context do
+    state = World.state(context, "caller")
+    assert StreamState.get(state, "run")[context.run_before]["status"] == "completed"
+
+    # Neither the run's own entries nor a notice in the thread say it was cut off.
+    items = StreamState.list(state, "turn-item")
+    assert Enum.any?(items, &(&1["runId"] == context.run_before))
+    assert for(i <- items, i["status"] in ~w(interrupted cancelled failed), do: i) == []
     context
   end
 
@@ -1041,6 +1159,111 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  step ~r/^the agent of "(?<caller>[^"]+)" (?<calls>links pull request 12|unlinks pull request 12|lists the linked pull requests|watches pull request 12) for thread "(?<id>[^"]+)"$/,
+       %{args: [caller, calls, id]} = context do
+    url = pull_request(12)["url"]
+
+    {name, args} =
+      case calls do
+        "links pull request 12" -> {"link_pull_request", %{"url" => url}}
+        "unlinks pull request 12" -> {"unlink_pull_request", %{"url" => url}}
+        "lists the linked pull requests" -> {"list_thread_pull_requests", %{}}
+        "watches pull request 12" -> {"subscribe_pull_request", %{"url" => url}}
+      end
+
+    context = tool(context, caller, name, Map.put(args, "threadId", id))
+    # The call reached neither the thread it named nor the caller's own.
+    assert links(context, caller) == []
+    context
+  end
+
+  step "{string} already links pull request {int}", %{args: [thread, number]} = context do
+    World.patch_thread(context, thread, %{"pullRequests" => [link(number, %{})]})
+  end
+
+  step "the agent of {string} links pull requests 12, 13 and 14 and one address that is not a pull request in one call",
+       %{args: [caller]} = context do
+    urls =
+      for(n <- 12..14, do: pull_request(n)["url"]) ++ ["https://github.com/acme/demo/issues/9"]
+
+    tool(context, caller, "link_pull_requests", %{"urls" => urls})
+  end
+
+  step "13 and 14 are reported as linked, 12 as already linked and the address as invalid",
+       context do
+    repository = %{"host" => "github.com", "repository" => "acme/demo"}
+
+    assert context.mcp_result ==
+             {:ok,
+              %{
+                "linked" => [Map.merge(repository, %{"numbers" => [13, 14], "count" => 2})],
+                "linkedCount" => 2,
+                "alreadyLinked" => [Map.merge(repository, %{"numbers" => [12], "count" => 1})],
+                "invalidUrls" => ["https://github.com/acme/demo/issues/9"]
+              }}
+
+    assert [{12, "manual"}, {13, "agent"}, {14, "agent"}] =
+             for(link <- links(context, "caller"), do: {link["number"], link["source"]})
+
+    context
+  end
+
+  step "{string} links merged pull request 10, closed pull request 11, open pull request 12 and pull request 13 that has never been synced",
+       %{args: [thread]} = context do
+    read = fn number, state ->
+      link(number, %{"snapshot" => %{snapshot("b#{number}", "main") | "state" => state}})
+    end
+
+    World.patch_thread(context, thread, %{
+      "pullRequests" => [
+        read.(10, "merged"),
+        read.(11, "closed"),
+        read.(12, "open"),
+        link(13, %{})
+      ]
+    })
+  end
+
+  step(
+    "the agent of {string} unlinks its pull requests that are merged or closed",
+    %{args: [caller]} = context,
+    do: tool(context, caller, "unlink_pull_requests", %{"states" => ["merged", "closed"]})
+  )
+
+  step "10 and 11 are unlinked and 12 and 13 stay linked", context do
+    assert [12, 13] = for(link <- links(context, "caller"), do: link["number"])
+    context
+  end
+
+  step "the answer groups the unlinked pull requests by repository and state with their count",
+       context do
+    assert {:ok, %{"unlinked" => groups, "unlinkedCount" => 2, "remaining" => 2}} =
+             context.mcp_result
+
+    repository = %{"host" => "github.com", "repository" => "acme/demo"}
+
+    assert Enum.sort_by(groups, & &1["numbers"]) == [
+             Map.merge(repository, %{"state" => "merged", "numbers" => [10], "count" => 1}),
+             Map.merge(repository, %{"state" => "closed", "numbers" => [11], "count" => 1})
+           ]
+
+    context
+  end
+
+  step ~r/^the work log of "(?<thread>[^"]+)" says (?<count>\d+) pull requests were (?<change>linked|unlinked)$/,
+       %{args: [thread, count, change]} = context do
+    says = "#{String.capitalize(change)} #{count} pull requests"
+    run = Enum.find(World.runs(context, thread), &(&1["status"] == "running"))["id"]
+
+    assert [%{"title" => ^says, "message" => ^says, "runId" => ^run}] =
+             context
+             |> World.state(thread)
+             |> HalC2.StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "system_notice"))
+
+    context
+  end
+
   step "the agent of {string} unlinks pull request {int} that is not linked",
        %{args: [caller, number]} = context do
     unlink(context, caller, number)
@@ -1254,6 +1477,54 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   end
 
   # --- helpers ---------------------------------------------------------------------
+
+  # Stored projects, written as data: registering 120 real checkouts would
+  # only slow the paging scenarios down.
+  defp hundred_twenty_projects(context) do
+    existing =
+      Enum.count(
+        HalC2.Shell.rows(),
+        fn {{mc, _}, {kind, row}} -> mc == node() and kind == "project" and !row["deletedAt"] end
+      )
+
+    at = World.iso_from_now(0)
+    root = World.project(context, "demo").root
+
+    ids =
+      for n <- Enum.to_list(1..max(120 - existing, 0)//1) do
+        id = "paged-#{n}"
+
+        project = %{
+          "id" => id,
+          "title" => id,
+          "workspaceRoot" => root,
+          "scripts" => [],
+          "createdAt" => at,
+          "updatedAt" => at,
+          "deletedAt" => nil
+        }
+
+        {:ok, _} =
+          HalC2.Streams.commit(id, :project, [{"project", id, HalC2.Patch.diff(nil, project)}])
+
+        :ok = HalC2.Streams.flush_shell(id)
+        id
+      end
+
+    if ids != [], do: World.await_row(List.last(ids), & &1)
+    context
+  end
+
+  # The arguments of a clone whose transfer waits at the gate `name`.
+  defp gated_clone(context, name) do
+    bare =
+      CloneGate.repo(HalC2.Test.Mc.tmp_dir(context.mc, "repos"), %{"README.md" => name <> "\n"})
+
+    %{
+      "remoteUrl" => CloneGate.transport_url(context.gate_port, name, bare),
+      "destinationPath" => Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "clones"), name)
+    }
+  end
 
   defp tool(context, caller, name, arguments \\ %{}),
     do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, name, arguments))

@@ -1,25 +1,29 @@
 import type {
+  OrchestrationV2TurnItem,
   MermaidRenderResult,
   OrchestrationCheckpointSummary,
   OrchestrationThread,
   TimestampFormat,
 } from "@hal-c2/contracts";
 
+import { splitCitations, type CitedPlace } from "../citation.ts";
 import type {
   TuiMessageIntent,
   TuiQueuedMessage,
   TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
+import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
+import { AGENT_STATES } from "../agentStates.ts";
 import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.ts";
 import {
   changedFilesByMessage,
@@ -55,6 +59,9 @@ import {
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
+  highlightLines,
+  withLinkLabels,
+  type LinkLabels,
   plainText,
   styled,
   type StyledText,
@@ -229,6 +236,8 @@ export interface TimelineItem {
    * clips them, soft-wrapped rows included.
    */
   readonly clip: { readonly from: number; readonly to: number; readonly rows: number } | null;
+  /** The reply a citation led to: the line of it the quote starts on. */
+  readonly cited?: number;
 }
 
 export interface TimelineState {
@@ -270,6 +279,8 @@ export interface TimelineInput {
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
   readonly approvalCount: number;
+  readonly questionCount?: number;
+  readonly waitingOnBackground?: boolean;
   readonly view: TimelineView;
   /** Turns whose fold starts open: the ones the user stopped in this session. */
   readonly openTurns?: ReadonlySet<string>;
@@ -277,6 +288,10 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** What thread links read now (`linkedThread.ts`). */
+  readonly linkLabels?: LinkLabels;
+  /** The reply a citation was followed to, and where the quote is in it, if it still is. */
+  readonly cited?: { readonly messageId: string; readonly place: CitedPlace | null } | null;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The thread this one is a subagent of. */
@@ -397,6 +412,10 @@ export const timelineColumnWidth = (paneWidth: number): number =>
   Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
 
 export function buildTimelineState(input: TimelineInput): TimelineState {
+  return withLinkLabels(input.linkLabels ?? null, () => drawTimeline(input));
+}
+
+function drawTimeline(input: TimelineInput): TimelineState {
   const { detail, palette, view } = input;
   const contentWidth = Math.max(1, input.paneWidth - 4);
   const width = timelineColumnWidth(input.paneWidth);
@@ -435,6 +454,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    cited: input.cited ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -663,7 +683,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
     kind: "thread",
     emptyHint: input.emptyHint,
     width,
-    header: headerLine(detail, input.approvalCount, contentWidth, palette),
+    header: headerLine(detail, input, contentWidth, palette),
     context: contextWindow
       ? styled(
           chunk("context  ", { fg: palette.dim }),
@@ -758,15 +778,50 @@ function workingText(
   );
 }
 
+/** What the open thread waits on, which its session does not say. */
+export interface HeaderWaits {
+  readonly approvalCount: number;
+  readonly questionCount?: number;
+  /** Only awaited background work is left, as the thread list reads it. */
+  readonly waitingOnBackground?: boolean;
+}
+
+/** The header's word for the thread and its colour, in the thread list's order. */
+export function headerState(
+  detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
+  waits: HeaderWaits,
+): { readonly word: string; readonly color: string } {
+  if (waits.approvalCount > 0) return { word: AGENT_STATES.approval.word, color: "red" };
+  if (waits.questionCount) return { word: AGENT_STATES.input.word, color: "yellow" };
+  if (waits.waitingOnBackground) return { word: AGENT_STATES.waiting.word, color: "green" };
+  const status = detail.session?.status;
+  const color = sessionStatusColor(status);
+  switch (status) {
+    case "running":
+      return { word: AGENT_STATES.working.word, color };
+    case "starting":
+      return { word: AGENT_STATES[detail.startingAs ?? "starting"].word, color };
+    case "error":
+      return detail.usageLimited
+        ? { word: AGENT_STATES.limited.word, color: "yellow" }
+        : { word: AGENT_STATES.failed.word, color };
+    case "interrupted":
+    case "stopped":
+      return { word: AGENT_STATES.stopped.word, color };
+    default:
+      return { word: AGENT_STATES.idle.word, color };
+  }
+}
+
 function headerLine(
   detail: OrchestrationThread,
-  approvalCount: number,
+  waits: HeaderWaits,
   contentWidth: number,
   palette: Palette,
 ): TimelineLine {
-  const status = detail.session?.status ?? "idle";
+  const state = headerState(detail, waits);
   const reserved =
-    contentWidth >= 64 ? 32 : contentWidth >= 40 ? status.length + 10 : status.length + 2;
+    contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.word.length + 10 : state.word.length + 2;
   const plan = detail.interactionMode === "plan";
   return line(
     styled(
@@ -781,8 +836,8 @@ function headerLine(
       action: "",
       payload: null,
       text: styled(
-        chunk(approvalCount > 0 ? "pending approval" : status, {
-          fg: approvalCount > 0 ? palette.error : ansi(sessionStatusColor(detail.session?.status)),
+        chunk(state.word, {
+          fg: waits.approvalCount > 0 ? palette.error : ansi(state.color),
         }),
         contentWidth >= 40 &&
           chunk(` · ${plan ? "plan" : "build"}`, { fg: plan ? palette.accent : palette.dim }),
@@ -802,6 +857,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly cited: NonNullable<TimelineInput["cited"]> | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1018,8 +1074,14 @@ function pushFoldable(
     return;
   }
   const message = row.message;
-  const rawBody = message.text.trim().length > 0 ? message.text : "…";
+  // A sent message's quotes are drawn as their own lines, under the user's words.
+  const sent =
+    message.role === "user" ? splitCitations(message.text) : { words: message.text, citations: [] };
+  const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
+  const quotes = sent.citations.map((citation) =>
+    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
+  );
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1078,11 +1140,20 @@ function pushFoldable(
           byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
+          // `❝ “…”`
+          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
         ) + 4,
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const bodyLines = markdownLines(body, palette, innerWidth);
+    const bodyLines = body === "" ? [] : markdownLines(body, palette, innerWidth);
+    const quoteLines = quotes.map((quote, index) =>
+      line(
+        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
+        "citation.open",
+        { messageId: message.id, index },
+      ),
+    );
     const imageLines = images.flatMap((attachment) =>
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
@@ -1109,6 +1180,7 @@ function pushFoldable(
         [
           ...head,
           ...shown.map(textLine),
+          ...quoteLines,
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1150,13 +1222,20 @@ function pushFoldable(
       "message",
       width,
       [
-        ...replyLines(message.id, body, message.streaming, ctx),
+        ...citedReplyLines(message.id, body, message.streaming, ctx),
         ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
         ...(meta ? [replyMetaLine(message, ctx)] : []),
       ],
       { marginTop: 1, marginBottom: checkpoint ? 0 : 1 },
     ),
   );
+  if (ctx.cited?.messageId === message.id) {
+    const last = items.at(-1)!;
+    const at = last.lines.findIndex((entry) =>
+      entry.text.chunks.some((part) => part.bg === ctx.palette.selectedBg),
+    );
+    items[items.length - 1] = { ...last, cited: Math.max(0, at) };
+  }
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {
@@ -1235,6 +1314,30 @@ function replyMetaLine(
       },
     ],
   };
+}
+
+/**
+ * A reply's lines, with the quote a citation led here marked. The reply a citation led to
+ * keeps its links' written labels: they are what was quoted.
+ */
+function citedReplyLines(
+  messageId: string,
+  body: string,
+  streaming: boolean,
+  ctx: RowContext,
+): TimelineLine[] {
+  if (ctx.cited?.messageId !== messageId) return replyLines(messageId, body, streaming, ctx);
+  const lines = withLinkLabels(null, () => replyLines(messageId, body, streaming, ctx));
+  const place = ctx.cited.place;
+  const marked =
+    place &&
+    highlightLines(
+      lines.map((entry) => entry.text),
+      place.needle,
+      place.nth,
+      ctx.palette.selectedBg,
+    );
+  return marked ? lines.map((entry, i) => ({ ...entry, text: marked.lines[i]! })) : lines;
 }
 
 /**
@@ -1455,11 +1558,37 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
   );
 }
 
+/**
+ * The rows of an answered question: each question and its answer as the user wrote
+ * it, a review comment by its name. The context envelope the provider was sent is
+ * not the answer, so it is not shown.
+ */
+function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+  const item = entry.item as Partial<OrchestrationV2TurnItem> | undefined;
+  if (item?.type !== "user_input_request" || !item.questionAnswer) return null;
+  const { answers } = item.questionAnswer;
+  return (item.questions ?? []).flatMap((question) => {
+    const answer = answers[question.id];
+    if (answer === undefined) return [];
+    const said = replaceComposerContextReferences(
+      [answer].flat().map(String).join(", "),
+      (reference) => reference.label,
+    );
+    return wrapCells(`${question.question} → ${said}`, Math.max(8, ctx.width - 6));
+  });
+}
+
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const answered = answerRows(entry, ctx);
+  if (answered)
+    return [
+      line(text),
+      ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
+    ];
   const wrapped = errorDetailRows(entry, ctx);
   if (wrapped)
     return [

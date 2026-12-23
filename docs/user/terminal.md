@@ -7,6 +7,12 @@ line can be shortened at the start. New terminal output is not truncated.
 These limits apply when you reconnect and when HAL-C2 restores saved terminal
 history. A client can show less scrollback than the server keeps.
 
+## Terminals of a settled thread
+
+On Linux, settling a thread closes its terminals that wait at a prompt and keeps those
+running a command, background jobs included. A closed terminal's output stays: open the
+terminal again for a new shell below it.
+
 ## Running a command from a reply
 
 When the agent writes a shell command in a code block, **Run in terminal** beside

@@ -5,11 +5,13 @@ defmodule HalC2.Cluster.Command do
 
       status                           this machine and the other members
       invite [BASE_URL] [--tailscale]  a link another machine joins with (5 minutes, once)
-      join LINK                        join the cluster of the machine the link is from
+      join 'LINK'                      join the cluster of the machine the link is from
       remove MEMBER                    stop admitting a member (its id or label) anywhere
 
   The joining machine must reach the inviting MC's address: its LAN or tailnet
   address (`HAL_C2_MC_HOST`), or with `--tailscale` its Tailscale Serve name.
+  A `BASE_URL` is that address by another name, such as `http://192.168.1.20:3780`: an
+  http or https address with a host and nothing after its port.
   """
 
   @doc "Runs a subcommand and prints its outcome; exits 1 on failure."
@@ -39,15 +41,20 @@ defmodule HalC2.Cluster.Command do
     {opts, rest} = OptionParser.parse!(args, strict: [tailscale: :boolean])
     input = %{"baseUrl" => List.first(rest), "tailscale" => opts[:tailscale] == true}
 
-    with {:ok, %{"link" => link} = invite} <- request(:post, "/api/cluster/invite", input) do
+    # The MC answers once its tailnet address does, which can take a new certificate.
+    timeout = 30_000 + if(opts[:tailscale], do: HalC2.TailscaleServe.longest_ms(), else: 0)
+
+    with {:ok, %{"link" => link} = invite} <-
+           request(:post, "/api/cluster/invite", input, timeout) do
       hint =
         if invite["localOnly"],
           do:
             "\nThis MC only listens on this machine; start it with HAL_C2_MC_HOST set to its LAN or tailnet address, or use --tailscale.",
           else: ""
 
-      {:ok,
-       "On the other machine, within 5 minutes:\n  hal-c2-service cluster join #{link}#{hint}"}
+      # Quoted, or a shell would cut the link at its first `&`.
+      join = "hal-c2-service cluster join #{HalC2.Pair.shell_word(link)}"
+      {:ok, "On the other machine, within 5 minutes:\n  #{join}#{hint}"}
     end
   end
 
@@ -67,7 +74,7 @@ defmodule HalC2.Cluster.Command do
   defp dispatch(_args),
     do:
       {:error,
-       "usage: cluster [status | invite [BASE_URL] [--tailscale] | join LINK | remove MEMBER]"}
+       "usage: cluster [status | invite [BASE_URL] [--tailscale] | join 'LINK' | remove MEMBER]"}
 
   defp find_member(members, member) do
     case Enum.filter(members, &(member in [&1["id"], &1["label"]])) do

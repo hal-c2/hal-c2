@@ -1239,3 +1239,23 @@ mod prop {
         }
     }
 }
+
+#[test]
+fn a_gitlab_merge_requests_tab_is_named_as_gitlab_writes_it() {
+    // Self-managed, so only the link says it is GitLab.
+    let hub = linked_hub(vec![
+        json!({"host": "git.acme.dev", "repository": "acme/shop",
+        "number": 12, "source": "manual", "snapshot": {"state": "open", "title": "Tax"},
+        "url": "https://git.acme.dev/acme/shop/-/merge_requests/12"}),
+    ]);
+    let copied = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = copied.clone();
+    Bridge::of(&hub.engine).set_clipboard_writer(&hub.engine, move |t| {
+        sink.borrow_mut().push(t.to_owned());
+        true
+    });
+    hub.dispatch("rightPanel.add", json!({"kind": "pull-request"}));
+    assert_eq!(titles(&hub), ["PR !12"]);
+    run(&hub, "pullRequest.copyNumber");
+    assert_eq!(*copied.borrow(), ["!12"]);
+}

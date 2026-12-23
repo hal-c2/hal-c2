@@ -62,7 +62,9 @@ defmodule HalC2.HandoffHistoryProofTest do
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "where a native fork cuts its conversation; no history is chosen",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
-        "where a Pi or OpenCode fork cuts its session; no history is chosen"
+        "where a Pi or OpenCode fork cuts its session; no history is chosen",
+      "HalC2.Orchestration.Handoff.latest_run?/2" =>
+        "whether an OpenCode fork may copy its session whole; no history is chosen"
     },
     environment: %{
       "run" => "the thread: each run a shape of what it holds",
