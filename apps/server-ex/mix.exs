@@ -16,7 +16,13 @@ defmodule HalC2.MixProject do
       # Step definitions are Cucumber glue, loaded by test_helper.exs, and fixtures are
       # plugin sources the tests copy: neither is a test file.
       test_ignore_filters: [~r{^test/steps/}, ~r{^test/fixtures/}],
+      # PropCheck opens this as it starts, before `prop/test_helper.exs` puts the MC's own
+      # store in its place; one per OS process, so two runs never open the same one.
+      propcheck: [
+        counter_examples: Path.join(System.tmp_dir!(), "hal-c2-propcheck-#{System.pid()}.dets")
+      ],
       aliases: [
+        "propcheck.clean": fn _ -> File.rm_rf!("_build/propcheck") end,
         features: &features/1,
         prop: &prop/1,
         proof: &proof/1,
