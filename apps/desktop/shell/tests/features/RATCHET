@@ -1879,6 +1879,7 @@ preview/devices.feature: A device powered off from a thread the user left closes
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [Android Emulator "Pixel 9", the device has no 3D model]
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [iOS Simulator "iPhone 18 Pro", the 3D model cannot be downloaded]
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [iOS Simulator "iPhone 18 Pro", the 3D model file is not a valid model]
+preview/devices.feature: A device tab is renamed from the keyboard
 preview/devices.feature: A device tab names the machine and the device's version
 preview/devices.feature: A device tab the user closed does not come back on its own
 preview/devices.feature: A device that cannot be powered off stays open and says why

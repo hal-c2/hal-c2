@@ -21,7 +21,7 @@ installed, the setup screen says so and reuses it.
 Choose a running device to watch it, or choose **Start** next to a stopped
 device to boot it. The panel shows when you or an agent starts a device.
 Each device opens in its own tab. Use **+ → Device** to open another, and
-double-click a tab name or choose **Rename** from its context menu to rename it.
+double-click a tab name, or press F2 on the tab, to rename it.
 Only the visible tab streams video; switching tabs keeps both devices running.
 Choose **Float device over chat** in the toolbar to keep watching and tapping the
 device in a small window while the right panel shows something else; drag the
