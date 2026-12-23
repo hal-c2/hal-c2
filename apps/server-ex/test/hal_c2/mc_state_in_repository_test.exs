@@ -190,6 +190,35 @@ defmodule HalC2.McStateInRepositoryTest do
       hidden!(diff)
     end
 
+    # The turn's start is built from the checkpoint before, which may be such an older one.
+    test "a turn's start does not take them over from an older one", %{repo: repo, home: home} do
+      scope = Checkpoint.scope_id("t")
+      git!(repo, ~w(checkout -q -b topic))
+      write!(repo, "b.txt", "b\n")
+      git!(repo, ~w(add b.txt))
+      git!(repo, ~w(commit -q -m topic))
+      git!(repo, ~w(checkout -q main))
+
+      Application.put_env(:hal_c2, :home, nil)
+      :ok = Checkpoint.baseline(repo, scope, 0)
+      Application.put_env(:hal_c2, :home, home)
+      assert git!(repo, ["ls-tree", "-r", Checkpoint.ref(scope, 0)]) =~ "mc-home/access-token"
+
+      # git brings in b.txt, so the diff starts from a tree of the turn's own.
+      write!(repo, "a.txt", "changed\n")
+      git!(repo, ~w(merge -q --ff-only topic))
+      checkpoint = Checkpoint.capture_run(repo, scope, 1, "run-1", "n", "t", nil)
+      assert Enum.map(checkpoint["files"], & &1["path"]) == ["a.txt"]
+
+      kept = git!(repo, ["ls-tree", "-r", "--name-only", checkpoint["ref"] <> "^1"])
+      assert kept =~ "hal-c2-turn-start/docs/access-token"
+      hidden!(kept)
+
+      assert {:ok, %{"diff" => diff}} = turn_diff(repo, scope, checkpoint)
+      assert diff =~ "+changed"
+      hidden!(diff)
+    end
+
     test "restoring leaves the MC's live files as they are", %{repo: repo, home: home} do
       # Three kinds of state file: tracked, staged, untracked, in a checkpoint that holds
       # an older copy of all of them.
@@ -338,6 +367,57 @@ defmodule HalC2.McStateInRepositoryTest do
       assert {:error, error} = commit(repo, %{"commitMessage" => "Conflict"})
       assert inspect(error) =~ "the MC's own is in conflict"
       refute inspect(error) =~ "settings.json"
+    end
+
+    test "a picked folder that holds them is committed without them", %{repo: repo} do
+      put_env(:home, Path.join(repo, "docs/mc-home"))
+      write!(repo, "docs/mc-home/access-token", @secret)
+      git!(repo, ~w(add docs/mc-home))
+      docs = Enum.sort(for name <- @state, do: "docs/" <> name)
+
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "Docs", "filePaths" => ["docs/"]})
+      assert committed(repo) == docs
+    end
+
+    # The client is shown a new file, and not that one of the MC's is gone.
+    test "a file moved out of them is picked as a new one", %{repo: repo} do
+      git!(repo, ~w(add mc-home/settings.json))
+      git!(repo, ~w(commit -q -m tracked))
+      git!(repo, ~w(mv mc-home/settings.json moved.json))
+      hidden!(status!(repo))
+      assert "moved.json" in status_paths(repo)
+
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "New", "filePaths" => ["moved.json"]})
+      assert committed(repo) == ["moved.json"]
+    end
+
+    test "a file moved in among them is picked as a deleted one", %{repo: repo} do
+      git!(repo, ~w(mv a.txt mc-home/a.txt))
+      hidden!(status!(repo))
+      assert "a.txt" in status_paths(repo)
+
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "Gone", "filePaths" => ["a.txt"]})
+      assert git!(repo, ~w(show --format= --name-status --no-renames HEAD)) == "D\ta.txt\n"
+    end
+
+    test "a merge that moves files out of them and in is concluded as it brings them", %{
+      repo: repo
+    } do
+      File.rm_rf!(Path.join(repo, "docs"))
+      git!(repo, ~w(add mc-home/settings.json))
+      git!(repo, ~w(commit -q -m tracked))
+      git!(repo, ~w(checkout -q -b topic))
+      git!(repo, ~w(mv mc-home/settings.json moved.json))
+      git!(repo, ~w(mv a.txt mc-home/a.txt))
+      git!(repo, ~w(commit -q -m topic))
+      git!(repo, ~w(checkout -q main))
+      git!(repo, ~w(merge -q --no-ff --no-commit topic))
+      git!(repo, ~w(add mc-home/access-token))
+
+      picked = status_paths(repo)
+      assert Enum.sort(picked) == ["a.txt", "moved.json"]
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "Merge", "filePaths" => picked})
+      assert git!(repo, ~w(rev-parse HEAD^{tree})) == git!(repo, ~w(rev-parse topic^{tree}))
     end
 
     # Git commits a merge whole, so what the client cannot see must not stop it.

@@ -536,14 +536,22 @@ defmodule HalC2.CheckpointPropTest do
   # order, while the user may have edits of their own from before. Every file the agent
   # wrote that ends up different is in the turn's diff; no file is that neither the agent
   # nor the user's edits touched, nor a commit the agent made over (an amend, a rebase);
-  # and the turn's list of files is the diff's.
+  # and the turn's list of files is the diff's. The MC's own directory may be in the
+  # workspace, and the checkpoint before from when checkpoints still took it in: what the
+  # turn's checkpoint keeps holds none of it.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
   property "a turn's diff has all the agent wrote and nothing git brought in",
     numtests: HalC2.Prop.numtests(25) do
-    forall [side, dirty, steps] <- [some_paths(), some_paths(), steps()] do
-      played = play_turn(side, dirty, steps)
+    forall [side, dirty, steps, mc] <- [
+             some_paths(),
+             some_paths(),
+             steps(),
+             oneof([nil, "mc", "src/mc"])
+           ] do
+      played = with_home(fn -> play_turn(side, dirty, steps, mc) end)
 
-      (played.shown == played.listed and played.missing == [] and played.extra == [])
+      (played.shown == played.listed and played.missing == [] and played.extra == [] and
+         played.kept == [])
       |> when_fail(IO.puts("the turn: #{inspect(played, pretty: true)}"))
       |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
     end
@@ -574,7 +582,21 @@ defmodule HalC2.CheckpointPropTest do
     )
   end
 
-  defp play_turn(side, dirty, steps) do
+  # `fun`, which may point the MC at another home.
+  defp with_home(fun) do
+    previous = Application.fetch_env(:hal_c2, :home)
+
+    try do
+      fun.()
+    after
+      case previous do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end
+  end
+
+  defp play_turn(side, dirty, steps, mc) do
     home = scratch_dir()
     [dir, theirs] = for name <- ["ours", "theirs"], do: Path.join(home, name)
     remote = Path.join(home, "remote.git")
@@ -597,9 +619,18 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(checkout -q main))
       for path <- dirty, do: write_text(dir, path, "the user's\n")
 
+      if mc, do: write_text(dir, mc <> "/access-token", "secret\n")
+
       scope = Checkpoint.scope_id("t")
       # What `Checkpoint.baseline/3` takes, without the 5 s it has: a busy disk outlasts them.
       %{"status" => "ready"} = Checkpoint.capture_run(dir, scope, 0, nil, "n", "t", nil)
+
+      if mc do
+        Application.put_env(:hal_c2, :home, Path.join(dir, mc))
+        # The agent's own commits leave it out.
+        write_text(dir, ".git/info/exclude", "/#{mc}/\n")
+      end
+
       before = read_snapshot(dir)
 
       turn = %{dir: dir, theirs: theirs, open: [], committed: [], remade: []}
@@ -632,12 +663,20 @@ defmodule HalC2.CheckpointPropTest do
       wrote = Enum.uniq(turn.open ++ turn.committed)
       differs = for path <- wrote, before[path] != now[path], do: path
 
+      kept =
+        for commit <- [checkpoint["ref"], checkpoint["ref"] <> "^1"],
+            {names, 0} <- [git(dir, ["ls-tree", "-r", "--name-only", commit])],
+            path <- String.split(names, "\n", trim: true),
+            path =~ "access-token",
+            do: path
+
       %{
         steps: steps,
         shown: Enum.sort(shown),
         listed: Enum.map(checkpoint["files"], & &1["path"]),
         missing: differs -- shown,
-        extra: shown -- Enum.uniq(wrote ++ turn.remade ++ dirty)
+        extra: shown -- Enum.uniq(wrote ++ turn.remade ++ dirty),
+        kept: kept
       }
     after
       File.rm_rf!(home)

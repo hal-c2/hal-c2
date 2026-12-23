@@ -596,9 +596,11 @@ defmodule HalC2.GitActions do
   # The path each picked rename left. Status lists a rename as its new path, and that
   # one alone would commit a copy. Read before the index is reset, which ends the
   # rename, and as status reads it: with `diff.renames` off both paths are listed, and
-  # picked, on their own.
+  # picked, on their own, and a file that left the MC's own is listed as a new one.
   defp moved_from(cwd, paths) do
-    args = ~w(-c diff.relative=false diff HEAD --name-status -z --diff-filter=R --)
+    args =
+      ~w(-c diff.relative=false diff HEAD --name-status -z --diff-filter=R --) ++
+        Workspace.git_scope(cwd).all
 
     with true <- committed?(cwd),
          {:ok, %{status: 0, truncated: false, out: out}} <- Git.run(cwd, args) do
