@@ -363,7 +363,8 @@ defmodule HalC2.Vcs do
   `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
-  `pr: :fresh`. `:status` is a `git status --porcelain=2 --branch -z` output already
+  `pr: :fresh`, which still waits out a failed read, or `pr: :hand`, for a refresh the
+  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z` output already
   read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
@@ -397,6 +398,8 @@ defmodule HalC2.Vcs do
       base = branch.head && Git.base_branch(cwd, branch.head)
       ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
+      # As `HalC2.PullRequests.Branches` takes `fresh:`.
+      fresh = if opts[:pr] == :hand, do: :hand, else: opts[:pr] == :fresh
 
       %{
         "hasUpstream" => branch.upstream != nil,
@@ -405,7 +408,7 @@ defmodule HalC2.Vcs do
         "aheadOfDefaultCount" => if(branch.head && not default?, do: ahead_of_base, else: 0),
         "pr" =>
           if(opts[:pr] && branch.head,
-            do: pull_request(cwd, branch.head, default?, opts[:pr] == :fresh, true)
+            do: pull_request(cwd, branch.head, default?, fresh, true)
           )
       }
     else
@@ -488,7 +491,7 @@ defmodule HalC2.Vcs do
 
     # Git status is read once: the remote half takes its branch lines from the local read.
     with {:ok, local, status} <- read_local_status(cwd, true) do
-      remote = remote_status(cwd, pr: :fresh, status: status)
+      remote = remote_status(cwd, pr: :hand, status: status)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}
     else
@@ -506,14 +509,14 @@ defmodule HalC2.Vcs do
   """
   def branch_pull_request(cwd, branch), do: pull_request(cwd, branch, false, false, false)
 
-  defp pull_request(cwd, branch, default?, fresh?, status?) do
+  defp pull_request(cwd, branch, default?, fresh, status?) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
          {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
          # A branch never pushed, or still on the default branch it was cut from, has
          # no pull request to ask the host for.
          %{} = head <- head_context(cwd, branch, status?),
          %{"state" => state} = pr <-
-           host_pull_request(cwd, String.trim(url), branch, head, fresh?),
+           host_pull_request(cwd, String.trim(url), branch, head, fresh),
          true <- state == "open" or not default? do
       pr
     else
@@ -531,10 +534,10 @@ defmodule HalC2.Vcs do
 
   @host_wait 10_000
 
-  defp host_pull_request(cwd, url, branch, head, fresh?) do
+  defp host_pull_request(cwd, url, branch, head, fresh) do
     if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, head, fresh?),
-      else: other_host_change_request(cwd, url, branch, head, fresh?)
+      do: github_pull_request(cwd, url, branch, head, fresh),
+      else: other_host_change_request(cwd, url, branch, head, fresh)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -548,20 +551,20 @@ defmodule HalC2.Vcs do
   # branch status is polled, and each request is another host read.
   # The repository's open list holds its own branches' pull requests, so a branch whose
   # head is a fork's or another name is asked alone (`HalC2.PullRequests.Head`).
-  defp github_pull_request(cwd, url, branch, head, fresh?) do
+  defp github_pull_request(cwd, url, branch, head, fresh) do
     own? = not head.cross? and head.head == branch
 
     lookup =
       case HalC2.PullRequests.parse_remote(url) do
         %{kind: "github", host: host, repository: repository} when own? ->
           HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch,
-            fresh: fresh?,
+            fresh: fresh,
             on_read: &reread/1,
             identity: head.identity
           )
 
         _ ->
-          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?)
+          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh)
       end
 
     case lookup do
@@ -607,13 +610,12 @@ defmodule HalC2.Vcs do
   # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
   # change request last found for this head standing, as an unreachable GitHub does; an
   # answer replaces it. A Forgejo list read stops half a second short with what it has,
-  # so that answer is in before the wait ends. A hand refresh asks Forgejo past a
-  # failure's wait.
-  defp other_host_change_request(cwd, url, branch, head, fresh?) do
+  # so that answer is in before the wait ends.
+  defp other_host_change_request(cwd, url, branch, head, fresh) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
       deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-      opts = [fresh: fresh? && :hand, deadline: deadline]
+      opts = [fresh: fresh, deadline: deadline]
 
       task =
         Task.async(fn ->
@@ -701,18 +703,20 @@ defmodule HalC2.Vcs do
 
   @top_relative ~w(-c diff.relative=false)
 
-  # Line counts against HEAD; before the first commit, staged plus unstaged.
+  # Line counts of the working tree against HEAD; before the first commit, against the
+  # empty tree, so a file staged and then edited again counts what it holds now.
   defp numstat(cwd) do
-    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
-      {:ok, %{status: 0, out: out}} ->
+    case Git.ok(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
+      {:ok, out} ->
         parse_numstat(out)
 
       _ ->
-        Map.merge(
-          numstat_of(cwd, ~w(diff --numstat -z)),
-          numstat_of(cwd, ~w(diff --cached --numstat -z)),
-          fn _, {a, b, p}, {c, d, q} -> {a + c, b + d, p || q} end
-        )
+        with {:error, _} <- Git.ok(cwd, ~w(rev-parse --verify --quiet HEAD)),
+             {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
+          numstat_of(cwd, ["diff", String.trim(tree), "--numstat", "-z", "--"])
+        else
+          _ -> %{}
+        end
     end
   end
 

@@ -22,8 +22,12 @@ defmodule HalC2.Orchestration.Recovery do
   that ended its turn to wait on background work the restart ended did not finish
   its task: one nothing continues reports it interrupted (`cut_off?/1`).
 
-  Only threads whose sidebar row shows an active run or background work are opened. An MC
-  killed outright leaves rows behind its log, so those are made again first
+  A caller that was still owed a result, or word of a child's held queue, when the MC
+  stopped gets it from `continue/0` (`Delegation.flush_pending/1`).
+
+  Only threads whose sidebar row shows an active run, background work or a task it
+  delegated that is not over (`owedResults`) are opened, with the children of those tasks.
+  An MC killed outright leaves rows behind its log, so those are made again first
   (`catch_up/0`): what is settled here, and what a client is first sent, is what the log
   says. A live upgrade does not run this; its streams go on and write their own rows.
 
@@ -88,7 +92,11 @@ defmodule HalC2.Orchestration.Recovery do
     # Each may have cut short a task of its caller, whose own row need not show it: its
     # program outlived the stop, or the turn that delegated was rolled back.
     cut = Enum.uniq(threads ++ Enum.map(left, &elem(&1, 0)))
-    delegating = Enum.uniq(cut ++ Enum.flat_map(cut, &delegator/1)) |> Enum.filter(&readable?/1)
+
+    delegating =
+      Enum.uniq(cut ++ Enum.flat_map(cut, &delegator/1) ++ owed(rows))
+      |> Enum.filter(&readable?/1)
+
     HalC2.PersistentTerm.put({__MODULE__, :delegating}, delegating)
 
     # Before any run is interrupted: a child still running when the MC stopped is not
@@ -206,6 +214,13 @@ defmodule HalC2.Orchestration.Recovery do
         thread_id not in unreadable(),
         do: {thread_id, row}
       )
+
+  # The threads (of `rows`) here that delegated a task that is not over for them.
+  defp owed(rows) do
+    for {thread_id, %{"owedResults" => true} = row} <- rows,
+        row["archivedAt"] == nil and row["deletedAt"] == nil and row["movedTo"] == nil,
+        do: thread_id
+  end
 
   # This MC's threads (of `rows`) whose sidebar row shows an active run or background
   # work, but those in `except`.
@@ -715,9 +730,15 @@ defmodule HalC2.Orchestration.Recovery do
     for thread_id <- delegating, do: HalC2.Orchestration.Delegation.reconcile(thread_id, false)
 
     # A child whose queue this boot held and whose turn nothing continued tells its
-    # caller, which may start the caller's turn: an automatic action.
+    # caller, and a caller hears what it had not been given when the MC stopped, which
+    # may start the caller's turn: an automatic action.
     if Application.get_env(:hal_c2, :auto_actions, true) do
-      for thread_id <- delegating, do: HalC2.Orchestration.Delegation.held_queue(thread_id)
+      children = Enum.flat_map(delegating, &HalC2.Orchestration.Delegation.open_tasks/1)
+
+      for thread_id <- Enum.uniq(delegating ++ children),
+          do: HalC2.Orchestration.Delegation.held_queue(thread_id)
+
+      for thread_id <- delegating, do: HalC2.Orchestration.Delegation.flush_pending(thread_id)
     end
 
     # A page's agent that is not going on says so on its page, whatever the crash lost.

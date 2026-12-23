@@ -66,4 +66,57 @@ defmodule HalC2.PullRequests.AzureSummaryTest do
     az_fails(dir, "ERROR: Please run az login to setup account.")
     assert Azure.summary(project, 42) == {:error, :unauthenticated}
   end
+
+  # hal-c2#3226: a merge Azure had recorded was a failed read while its policies were out.
+  test "a finished pull request is read although its policies are not, an open one is not",
+       %{tmp_dir: dir, project: project} do
+    for {status, state} <- [{"completed", "merged"}, {"abandoned", "closed"}] do
+      pull_request(dir, status, %{"stderr" => "ERROR: TF400898: outage", "exit" => 1})
+      assert %{"state" => ^state, "checksState" => nil} = Azure.summary(project, 42)
+      # What shows the checks says they could not be read.
+      assert {:error, _} = Azure.checks(project, 42)
+      assert {:error, _} = Azure.detail(project, 42)
+    end
+
+    pull_request(dir, "active", %{"stderr" => "ERROR: TF400898: outage", "exit" => 1})
+    assert {:error, _} = Azure.summary(project, 42)
+  end
+
+  test "a caller that uses no checks does not read the policies",
+       %{tmp_dir: dir, project: project} do
+    pull_request(dir, "completed", %{"stdout" => []})
+    assert %{"state" => "merged", "mergedAt" => at} = Azure.summary(project, 42, checks: false)
+    assert at =~ "2026-12-01T10:00:00"
+    refute File.read!(Path.join(dir, "calls.log")) =~ "policy"
+
+    assert %{"state" => "merged"} = Azure.summary(project, 42)
+    assert File.read!(Path.join(dir, "calls.log")) =~ "policy"
+  end
+
+  defp pull_request(dir, status, policies) do
+    show = %{
+      "pullRequestId" => 42,
+      "title" => "Add tax",
+      "status" => status,
+      "sourceRefName" => "refs/heads/feat/tax",
+      "targetRefName" => "refs/heads/main",
+      "creationDate" => "2026-11-30T10:00:00Z",
+      "closedDate" => if(status != "active", do: "2026-12-01T10:00:00Z"),
+      "createdBy" => %{"displayName" => "Ada", "uniqueName" => "ada@example.com"},
+      "repository" => %{
+        "id" => "r1",
+        "name" => "web",
+        "webUrl" => "https://dev.azure.com/acme/shop/_git/web",
+        "project" => %{"id" => "p1", "name" => "shop"}
+      }
+    }
+
+    File.write!(
+      Path.join(dir, "rules.json"),
+      JSON.encode!([
+        %{"cmd" => "az", "args" => ["repos pr show", "--id 42"], "stdout" => show},
+        Map.merge(%{"cmd" => "az", "args" => ["repos pr policy list", "--id 42"]}, policies)
+      ])
+    )
+  end
 end

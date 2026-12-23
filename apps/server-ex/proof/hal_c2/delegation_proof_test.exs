@@ -31,9 +31,12 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.finished/3" => "finished",
       "HalC2.Orchestration.Delegation.settle_if_quiet/1" => ~w(finished check sweep),
       "HalC2.Orchestration.Delegation.report/5" => "report-fail",
-      # What a caller that was moving refused. It also wakes the caller for results that
-      # landed while a wake was with it, which one task has none of.
-      "HalC2.Orchestration.Delegation.flush_pending/1" => "move-off",
+      # What a caller that was moving refused, sent as the move ends or at the next boot.
+      # One archived, or whose provider is off, refuses and comes to take messages again
+      # as a moving one does (`HalC2.Orchestration.OwedResults` then sends). It also wakes
+      # the caller for results that landed while a wake was with it, which one task has
+      # none of.
+      "HalC2.Orchestration.Delegation.flush_pending/1" => ~w(tell boot-tell),
       # Whether the child's interrupt stops its own tasks too is a later cancel of theirs.
       "HalC2.Orchestration.Delegation.cancel/3" => ~w(cancel cancel-refused),
       # Stop on the caller cancels each task it has not ended; Stop on a child that
@@ -51,7 +54,7 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Recovery.settle/2" => "recover-settle",
       "HalC2.Orchestration.Recovery.shut_down/0" => "shut-down",
       "HalC2.Orchestration.Recovery.continue/0" =>
-        ~w(continue skip-continue finish-stop reconcile-after),
+        ~w(continue skip-continue finish-stop reconcile-after boot-tell),
       "HalC2.Orchestration.Delegation hook(:reporting)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:settling)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:expiring)" => "time-out",
@@ -98,6 +101,10 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child opened a question or an approval, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model, whose caller is busy and then idle, lacks, as it lacks a user's later message: a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.held_queue/1" =>
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
+      "HalC2.Orchestration.Delegation.returned/3" =>
+        "a result whose message started no turn, the caller's provider being off, is owed again: to the model a caller that refused it, as a moving one does (told); prop/hal_c2/delegation_prop_test.exs runs it in sequence",
+      "HalC2.Orchestration.Delegation.owes?/1" =>
+        "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
       "HalC2.Orchestration.Delegation.drop_stale_notices/1" =>
         "cancels a queued notice of a child's question or approval answered or closed before it ran, as request_opened/2's notice changes no task or delivery; the model lacks the question",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
@@ -156,6 +163,8 @@ defmodule HalC2.DelegationProofTest do
         "a resumed Claude ends an empty turn about the work the restart cut off, before it starts on the prompt that continues the child",
       "prompted" => "Claude starts on the prompt that continues the child",
       "move" => "the user moves the caller to another machine, which takes no message meanwhile",
+      "move-off" =>
+        "the move is called off; HalC2.ThreadMove's process has yet to tell the caller",
       "claude-idle" =>
         "Claude says it is idle, with a notice no turn answered; its runtime checks the child, or ends the run it held for that turn",
       "request" =>
@@ -203,7 +212,7 @@ defmodule HalC2.DelegationProofTest do
   # Claude may never take the turn it owes, and then only its word that it is idle comes.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run turn-held
            claude-idle check sweep reconcile-boot recover-settle continue skip-continue
-           finish-stop reconcile-after restart prompted move-off)
+           finish-stop reconcile-after boot-tell restart prompted move-off tell)
 
   # What Claude owes is only in its runtime, so nothing the task is settled by shows it.
   test "a run not held for the turn Claude owes a notice settles the task before it",
@@ -220,6 +229,17 @@ defmodule HalC2.DelegationProofTest do
   test "a result a moving caller refused reaches it once the move is called off",
        %{proof: proof} do
     assert_ltl(proof, "moving-start(2, grok)", "[] (waits -> <> sent)", fair: @fair)
+  end
+
+  # Nor is it lost when the MC stops as the move ends (hal-c2#3759).
+  test "a result a moving caller refused is never left with nothing to send it",
+       %{proof: proof} do
+    refute_reachable(proof, "moving-start(2, grok)", "stranded", [])
+  end
+
+  test "a boot that sends nothing strands a result whose caller's move ended as the MC stopped",
+       %{proof: proof} do
+    assert_reachable(proof, "untelling-start(2, grok)", "stranded")
   end
 
   for init <- [

@@ -60,6 +60,80 @@ defmodule HalC2.PullRequestBranchesTest do
     assert {{:ok, %{"number" => 2}}, false} = Branches.lookup("/a", "x", fresh: since)
   end
 
+  # The wait the refresh was asked in is over by the time it fails: the automatic reads
+  # were due before it ended, and are not put off again.
+  test "a hand refresh that fails after the wait it began in holds nothing" do
+    test = self()
+    clock = :atomics.new(1, signed: true)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    fetch = fn _cwd, _branch ->
+      send(test, {:fetching, self()})
+      receive do: (:fail -> {:error, {:failed, "offline"}})
+    end
+
+    start_supervised!({Branches, fetch: fetch})
+
+    ask = fn fresh, took ->
+      reader = Task.async(fn -> Branches.lookup("/a", "x", fresh: fresh) end)
+      assert_receive {:fetching, read}
+      :atomics.add(clock, 1, took)
+      send(read, :fail)
+      assert {{:error, _}, true} = Task.await(reader)
+    end
+
+    ask.(true, 0)
+    :atomics.put(clock, 1, 19_000)
+    ask.(:hand, 5_000)
+    ask.(true, 0)
+
+    # That automatic read is the second failure in a row, so its wait is the longer one.
+    :atomics.add(clock, 1, 39_999)
+    assert {{:error, _}, false} = Branches.lookup("/a", "x", fresh: true)
+    :atomics.add(clock, 1, 1)
+    ask.(true, 0)
+  end
+
+  # Nothing below the held answer keeps requests from a Forgejo server, so its rate limit
+  # is waited out from when it was given, not from the failure before it.
+  test "a rate limit a hand refresh meets on Forgejo is waited out in full" do
+    clock = :atomics.new(1, signed: true)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+    {:ok, answer} = Agent.start_link(fn -> {:error, {:failed, "offline"}} end)
+    limit = {:error, {:rate_limited, "slow down"}}
+
+    start_supervised!(
+      {Branches,
+       fetch_list: fn _cwd, _remote, _deadline -> Agent.get(answer, & &1) end,
+       resolve: fn _cwd, _remote -> Agent.get(answer, & &1) end}
+    )
+
+    remote = %{
+      kind: "forgejo",
+      host: "codeberg.org",
+      repository: "o/r",
+      url: "https://codeberg.org/o/r.git",
+      api: "https://codeberg.org:443",
+      login: {:fj, "me"}
+    }
+
+    for ask <- [&Branches.repository_pull_requests/3, &Branches.repository_reader/3] do
+      Agent.update(answer, fn _ -> {:error, {:failed, "offline"}} end)
+      assert {{:error, {:failed, _}}, true} = ask.("/a", remote, [])
+      :atomics.add(clock, 1, 19_000)
+      Agent.update(answer, fn _ -> limit end)
+      assert {^limit, true} = ask.("/a", remote, fresh: :hand)
+
+      :atomics.add(clock, 1, 19_999)
+      assert {^limit, false} = ask.("/a", remote, [])
+      assert {^limit, false} = ask.("/a", remote, fresh: :hand)
+      :atomics.add(clock, 1, 1)
+      assert {^limit, true} = ask.("/a", remote, [])
+    end
+  end
+
   test "a change forgets the pull request held for a checkout whose remote host is not gh's" do
     url = "https://github.com/O/R/pull/7"
     fetch = fn _cwd, _branch -> {:ok, %{"number" => 7, "state" => "open", "url" => url}} end

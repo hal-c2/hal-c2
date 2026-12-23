@@ -2,7 +2,9 @@
 # Fake `claude -p` and `codex exec` for text generation tests. Appends each call
 # (argv, cwd, prompt, pid) to $FAKE_TEXT_LOG and answers every key its JSON schema asks
 # for with "<cli> <key>" (false for booleans). $FAKE_TEXT_ANSWER (a JSON object)
-# replaces answers by key, $FAKE_TEXT_FAIL makes the call fail with that message and
+# replaces answers by key, and $FAKE_TEXT_ANSWER_WHEN (a JSON object of texts to such
+# objects) once more for a prompt that holds the text.
+# $FAKE_TEXT_FAIL makes the call fail with that message and
 # $FAKE_TEXT_HANG makes it never answer. $FAKE_TEXT_EXIT makes it exit with that code
 # (printing $FAKE_TEXT_FAIL, if any, on stderr), and $FAKE_TEXT_STDOUT replaces what
 # Claude prints on stdout (before it exits). Claude's answer reports usage as Claude's does.
@@ -57,7 +59,8 @@ if args[-3:] == ["mcp", "list", "--json"]:
     print(json.dumps(listed + [{"name": name, "enabled": True} for name in launch_mcp_servers()]))
     sys.exit(0)
 
-prompt = sys.stdin.read()
+# A commit subject or a patch may hold bytes that are not UTF-8.
+prompt = sys.stdin.buffer.read().decode("utf-8", "replace")
 codex = args[:1] == ["exec"]
 
 
@@ -160,6 +163,9 @@ name = "codex" if codex else "claude"
 out = {key: (False if spec["type"] == "boolean" else "%s %s" % (name, key))
        for key, spec in schema["properties"].items()}
 out.update(json.loads(os.environ.get("FAKE_TEXT_ANSWER") or "{}"))
+for text, answer in json.loads(os.environ.get("FAKE_TEXT_ANSWER_WHEN") or "{}").items():
+    if text in prompt:
+        out.update(answer)
 
 answers = os.environ.get("FAKE_TEXT_ANSWERS")
 if answers and "title" in out:
