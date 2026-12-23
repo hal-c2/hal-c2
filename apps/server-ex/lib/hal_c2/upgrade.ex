@@ -811,7 +811,7 @@ defmodule HalC2.Upgrade do
   one cut off here has its launchers put right by the next run of any single file. The files
   of newer versions count as never started again, so one of them moves the MC back up.
   Nothing to do for a version that came another way. `{:error, reason}` when the next start
-  would still run another version.
+  would still run another version; what else could not be put right is only a warning.
   """
   # Paths under the MC's own release root, for the version its own files name.
   # sobelow_skip ["Traversal.FileModule"]
@@ -820,20 +820,37 @@ defmodule HalC2.Upgrade do
     release = root && Path.join([root, "releases", version()])
 
     if release && File.dir?(Path.join(release, "bin")) do
-      with :ok <- copy_bin(release, root, fn -> set_start_version(root, version()) end) do
-        File.write!(release <> ".installed", "")
-
-        for marker <- Path.wildcard(Path.join([root, "releases", "*.installed"])),
-            newer?(Path.basename(marker, ".installed"), version()),
-            do: File.rm!(marker)
-
-        :ok
+      with {:error, reason} <- take_start(root, release) do
+        if starts?(root, version()),
+          do:
+            Logger.warning("#{version()} starts from now on, but not all is in place: #{reason}"),
+          else: {:error, reason}
       end
     else
       :ok
     end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp take_start(root, release) do
+    with :ok <- copy_bin(release, root, fn -> set_start_version(root, version()) end) do
+      File.write!(release <> ".installed", "")
+
+      for marker <- Path.wildcard(Path.join([root, "releases", "*.installed"])),
+          newer?(Path.basename(marker, ".installed"), version()),
+          do: File.rm!(marker)
+
+      :ok
+    end
   rescue
     error -> {:error, Exception.message(error)}
+  end
+
+  defp starts?(root, version) do
+    case File.read(start_data(root)) do
+      {:ok, text} -> match?([_erts, ^version], String.split(text))
+      {:error, _} -> false
+    end
   end
 
   defp newer?(version, than) do

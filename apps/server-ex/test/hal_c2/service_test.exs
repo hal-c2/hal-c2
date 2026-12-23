@@ -2,6 +2,8 @@ defmodule HalC2.ServiceTest do
   # The service manager is chosen through the app env.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.Service
   alias HalC2.Test.Storage
   alias HalC2.Test.SystemdUnit
@@ -340,6 +342,29 @@ defmodule HalC2.ServiceTest do
                Service.install(nil, allow_downgrade: true)
 
       assert files(root) == before
+    end
+
+    # The release has moved by then, so "was not installed" would be false.
+    for {what, path} <- [
+          {"its own marker", "releases/1.3.0.installed"},
+          {"a newer version's marker", "releases/1.4.0.installed"},
+          {"a launcher", "bin/hal-c2-service"}
+        ] do
+      test "is done, with a warning, when #{what} cannot be put right after it", %{root: root} do
+        release(root, "1.4.0", ["1.3.0", "1.4.0"])
+        # A directory in the file's place, which stops root too.
+        path = Path.join(root, unquote(path))
+        File.rm_rf!(path)
+        File.mkdir_p!(path)
+
+        log =
+          capture_log(fn ->
+            assert {:ok, _} = Service.install(nil, allow_downgrade: true)
+          end)
+
+        assert log =~ "1.3.0 starts from now on, but not all is in place: "
+        assert File.read!(Path.join(root, "releases/start_erl.data")) == "16.0 1.3.0\n"
+      end
     end
 
     # Else the newer file's `install` would repair the older version, and say it installed.
