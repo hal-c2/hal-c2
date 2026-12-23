@@ -26,8 +26,9 @@ defmodule HalC2.Git do
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
   @doc """
-  The `HalC2.Subprocess.Env.repository_vars/0` the MC's own environment sets, less those a call
-  names in its `env` (`[{name, value}]`): the ones every git the MC runs must not see.
+  Those of `HalC2.Subprocess.Env.repository_vars/0` that the MC's own environment sets, less
+  those a call names in its `env` (`[{name, value}]`): the ones every git the MC runs must not
+  see.
   """
   @spec inherited_overrides([{String.t(), String.t()}]) :: [String.t()]
   def inherited_overrides(env \\ []) do
