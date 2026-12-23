@@ -516,13 +516,25 @@ fn open_issue(world: &mut World, issue_number: i64) -> Outcome<ObjectId> {
     shown_named(world, "issueTrackerDetail")
 }
 
-/// The run row of the newest run, in the Proposals view.
+/// The run row of the newest run, in the Proposals view. The call that starts
+/// a run crosses a socket, so a click returns before the MC has the run.
 fn newest_run(world: &mut World) -> Outcome<(String, ObjectId)> {
-    let Some(id) = state(&mut world.mc)
-        .runs
-        .first()
-        .map(|run| text(&run["id"]))
-    else {
+    let newest = |w: &World| {
+        let fake = w.mc.peek::<FakeTracker>()?;
+        fake.runs.first().map(|run| text(&run["id"]))
+    };
+    world.wait_for_with(
+        |w| newest(w).is_some(),
+        |w| {
+            let calls = w.mc.calls.iter();
+            let methods: Vec<String> = calls
+                .filter(|rpc| rpc.method == "plugins.call")
+                .map(|rpc| text(&rpc.payload["method"]))
+                .collect();
+            format!("a triage run to start; the page asked for {methods:?}")
+        },
+    )?;
+    let Some(id) = newest(world) else {
         fail!("no triage run")
     };
     open_view(world, "proposals")?;
