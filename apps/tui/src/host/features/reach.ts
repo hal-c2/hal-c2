@@ -188,7 +188,9 @@ export function createReachFeature(kit: FeatureKit): Feature {
         action: "reach.threadMenu",
       },
       ...(((kit.state.get("composer") as { contexts?: ReadonlyArray<unknown> } | undefined)
-        ?.contexts?.length ?? 0) > 0
+        ?.contexts?.length ?? 0) > 0 ||
+      ((kit.state.get("userInput") as { comments?: ReadonlyArray<unknown> } | undefined)?.comments
+        ?.length ?? 0) > 0
         ? [
             {
               id: "reach.context.remove",

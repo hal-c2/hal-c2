@@ -99,6 +99,19 @@ fn row_key(link: &Json) -> RowKey {
     hasher.finish()
 }
 
+/// The mark before a pull request's number, from its page: GitLab writes a
+/// merge request `!12`, every other host `#12`. A GitLab, self-managed or
+/// not, is known by the address (as the MC and linkNames.js name one).
+pub fn sigil(url: &str) -> char {
+    static MERGE_REQUEST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"/-/merge_requests/\d+(?:[/?#]|$)").expect("a valid pattern"));
+    if MERGE_REQUEST.is_match(url) {
+        '!'
+    } else {
+        '#'
+    }
+}
+
 /// A pull request named: where, and its page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Target {
@@ -945,11 +958,12 @@ impl PullRequests {
             && resolve(&self.reference, &self.repositories).is_ok()
     }
 
-    /// `host/repository #number` of what the field names, else empty.
+    /// `host/repository #number` (a GitLab merge request's `!number`) of what
+    /// the field names, else empty.
     pub fn preview(&self) -> String {
         resolve(&self.reference, &self.repositories).map_or_else(
             |_| String::new(),
-            |t| format!("{}/{} #{}", t.host, t.repository, t.number),
+            |t| format!("{}/{} {}{}", t.host, t.repository, sigil(&t.url), t.number),
         )
     }
 

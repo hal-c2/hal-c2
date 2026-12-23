@@ -76,6 +76,16 @@ function openPullRequest(ctx: World, number: number) {
   } as unknown as PullRequestDetail;
 }
 
+step("the open pull request {int} is a GitLab merge request", (ctx: World, number: number) => {
+  openPullRequest(ctx, number);
+  const url = `https://gitlab.com/${REPOSITORY}/-/merge_requests/${number}`;
+  world(ctx).entry = { ...world(ctx).entry!, provider: "gitlab", host: "gitlab.com", url };
+});
+
+step("the list offers {string}", async (ctx: World, row: string) => {
+  expect(await settle(ctx)).toContain(row);
+});
+
 step("the open pull request {int}", (ctx: World, number: number) => {
   openPullRequest(ctx, number);
 });

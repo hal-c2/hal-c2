@@ -10,7 +10,11 @@ defmodule HalC2.OAuthCallback.Coordinator do
 
   If the wait ends before any callback is delivered (TTL expiry or all cluster
   listeners disconnecting), notifies `owner` via
-  `{:hal_c2_oauth_callback_closed, ref, reason}`.
+  `{:hal_c2_oauth_callback_closed, ref, reason}`. This MC's port is free by then.
+
+  The coordinator owns the sockets of the listener on this MC. The VM closes a
+  dead owner's sockets some time after it reports the death, so a listener that
+  owned its own could be seen gone while its port was still bound.
   """
 
   use GenServer, restart: :temporary
@@ -112,9 +116,9 @@ defmodule HalC2.OAuthCallback.Coordinator do
   end
 
   def handle_info(:ttl, state) do
-    state = state |> answer_waiter({:error, "This sign-in expired."}) |> notify_closed(:expired)
+    state = answer_waiter(state, {:error, "This sign-in expired."})
     stop_listeners(state.listeners)
-    {:stop, :normal, %{state | listeners: %{}}}
+    {:stop, :normal, notify_closed(%{state | listeners: %{}}, :expired)}
   end
 
   def handle_info({:DOWN, mon, :process, _pid, _reason}, %{owner_mon: mon} = state) do
@@ -125,6 +129,7 @@ defmodule HalC2.OAuthCallback.Coordinator do
 
   def handle_info({:DOWN, _mon, :process, pid, _reason}, state) do
     if Map.has_key?(state.listeners, pid) do
+      if node(pid) == node(), do: close_sockets()
       listeners = Map.delete(state.listeners, pid)
 
       if map_size(listeners) == 0 and not state.delivered do
@@ -138,14 +143,14 @@ defmodule HalC2.OAuthCallback.Coordinator do
     end
   end
 
+  # A socket this coordinator owns was closed; its listener's exit says what follows.
+  def handle_info({:EXIT, socket, _reason}, state) when is_port(socket), do: {:noreply, state}
+
   @impl true
   def terminate(_reason, state) do
-    state =
-      state
-      |> answer_waiter({:error, "This sign-in is no longer active."})
-      |> notify_closed(:closed)
-
+    state = answer_waiter(state, {:error, "This sign-in is no longer active."})
     stop_listeners(state.listeners)
+    notify_closed(state, :closed)
     :ok
   end
 
@@ -243,6 +248,8 @@ defmodule HalC2.OAuthCallback.Coordinator do
       HalC2.OAuthCallback.stop_local(pid)
     end
 
+    close_sockets()
+
     requests =
       for {pid, %{node: remote_node, mon: mon}} <- remote do
         Process.demonitor(mon, [:flush])
@@ -261,6 +268,14 @@ defmodule HalC2.OAuthCallback.Coordinator do
       end
     end
 
+    :ok
+  end
+
+  # Closes what the listener on this MC left open: the only ports linked to the
+  # coordinator. The close returns once the port is free.
+  defp close_sockets do
+    {:links, links} = Process.info(self(), :links)
+    for socket <- links, is_port(socket), do: :gen_tcp.close(socket)
     :ok
   end
 

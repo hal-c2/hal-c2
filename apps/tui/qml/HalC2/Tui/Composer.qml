@@ -5,7 +5,7 @@ import OpenTUI
 // agent's question, the attachment chips, the editor row and the footer; the
 // checkout context (`composer.context`) sits under it. The editor row is the
 // editor while the prompt has the keys (`composer.inputFocused`), the answer
-// field while a single-choice question is open, and otherwise a caption
+// field while a question is open, and otherwise a caption
 // (`composer.caption`: "^P prompt · …"). Enter sends (`composer.submit`),
 // Shift+Enter adds a line; a paste that is an image (bytes or a path) becomes
 // an attachment (`composer.paste` returns true and the text is not inserted).
@@ -19,7 +19,7 @@ Item {
     readonly property var model: Shell.state.composer
     readonly property var question: Shell.state.userInput
     readonly property bool showEditor: model.inputFocused && !model.answering
-    readonly property bool showAnswer: model.inputFocused && model.answering && !(question.multiSelect ?? false)
+    readonly property bool showAnswer: model.inputFocused && model.answering
     property alias input: promptInput
     property alias answer: answerInput
     property alias footer: footerView
@@ -33,13 +33,15 @@ Item {
         : Shell.state.mode === "ask" && Shell.state.ask !== null ? "ask" : ""
     // What the box is asking for: the mode's name, or the host's question (`ask.label`).
     readonly property string auxLabel: auxMode === "ask" ? Shell.state.ask.label : auxMode
-    // Prefill the title each time a rename opens, and start each commit message
-    // empty (typing breaks a `text` binding).
+    // Prefill the title each time a rename opens (typing breaks a `text` binding).
     onAuxModeChanged: {
         if (auxMode === "rename") renameInput.text = Shell.state.overlay.title
-        if (auxMode === "commit") commitInput.text = ""
         if (auxMode === "join") joinInput.text = ""
     }
+    // Each commit prompt starts with an empty message, and keeps it while its file
+    // picker is open.
+    readonly property int commitSeq: Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.seq : 0
+    onCommitSeqChanged: commitInput.text = ""
     // One question can follow another without the mode changing.
     readonly property int askSeq: Shell.state.ask !== null ? Shell.state.ask.seq : 0
     onAskSeqChanged: if (Shell.state.ask !== null) askInput.text = Shell.state.ask.value
@@ -134,7 +136,8 @@ Item {
             }
         }
         Text {
-            text: (dock.auxMode === "ask" ? "Enter accept" : "Enter " + dock.auxMode) + " · Esc cancel"
+            text: dock.auxMode === "commit" ? Shell.state.git.commitPrompt.hint
+                : (dock.auxMode === "ask" ? "Enter accept" : "Enter " + dock.auxMode) + " · Esc cancel"
             color: Theme.colors.dim
         }
     }
@@ -338,7 +341,7 @@ Item {
                     event.accepted = Shell.dispatch("composer.paste", { text: event.text, bytes: event.bytes, mimeType: mimeType }) === true
                 }
             }
-            // A typed answer to a single-choice question; it wins over the options.
+            // A typed answer; it wins over the options.
             TextInput {
                 id: answerInput
                 objectName: "userInputAnswer"
@@ -347,7 +350,19 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.showAnswer && Shell.state.mode === "userInput"
-                placeholderText: "Type your own answer, or leave blank to use the selected option"
+                // Undo brings back erased text: Ctrl+Z, or Ctrl+_ as most terminals send
+                // the field's own Ctrl+-.
+                keyBindings: [
+                    { name: "z", ctrl: true, action: "undo" },
+                    { name: "_", ctrl: true, action: "undo" },
+                    // Setting bindings drops the one-line field's own Enter.
+                    { name: "return", action: "submit" },
+                    { name: "kpenter", action: "submit" },
+                    { name: "linefeed", action: "submit" }
+                ]
+                placeholderText: dock.question.multiSelect
+                    ? "pick an option above, or type your own, then Enter"
+                    : "Type your own answer, or leave blank to use the selected option"
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text
@@ -359,6 +374,10 @@ Item {
                 onTextEdited: Shell.dispatch("userInput.answer.set", { text: text })
                 // A focused field keeps Enter from window shortcuts, so it submits itself.
                 onAccepted: Shell.dispatch("userInput.submit")
+                // The field gets Space before the window's shortcut: while nothing is typed it ticks.
+                Keys.onPressed: (event) => {
+                    if (event.key === "space") event.accepted = Shell.dispatch("userInput.toggle") === true
+                }
             }
             Text {
                 objectName: "composerCaption"

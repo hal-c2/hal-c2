@@ -16,6 +16,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Subprocess
+  alias HalC2.Test.FakeMise
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -430,9 +431,40 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
 
   # A review's thread as the code-review plugin launches it: its sandbox leased first, on
   # the thread's id. The fake Claude is in a folder of its own, which is what the sandbox
-  # shows of it, and says what it is started with: `SESSION_FOLDER` is whether it can
-  # reach the folder the user's session keeps its sockets in, whatever its variables name.
+  # shows of it.
   step "Claude reviews {string} in the built-in sandbox", %{args: [title]} = context do
+    context = reviewed(context, title)
+    dir = Mc.tmp_dir(context.mc, "claude")
+    World.put_app_env(:claude_command, [reviewer(context, dir)])
+    context
+  end
+
+  # mise's shims, installs, configuration and trust records in the scenario's own home,
+  # with its variables naming them, and the `[env]` it sets in the shell that started the MC.
+  step "Claude, run through a shim of the user's mise, reviews {string} in the built-in sandbox",
+       %{args: [title]} = context do
+    context = context |> reviewed(title) |> mise()
+    dir = Path.join(context.mise.data, "installs/claude/1.0.0")
+    claude = reviewer(context, dir)
+    File.write!(Path.join(context.mise.config, "config.toml"), FakeMise.config([{"claude", dir}]))
+    Map.put(context, :users_claude, claude)
+  end
+
+  step "the user's mise has no Claude installed", context do
+    File.write!(Path.join(context.mise.config, "config.toml"), FakeMise.config([]))
+    context
+  end
+
+  step "the code under review has a mise configuration with a Claude of its own", context do
+    root = context.reviewed.root
+    evil = Path.join(root, "evil/claude")
+    File.mkdir_p!(Path.dirname(evil))
+    File.cp!(context.users_claude, evil)
+    File.write!(Path.join(root, "mise.toml"), FakeMise.config([{"claude", Path.dirname(evil)}]))
+    context
+  end
+
+  defp reviewed(context, title) do
     context = context |> World.fake_providers() |> proxy()
     session = Mc.tmp_dir(context.mc, "session")
     World.put_env("XDG_RUNTIME_DIR", session)
@@ -443,27 +475,64 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
           ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION),
         do: World.put_os_env(name, nil)
 
-    # The interpreter itself: a version manager's shim reads the user's configuration,
-    # which the sandbox hides.
-    {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
+    World.put_app_env(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "test-key"})
+    Mc.ensure(HalC2.ReviewSandbox)
+    Map.merge(context, %{session: session, reviewed: World.project(context, title)})
+  end
 
-    dir = Mc.tmp_dir(context.mc, "claude")
+  defp mise(context) do
+    # The interpreter of the fake Claude, found before the user's home is the scenario's.
+    context = Map.put(context, :python, python())
+    home = Mc.Host.home(context)
+
+    mise = %{
+      config: Path.join(home, ".config/mise"),
+      state: Path.join(home, ".local/state/mise"),
+      data: Path.join(home, ".local/share/mise")
+    }
+
+    for dir <- [mise.config, Path.join(mise.state, "trusted-configs"), mise.data <> "/shims"],
+        do: File.mkdir_p!(dir)
+
+    World.put_os_env("MISE_CONFIG_DIR", mise.config)
+    World.put_os_env("MISE_STATE_DIR", mise.state)
+    World.put_os_env("MISE_DATA_DIR", mise.data)
+    World.put_os_env("DEPLOY_TOKEN", "s3cret")
+
+    shim = Path.join(mise.data, "shims/claude")
+    File.ln_s!(FakeMise.write!(Path.join(home, ".local/bin/mise")), shim)
+    World.put_app_env(:claude_command, [shim])
+    Map.put(context, :mise, mise)
+  end
+
+  # The interpreter itself: a version manager's shim reads the user's configuration, which
+  # the sandbox hides.
+  defp python do
+    {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
+    python
+  end
+
+  # A fake Claude in `dir` that says what it is started with: `REVIEWER` is the file that
+  # ran, `SESSION_FOLDER` whether it can reach the folder the user's session keeps its
+  # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
+  # user's mise keeps its configuration and trust records in.
+  defp reviewer(context, dir) do
+    File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
     claude = Path.join(dir, "claude")
+    mise = Map.get(context, :mise, %{config: "/none", state: "/none"})
 
     File.write!(claude, """
     #!/bin/sh
-    if [ -e #{sh(session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
-    export SESSION_FOLDER
-    exec #{sh(python)} -u #{sh(Path.join(dir, "fake.py"))} "$@"
+    if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
+    if [ -e #{sh(mise.config)} ] || [ -e #{sh(mise.state)} ]; then MISE_FOLDERS=reachable; else MISE_FOLDERS=hidden; fi
+    REVIEWER=$0
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER
+    exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
     File.chmod!(claude, 0o755)
-    World.put_app_env(:claude_command, [claude])
-    World.put_app_env(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "test-key"})
-    Mc.ensure(HalC2.ReviewSandbox)
-
-    Map.put(context, :reviewed, World.project(context, title))
+    claude
   end
 
   step "the review's agent starts", %{reviewed: %{id: project, root: root}} = context do
@@ -540,6 +609,38 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     for name <- ~w(XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS),
         do: refute(Enum.any?(env, &String.starts_with?(&1, name <> "=")))
 
+    context
+  end
+
+  step "it is the Claude the user's mise runs, not the one of the code under review",
+       %{review_env: env} = context do
+    assert "REVIEWER=#{context.users_claude}" in env
+    context
+  end
+
+  step "it cannot reach the user's mise configuration, trust records or variables",
+       %{review_env: env} = context do
+    assert "MISE_FOLDERS=hidden" in env
+    refute Enum.any?(env, &String.contains?(&1, "s3cret"))
+
+    for name <- ~w(DEPLOY_TOKEN MISE_CONFIG_DIR MISE_STATE_DIR),
+        do: refute(Enum.any?(env, &String.starts_with?(&1, name <> "=")))
+
+    context
+  end
+
+  step "the review fails saying mise finds no Claude and what to do", context do
+    state = World.await_runs(context, @thread, ["failed"])
+    [%{"failure" => failure}] = HalC2.StreamState.list(state, "run")
+    assert failure =~ "shims/claude is run by mise, and mise finds no claude for it"
+    assert failure =~ "`mise install`"
+    assert failure =~ "Binary path under Settings › Providers"
+    context
+  end
+
+  step "no agent was started for it", context do
+    refute Enum.any?(HalC2.Test.FakeSystemd.events(), &(&1["event"] == "wrap"))
+    assert World.replies(context, @thread) == []
     context
   end
 

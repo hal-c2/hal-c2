@@ -85,6 +85,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.kill_program/1" =>
         "the user's Force stop of a program this MC runs now; no boot reap or survivor",
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
+      "HalC2.Subprocess.Orphans.left_behind/4" =>
+        "looks for what a cancelled clone's git left running; signals and reaps nothing",
       "HalC2.Subprocess.Orphans.member/3" => @fallback,
       "HalC2.Subprocess.Orphans.new_mark/0" => @fallback,
       "HalC2.Subprocess.Orphans.older?/2" => @fallback,
@@ -109,6 +111,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.enabled?/0" => @outside,
       "HalC2.Subprocess.Durable.deaf?/1" => @durable_io,
       "HalC2.Subprocess.Durable.flushed/2" => @durable_io,
+      "HalC2.Subprocess.Durable.lapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.launch/3" => @durable_io,
       "HalC2.Subprocess.Durable.leaving/2" => @durable_io,
       "HalC2.Subprocess.Durable.mark/1" => @durable_io,
@@ -123,6 +126,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.scope/1" => @durable_io,
       "HalC2.Subprocess.Durable.start_link/1" => @outside,
       "HalC2.Subprocess.Durable.stderr_tail/2" => @durable_io,
+      "HalC2.Subprocess.Durable.unlapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.status/1" => @durable_io,
       "HalC2.Subprocess.Durable.stop_all/1" => @outside,
       "HalC2.Subprocess.Durable.survivors_peek/0" => @durable_io

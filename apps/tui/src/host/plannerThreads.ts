@@ -65,7 +65,7 @@ export function rowMark(run: ThreadRun | undefined, threadKind: string | undefin
     case "queued":
       return "Queued";
     case "running":
-      return work ? "Working" : "Running";
+      return "Working";
     case "failed":
       return "Failed";
     case "proposed":
@@ -87,7 +87,7 @@ function statusText(run: ThreadRun): string {
     case "queued":
       return "Waiting for a free agent";
     case "running":
-      return work ? "The agent is working on it" : "The agent is running";
+      return work ? "The agent is working on it" : "The agent is working";
     case "failed":
       return "Failed";
     case "proposed":

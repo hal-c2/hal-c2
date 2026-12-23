@@ -36,6 +36,8 @@ defmodule HalC2.PullRequests.Wakes do
   synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
   news synced before it went off.
   Unlinking drops the link and what it heard.
+  The user's Stop ends the watches until the thread's next run (`stopped?/2`): it hears
+  nothing meanwhile, as a settled one does.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
   not bring it back.
@@ -226,6 +228,35 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
+  @doc """
+  Whether the wakes are on: the MC acts on its own and the user has not turned them
+  off. Settings that cannot say (`known_wakes/0`) have not.
+  """
+  def on?,
+    do: Application.get_env(:hal_c2, :auto_actions, true) and known_wakes() != false
+
+  @doc """
+  Whether the user's Stop ended the watches of `thread`, whose latest run is
+  `latest_run`, and no run began since: one that failed before it started began when it
+  was asked for. A sidebar `row` says by itself. The links keep their subscriptions, and
+  what they miss is told after the thread's next run.
+  """
+  def stopped?(row),
+    do:
+      stopped?(row, %{
+        "startedAt" => row["latestRunStartedAt"],
+        "requestedAt" => row["latestRunRequestedAt"]
+      })
+
+  def stopped?(thread, latest_run) do
+    began = JS.get(latest_run, "startedAt") || JS.get(latest_run, "requestedAt")
+
+    case JS.epoch_ms(thread["watchesStoppedAt"]) do
+      nil -> false
+      stopped -> (JS.epoch_ms(began) || 0) <= stopped
+    end
+  end
+
   # What the settings say the wakes are now, or nil while they cannot say.
   defp known_wakes do
     case HalC2.Settings.try_get() do
@@ -275,7 +306,10 @@ defmodule HalC2.PullRequests.Wakes do
   # active child's news completes the handover too.
   defp due?(row, enabled?) do
     away? = row["archivedAt"] != nil or row["settledAt"] != nil
-    waiting? = away? or row["activityRunStatus"] != nil
+
+    waiting? =
+      away? or row["activityRunStatus"] != nil or stopped?(row)
+
     handing_over? = away? and row["activityRunStatus"] == nil and delegated?(row)
     # While the user has wakes off (or the settings cannot say), news is
     # never due (a new link's baseline and a handover still are): it
@@ -397,6 +431,7 @@ defmodule HalC2.PullRequests.Wakes do
     # baselines only, the news itself left unheard for when they come back on.
     away? =
       away?(thread) or not enabled? or
+        stopped?(thread, HalC2.Projection.Shell.latest_run(runs)) or
         (delegated?(thread) and Delegation.quiet?(state))
 
     {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
@@ -908,7 +943,7 @@ defmodule HalC2.PullRequests.Wakes do
   def wake(thread_id, news) do
     summary =
       Enum.map_join(news, "; ", fn {link, changes} ->
-        "#{name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
+        "#{Links.name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
       end)
 
     {stopped, watched} = Enum.split_with(news, fn {_link, changes} -> :refused in changes end)
@@ -954,7 +989,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp footer([], _says), do: ""
 
   defp footer(news, says) do
-    names = Enum.map(news, fn {link, _} -> name(link) end)
+    names = Enum.map(news, fn {link, _} -> Links.name(link) end)
     {stays, them} = if length(names) == 1, do: {"stays", "it"}, else: {"stay", "them"}
     "#{Enum.join(names, ", ")} #{stays} " <> String.replace(says, "~s", them)
   end
@@ -966,7 +1001,7 @@ defmodule HalC2.PullRequests.Wakes do
     cond do
       forgejo?(host, url) -> describe_forgejo(link, changes)
       host == "dev.azure.com" -> describe_azure(link, changes, repository, number)
-      gitlab?(host, url) -> describe_gitlab(link, changes, host, repository, number)
+      Links.gitlab?(link) -> describe_gitlab(link, changes, host, repository, number)
       HalC2.PullRequests.host_kind(host) == "bitbucket" -> describe_bitbucket(link, changes)
       true -> describe_github(link, changes, host, repository, number, url)
     end
@@ -976,12 +1011,6 @@ defmodule HalC2.PullRequests.Wakes do
     do:
       HalC2.PullRequests.host_kind(host) == "forgejo" or
         String.match?(url || "", ~r{/pulls/\d+(?:[/?#]|$)})
-
-  # A self-managed GitLab is known by its merge request's link.
-  defp gitlab?(host, url),
-    do:
-      HalC2.PullRequests.host_kind(host) == "gitlab" or
-        String.match?(url || "", ~r{/-/merge_requests/\d+(?:[/?#]|$)})
 
   defp describe_github(link, changes, host, repository, number, url) do
     api = if host == "github.com", do: "gh api", else: "gh api --hostname #{host}"
@@ -1017,7 +1046,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{url} needs your attention:
+    Pull request #{Links.name(link)} #{url} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
     `#{api} repos/#{repository}/pulls/#{number}/comments` and \
@@ -1066,7 +1095,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
     to #{host} with as `Authorization: token <token>`, read its reviews at \
@@ -1095,7 +1124,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Merge request #{name(link)} #{link["url"]} needs your attention:
+    Merge request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Read it with `#{glab} mr view #{number} -R #{repository}`, its \
     discussions with `#{glab} api #{mr}/discussions` and its notes with \
@@ -1119,7 +1148,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them. Over Bitbucket's REST API, \
     signed in with a Bitbucket API token, read it at `#{pull}`, its comments at \
@@ -1168,7 +1197,7 @@ defmodule HalC2.PullRequests.Wakes do
       end)
 
     """
-    Pull request #{name(link)} #{link["url"]} needs your attention:
+    Pull request #{Links.name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
     #{review_state(link)}Its page #{link["url"]} shows them.#{az_reads(repository, number)}\
     """
@@ -1392,8 +1421,6 @@ defmodule HalC2.PullRequests.Wakes do
 
   defp word_byte?(byte),
     do: byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte == ?_
-
-  defp name(link), do: "#{link["repository"]}##{link["number"]}"
 
   defp label(:checks_failing), do: "checks failing"
   defp label(:no_checks), do: "no checks reported"

@@ -27,7 +27,7 @@
 #   threadPanel.toggle, rightPanel.toggleMaximized, rightPanel.close, pullRequest.copyNumber,
 #   diff.toggle, preview.toggle, preview.refresh, preview.focusUrl, preview.zoomIn,
 #   preview.zoomOut, preview.resetZoom, commandPalette.toggle, filePicker.toggle,
-#   projectSearch.toggle, theme.select, appearance.cycle,
+#   projectSearch.toggle, theme.select, appearance.cycle, shellLayout.back,
 #   themeEditor.toggle (plugins/theme-editor.feature), composer.stash,
 #   composer.sendAlternate, composer.sendBackground, composer.host, composer.effort,
 #   composer.increaseEffort, composer.decreaseEffort,
@@ -142,6 +142,7 @@ Feature: Keybindings
         | composer.sendAlternate    | mod+enter       | in the composer while a turn runs | aligned |
         | composer.sendBackground   | mod+alt+enter   | in the composer of a new thread   | aligned |
         | thread.undo               | mod+z           | outside text fields and terminals | aligned |
+        | shellLayout.back          | mod+alt+shift+b | trying another layout             | aligned |
 
       # preview.refresh, focusUrl and the zoom keys act on the page in the in-app browser
       # (BrowserPanel), so only while it has the keyboard; elsewhere mod+= zooms the app.

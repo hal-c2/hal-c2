@@ -147,6 +147,29 @@ Feature: Clustering one person's machines
     And a client with access and terminal scopes joins the second with that invite over HTTP
     Then the client sees both machines connected
 
+  # A link is the address with the invite after it. One that no link can be built from
+  # would spend the one-time invite on a link the other machine cannot use.
+  @mc
+  Scenario: A cluster invite refuses an address no working link can be built from
+    Given two MCs that are not clustered
+    When the user asks the first for a cluster invite at each of these addresses:
+      | box:3780                |
+      | ftp://box:3780          |
+      | http://                 |
+      | http://box:3780/hal-c2  |
+      | http://box:3780/?a=1    |
+      | http://box:3780/#top    |
+      | http://ana@box:3780     |
+    Then each is refused, saying what a valid address looks like
+    And the first has made no invite
+
+  @mc
+  Scenario: A client's cluster invite refuses an address no working link can be built from
+    Given two MCs that are not clustered
+    When a client of the first asks it for a cluster invite at "box:3780"
+    Then the client is told what a valid address looks like
+    And the first has made no invite
+
   @mc
   Scenario: Cluster changes require access management and terminal operation
     Given two MCs that are not clustered

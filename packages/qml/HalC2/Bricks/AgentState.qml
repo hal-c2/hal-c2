@@ -32,6 +32,8 @@ QtObject {
             paused: { word: qsTr("Paused"), icon: "pause", motion: "none", tone: "quiet" },
             blocked: { word: qsTr("Blocked"), icon: "circle-alert", motion: "none", tone: "warning" },
             idle: { word: qsTr("Idle"), icon: "circle", motion: "none", tone: "quiet" },
+            // A finished subagent's row says "Completed" instead: the scenario "A subagent's
+            // status is shown in the parent" says so, and every client words it that way.
             done: { word: qsTr("Done"), icon: "circle-check", motion: "none", tone: "success" },
             failed: { word: qsTr("Failed"), icon: "circle-x", motion: "none", tone: "error" },
             stopped: { word: qsTr("Stopped"), icon: "square", motion: "none", tone: "quiet" },

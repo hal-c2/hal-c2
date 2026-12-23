@@ -203,6 +203,7 @@ Rectangle {
                 })))
 
                 objectName: "usageEnvironment"
+                Accessible.name: qsTr("Environment")
                 visible: page.model !== null && page.model.environments.length > 1
                 outline: true
                 textRole: "label"

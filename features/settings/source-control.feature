@@ -179,7 +179,7 @@ Feature: Source Control settings
 
   # Upstream #27840: glab checks only its default host, so a signed-out default hid another
   # signed-in host and turned off GitLab publish and add project.
-  @backlog @mc
+  @mc
   Scenario: GitLab signed in on another host counts as signed in
     Given glab's default host is signed out
     And another host glab knows is signed in
@@ -442,7 +442,7 @@ Feature: Source Control settings
     Then that host's settings are still in the file
 
   # Upstream #23410: a slow or failing hosting CLI probe told the user to install a tool that was already on PATH.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A slow or broken hosting CLI explains the probe failure instead of asking to install it
     Given <cli> is on the MC's PATH but its version probe <failure>
     When the user rescans Git and hosting integrations
@@ -455,7 +455,7 @@ Feature: Source Control settings
       | fj  | times out and tea is absent  | Forgejo / Gitea |
   # Upstream #23610: Source Control discovery cached the process PATH from startup, so tools
   # installed after the MC started were not found even after clicking Rescan.
-  @backlog @mc
+  @mc
   Scenario: Rescanning source control tools finds tools installed after the MC started
     Given "gh" was not on PATH when the MC started
     And the user installs "gh" into a directory on their login shell PATH
@@ -464,14 +464,14 @@ Feature: Source Control settings
 
   # Upstream #34777: a TLS or transport error from "fj" against an HTTP-only Forgejo host was
   # reported as unauthenticated instead of unknown.
-  @backlog @mc @plugin-forgejo
+  @mc @plugin-forgejo
   Scenario: An HTTP-only Forgejo login is not reported as unauthenticated on a TLS transport error
     Given "fj" is logged in to an HTTP-only Forgejo host and probing it fails with a TLS or transport error
     When the MC scans Forgejo status
     Then the Forgejo tool status is reported as unknown rather than unauthenticated
 
   # Upstream #35638: when git or jj --version exited non-zero or timed out, the VCS probe still showed plain install advice.
-  @backlog @mc
+  @mc
   Scenario: A failing or timed-out Git or Jujutsu version probe does not advise installing the tool
     Given Git or Jujutsu is on PATH but its version probe exits non-zero or times out
     When the MC discovers available source-control tools

@@ -11,8 +11,8 @@ defmodule HalC2.PortableSessions do
 
   Where each provider keeps its sessions:
 
-    * Claude Code: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd, every other
-      character a dash>/<id>.jsonl`, with sub-agent transcripts and saved tool results
+    * Claude Code: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<the cwd's real path, every
+      other character a dash>/<id>.jsonl`, with sub-agent transcripts and saved tool results
       in `<id>/`. Its file history (`file-history/<id>`) is not carried.
     * Codex: `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
       whose `session_meta` and `turn_context` records carry the cwd.
@@ -23,7 +23,9 @@ defmodule HalC2.PortableSessions do
       characters>.json`, where `<project>` is the SHA-256 of the project's path, or the
       name `projects.json` gives that path. The file records the project it belongs to.
     * OpenCode: a store of its own, read with `opencode export <id>` and written with
-      `opencode import <file>` run in the destination project.
+      `opencode import <file>` run in the destination project. OpenCode 2 calls them
+      `session export` and `session import`, and neither version reads the other's
+      export: such a thread gets the handoff.
     * A provider plugin that declares `native_sessions` says itself, with its
       `session_files/2` and `place_session/3` (`HalC2.Plugins.ProviderAdapter`).
 
@@ -34,6 +36,7 @@ defmodule HalC2.PortableSessions do
   """
 
   require Logger
+  alias HalC2.AgentSandbox.Paths
   alias HalC2.StreamState
 
   @drivers ~w(claudeAgent codex pi)
@@ -44,7 +47,8 @@ defmodule HalC2.PortableSessions do
 
   @doc """
   The session a thread carries: `%{driver, instanceId, providerThreadId, nativeId,
-  cwd, files}` with each file as `{name, path on this machine}`, or `{name, {:data,
+  cwd, realCwd, files}` (`realCwd` is `cwd` with links followed, which a Claude
+  session records) with each file as `{name, path on this machine}`, or `{name, {:data,
   bytes}}` for what a provider's own export printed, or nil when the thread's agent
   has no session this machine can carry.
   """
@@ -61,6 +65,7 @@ defmodule HalC2.PortableSessions do
         "providerThreadId" => provider_thread["id"],
         "nativeId" => native_id,
         "cwd" => recorded_cwd(provider_thread, cwd),
+        "realCwd" => cwd && HalC2.AgentSessions.real_path(cwd),
         "files" => Enum.filter(found, fn {_name, source} -> held?(source) end)
       }
     else
@@ -122,25 +127,45 @@ defmodule HalC2.PortableSessions do
 
   defp opencode?(instance), do: is_binary(instance) and HalC2.Acp.driver(instance) == "opencode"
 
-  # `{session id, [{name, {:data, export}}]}`: what `opencode export <id>` prints.
+  # What each version puts before `export` and `import`: OpenCode 1 nothing, OpenCode 2
+  # `session`. Each refuses the other's with its usage, so asking is how the MC learns
+  # which one a machine runs: a remembered version can be stale, and the program a wrapper.
+  @opencode_dialects [[], ["session"]]
+
+  # `{session id, [{name, {:data, export}}]}`: what OpenCode's export of it prints.
   defp opencode_source(instance, provider_thread, cwd) do
     with id when is_binary(id) <-
            get_in(provider_thread, ["nativeThreadRef", "nativeId"]) ||
              get_in(provider_thread, ["carriedSession", "nativeId"]),
-         {:ok, export} <- opencode_export(instance, id, cwd) do
-      {id, [{@opencode_file, {:data, export}}]}
+         {:found, text, _export} <- opencode_export(instance, id, cwd) do
+      {id, [{@opencode_file, {:data, text}}]}
     else
       _ -> nil
     end
   end
 
-  defp opencode_export(instance, id, cwd) do
-    with {out, 0} <- opencode(instance, ["export", id], cwd),
-         {:ok, %{"info" => %{"id" => ^id}}} <- JSON.decode(out) do
-      {:ok, out}
-    else
-      _ -> :error
-    end
+  # What the instance's OpenCode says of session `id`: `{:found, its export as printed,
+  # decoded}`, `{:missing, dialect}` when it says it has none, or `:unknown`, which must
+  # never be taken for missing: an import could then write over the machine's own copy.
+  defp opencode_export(instance, id, cwd, dialects \\ @opencode_dialects) do
+    Enum.reduce_while(dialects, :unknown, fn dialect, unknown ->
+      case opencode(instance, dialect ++ ["export", id], cwd) do
+        {0, out, _err} ->
+          case JSON.decode(out) do
+            {:ok, %{"info" => %{"id" => ^id}} = export} -> {:halt, {:found, out, export}}
+            _ -> {:cont, unknown}
+          end
+
+        {_code, _out, err} ->
+          if String.contains?(err, "Session not found: #{id}"),
+            do: {:halt, {:missing, dialect}},
+            else: {:cont, unknown}
+
+        # It cannot be run or does not come back: the other command would not either.
+        nil ->
+          {:halt, unknown}
+      end
+    end)
   end
 
   # OpenCode keeps sessions in a store of its own, so its own import puts the copy
@@ -152,8 +177,9 @@ defmodule HalC2.PortableSessions do
 
     with {:ok, data} <- bytes(file),
          {:ok, %{"info" => %{"id" => ^id}} = export} <- JSON.decode(data),
-         :error <- opencode_export(instance, id, root),
-         :ok <- opencode_import(instance, rehome(export, session["cwd"], root), root) do
+         {:missing, dialect} <- opencode_export(instance, id, root),
+         export = rehome(export, session["cwd"], root),
+         :ok <- opencode_import(instance, dialect, export, root) do
       {%{
          "providerThreadId" => session["providerThreadId"],
          "carriedSession" => %{
@@ -169,19 +195,62 @@ defmodule HalC2.PortableSessions do
     end
   end
 
-  defp opencode_import(instance, export, root) do
-    file = HalC2.Scratch.path("hal-c2-opencode", ".json")
+  # An import that exits 0 may have done nothing (OpenCode 2 answers so for a session
+  # that "already exists"), so only one that says it imported this session counts.
+  defp opencode_import(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
+    case opencode(instance, dialect ++ ["import"], root, JSON.encode!(export)) do
+      {0, out, _err} ->
+        cond do
+          not String.contains?(out, "Imported session: #{id}") -> :error
+          opencode_arrived?(instance, dialect, export, root) -> :ok
+          true -> opencode_take_back(instance, dialect, export, root)
+        end
 
-    try do
-      File.write!(file, JSON.encode!(export))
-      File.chmod(file, 0o600)
+      _ ->
+        opencode_take_back(instance, dialect, export, root)
+    end
+  end
 
-      case opencode(instance, ["import", file], root) do
-        {_out, 0} -> :ok
-        _ -> :error
+  # Whether the whole session is in the project at `root`, by what OpenCode 2 says of it.
+  # OpenCode 1 always imports into the folder it runs in, and is not asked again.
+  defp opencode_arrived?(_instance, [], _export, _root), do: true
+
+  defp opencode_arrived?(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
+    with {:found, _text, %{"info" => %{"location" => %{"directory" => dir}}} = held} <-
+           opencode_export(instance, id, root, [dialect]) do
+      is_binary(dir) and Paths.real(dir) == Paths.real(root) and
+        opencode_messages(held) == opencode_messages(export)
+    else
+      _ -> false
+    end
+  end
+
+  # Removes what an import that failed left of the session, which OpenCode 1 stores piece
+  # by piece. The machine said it had none, but may have been unable to tell: a session
+  # with a message that was not carried is its own, and stays.
+  defp opencode_take_back(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
+    gone? =
+      case opencode_export(instance, id, root, [dialect]) do
+        {:missing, _dialect} ->
+          true
+
+        {:found, _text, held} ->
+          not MapSet.subset?(opencode_messages(held), opencode_messages(export)) or
+            match?({0, _, _}, opencode(instance, ["session", "delete", id], root))
+
+        :unknown ->
+          false
       end
-    after
-      File.rm(file)
+
+    unless gone?,
+      do: Logger.warning("OpenCode may keep part of session #{id}, which it could not import")
+
+    :error
+  end
+
+  defp opencode_messages(export) do
+    for message <- List.wrap(export["messages"]), into: MapSet.new() do
+      get_in(message, ["info", "id"]) || message["id"]
     end
   end
 
@@ -196,7 +265,11 @@ defmodule HalC2.PortableSessions do
     end
 
     export
-    |> update_in(["info"], &Map.replace_lazy(&1, "directory", fn dir -> moved(dir, from, to) end))
+    |> update_in(["info"], fn info ->
+      info
+      |> Map.replace_lazy("directory", &moved(&1, from, to))
+      |> Map.replace_lazy("location", path)
+    end)
     |> Map.update("messages", [], fn messages ->
       for message <- messages do
         case message do
@@ -212,42 +285,38 @@ defmodule HalC2.PortableSessions do
 
   defp rehome(export, _from, _to), do: export
 
-  # Runs the instance's `opencode` with `args` in `cwd`: `{stdout, status}`, or nil
-  # when it cannot be run or does not come back (the thread then moves with the handoff).
-  defp opencode(instance, args, cwd) do
+  # Runs the instance's `opencode` with `args` in `cwd`, and `input` as a file it is given
+  # last: `{status, stdout, stderr}`, or nil when it cannot be run or does not come back
+  # (the thread then moves with the handoff). The conversation is in those files, so they
+  # are the owner's alone from the start and gone when this returns.
+  # The files are named here, in a new scratch folder.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp opencode(instance, args, cwd, input \\ nil) do
     [program | rest] =
       case Application.get_env(:hal_c2, :acp_commands, %{})[instance] do
         [_ | _] = command -> command
         _ -> [HalC2.Acp.binary_path(instance)]
       end
 
-    env = HalC2.Acp.instance_env(instance)
+    HalC2.Scratch.with_dir("hal-c2-opencode", fn dir ->
+      [out, err, file] =
+        files = for name <- ["out", "err", @opencode_file], do: Path.join(dir, name)
 
-    parent = self()
-    ref = make_ref()
+      Enum.each(files, &HalC2.Paths.create_private!/1)
+      if input, do: File.write!(file, input)
+      args = if input, do: args ++ [file], else: args
 
-    # With nothing to read, so it never waits for input; and in a process of its own,
-    # so one that never answers can be killed.
-    {pid, monitor} =
-      spawn_monitor(fn ->
-        argv = ["-c", ~s(exec "$@" </dev/null), "sh", program | rest ++ args]
-        env = HalC2.Subprocess.Env.overlay(env)
-        send(parent, {ref, System.cmd("sh", argv, cd: cwd, env: env)})
-      end)
+      # Output goes to files: OpenCode 1 exits before a pipe has taken all of a large
+      # export, and says 0. With nothing to read, so it never waits for input.
+      script = ~s(out=$1 err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err")
+      argv = ["-c", script, "sh", out, err, program | rest ++ args]
+      env = HalC2.Acp.instance_env(instance)
 
-    receive do
-      {^ref, result} ->
-        Process.demonitor(monitor, [:flush])
-        result
-
-      {:DOWN, ^monitor, :process, _, _} ->
-        nil
-    after
-      30_000 ->
-        Process.exit(pid, :kill)
-        Process.demonitor(monitor, [:flush])
-        nil
-    end
+      case HalC2.Command.run("sh", argv, cd: cwd, env: env, timeout: 30_000) do
+        {:ok, %{code: code}} -> {code, File.read!(out), File.read!(err)}
+        {:error, _reason} -> nil
+      end
+    end)
   end
 
   # --- Gemini CLI --------------------------------------------------------------------
@@ -337,10 +406,10 @@ defmodule HalC2.PortableSessions do
 
   defp place_own(%{"driver" => driver, "files" => files} = session, root, archive) do
     instance = session["instanceId"] || driver
-    from = session["cwd"]
     {base, main_name} = target(driver, instance, root, session)
+    {from, to} = cwds(driver, session, root)
 
-    {written, placed} = write_own(files, base, driver, from, root)
+    {written, placed} = write_own(files, base, driver, from, to)
 
     case written && List.keyfind(written, main_name, 0) do
       {_, path} ->
@@ -362,6 +431,20 @@ defmodule HalC2.PortableSessions do
         unplace(%{"placed" => placed})
         {nil, []}
     end
+  end
+
+  # The working directories the session was recorded under, and the one the copy's
+  # records name instead. An agent may record the real path of the folder it is
+  # started in: Claude and Pi always do, so their copies name the destination's.
+  # A copy carried here before may still hold the project root as spelled.
+  defp cwds(driver, session, root) do
+    from =
+      for key <- ["cwd", "realCwd"], path = session[key], is_binary(path), uniq: true, do: path
+
+    to =
+      if driver in ~w(claudeAgent pi), do: HalC2.AgentSessions.real_path(root), else: root
+
+    {from, to}
   end
 
   # Writes the session's files under `base`: `{[{name, path}], placed}` for `unplace/1`.
@@ -552,18 +635,21 @@ defmodule HalC2.PortableSessions do
       {Path.join([claude_home(instance, root), "projects", claude_folder(root)]),
        main_name(session)}
 
-  defp target("pi", instance, root, session),
-    do: {Path.join(pi_sessions(instance), pi_folder(root)), main_name(session)}
+  # Pi names the folder by the real path of the directory it runs in.
+  defp target("pi", instance, root, session) do
+    folder = pi_folder(HalC2.AgentSessions.real_path(root))
+    {Path.join(pi_sessions(instance), folder), main_name(session)}
+  end
 
   defp main_name(%{"files" => [%{"fileName" => name} | _]}), do: name
 
   defp safe?(name),
     do: Path.type(name) == :relative and ".." not in Path.split(name) and name != ""
 
-  # Writes a carried file to `path`, every recorded working directory under `from`
-  # now pointing under `to`. A file on disk is copied a line at a time.
+  # Writes a carried file to `path`, every recorded working directory under one of
+  # `from` now pointing under `to`. A file on disk is copied a line at a time.
   defp copy(%{"fileName" => name} = file, path, driver, from, to) do
-    lines? = String.ends_with?(name, ".jsonl") and is_binary(from) and from != to
+    lines? = String.ends_with?(name, ".jsonl") and from not in [[], [to]]
 
     case file do
       %{"data" => data} when lines? ->
@@ -611,10 +697,11 @@ defmodule HalC2.PortableSessions do
   defp rewrite_record(_driver, record, _from, _to), do: record
 
   defp moved(path, from, to) when is_binary(path) do
-    cond do
-      path == from -> to
-      String.starts_with?(path, from <> "/") -> to <> String.replace_prefix(path, from, "")
-      true -> path
+    under? = &(path == &1 or String.starts_with?(path, &1 <> "/"))
+
+    case Enum.find(List.wrap(from), under?) do
+      nil -> path
+      found -> to <> String.replace_prefix(path, found, "")
     end
   end
 
@@ -651,8 +738,20 @@ defmodule HalC2.PortableSessions do
   """
   def claude_transcript(instance, id, cwd), do: locate("claudeAgent", instance, id, cwd)
 
-  @doc "Claude Code's folder for sessions run in `cwd`."
-  def claude_folder(cwd), do: String.replace(cwd, ~r/[^A-Za-z0-9]/, "-")
+  @doc """
+  Claude Code's folder for sessions run in `cwd`. As Claude does, it names the
+  directory `cwd` leads to, links followed, in composed (NFC) characters.
+  """
+  def claude_folder(cwd) do
+    cwd
+    |> HalC2.AgentSessions.real_path()
+    |> String.normalize(:nfc)
+    # Claude counts UTF-16 units, so a character past the BMP is two dashes.
+    |> String.replace(~r/[^A-Za-z0-9]/u, fn
+      <<char::utf8>> when char > 0xFFFF -> "--"
+      _ -> "-"
+    end)
+  end
 
   @doc "Pi's folder for sessions run in `cwd`."
   def pi_folder(cwd),

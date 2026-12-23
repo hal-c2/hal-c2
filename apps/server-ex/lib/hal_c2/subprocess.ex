@@ -45,6 +45,7 @@ defmodule HalC2.Subprocess do
   """
 
   alias Exile.Process, as: Proc
+  alias HalC2.AgentSandbox.Shim
   alias HalC2.Subprocess.Durable
   alias HalC2.Subprocess.Orphans
   alias HalC2.Subprocess.Priority
@@ -213,10 +214,14 @@ defmodule HalC2.Subprocess do
   defp contained(cmd, opts, nil), do: {:ok, cmd, opts}
 
   # A review's sandbox closes with its lease (`HalC2.ReviewSandbox`): a program launched
-  # after that would open its egress listener again, so it is refused instead.
+  # after that would open its egress listener again, so it is refused instead. Its shims
+  # are resolved here, where the user's mise answers for them and not the review's.
   defp contained(cmd, opts, %{review: true} = spec) do
-    with {:ok, endpoint} <- HalC2.AgentSandbox.Proxy.listen_review(spec.hosts, spec.thread_id),
-         do: contained_in(cmd, opts, %{spec | endpoint: endpoint})
+    with {:ok, launch} <- without_shims(cmd, Enum.to_list(opts[:env] || []), spec),
+         {:ok, endpoint} <- HalC2.AgentSandbox.Proxy.listen_review(spec.hosts, spec.thread_id) do
+      spec = %{spec | endpoint: endpoint, readable: Enum.uniq(spec.readable ++ launch.readable)}
+      contained_in(launch.argv, Keyword.put(opts, :env, launch.env), spec)
+    end
   end
 
   # The proxy listener the program goes out through stays open while the process that
@@ -232,6 +237,12 @@ defmodule HalC2.Subprocess do
 
     contained_in(cmd, opts, spec)
   end
+
+  defp without_shims(cmd, env, spec) when is_list(cmd),
+    do: Shim.resolve(cmd, env, [spec.workspace | spec.writable])
+
+  # Not known before the launch: a shim it names finds no configuration in the review.
+  defp without_shims(cmd, env, _spec), do: {:ok, %{argv: cmd, env: env, readable: []}}
 
   # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
   # the user manager.
@@ -342,19 +353,6 @@ defmodule HalC2.Subprocess do
     Keyword.put(opts, :env, HalC2.Subprocess.Env.overlay(caller ++ blanked))
   end
 
-  # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
-  # reports the exit only once every holder of those fds is gone, and a helper started
-  # without close-on-exec inherits them; without them the exit arrives when the program
-  # ends, and what it left is ended by its scope (`exit_status/2`) or, unscoped, by the
-  # group kill in `stop/2` (hal-c2/hal-c2#3301). Unchanged on Windows, which has no `sh`
-  # and no such fds.
-  defp without_port_fds(cmd) do
-    case Application.get_env(:hal_c2, :os_type, :os.type()) do
-      {:win32, _} -> cmd
-      _ -> ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
-    end
-  end
-
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
     opts = with_scrubbed_env(opts)
@@ -365,7 +363,7 @@ defmodule HalC2.Subprocess do
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
-    cmd = cmd |> agent_priority(scope?) |> without_port_fds()
+    cmd = agent_priority(cmd, scope?)
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
     cmd = if scope, do: Scopes.wrap_argv(cmd, scope), else: cmd
 
@@ -906,8 +904,8 @@ defmodule HalC2.Subprocess do
 
   defp group_alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
-  # An owned program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
-  # Exile mails its exit status when it exits, whatever a helper left holding.
+  # Exile's spawner hands an owned program none of the port's pipes, so Exile mails its
+  # exit status when it exits, whatever a helper left holding (hal-c2/hal-c2#3301).
   defp close_and_wait(proc, timeout) do
     Proc.close_stdin(proc)
 
@@ -1200,6 +1198,7 @@ defmodule HalC2.Subprocess do
   @doc false
   def last_lines(text, lines \\ @tail_lines) do
     text
+    |> whole_lines(lines)
     |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "")
     |> String.replace_invalid()
     |> String.split(~r/\r?\n/)
@@ -1208,6 +1207,17 @@ defmodule HalC2.Subprocess do
     |> then(&if lines == :all, do: &1, else: Enum.take(&1, -lines))
     |> Enum.join("\n")
   end
+
+  # A tail as long as is kept starts inside a line, maybe inside a key that nothing
+  # would then recognize: that line goes, unless it is the only one.
+  defp whole_lines(text, lines) when is_integer(lines) and byte_size(text) >= @tail_bytes do
+    case :binary.split(text, "\n") do
+      [_part, rest] when rest != "" -> rest
+      _ -> text
+    end
+  end
+
+  defp whole_lines(text, _lines), do: text
 
   @doc """
   Splits `partial <> data` into whole lines and keeps those that start with

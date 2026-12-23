@@ -103,27 +103,3 @@ export function derivePendingUserInputs(
 
   return [...open.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
-
-/**
- * Build the `respondToThreadUserInput` answers payload (keyed by question id):
- * a single label for single-select questions, an array for multi-select.
- */
-export function buildUserInputAnswers(
-  questions: ReadonlyArray<UserInputQuestion>,
-  selections: Readonly<Record<string, ReadonlyArray<string>>>,
-): Record<string, string | string[]> {
-  const answers: Record<string, string | string[]> = {};
-  for (const question of questions) {
-    const selected = selections[question.id] ?? [];
-    answers[question.id] = question.multiSelect ? [...selected] : (selected[0] ?? "");
-  }
-  return answers;
-}
-
-/** Whether every question has at least one selection (ready to submit). */
-export function isUserInputComplete(
-  questions: ReadonlyArray<UserInputQuestion>,
-  selections: Readonly<Record<string, ReadonlyArray<string>>>,
-): boolean {
-  return questions.every((question) => (selections[question.id]?.length ?? 0) > 0);
-}

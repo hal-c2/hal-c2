@@ -40,11 +40,7 @@ defmodule HalC2.Codex.Home do
       # would use, an instance `CODEX_HOME` included: so its threads are the CLI
       # account's threads too, and the CLI's own login is never touched.
       managed?(instance) ->
-        shared = shared(instance) || default_home()
-
-        with {:ok, shadow} <- managed_home(instance),
-             :ok <- link(shared, shadow),
-             do: {:ok, [{"CODEX_HOME", shadow}]}
+        with {:ok, shadow} <- managed_home(instance), do: shadow_env(instance, shadow)
 
       shadow == nil and home == nil ->
         {:ok, []}
@@ -61,6 +57,26 @@ defmodule HalC2.Codex.Home do
         with :ok <- link(shared, shadow), do: {:ok, [{"CODEX_HOME", shadow}]}
     end
   end
+
+  @doc """
+  `env/1` for a managed instance's Codex in the shadow home `shadow`: the instance's own,
+  or that of a sign-in still running (`HalC2.Codex.ChatGpt.login/4`).
+  """
+  @spec shadow_env(String.t(), String.t()) ::
+          {:ok, [{String.t(), String.t()}]} | {:error, String.t()}
+  def shadow_env(instance, shadow) do
+    with :ok <- link(shared(instance) || default_home(), shadow),
+         do: {:ok, [{"CODEX_HOME", shadow}]}
+  end
+
+  @doc """
+  The arguments that have a managed instance's Codex keep its login in its home's
+  `auth.json`, whatever the shared configuration says: HAL-C2 moves that file, and a login
+  in the OS credential store is tied to the path of the home that wrote it.
+  """
+  @spec login_args(String.t() | nil) :: [String.t()]
+  def login_args(instance),
+    do: if(managed?(instance), do: ["-c", ~s(cli_auth_credentials_store="file")], else: [])
 
   @doc """
   The instance's own variables for Codex (`HalC2.Settings.instance_env/1`), as a
@@ -119,6 +135,23 @@ defmodule HalC2.Codex.Home do
         end
     end
   end
+
+  @doc """
+  The home the user set `instance` to sign in in (its shadow home, else its own), or
+  nil for Codex's default one. A managed instance's (`HalC2.Codex.ChatGpt`) is its own affair.
+  """
+  @spec own_home(String.t()) :: String.t() | nil
+  def own_home(instance) do
+    case HalC2.Settings.instance_setting(instance, "shadowHomePath") do
+      nil -> shared(instance)
+      shadow -> expand(shadow)
+    end
+  end
+
+  @doc "The file Codex keeps `instance`'s login in, unless told to use the system's keyring."
+  @spec auth_file(String.t()) :: String.t()
+  def auth_file(instance),
+    do: Path.join(own_home(instance) || default_home(), "auth.json")
 
   @doc """
   The home `instance`'s Codex keeps its sessions in, as `env/1` runs it: a shadow

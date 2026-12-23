@@ -306,7 +306,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
     message =
       if(managed?,
         do: HalC2.Codex.ChatGpt.seen(instance, nil),
-        else: "Codex CLI is not authenticated. Run `codex login` and try again."
+        else: "Codex CLI is not authenticated. #{sign_in_hint(instance)} and try again."
       )
 
     Limits.remember_account(instance, %{"status" => "unauthenticated", "message" => message})
@@ -373,6 +373,14 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   defp now_ms, do: System.monotonic_time(:millisecond)
   defp remaining(deadline), do: max(deadline - now_ms(), 0)
 
+  # Signing in without the instance's own home would sign in the default one.
+  defp sign_in_hint(instance) do
+    case HalC2.Codex.Home.own_home(instance) do
+      nil -> "Run `codex login`"
+      home -> ~s(Run `codex login` with CODEX_HOME set to "#{home}")
+    end
+  end
+
   # The plan in Codex's cached login can lag a downgrade: a plan its usage read
   # names (and this release knows) is the account's plan. A usage read naming
   # none, or one unknown here, leaves the login's label as it was.
@@ -434,10 +442,11 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   defp with_app_server(instance, fun) do
     Process.flag(:trap_exit, true)
     env = HalC2.Codex.Provider.app_server_env(HalC2.Codex.Home.instance_env(instance))
+    cmd = command(instance) ++ HalC2.Codex.Home.login_args(instance)
 
     with {:ok, home} <- HalC2.Codex.Home.env(instance),
          {:ok, conn} <-
-           Connection.start_link(cmd: command(instance), handler: self(), env: home ++ env) do
+           Connection.start_link(cmd: cmd, handler: self(), env: home ++ env) do
       try do
         with {:ok, _} <-
                call(

@@ -14,9 +14,16 @@ defmodule HalC2.Pair do
   the LAN or tailnet address it was bound to.
 
   The link lasts five minutes unless `--ttl` gives another life (`90s`, `30m`, `1h`, `2d`);
-  `--label` names it in Settings › Connections. The readable output is the link, then
-  when it expires as an ISO 8601 time; `--json` prints only a JSON document with the
-  link's `id`, `label`, `token`, `scopes` and `expiresAt`.
+  `--label` names it in Settings › Connections. `--json` prints only a JSON document with
+  the link's `id`, `label`, `token`, `scopes` and `expiresAt`.
+
+  On a terminal the output is the link, when it expires as an ISO 8601 time, its code to
+  type and a QR code to scan. A script that captures standard output gets the link alone:
+  the rest goes to standard error, without the two codes, since standard error often ends
+  up in a log (`show/2`).
+
+  An MC on another orchestration protocol is refused before anything is written, with the
+  command that pairs with it: the one it left in its runtime record.
 
   From a checkout with no HAL-C2 home configured it pairs with the MC that is running,
   whether that is the installed one or a development one (`HalC2.RuntimeRecord.locate/2`).
@@ -30,21 +37,96 @@ defmodule HalC2.Pair do
 
   `--tailscale` publishes the MC over Tailscale Serve HTTPS (port 443 unless
   `--tailscale-serve-port` names another, 1 to 65535) and pairs through the machine's
-  tailnet name; it takes no BASE_URL. The mapping stays in tailscaled across restarts; a port that already serves
-  something else is left alone.
+  tailnet name; it takes no BASE_URL. The link is only made once that name answers as the
+  MC (`HalC2.TailscaleServe`), so the MC must be running. The mapping stays in tailscaled
+  across restarts; a port that already serves something else is left alone.
 
   Runs in a release (`eval`), where Mix does not exist: the Mix task only prints.
   """
 
   @doc "Runs the command and prints its outcome; exits 1 on failure."
   def main(args) do
-    case command(args) do
+    case logging_to_stderr(fn -> command(args) end) do
       {:ok, lines} ->
-        Enum.each(lines, &IO.puts/1)
+        for {device, text} <- show(lines, columns()), do: IO.puts(device, text)
 
       {:error, message} ->
         IO.puts(:stderr, message)
         System.halt(1)
+    end
+  end
+
+  @doc "Runs `fun` with log lines kept off standard output, which belongs to the link."
+  def logging_to_stderr(fun) do
+    with {:ok, %{module: :logger_std_h, config: %{type: :standard_io}} = handler} <-
+           :logger.get_handler_config(:default) do
+      put_handler(%{handler | config: %{type: :standard_error}})
+
+      try do
+        fun.()
+      after
+        put_handler(%{handler | config: %{type: :standard_io}})
+      end
+    else
+      _ -> fun.()
+    end
+  end
+
+  # A handler's output cannot be changed while it is installed.
+  defp put_handler(handler) do
+    :ok = :logger.remove_handler(:default)
+    :ok = :logger.add_handler(:default, :logger_std_h, handler)
+  end
+
+  @doc """
+  The width of the terminal standard output is, or nil when it is none: a file, a pipe or
+  a script's `$(...)`. `config :hal_c2, pair_columns:` stands in for it in tests.
+  """
+  def columns do
+    case Application.get_env(:hal_c2, :pair_columns, :detect) do
+      :detect ->
+        with true <- :io.getopts()[:stdout] == true,
+             {:ok, columns} <- :io.columns(),
+             do: columns,
+             else: (_ -> nil)
+
+      columns ->
+        columns
+    end
+  end
+
+  @doc """
+  What `lines` of `command/1` print as, `[{:stdio | :stderr, text}]`, on a terminal
+  `columns` wide or, for nil, where standard output is captured.
+  """
+  def show([first | notes], nil), do: [{:stdio, first} | Enum.map(notes, &{:stderr, &1})]
+
+  def show([first | _] = lines, columns) do
+    # A JSON document may hold a link's text in its label, so it is told by how it starts.
+    codes =
+      case first do
+        "{" <> _json ->
+          []
+
+        link ->
+          [_base, token] = String.split(link, "/pair#token=")
+          ["Pairing code #{token}", scannable(link, columns)]
+      end
+
+    Enum.map(lines ++ codes, &{:stdio, &1})
+  end
+
+  # A code wider than the window would wrap into something no camera reads.
+  defp scannable(link, columns) do
+    case HalC2.QrCode.draw(link) do
+      {:ok, width, _drawn} when width > columns ->
+        "The link's QR code is #{width} columns wide and this window #{columns}. Widen the window and run the command again to scan it."
+
+      {:ok, _width, drawn} ->
+        drawn
+
+      {:error, :too_long} ->
+        "The link is too long for a QR code."
     end
   end
 
@@ -72,7 +154,9 @@ defmodule HalC2.Pair do
       )
 
     with :ok <- check_options(invalid, rest, opts),
-         {:ok, located} <- locate(opts[:release]) do
+         {:ok, located} <- locate(opts[:release]),
+         :ok <- same_protocol(located),
+         :ok <- running_to_publish(located, opts[:tailscale]) do
       # The located MC's store takes the token. The app env is left alone, so a caller
       # in a running MC keeps its own home.
       {home, running} = located || {Application.get_env(:hal_c2, :home), nil}
@@ -105,6 +189,44 @@ defmodule HalC2.Pair do
       end
     end
   end
+
+  # An MC of another protocol may keep its tokens otherwise and pairs only clients of its
+  # own, so nothing is minted for it. One that does not answer says nothing either way.
+  defp same_protocol({home, %{"origin" => origin} = running}) do
+    own = HalC2.Environment.protocol()
+
+    case HalC2.TailscaleServe.descriptor_at(origin) do
+      {:ok, %{"orchestrationProtocolVersion" => theirs}} when theirs != own ->
+        {:error,
+         "The MC at #{printable(origin)} speaks protocol #{inspect(theirs)}, and this command protocol #{own}. #{advice(running, home)}"}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp same_protocol(nil), do: :ok
+
+  # The MC knows how it was started. One from before MCs said so gets its own version's
+  # command by name: this one would only be refused again.
+  defp advice(running, home) do
+    command = running["pairCommand"]
+
+    if is_binary(command) and shown_as_is?(command) do
+      "Pair with it by running `#{command}`."
+    else
+      program = if home == :dev, do: "mix hal_c2.pair", else: "hal-c2-service pair"
+      args = Enum.map_join(HalC2.Paths.home_args(home), &(" " <> shell_word(&1)))
+      "Pair with it from the HAL-C2 version it runs: `#{program}#{args}`."
+    end
+  end
+
+  defp running_to_publish(nil, true),
+    do:
+      {:error,
+       "No MC is running, so there is nothing to publish over Tailscale. Start it, then run `#{command_name()} --tailscale` again."}
+
+  defp running_to_publish(_located, _tailscale), do: :ok
 
   # A store that cannot be made or opened (locked, corrupt, unwritable) is a
   # one-line refusal like every other failure of this command, not a stack
@@ -183,56 +305,20 @@ defmodule HalC2.Pair do
 
   @doc """
   The line that pairs a client with the MC of `home`, ready to paste into a terminal: the
-  release's own program by its path, or the Mix task from this checkout, with the flags
+  release's own program by its path, or this checkout's Mix task (through mise when that
+  started this MC, as the operator's shell may have no `mix`), with the flags
   that name `home` (`HalC2.Paths.home_args/1`). The flags matter from another checkout
   or worktree, whose Mix task would otherwise pair with its own home (upstream #31543).
   """
   def command_line(home) do
     program =
-      case HalC2.Upgrade.release_root() do
-        nil -> "cd #{shell_word(File.cwd!())} && mix hal_c2.pair"
-        root -> shell_word(Path.join([root, "bin", "hal-c2-service"])) <> " pair"
+      case {HalC2.Upgrade.release_root(), System.get_env("MISE_TASK_NAME")} do
+        {nil, "mc"} -> "mise run -C #{shell_word(File.cwd!())} mc:pair"
+        {nil, _} -> "cd #{shell_word(File.cwd!())} && mix hal_c2.pair"
+        {root, _} -> shell_word(Path.join([root, "bin", "hal-c2-service"])) <> " pair"
       end
 
     Enum.join([program | Enum.map(HalC2.Paths.home_args(home), &shell_word/1)], " ")
-  end
-
-  # The link is the address with `/pair#token=` after it, so an address with its own query or
-  # fragment, without a scheme and host, with a space or a port no socket has, would mint
-  # a token into a link nothing opens. Credentials would be printed in the link, and
-  # `http://trusted@other-host` reads as the wrong destination.
-  # `URI.new/1`, not `URI.parse/1`: parse lends `http://host:abc` the scheme's
-  # default port and keeps illegal host characters and raw escapes, so each of
-  # those would pass the checks below and mint a token into an unopenable link.
-  # URI.new still lets an empty port (`http://host:`) through as the default,
-  # so the raw authority is checked for a colon nothing follows. It is also
-  # lenient about a bracketless-bracket host (`http://[::1]3780` parses with
-  # host "::1]3780") and malformed percent-escapes (`http://host/%zz`), so
-  # the host must be a hostname or an IP literal and every `%` must be
-  # followed by two hex digits.
-  defp base_url?(url) do
-    case URI.new(url) do
-      {:ok,
-       %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil}}
-      when scheme in ["http", "https"] and host not in [nil, ""] and port in 1..65_535 ->
-        host_ok?(host) and
-          not String.match?(url, ~r/\s/u) and
-          not String.match?(url, ~r/%(?![0-9A-Fa-f]{2})/) and
-          not String.match?(url, ~r{://[^/?#]*:(?:$|[/?#])})
-
-      _ ->
-        false
-    end
-  rescue
-    # Not UTF-8 (reachable from an Elixir caller, if not a terminal): an
-    # address this command refuses, not a crash.
-    ArgumentError -> false
-    FunctionClauseError -> false
-  end
-
-  defp host_ok?(host) do
-    String.match?(host, ~r/^[A-Za-z0-9.\-]+$/) or
-      match?({:ok, _}, :inet.parse_address(String.to_charlist(host)))
   end
 
   # A refused address is echoed rebuilt from its parsed form, without its
@@ -264,7 +350,7 @@ defmodule HalC2.Pair do
         {:error,
          "`#{command_name()} --tailscale` pairs through the tailnet name; it takes no BASE_URL"}
 
-      match?([_], rest) and not base_url?(hd(rest)) ->
+      match?([_], rest) and not HalC2.Web.link_base?(hd(rest)) ->
         {:error,
          "BASE_URL must be an http or https address with a host, a port from 1 to 65535 if any, and no credentials, spaces, query or fragment, such as http://127.0.0.1:3780, not #{redacted(hd(rest))}"}
 
@@ -382,7 +468,7 @@ defmodule HalC2.Pair do
       text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z} ->
         text
 
-      String.valid?(text) and not (text =~ ~r/\p{C}/u) ->
+      shown_as_is?(text) ->
         "'" <> String.replace(text, "'", "'\\''") <> "'"
 
       true ->
@@ -390,11 +476,21 @@ defmodule HalC2.Pair do
     end
   end
 
+  # Neither control nor format characters, which a terminal acts on.
+  defp shown_as_is?(text), do: String.valid?(text) and not (text =~ ~r/\p{C}/u)
+
   defp escaped(byte) when byte in 0x20..0x7E and byte not in [?', ?\\], do: <<byte>>
   defp escaped(byte), do: "\\x" <> Base.encode16(<<byte>>, case: :lower)
 
-  defp base(true, port, serve_port, _rest, running, dirs),
-    do: HalC2.TailscaleServe.publish(port, serve_port, located_id(dirs, running), command_name())
+  defp base(true, _port, serve_port, _rest, running, dirs) do
+    IO.puts(
+      :stderr,
+      "Publishing the MC over Tailscale and checking that it answers. The first time, its HTTPS certificate can take up to #{HalC2.TailscaleServe.probe_seconds()} seconds."
+    )
+
+    id = located_id(dirs, running)
+    HalC2.TailscaleServe.publish(running["origin"], serve_port, id, command_name())
+  end
 
   defp base(_, port, _serve_port, rest, running, _dirs),
     do: {:ok, List.first(rest) || reachable_origin(port, running)}

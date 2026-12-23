@@ -89,8 +89,8 @@ defmodule HalC2.Plugins.ProviderAdapter do
   native conversation; the adapter must not add it to one its live process holds,
   which already has part of the thread and may not have room for the rest. A turn the
   provider took confirms its handoff as `TurnWriter.confirmed/2` says: an adapter
-  whose provider says it started the turn commits that, so a turn stopped before its
-  first output still goes on in its conversation.
+  whose provider says it started the turn commits the changes that returns, so a turn
+  stopped before its first output still goes on in its conversation.
 
   The manifest's `provider:` map declares the rest (atom keys, all optional):
 
@@ -162,7 +162,10 @@ defmodule HalC2.Plugins.ProviderAdapter do
 
   @runtime_modes ~w(approval-required auto-accept-edits auto full-access)
 
-  @callback start_turn(thread_id :: String.t(), turn :: map) :: :ok
+  # `:provider_updating`: the turn needs a new provider process while an update replaces the
+  # provider's CLI (`HalC2.ProviderUpdates.running?/1`). Nothing of it was taken; it is
+  # started again once the update ended.
+  @callback start_turn(thread_id :: String.t(), turn :: map) :: :ok | :provider_updating
   @callback interrupt(thread_id :: String.t(), run_id :: String.t() | nil) ::
               :ok | :held | {:error, String.t()}
   @callback steer(

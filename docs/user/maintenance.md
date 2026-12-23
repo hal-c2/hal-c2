@@ -77,8 +77,9 @@ page and becomes the pull request's description.
 A pull request is not opened while the run's worktree has a merge waiting on its
 commit, or changed or untracked files (ignored files do not count). The run
 keeps waiting and says which. Commit or remove them, then open it again. The
-pull request's description is the run's report: for it to cover what you
-commit, ask the agent in the run's thread to report again first. If your
+pull request's description then names what you committed as added after the
+report and not covered by its checks. To have the report cover it, ask the
+agent in the run's thread to run its checks and report again first. If your
 project's setup script writes files into a worktree, have git ignore them.
 
 While a run waits for you, no new run of that repository starts. **Dismiss**
