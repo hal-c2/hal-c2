@@ -2353,7 +2353,7 @@ defmodule HalC2.Test.Mc.World do
     end
   end
 
-  # Apart from the loop above, which so never waits inside its own `receive`.
+  # Kept apart from the loop above, so the loop never waits inside its own `receive`.
   defp next_commit(id, timeout) do
     receive do
       {:hal_c2_stream, ^id, _} -> :commit
