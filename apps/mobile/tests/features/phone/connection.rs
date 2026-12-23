@@ -308,19 +308,23 @@ fn register_lost(steps: &mut Steps) {
         drop_connection(world)
     });
     steps.surface_step(
-        "the user is told so without leaving (?:the thread list|a thread)",
-        |world, _, _| {
+        "the user is told so without leaving (the thread list|a thread)",
+        |world, c, _| {
             let notice = world.item("connectionNotice")?;
-            let word = world.state("connection")["status"].clone();
-            expect!(
-                word == shown_text(world, "connectionNoticeStatus")?.as_str(),
-                "the notice does not say {word}; the screen says: {}",
-                screen(world)
-            );
-            let (title, says) = (
-                place_of(world, "title")?,
-                place_of(world, "connectionNoticeStatus")?,
-            );
+            // A thread's bar can have too many buttons for the word: then
+            // the icon says it, and a tap names it.
+            let shown = if c[0] == "a thread" && world.flag(notice, "bare") {
+                "connectionNoticeIcon"
+            } else {
+                let word = world.state("connection")["status"].clone();
+                expect!(
+                    word == shown_text(world, "connectionNoticeStatus")?.as_str(),
+                    "the notice does not say {word}; the screen says: {}",
+                    screen(world)
+                );
+                "connectionNoticeStatus"
+            };
+            let (title, says) = (place_of(world, "title")?, place_of(world, shown)?);
             expect!(
                 says[1] >= title[1] + title[3] && says[1] + says[3] <= BAR,
                 "the title is at {title:?} and the status at {says:?}, in a bar {BAR} high"
@@ -338,7 +342,14 @@ fn register_lost(steps: &mut Steps) {
                         screen(world)
                     )
                 },
-            )
+            )?;
+            let named = world.state("connection")["title"].clone();
+            expect!(
+                named == shown_text(world, "connectionNoticeTitle")?.as_str(),
+                "the opened notice does not say {named}; the screen says: {}",
+                screen(world)
+            );
+            Ok(())
         },
     );
     steps.surface_step(
