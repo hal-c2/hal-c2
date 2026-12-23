@@ -645,11 +645,16 @@ desktop/native-sidebar.feature: An environment that does not track visits is sen
 desktop/native-toasts.feature: A refused settle shows the shell's own toast
 desktop/shell-host.feature: A configured MC release is the MC the desktop app runs
 desktop/shell-host.feature: A development shell does not start an MC release without a home of its own
+desktop/shell-host.feature: A picture can be taken of a busy app that has no MC
+desktop/shell-host.feature: A picture drawn without a window of a shell layout that does not load fails
+desktop/shell-host.feature: A picture drawn without a window shows a thread of a busy app
 desktop/shell-host.feature: A prompt link opened from another app reaches the running desktop
 desktop/shell-host.feature: A prompt link that starts the desktop waits for the MC's projects
 desktop/shell-host.feature: A running MC whose access token cannot be read stops the start
 desktop/shell-host.feature: A screenshot of a desktop app that fails to start shows why and quits
+desktop/shell-host.feature: A screenshot shows the user's own shell layout
 desktop/shell-host.feature: A screenshot taken without a display shows the app's window
+desktop/shell-host.feature: A screenshot with a shell layout that does not load fails and says why
 desktop/shell-host.feature: An MC already running on the desktop's files is used instead of starting another
 desktop/shell-host.feature: An MC home the MC would not use stops the start [a directory in ~/.t3]
 desktop/shell-host.feature: An MC home the MC would not use stops the start [a relative path]
@@ -3049,6 +3054,7 @@ source-control/git-actions.feature: Opening the pull request of the branch
 source-control/git-actions.feature: Publishing pushes the branch to the new repository
 source-control/git-actions.feature: The actions use the host's own name for a pull request [GitHub, Create PR]
 source-control/git-actions.feature: The actions use the host's own name for a pull request [GitLab, Create MR]
+source-control/git-actions.feature: The badge of a GitLab merge request is named as GitLab writes it
 source-control/git-actions.feature: The recommended action follows the checkout [has commits on a feature branch with no upstream, Push & create PR]
 source-control/git-actions.feature: The recommended action follows the checkout [has uncommitted changes and no remote, Commit]
 source-control/git-actions.feature: The recommended action follows the checkout [has uncommitted changes on a branch with an open pull request, Commit & push]
@@ -3099,7 +3105,9 @@ source-control/pull-request-list.feature: The page follows changes made from HAL
 source-control/pull-request-list.feature: The page's filters narrow the list [drafts hidden, non-draft]
 source-control/pull-request-list.feature: The page's filters narrow the list [drafts only, draft]
 source-control/pull-request-list.feature: The page's filters narrow the list [merged ones, merged]
+source-control/pull-request-list.feature: The pull requests page names a GitLab merge request as GitLab writes it
 source-control/pull-request-list.feature: The pull requests page with its filters
+source-control/pull-request-review.feature: A GitLab merge request's number is copied as GitLab writes it
 source-control/pull-request-review.feature: A viewed mark the host refuses is taken back
 source-control/pull-request-review.feature: Commenting and reviewing from the review page
 source-control/pull-request-review.feature: Copying the number of the reviewed pull request
@@ -3109,6 +3117,7 @@ source-control/pull-request-review.feature: The review page
 source-control/pull-request-review.feature: The review page refuses what cannot be sent
 source-control/pull-request-review.feature: The review page while the environment is unreachable
 source-control/pull-request-review.feature: Unmarking a viewed file on the review page
+source-control/pull-request-threads.feature: A GitLab merge request to start a thread on is named as GitLab writes it
 source-control/pull-request-threads.feature: A bare number needs the thread's own project to be understood
 source-control/pull-request-threads.feature: A bare number on a host with no pull request address
 source-control/pull-request-threads.feature: A click with the modifier key opens a pull request link in the browser
@@ -4054,8 +4063,12 @@ threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [
 threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
 threads/snooze.feature: A thread with a running agent can be snoozed
 threads/snooze.feature: Dismissing the woke marker
+threads/snooze.feature: No more than eight snooze options can be added
 threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
 threads/snooze.feature: Opening a woken thread clears its woke marker
+threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
 threads/snooze.feature: Snoozed threads are shelved in their own section
 threads/snooze.feature: Snoozing several threads at once
 threads/snooze.feature: Snoozing the open thread moves on to the next thread
@@ -4068,7 +4081,9 @@ threads/snooze.feature: Snoozing with a preset [next week, Monday at 09:00]
 threads/snooze.feature: Snoozing with a preset [this evening, Wednesday at 18:00]
 threads/snooze.feature: Snoozing with a preset [tomorrow, Thursday at 09:00]
 threads/snooze.feature: Some threads in a bulk snooze fail
+threads/snooze.feature: The last snooze option cannot be removed
 threads/snooze.feature: The time left before waking rounds up and is never zero
+threads/snooze.feature: The user chooses their own snooze options
 threads/snooze.feature: The wake time is described in the user's clock format [12-hour, 6:00 PM]
 threads/snooze.feature: The wake time is described in the user's clock format [24-hour, 18:00]
 threads/snooze.feature: Waking a snoozed thread from the list

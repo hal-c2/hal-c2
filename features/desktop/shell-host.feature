@@ -743,6 +743,42 @@ Feature: The desktop app runs its own MC
       Then the screenshot shows the desktop app saying it cannot reach the MC
       And the desktop app quits with a failure code
 
+    @desktop
+    Scenario: A screenshot shows the user's own shell layout
+      Given the user's shell layout fills the window with one colour
+      When the user takes a screenshot of the desktop app from the command line
+      Then the screenshot is of the user's shell layout
+      And the desktop app quits without a failure
+
+    @desktop
+    Scenario: A screenshot with a shell layout that does not load fails and says why
+      Given the user's shell layout does not load
+      When the user takes a screenshot of the desktop app from the command line
+      Then the desktop app says the shell layout did not load
+      And the desktop app quits with a failure code
+
+    # `--render` has a failure code of its own (1; a screenshot's is 2).
+    @desktop
+    Scenario: A picture drawn without a window of a shell layout that does not load fails
+      Given the user's shell layout does not load
+      When a picture is drawn without a window of the desktop app
+      Then the desktop app says the shell layout did not load
+      And the desktop app quits with exit code 1
+
+    # main.rs's `--load`: how a design change is seen on an app at work.
+    @desktop
+    Scenario: A picture can be taken of a busy app that has no MC
+      When a picture is taken of the desktop app with a working day's threads
+      Then the picture shows more than one of the app with no MC does
+      And the desktop app quits without a failure
+
+    # `--render`: no window at all, so nothing but the picture lets the thread load.
+    @desktop
+    Scenario: A picture drawn without a window shows a thread of a busy app
+      When a picture is drawn without a window of a busy desktop app with a thread open
+      Then the picture shows the thread's conversation
+      And the desktop app quits without a failure
+
   Rule: What only a browser tab did has no replacement
 
     # Upstream #35806: "Try again" recovers from a failed page chunk load.

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 
 // The right panel's Pull requests tab: the pull requests linked to the thread
 // with their state, checks and review, from a ThreadPullRequests model
@@ -298,7 +299,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - relinkButton.width - 12
                         textFormat: Text.PlainText
-                        text: [qsTr("#%1").arg(dismissedRow.modelData.number), dismissedRow.modelData.title.length > 0 ? dismissedRow.modelData.title : dismissedRow.modelData.repository, dismissedRow.modelData.sourceLabel].join(" · ")
+                        text: [LinkNames.sigil(dismissedRow.modelData.url) + dismissedRow.modelData.number, dismissedRow.modelData.title.length > 0 ? dismissedRow.modelData.title : dismissedRow.modelData.repository, dismissedRow.modelData.sourceLabel].join(" · ")
                         color: root.muted
                         font.pixelSize: Theme.type.caption.size
                         elide: Text.ElideRight
@@ -353,7 +354,7 @@ Rectangle {
                     objectName: "projectPullRequest-" + modelData.number
                     width: parent.width
                     height: 44
-                    Accessible.name: qsTr("Review #%1 %2").arg(modelData.number).arg(modelData.title)
+                    Accessible.name: qsTr("Review %1 %2").arg(LinkNames.sigil(modelData.url) + modelData.number).arg(modelData.title)
                     onClicked: Shell.dispatch("rightPanel.reviewProject", {
                         key: projectRow.modelData.key
                     })
@@ -384,7 +385,7 @@ Rectangle {
                             y: 24
                             width: parent.width - x - openLinkButton.width - 12
                             textFormat: Text.PlainText
-                            text: [qsTr("#%1").arg(projectRow.modelData.number), projectRow.modelData.author, projectRow.modelData.branches].filter(part => part.length > 0).join(" · ")
+                            text: [LinkNames.sigil(projectRow.modelData.url) + projectRow.modelData.number, projectRow.modelData.author, projectRow.modelData.branches].filter(part => part.length > 0).join(" · ")
                             color: root.muted
                             font.pixelSize: Theme.type.caption.size
                             elide: Text.ElideRight
@@ -427,6 +428,8 @@ Rectangle {
             required property var model
             required property string unlinkLabel
             required property string host
+            // `#12`, or a GitLab merge request's `!12`.
+            readonly property string reference: LinkNames.sigil(model.url) + number
             required property string linkedNote
             required property int depth
             required property int stackSize
@@ -440,7 +443,7 @@ Rectangle {
             height: Math.max(62, status.y + status.height + Theme.space.xs)
             hoverEnabled: true
             Accessible.role: Accessible.Button
-            Accessible.name: qsTr("%1 #%2, %3").arg(row.repository).arg(row.number).arg(row.stateLabel)
+            Accessible.name: qsTr("%1, %2").arg(LinkNames.named(row.model.url, row.repository, row.number)).arg(row.stateLabel)
             Accessible.description: row.title
             ToolTip.visible: hovered && titleText.truncated
             ToolTip.delay: 400
@@ -489,7 +492,7 @@ Rectangle {
                 anchors.rightMargin: 4
                 y: 6
                 textFormat: Text.PlainText
-                text: row.title.length > 0 ? row.title : qsTr("%1 #%2").arg(row.repository).arg(row.number)
+                text: row.title.length > 0 ? row.title : LinkNames.named(row.model.url, row.repository, row.number)
                 elide: Text.ElideRight
                 maximumLineCount: 1
                 color: root.foreground
@@ -514,7 +517,7 @@ Rectangle {
 
                     objectName: "pullRequestNumber"
                     textFormat: Text.PlainText
-                    text: qsTr("#%1").arg(row.number)
+                    text: row.reference
                     color: root.foreground
                     font.pixelSize: Theme.type.caption.size
                     ToolTip.visible: numberArea.containsMouse
@@ -651,7 +654,7 @@ Rectangle {
                 y: 4
                 subtle: true
                 iconName: "ellipsis"
-                Accessible.name: qsTr("Actions for #%1").arg(row.number)
+                Accessible.name: qsTr("Actions for %1").arg(row.reference)
                 onClicked: rowMenu.open()
 
                 ShellMenu {

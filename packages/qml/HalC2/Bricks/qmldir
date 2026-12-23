@@ -203,6 +203,7 @@ PluginThreadPart 1.0 PluginThreadPart.qml
 PluginSettings 1.0 PluginSettings.qml
 NotificationsSettings 1.0 NotificationsSettings.qml
 PairingSettings 1.0 PairingSettings.qml
+SnoozeOptionsSettings 1.0 SnoozeOptionsSettings.qml
 MaintenanceSettings 1.0 MaintenanceSettings.qml
 BrowserPanel 1.0 BrowserPanel.qml
 BrowserDevicesView 1.0 BrowserDevicesView.qml

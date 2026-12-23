@@ -38,6 +38,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   }
 
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
 
   @state_version 3
@@ -965,8 +966,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     message =
       case reason do
         {:shutdown, {:write_failed, %{"message" => message}}} -> message
-        reason -> Connection.oom_failure(reason) || "Codex exited unexpectedly"
+        reason -> ProviderEnding.exited("Codex", reason) || "Codex exited unexpectedly"
       end
+
+    ProviderEnding.log("codex", state.thread_id, state.turn != nil, reason)
 
     # A stream the MC itself ends while shutting down is not the provider failing the
     # turn: the run stays as it is for the next boot's recovery to settle. With no

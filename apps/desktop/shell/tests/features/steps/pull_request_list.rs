@@ -264,6 +264,37 @@ fn filter(world: &mut World, name: &str, value: &str) -> Outcome {
 }
 
 pub fn register(steps: &mut Steps) {
+    steps.step(
+        "the listed pull request (\\d+) is a GitLab merge request",
+        |world, c, _| {
+            let number: i64 = c[0].parse().unwrap_or(0);
+            let entries = &mut world.mc.part::<FakeList>().entries;
+            let Some(entry) = entries.iter_mut().find(|e| e["number"] == number) else {
+                fail!("no pull request {number} is listed");
+            };
+            entry["url"] = json!(format!(
+                "https://gitlab.com/acme/shop/-/merge_requests/{number}"
+            ));
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the page draws the row's number as {Q}"),
+        |world, c, _| {
+            Brick::show(
+                world,
+                "import QtQuick\nimport HalC2.Shell\nimport HalC2.Bricks\nPullRequestsPage { anchors.fill: parent }\n",
+                900.0,
+                700.0,
+            )?;
+            let brick = shown(world)?;
+            let line = c[0].clone();
+            world.wait_for_with(
+                move |w| brick.shows(w, &line).unwrap_or(false),
+                |w| format!("the page to draw it; it is {}", show(&page(w))),
+            )
+        },
+    );
     steps.extension(extension);
 
     steps.step(

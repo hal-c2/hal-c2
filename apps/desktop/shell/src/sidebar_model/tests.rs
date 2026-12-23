@@ -937,11 +937,29 @@ fn presets_step_by_calendar_days() {
     let zone = FixedOffset::east_opt(0).unwrap();
     // A Wednesday morning.
     let now = zone.with_ymd_and_hms(2026, 9, 23, 9, 0, 0).unwrap();
-    let presets = snooze_presets(&now, "24-hour", &Locale::named("en_US"));
+    let defaults = snooze_options::defaults();
+    let presets = snooze_presets(&now, &defaults, "24-hour", &Locale::named("en_US"));
     let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["hour", "three-hours", "evening", "tomorrow", "next-week"]
+        [
+            "after:60",
+            "after:180",
+            "at:today:18:00",
+            "at:tomorrow:09:00",
+            "at:monday:09:00"
+        ]
+    );
+    let labels: Vec<&str> = presets.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "In 1 hour",
+            "In 3 hours",
+            "This evening",
+            "Tomorrow",
+            "Next week"
+        ]
     );
     assert_eq!(presets[0].when_label, "10:00");
     assert_eq!(presets[2].snoozed_until, "2026-09-23T18:00:00.000Z");
@@ -951,11 +969,214 @@ fn presets_step_by_calendar_days() {
 
     // Late in the day there is no evening; on a Sunday tomorrow is next week.
     let sunday_night = zone.with_ymd_and_hms(2026, 9, 27, 17, 30, 0).unwrap();
-    let ids: Vec<String> = snooze_presets(&sunday_night, "12-hour", &Locale::named("en_US"))
+    let ids: Vec<String> =
+        snooze_presets(&sunday_night, &defaults, "12-hour", &Locale::named("en_US"))
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+    assert_eq!(ids, ["after:60", "after:180", "at:tomorrow:09:00"]);
+}
+
+#[test]
+fn snooze_options_are_named_for_when_they_wake() {
+    let zone = FixedOffset::east_opt(0).unwrap();
+    let en = Locale::named("en_US");
+    let option = |text: &str| snooze_options::parse(text).unwrap();
+    let with = |extra: &str| {
+        let mut options = snooze_options::defaults();
+        options.push(option(extra));
+        options
+    };
+    let presets = |now: &DateTime<FixedOffset>, options: &[SnoozeOption]| {
+        snooze_presets(now, options, "24-hour", &en)
+    };
+
+    // Sunday 10:00: Monday at 18:00 is tomorrow.
+    let sunday = zone.with_ymd_and_hms(2026, 9, 27, 10, 0, 0).unwrap();
+    let found = presets(&sunday, &with("Monday at 18:00"));
+    let monday = found.iter().find(|p| p.id == "at:monday:18:00").unwrap();
+    assert_eq!(monday.label, "Tomorrow");
+    assert_eq!(monday.snoozed_until, "2026-09-28T18:00:00.000Z");
+
+    // Wednesday 19:00: today at 18:00 has passed, and within an hour of a
+    // time later today it is hidden too.
+    let evening = zone.with_ymd_and_hms(2026, 9, 23, 19, 0, 0).unwrap();
+    assert!(
+        !presets(&evening, &with("Today at 18:00"))
+            .iter()
+            .any(|p| p.id == "at:today:18:00")
+    );
+    let close = zone.with_ymd_and_hms(2026, 9, 23, 17, 30, 0).unwrap();
+    assert!(
+        !presets(&close, &snooze_options::defaults())
+            .iter()
+            .any(|p| p.id == "at:today:18:00")
+    );
+
+    // Wednesday 10:00: in 8 hours wakes when this evening does, offered once.
+    let morning = zone.with_ymd_and_hms(2026, 9, 23, 10, 0, 0).unwrap();
+    let found = presets(&morning, &with("In 8 hours"));
+    let at_six = found
+        .iter()
+        .filter(|p| p.snoozed_until == "2026-09-23T18:00:00.000Z")
+        .count();
+    assert_eq!(at_six, 1);
+
+    // Soonest first, whatever order the user kept them in.
+    let mine = [
+        option("Monday at 18:00"),
+        option("Tomorrow at 21:00"),
+        option("In 2 hours"),
+    ];
+    let ids: Vec<String> = presets(&morning, &mine).into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, ["after:120", "at:tomorrow:21:00", "at:monday:18:00"]);
+    let labels: Vec<String> = presets(&morning, &mine)
+        .into_iter()
+        .map(|p| p.label)
+        .collect();
+    assert_eq!(labels, ["In 2 hours", "Tomorrow", "Next week"]);
+}
+
+#[test]
+fn the_first_option_wins_a_wake_minute() {
+    // At 10:00:30 "In 2 hours" wakes at 12:00:30, after "Today at 12:00" by
+    // the clock but in the same minute; it is first in the list, so it stays.
+    let zone = FixedOffset::east_opt(0).unwrap();
+    let now = zone.with_ymd_and_hms(2026, 9, 23, 10, 0, 30).unwrap();
+    let options = [
+        snooze_options::parse("In 2 hours").unwrap(),
+        snooze_options::parse("Today at 12:00").unwrap(),
+    ];
+    let ids: Vec<String> = snooze_presets(&now, &options, "24-hour", &Locale::named("en_US"))
         .into_iter()
         .map(|p| p.id)
         .collect();
-    assert_eq!(ids, ["hour", "three-hours", "tomorrow"]);
+    assert_eq!(ids, ["after:120"]);
+}
+
+#[test]
+fn a_skipped_time_moves_on_by_the_change() {
+    // Lord Howe Island jumps half an hour, 02:00 to 02:30, on 2026-10-04:
+    // 02:15 is 02:45, as JavaScript's setHours (and so the TUI) has it.
+    #[derive(Clone, Copy, Debug)]
+    struct LordHowe;
+    fn summer() -> FixedOffset {
+        FixedOffset::east_opt(11 * 3600).unwrap()
+    }
+    fn winter() -> FixedOffset {
+        FixedOffset::east_opt(10 * 3600 + 1800).unwrap()
+    }
+    impl TimeZone for LordHowe {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> LordHowe {
+            LordHowe
+        }
+        fn offset_from_local_date(&self, _: &NaiveDate) -> chrono::LocalResult<FixedOffset> {
+            chrono::LocalResult::Single(winter())
+        }
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> chrono::LocalResult<FixedOffset> {
+            let gap = NaiveDate::from_ymd_opt(2026, 10, 4)
+                .unwrap()
+                .and_hms_opt(2, 0, 0)
+                .unwrap();
+            if *local < gap {
+                chrono::LocalResult::Single(winter())
+            } else if *local < gap + Duration::minutes(30) {
+                chrono::LocalResult::None
+            } else {
+                chrono::LocalResult::Single(summer())
+            }
+        }
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> FixedOffset {
+            winter()
+        }
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let change = NaiveDate::from_ymd_opt(2026, 10, 3)
+                .unwrap()
+                .and_hms_opt(15, 30, 0)
+                .unwrap();
+            if *utc < change { winter() } else { summer() }
+        }
+    }
+    let now = LordHowe.from_utc_datetime(
+        &NaiveDate::from_ymd_opt(2026, 10, 3)
+            .unwrap()
+            .and_hms_opt(1, 30, 0)
+            .unwrap(),
+    );
+    let options = [snooze_options::parse("Tomorrow at 02:15").unwrap()];
+    let presets = snooze_presets(&now, &options, "24-hour", &Locale::named("en_US"));
+    assert_eq!(presets[0].snoozed_until, "2026-10-03T15:45:00.000Z");
+}
+
+#[test]
+fn snooze_options_read_leniently() {
+    let read = |value: Value| snooze_options::read(Some(&value));
+    // No key, or no list: the defaults.
+    assert_eq!(snooze_options::read(None), snooze_options::defaults());
+    assert_eq!(read(json!("nope")), snooze_options::defaults());
+    // Entries a client cannot read are dropped; nothing readable is the defaults.
+    assert_eq!(
+        read(
+            json!([{"kind": "after", "minutes": 90}, {"kind": "at", "day": "someday", "time": "09:00"}, 7])
+        ),
+        [SnoozeOption::After { minutes: 90 }]
+    );
+    assert_eq!(
+        read(json!([{"kind": "after", "minutes": 0}])),
+        snooze_options::defaults()
+    );
+    // An empty list (the MC refuses one) is the defaults; past the cap, the
+    // first eight.
+    assert_eq!(read(json!([])), snooze_options::defaults());
+    let many: Vec<Value> = (1..=10)
+        .map(|h| json!({"kind": "after", "minutes": h * 60}))
+        .collect();
+    assert_eq!(read(Value::Array(many)).len(), snooze_options::MAX);
+}
+
+#[test]
+fn snooze_options_parse_as_labelled() {
+    for option in snooze_options::defaults() {
+        let label = snooze_options::label(&option);
+        assert_eq!(snooze_options::parse(&label), Some(option), "{label}");
+    }
+    let parse = snooze_options::parse;
+    assert_eq!(parse("45m"), Some(SnoozeOption::After { minutes: 45 }));
+    assert_eq!(
+        parse("in 3 days"),
+        Some(SnoozeOption::After {
+            minutes: 3 * 24 * 60
+        })
+    );
+    assert_eq!(
+        parse("monday 8:30"),
+        Some(SnoozeOption::At {
+            day: "monday".into(),
+            hour: 8,
+            minute: 30
+        })
+    );
+    assert_eq!(
+        parse("Tomorrow at 21:00")
+            .map(|o| snooze_options::id(&o))
+            .as_deref(),
+        Some("at:tomorrow:21:00")
+    );
+    for bad in [
+        "",
+        "soon",
+        "In 31 days",
+        "0h",
+        "Monday at 25:00",
+        "Someday 09:00",
+        "Monday 9:5",
+    ] {
+        assert_eq!(parse(bad), None, "{bad}");
+    }
 }
 
 #[test]

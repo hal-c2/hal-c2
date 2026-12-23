@@ -110,11 +110,11 @@ fn enabled(entry: &Value) -> bool {
 /// Snoozes from the thread's menu with the choice the scenario names.
 fn snooze_with(world: &mut World, key: &str, choice: &str) -> Outcome {
     let preset = match choice {
-        "for 1 hour" => "hour",
-        "for 3 hours" => "three-hours",
-        "this evening" => "evening",
-        "tomorrow" | "until tomorrow" => "tomorrow",
-        "next week" => "next-week",
+        "for 1 hour" => "after:60",
+        "for 3 hours" => "after:180",
+        "this evening" => "at:today:18:00",
+        "tomorrow" | "until tomorrow" => "at:tomorrow:09:00",
+        "next week" => "at:monday:09:00",
         _ => "",
     };
     open_menu(world, key)?;
