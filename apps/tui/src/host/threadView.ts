@@ -19,6 +19,7 @@ import type { TuiClient } from "../connection.ts";
 import { splitUnifiedDiff } from "../diffSplit.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
+import { printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
 import { relativeTime, THEME, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
@@ -656,7 +657,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ({ output }) => {
           const now = commandOutputs.get(id);
           if (!now || now.seq !== seq || detail?.id !== threadId) return;
-          now.text = output;
+          now.text = printable(output);
           publishTimeline();
           syncCommand(id);
         },

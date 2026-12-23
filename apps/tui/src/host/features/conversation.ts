@@ -2,6 +2,7 @@ import type { AssistantCitation } from "@hal-c2/contracts";
 
 import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
+import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -72,7 +73,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const copied = kit.copy(message.text);
+        const copied = kit.copy(drawnMessageText(message));
         kit.status(
           copied ? "Message copied." : "This terminal has no clipboard access.",
           copied ? "success" : "warning",

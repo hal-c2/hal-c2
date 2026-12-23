@@ -316,7 +316,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const runPullRequestAction = (
     entry: PullRequestListEntry,
     action: PullRequestAction,
-    extra: { mergeMethod?: PullRequestMergeMethod; updateMethod?: PullRequestUpdateMethod } = {},
+    extra: {
+      mergeMethod?: PullRequestMergeMethod;
+      updateMethod?: PullRequestUpdateMethod;
+      expectedHeadSha?: string;
+    } = {},
     notice?: string,
   ) => {
     kit.status("Asking the host…", "busy");
@@ -379,11 +383,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
               description: [candidate.kind === "team" ? "team" : "", candidate.name ?? ""]
                 .filter(Boolean)
                 .join(" · "),
-              value: candidate.id,
+              // A person and a team may share a name.
+              value: `${candidate.kind}:${candidate.id}`,
             })),
             noMatchText: "Nobody with access matches that.",
             onChoose: (value) => {
-              const at = candidates.findIndex((candidate) => candidate.id === value);
+              const at = candidates.findIndex(
+                (candidate) => `${candidate.kind}:${candidate.id}` === value,
+              );
               const candidate = candidates[at];
               if (!candidate) return;
               const requested = !candidate.isRequested;
@@ -539,7 +546,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       });
     }
     if (options.length === 0) {
-      kit.status(`Nothing to do with ${sigil(entry.url)}${entry.number} here.`, "info");
+      const why = detail.viewerPermissions.notice;
+      kit.status(
+        `Nothing to do with ${sigil(entry.url)}${entry.number} here.${why ? ` ${why}` : ""}`,
+        "info",
+      );
       return;
     }
     kit.menu({
@@ -588,7 +599,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         } else {
           // The host's notice about secrets goes with either choice: it is what the setting is.
           const isEdits = action === "allow-maintainer-edits" || action === "stop-maintainer-edits";
-          runPullRequestAction(entry, action, {}, isEdits ? edits?.notice : undefined);
+          // Workflows run the commit that was shown, never one pushed since.
+          const seen =
+            action === "approve-workflows" && detail.headSha
+              ? { expectedHeadSha: detail.headSha }
+              : {};
+          runPullRequestAction(entry, action, seen, isEdits ? edits?.notice : undefined);
         }
       },
     });
@@ -641,7 +657,13 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                   })
                   .then(
                     (detail) => {
-                      kit.status(`${sigil(entry.url)}${entry.number} ${detail.title}`, "info");
+                      // What is missing for want of a known permission is explained, not just absent.
+                      const why = detail.viewerPermissions.notice;
+                      const name = `${sigil(entry.url)}${entry.number}`;
+                      kit.status(
+                        why ? `${name}: ${why}` : `${name} ${detail.title}`,
+                        why ? "warning" : "info",
+                      );
                       actionMenu(entry, detail);
                     },
                     (error: unknown) =>

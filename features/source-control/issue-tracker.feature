@@ -341,6 +341,14 @@ Feature: Issue tracker
       When the user asks to implement #7
       Then another thread in a new worktree of "api" starts on #7
 
+    # An MC started from a git hook has these (hal-c2/hal-c2#3101).
+    @mc
+    Scenario: The branch for fresh work is free in the project whatever repository the MC's environment names
+      Given an implementing thread on #7 whose turn has finished
+      And the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
+      When the user asks to implement #7
+      Then another thread in a new worktree of "api" starts on #7
+
     @mc
     Scenario: Implementing an issue of a repository with no project on the MC says so
       When the user asks to implement #3 of "acme/web"

@@ -1514,7 +1514,7 @@ Feature: Reviewing a pull request
     Then the browser opens the check's page
 
   # Upstream #18434: Forgejo and Gitea give a check's link as a path, resolved against the pull request's address.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: A Forgejo or Gitea check opens though the host names it by path
     Given pull request 42 is on a Forgejo server and a check's details page is given as "/acme/shop/actions/runs/12/jobs/37"
     When the user opens the details of the check
@@ -1762,7 +1762,7 @@ Feature: Reviewing a pull request
 
   # Upstream #29567: Forgejo and Gitea keep a dismissed review's original state and set dismissed,
   # which was ignored, so a dismissed verdict still read as active.
-  @backlog @mc @desktop @mobile @priority-low
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A dismissed Forgejo review no longer counts as its verdict
     Given a <verdict> review of pull request 42 on Forgejo was dismissed
     When the user opens pull request 42
@@ -2135,7 +2135,7 @@ Feature: Reviewing a pull request
 
   # Upstream #18463: Forgejo's details left out the head commit a line comment is tied to,
   # so tapping a line on a Forgejo or Gitea pull request did nothing.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo pull request takes line comments on its latest commit
     Given the open Forgejo pull request 7 whose latest commit is "abc1234"
     When a client reads the details of pull request 7
@@ -3441,6 +3441,8 @@ Feature: Reviewing a pull request
     Examples:
       | host         | comment                                                |
       | GitLab       | the host wrote about its own activity                  |
+      | Forgejo      | belongs to a review that was started and not submitted |
+      | Forgejo      | is only the request for a review                       |
 
     @backlog
     Examples: Hosts the MC has no provider for yet
@@ -3451,8 +3453,6 @@ Feature: Reviewing a pull request
       | Bitbucket    | was deleted                                            |
       | Bitbucket    | is a draft that was never published                    |
       | Bitbucket    | has no words                                           |
-      | Forgejo      | belongs to a review that was started and not submitted |
-      | Forgejo      | is only the request for a review                       |
 
   # Legacy: apps/server/src/pullRequest/azureDevOpsPullRequestJson.ts (decodeThreadsJson)
   @mc @priority-low
@@ -3591,20 +3591,22 @@ Feature: Reviewing a pull request
     And the comment shows no heart from the user
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (setReaction, reviewCommentId)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A reaction to a Forgejo review goes to the comment the review made
     Given a Forgejo review with the words "Looks good"
     When the user reacts with a heart to the review
     Then the heart is given to the comment that review made on the host
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo review that made no comment cannot be reacted to
     Given a Forgejo review the host reports no comment for
     When the user reacts with a heart to the review
     Then the user is told "Forgejo did not return a comment ID for this review."
 
   # Legacy: apps/server/src/pullRequest/forgejoPullRequestJson.ts (forgejoChecks)
-  @backlog @mc @priority-low
+  # A warning read as pending there. Upstream #16668 made it neutral, as its job is over
+  # (features/mc/orchestration/pull-request-wakes.feature).
+  @mc @priority-low
   Scenario Outline: A Forgejo commit status is read as a check state
     Given a commit status on Forgejo that is "<status>"
     When the user reads the checks of the pull request
@@ -3616,10 +3618,10 @@ Feature: Reviewing a pull request
       | failure | failing |
       | error   | failing |
       | pending | pending |
-      | warning | pending |
+      | warning | neutral |
 
   # Legacy: apps/server/src/pullRequest/forgejoPullRequestJson.ts (forgejoReviewThread)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo line comment on a removed line is placed on the old side, and resolved when the host says so
     Given a Forgejo line comment made on a line the pull request removed
     And the host names who resolved it
@@ -3628,7 +3630,7 @@ Feature: Reviewing a pull request
     And it is resolved
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (getChangeRequestActivity: 500 items)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo conversation longer than five hundred entries says it was cut short
     Given a Forgejo pull request whose comments, reviews and line comments run past five hundred entries
     When the user opens its conversation

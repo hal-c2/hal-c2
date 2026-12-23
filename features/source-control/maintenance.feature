@@ -168,6 +168,15 @@ Feature: Repository maintenance
       And a pull request is opened from its branch into "main" with the report as its body
       And the run is published with the pull request's address
 
+    # An MC started from a git hook has these (hal-c2/hal-c2#3101).
+    @mc
+    Scenario: A pull request comes from the run's own worktree whatever repository the MC's environment names
+      Given a maintenance run on "acme/api" waiting with a commit
+      And the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
     @mc
     Scenario: A refused pull request keeps the run waiting
       Given a maintenance run on "acme/api" waiting with a commit

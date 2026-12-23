@@ -98,7 +98,7 @@ defmodule HalC2.PullRequests.GitHubStack do
 
     fields =
       Enum.map_join(open, " ", fn layer ->
-        "pr#{layer["number"]}: pullRequest(number: #{layer["number"]}) { headRepository { viewerPermission } maintainerCanModify }"
+        "pr#{layer["number"]}: pullRequest(number: #{layer["number"]}) { headRepository { viewerPermission owner { login } } maintainerCanModify }"
       end)
 
     with {:ok, data} <-
@@ -109,9 +109,10 @@ defmodule HalC2.PullRequests.GitHubStack do
              }),
              ctx
            ),
+         app_owner = app_owner(ctx, owner, data, open),
          # Updating an already-current layer is not asked about; write access to every
          # branch is checked before any layer moves.
-         :ok <- check(Enum.all?(open, &writable?(data, &1)), :permission, 0, ctx) do
+         :ok <- check(Enum.all?(open, &writable?(data, &1, app_owner)), :permission, 0, ctx) do
       open
       |> Enum.with_index()
       |> Enum.reduce_while({:ok, []}, fn {layer, index}, {:ok, done} ->
@@ -127,10 +128,26 @@ defmodule HalC2.PullRequests.GitHubStack do
     end
   end
 
-  defp writable?(data, layer) do
+  # GitHub reports no permission to an app, whose installation covers the one owner. The
+  # token is looked at once, and only when a permission is missing.
+  defp app_owner(ctx, owner, data, open) do
+    unknown? =
+      Enum.any?(open, fn layer ->
+        match?(
+          %{"headRepository" => %{"viewerPermission" => nil}},
+          get_in(data, ["repository", "pr#{layer["number"]}"])
+        )
+      end)
+
+    if unknown? and GitHub.app_token?(ctx), do: String.downcase(owner)
+  end
+
+  defp writable?(data, layer, app_owner) do
     case get_in(data, ["repository", "pr#{layer["number"]}"]) do
-      %{"headRepository" => %{"viewerPermission" => permission}} = pr ->
-        pr["maintainerCanModify"] == true or permission in ~w(ADMIN MAINTAIN WRITE)
+      %{"headRepository" => %{"viewerPermission" => permission} = head} = pr ->
+        pr["maintainerCanModify"] == true or permission in ~w(ADMIN MAINTAIN WRITE) or
+          (permission == nil and app_owner != nil and
+             String.downcase(get_in(head, ["owner", "login"]) || "") == app_owner)
 
       _ ->
         false

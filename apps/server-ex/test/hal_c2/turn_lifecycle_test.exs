@@ -165,12 +165,8 @@ defmodule HalC2.TurnLifecycleTest do
   test "a sandboxed Claude turn whose binary's interpreter is missing says where to fix it",
        %{work: work, dir: dir} do
     sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
-    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
-
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-      File.rm_rf!(sockets)
-    end)
+    HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, sockets)
+    on_exit(fn -> File.rm_rf!(sockets) end)
 
     start_supervised!(HalC2.AgentSandbox.Proxy)
     {settings, version} = HalC2.Settings.get()
@@ -809,8 +805,7 @@ defmodule HalC2.TurnLifecycleTest do
   # stopped" instead of saying it was busy.
   test "a turn whose session must change sandbox but stays busy fails saying so",
        %{thread_id: thread_id, dir: dir} do
-    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, Path.join(dir, "sockets"))
-    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sandbox_socket_dir) end)
+    HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, Path.join(dir, "sockets"))
     start_supervised!(HalC2.AgentSandbox.Proxy)
 
     {:ok, _} = send_message(thread_id, "m1", "say done")

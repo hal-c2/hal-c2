@@ -9,12 +9,14 @@ defmodule HalC2.Checkpoint do
   from them keep their diffs.
 
   Captures stage the whole worktree into a private index next to the repository's
-  own, so the user's staging area is never touched.
+  own, so the user's staging area is never touched. `HalC2.Checkpoint.IndexFiles`
+  names those indexes and removes the ones a killed MC left.
 
   A turn's diff leaves out what git brought into the checkout during it
   (`HalC2.Checkpoint.TurnStart`); the checkpoint itself is always the whole workspace.
   """
 
+  alias HalC2.Checkpoint.IndexFiles
   alias HalC2.Checkpoint.TurnStart
   alias HalC2.Orchestration.Entities
 
@@ -434,7 +436,9 @@ defmodule HalC2.Checkpoint do
     ref = resolved(cwd, ref)
 
     with {:ok, commit, real} <- start(cwd, ref) do
-      index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
+      dir = Path.dirname(real)
+      index = Path.join(dir, "hal-c2-restore-index-#{IndexFiles.id()}")
+      IndexFiles.sweep(dir)
 
       # A turn starting in this checkout waits while the files change, and while the
       # guard stops the git a killed caller left writing them.
@@ -566,7 +570,9 @@ defmodule HalC2.Checkpoint do
 
   # Runs `fun`, a capture or restore (`operation`) staging into the private `index`
   # (and, for a capture, writing into the private object directory `objects`), and
-  # removes both when it ends. Its git runs with `stop_children: {__MODULE__, index}`.
+  # removes both when it ends. Its git runs with `stop_children: {__MODULE__, index}`,
+  # and none of it outlives `fun`: one given up on part way (`TurnStart`, out of time)
+  # is still stopping then, and would write the index again once it was removed.
   # A caller killed where it stands (a turn or effect stopped, the MC stopping) runs
   # no `after`: the guard watching it stops the git it left running, removes the index
   # and the objects (a pack git was part way through writing among them) and says so
@@ -587,6 +593,7 @@ defmodule HalC2.Checkpoint do
     try do
       fun.(guard)
     after
+      HalC2.Git.stop_children({__MODULE__, index})
       remove_index(index)
       remove_objects(objects)
       Process.exit(guard, :kill)
@@ -1067,8 +1074,9 @@ defmodule HalC2.Checkpoint do
     with {:ok, paths} <-
            git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
          [common, shared] <- String.split(paths, "\n", trim: true) do
-      id = Entities.new_id("i")
+      id = IndexFiles.id()
       index = Path.join(common, "hal-c2-checkpoint-index-#{id}")
+      IndexFiles.sweep(common)
       shared = Path.expand(shared, cwd)
       objects = Path.join(shared, "hal-c2-checkpoint-objects-#{id}")
 
