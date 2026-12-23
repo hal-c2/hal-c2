@@ -23,6 +23,30 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert_received {:json_rpc, ^conn, {:notification, "progress", %{"step" => 1}}}
   end
 
+  # Upstream #28851.
+  test "blank lines between messages are skipped, and malformed ones reach the handler",
+       %{conn: conn} do
+    assert {:ok, _} = Connection.call(conn, "stdout", %{"raw" => "\n\r\n \t\n"})
+    refute_received {:json_rpc, ^conn, _}
+    assert {:ok, _} = Connection.call(conn, "stdout", %{"raw" => "\nnot json\n"})
+    assert_receive {:json_rpc, ^conn, {:invalid, "not json"}}, 2_000
+  end
+
+  test "a program that dies halfway through a line fails with its exit alone" do
+    conn =
+      start_supervised!(
+        {Connection,
+         cmd: ["sh", "-c", ~S(read l; printf '{"half'; exit 3)], handler: self(), program: "Peer"},
+        id: :half,
+        restart: :temporary
+      )
+
+    ref = Process.monitor(conn)
+    assert {:error, %{"exitCode" => 3}} = Connection.call(conn, "start", %{})
+    assert_receive {:DOWN, ^ref, :process, ^conn, _}
+    refute_received {:json_rpc, ^conn, {:invalid, _}}
+  end
+
   test "server-to-client requests are answered by the handler", %{conn: conn} do
     call = Task.async(fn -> Connection.call(conn, "ask", %{"q" => "run ls?"}) end)
 

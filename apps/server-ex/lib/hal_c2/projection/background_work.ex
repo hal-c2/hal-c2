@@ -15,10 +15,14 @@ defmodule HalC2.Projection.BackgroundWork do
   (`"awaited"`, `hal_c2_background_wait`); subagents and other tasks always hold.
 
   A turn still running holds the thread the same way while all it does is wait on
-  another thread: `thread_waits/2`.
+  another thread: `thread_waits/2`. So does a pull request the thread watches while its
+  checks run: `check_waits/3`.
   """
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, trim: 1]
+
+  alias HalC2.Projection.PullRequests
+  alias HalC2.PullRequests.Wakes
 
   @background_types ~w(command_execution dynamic_tool subagent)
   @active_statuses ~w(pending running waiting)
@@ -112,6 +116,58 @@ defmodule HalC2.Projection.BackgroundWork do
   end
 
   defp thread_wait?(_item), do: false
+
+  @watch "pull_request_watch"
+
+  @doc """
+  The pull requests `thread` waits on once its agent is done, as tasks (upstream
+  #33214): each open one it is woken for the checks of (`Wakes.subscribed/1`) while its
+  checks run, or while a push the agent made has not been read back from the host
+  (`PullRequests.checks_awaited?/1`). They hold the thread Working, and from settling on
+  its own, until the checks finish; they keep no process alive.
+
+  Only a thread whose latest run ended well waits: a failure, a question or a Stop
+  (`Wakes.stopped?/2`) is the user's to see at once. A delegated task's child does not,
+  its pull requests pass to its caller; nor does a thread put away, or any while the
+  wakes are off.
+  """
+  @spec check_waits(map, map | nil, map | nil) :: [task]
+  def check_waits(thread, %{"status" => status} = latest_run, nil)
+      when status in ~w(completed waiting) do
+    away? =
+      Enum.any?(~w(archivedAt deletedAt settledAt movedTo), &(get(thread, &1) != nil)) or
+        get(thread, "settledOverride") == "settled" or
+        get(get(thread, "lineage"), "relationshipToParent") == "subagent" or
+        Wakes.stopped?(thread, latest_run)
+
+    links =
+      if away?,
+        do: [],
+        else:
+          for(
+            link <- PullRequests.visible(PullRequests.of(thread)),
+            PullRequests.checks_awaited?(link) and "checks" in Wakes.subscribed(link),
+            do: link
+          )
+
+    if links != [] and Wakes.on?() do
+      for link <- links do
+        %{
+          "taskId" => "pull-request-watch:#{PullRequests.key(link)}",
+          "taskType" => @watch,
+          "description" => "Watching pull request ##{link["number"]}"
+        }
+      end
+    else
+      []
+    end
+  end
+
+  def check_waits(_thread, _latest_run, _active_run), do: []
+
+  @doc "The `tasks` that are the thread's own work: all but the pull requests it watches."
+  @spec own([task] | nil) :: [task]
+  def own(tasks), do: Enum.reject(tasks || [], &(&1["taskType"] == @watch))
 
   @doc "The tasks of `derive/1` that hold the thread Working."
   @spec holding([task]) :: [task]

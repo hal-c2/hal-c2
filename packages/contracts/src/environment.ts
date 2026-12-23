@@ -195,6 +195,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       Absent on older servers, where clients must clone with the blocking
       `sourceControl.cloneRepository` call instead. */
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
+  /** Server lists a checkout's gitignored files (`projects.listIgnoredFiles`), and
+      `ignoredFileSearch` that it takes a `query`, which finds the files past the
+      list's limit. Absent on older servers, where clients offer no files to copy. */
+  ignoredFileListing: Schema.optionalKey(Schema.Boolean),
+  ignoredFileSearch: Schema.optionalKey(Schema.Boolean),
   /** Settings keep `secretProviders`, and credential settings may hold a
       `SecretReference` the server reads (`server.checkSecretSource` checks
       one). Absent on older servers, which drop both: clients ask to update

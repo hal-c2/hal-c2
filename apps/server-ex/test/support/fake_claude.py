@@ -586,8 +586,10 @@ for line in sys.stdin:
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         continue
     record("user", text)
-    # What the fake does is the user's message, not the history handed over before it.
+    # What the fake does is the user's message, not the history handed over before it,
+    # nor the note about background work that ended with an earlier process.
     full, text = text, text.rsplit("</conversation_history>\n\n", 1)[-1]
+    text = text.rsplit("</server_restart>\n\n", 1)[-1]
     # Claude runs a command only from the last block of a message in blocks: a command
     # in an earlier block, or ahead of an image, is words. The fake's other triggers
     # read the whole message.

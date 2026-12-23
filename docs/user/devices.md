@@ -75,6 +75,10 @@ If the thread has several devices open, choose one in the viewer. Closing the
 viewer stops streaming and leaves the device available to the agent. Device
 activity also appears in the thread timeline.
 
+While an agent drives a device, agents in other threads cannot. The device is
+free again, and still running, once the agent closes it or its thread is
+archived or deleted.
+
 Agents drive the device through the `agent-device` command line. HAL-C2
 Code installs and starts it only after **Agent device access** is enabled. iOS
 taps build a small test runner on first use, which takes a couple of minutes

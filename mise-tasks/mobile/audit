@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Run Ljós's design audit (ljos audit) by a phone's rules on the phone shell at each place in apps/mobile/audit/places, or at the --action given; fails on an error audit/allow does not name"
+#MISE dir="{{config_root}}/apps/mobile"
+# Usage: mise run mobile:audit [hal-c2-mobile --audit options]...
+#   See mise-tasks/_lib/design-audit.sh.
+set -euo pipefail
+# shellcheck source=../_lib/design-audit.sh
+source ../../mise-tasks/_lib/design-audit.sh
+design_audit hal_c2_mobile hal-c2-mobile "$@"

@@ -8936,8 +8936,10 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :read_only_run, true)
   end
 
+  # Another feature's scenario says how its run starts (`context.start_run`).
   step "the run starts", context do
-    read_only_run(context)
+    start = context[:start_run] || (&read_only_run/1)
+    start.(context)
   end
 
   step "Claude can use only its tools for reading and searching files", context do

@@ -121,7 +121,7 @@ Feature: Reattaching to terminals
 
     # Upstream #29696: after the connection dropped and came back, the MC sized the terminal as when
     # it was first opened and the client never sent its size again.
-    @backlog @mc @desktop @mobile @tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A terminal fits its pane again after the client reconnects
       Given a client attached to a running terminal and then made its pane larger
       When the client's connection drops and comes back
@@ -169,7 +169,7 @@ Feature: Reattaching to terminals
       And a client attaching afterwards receives a snapshot that already includes the exit
 
     # Upstream #33942: attaching to a terminal with a large server history sent megabytes that clients immediately discarded.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Attaching to a terminal replays only up to the client's history limit
       Given a terminal has several megabytes of retained output on the MC
       When a client attaches with a 512 KiB history limit
@@ -187,7 +187,7 @@ Feature: Reattaching to terminals
 
     # Upstream #9221: replayed history could leave a new shell in a dead app's alternate
     # screen, with a hidden cursor and its keyboard and mouse modes; reopening now resets them.
-    @backlog @mc
+    @mc
     Scenario: A shell that died inside a full-screen program does not leave its modes behind
       Given a terminal whose shell exited while a full-screen program had hidden the cursor and captured the mouse
       When a client opens the terminal again
@@ -210,7 +210,7 @@ Feature: Reattaching to terminals
 
     # Upstream #21654: on an encrypted home whose file names stop at 143 bytes, a delegated
     # thread's long ids made its terminal history unreadable and its worktree setup failed.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A terminal of a thread with a long id keeps its history where file names are short
       Given the MC's home is on a filesystem that allows file names of at most 143 bytes
       And a delegated thread whose id and terminal id together are 200 characters long
@@ -297,21 +297,21 @@ Feature: Reattaching to terminals
       Then the colour change is applied and no stray characters appear
 
     # Upstream #36355: non-ASCII text ending an incomplete CSI survives replay.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Non-ASCII text ending an incomplete CSI survives replay
       Given the terminal prints an unfinished CSI followed by "é build done"
       When the user reconnects to the session
       Then the replay includes "é build done"
 
     # Upstream #36368: trimmed history starts outside terminal control sequences.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Trimmed history starts outside terminal control sequences
       Given the history limit cuts through a long window title command followed by "OK"
       When the user reconnects to the terminal
       Then the replay shows "OK" without exposing any of the title as output
 
     # Upstream #25193: a cancelled control sequence swallowed the output after it from saved history.
-    @mc @backlog
+    @mc
     Scenario Outline: Output after a cancelled control sequence survives the replay
       Given the shell starts <sequence>, cancels it with <cancel> and then prints "build done"
       When a client attaches and the history is replayed
@@ -325,7 +325,7 @@ Feature: Reattaching to terminals
 
     # Upstream #29604: an OSC, DCS, PM or APC string with no terminator held back every later
     # output from saved history; the live terminal ends such a string at the next ESC.
-    @mc @backlog
+    @mc
     Scenario Outline: Output after an unterminated <string> survives the replay
       Given the shell prints <string> with no terminator, then coloured "build done", and exits
       When a client attaches and the history is replayed
@@ -339,7 +339,7 @@ Feature: Reattaching to terminals
 
     # Upstream #29649: text with a character in U+0080 to U+009F, common in double-encoded text, was
     # read as the start of a control string and held back every later output from saved history.
-    @mc @backlog
+    @mc
     Scenario: Output after text with a C1 character survives the replay
       Given the shell prints a file holding the double-encoded text "â€\u009d" and then "build done"
       When a client attaches and the history is replayed
@@ -353,7 +353,7 @@ Feature: Reattaching to terminals
 
     # Upstream #36020: saved terminal history treated BEL (0x07) inside a DCS sequence as ending
     # the DCS string early, leaking the trailing payload onto replay.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A BEL character inside a DCS sequence does not end it early in saved terminal history
       Given terminal output contains a DCS sequence whose payload includes a BEL byte before ST
       When a client reconnects and replays saved terminal history
@@ -361,7 +361,7 @@ Feature: Reattaching to terminals
 
     # Upstream #36024: saved terminal history kept the obsolete ESC Z (DECID) device identity
     # query, causing terminals to send stray identity replies on reconnect replay.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Saved terminal history drops ESC Z identity queries before replay
       Given terminal output included an ESC Z (DECID) identity query
       When a client reconnects and replays saved terminal history
@@ -369,7 +369,7 @@ Feature: Reattaching to terminals
 
     # Upstream #36027: CSI query sequences containing embedded C0 control bytes bypassed query
     # stripping in saved history while dropping printable C0 effects when mishandled.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Saved terminal history strips CSI queries with embedded control bytes while keeping C0 effects
       Given terminal output contains a CSI device query with an embedded C0 control byte such as backspace or newline
       When a client reconnects and replays saved terminal history
@@ -377,14 +377,14 @@ Feature: Reattaching to terminals
 
     # Upstream #36022: saved terminal history treated UTF-8 U+009C (C2 9C) as an 8-bit ST string
     # terminator inside an OSC sequence, terminating the OSC string early.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A UTF-8 U+009C does not terminate an OSC sequence early in saved terminal history
       Given terminal output contains an OSC sequence carrying UTF-8 U+009C before its real terminator
       When a client reconnects and replays saved terminal history
       Then the OSC sequence stays intact until its actual BEL or ESC backslash terminator
 
     # Upstream #35537: tertiary Device Attributes (CSI = c / CSI = 0 c) queries were left in replay history and caused terminal emulators to emit replies on attach.
-    @backlog @mc @shared
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Tertiary device-attribute queries are stripped before terminal history is replayed
       Given a terminal's recorded history contains a tertiary device-attribute query
       When a client attaches to that terminal

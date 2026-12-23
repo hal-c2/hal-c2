@@ -27,6 +27,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   alias HalC2.{Orchestration, Streams, StreamState}
   alias HalC2.Orchestration.Recovery
+  alias HalC2.Test.Mc.World
+  alias HalC2.Test.StateWait
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -414,7 +416,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     Recovery.continue()
 
     if working and continue do
-      await(@child, &prompt_started?/0)
+      await_prompt()
       says([activity("running")])
     else
       look()
@@ -530,7 +532,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
         "dispatchMode" => %{"type" => "queue_after_active"}
       })
 
-    await(@child, &prompt_started?/0)
+    await_prompt()
     says([activity("running"), requesting()])
     :ok
   end
@@ -622,9 +624,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     if refs != [] or waiting, do: quiesce(deadline), else: :ok
   end
 
-  defp prompt_started? do
-    pid = runtime_pid()
-    pid != nil and match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
+  defp await_prompt do
+    @child |> await(&runtime_pid/0) |> StateWait.until(&World.prompt_started?/1, @wait_ms)
   end
 
   # Nil once the runtime is gone, which the end of the task lets go at any time.

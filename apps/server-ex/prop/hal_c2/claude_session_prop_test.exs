@@ -37,7 +37,12 @@ defmodule HalC2.ClaudeSessionPropTest do
   terminate) ends the work it left listed (hal-c2#3504), and the work an import's
   source listed on the thread's provider thread with it (hal-c2#3521); when that list
   is all the thread has left, the work in its native subagents' child threads is no
-  run's of its to end, and runs on. Plan
+  run's of its to end, and runs on. When the work it ended is what the thread's last
+  run completed leaving, the settle leaves the agent a note naming it: the next prompt
+  carries it, ahead of any history, and goes on carrying it until Claude starts a turn
+  for one, as history does; no prompt after that does. A turn that could not start and
+  a `/compact` leave it to the one after. No other prompt has a note: not after a
+  settle that ended only an import's list, or work an earlier run left. Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -106,6 +111,15 @@ defmodule HalC2.ClaudeSessionPropTest do
     halfway: "answer halfway",
     waiting: "wait for me"
   }
+  # What a prompt says first after a settle ended the work a `:background` turn left.
+  @note """
+  <server_restart>
+  The process you ran in stopped after your last turn, which ended the background work \
+  it had left running: the subagent "Survey the repo", the command `npm run build`. \
+  None of it is running now; start again what you still need.
+  </server_restart>
+
+  """
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
 
@@ -324,6 +338,87 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # What becomes of the note a settle leaves, checked by the model on every run, rare as
+  # PropEr draws it: each turn list follows a settle that ended a turn's work.
+  for {name, calls} <- [
+        {"a turn that could not start leaves the settle's note to the next, and only it",
+         [{:break_command, [true]}, :hello, {:break_command, [false]}, :which_mode, :hello]},
+        {"a compaction leaves the settle's note to the next turn, and only it",
+         [:compact, :which_mode, :hello]},
+        {"a compaction that could not start leaves the settle's note to the next turn",
+         [{:break_command, [true]}, :compact, {:break_command, [false]}, :which_mode]},
+        {"a prompt Claude never starts has its settle's note sent again, once",
+         [:never_start, :which_mode, :hello]},
+        {"a prompt that cannot start after one Claude never started keeps the note",
+         [
+           :never_start,
+           {:trust, [true]},
+           {:break_command, [true]},
+           :hello,
+           {:break_command, [false]},
+           :which_mode,
+           :hello
+         ]},
+        {"a new session handed the thread hears the settle's note too",
+         [{:lose, [:file]}, :which_mode, :hello]},
+        {"a turn that fails once started has taken the settle's note",
+         [:start_failing, :which_mode]},
+        {"a held prompt carries the settle's note",
+         [{:held_turn, [:n, "claude-opus-4-6", true, :hello]}, {:release, [:held]}, :hello]},
+        {"a prompt that asks for its tools after the settle's note is answered",
+         [{:held_turn, [:n, "claude-opus-4-6", true, :which_tools]}, {:release, [:held]}]},
+        {"a held prompt Claude never starts leaves the settle's note to the next",
+         [
+           {:held_turn, [:n, "claude-opus-4-6", true, :never_start]},
+           {:release, [:held]},
+           :which_mode,
+           :hello
+         ]},
+        {"a held prompt the user stops has taken the settle's note",
+         [
+           {:held_turn, [:n, "claude-opus-4-6", true, :halfway]},
+           {:interrupt, []},
+           {:release, [:held]},
+           :which_mode
+         ]}
+      ] do
+    test name do
+      walk([:background, {:die_and_settle, [false]} | unquote(Macro.escape(calls))])
+    end
+  end
+
+  # The note names what the thread's last run left: a settle that ends work an earlier
+  # run left has none.
+  test "a settle that ends an earlier run's work leaves no note" do
+    walk([:background, :hello, {:die_and_settle, [false]}, :which_mode])
+    walk([:background, :never_start, {:die_and_settle, [false]}, :which_mode])
+  end
+
+  # Runs `calls` against the model on a thread of its own: an atom is a turn that says
+  # it, `:n` the next turn's number and `:held` the held one's.
+  defp walk(calls) do
+    start(false, true)
+
+    try do
+      {calls, _n} =
+        Enum.map_reduce(calls, 1, fn
+          text, n when is_atom(text) -> {{:turn, [n, "claude-opus-4-6", true, text]}, n + 1}
+          {name, [:n | args]}, n -> {{name, [n | args]}, n + 1}
+          {name, [:held]}, n -> {{name, [n - 1]}, n}
+          call, n -> {call, n}
+        end)
+
+      commands =
+        for {{name, args}, i} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
   # MC left unstarted may have been answered, however often it is adopted since.
   test "a prompt an older MC left keeps room for an answer" do
@@ -459,14 +554,15 @@ defmodule HalC2.ClaudeSessionPropTest do
   #   handed}), or nil; policy: what Claude's settings turn off (`policy/1`); access:
   #   whether the thread's project lets agents reach HAL-C2's server
   #   (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused, or that could
-  #   not start, since a message last reached Claude, oldest first; cut: whether
-  #   a death cut off work the next turn is told of; lost: whether the
+  #   not start, since a message last reached Claude, oldest first; lost: whether the
   #   session's transcript lost what it held; marked: whether the last prompt handed the
   #   thread over and Claude never started it; trusted: whether the project is trusted;
   #   launched_trusted: whether the thread's process launched trusted; unreadable:
   #   whether the project's trust cannot be read now (`unreadable/1`); said: whether
   #   the thread holds a message no Claude took, from a turn that could not start before
-  #   any did; n: a counter.
+  #   any did; left: whether the thread's last run completed leaving background work;
+  #   note: whether a settle ended such work and no turn Claude started has carried the
+  #   note about it; n: a counter.
   def initial_state,
     do: %{
       launch: nil,
@@ -483,9 +579,10 @@ defmodule HalC2.ClaudeSessionPropTest do
       policy: :allowed,
       access: true,
       missed: [],
-      cut: false,
       lost: false,
       marked: false,
+      left: false,
+      note: false,
       n: 1
     }
 
@@ -605,7 +702,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   def precondition(%{held: %{}}, {:call, _, name, _}), do: name == :adopt
 
   def next_state(state, _result, {:call, _, :turn, [_n, model, fast, text]}) do
-    state = %{state | n: state.n + 1}
+    # A turn that did not run is the thread's last run all the same, and left no work.
+    state = %{state | n: state.n + 1, left: false}
 
     cond do
       # A refused `/compact` is not quoted to the next turn: it would compact nothing.
@@ -659,9 +757,14 @@ defmodule HalC2.ClaudeSessionPropTest do
   def next_state(state, _result, {:call, _, :exit_between_turns, []}),
     do: %{state | session: false, background: false}
 
-  # The next turn that starts is told of the work the death cut off.
   def next_state(state, _result, {:call, _, :die_and_settle, [_imported]}),
-    do: %{state | session: false, background: false, cut: state.background or state.cut}
+    do: %{
+      state
+      | session: false,
+        background: false,
+        left: false,
+        note: state.note or (state.background and state.left)
+    }
 
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
     do: %{state | n: state.n + 1, session: false, background: false}
@@ -677,11 +780,18 @@ defmodule HalC2.ClaudeSessionPropTest do
         session: true,
         # A new process: one up before ends with the work it ran.
         background: false,
+        left: false,
         tools: takes_tools?(state),
-        held: %{n: n, text: text, interrupted: false, older: false, handed: handed?(state)}
+        held: %{
+          n: n,
+          text: text,
+          interrupted: false,
+          older: false,
+          handed: handed?(state) or state.note
+        }
     }
 
-  # A held turn handed the thread that Claude never started leaves the handoff
+  # A held turn handed the thread, or a note, that Claude never started leaves the handoff
   # unconfirmed, as any turn's does (`marks?/2`): the next turn is handed it again.
   def next_state(
         %{held: %{text: :never_start, handed: true}} = state,
@@ -690,7 +800,8 @@ defmodule HalC2.ClaudeSessionPropTest do
       ),
       do: %{state | held: nil, marked: true, missed: state.missed ++ [:never_start]}
 
-  def next_state(state, _result, {:call, _, :release, [_n]}), do: %{state | held: nil}
+  def next_state(state, _result, {:call, _, :release, [_n]}),
+    do: %{state | held: nil, note: false}
 
   def next_state(state, _result, {:call, _, :interrupt, []}),
     do: put_in(state.held.interrupted, true)
@@ -719,14 +830,16 @@ defmodule HalC2.ClaudeSessionPropTest do
             ((state.background and not retrusted?(state)) or text == :background),
         tools: if(reused?(state, model, fast), do: state.tools, else: takes_tools?(state)),
         missed: missed(state, text),
-        cut: state.cut and marks?(state, text),
         lost: false,
-        marked: marks?(state, text)
+        marked: marks?(state, text),
+        left: text == :background,
+        note: state.note and text in [:compact | @unstarted]
     }
 
-  # A turn handed history that Claude never started leaves the handoff unconfirmed: the
-  # next turn is handed it again, its own message too.
-  defp marks?(state, text), do: history?(state, text) and text in @unstarted
+  # A turn handed history or a note that Claude never started leaves the handoff
+  # unconfirmed: the next turn is handed it again, its own message too.
+  defp marks?(state, text),
+    do: (history?(state, text) or state.note) and text in @unstarted
 
   defp missed(state, text) do
     cond do
@@ -884,10 +997,13 @@ defmodule HalC2.ClaudeSessionPropTest do
         seen.status == "interrupted"
 
       held.text == :never_start ->
-        seen.status == "failed" and seen.never_started == not held.older
+        seen.status == "failed" and seen.never_started == not held.older and
+          match?([_], seen.sent) and
+          noted?(state.note, hd(seen.sent))
 
       true ->
-        seen.status == "completed" and
+        seen.status == "completed" and match?([_], seen.sent) and
+          noted?(state.note, hd(seen.sent)) and
           seen.reply ==
             if(held.text == :hello,
               do: "Hello from claude",
@@ -905,16 +1021,19 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp interrupted?(statuses), do: statuses != [] and Enum.all?(statuses, &(&1 == "interrupted"))
 
   # What reached Claude for a turn that ran: its text, after those of the turns refused
-  # before it, oldest first, and the thread's history when handed it; a `/compact` alone.
-  # A turn after a death that cut work off may be told so first; no other is.
-  defp sent?(%{cut: true} = state, text, [sent]) do
-    note = ~r{<server_restart>\nThe process you ran in stopped .*?\n</server_restart>\n\n}s
-    sent?(%{state | cut: false}, text, [String.replace(sent, note, "", global: false)])
-  end
-
+  # before it, oldest first, and the thread's history when handed it, all after the
+  # note a settle left; a `/compact` alone.
   defp sent?(state, text, [sent]) do
     own = @texts[text]
+    due? = state.note and text != :compact
+    words = if due?, do: String.replace_prefix(sent, @note, ""), else: sent
 
+    noted?(due?, sent) and words?(state, text, own, words)
+  end
+
+  defp sent?(_state, _text, _sent), do: false
+
+  defp words?(state, text, own, sent) do
     if not history?(state, text),
       do: sent == own,
       else:
@@ -922,7 +1041,11 @@ defmodule HalC2.ClaudeSessionPropTest do
           ordered?(String.replace_suffix(sent, own, ""), Enum.map(state.missed, &@texts[&1]))
   end
 
-  defp sent?(_state, _text, _sent), do: false
+  # The note goes first, whole and once, when it is due, and not at all when it is not.
+  defp noted?(true, sent),
+    do: String.starts_with?(sent, @note) and length(String.split(sent, "<server_restart>")) == 2
+
+  defp noted?(false, sent), do: not String.contains?(sent, "<server_restart>")
 
   defp ordered?(_sent, []), do: true
 
@@ -1111,12 +1234,14 @@ defmodule HalC2.ClaudeSessionPropTest do
   # Claude answers about the server: the held turn runs, and ends.
   def release(n) do
     runs = ended_runs()
+    read = read_lines()
     File.write!(release_file(n), "")
     run = await_run(runs, System.monotonic_time(:millisecond) + @wait_ms)
 
     %{
       status: run["status"],
       reply: reply(current(@tid), run),
+      sent: sent(read),
       never_started: run["turnNeverStarted"] == true
     }
   end

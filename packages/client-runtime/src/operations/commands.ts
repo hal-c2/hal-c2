@@ -213,6 +213,8 @@ export interface RespondToThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly answers: ProviderUserInputAnswers;
   readonly attachmentsByQuestionId?: import("@hal-c2/contracts").UserInputAttachments;
+  /** The records the answers' context links name. */
+  readonly context?: import("@hal-c2/contracts").OrchestrationMessageContext;
 }
 
 export interface DismissThreadUserInputInput extends ThreadCommandInput {
@@ -896,6 +898,7 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
       ...(input.attachmentsByQuestionId === undefined
         ? {}
         : { attachmentsByQuestionId: input.attachmentsByQuestionId }),
+      ...(input.context === undefined ? {} : { context: input.context }),
     });
   },
 );

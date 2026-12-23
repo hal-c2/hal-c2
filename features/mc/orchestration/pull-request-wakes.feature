@@ -151,6 +151,13 @@ Feature: A thread hears when a pull request it owns needs attention
     When the MC reads "acme/app#12" again
     Then the agent of "t1" is not woken again
 
+  # hal-c2 #3476: GitLab writes a merge request `!12`, not `#12`.
+  @mc
+  Scenario: A GitLab merge request is named as GitLab writes it
+    Given "t1" watches "acme/app!12" on GitLab
+    When "acme/app!12" is merged on GitLab and the MC reads it
+    Then the agent of "t1" is woken about "acme/app!12" by that name
+
   # Upstream #30403: GitLab comments carried no edit time, so a bot rewriting its comment never
   # woke the watcher; resolving a thread moves GitLab's stamp on every note, which is no edit.
   @mc @backlog @priority-low

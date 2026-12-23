@@ -23,8 +23,22 @@ CheckBox {
         y: control.topPadding + (control.availableHeight - height) / 2
         radius: Theme.radiusXs
         color: control.checkState === Qt.Unchecked ? Theme.palette.color("inputSurface", "#121317") : Theme.palette.color("accent", "#2563eb")
-        border.color: control.visualFocus ? Theme.palette.color("focus", "#3b82f6") : control.checkState === Qt.Unchecked ? Theme.palette.color("input", "#27272a") : Theme.palette.color("accent", "#2563eb")
-        border.width: control.visualFocus ? 2 : 1
+        border.color: control.checkState === Qt.Unchecked ? Theme.palette.color("input", "#27272a") : Theme.palette.color("accent", "#2563eb")
+        border.width: 1
+
+        // Around the box: most themes focus in the accent, which a checked
+        // box is already filled with.
+        Rectangle {
+            objectName: "focusRing"
+
+            anchors.fill: parent
+            anchors.margins: -3
+            visible: control.visualFocus
+            radius: parent.radius + 3
+            color: "transparent"
+            border.color: Theme.palette.color("focus", "#3b82f6")
+            border.width: 2
+        }
 
         ShellIcon {
             anchors.centerIn: parent

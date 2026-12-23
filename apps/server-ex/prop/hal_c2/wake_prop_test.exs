@@ -17,6 +17,9 @@ defmodule HalC2.WakePropTest do
     several), or else the latest run, and keeps their flow provenance (`flowId` the
     first flow, `flowIds` all when several, `fromFlow`) when flows started them;
   - `drain/0` returns only once every wake on its way has been sent or dropped.
+
+  `begin_work/3`, whose work may end as its wait does, answers with how the work ended or
+  hands that on, one of the two and once.
   """
 
   use ExUnit.Case, async: false
@@ -91,6 +94,66 @@ defmodule HalC2.WakePropTest do
         Wake.retry_delay(attempt + 1) >= delay
     end
   end
+
+  property "work that may outlast its call is answered or handed on, never both nor neither",
+    numtests: HalC2.Prop.numtests(100) do
+    # Waits and work of about the same length, so either may be first.
+    forall jobs <- resize(6, non_empty(list({range(0, 3), range(0, 3), oneof([:ok, :raise])}))) do
+      HalC2.Prop.start_services([HalC2.Orchestration.Wake])
+      parent = self()
+
+      answers =
+        jobs
+        |> Enum.with_index()
+        |> Enum.map(fn {{wait, long, ending}, i} ->
+          Task.async(fn ->
+            work = fn ->
+              Process.sleep(long)
+              if ending == :raise, do: raise("job #{i}"), else: i
+            end
+
+            late = {__MODULE__, :late, [parent, i]}
+            begun = Wake.begin_work({:erlang, :apply, [work, []]}, late, wait)
+            HalC2.Pump.resume(__MODULE__, begun)
+          end)
+        end)
+        |> Task.await_many()
+
+      :ok = Wake.drain()
+      HalC2.Prop.stop_services()
+
+      kept =
+        for {{{_wait, _long, ending}, i}, answer} <-
+              Enum.zip(Enum.with_index(jobs), answers) do
+          late = handed_on(i)
+
+          case {answer, late} do
+            {:late, [ended]} -> ended?(ended, ending, i)
+            {ended, []} -> ended?(ended, ending, i)
+            _ -> false
+          end
+        end
+
+      Enum.all?(kept)
+      |> when_fail(IO.inspect({jobs, answers}))
+      |> aggregate(Enum.map(answers, &(&1 == :late)))
+    end
+  end
+
+  def step(work, event), do: Wake.step_work(work, event)
+  def late(parent, i, ended), do: send(parent, {:late, i, ended})
+
+  defp handed_on(i) do
+    receive do
+      {:late, ^i, ended} -> [ended | handed_on(i)]
+    after
+      0 -> []
+    end
+  end
+
+  defp ended?({:ok, i}, :ok, i), do: true
+  defp ended?({:exit, {:error, %RuntimeError{}}}, :raise, _i), do: true
+  defp ended?(_ended, _ending, _i), do: false
 
   # --- model ----------------------------------------------------------------------
 

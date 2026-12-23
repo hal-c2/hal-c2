@@ -7,6 +7,9 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   Leases arrive over `server.reportClientActivity`, which the socket casts to the
   policy without waiting; steps trace the policy's mailbox to know it has one.
+
+  The program that keeps the computer awake (`HalC2.KeepAwake`) is a stand-in, and its
+  minute passes when a step says so (`HalC2.Test.FakeKeepAwake`).
   """
   use Cucumber.StepDefinition
   # Step files compile one by one; the release helpers are in a later one.
@@ -14,11 +17,12 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   import ExUnit.Assertions
   import HalC2.Test.Shell
 
-  alias HalC2.BackgroundPolicy
+  alias HalC2.{BackgroundPolicy, KeepAwake}
   alias HalC2.Steps.Settings.HotCodeUpgrade
-  alias HalC2.Test.Launch
+  alias HalC2.Test.{FakeKeepAwake, Launch}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
+  alias HalC2.Test.SingleFile
   alias HalC2.Test.Storage
   alias HalC2.Test.SystemdUnit
 
@@ -105,6 +109,200 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     {policy, context} = World.call!(context, "server.getBackgroundPolicy")
     assert policy["leases"] == []
     assert policy["activeScopeKeys"] == []
+    context
+  end
+
+  # --- keeping the computer awake (upstream #34128) ----------------------------------------
+
+  step "an agent begins preparing a turn with the default settings", context do
+    context = keep_awake(context)
+    refute is_map_key(HalC2.Settings.settings(), "keepAwakeWhileAgentsWork")
+    refute KeepAwake.holding?()
+    World.add_run(context, "Work", "preparing", nil, %{"id" => "run-work"})
+  end
+
+  step "the MC keeps the computer awake through startup and execution", context do
+    assert KeepAwake.holding?()
+    program = FakeKeepAwake.await(context.fake, :start)
+
+    for status <- ~w(starting running) do
+      World.add_run(context, "Work", status, nil, %{"id" => "run-work"})
+      assert KeepAwake.holding?(), "the computer may sleep during a #{status} run"
+      assert FakeKeepAwake.running() == program
+    end
+
+    refute_received {:timer, _, _}
+    context
+  end
+
+  step "the last active agent finishes or starts waiting for an answer or approval", context do
+    context =
+      context
+      |> keep_awake()
+      |> World.create_thread("Other")
+      |> World.add_run("Work", "running", nil, %{"id" => "run-work"})
+      |> World.add_run("Other", "running", nil, %{"id" => "run-other"})
+
+    assert KeepAwake.holding?()
+    World.end_run(context, "Other", "run-other")
+    assert KeepAwake.holding?()
+    refute_received {:timer, _, _}
+    World.end_run(context, "Work", "run-work")
+  end
+
+  step "60 seconds pass without another active run", context do
+    a_minute_passes()
+    context
+  end
+
+  # An agent that finished let go; so does each that waits for the user.
+  step "the MC releases its hold on idle sleep", context do
+    released(context)
+
+    for kind <- ~w(user_input approval), reduce: context do
+      context ->
+        context =
+          context
+          |> World.create_thread(kind)
+          |> World.add_run(kind, "running")
+
+        assert KeepAwake.holding?()
+        context = ask(context, kind)
+        a_minute_passes()
+        released(context)
+        context
+    end
+  end
+
+  step "the user disables keeping the computer awake during agent work", context do
+    context = context |> keep_awake() |> World.add_run("Work", "running")
+    assert KeepAwake.holding?()
+    World.update_settings(context, %{"keepAwakeWhileAgentsWork" => false})
+  end
+
+  step "the MC lets the computer sleep even during a turn", context do
+    released(context)
+    refute_received {:timer, _, _}
+
+    context =
+      context |> World.create_thread("Other") |> World.add_run("Other", "running")
+
+    refute KeepAwake.holding?()
+    context
+  end
+
+  step "enabling it again keeps the machine awake during active work", context do
+    context = World.update_settings(context, %{"keepAwakeWhileAgentsWork" => true})
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.await(context.fake, :start) == FakeKeepAwake.running()
+    context
+  end
+
+  step "the user is logged in at the computer's screen", context do
+    context = keep_awake(context)
+    log_in_at_the_screen(context)
+    context
+  end
+
+  # As for a user with SSH logins only; the login screen itself is open.
+  step "nobody is logged in at the computer's screen and the system refuses to hold off sleep",
+       context do
+    context = keep_awake(context)
+    FakeKeepAwake.refuse(context.fake, ~w(sleep))
+    context
+  end
+
+  step "an agent starts working there", context do
+    {context, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        context = World.add_run(context, "Work", "running", nil, %{"id" => "run-work"})
+        assert KeepAwake.holding?()
+        Map.put(context, :program, FakeKeepAwake.await(context.fake, :start))
+      end)
+
+    Map.put(context, :log, log)
+  end
+
+  step "the MC holds off sleep without telling the desktop that someone is active", context do
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.running() == context.program
+    assert FakeKeepAwake.kind(context.fake, context.program) == "sleep"
+    refute FakeKeepAwake.event?(context.fake)
+    context
+  end
+
+  # As it does for an MC started over SSH, whoever sits at the screen.
+  step "if the system refuses that, the MC holds nothing that would keep the screen unlocked",
+       context do
+    context = World.update_settings(context, %{"keepAwakeWhileAgentsWork" => false})
+    assert FakeKeepAwake.await(context.fake, :end) == context.program
+    FakeKeepAwake.refuse(context.fake, ~w(sleep))
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      World.update_settings(context, %{"keepAwakeWhileAgentsWork" => true})
+      assert_receive {:timer, {:retry, _}, 5_000}, 10_000
+    end)
+
+    refute KeepAwake.holding?()
+    refute FakeKeepAwake.event?(context.fake)
+    context
+  end
+
+  step "the MC keeps the system from counting as idle instead and reports no failure", context do
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.running() == context.program
+    assert FakeKeepAwake.kind(context.fake, context.program) == "idle"
+    refute context.log =~ "could not keep the computer awake"
+    context
+  end
+
+  step "it holds off sleep again soon after the user logs in at the screen", context do
+    log_in_at_the_screen(context)
+    FakeKeepAwake.refuse(context.fake, [])
+    assert_received {:timer, {:retry, _} = again, 600_000}
+    send(KeepAwake, again)
+    assert KeepAwake.holding?()
+    assert FakeKeepAwake.await(context.fake, :end) == context.program
+    program = FakeKeepAwake.await(context.fake, :start)
+    assert FakeKeepAwake.running() == program
+    assert FakeKeepAwake.kind(context.fake, program) == "sleep"
+    context
+  end
+
+  # An MC in a VM of its own, which the next step kills. Programs it starts for agents
+  # may outlive it, and must not keep the computer awake for it.
+  step "an agent is keeping the computer awake", context do
+    fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
+    peer = Mc.start_peer(context.mc, stoppable: true, env: [keep_awake: fake.commands])
+    row = {"thread", %{"id" => "work", "activeRunId" => "run-work"}}
+    :erpc.call(peer, HalC2.Shell, :put_row, ["work", row])
+    assert :erpc.call(peer, KeepAwake, :holding?, [])
+
+    start = ["-c", "setsid sleep 60 >/dev/null 2>&1 & echo $!"]
+    {agent, 0} = :erpc.call(peer, System, :cmd, ["sh", start])
+    agent = String.trim(agent)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.cmd("kill", ["-KILL", agent], stderr_to_stdout: true)
+    end)
+
+    program = FakeKeepAwake.await(fake, :start)
+    Map.merge(context, %{fake: fake, awake: %{mc: peer, program: program, agent: agent}})
+  end
+
+  step "the MC exits unexpectedly", context do
+    %{mc: peer} = context.awake
+    os_pid = :erpc.call(peer, System, :pid, [])
+    true = Node.monitor(peer, true)
+    {_, 0} = System.cmd("kill", ["-KILL", os_pid])
+    assert_receive {:nodedown, ^peer}, 10_000
+    context
+  end
+
+  step "the computer can sleep again", context do
+    %{program: program, agent: agent} = context.awake
+    assert FakeKeepAwake.await(context.fake, :end) == program
+    assert {_, 0} = System.cmd("kill", ["-0", agent])
     context
   end
 
@@ -305,6 +503,46 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   # --- who reaches the service (upstream #27996) -----------------------------------------
 
   step("T3 Code installed the background service", context, do: t3_code_service(context))
+
+  # hal-c2#3733
+  step ~r/^T3 Code installed the background service on (?<system>Linux|macOS)$/,
+       %{args: [system]} = context do
+    context = Storage.user(context, system)
+    context = if system == "macOS", do: t3_code_agent(context), else: t3_code_service(context)
+    Storage.service_state(context.service_tools, "active", true)
+    Storage.service_state(context.service_tools, "loaded", true)
+    context
+  end
+
+  step "the user restarts the background service", context do
+    Storage.service(context, "restart")
+  end
+
+  step "the restart fails naming T3 Code's service and the install that replaces it", context do
+    assert {:error, message} =
+             Storage.as_release(fn -> HalC2.Service.command(["restart"]) end)
+
+    assert message == context.service_output
+    refute message =~ "not installed"
+    assert message =~ context.t3_code_unit
+    assert message =~ "T3 Code"
+    assert message =~ "Run `hal-c2-mc install` to replace it."
+    context
+  end
+
+  step "T3 Code's service is left as it was", context do
+    assert File.read!(context.t3_code_unit) == context.t3_code_text
+    assert calls(context) == []
+    assert service_state?(context, "active") and service_state?(context, "loaded")
+    context
+  end
+
+  step "the service status names the same service", context do
+    context = Storage.service(context, "status")
+    assert context.service_output =~ "\n  Unit: #{context.t3_code_unit}\n"
+    assert context.service_output =~ "Run `hal-c2-mc install` to repair it."
+    context
+  end
 
   step "the status says it does not know whether other devices reach the service", context do
     assert [network] = Regex.run(~r/^  Network: .*$/m, context.service_output)
@@ -528,6 +766,76 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     # The service is on 1.3.0 now, so installing it again needs no consent.
     context = Storage.service(context, "install")
     assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    context
+  end
+
+  # --- installs from a single file (hal-c2#3734) ---------------------------------------------
+
+  step "the single-file MC of 1.4.0 installed the background service", context do
+    context |> single_files() |> run_file("1.4.0", ["install"]) |> watched()
+  end
+
+  step "the single-file MC of 1.3.0 installed the background service before 1.4.0 did",
+       context do
+    context = context |> single_files() |> run_file("1.3.0", ["install"])
+    assert SingleFile.next_start(context.single_home) == "1.3.0"
+    context = run_file(context, "1.4.0", ["install"])
+    assert context.service_output =~ ~r/^Background service updated\. /
+    assert SingleFile.next_start(context.single_home) == "1.4.0"
+    watched(context)
+  end
+
+  step "the user runs the single file of 1.3.0 with {string}", %{args: [words]} = context do
+    run_file(context, "1.3.0", OptionParser.split(words))
+  end
+
+  step "the install says the service was updated, and restarts it", context do
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    assert "systemctl --user restart --no-block hal-c2.service" in calls(context)
+    context
+  end
+
+  step ~r/^the service starts (?<version>[\d.]+) next, with the launchers of (?<launchers>[\d.]+)$/,
+       %{args: [version, version]} = context do
+    assert_release(context.single_home, version)
+    # The unit runs that release.
+    assert File.read!(unit_path(context)) =~
+             Path.join(SingleFile.root(context.single_home), "bin/hal-c2-service")
+
+    context
+  end
+
+  step "asking the single file of 1.3.0 for the status changes neither", context do
+    context = run_file(context, "1.3.0", ["status"])
+    assert List.last(SingleFile.runs(context.single_log)) == "1.4.0 status"
+    assert_release(context.single_home, "1.4.0")
+    context
+  end
+
+  step "the single file of 1.3.0 is stopped at each step of {string}",
+       %{args: [words]} = context do
+    Map.put(context, :stopped, stopped_at_each_step(context, OptionParser.split(words)))
+  end
+
+  step "every time the service starts 1.4.0 next, with the launchers of 1.4.0", context do
+    for home <- context.stopped, do: assert_release(home, "1.4.0")
+    context
+  end
+
+  step "the single file of 1.3.0 is stopped at each step of a start", context do
+    Map.put(context, :stopped, stopped_at_each_step(context, []))
+  end
+
+  step "every time the next run of either file leaves one version with its own launchers",
+       context do
+    for home <- context.stopped, version <- ["1.3.0", "1.4.0"], args <- [[], ["status"]] do
+      again = copy_home(context, home)
+      assert {_, 0} = SingleFile.run(context.single_files[version], again, args)
+      assert_release(again, SingleFile.next_start(again))
+      # Asking for a start of 1.3.0, which was cut off, moves to it.
+      if version == "1.3.0" and args == [], do: assert_release(again, "1.3.0")
+    end
+
     context
   end
 
@@ -968,11 +1276,79 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   # T3 Code's unit, which keeps no log in a HAL-C2 home and does not say who can reach it.
   defp t3_code_service(context) do
+    t3_code_unit(context, :systemd, "t3code.service", "[Service]\nExecStart=/usr/bin/t3 serve\n")
+  end
+
+  defp t3_code_agent(context) do
+    t3_code_unit(context, :launchd, "com.t3tools.t3code.service", """
+    <plist version="1.0"><dict>
+    <key>ProgramArguments</key><array><string>/usr/bin/t3</string><string>serve</string></array>
+    </dict></plist>
+    """)
+  end
+
+  defp t3_code_unit(context, manager, name, text) do
     context = Storage.service(context, "status")
-    path = Storage.unit_path(context, :systemd, "t3code.service")
+    path = Storage.unit_path(context, manager, name)
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, "[Service]\nExecStart=/usr/bin/t3 serve\n")
-    context
+    File.write!(path, text)
+    Map.merge(context, %{t3_code_unit: path, t3_code_text: text})
+  end
+
+  # The single files of 1.3.0 and 1.4.0, and the home their MC runs in.
+  defp single_files(context) do
+    dir = Mc.tmp_dir(context.mc, "single")
+    log = Path.join(dir, "runs.log")
+
+    files =
+      for version <- ["1.3.0", "1.4.0"],
+          into: %{},
+          do: {version, SingleFile.build(dir, version, log)}
+
+    Map.merge(context, %{
+      single_files: files,
+      single_home: Mc.tmp_dir(context.mc, "single-home"),
+      single_log: log
+    })
+  end
+
+  # Runs the single file of `version`, then the command its script handed on, as the release
+  # the script ran.
+  defp run_file(context, version, args) do
+    assert {_, 0} = SingleFile.run(context.single_files[version], context.single_home, args)
+    [ran | ^args] = context.single_log |> SingleFile.runs() |> List.last() |> String.split(" ")
+    running_version(ran)
+    World.put_os_env("RELEASE_ROOT", SingleFile.root(context.single_home))
+    Storage.service(context, args)
+  end
+
+  # The homes left by a 1.3.0 file killed at its first step, at its second, and so on until
+  # it takes no more.
+  defp stopped_at_each_step(context, args) do
+    homes =
+      Enum.reduce_while(Stream.iterate(1, &(&1 + 1)), [], fn n, homes ->
+        home = copy_home(context, context.single_home)
+
+        case SingleFile.run(context.single_files["1.3.0"], home, args, stop_at: n) do
+          {_, 0} -> {:halt, homes}
+          {_, 137} -> {:cont, [home | homes]}
+        end
+      end)
+
+    # Unpacking alone takes more steps than this.
+    assert length(homes) > 3
+    homes
+  end
+
+  defp copy_home(context, home) do
+    copy = Mc.tmp_dir(context.mc, "stopped-home")
+    File.cp_r!(home, copy)
+    copy
+  end
+
+  defp assert_release(home, version) do
+    assert SingleFile.next_start(home) == version
+    assert SingleFile.launchers(home) == [version]
   end
 
   defp unit_path(context), do: Storage.unit_path(context, :systemd, "hal-c2.service")
@@ -1052,6 +1428,55 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   defp service_state?(context, name),
     do: File.exists?(Path.join(Path.dirname(context.service_tools), name))
+
+  # A project with the thread "Work", and the service with a stand-in for the system's
+  # program and its timers in this process's mailbox.
+  defp keep_awake(context) do
+    fake = FakeKeepAwake.new(Mc.tmp_dir(context.mc, "awake"))
+    World.put_app_env(:keep_awake, fake.commands)
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure({KeepAwake, schedule: FakeKeepAwake.schedule()})
+
+    context
+    |> World.create_project("shop")
+    |> World.create_thread("Work", "shop")
+    |> Map.put(:fake, fake)
+  end
+
+  defp log_in_at_the_screen(%{fake: fake}) do
+    session = "Class=user\nState=active\nType=wayland\nSeat=seat0\n"
+    FakeKeepAwake.log_in(fake, "desktop", session)
+  end
+
+  # The hold lasts the whole minute.
+  defp a_minute_passes do
+    assert KeepAwake.holding?()
+    assert_received {:timer, timer, 60_000}
+    send(KeepAwake, timer)
+  end
+
+  # Nothing keeps the computer awake: the one program that did has ended.
+  defp released(%{fake: fake}) do
+    refute KeepAwake.holding?()
+    assert FakeKeepAwake.await(fake, :end) == FakeKeepAwake.await(fake, :start)
+    refute FakeKeepAwake.event?(fake)
+  end
+
+  # The agent of the thread `kind` asks for an answer or an approval.
+  defp ask(context, kind) do
+    at = World.iso_from_now(0)
+
+    World.put_entity(context, kind, "runtime-request", "rr-#{kind}", %{
+      "s" => %{
+        "id" => "rr-#{kind}",
+        "threadId" => World.thread_id(context, kind),
+        "kind" => kind,
+        "status" => "pending",
+        "createdAt" => at,
+        "updatedAt" => at
+      }
+    })
+  end
 
   # A foreground client's report on `scopes`, once the policy has it.
   defp report_activity(context, scopes, extra \\ %{}) do

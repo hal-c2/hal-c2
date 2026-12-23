@@ -329,7 +329,7 @@ defmodule HalC2.PullRequests.WakesTest do
 
     text = Wakes.wake("t1", [{link, [:checks_failing, :closed]}])["text"]
 
-    assert text =~ "Merge request acme/app#12 https://gitlab.com/acme/app/-/merge_requests/12"
+    assert text =~ "Merge request acme/app!12 https://gitlab.com/acme/app/-/merge_requests/12"
 
     assert text =~
              "Checks are failing. Failing checks: test / lint (https://gitlab.com/acme/app/-/jobs/2)."
@@ -350,6 +350,7 @@ defmodule HalC2.PullRequests.WakesTest do
     }
 
     text = Wakes.wake("t1", [{link, [:merged]}])["text"]
+    assert text =~ "Merge request team/sub/app!12 https://git.corp.example/"
     assert text =~ "`GITLAB_HOST=git.corp.example glab mr view 12 -R team/sub/app`"
 
     assert text =~

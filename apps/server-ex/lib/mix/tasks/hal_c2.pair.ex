@@ -15,11 +15,28 @@ defmodule Mix.Tasks.HalC2.Pair do
 
   @impl true
   def run(args) do
-    Mix.Task.run("app.config")
+    configure()
 
-    case HalC2.Pair.command(args) do
-      {:ok, lines} -> Enum.each(lines, fn line -> Mix.shell().info(line) end)
-      {:error, message} -> Mix.raise(message)
+    case HalC2.Pair.logging_to_stderr(fn -> HalC2.Pair.command(args) end) do
+      {:ok, lines} ->
+        for {device, text} <- HalC2.Pair.show(lines, HalC2.Pair.columns()) do
+          if device == :stdio, do: Mix.shell().info(text), else: IO.puts(:stderr, text)
+        end
+
+      {:error, message} ->
+        Mix.raise(message)
+    end
+  end
+
+  # What a compile says goes to standard error: standard output is the link's.
+  defp configure do
+    output = Process.group_leader()
+    Process.group_leader(self(), Process.whereis(:standard_error))
+
+    try do
+      Mix.Task.run("app.config")
+    after
+      Process.group_leader(self(), output)
     end
   end
 end

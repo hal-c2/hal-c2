@@ -1198,6 +1198,8 @@ defmodule HalC2.PullRequests.GitHub do
                state = trimmed(get_in(node || %{}, ["commit", "statusCheckRollup", "state"])),
                do: %{"state" => state}
 
+         head_checks = head_checks(pr)
+
          {{String.downcase(repository), number},
           %{
             "number" => number,
@@ -1222,11 +1224,12 @@ defmodule HalC2.PullRequests.GitHub do
             "mergeQueueRemoval" => merge_queue_removal(pr["mergeQueueRemoval"])
           }
           |> then(fn summary ->
-            case failed_checks(pr) do
+            case failed_checks(head_checks) do
               [] -> summary
               failed -> Map.put(summary, "failedChecks", failed)
             end
           end)
+          |> HalC2.Projection.PullRequests.with_running(Enum.map(head_checks, & &1["status"]))
           |> then(fn summary ->
             kind = Map.get(unread, "s#{index}")
             note_unread(ctx, repository, number, kind)
@@ -1245,7 +1248,16 @@ defmodule HalC2.PullRequests.GitHub do
   # read's rollup contexts (`checks/1`, as the detail reads them): what a wake
   # names so the agent need not ask the host which broke. Only the first
   # hundred contexts are read, and at most ten failures are named.
-  defp failed_checks(pr) do
+  defp failed_checks(checks) do
+    checks
+    |> Enum.filter(&(&1["status"] in ~w(failure cancelled)))
+    |> Enum.take(10)
+    |> Enum.map(&Map.take(&1, ~w(name url)))
+  end
+
+  # The checks this read's rollup lists on the head. A job held for a deployment's
+  # approval (`WAITING`) waits on a person, as one that asks for action does.
+  defp head_checks(pr) do
     contexts =
       for node <- get_in(pr, ["commits", "nodes"]) || [],
           context <-
@@ -1259,10 +1271,12 @@ defmodule HalC2.PullRequests.GitHub do
             )
 
     contexts
+    |> Enum.map(fn context ->
+      if up(context["status"]) == "WAITING",
+        do: Map.merge(context, %{"status" => "COMPLETED", "conclusion" => "ACTION_REQUIRED"}),
+        else: context
+    end)
     |> checks()
-    |> Enum.filter(&(&1["status"] in ~w(failure cancelled)))
-    |> Enum.take(10)
-    |> Enum.map(&Map.take(&1, ~w(name url)))
   end
 
   # The newest published review or comment by the repository's owner, a member or a
@@ -1547,14 +1561,17 @@ defmodule HalC2.PullRequests.GitHub do
 
   # --- one pull request ----------------------------------------------------------------
 
+  @doc "`PullRequestSummary`'s host fields: `summary/1`'s, which `summaries/3` has too."
+  def summary_fields,
+    do:
+      ~w(number title url state isDraft headBranch baseBranch updatedAt additions deletions reviewDecision checksState mergeability closedAt mergedAt author changedFiles)
+
   @doc "`PullRequestSummary`'s host fields, from `gh pr view`."
   def summary(ctx) do
     with {:ok, %{} = raw} <- view(ctx, @detail_fields), [item] <- list_item(raw) do
       {:ok,
        item
-       |> Map.take(
-         ~w(number title url state isDraft headBranch baseBranch updatedAt additions deletions reviewDecision checksState mergeability)
-       )
+       |> Map.take(summary_fields())
        |> Map.merge(%{
          "closedAt" => trimmed(raw["closedAt"]),
          "mergedAt" => trimmed(raw["mergedAt"]),
@@ -1587,7 +1604,7 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   The detail read: `PullRequestDetail`'s host fields, with fork workflows waiting on
   approval added to the checks. `{:ok, detail, head}`, where `head` is what an
-  approval is checked against.
+  approval is checked against, with the `"summary"` fields the detail does not have.
   """
   def detail(ctx) do
     variables = Map.put(vars(ctx), "headRef", "refs/pull/#{ctx.number}/head")
@@ -1654,7 +1671,12 @@ defmodule HalC2.PullRequests.GitHub do
           )
         )
 
-      {:ok, detail, pr}
+      summary = %{
+        "reviewDecision" => item["reviewDecision"],
+        "checksState" => rollup(raw_checks)
+      }
+
+      {:ok, detail, Map.put(pr, "summary", summary)}
     else
       {:error, _} = error -> error
       _ -> not_found(ctx)

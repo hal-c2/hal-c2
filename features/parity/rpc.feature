@@ -11,7 +11,7 @@
 #   apps/server-ex/lib/hal_c2/triage.ex (server.prepareTriage)
 #   apps/server-ex/lib/hal_c2/cluster.ex (cluster.*; the TypeScript server answers them as unsupported)
 #   packages/contracts/src/environmentHttp.ts, apps/server-ex/lib/hal_c2/web/router.ex (/api/auth/*, twinned by hal-c2.* access methods)
-#   Counts: 187 contract methods; 184 aligned, 3 dropped. cloud.getRelayClientStatus and
+#   Counts: 194 contract methods; 191 aligned, 3 dropped. cloud.getRelayClientStatus and
 #   cloud.installRelayClient left the contract with HAL-C2 Connect (connections/hal-c2-connect.feature).
 #   WS_METHODS also names projects.add, projects.list and projects.remove with no Rpc.make
 #   behind them; neither server routes them, so they are recorded as dropped names.
@@ -32,7 +32,7 @@ Feature: RPC parity with the TypeScript server
     When the client calls <method> through its <via>
     Then the MC answers with the contract's response shape for <method>
 
-    Examples: 184 aligned methods
+    Examples: 191 aligned methods
       | method                                   | domain            | via                                                                       |
       | server.upsertKeybinding                  | server            | rpc as hal-c2.upsertKeybinding                                                |
       | server.removeKeybinding                  | server            | rpc as hal-c2.removeKeybinding                                                |
@@ -124,6 +124,7 @@ Feature: RPC parity with the TypeScript server
       | projects.searchEntries                   | projects          | rpc                                                                       |
       | projects.searchContents                  | projects          | rpc                                                                       |
       | projects.listEntries                     | projects          | rpc                                                                       |
+      | projects.listIgnoredFiles                | projects          | rpc                                                                       |
       | projects.readFile                        | projects          | rpc                                                                       |
       | projects.writeFile                       | projects          | rpc                                                                       |
       | projects.mutate                          | projects          | rpc                                                                       |

@@ -22,6 +22,7 @@ import {
 } from "./index.ts";
 import {
   OrchestrationV2Checkpoint,
+  OrchestrationV2CheckpointFileSummary,
   OrchestrationV2CheckpointScope,
   OrchestrationV2Command,
   OrchestrationV2LimitRecovery,
@@ -317,6 +318,14 @@ describe("orchestration V2 contracts", () => {
     expect(checkpoint.appRunOrdinal).toBeNull();
     expect(checkpoint.scopeId).toBe(CheckpointScopeId.make("scope-child-1"));
     expect(checkpoint.parentCheckpointId).toBe(CheckpointId.make("checkpoint-root-1"));
+  });
+
+  it("keeps the whitespace around a changed file's name", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2CheckpointFileSummary);
+    const file = { path: " leading.ts ", kind: "modified", additions: 1, deletions: 0 };
+
+    expect(decode(file).path).toBe(" leading.ts ");
+    expect(() => decode({ ...file, path: "" })).toThrow();
   });
 
   it("decodes command and domain event shapes for command-to-projection tests", () => {

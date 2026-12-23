@@ -396,4 +396,134 @@ defmodule HalC2.ProjectsTest do
 
     assert message =~ missing
   end
+
+  describe "a folder that holds a repository and its worktrees, but no checkout" do
+    setup %{tmp_dir: dir} do
+      source = Path.join(dir, "source")
+      git!(dir, ["init", "-q", "-b", "main", source])
+
+      git!(
+        source,
+        ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m first)
+      )
+
+      root = Path.join(dir, "shop")
+      File.mkdir_p!(root)
+      git!(dir, ["clone", "-q", "--bare", source, Path.join(root, ".bare")])
+      File.write!(Path.join(root, ".git"), "gitdir: ./.bare\n")
+      git!(root, ["worktree", "add", "-q", Path.join(root, "main"), "main"])
+      %{root: root, source: source}
+    end
+
+    test "is refused as a new project, while its worktree is added", %{root: root} do
+      error =
+        "#{root} holds a repository's worktrees but is not a checkout itself. " <>
+          "Add one of its worktrees as the project instead."
+
+      assert {:error, ^error} = create("p1", root)
+      # So is one whose repository does not say it is bare.
+      git!(root, ~w(--git-dir=.bare config core.bare false))
+      assert {:error, ^error} = create("p1", root)
+
+      worktree = Path.join(root, "main")
+      assert {:ok, %{"workspaceRoot" => ^worktree}} = create("p1", worktree)
+    end
+
+    test "is refused as a project's new folder, and kept by a project already there",
+         %{root: root, source: source} do
+      assert {:ok, _} = create("p1", source)
+      update = &Projects.mutate(Map.merge(%{"type" => "project.update", "projectId" => &1}, &2))
+      assert {:error, error} = update.("p1", %{"workspaceRoot" => root})
+      assert error =~ "holds a repository's worktrees"
+
+      # An import brings a project the user had there.
+      assert {:ok, %{"workspaceRoot" => ^root}} = create("p2", root, imported: true)
+
+      assert {:ok, %{"title" => "Shop", "workspaceRoot" => ^root}} =
+               update.("p2", %{"title" => "Shop", "workspaceRoot" => root})
+    end
+
+    test "is not mistaken for a bare repository, a checkout with worktrees, or one with no commit",
+         %{tmp_dir: dir, source: source} do
+      git!(source, ["worktree", "add", "-q", "-b", "side", Path.join(source, "side")])
+      assert {:ok, _} = create("checkout", source)
+
+      bare = Path.join(dir, "bare.git")
+      git!(dir, ["clone", "-q", "--bare", source, bare])
+      assert {:ok, _} = create("bare", bare)
+
+      unborn = Path.join(dir, "unborn")
+      git!(dir, ["init", "-q", unborn])
+      assert {:ok, _} = create("unborn", unborn)
+    end
+  end
+
+  test "a checkout that got its first remote is identified, and keeps that when the remote goes",
+       %{tmp_dir: dir} do
+    root = Path.join(dir, "shop")
+    git!(dir, ["init", "-q", root])
+    assert {:ok, _} = create("p1", root)
+    assert :ok = Projects.identify_repository("p1")
+    assert identity("p1") == nil
+
+    git!(root, ~w(remote add origin https://github.com/Acme/Shop.git))
+    assert :ok = Projects.identify_repository("p1")
+    assert %{"canonicalKey" => "github.com/acme/shop"} = identity("p1")
+
+    # The remote going away keeps what is known.
+    git!(root, ~w(remote remove origin))
+    assert :ok = Projects.identify_repository("p1")
+    assert %{"canonicalKey" => "github.com/acme/shop"} = identity("p1")
+
+    assert {:ok, _} = Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
+    assert :ok = Projects.identify_repository("p1")
+    assert :ok = Projects.identify_repository("nobody")
+  end
+
+  test "publishing a project gives it the identity of the remote it added", %{tmp_dir: dir} do
+    az = Path.join(dir, "az")
+
+    File.write!(az, """
+    #!/bin/sh
+    echo '{"name":"shop","remoteUrl":"https://dev.azure.com/acme/web/_git/shop","sshUrl":"git@ssh.dev.azure.com:v3/acme/web/shop"}'
+    """)
+
+    File.chmod!(az, 0o755)
+    Application.put_env(:hal_c2, :az_command, az)
+    on_exit(fn -> Application.delete_env(:hal_c2, :az_command) end)
+
+    # On no branch, so there is nothing to push to the host.
+    root = Path.join(dir, "shop")
+    git!(dir, ["init", "-q", root])
+    git!(root, ~w(-c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one))
+    git!(root, ~w(checkout -q --detach))
+    :ok = HalC2.Shell.subscribe(self())
+    assert {:ok, _} = create("p1", root)
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", _}}]}}, 1_000
+
+    assert {:ok, %{"status" => "remote_added"}} =
+             HalC2.SourceControl.publish(%{
+               "cwd" => root,
+               "provider" => "azure-devops",
+               "repository" => "web/shop"
+             })
+
+    assert %{"canonicalKey" => "dev.azure.com/" <> _} = identity("p1")
+  end
+
+  defp create(id, root, opts \\ []) do
+    Projects.mutate(
+      %{"type" => "project.create", "projectId" => id, "workspaceRoot" => root},
+      opts
+    )
+  end
+
+  defp identity(id) do
+    HalC2.Streams.ensure(id)
+    |> HalC2.Streams.Server.state()
+    |> HalC2.StreamState.get("project")
+    |> get_in([id, "repositoryIdentity"])
+  end
+
+  defp git!(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
 end

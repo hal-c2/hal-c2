@@ -142,6 +142,8 @@ mod OAUTH-CALLBACK is
     => { owner(dead) crashes(C1) notified(true) shutdown(coord(up) C) } .
 
   --- Listener exits (`Coordinator.handle_info {:DOWN, listener_mon, ...}`) -----------
+  --- `loc-down` is one step because the Coordinator owns the local listener's sockets
+  --- and closes them before it notifies the owner.
   rl [loc-down] :
     { coord(up) loc(true) locReg(true) remReg(RR) delivered(DEL) notified(NOTIF)
       closedNotif(K) crashes(s C1) C }

@@ -5,7 +5,7 @@ import OpenTUI
 // agent's question, the attachment chips, the editor row and the footer; the
 // checkout context (`composer.context`) sits under it. The editor row is the
 // editor while the prompt has the keys (`composer.inputFocused`), the answer
-// field while a single-choice question is open, and otherwise a caption
+// field while a question is open, and otherwise a caption
 // (`composer.caption`: "^P prompt · …"). Enter sends (`composer.submit`),
 // Shift+Enter adds a line; a paste that is an image (bytes or a path) becomes
 // an attachment (`composer.paste` returns true and the text is not inserted).
@@ -19,7 +19,7 @@ Item {
     readonly property var model: Shell.state.composer
     readonly property var question: Shell.state.userInput
     readonly property bool showEditor: model.inputFocused && !model.answering
-    readonly property bool showAnswer: model.inputFocused && model.answering && !(question.multiSelect ?? false)
+    readonly property bool showAnswer: model.inputFocused && model.answering
     property alias input: promptInput
     property alias answer: answerInput
     property alias footer: footerView
@@ -341,7 +341,7 @@ Item {
                     event.accepted = Shell.dispatch("composer.paste", { text: event.text, bytes: event.bytes, mimeType: mimeType }) === true
                 }
             }
-            // A typed answer to a single-choice question; it wins over the options.
+            // A typed answer; it wins over the options.
             TextInput {
                 id: answerInput
                 objectName: "userInputAnswer"
@@ -350,7 +350,19 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.showAnswer && Shell.state.mode === "userInput"
-                placeholderText: "Type your own answer, or leave blank to use the selected option"
+                // Undo brings back erased text: Ctrl+Z, or Ctrl+_ as most terminals send
+                // the field's own Ctrl+-.
+                keyBindings: [
+                    { name: "z", ctrl: true, action: "undo" },
+                    { name: "_", ctrl: true, action: "undo" },
+                    // Setting bindings drops the one-line field's own Enter.
+                    { name: "return", action: "submit" },
+                    { name: "kpenter", action: "submit" },
+                    { name: "linefeed", action: "submit" }
+                ]
+                placeholderText: dock.question.multiSelect
+                    ? "pick an option above, or type your own, then Enter"
+                    : "Type your own answer, or leave blank to use the selected option"
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text
                 focusedColor: Theme.colors.text
@@ -362,6 +374,10 @@ Item {
                 onTextEdited: Shell.dispatch("userInput.answer.set", { text: text })
                 // A focused field keeps Enter from window shortcuts, so it submits itself.
                 onAccepted: Shell.dispatch("userInput.submit")
+                // The field gets Space before the window's shortcut: while nothing is typed it ticks.
+                Keys.onPressed: (event) => {
+                    if (event.key === "space") event.accepted = Shell.dispatch("userInput.toggle") === true
+                }
             }
             Text {
                 objectName: "composerCaption"
