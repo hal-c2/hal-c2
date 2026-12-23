@@ -33,6 +33,10 @@
 import * as Crypto from "node:crypto";
 import * as Http from "node:http";
 
+// A second MC a test halts never stops its hub, which would then outlive the test run.
+const parent = process.ppid;
+setInterval(() => process.ppid !== parent && process.exit(0), 500).unref();
+
 if (process.env.FAKE_HUB_EXIT_AT_START === "listen") process.exit(1);
 if (process.env.FAKE_HUB_IGNORES_TERM) process.on("SIGTERM", () => {});
 
