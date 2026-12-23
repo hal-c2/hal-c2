@@ -19,20 +19,25 @@ defmodule HalC2.Steps.HubSetup do
 
   @doc "A hub's management key as the plugin keeps it, or \"\"."
   def hub_key(id) do
-    path =
-      Path.join([dir(), "hub-keys", Base.url_encode64(id, padding: false) <> ".key"])
-
-    case File.read(path) do
+    case File.read(hub_key_path(id)) do
       {:ok, key} -> key
       _ -> ""
     end
   end
 
-  @doc "Deletes a hub's key file, as a lost secret would."
-  def drop_hub_key(id) do
-    File.rm!(Path.join([dir(), "hub-keys", Base.url_encode64(id, padding: false) <> ".key"]))
-    :ok
+  @doc "The file with a hub's key, by the name the ledger has for it; the hub's id without one."
+  def hub_key_path(id) do
+    name =
+      with {:ok, text} <- File.read(Path.join(dir(), "hubs.json")),
+           %{"keyFile" => name} <- Enum.find(JSON.decode!(text), &(&1["id"] == id)),
+           do: name,
+           else: (_ -> id)
+
+    Path.join([dir(), "hub-keys", Base.url_encode64(name, padding: false) <> ".key"])
   end
+
+  @doc "Deletes a hub's key file, as a lost secret would."
+  def drop_hub_key(id), do: File.rm!(hub_key_path(id))
 
   @doc """
   Copies the package into the MC (once per scenario), points it at the fake
@@ -608,7 +613,8 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
              "reference" => "op://vault/hub/key"
            }
 
-    kept = %{context.hub.id => context.hub_key}
+    # Kept under a name the plugin gives each key it saves.
+    kept = kept_reference(context)
     file = File.read!(Path.join(HalC2.Paths.config_dir(), "settings.json"))
 
     for settings <- [read_settings(context), JSON.decode!(file)] do
@@ -616,7 +622,7 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
       refute inspect(settings, limit: :infinity, printable_limit: :infinity) =~ @key
     end
 
-    assert HubSetup.hub_key(context.hub.id) == ""
+    assert key_files() == []
     {view, context} = HubSetup.call!(context, "status")
     refute inspect(view, limit: :infinity, printable_limit: :infinity) =~ @key
     context
@@ -650,29 +656,50 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
 
   step ~r/^a hub's management key is a reference to "(?<label>[^"]+)", which cannot be read$/,
        %{args: [label]} = context do
-    op = FakeOp.install(Mc.tmp_dir(context.mc, "op"))
-    FakeOp.lock(op)
-    Mc.ensure(HalC2.Settings)
-    Mc.ensure(HalC2.SecretResolver)
+    context = add_secret_provider(context, label)
+    FakeOp.lock(context.op)
+    context = add_referring_hub(context, "op://vault/hub/key", label)
+    HalC2.SecretResolver.await_idle()
+    assert [_ | _] = FakeOp.calls(context.op)
+    context
+  end
 
-    :ok =
-      World.merge_settings(%{
-        "secretProviders" => %{
-          "work" => %{
-            "kind" => "one_password",
-            "label" => label,
-            "config" => %{"account" => "team.1password.com"}
-          }
-        }
+  step ~r/^a hub's management key can be read from the secret provider "(?<label>[^"]+)"$/,
+       %{args: [label]} = context do
+    context = add_secret_provider(context, label)
+    FakeOp.hold(context.op, "op://vault/hub/key", @key)
+    add_referring_hub(context, "op://vault/hub/key", label)
+  end
+
+  step "a key and a secret reference no hub uses, left by a change that was cut short", context do
+    keys = Path.join(HubSetup.dir(), "hub-keys")
+    File.mkdir_p!(keys)
+    File.write!(Path.join(keys, "left-behind.key"), "a-key")
+    File.write!(Path.join(keys, "left-behind.key.tmp"), "a-k")
+
+    references = ["plugins", "cliproxyapi", "secretReferences"]
+    {:ok, _} = HalC2.Settings.update(&put_in(&1, references ++ ["left-behind"], context.hub_key))
+    assert map_size(get_in(HalC2.Settings.settings(), references)) == 2
+    context
+  end
+
+  step "the CLIProxyAPI plugin starts again", context do
+    {_, context} = World.call!(context, "plugins.disable", %{"id" => "cliproxyapi"})
+
+    {_, context} =
+      World.call!(context, "plugins.enable", %{
+        "id" => "cliproxyapi",
+        "acceptPermissions" => ["providers:configure"]
       })
 
-    context =
-      context
-      |> Map.merge(%{op: op, secret_providers: %{label => "work"}})
-      |> add_referring_hub("op://vault/hub/key", label)
+    context
+  end
 
-    HalC2.SecretResolver.await_idle()
-    assert [_ | _] = FakeOp.calls(op)
+  step "only the hub's own reference is kept, and no other key", context do
+    assert get_in(HalC2.Settings.settings(), ["plugins", "cliproxyapi", "secretReferences"]) ==
+             kept_reference(context)
+
+    assert key_files() == []
     context
   end
 
@@ -768,6 +795,36 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
     context
     |> add_source("http://127.0.0.1:#{context.hub.port}", %{}, key)
     |> Map.put(:hub_key, key)
+  end
+
+  # The hub's reference under the name its ledger has for it.
+  defp kept_reference(context) do
+    id = context.hub.id
+    ledger = JSON.decode!(File.read!(Path.join(HubSetup.dir(), "hubs.json")))
+    assert [%{"id" => ^id, "secret" => name}] = ledger
+    %{name => context.hub_key}
+  end
+
+  defp key_files, do: Path.wildcard(Path.join(HubSetup.dir(), "hub-keys/*"))
+
+  # The 1Password account `label` with a fake `op`, whose folder is `context.op`.
+  defp add_secret_provider(context, label) do
+    op = FakeOp.install(Mc.tmp_dir(context.mc, "op"))
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.SecretResolver)
+
+    :ok =
+      World.merge_settings(%{
+        "secretProviders" => %{
+          "work" => %{
+            "kind" => "one_password",
+            "label" => label,
+            "config" => %{"account" => "team.1password.com"}
+          }
+        }
+      })
+
+    Map.merge(context, %{op: op, secret_providers: %{label => "work"}})
   end
 
   # What the hub was asked with, each once.

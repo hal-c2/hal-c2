@@ -5,7 +5,8 @@ defmodule HalC2.SecretResolverPropTest do
   (`HalC2.Plugins.Host.secret_references/3`), against a model of what it read, with
   `test/support/fake_op.sh` as `op`: save the
   references, change or remove a value in the vault, lock or unlock it, refresh, check
-  one reference, and restart the resolver as the MC starting would.
+  one reference, restart the resolver as the MC starting would, remove the secret
+  provider, and drop the references while it stays.
 
   What is held changes only when it is read: the first read once settings name them, a
   refresh, a check, or a restart. A read gets the vault's value, or fails while the vault
@@ -13,7 +14,8 @@ defmodule HalC2.SecretResolverPropTest do
   check answers whether its fresh read worked. A refresh or check names exactly the
   instances that read a reference whose held value it changed, the ones to start again;
   a plugin's names none. The usage limit sources are read again when a read changes what
-  is held for the plugin's reference, and only then.
+  is held for the plugin's reference, when its provider's removal takes the reference
+  away, and only then.
   """
 
   use ExUnit.Case, async: false
@@ -111,12 +113,16 @@ defmodule HalC2.SecretResolverPropTest do
       {2, {:call, __MODULE__, :lock, [boolean()]}},
       {2, {:call, __MODULE__, :reload, []}},
       {2, {:call, __MODULE__, :check, [oneof(@refs)]}},
-      {1, {:call, __MODULE__, :restart, []}}
+      {1, {:call, __MODULE__, :restart, []}},
+      {1, {:call, __MODULE__, :remove_provider, []}},
+      {1, {:call, __MODULE__, :drop_references, []}}
     ])
   end
 
+  @needs_saved [:reload, :check, :remove_provider, :drop_references]
+
   def precondition(%{saved: saved}, {:call, _, :save, []}), do: not saved
-  def precondition(%{saved: saved}, {:call, _, call, _}) when call in [:reload, :check], do: saved
+  def precondition(%{saved: saved}, {:call, _, call, _}) when call in @needs_saved, do: saved
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :save, []}),
@@ -131,6 +137,10 @@ defmodule HalC2.SecretResolverPropTest do
     do: Enum.reduce(@refs, state, &fresh(&2, &1))
 
   def next_state(state, _result, {:call, _, :check, [ref]}), do: fresh(state, ref)
+
+  def next_state(state, _result, {:call, _, call, []})
+      when call in [:remove_provider, :drop_references],
+      do: %{state | saved: false, held: %{}}
 
   def next_state(state, _result, {:call, _, :restart, []}),
     do: %{state | held: Map.new(@refs, &{&1, read(state, &1)})}
@@ -169,6 +179,8 @@ defmodule HalC2.SecretResolverPropTest do
   # A first read holds something new for it whatever it answers.
   defp refreshes?(_state, {:call, _, :save, []}), do: true
   defp refreshes?(%{saved: saved}, {:call, _, :restart, []}), do: saved
+  defp refreshes?(_state, {:call, _, :remove_provider, []}), do: true
+  defp refreshes?(_state, {:call, _, :drop_references, []}), do: false
 
   defp refreshes?(state, call),
     do: state.held[@plugins_ref] != next_state(state, nil, call).held[@plugins_ref]
@@ -230,6 +242,15 @@ defmodule HalC2.SecretResolverPropTest do
       |> Map.put("plugins", %{"hubs" => %{"secretReferences" => %{"a" => ref(@plugins_ref)}}})
 
     {:ok, _} = Settings.put(settings, version, :host)
+    SecretResolver.await_idle()
+  end
+
+  def remove_provider, do: write(%{"secretProviders" => %{}})
+  def drop_references, do: write(%{"providerInstances" => %{}, "plugins" => %{}})
+
+  defp write(changes) do
+    {settings, version} = Settings.get()
+    {:ok, _} = Settings.put(Map.merge(settings, changes), version, :host)
     SecretResolver.await_idle()
   end
 

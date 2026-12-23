@@ -19,7 +19,7 @@ defmodule HalC2.SecretResolver do
   seconds. Readers look values up in a table, never through this process; watchers of
   settings hear `{:hal_c2_providers_changed, mc}` (`HalC2.Settings.notify_providers/0`)
   when a read changes what is held, and the usage limit sources are read again when a
-  plugin keeps one of the references read.
+  plugin keeps one of the references read, or lost one with its secret provider.
   """
   use GenServer
 
@@ -132,7 +132,8 @@ defmodule HalC2.SecretResolver do
   def init(_opts) do
     :ets.new(@table, [:named_table, :protected, :set, read_concurrency: true])
     HalC2.Settings.watch(self())
-    {:ok, %{tasks: %{}, idle: []}, {:continue, :sync}}
+    # `kept`: the references plugins kept when settings were last seen.
+    {:ok, %{tasks: %{}, idle: [], kept: []}, {:continue, :sync}}
   end
 
   @impl true
@@ -210,6 +211,8 @@ defmodule HalC2.SecretResolver do
 
     reading = state.tasks |> Map.values() |> Enum.flat_map(& &1.refs) |> MapSet.new(&key/1)
 
+    state = lost(state, settings)
+
     missing =
       Enum.filter(refs, fn ref ->
         not MapSet.member?(reading, key(ref)) and
@@ -217,6 +220,18 @@ defmodule HalC2.SecretResolver do
       end)
 
     if missing == [], do: state, else: start_read(state, settings, missing, false, nil)
+  end
+
+  # Removing a secret provider clears the references plugins kept to it, which no read
+  # ends for: a source shown from one is read again to say so.
+  defp lost(state, settings) do
+    kept = plugins_keys(settings)
+    providers = settings["secretProviders"] || %{}
+
+    if Enum.any?(state.kept -- kept, fn {provider, _} -> not is_map_key(providers, provider) end),
+      do: refresh_sources()
+
+    %{state | kept: kept}
   end
 
   defp start_read(state, settings, refs, fresh, from) do
@@ -335,9 +350,14 @@ defmodule HalC2.SecretResolver do
 
   defp key(%{"provider" => provider, "reference" => reference}), do: {provider, reference}
 
+  defp plugins_keys(settings),
+    do: for({{:plugin, _id}, ref} <- HalC2.SecretProviders.references(settings), do: key(ref))
+
+  defp refresh_sources, do: HalC2.UsageLimitSources.refresh_async()
+
   defp notify(settings, refs) do
-    kept = for {{:plugin, _id}, ref} <- HalC2.SecretProviders.references(settings), do: key(ref)
-    if Enum.any?(refs, &(key(&1) in kept)), do: HalC2.UsageLimitSources.refresh_async()
+    kept = plugins_keys(settings)
+    if Enum.any?(refs, &(key(&1) in kept)), do: refresh_sources()
     HalC2.Settings.notify_providers()
   catch
     :exit, _ -> :ok

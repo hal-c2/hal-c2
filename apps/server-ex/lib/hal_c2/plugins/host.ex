@@ -378,9 +378,10 @@ defmodule HalC2.Plugins.Host do
   dropped when the user removes its provider. Needs `providers:configure`.
 
     * `"put"` `%{"name", "reference"}` → `%{}`: keeps the reference, in place of the one
-      the name had. Refused, changing nothing, when its provider is not set up or could
-      not read it as written.
-    * `"remove"` `%{"name"}` → `%{}`.
+      the name had. Refused, changing nothing, when its provider is not set up or the
+      reference is not written as that provider writes them. It is not read here: whether
+      there is anything to read shows at `"read"`.
+    * `"keep"` `%{"names"}` → `%{}`: forgets every reference but those.
     * `"read"` `%{"name"}` → `%{"value"}`: what `HalC2.SecretResolver` holds for it, or
       an error fit for the user while it is being read or when it could not be. The
       value is the plugin's to use, never to show, log or store.
@@ -389,25 +390,35 @@ defmodule HalC2.Plugins.Host do
       when is_binary(name) do
     reference = if is_map(reference), do: Map.take(reference, ["provider", "reference"])
 
+    # Checked against the settings it goes into: the user can remove the provider as this
+    # is asked. By itself, since one already held under another name would not be checked.
+    # What raises here is answered as the error, and changes nothing.
     put = fn settings ->
-      update_references(settings, id, &Map.put(&1, name, reference))
+      providers = Map.take(settings, ["secretProviders"])
+      alone = update_references(providers, id, fn _ -> %{name => reference} end)
+
+      case HalC2.SecretProviders.validate(alone, providers) do
+        :ok -> update_references(settings, id, &Map.put(&1, name, reference))
+        {:error, message} -> raise ArgumentError, message
+      end
     end
 
     with :ok <- permit(id, "providers:configure"),
          true <-
            HalC2.SecretProviders.reference?(reference) || {:error, "Not a secret reference."},
-         :ok <- valid(HalC2.Settings.validate(put.(HalC2.Settings.settings()))),
          :ok <- saved(HalC2.Settings.update(put)),
          do: {:ok, %{}}
   end
 
-  def secret_references(id, "remove", %{"name" => name}) do
-    with :ok <- permit(id, "providers:configure"),
-         :ok <-
-           saved(
-             HalC2.Settings.update(&update_references(&1, id, fn r -> Map.delete(r, name) end))
-           ),
-         do: {:ok, %{}}
+  def secret_references(id, "keep", %{"names" => names}) when is_list(names) do
+    with :ok <- permit(id, "providers:configure") do
+      kept = get_in(HalC2.Settings.settings(), ["plugins", id, "secretReferences"]) || %{}
+      keep = fn settings -> update_references(settings, id, &Map.take(&1, names)) end
+
+      if Map.take(kept, names) == kept,
+        do: {:ok, %{}},
+        else: with(:ok <- saved(HalC2.Settings.update(keep)), do: {:ok, %{}})
+    end
   end
 
   def secret_references(id, "read", %{"name" => name}) do

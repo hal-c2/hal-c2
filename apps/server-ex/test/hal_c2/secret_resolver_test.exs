@@ -146,6 +146,9 @@ defmodule HalC2.SecretResolverTest do
       send(test, :sources_refreshed)
       {:noreply, test}
     end
+
+    @impl true
+    def handle_call(:sync, _from, test), do: {:reply, :ok, test}
   end
 
   test "a plugin's reference is read while the plugin is on, and changes the usage sources", %{
@@ -178,6 +181,41 @@ defmodule HalC2.SecretResolverTest do
 
     assert SecretResolver.reload() == []
     SecretResolver.await_idle()
+    refute_received :sources_refreshed
+  end
+
+  test "removing a secret provider reads the usage sources again when a plugin used it", %{
+    op: op
+  } do
+    start_supervised!({Sources, self()})
+    vault(op, [{"op://v/a/f", "one"}, {"op://v/b/f", "two"}])
+    home = %{@work | "label" => "Home"}
+    kept = %{"hubs" => %{"secretReferences" => %{"a" => ref("op://v/a/f")}}}
+
+    update = fn changes ->
+      {:ok, _} = HalC2.Settings.update(&Map.merge(&1, changes))
+      SecretResolver.await_idle()
+      # Answers after every request made before it.
+      :ok = GenServer.call(HalC2.UsageLimitSources, :sync)
+    end
+
+    save([{"B", ref("op://v/b/f", "home")}], %{"work" => @work, "home" => home})
+    update.(%{"plugins" => kept})
+    assert_received :sources_refreshed
+
+    # One only an instance reads from is nothing to the sources.
+    update.(%{"secretProviders" => %{"work" => @work}})
+    refute_received :sources_refreshed
+
+    update.(%{"secretProviders" => %{}})
+    assert get_in(HalC2.Settings.settings(), ["plugins", "hubs", "secretReferences"]) == %{}
+    assert SecretResolver.status(ref("op://v/a/f")) == :unknown
+    assert_received :sources_refreshed
+
+    # A plugin that drops its own reference asks for itself.
+    update.(%{"secretProviders" => %{"work" => @work}, "plugins" => kept})
+    assert_received :sources_refreshed
+    update.(%{"plugins" => %{"hubs" => %{"secretReferences" => %{}}}})
     refute_received :sources_refreshed
   end
 end

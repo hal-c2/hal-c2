@@ -115,6 +115,14 @@ Feature: Usage limit sources
     And the hub is not asked for anything with an empty key
 
   @mc
+  Scenario: A key an interrupted change left behind is forgotten at the next start
+    Given a hub's management key can be read from the secret provider "Work"
+    And a key and a secret reference no hub uses, left by a change that was cut short
+    When the CLIProxyAPI plugin starts again
+    Then only the hub's own reference is kept, and no other key
+    And the MC reads the key through the reference each time it reads the hub
+
+  @mc
   Scenario: A hub that cannot be read keeps its place with an error
     Given a hub that is unreachable
     When the MC reads its usage sources

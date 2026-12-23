@@ -214,7 +214,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     {:ok, no_key} = Hubs.add(dir, %{"url" => url, "key" => @key})
     Hubs.remove(dir, no_key["id"])
     {:ok, no_key} = Hubs.add(dir, %{"url" => url, "key" => @key})
-    File.rm!(key_path(dir, no_key["id"]))
+    File.rm!(key_path(dir, no_key))
 
     {:ok, _wrong} =
       Hubs.add(dir, %{"url" => String.replace(url, "127.0.0.1", "localhost"), "key" => "nope"})
@@ -242,7 +242,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert {:error, _} = Hubs.add(dir, %{"url" => url, "key" => "  "})
 
     {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
-    path = key_path(dir, hub["id"])
+    path = key_path(dir, hub)
     assert File.read!(path) == @key
     assert %{mode: mode} = File.stat!(path)
     assert Bitwise.band(mode, 0o777) == 0o600
@@ -257,13 +257,15 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     File.write!(Path.join(dir, "hubs.json.tmp"), "")
     assert [%{"id" => id}] = Hubs.list(dir)
     assert id == hub["id"]
-    assert Hubs.key(dir, hub["id"]) == @key
+    assert key(dir, hub["id"]) == @key
 
     # A new key replaces it; removal forgets it.
     {:ok, _} = Hubs.add(dir, %{"url" => url, "key" => "next-key"})
-    assert Hubs.key(dir, hub["id"]) == "next-key"
-    Hubs.remove(dir, hub["id"])
+    assert key(dir, hub["id"]) == "next-key"
     refute File.exists?(path)
+    assert [_] = File.ls!(Path.dirname(path))
+    Hubs.remove(dir, hub["id"])
+    assert File.ls!(Path.dirname(path)) == []
     assert Hubs.list(dir) == []
   end
 
@@ -498,12 +500,18 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     base = Hubs.id_for_url(url)
     assert Enum.map(hubs, & &1["id"]) == [base, base <> "-other-deep", base <> "-2"]
 
-    # The same address again, however it is written, is the hub already there.
-    {:ok, again} = Hubs.add(dir, %{"url" => url <> "/cliproxy/", "key" => "next-key"})
-    assert again["id"] == base
+    # The same address again, however it is written, is the hub already there. The web
+    # panel's, where the key is copied from, reads the accounts under the same path.
+    for again <- ["/cliproxy/", "/cliproxy/management.html", "/cliproxy/management.html#/login"] do
+      {:ok, hub} = Hubs.add(dir, %{"url" => url <> again, "key" => "next-key"})
+      assert hub["id"] == base
+      assert {:ok, []} = UsageLimits.read_accounts(hub, "next-key")
+      assert_received {:asked, "/cliproxy/v0/management/auth-files", ["Bearer next-key"]}
+    end
+
     assert length(Hubs.list(dir)) == 3
-    assert Hubs.key(dir, base) == "next-key"
-    assert Hubs.key(dir, base <> "-2") == @key
+    assert key(dir, base) == "next-key"
+    assert key(dir, base <> "-2") == @key
   end
 
   test "addresses reach the same proxy by scheme, host, port and path" do
@@ -513,6 +521,21 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert UsageLimits.same_proxy?(
              "https://Hub.example/cliproxy/",
              "https://hub.example:443/cliproxy"
+           )
+
+    # The address of its web panel.
+    for panel <- ["/management.html", "/management.html/", "/management.html#/login"] do
+      assert UsageLimits.same_proxy?("https://hub.example" <> panel, "https://hub.example")
+
+      assert UsageLimits.same_proxy?(
+               "https://hub.example/cliproxy" <> panel,
+               "https://hub.example/cliproxy"
+             )
+    end
+
+    refute UsageLimits.same_proxy?(
+             "https://hub.example/my-management.html",
+             "https://hub.example"
            )
 
     refute UsageLimits.same_proxy?("https://hub.example", "https://hub.example/cliproxy")
@@ -568,7 +591,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert [%{"id" => "hub-old", "label" => "Old hub", "url" => ^url, "enabled" => false}] =
              Hubs.list(dir)
 
-    assert Hubs.key(dir, "hub-old") == @key
+    assert key(dir, "hub-old") == @key
     refute Map.has_key?(HalC2.Settings.settings(), "usageLimitSources")
     refute File.exists?(sealed)
 
@@ -601,7 +624,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
 
     assert Hubs.migrate_legacy(by_hand) == :ok
     assert [%{"id" => "hub-hand", "url" => ^url}] = Hubs.list(by_hand)
-    assert Hubs.key(by_hand, "hub-hand") == "plain-key"
+    assert key(by_hand, "hub-hand") == "plain-key"
     refute Map.has_key?(HalC2.Settings.settings(), "usageLimitSources")
   end
 
@@ -625,7 +648,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => "next-key"})
     assert hub["id"] == "hub-old"
     assert [%{"id" => "hub-old", "url" => ^url}] = Hubs.list(dir)
-    assert Hubs.key(dir, "hub-old") == "next-key"
+    assert key(dir, "hub-old") == "next-key"
 
     # A new address still gets an id made from it.
     assert {:ok, other} = Hubs.add(dir, %{"url" => "http://hub.invalid", "key" => @key})
@@ -667,12 +690,12 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     home: home
   } do
     op = secrets(home)
-    {:ok, %{"id" => id}} = Hubs.add(dir, %{"url" => url, "key" => "a-key-kept-here"})
-    assert {:ok, %{"id" => ^id}} = Hubs.add(dir, %{"url" => url, "key" => @reference})
+    {:ok, %{"id" => id} = kept} = Hubs.add(dir, %{"url" => url, "key" => "a-key-kept-here"})
+    assert {:ok, %{"id" => ^id} = hub} = Hubs.add(dir, %{"url" => url, "key" => @reference})
 
     # The key kept here is gone; settings hold the reference, and nothing the value.
-    refute File.exists?(key_path(dir, id))
-    assert stored_references() == %{id => @reference}
+    refute File.exists?(key_path(dir, kept))
+    assert stored_references() == %{hub["secret"] => @reference}
     HalC2.SecretResolver.await_idle()
     assert [%{"accounts" => [_ | _]} = source] = UsageLimits.sources(dir)
     refute Map.has_key?(source, "error")
@@ -702,13 +725,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     home: home
   } do
     op = secrets(home)
-    test = self()
-
-    url =
-      answering(fn conn, _ ->
-        send(test, :asked)
-        Plug.Conn.send_resp(conn, 200, "{}")
-      end)
+    url = answering(&Plug.Conn.send_resp(&1, 200, "{}"))
 
     File.mkdir_p!(op)
     {_, 0} = System.cmd("mkfifo", [Path.join(op, "gate")])
@@ -740,12 +757,63 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert stored_references() == %{}
     assert [%{"id" => ^id, "error" => error}] = UsageLimits.sources(dir)
     assert error =~ "was removed"
-    refute_received :asked
+    refute_received {:asked, _, _}
+  end
+
+  test "a reference whose provider is removed as it is saved is refused", %{
+    url: url,
+    dir: dir,
+    home: home
+  } do
+    secrets(home)
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    providers = HalC2.Settings.settings()["secretProviders"]
+
+    # The removal is under way, not yet to be seen in the settings, when the add asks.
+    {test, settings} = {self(), Process.whereis(HalC2.Settings)}
+    :erlang.trace(settings, true, [:receive])
+
+    removal =
+      Task.async(fn ->
+        HalC2.Settings.update(fn held ->
+          send(test, :removing)
+
+          receive do
+            :go_on -> Map.put(held, "secretProviders", %{})
+          after
+            10_000 -> held
+          end
+        end)
+      end)
+
+    assert_receive :removing, 5_000
+    assert_receive {:trace, ^settings, :receive, {:"$gen_call", _, {:update, _}}}
+    add = Task.async(fn -> Hubs.add(dir, %{"url" => url, "key" => @reference}) end)
+    assert_receive {:trace, ^settings, :receive, {:"$gen_call", _, {:update, _}}}, 5_000
+    :erlang.trace(settings, false, [:receive])
+    send(settings, :go_on)
+
+    assert {:ok, _} = Task.await(removal)
+    assert {:error, message} = Task.await(add)
+
+    assert message ==
+             ~s(No secret provider "work" is set up to read "#{@reference["reference"]}" from.)
+
+    assert Hubs.list(dir) == [hub]
+    assert key(dir, hub["id"]) == @key
+
+    # One set up later under the same id is read for nobody.
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "secretProviders", providers))
+    assert stored_references() in [nil, %{}]
   end
 
   test "a refused reference leaves the hub as it was", %{url: url, dir: dir, home: home} do
     secrets(home)
     {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key, "label" => "Team"})
+
+    # One to the same missing provider that is held already makes the new one no better.
+    held = %{"left" => %{@reference | "provider" => "gone"}}
+    HalC2.Settings.update(&put_in(&1, ["plugins", "cliproxyapi", "secretReferences"], held))
 
     for {reference, reason} <- [
           {%{@reference | "provider" => "gone"}, "No secret provider"},
@@ -757,7 +825,7 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     end
 
     assert Hubs.list(dir) == [hub]
-    assert Hubs.key(dir, hub["id"]) == @key
+    assert key(dir, hub["id"]) == @key
     assert stored_references() in [nil, %{}]
 
     # Nor is one kept for a plugin without the permission.
@@ -766,6 +834,138 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert message =~ "was not granted"
   end
 
-  defp key_path(dir, id),
-    do: Path.join([dir, "hub-keys", Base.url_encode64(id, padding: false) <> ".key"])
+  test "a ledger that cannot be read is not written over", %{url: url, dir: dir} do
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    ledger = Path.join(dir, "hubs.json")
+    whole = File.read!(ledger)
+
+    for broken <- [binary_part(whole, 0, 20), "{}"] do
+      File.write!(ledger, broken)
+
+      assert {:error, "Could not read " <> _} =
+               Hubs.add(dir, %{"url" => "https://hub.example", "key" => "typed-in"})
+
+      assert {:error, "Could not read " <> _} = Hubs.remove(dir, hub["id"])
+      assert :ok = Hubs.forget_unnamed(dir)
+      assert File.read!(ledger) == broken
+    end
+
+    File.write!(ledger, whole)
+    assert Hubs.list(dir) == [hub]
+    assert key(dir, hub["id"]) == @key
+  end
+
+  test "a key file written by hand may end in a line break", %{url: url, dir: dir} do
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    File.write!(key_path(dir, hub), @key <> "\r\n")
+    assert [%{"accounts" => [_, _]} = source] = UsageLimits.sources(dir)
+    refute Map.has_key?(source, "error")
+  end
+
+  # A second secret in the vault.
+  @other_reference %{"provider" => "work", "reference" => "op://vault/other/key"}
+
+  test "a key is only ever read for the address it was saved with", %{dir: dir, home: home} do
+    op = secrets(home)
+    FakeOp.hold(op, @other_reference["reference"], "other-key")
+
+    for {old_key, new_key, read} <- [
+          {"kept-here", "typed-in", "typed-in"},
+          {"kept-here", @other_reference, "other-key"},
+          {@reference, @other_reference, "other-key"},
+          {@reference, "typed-in", "typed-in"}
+        ] do
+      {:ok, %{"id" => id}} = Hubs.add(dir, %{"url" => "http://hub.example", "key" => old_key})
+      # What a reading that began before the change goes on with.
+      old = Hubs.get(dir, id)
+
+      # The hub at another address, then another hub that gets the id of a removed one.
+      for {url, before} <- [
+            {"https://hub.example", fn -> :ok end},
+            {"https://hub.example/other", fn -> :ok = Hubs.remove(dir, id) end}
+          ] do
+        before.()
+        assert {:ok, %{"id" => ^id}} = Hubs.add(dir, %{"url" => url, "key" => new_key})
+        HalC2.SecretResolver.await_idle()
+        assert {:error, _} = Hubs.read_key(dir, old)
+        assert %{"url" => ^url} = now = Hubs.get(dir, id)
+        assert Hubs.read_key(dir, now) == {:ok, read}
+      end
+
+      :ok = Hubs.remove(dir, id)
+    end
+  end
+
+  test "a hub whose change could not be saved is as it was, and its key still works", %{
+    dir: dir,
+    home: home
+  } do
+    op = secrets(home)
+    FakeOp.hold(op, @other_reference["reference"], "other-key")
+    url = answering(&Plug.Conn.send_resp(&1, 200, ~s({"files": []})))
+
+    for key <- [@key, @reference] do
+      {:ok, %{"id" => id} = hub} = Hubs.add(dir, %{"url" => url, "key" => key})
+      references = stored_references() || %{}
+      HalC2.SecretResolver.await_idle()
+
+      # A folder where the ledger is written first: no save can succeed.
+      File.mkdir_p!(Path.join(dir, "hubs.json.tmp/full"))
+
+      for new_key <- ["typed-in", @other_reference] do
+        input = %{"url" => url <> "/", "key" => new_key, "label" => "New"}
+        assert {:error, "Could not write " <> _} = Hubs.add(dir, input)
+      end
+
+      assert {:error, "Could not write " <> _} = Hubs.set_enabled(dir, id, false)
+      assert {:error, "Could not write " <> _} = Hubs.remove(dir, id)
+
+      assert Hubs.list(dir) == [hub]
+      assert stored_references() == references
+      HalC2.SecretResolver.await_idle()
+      assert [%{"accounts" => []} = source] = UsageLimits.sources(dir)
+      refute Map.has_key?(source, "error")
+      assert {:error, _} = UsageLimits.consume_source(dir, id, "codex-a", "c1")
+
+      for _ <- 1..2,
+          do: assert_received({:asked, "/v0/management/auth-files", ["Bearer " <> @key]})
+
+      refute_received {:asked, _, _}
+
+      File.rm_rf!(Path.join(dir, "hubs.json.tmp"))
+      assert :ok = Hubs.remove(dir, id)
+    end
+  end
+
+  test "a reference that could not be dropped goes at the next change", %{dir: dir, home: home} do
+    secrets(home)
+
+    grant =
+      &HalC2.Settings.update(fn s -> put_in(s, ["plugins", "cliproxyapi", "granted"], &1) end)
+
+    add = &Hubs.add(dir, %{"url" => "https://#{&1}.example", "key" => &2})
+
+    {:ok, %{"id" => removed}} = add.("removed", @reference)
+    {:ok, _} = add.("typed", @reference)
+    assert map_size(stored_references()) == 2
+
+    # Refused for a while, the plugin still removes a hub and takes a typed key.
+    grant.([])
+    assert :ok = Hubs.remove(dir, removed)
+    assert {:ok, _} = add.("typed", "typed-in")
+    assert map_size(stored_references()) == 2
+
+    grant.(["providers:configure"])
+    {:ok, kept} = add.("kept", @reference)
+    assert stored_references() == %{kept["secret"] => @reference}
+  end
+
+  # A hub's key as Limits reads it, or why it has none.
+  defp key(dir, id) do
+    {_, key} = Hubs.read_key(dir, Hubs.get(dir, id))
+    key
+  end
+
+  defp key_path(dir, %{"keyFile" => name}),
+    do: Path.join([dir, "hub-keys", Base.url_encode64(name, padding: false) <> ".key"])
 end

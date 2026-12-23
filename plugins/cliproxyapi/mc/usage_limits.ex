@@ -90,8 +90,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
 
   @doc """
   Whether two addresses reach the same proxy: the same scheme, host, port and
-  path, where `localhost`, `::1` and `127.x.x.x` are one host and a trailing
-  slash does not count. Proxies served under different paths of one host are
+  path, where `localhost`, `::1` and `127.x.x.x` are one host and neither a trailing
+  slash nor the web panel's page (`Hubs.api_path/1`) counts. Proxies served under different paths of one host are
   different ones.
   """
   def same_proxy?(a, b) do
@@ -103,7 +103,7 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
     case URI.parse(String.trim(url)) do
       %URI{scheme: scheme, host: host, port: port, path: path}
       when scheme in ["http", "https"] and host not in [nil, ""] ->
-        {scheme, loopback(String.downcase(host)), port, String.trim_trailing(path || "", "/")}
+        {scheme, loopback(String.downcase(host)), port, Hubs.api_path(path || "")}
 
       _ ->
         nil
@@ -606,7 +606,7 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
     case URI.parse(String.trim(base)) do
       %URI{scheme: scheme, host: host} = uri
       when scheme in ["http", "https"] and host not in [nil, ""] ->
-        path = String.trim_trailing(uri.path || "", "/") <> "/v0/management/" <> path
+        path = Hubs.api_path(uri.path || "") <> "/v0/management/" <> path
         {:ok, to_charlist(URI.to_string(%{uri | path: path, query: nil, fragment: nil}))}
 
       _ ->
