@@ -19,9 +19,24 @@ defmodule HalC2.Orchestration.Settlement do
   and a lookup that fails holds back only its own thread. A thread the user turned
   automatic settlement off for (`thread.auto-settle.set`) is never settled here.
 
+  A thread that was snoozed is as quiet as it has been since it woke, whatever woke it
+  (`lastSnoozeWakeAt`, or the wake time it reached), but a merge or close is still
+  measured against the user's last message alone.
+
+  A subagent's thread follows its parent instead: it settles once the parent has settled,
+  or is archived or deleted, and it is idle itself, whatever the settings say and with no
+  pull request looked up. What blocks any thread (`blocker/2`) still holds it, and one the
+  provider runs inside its parent's session, whose own thread never shows a run, waits
+  for the work its parent still has. One whose parent has no row on this MC is judged as
+  any other thread.
+
   Threads are swept every minute, when the settlement settings change, and one at a
   time when a run or the background work it waits on ends, or their pull requests
-  change. `sweep/0` runs a sweep now and returns when it is done.
+  change, or, for a subagent's, when its parent ends. `sweep/0` runs a sweep now and
+  returns when it is done. A shell command that may have merged a pull request nothing
+  links has the thread's branch read afresh at its next check (`recheck/1`), and a
+  thread that settles has the pull requests it links read once more
+  (`HalC2.PullRequests.Sync.request_links/1`), as nothing reads a settled thread's after.
   """
 
   use GenServer
@@ -31,12 +46,16 @@ defmodule HalC2.Orchestration.Settlement do
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.Wakes
+  alias HalC2.PullRequests.{Branches, Sync, Wakes}
 
   @interval 60_000
   @day 24 * 60 * 60 * 1_000
   @queued_turn_grace 2 * 60 * 1_000
   @default_after_days 3
+  # Settling opens each thread's stream, and an MC's first sweep may find years of
+  # finished subagents: the rest wait for the next minutes'. Any of them may go first, so
+  # ones refused each time do not keep the others waiting.
+  @children_per_sweep 100
   @rule_keys ~w(sidebarAutoSettleOnMerge sidebarAutoSettleAfterDays sidebarAutoSettleKeepPullRequests)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
@@ -44,6 +63,14 @@ defmodule HalC2.Orchestration.Settlement do
 
   @doc "Sweeps every thread now."
   def sweep, do: GenServer.call(__MODULE__, :sweep, :infinity)
+
+  @doc """
+  Checks thread `thread_id` again, its branch's pull request read after now rather than
+  believed from a held answer. A thread that cannot settle yet keeps this for the first
+  check that finds it can.
+  """
+  def recheck(thread_id),
+    do: GenServer.cast(__MODULE__, {:recheck, thread_id, Branches.now()})
 
   @impl true
   def init(opts) do
@@ -56,13 +83,28 @@ defmodule HalC2.Orchestration.Settlement do
      %{
        interval: interval,
        settings: settings_key(HalC2.Settings.settings()),
-       seen: Map.new(threads(), &{&1["id"], watched(&1)}),
-       pending: MapSet.new()
+       seen:
+         for(row <- rows(), row["deletedAt"] == nil, into: %{}, do: {row["id"], watched(row)}),
+       pending: MapSet.new(),
+       recheck: %{}
      }}
   end
 
+  # A process from before the rechecks saw rows in another shape: forgotten, each counts
+  # as changed when it next does. The rows are not read here, as the shell may be
+  # suspended in the same release upgrade.
+  @impl true
+  def code_change(_old, %{recheck: _} = state, _extra), do: {:ok, state}
+  def code_change(_old, state, _extra), do: {:ok, Map.merge(state, %{seen: %{}, recheck: %{}})}
+
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
+
+  @impl true
+  def handle_cast({:recheck, id, since}, state),
+    do:
+      {:noreply, check_soon(%{state | recheck: Map.put(state.recheck, id, since)}, [id]),
+       :hibernate}
 
   @impl true
   def handle_info(:tick, state) do
@@ -86,79 +128,137 @@ defmodule HalC2.Orchestration.Settlement do
       for {id, {"thread", row}} <- rows, reduce: {state.seen, []} do
         {seen, changed} ->
           now = watched(row)
+
+          # One of its pull requests may have merged since it was last read.
+          if seen[id] != nil and seen[id].ended == nil and settled?(row) and
+               parent_id(row) == nil,
+             do: Sync.request_links(row)
+
           if seen[id] == now, do: {seen, changed}, else: {Map.put(seen, id, now), [id | changed]}
       end
 
-    if changed != [] and MapSet.size(state.pending) == 0, do: send(self(), :run)
-
-    {:noreply, %{state | seen: seen, pending: MapSet.union(state.pending, MapSet.new(changed))},
-     :hibernate}
+    {:noreply, check_soon(%{state | seen: seen}, changed), :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  defp check_soon(state, []), do: state
+
+  defp check_soon(state, ids) do
+    if MapSet.size(state.pending) == 0, do: send(self(), :run)
+    %{state | pending: MapSet.union(state.pending, MapSet.new(ids))}
+  end
+
   # What can make a thread settle: its runs, what it waits on (the user, or background
   # work the agent marked, such as CI after a merge), its pull requests and whether
-  # auto-settle is on for it.
+  # auto-settle is on for it; and what settles its subagents' threads, its own end.
   defp watched(row),
-    do:
-      {row["status"], row["activityRunStatus"], row["pendingRuntimeRequest"],
-       (row["pendingBackgroundTasks"] || []) != [], row["branchPullRequest"],
-       row["autoSettleDisabledAt"],
-       for(
-         link <- row["pullRequests"] || [],
-         do: {link["number"], link["source"], link["snapshot"]["state"]}
-       )}
+    do: %{
+      ended: ended_at(row),
+      row:
+        {row["status"], row["activityRunStatus"], row["pendingRuntimeRequest"],
+         (row["pendingBackgroundTasks"] || []) != [], row["branchPullRequest"],
+         row["autoSettleDisabledAt"],
+         for(
+           link <- row["pullRequests"] || [],
+           do: {link["number"], link["source"], link["snapshot"]["state"]}
+         )}
+    }
 
-  defp threads do
-    for {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-        row["deletedAt"] == nil,
-        do: row
-  end
+  # Every thread row of this MC, deleted ones too.
+  defp rows,
+    do: for({_key, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"), do: row)
 
   # `only` is nil for every thread, else a set of thread ids.
   defp sweep(state, only) do
     settings = HalC2.Settings.settings()
+    now = System.system_time(:millisecond)
+    by_id = Map.new(rows(), &{&1["id"], &1})
 
-    if configured?(settings) do
-      now = System.system_time(:millisecond)
+    {children, threads} =
+      by_id
+      |> Map.values()
+      |> Enum.filter(
+        &(&1["deletedAt"] == nil and
+            (only == nil or MapSet.member?(only, &1["id"]) or MapSet.member?(only, parent_id(&1))) and
+            candidate?(&1, now))
+      )
+      |> Enum.split_with(&Map.has_key?(by_id, parent_id(&1)))
 
-      candidates =
-        for row <- threads(),
-            only == nil or MapSet.member?(only, row["id"]),
-            candidate?(row, now),
-            do: row
+    children = Enum.filter(children, &released?(&1, by_id[parent_id(&1)]))
+    children = if only == nil, do: Enum.take_random(children, @children_per_sweep), else: children
 
-      # The host plugin gates the wakes' holds read, once for the whole sweep.
-      gates =
-        if resolved(settings, nil, %{}).wakes,
-          do: Wakes.host_gates_of(Enum.flat_map(candidates, &(&1["pullRequests"] || []))),
-          else: %{}
+    for row <- children,
+        do: auto_settle(row, with_parent_at(row, by_id[parent_id(row)]))
 
-      rules = &resolved(settings, &1, gates)
+    # A subagent's parent ending is no reason to check any other thread.
+    threads = if only == nil, do: threads, else: Enum.filter(threads, &(&1["id"] in only))
+    if configured?(settings), do: settle_threads(threads, settings, state.recheck, now)
 
-      # Inactivity and synced links need no host; only threads with neither are looked up.
-      lookups =
-        for row <- candidates,
-            not settle(row, nil, rules, now),
-            Links.visible(row["pullRequests"] || []) == [],
-            do: row
-
-      if lookups != [], do: look_up(lookups, rules, now)
-    end
-
-    state
+    %{state | recheck: Map.drop(state.recheck, Enum.map(threads, & &1["id"]))}
   rescue
     error ->
       Logger.warning("automatic thread settlement sweep failed: #{Exception.message(error)}")
       state
   end
 
+  defp settle_threads(candidates, settings, recheck, now) do
+    # The host plugin gates the wakes' holds read, once for the whole sweep.
+    gates =
+      if resolved(settings, nil, %{}).wakes,
+        do: Wakes.host_gates_of(Enum.flat_map(candidates, &(&1["pullRequests"] || []))),
+        else: %{}
+
+    rules = &resolved(settings, &1, gates)
+
+    # Inactivity and synced links need no host; only threads with neither are looked up.
+    lookups =
+      for row <- candidates,
+          not settle(row, nil, rules, now),
+          Links.visible(row["pullRequests"] || []) == [],
+          do: row
+
+    if lookups != [], do: look_up(lookups, rules, recheck, now)
+  end
+
+  # The thread that started the subagent of `row`, or nil for a thread that is none.
+  defp parent_id(row) do
+    case row["lineage"] do
+      %{"relationshipToParent" => "subagent", "parentThreadId" => parent} -> parent
+      _ -> nil
+    end
+  end
+
+  # Whether the subagent of `row` may settle for its parent's sake: that has ended, and
+  # has no work left that could be this subagent's (`run_by_provider?/1`).
+  defp released?(row, parent) do
+    ended_at(parent) != nil and
+      (parent["deletedAt"] != nil or not run_by_provider?(row) or
+         (parent["activityRunStatus"] == nil and (parent["pendingBackgroundTasks"] || []) == []))
+  end
+
+  # A subagent the provider started itself (`HalC2.Orchestration.NativeSubagent`): while it
+  # works, only its parent's row says so.
+  defp run_by_provider?(row), do: row["creationSource"] == "provider"
+
+  defp settled?(row), do: row["settledOverride"] == "settled"
+
+  # When a thread was over for its subagents, or nil while it is not.
+  defp ended_at(row) do
+    row["deletedAt"] || row["archivedAt"] ||
+      if(settled?(row), do: row["settledAt"] || row["updatedAt"])
+  end
+
+  # A subagent's thread has been settled since its parent ended, or since its own last
+  # work when that came later.
+  defp with_parent_at(row, parent),
+    do: iso(max(epoch_ms(ended_at(parent)) || 0, active_at(row) || 0))
+
   # Settles each of `rows` from its recorded pull request or its branch's. A failed
   # lookup holds back only the threads that needed it. Each project's remote is read
   # once a sweep, so a thread whose branch has no pull request costs only the cached
   # branch answer.
-  defp look_up(rows, rules, now) do
+  defp look_up(rows, rules, recheck, now) do
     refs = for row <- rows, ref = summary_ref(row), uniq: true, do: ref
 
     summaries =
@@ -178,7 +278,8 @@ defmodule HalC2.Orchestration.Settlement do
     |> Task.async_stream(
       fn row ->
         guarded([row], false, fn ->
-          settle_looked_up(row, projects[row["projectId"]], summaries, rules, now)
+          since = Map.get(recheck, row["id"], false)
+          settle_looked_up(row, projects[row["projectId"]], summaries, rules, since, now)
         end)
       end,
       max_concurrency: 8,
@@ -188,11 +289,12 @@ defmodule HalC2.Orchestration.Settlement do
     |> Stream.run()
   end
 
-  defp settle_looked_up(row, checkout, summaries, rules, now) do
+  # `since` is when the thread asked for its branch to be read again (`recheck/1`), or false.
+  defp settle_looked_up(row, checkout, summaries, rules, since, now) do
     pull_request =
       case summary_ref(row) do
         nil ->
-          branch_pull_request(row, checkout, [])
+          branch_pull_request(row, checkout, fresh: since)
 
         ref ->
           # Not answered, or the read failed (`{:error, _}`): nothing to settle from.
@@ -291,23 +393,22 @@ defmodule HalC2.Orchestration.Settlement do
         false
 
       settled_at ->
-        command = %{
-          "type" => "thread.auto-settle",
-          "commandId" => "server:auto-settle:#{row["id"]}:#{HalC2.Environment.uuid4()}",
-          "threadId" => row["id"],
-          "snapshotAt" => row["updatedAt"],
-          "settledAt" => settled_at
-        }
-
-        case HalC2.Orchestration.dispatch(command) do
-          {:ok, _} ->
-            true
-
-          {:error, reason} ->
-            Logger.info("automatic settlement skipped for #{row["id"]}: #{inspect(reason)}")
-            true
-        end
+        auto_settle(row, settled_at)
+        true
     end
+  end
+
+  defp auto_settle(row, settled_at) do
+    command = %{
+      "type" => "thread.auto-settle",
+      "commandId" => "server:auto-settle:#{row["id"]}:#{HalC2.Environment.uuid4()}",
+      "threadId" => row["id"],
+      "snapshotAt" => row["updatedAt"],
+      "settledAt" => settled_at
+    }
+
+    with {:error, reason} <- HalC2.Orchestration.dispatch(command),
+         do: Logger.info("automatic settlement skipped for #{row["id"]}: #{inspect(reason)}")
   end
 
   @doc """
@@ -363,12 +464,8 @@ defmodule HalC2.Orchestration.Settlement do
             |> Map.get("snapshot")
         end
 
-      # A thread nobody wrote in is as quiet as it has been since it was made.
-      activity =
-        latest(
-          ~w(latestUserMessageAt latestRunRequestedAt latestRunStartedAt latestRunCompletedAt),
-          row
-        ) || epoch_ms(row["createdAt"])
+      activity = active_at(row)
+      quiet_since = activity && max(activity, woke_at(row, now) || activity)
 
       cond do
         not candidate?(row, now) ->
@@ -377,19 +474,37 @@ defmodule HalC2.Orchestration.Settlement do
         pull_request && settles?(row, pull_request, rules.on_merge) ->
           (activity && iso(activity)) || row["createdAt"]
 
-        rules.after_days == nil or activity == nil ->
+        rules.after_days == nil or quiet_since == nil ->
           nil
 
         rules.keep and pull_request?(row, visible) ->
           nil
 
-        activity < now - rules.after_days * @day ->
-          iso(activity)
+        quiet_since < now - rules.after_days * @day ->
+          iso(quiet_since)
 
         true ->
           nil
       end
     end
+  end
+
+  # When a thread last had something happen in it. One nobody wrote in is as quiet as it
+  # has been since it was made.
+  defp active_at(row) do
+    latest(
+      ~w(latestUserMessageAt latestRunRequestedAt latestRunStartedAt latestRunCompletedAt),
+      row
+    ) || epoch_ms(row["createdAt"])
+  end
+
+  # When the thread last woke from a snooze, or nil: one that was ended
+  # (`lastSnoozeWakeAt`), or ran out.
+  defp woke_at(row, now) do
+    [row["lastSnoozeWakeAt"], row["snoozedUntil"]]
+    |> Enum.map(&epoch_ms/1)
+    |> Enum.filter(&(&1 != nil and &1 <= now))
+    |> Enum.max(fn -> nil end)
   end
 
   # A link made after its pull request merged or closed records work the thread did
@@ -492,8 +607,9 @@ defmodule HalC2.Orchestration.Settlement do
   Whether the newest user message of sidebar row `row` still waits, at `now` (ms),
   for the run that takes it: no run requested, started or completed since, within
   two minutes either way of now (a client's clock may be off; older or further ahead
-  is stale), and its session has not failed. Manual settling (`HalC2.Orchestration`)
-  and automatic settling both read it.
+  is stale), and its session has not failed. The prompt a provider gave its own subagent
+  waits for none. Manual settling (`HalC2.Orchestration`) and automatic settling both
+  read it.
   """
   def queued_turn_start?(row, now) do
     message = epoch_ms(row["latestUserMessageAt"])
@@ -506,7 +622,7 @@ defmodule HalC2.Orchestration.Settlement do
         false
 
       row["latestRunId"] == nil ->
-        true
+        not run_by_provider?(row)
 
       true ->
         ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)

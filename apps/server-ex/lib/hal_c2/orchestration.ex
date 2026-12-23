@@ -6036,11 +6036,26 @@ defmodule HalC2.Orchestration do
       else: %{}
   end
 
+  # The fields that wake `thread`: a snoozed one woke now, or at the wake time it had
+  # already reached, which is when its quiet spell starts again
+  # (`HalC2.Orchestration.Settlement`).
+  defp woke(thread) do
+    awake = %{"snoozedUntil" => nil, "snoozedAt" => nil}
+
+    case JS.epoch_ms(thread["snoozedUntil"]) do
+      nil ->
+        awake
+
+      until ->
+        Map.put(awake, "lastSnoozeWakeAt", JS.iso(min(until, System.os_time(:millisecond))))
+    end
+  end
+
   # The fields of `thread` snoozed until `until`, or awake for nil, by anything but its
   # limit recovery. Either way the recovery's own snooze is over: left on, a later update
   # of the recovery that does not name it would snooze the thread until the reset again.
   defp snooze_fields(thread, until, at) do
-    fields = %{"snoozedUntil" => until, "snoozedAt" => at}
+    fields = if until, do: %{"snoozedUntil" => until, "snoozedAt" => at}, else: woke(thread)
 
     case thread["limitRecovery"] do
       %{} = recovery -> Map.put(fields, "limitRecovery", Map.put(recovery, "snooze", false))
@@ -6100,7 +6115,7 @@ defmodule HalC2.Orchestration do
           %{"snoozedUntil" => recovery["resetAt"], "snoozedAt" => at}
 
         own_snooze? ->
-          %{"snoozedUntil" => nil, "snoozedAt" => nil}
+          woke(thread)
 
         true ->
           %{}
@@ -6338,11 +6353,7 @@ defmodule HalC2.Orchestration do
         {:error, "Thread #{thread["id"]} has no completed run to mark unread."}
 
       until != nil and until <= JS.epoch_ms(at) ->
-        %{
-          "lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1),
-          "snoozedUntil" => nil,
-          "snoozedAt" => nil
-        }
+        Map.put(woke(thread), "lastVisitedAt", JS.iso(JS.epoch_ms(completed) - 1))
 
       true ->
         %{"lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1)}
@@ -6516,9 +6527,13 @@ defmodule HalC2.Orchestration do
     do:
       "Thread #{thread_id} has a queued message. Send it or remove it from the queue before settling."
 
+  defp unsettleable(thread_id, :owed),
+    do: "Thread #{thread_id} has not been given a delegated task's result yet."
+
   # The first work in the way of settling at `at`, or nil: a request waiting on the user
   # (for an automatic settle, any one), a run going or the user's newest message still
-  # waiting for the run that takes it, then a run queued for the user, held or not.
+  # waiting for the run that takes it, then a run queued for the user, held or not. An
+  # automatic settle also waits for the result of a task the thread delegated to reach it.
   defp settle_blocker(state, at, mode) do
     runs = StreamState.list(state, "run")
 
@@ -6535,10 +6550,19 @@ defmodule HalC2.Orchestration do
       Enum.any?(runs, &(&1["status"] == "queued" and not unattended_run?(state, &1))) ->
         :queued
 
+      mode == :automatic and Enum.any?(StreamState.list(state, "subagent"), &owed_result?/1) ->
+        :owed
+
       true ->
         nil
     end
   end
+
+  # Running or over, a task's delivery is `pending` until its result is on its way.
+  defp owed_result?(task),
+    do:
+      task["origin"] == "app_owned" and
+        get_in(task, ["completionDelivery", "state"]) == "pending"
 
   # `HalC2.Orchestration.Settlement.queued_turn_start?/2` on the stream, so a manual
   # settle and the sweep judge the newest message alike. A message imported from an
@@ -6551,10 +6575,12 @@ defmodule HalC2.Orchestration do
       |> Enum.max_by(&(JS.epoch_ms(&1["updatedAt"]) || 0), fn -> nil end)
 
     run = HalC2.Projection.Shell.latest_run(runs) || %{}
+    thread = List.first(StreamState.list(state, "thread")) || %{}
 
     newest != nil and
       HalC2.Orchestration.Settlement.queued_turn_start?(
         %{
+          "creationSource" => thread["creationSource"],
           "latestUserMessageAt" => newest["updatedAt"],
           "status" => run["status"],
           "latestRunId" => run["id"],

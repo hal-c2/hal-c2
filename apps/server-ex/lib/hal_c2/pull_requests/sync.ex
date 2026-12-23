@@ -56,6 +56,20 @@ defmodule HalC2.PullRequests.Sync do
     do: GenServer.cast(__MODULE__, {:request, HalC2.PullRequests.sync_key(ref) || ref})
 
   @doc """
+  Reads again every pull request thread or sidebar row `row` links and shows, less the
+  merged ones, which change no further. Answers how many links it shows.
+  """
+  def request_links(row) do
+    links = Links.visible(Links.of(row))
+
+    for link <- links, link["snapshot"]["state"] != "merged" do
+      link |> Links.normalize() |> Map.take(~w(host repository number)) |> request()
+    end
+
+    length(links)
+  end
+
+  @doc """
   What a read of the host saw of pull requests (`%{"repository", "number", "state"}`,
   with `"host"` when known): a link whose snapshot says otherwise is synced now rather
   than at its next sweep.

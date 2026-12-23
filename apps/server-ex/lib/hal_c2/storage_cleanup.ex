@@ -793,9 +793,9 @@ defmodule HalC2.StorageCleanup do
   end
 
   # When `thread` counts as settled, in ms, or nil: its own settlement, else, for a
-  # subagent, whose own thread never settles, that of the nearest ancestor that did,
-  # reached through subagents that are all idle (upstream #30026). A thread pinned or
-  # kept active stops the climb.
+  # subagent, whose thread settles after its parent's (`HalC2.Orchestration.Settlement`),
+  # that of the nearest ancestor that did, reached through subagents that are all idle
+  # (upstream #30026). A thread pinned or kept active stops the climb.
   defp settled_at(thread, seen \\ []) do
     line = thread["lineage"] || %{}
     parent = line["parentThreadId"]

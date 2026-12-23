@@ -21,7 +21,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     UserFacingErrors
   }
 
-  alias HalC2.PullRequests.Opened
+  alias HalC2.PullRequests.{Opened, ShellMerge}
   alias HalC2.StreamState
 
   @flush_ms 50
@@ -365,7 +365,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc """
   Finishes an item with `status`, applying `fun` to its turn item (and message). A
   command that printed the pull request it created links it to the thread
-  (`HalC2.PullRequests.Opened`). Plugins that hear turns hear the item with `heard`
+  (`HalC2.PullRequests.Opened`), and one that may have merged one has it read again
+  (`HalC2.PullRequests.ShellMerge`). Plugins that hear turns hear the item with `heard`
   over it: what the thread does not keep of the call, such as a web call's result.
   They hear it the first time it ends only, not again when it is finished again.
   """
@@ -378,7 +379,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observing = HalC2.Plugins.observing?()
 
-    {opened, current} =
+    {opened, input, current} =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
         done = %{"status" => status, "completedAt" => at, "updatedAt" => at}
         {before, ended} = ending(stream, item_id, fun, done)
@@ -407,10 +408,12 @@ defmodule HalC2.Orchestration.TurnWriter do
             else: []
 
         current = observing && heard_end(before, ended, heard)
-        {Enum.filter(changes, &is_tuple/1), {opened, current}}
+        input = if item[:kind] == :command and ended != nil, do: ended["input"]
+        {Enum.filter(changes, &is_tuple/1), {opened, input, current}}
       end)
 
     if opened != [], do: Opened.link(state.thread_id, opened)
+    ShellMerge.ended(state.thread_id, input)
     if item[:kind] == :command, do: CommandTail.delete(state.thread_id, item_id)
     if current, do: observed_item_event(state, status, current)
     state
@@ -427,7 +430,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     done = %{"status" => status, "completedAt" => at}
     observing = HalC2.Plugins.observing?()
 
-    current =
+    {input, current} =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
         {before, ended} = ending(stream, item_id, fun, Map.put(done, "updatedAt", at))
 
@@ -442,8 +445,12 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         project = (StreamState.get(stream, "thread")[state.thread_id] || %{})["projectId"]
         heard = observing && heard_end(before, ended, %{})
-        {Enum.filter(changes, &is_tuple/1), heard && {heard, provider, project}}
+        input = if ended["type"] == "command_execution", do: ended["input"]
+
+        {Enum.filter(changes, &is_tuple/1), {input, heard && {heard, provider, project}}}
       end)
+
+    ShellMerge.ended(state.thread_id, input)
 
     with {item, provider, project} <- current,
          do: observed_item_event(state, status, item, provider, project)

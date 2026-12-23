@@ -5688,8 +5688,11 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # One a scenario only recorded (`threads/settle.feature`), or the fake Codex's own.
   step "the subagent finishes", context do
-    finish_subagent(context)
+    if context[:recorded_subagent],
+      do: HalC2.Steps.Threads.finish_recorded_subagent(context),
+      else: finish_subagent(context)
   end
 
   step "the parent thread starts a turn with the subagent's result", context do
