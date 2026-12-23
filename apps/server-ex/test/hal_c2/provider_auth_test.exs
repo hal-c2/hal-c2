@@ -1,6 +1,8 @@
 defmodule HalC2.ProviderAuthTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.Wait
+
   @moduletag :tmp_dir
   @fake_acp Path.expand("../support/fake_acp.py", __DIR__)
 
@@ -39,7 +41,7 @@ defmodule HalC2.ProviderAuthTest do
     )
 
     {:ok, _} = HalC2.ProviderAuth.subscribe("opencode", self())
-    assert_receive {:hal_c2_provider_auth, "opencode", %{"methods" => methods}}, 5_000
+    assert_receive {:hal_c2_provider_auth, "opencode", %{"methods" => methods}}, Wait.ms()
 
     assert [%{"id" => "browser", "type" => "agent"}, %{"id" => "cli", "type" => "terminal"}] =
              methods
@@ -77,7 +79,7 @@ defmodule HalC2.ProviderAuthTest do
   # A change announced by a read the setup started can arrive before this probe's; the
   # probe has finished once the agent offers its sign-in methods.
   defp await_probed do
-    assert_receive {:hal_c2_providers_changed, _}, 5_000
+    assert_receive {:hal_c2_providers_changed, _}, Wait.ms()
     entry = HalC2.Acp.entry("opencode")
     if entry["setup"]["canAuthenticate"], do: entry, else: await_probed()
   end
@@ -157,7 +159,7 @@ defmodule HalC2.ProviderAuthTest do
     defp cursor_declines(auth_file, reason) do
       File.write!(auth_file <> ".decline", reason)
       {:ok, _} = HalC2.ProviderAuth.subscribe("cursor", self())
-      assert_receive {:hal_c2_provider_auth, "cursor", %{"methods" => _}}, 5_000
+      assert_receive {:hal_c2_provider_auth, "cursor", %{"methods" => _}}, Wait.ms()
 
       {:ok, %{"flowId" => flow}} =
         HalC2.ProviderAuth.start(%{"instanceId" => "cursor", "methodId" => "browser"})
@@ -182,7 +184,7 @@ defmodule HalC2.ProviderAuthTest do
         {:hal_c2_provider_auth, _, %{"phase" => "failed"} = state} -> state
         {:hal_c2_provider_auth, _, _} -> await_failed()
       after
-        10_000 -> flunk("no failed state")
+        Wait.ms() -> flunk("no failed state")
       end
     end
 
@@ -225,7 +227,7 @@ defmodule HalC2.ProviderAuthTest do
       {:hal_c2_provider_auth, _, _} ->
         await_phase(phase)
     after
-      10_000 -> flunk("no #{phase} state")
+      Wait.ms() -> flunk("no #{phase} state")
     end
   end
 
@@ -237,7 +239,7 @@ defmodule HalC2.ProviderAuthTest do
       {:hal_c2_provider_auth, _, _} ->
         await_output(text)
     after
-      10_000 -> flunk("no terminal output #{inspect(text)}")
+      Wait.ms() -> flunk("no terminal output #{inspect(text)}")
     end
   end
 end
