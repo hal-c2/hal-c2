@@ -187,6 +187,21 @@ defmodule HalC2.PullRequests.ForgejoConversationTest do
     refute Enum.any?(FakeHttp.requests(log), &(&1["path"] =~ "/reviews/6/comments"))
   end
 
+  # A review's line comments are all made the moment it is submitted.
+  test "what was said in the same second keeps the host's order", %{keys: keys} do
+    lines = for id <- [999, 1000], do: comment(id, "Line", 5, %{"path" => "a.ex"})
+
+    {ctx, _} =
+      serve(keys, %{
+        "#{@repo}/pulls/7/reviews" =>
+          {200, [review(3, "COMMENT", "", 5, %{"comments_count" => 2})]},
+        "#{@repo}/pulls/7/reviews/3/comments" => {200, lines}
+      })
+
+    assert {:ok, %{"comments" => [%{"id" => "999"}, %{"id" => "1000"}]}} =
+             Forgejo.conversation(ctx)
+  end
+
   test "line comments that cannot be read are an error, not a shorter conversation",
        %{keys: keys} do
     {ctx, _} =
@@ -340,6 +355,8 @@ defmodule HalC2.PullRequests.ForgejoConversationTest do
           {"review:1", "heart", "Forgejo did not return a comment ID for this review."},
           {"review:1/../2", "heart", "Invalid Forgejo review ID."},
           {"20/../../7", "heart", "Invalid Forgejo comment ID."},
+          {"review:1\n", "heart", "Invalid Forgejo review ID."},
+          {"20\n", "heart", "Invalid Forgejo comment ID."},
           {"20", "shrug", "Forgejo has no such reaction."}
         ] do
       assert {:error, {:failed, ^detail}} = Forgejo.react(ctx, subject, content, true)

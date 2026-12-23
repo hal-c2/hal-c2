@@ -993,7 +993,7 @@ defmodule HalC2.PullRequests.Forgejo do
         (Enum.map(comments, &{&1["id"], entry("issue-comment", &1, opened)}) ++
            Enum.map(worded, &{review_comment_id(&1), review_entry(&1, opened)}) ++
            Enum.map(lines, &{&1["id"], entry("review-comment", &1, opened)}))
-        |> Enum.sort_by(fn {_, entry} -> {entry["createdAt"], entry["id"]} end)
+        |> Enum.sort_by(fn {_, entry} -> entry["createdAt"] end)
 
       shown = said |> Enum.take(@conversation) |> with_reactions(ctx.cwd, target, base, viewer)
       by_id = Map.new(shown, &{&1["id"], &1})
@@ -1202,7 +1202,7 @@ defmodule HalC2.PullRequests.Forgejo do
   defp reacted_to(ctx, nil), do: {:ok, ctx.number}
 
   defp reacted_to(ctx, "review:" <> id) do
-    with true <- id =~ ~r/^[1-9]\d*$/ || {:error, {:failed, "Invalid Forgejo review ID."}},
+    with true <- id =~ ~r/\A[1-9]\d*\z/ || {:error, {:failed, "Invalid Forgejo review ID."}},
          {:ok, review} <-
            get(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}/reviews/#{id}") do
       case is_map(review) && review_comment_id(review) do
@@ -1216,7 +1216,7 @@ defmodule HalC2.PullRequests.Forgejo do
   end
 
   defp reacted_to(_ctx, id) do
-    if id =~ ~r/^[1-9]\d*$/,
+    if id =~ ~r/\A[1-9]\d*\z/,
       do: {:ok, "comments/#{id}"},
       else: {:error, {:failed, "Invalid Forgejo comment ID."}}
   end
