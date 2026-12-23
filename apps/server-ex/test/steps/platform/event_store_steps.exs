@@ -795,6 +795,74 @@ defmodule HalC2.Steps.Platform.EventStore do
     context
   end
 
+  step "the stored change that sent a message search finds has another shape than a change",
+       context do
+    context =
+      context
+      |> World.add_message("main", "user", "the lost walrus", nil, %{"id" => "msg-lost"})
+      |> World.add_message("main", "user", "the kept walrus", nil, %{"id" => "msg-kept"})
+
+    # Index casts land before this call returns.
+    Store.path()
+    assert indexed(context, "walrus") == ["msg-kept", "msg-lost"]
+
+    [%{seq: seq, patch: patch}] =
+      for %{kind: "message", entity: "msg-lost"} = event <-
+            log(context, World.thread_id(context, "main")),
+          do: event
+
+    Map.put(context, :lost, %{seq: seq, patch: JSON.encode!(patch)})
+  end
+
+  step "the MC starts on the damaged change", context do
+    key = key(World.thread_id(context, "main"))
+
+    damage = fn ->
+      sql!(context, """
+      UPDATE events SET patch = '{"s":"text"}' WHERE seq = #{context.lost.seq};
+      DELETE FROM hot_snapshots WHERE stream = #{key};
+      """)
+    end
+
+    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, damage) end)
+    Map.merge(context, %{mc: mc, clients: %{}, log: log})
+  end
+
+  step "the thread opens without that message and search does not find it", context do
+    assert ["msg-kept"] = context |> thread_state() |> StreamState.get("message") |> Map.keys()
+    assert {[], context} = searched(context, "lost walrus")
+    assert {[_], context} = searched(context, "kept walrus")
+    assert indexed(context, "walrus") == ["msg-kept"]
+
+    # The log names the change, once.
+    assert [_] = Regex.scan(~r/unreadable patch at seq #{context.lost.seq} /, context.log)
+    context
+  end
+
+  step "the change is restored while the MC is stopped", context do
+    context = stopped(context)
+
+    sql!(
+      context,
+      "UPDATE events SET patch = '#{context.lost.patch}' WHERE seq = #{context.lost.seq}"
+    )
+
+    context
+  end
+
+  step "the MC starts with the message in its thread and search finds it", context do
+    assert {:ok, report} = context.doctor
+    assert report =~ "Checked the projections: 1 problem"
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+
+    assert %{"msg-lost" => %{"text" => "the lost walrus"}, "msg-kept" => _} =
+             context |> thread_state() |> StreamState.get("message")
+
+    assert {[id], context} = searched(context, "lost walrus")
+    assert id == World.thread_id(context, "main")
+    context
+  end
+
   # --- sidebar rows ---------------------------------------------------------------------
 
   step "a thread's title changes", context do
@@ -1752,6 +1820,19 @@ defmodule HalC2.Steps.Platform.EventStore do
   defp commit(context, changes) do
     {:ok, seq} = Streams.commit(World.thread_id(context, "main"), :thread, changes)
     seq
+  end
+
+  # The messages the index has for a word, and the threads a client's search finds.
+  defp indexed(context, word),
+    do:
+      context.mc.store
+      |> Store.search_messages("%#{word}%", 10)
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.sort()
+
+  defp searched(context, query) do
+    {result, context} = World.call!(context, "orchestration.searchThreads", %{"query" => query})
+    {Enum.map(result["matches"], & &1["threadId"]), context}
   end
 
   defp thread_state(context),
