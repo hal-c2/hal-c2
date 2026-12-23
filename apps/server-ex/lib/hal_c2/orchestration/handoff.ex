@@ -584,16 +584,25 @@ defmodule HalC2.Orchestration.Handoff do
 
   # The first run after a restart, or the end of a session whose process had died, ended
   # background work the thread's last turn left running hears which (the thread's
-  # `restartNote`, from `HalC2.Orchestration.Recovery`, which the run consumes). The
-  # restart's own continuation says so in its message, so its run consumes the note
-  # without repeating it; one never sent leaves the note to the user's next turn.
+  # `restartNote`, from `HalC2.Orchestration.Recovery`). The thread keeps the note, under
+  # the run that carries it (`restartNoteRunId`), until the provider confirms that run
+  # (`HalC2.Orchestration.TurnWriter.confirmed/2`): one that never reached it leaves the
+  # note to the next. The restart's own continuation says so in its message, so its run
+  # takes the note without repeating it; one never sent leaves it to the user's next turn.
   defp restart_note(state, ids) do
     case state |> StreamState.get("thread") |> Map.values() |> List.first() do
       %{"restartNote" => note} = thread when is_binary(note) ->
         said = if not continuation?(ids[:message]), do: note
 
         {said,
-         [Orchestration.upsert(state, "thread", thread["id"], &Map.delete(&1, "restartNote"))]}
+         [
+           Orchestration.upsert(
+             state,
+             "thread",
+             thread["id"],
+             &Map.put(&1, "restartNoteRunId", ids.run)
+           )
+         ]}
 
       _ ->
         {nil, []}
