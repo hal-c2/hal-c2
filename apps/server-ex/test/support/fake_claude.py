@@ -30,7 +30,8 @@
 # the test reaches that boundary (the gate file "tool-boundary" in FAKE_CLAUDE_GATE):
 # Claude then takes it into the turn and answers "folded: TEXT", the turn going on.
 # Each turn's message text is appended to
-# $FAKE_CLAUDE_LOG when it is set.
+# $FAKE_CLAUDE_LOG when it is set. "start a server: COMMAND" and "listen on port N
+# yourself" are fake_servers.py's.
 import json, os, re, subprocess, sys, threading, time, uuid
 
 # With FAKE_CLAUDE_TRACE set, the argv and every message read are appended to it as JSON lines.
@@ -580,6 +581,10 @@ for line in sys.stdin:
     record("user", text)
     # What the fake does is the user's message, not the history handed over before it.
     full, text = text, text.rsplit("</conversation_history>\n\n", 1)[-1]
+    if "start a server: " in text or "listen on port " in text:
+        sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+        import fake_servers  # only here: a sandboxed test has this file alone
+        fake_servers.run(text)
     # Claude runs a command only from the last block of a message in blocks: a command
     # in an earlier block, or ahead of an image, is words. The fake's other triggers
     # read the whole message.

@@ -595,6 +595,14 @@ defmodule HalC2.Steps.Parity.Fixtures do
         {%{"environmentId" => HalC2.Environment.id(), "threadId" => f.thread, "port" => 5173},
          context}
 
+      # A port nothing holds: the parity check stops no one's server.
+      "preview.stopLocalServer" ->
+        {:ok, listen} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+        {:ok, port} = :inet.port(listen)
+        :ok = :gen_tcp.close(listen)
+
+        {%{"threadId" => f.thread, "port" => port, "pid" => 1, "processStart" => "0"}, context}
+
       "preview.navigate" ->
         preview_tab(context, %{"url" => "http://127.0.0.1:2/"})
 

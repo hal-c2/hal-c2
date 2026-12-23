@@ -251,6 +251,8 @@ import {
   PreviewForwardError,
   PreviewForwardInput,
   PreviewForwardResult,
+  PreviewStopLocalServerError,
+  PreviewStopLocalServerInput,
   PreviewListInput,
   PreviewListResult,
   PreviewNavigateInput,
@@ -573,6 +575,7 @@ export const WS_METHODS = {
   previewClose: "preview.close",
   previewList: "preview.list",
   previewForward: "preview.forward",
+  previewStopLocalServer: "preview.stopLocalServer",
   previewReportStatus: "preview.reportStatus",
   previewAutomationConnect: "previewAutomation.connect",
   previewAutomationRespond: "previewAutomation.respond",
@@ -1814,6 +1817,11 @@ const WsPreviewForwardRpc = Rpc.make(WS_METHODS.previewForward, {
   error: Schema.Union([PreviewForwardError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, {
+  payload: PreviewStopLocalServerInput,
+  error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
+});
+
 const WsPreviewReportStatusRpc = Rpc.make(WS_METHODS.previewReportStatus, {
   payload: PreviewReportStatusInput,
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
@@ -2891,6 +2899,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewCloseRpc,
   WsPreviewListRpc,
   WsPreviewForwardRpc,
+  WsPreviewStopLocalServerRpc,
   WsPreviewReportStatusRpc,
   WsPreviewAutomationConnectRpc,
   WsPreviewAutomationRespondRpc,

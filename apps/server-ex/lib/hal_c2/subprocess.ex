@@ -103,6 +103,7 @@ defmodule HalC2.Subprocess do
     # Before the agent sandbox wraps the program, which shows it what is on its PATH. A
     # remote sandbox takes no `:env`.
     opts = if is_list(cmd) && !opts[:sandbox], do: finding_cli(cmd, opts, cli), else: opts
+    opts = if is_binary(durable) && !opts[:sandbox], do: started_for(durable, opts), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
@@ -111,6 +112,13 @@ defmodule HalC2.Subprocess do
 
   defp finding_cli(cmd, opts, cli),
     do: Keyword.put(opts, :env, HalC2.ProviderCli.env(cmd, Enum.to_list(opts[:env] || []), cli))
+
+  # What the program starts names the thread by this, whatever the provider and however it
+  # is started (`HalC2.LocalServers.Owner`).
+  defp started_for(thread_id, opts) do
+    entry = HalC2.LocalServers.Owner.env(thread_id)
+    Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
+  end
 
   # A review that closed after its program's listener opened, before the program ran:
   # its close deletes the binding before `kill_thread/2` lists the thread's programs, so
@@ -182,6 +190,13 @@ defmodule HalC2.Subprocess do
   @doc "The programs this MC owns for `thread_id`, as `%{pid, scope}`."
   def programs(thread_id) do
     for {_owner, program} <- Registry.lookup(@threads, thread_id), do: program
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc "Every program this MC owns, as `{thread id or :program, %{pid, scope}}`."
+  def programs do
+    Registry.select(@threads, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
   rescue
     ArgumentError -> []
   end

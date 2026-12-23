@@ -866,6 +866,17 @@ defmodule HalC2.Subprocess.Durable do
         do: scope
   end
 
+  @doc """
+  The programs on record, as `%{thread, pid, started, group, scope}`. One runs while its
+  pid still has that start (`HalC2.Subprocess.Orphans.started/1`).
+  """
+  def programs do
+    for dir <- dirs(),
+        %{"thread" => thread, "pid" => pid, "started" => started} = meta <- [meta(dir)] do
+      %{thread: thread, pid: pid, started: started, group: meta["group"], scope: meta["scope"]}
+    end
+  end
+
   @doc "The systemd scope unit name recorded in `dir`'s meta, or `nil`."
   def scope(dir) do
     case meta(dir) do
