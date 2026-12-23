@@ -60,7 +60,8 @@ defmodule HalC2.LocalServers.Stop do
 
   # The processes to stop with when each started, or why none is. The starts are read
   # before all the rest: a process that still has its start when it is signalled is the one
-  # that held the port, whose owner was read and which was none of the protected.
+  # that held the port, whose owner was read and which was none of the protected. The port
+  # is read again after them, since an id may have gone to another process in between.
   defp look(thread, port, pid, started) do
     starts = starts(LocalServers.holders(port))
     holders = LocalServers.holders(port)
@@ -71,6 +72,8 @@ defmodule HalC2.LocalServers.Stop do
       holders == [] -> {:error, :not_listening}
       Enum.any?(holders, &protected?(&1, facts)) -> {:error, :protected}
       pid not in holders or starts[pid] != started -> {:error, :changed}
+      # One that took the port since the starts were read: nothing is known of it.
+      not Enum.all?(holders, &is_map_key(starts, &1)) -> {:error, :changed}
       not Enum.all?(holders, &owned?(owners[&1], thread)) -> {:error, :not_owned}
       true -> {:ok, targets(holders, thread, starts, owners, facts)}
     end

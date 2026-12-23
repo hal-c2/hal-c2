@@ -208,6 +208,17 @@ defmodule HalC2.LocalServersTest do
     assert FakeServer.received(server) == []
   end
 
+  test "a stop is refused as changed when another process joins the port meanwhile" do
+    FakeHost.start()
+    process = FakeHost.process({:server, "t1", nil}, ports: [5173])
+    named = seen(FakeHost.add(process))
+    # Just before the port is read the second time.
+    FakeHost.later(4, &FakeHost.put(&1, 9_000, process))
+
+    assert refused(Stop.request(named)) == "changed"
+    assert FakeHost.now().signals == []
+  end
+
   test "a stop is refused for the MC, what started it, an agent and a terminal's shell" do
     FakeHost.start()
     agent = FakeHost.add(FakeHost.process({:agent, "t1"}))

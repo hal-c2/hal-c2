@@ -363,7 +363,9 @@ export class PreviewStopLocalServerError extends Schema.TaggedError<PreviewStopL
      * `not_listening`: nothing holds the port any more; `changed`: another
      * process does; `protected`: HAL-C2, an agent or a terminal's shell does;
      * `not_owned`: the thread did not start it; `unsupported`: this MC's system
-     * cannot tell who started a server. All of them stopped nothing.
+     * cannot tell who started a server; `invalid`: a field is missing. These
+     * stopped nothing. `still_running`: the server was told to end, and some of
+     * it may have, but a process of it runs on.
      */
     reason: Schema.Literals([
       "invalid",
