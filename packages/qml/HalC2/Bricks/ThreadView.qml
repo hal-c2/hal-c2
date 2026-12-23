@@ -266,7 +266,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
         visible: live > 0 && !view.draft
-        height: visible ? 32 : 0
+        height: visible ? Theme.control.lg : 0
         color: Theme.palette.color("surface", "#141417")
 
         RowLayout {
@@ -289,11 +289,11 @@ Item {
                 font.pixelSize: Theme.type.meta.size
                 elide: Text.ElideRight
             }
-            Button {
+            ShellButton {
                 objectName: "agentsBannerView"
                 visible: !agentsBanner.agentsShown
                 text: qsTr("View")
-                flat: true
+                subtle: true
                 Accessible.name: qsTr("View agents")
                 onClicked: Shell.dispatch("rightPanel.add", {
                         kind: "agents"
