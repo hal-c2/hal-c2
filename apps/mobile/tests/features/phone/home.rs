@@ -150,7 +150,7 @@ fn put_state(world: &mut World, state: &str) -> Outcome {
     });
     // A queued thread counts as working, so the list folds it away with them.
     if matches!(
-        state,
+        state.as_str(),
         "has a turn running" | "has a queued turn waiting to start"
     ) {
         unfold_working(world, "Fix cart")?;
