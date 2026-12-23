@@ -5,6 +5,7 @@ import type {
   TimestampFormat,
 } from "@hal-c2/contracts";
 
+import { splitCitations, type CitedPlace } from "../citation.ts";
 import type {
   TuiMessageIntent,
   TuiQueuedMessage,
@@ -15,7 +16,7 @@ import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
@@ -56,6 +57,9 @@ import {
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
+  highlightLines,
+  withLinkLabels,
+  type LinkLabels,
   plainText,
   styled,
   type StyledText,
@@ -230,6 +234,8 @@ export interface TimelineItem {
    * clips them, soft-wrapped rows included.
    */
   readonly clip: { readonly from: number; readonly to: number; readonly rows: number } | null;
+  /** The reply a citation led to: the line of it the quote starts on. */
+  readonly cited?: number;
 }
 
 export interface TimelineState {
@@ -280,6 +286,10 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** What thread links read now (`linkedThread.ts`). */
+  readonly linkLabels?: LinkLabels;
+  /** The reply a citation was followed to, and where the quote is in it, if it still is. */
+  readonly cited?: { readonly messageId: string; readonly place: CitedPlace | null } | null;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The thread this one is a subagent of. */
@@ -400,6 +410,10 @@ export const timelineColumnWidth = (paneWidth: number): number =>
   Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
 
 export function buildTimelineState(input: TimelineInput): TimelineState {
+  return withLinkLabels(input.linkLabels ?? null, () => drawTimeline(input));
+}
+
+function drawTimeline(input: TimelineInput): TimelineState {
   const { detail, palette, view } = input;
   const contentWidth = Math.max(1, input.paneWidth - 4);
   const width = timelineColumnWidth(input.paneWidth);
@@ -438,6 +452,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    cited: input.cited ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -840,6 +855,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly cited: NonNullable<TimelineInput["cited"]> | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1056,8 +1072,14 @@ function pushFoldable(
     return;
   }
   const message = row.message;
-  const rawBody = message.text.trim().length > 0 ? message.text : "…";
+  // A sent message's quotes are drawn as their own lines, under the user's words.
+  const sent =
+    message.role === "user" ? splitCitations(message.text) : { words: message.text, citations: [] };
+  const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
+  const quotes = sent.citations.map((citation) =>
+    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
+  );
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1116,11 +1138,20 @@ function pushFoldable(
           byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
+          // `❝ “…”`
+          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
         ) + 4,
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const bodyLines = markdownLines(body, palette, innerWidth);
+    const bodyLines = body === "" ? [] : markdownLines(body, palette, innerWidth);
+    const quoteLines = quotes.map((quote, index) =>
+      line(
+        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
+        "citation.open",
+        { messageId: message.id, index },
+      ),
+    );
     const imageLines = images.flatMap((attachment) =>
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
@@ -1147,6 +1178,7 @@ function pushFoldable(
         [
           ...head,
           ...shown.map(textLine),
+          ...quoteLines,
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1188,13 +1220,20 @@ function pushFoldable(
       "message",
       width,
       [
-        ...replyLines(message.id, body, message.streaming, ctx),
+        ...citedReplyLines(message.id, body, message.streaming, ctx),
         ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
         ...(meta ? [replyMetaLine(message, ctx)] : []),
       ],
       { marginTop: 1, marginBottom: checkpoint ? 0 : 1 },
     ),
   );
+  if (ctx.cited?.messageId === message.id) {
+    const last = items.at(-1)!;
+    const at = last.lines.findIndex((entry) =>
+      entry.text.chunks.some((part) => part.bg === ctx.palette.selectedBg),
+    );
+    items[items.length - 1] = { ...last, cited: Math.max(0, at) };
+  }
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {
@@ -1273,6 +1312,30 @@ function replyMetaLine(
       },
     ],
   };
+}
+
+/**
+ * A reply's lines, with the quote a citation led here marked. The reply a citation led to
+ * keeps its links' written labels: they are what was quoted.
+ */
+function citedReplyLines(
+  messageId: string,
+  body: string,
+  streaming: boolean,
+  ctx: RowContext,
+): TimelineLine[] {
+  if (ctx.cited?.messageId !== messageId) return replyLines(messageId, body, streaming, ctx);
+  const lines = withLinkLabels(null, () => replyLines(messageId, body, streaming, ctx));
+  const place = ctx.cited.place;
+  const marked =
+    place &&
+    highlightLines(
+      lines.map((entry) => entry.text),
+      place.needle,
+      place.nth,
+      ctx.palette.selectedBg,
+    );
+  return marked ? lines.map((entry, i) => ({ ...entry, text: marked.lines[i]! })) : lines;
 }
 
 /**

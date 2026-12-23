@@ -509,6 +509,7 @@ export function createHost(options: HostOptions): Host {
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
     timestampFormat: () => timestampFormat,
+    environmentId: () => environmentId,
     inlineImages: (options.inlineImages ?? null) !== null,
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
@@ -1924,6 +1925,8 @@ export function createHost(options: HostOptions): Host {
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();
+      // Thread links name an environment: which one is ours changes how they read.
+      threadView.sync(store.getState(), store.getState());
       // The shortcuts the user gave project actions join the client's own chords.
       state.set("projectActionKeys", projectActionKeymap(config.keybindings ?? []));
     },

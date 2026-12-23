@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
 
-import { citationOf, formatAssistantCitationLink, renderedReply, replyParts } from "./citation.ts";
+import {
+  citationOf,
+  formatAssistantCitationLink,
+  renderedReply,
+  replyParts,
+  locateCitation,
+  splitCitations,
+} from "./citation.ts";
 
 describe("replyParts", () => {
   it("splits paragraphs and sentences, with their offsets in the reply", () => {
@@ -52,5 +59,32 @@ describe("a quote of a Markdown reply", () => {
     expect(citation.suffix).toBe("\n- second item");
     // The Markdown puts the same words elsewhere: offsets taken from it would miss.
     expect(markdown.slice(citation.start, citation.end)).not.toBe(citation.text);
+  });
+});
+
+describe("a sent message's quotes", () => {
+  const link =
+    "[Assistant quote](hal-c2-citation://v1/env/t1/m1?text=slow+query&start=0&end=10&prefix=&suffix=&comment=Why%3F)";
+
+  it("are taken out of the words, leaving a mark where one sat in a sentence", () => {
+    const { words, citations } = splitCitations(`Look at ${link} again.\n\n${link}`);
+    expect(words).toBe("Look at ❝ again.");
+    expect(citations.map((entry) => [entry.text, entry.comment])).toEqual([
+      ["slow query", "Why?"],
+      ["slow query", "Why?"],
+    ]);
+  });
+
+  it("are found in a reply only where the place is certain", () => {
+    const [citation] = splitCitations(link).citations;
+    expect(locateCitation("A slow\n  query here.", citation!)).toEqual({
+      needle: "slowquery",
+      nth: 0,
+    });
+    expect(locateCitation("A quick one.", citation!)).toBeNull();
+    expect(locateCitation("slow query, slow query", citation!)).toBeNull();
+    expect(
+      locateCitation("slow query, slow query", { ...citation!, prefix: "slow query, " } as never),
+    ).toEqual({ needle: "slowquery", nth: 1 });
   });
 });
