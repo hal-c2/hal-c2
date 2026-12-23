@@ -239,10 +239,13 @@ defmodule HalC2.PullRequests.GitLabReview do
   defp range_end(path, position, hunks) do
     at = coordinates(position)
     {old, new} = counters(at, hunks)
-    file = :crypto.hash(:sha, path) |> Base.encode16(case: :lower)
     type = %{"added" => "new", "deleted" => "old"}[position["kind"]]
-    Map.merge(at, %{line_code: "#{file}_#{old}_#{new}", type: type})
+    Map.merge(at, %{line_code: "#{file_code(path)}_#{old}_#{new}", type: type})
   end
+
+  # GitLab names the file by its SHA-1; nothing is kept safe by it.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp file_code(path), do: :crypto.hash(:sha, path) |> Base.encode16(case: :lower)
 
   defp counters(%{old_line: old, new_line: new}, _hunks), do: {old, new}
 
