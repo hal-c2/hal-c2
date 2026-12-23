@@ -221,6 +221,9 @@ which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_re
 its choices with `list_pull_request_subscriptions`. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
 
+While the checks of a pull request it is woken for still run, a thread whose agent is done stays in
+Working and does not settle by itself. Stop ends that wait, and the wakes until the thread's next run.
+
 ## GitHub stacks
 
 The Pull Requests page shows each PR's position in its GitHub stack. Open the stack badge in a
