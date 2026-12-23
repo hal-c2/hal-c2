@@ -159,6 +159,8 @@ mod CODE-REVIEW-CLAIMS is
   --- Ghost: Y may still have the review X stopped while Y was taking it (stoppedTake),
   --- until Y answers X's withdrawal of it.
   op sp : Id Id -> Item [ctor] .
+  --- Ghost: a take of the review X stopped (sp) queued it on Y.
+  op tk : Id -> Item [ctor] .
   --- X's review failed for want of a sandbox ("unboxed"); X was told of a machine
   --- that connected ({:nodeup, ...}); X's run is offering it again ("reoffer").
   ops sbf up ro : Id -> Item [ctor] .
@@ -173,6 +175,9 @@ mod CODE-REVIEW-CLAIMS is
   --- The check's switch: a trigger that comes while X's call to Y is under way is
   --- dropped, as before the third round of #2751.
   op unmarked : -> Item [ctor] .
+  --- The check's switch: a withdrawal leaves a review whose run stood down for another
+  --- machine as it is, as before #2579's stopped review that ran.
+  op unready : -> Item [ctor] .
   --- Machines that connect wake a review that failed for want of a sandbox. Only the
   --- checks of reoffer/1 turn it on: with three machines the reviews it moves between
   --- them make the other searches unbounded in practice.
@@ -825,15 +830,16 @@ mod CODE-REVIEW-CLAIMS is
   crl [offer] : { run(X, offer(Y & I)) C } => { run(X, offer(I)) C } if not answers(X, Y, C) .
 
   --- ... which Y takes before the withdrawal comes, the withdrawal stopping what the take
-  --- queued ...
+  --- queued, one whose run stood down for another machine (ready) too, or Y would queue
+  --- it again once that machine has it no more ...
   rl [take-late] :
     { lt(Y, X) mc(Y, true, true, R) gh(S) C }
     => { if takes(Y, R, S, C) and taken(X, R, S) =/= R
-         then once(ut(Y, X), pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C)))
+         then noted(Y, X, once(ut(Y, X), pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C))))
          else mc(Y, true, true, R) gh(S) C fi } .
   crl [untake] :
     { ut(Y, X) mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) C }
-    => { set(Y, rv(St, Cl, Rd, Hd, E, Ho), rv(if active(St) then failed else St fi, Cl, Rd, Hd, E, Ho),
+    => { set(Y, rv(St, Cl, Rd, Hd, E, Ho), rv(if stops(St, C) then failed else St fi, Cl, Rd, Hd, E, Ho),
            mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(Y, active(St), reply(Y, X, C))) }
     if tells(X, Y, C) .
   --- ... or after it, refusing the take when it comes. A withdrawal in hand that cannot
@@ -853,6 +859,12 @@ mod CODE-REVIEW-CLAIMS is
   --- and the two connected. One Y did not answer in time, the two still connected, is
   --- made again ({:untake_again, ...}).
   rl [missed] : { nk(Y, X) C } => { retold(Y, X, C) } .
+  op stops : Status Conf -> Bool .
+  eq stops(ready, unready C) = false .
+  eq stops(St, C) = active(St) or St == ready [owise] .
+  op noted : Id Id Conf -> Conf .
+  eq noted(Y, X, sp(Y, X) C) = once(tk(Y), sp(Y, X) C) .
+  eq noted(Y, X, C) = C [owise] .
   op retold : Id Id Conf -> Conf .
   eq retold(Y, X, ag(Y, X) C) =
        if linked(X, Y, C) and kept(Y, X, C) and plugged(X, C) then try(Y, X) C else C fi .
@@ -868,6 +880,15 @@ mod CODE-REVIEW-CLAIMS is
   eq settledTake({ C }) = true [owise] .
   op lateTake : Sys -> Bool .
   eq lateTake(Q) = not settledTake(Q) .
+  --- A machine has the stopped review it took queued or running after it answered the
+  --- withdrawal: a review the user stopped runs.
+  op resumed : Sys -> Bool .
+  ceq resumed({ tk(Y) mc(Y, P, N, rv(St, Cl, Rd, Hd, E, Ho)) C }) = true
+    if active(St) /\ not mayHave(Y, C) .
+  eq resumed({ C }) = false [owise] .
+  op mayHave : Id Conf -> Bool .
+  eq mayHave(Y, sp(Y, X) C) = true .
+  eq mayHave(Y, C) = false [owise] .
   --- A stopped review's run goes, and the locks it held with it.
   op halt : Id Bool Conf -> Conf .
   eq halt(Y, true, run(Y, Ph) C) = C .
@@ -1161,9 +1182,11 @@ mod CODE-REVIEW-CLAIMS is
     { mc(X, false, N, R) poll(X, Pl) C }
     => { returned(X, reload(R, reoffered(X, C)), poll(X, armed) C) } .
   --- cut_short/2: ... but where a claimed run's agent works no more (the MC took it
-  --- along, or its turn ended with no plugin to hear why), the review is queued again,
-  --- its claim given back, and the first look starts it (#3618). One found gone only at
-  --- a later look is queued again there, as by a restart just before that look.
+  --- along), the review is queued again, its claim given back, and the first look starts
+  --- it (#3618). One found gone only at a later look is queued again there, as by a
+  --- restart just before that look. One whose turn ended by itself with no plugin to
+  --- hear it (#3756) settles as if heard: the rule above, then its agent's failure or
+  --- usage limit.
   crl [restart] :
     { mc(X, false, N, rv(running, true, Rd, Hd, E, Ho)) poll(X, Pl) C }
     => { returned(X, queued(rv(running, true, Rd, Hd, E, Ho)), poll(X, armed) giveBack(X, Rd, C)) }
@@ -1375,6 +1398,9 @@ mod CODE-REVIEW-CLAIMS is
   --- failed call was under way did not have a tell b again.
   op dropped : Sys -> Sys .
   eq dropped({ C }) = { unmarked C } .
+  --- The same, as before a withdrawal stopped a review whose run stood down.
+  op passed : Sys -> Sys .
+  eq passed({ C }) = { unready C } .
   --- The same, as before #2725: a kept the withdrawal in hand only, and lost it with
   --- its plugin or its connection to b.
   op forgot : Sys -> Sys .
@@ -1553,6 +1579,7 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(ut(X, Y), Pm) = ut(X @ Pm, Y @ Pm) .
   eq renamedItem(wd(X, Y), Pm) = wd(X @ Pm, Y @ Pm) .
   eq renamedItem(sp(X, Y), Pm) = sp(X @ Pm, Y @ Pm) .
+  eq renamedItem(tk(X), Pm) = tk(X @ Pm) .
   eq renamedItem(try(X, Y), Pm) = try(X @ Pm, Y @ Pm) .
   eq renamedItem(nk(X, Y), Pm) = nk(X @ Pm, Y @ Pm) .
   eq renamedItem(ag(X, Y), Pm) = ag(X @ Pm, Y @ Pm) .
@@ -1578,6 +1605,7 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(later, Pm) = later .
   eq renamedItem(unhanded, Pm) = unhanded .
   eq renamedItem(unmarked, Pm) = unmarked .
+  eq renamedItem(unready, Pm) = unready .
   eq renamedItem(rejoins, Pm) = rejoins .
   eq renamedItem(sym, Pm) = sym .
   eq renamedItem(pushes(F), Pm) = pushes(F) .

@@ -94,7 +94,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #29571: a staged deletion git paired into a rename with a staged copy was lost from
   # the uncommitted review, which showed only a new file.
-  @backlog @mc
+  @mc
   Scenario: A staged deletion that git pairs with a staged copy stays in the uncommitted review
     Given the user unstaged "src/old.ts" with it still on disk and staged a near copy "src/new.ts"
     When the user reviews the uncommitted changes
@@ -102,7 +102,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #23421: expanding a diff dropped the UTF-8 byte-order mark from both sides, so a change
   # that only added or removed it vanished.
-  @backlog @mc
+  @mc
   Scenario Outline: A change to a file's byte-order mark is kept in the diff's contents
     Given "notes.txt" <change> its UTF-8 byte-order mark and nothing else
     When the user expands "notes.txt" in the working tree diff
@@ -154,7 +154,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #29579: under diff.suppressBlankEmpty git writes a blank context line as an empty line,
   # which the clients' parser dropped, shifting every later line number in the hunk.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A repository set to write blank context lines empty still shows them in the review
     Given the user set git to suppress blank context lines in "shop"
     And "src/cart.ts" changed a line that follows a blank line
@@ -162,7 +162,7 @@ Feature: Reviewing working tree and branch changes
     Then the blank line is shown as context and the changed line keeps its line number
 
   # Upstream #29852: under diff.submodule=log or diff a moved submodule had no entry in the review.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: The review shows a moved submodule when git is set to log submodule changes
     Given the user set git to show submodule changes as a log of their commits in "shop"
     And the submodule "vendor/ui" now points at another commit
@@ -478,7 +478,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #29693: in a diff loaded file by file, an untracked nested repository with commits
   # never loaded, and Retry failed every time.
-  @backlog @mc @desktop @priority-low
+  @mc @desktop @backlog-desktop @priority-low
   Scenario: A nested repository in a diff loaded file by file loads its entry
     Given the changes are too large for the diff to carry every file's patch
     And "vendor/lib" is an untracked nested git repository with commits
@@ -807,14 +807,14 @@ Feature: Reviewing working tree and branch changes
     Then the diff fails with a rate limit error instead of showing an empty file change
 
   # Upstream #36302: review omits oversized untracked files before reading them.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Review omits oversized untracked files before reading them
     Given a checkout has tracked edits and both small and oversized untracked files
     When the user reviews changes
     Then the ordinary changes appear with an omission notice for the oversized file
 
   # Upstream #33310: diff file tree shows added and deleted files before their patches load.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: The file list shows change types before individual patches arrive
     Given changes include an untracked file and a deleted file
     When the user opens Changes before either patch loads
@@ -854,7 +854,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #28632: an untracked nested git repository with no commits (e.g. "git init scaffold")
   # caused review diff generation and Changes totals to fail with exit 128.
-  @backlog @mc
+  @mc
   Scenario: An untracked nested repository with no commits does not break the review diff
     Given the project contains ordinary tracked edits alongside an untracked nested repository with no commits yet
     When the user opens the review diff or checks the Changes totals
@@ -862,7 +862,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #36774: expanding unchanged diff lines beside a Git ident keyword ($Id$) failed
   # because the working tree contained the smudged "$Id: <hash> $" while Git's diff used "$Id$".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Expanding unchanged diff lines succeeds beside Git ident keywords
     Given a tracked file has the Git "ident" attribute and an expanded "$Id: ... $" keyword in the working tree
     When the user expands unchanged lines beside that keyword in the review diff

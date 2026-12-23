@@ -1,8 +1,8 @@
 defmodule HalC2.Workspace do
   @moduledoc """
-  A project's files for clients (`projects.searchEntries`, `listEntries`, `readFile`,
-  `searchContents`, `writeFile`): the composer's @-mentions, the file tree and
-  viewer, and search.
+  A project's files for clients (`projects.searchEntries`, `listEntries`,
+  `listIgnoredFiles`, `readFile`, `searchContents`, `writeFile`): the composer's
+  @-mentions, the file tree and viewer, and search.
 
   Entries come from git where the root is in a repository (tracked and untracked files
   that are not ignored), else from a bounded walk, as for a root the repository around it
@@ -37,6 +37,7 @@ defmodule HalC2.Workspace do
 
   @table __MODULE__
   @max_entries 25_000
+  @max_ignored 200
   @ttl_ms 10_000
   # How long a list is good for when none newer can be had, how long a caller that has it
   # waits for one, and how long listing a root may take.
@@ -278,6 +279,72 @@ defmodule HalC2.Workspace do
           list_directory(root, directory)
       end
     end
+  end
+
+  @doc """
+  `projects.listIgnoredFiles`: the checkout's gitignored files, which a clone of it on
+  another machine lacks (`.env`), in path order. A folder that is ignored itself
+  (`node_modules`) is left out whole, as are links. `query` keeps the paths that
+  contain it, in any capitals, before the list is cut at #{@max_ignored} (`truncated`), so
+  a search reaches every file. A folder outside git has none.
+  """
+  def list_ignored_files(%{"cwd" => cwd} = input) do
+    tag = "ProjectListEntriesError"
+
+    # Not `ls-files --directory`: it folds a folder of only ignored files into one entry.
+    args =
+      ~w(-c core.fsmonitor=false status --porcelain=v1 -z --ignored=matching
+         --untracked-files=normal --no-renames --ignore-submodules=all -- .)
+
+    with {:ok, root} <- root(cwd, tag),
+         {:ok, prefix} <- HalC2.Git.run(root, ~w(rev-parse --show-prefix), timeout: 10_000),
+         {:ok, git} <- HalC2.Git.run(root, args, timeout: 10_000, max_bytes: 4_000_000) do
+      query = input["query"] |> to_string() |> String.trim() |> String.downcase()
+      protected? = mc_protected_check()
+
+      files =
+        git
+        |> ignored_paths(String.replace_suffix(prefix.out, "\n", ""))
+        |> Enum.filter(&String.contains?(String.downcase(&1), query))
+        |> Enum.sort()
+        |> Stream.flat_map(fn path ->
+          full = Path.join(root, path)
+
+          case File.lstat(full) do
+            {:ok, %File.Stat{type: :regular, size: size}} ->
+              if protected?.(full), do: [], else: [%{"path" => path, "byteLength" => size}]
+
+            _ ->
+              []
+          end
+        end)
+        |> Enum.take(@max_ignored + 1)
+
+      {:ok,
+       %{
+         "files" => Enum.take(files, @max_ignored),
+         "truncated" => git.truncated or length(files) > @max_ignored
+       }}
+    else
+      {:error, %{}} = refused -> refused
+      {:error, reason} -> entries_error(tag, cwd, "directory_list_failed", reason)
+    end
+  end
+
+  # Not a repository, or one git will not read: no ignored files to speak of.
+  defp ignored_paths(%{status: status, truncated: false}, _prefix) when status != 0, do: []
+
+  # The paths below `prefix`, the root's place in its repository: git names them from the top.
+  defp ignored_paths(%{out: out, truncated: truncated}, prefix) do
+    entries = String.split(out, <<0>>)
+    # Output cut at its limit ends inside a path.
+    entries = if truncated, do: Enum.drop(entries, -1), else: entries
+
+    for "!! " <> path <- entries,
+        String.valid?(path) and String.starts_with?(path, prefix),
+        path = binary_part(path, byte_size(prefix), byte_size(path) - byte_size(prefix)),
+        path != "" and not String.ends_with?(path, "/"),
+        do: path
   end
 
   @doc """

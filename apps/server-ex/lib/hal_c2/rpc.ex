@@ -288,6 +288,10 @@ defmodule HalC2.Rpc do
   def handle("worktreeSetup.retry", input), do: HalC2.WorktreeSetup.retry(input)
   def handle("assets.persistChatAttachments", input), do: HalC2.Attachments.persist(input)
   def handle("projects.listEntries", input), do: HalC2.Workspace.list_entries(input)
+
+  def handle("projects.listIgnoredFiles", input),
+    do: HalC2.Workspace.list_ignored_files(input)
+
   def handle("projects.readFile", input), do: HalC2.Workspace.read_file(input)
   def handle("projects.writeFile", input), do: HalC2.Workspace.write_file(input)
   def handle("projects.searchContents", input), do: HalC2.Workspace.search_contents(input)
@@ -573,7 +577,7 @@ defmodule HalC2.Rpc do
     server.reportClientActivity server.getBackgroundPolicy server.searchAcpRegistry
     server.listAcpRegistrySessions server.listAcpRegistryProviders scheduledTasks.list
     scheduledTasks.listWebhookDeliveries
-    sourceControl.lookupRepository projects.listEntries projects.readFile
+    sourceControl.lookupRepository projects.listEntries projects.listIgnoredFiles projects.readFile
     projects.searchContents projects.searchEntries filesystem.browse files.localPath
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
@@ -603,9 +607,8 @@ defmodule HalC2.Rpc do
       ~w(sourceControl.cloneRepository sourceControl.publishRepository vcs.pull vcs.switchRef
          vcs.createRef vcs.createWorktree vcs.removeWorktree vcs.init
          git.preparePullRequestThread),
-    "filesystem:read" =>
-      ~w(projects.listEntries projects.readFile projects.searchContents projects.searchEntries
-         filesystem.browse files.localPath),
+    "filesystem:read" => ~w(projects.listEntries projects.listIgnoredFiles projects.readFile
+         projects.searchContents projects.searchEntries filesystem.browse files.localPath),
     "filesystem:write" => ~w(projects.writeFile),
     "preview:operate" =>
       ~w(preview.open preview.navigate preview.refresh preview.resize preview.close
@@ -751,7 +754,7 @@ defmodule HalC2.Rpc do
   end
 
   # What a terminal's subscription names to watch it, without changing it.
-  @terminal_watch ~w(threadId terminalId resume)
+  @terminal_watch ~w(threadId terminalId resume maxHistoryBytes)
 
   @doc """
   What a session holding `scopes` (`:all` for the MC's own token) attaches with when it

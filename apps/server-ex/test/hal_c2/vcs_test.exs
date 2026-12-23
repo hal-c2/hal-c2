@@ -142,6 +142,27 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  # Upstream #36716: staged and unstaged counts were added together before the first commit.
+  test "before the first commit a file counts what it holds, not each edit of it", %{
+    tmp_dir: dir
+  } do
+    repo = Path.join(dir, "unborn")
+    git!(dir, ["init", "-q", "-b", "main", repo])
+
+    for name <- ~w(edited.txt staged.txt deleted.txt),
+        do: File.write!(Path.join(repo, name), "one\n")
+
+    git!(repo, ~w(add .))
+    File.write!(Path.join(repo, "edited.txt"), "two\nthree\n")
+    File.rm!(Path.join(repo, "deleted.txt"))
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 3, "deletions" => 0}} =
+             Vcs.local_status(repo)
+
+    assert %{"edited.txt" => {2, 0}, "staged.txt" => {1, 0}, "deleted.txt" => {0, 0}} ==
+             Map.new(files, &{&1["path"], {&1["insertions"], &1["deletions"]}})
+  end
+
   test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
        %{repo: repo} do
     sub = Path.join(repo, "sub")
@@ -395,7 +416,7 @@ defmodule HalC2.VcsTest do
     )
 
     :ok = :sys.suspend(pid)
-    :sys.replace_state(pid, &Map.delete(&1, :pr_read))
+    :sys.replace_state(pid, &Map.drop(&1, [:pr_read, :git_dir, :closed]))
     :ok = :sys.change_code(pid, HalC2.Vcs.Watch, nil, nil)
     :ok = :sys.resume(pid)
 
@@ -793,6 +814,33 @@ defmodule HalC2.VcsTest do
     assert {:ok, nil} = Vcs.remove_worktree(%{"cwd" => repo, "path" => path})
   end
 
+  # The pushed copy was looked for on `origin` alone, so a branch pushed to a remote of
+  # another name was remade from the checkout's branch, without its commits.
+  test "a deleted worktree's branch is remade from the primary remote's copy", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "again")
+    git!(repo, ~w(remote rename origin upstream))
+    git!(repo, ~w(switch -q -c fix/cart))
+    commit!(repo, "cart", ~w(--allow-empty))
+    pushed = git!(repo, ~w(rev-parse HEAD))
+    git!(repo, ~w(push -q upstream fix/cart))
+    git!(repo, ~w(switch -q main))
+    git!(repo, ~w(branch -D fix/cart))
+
+    assert {:ok, _} = Vcs.restore_worktree(repo, "fix/cart", path)
+    assert git!(path, ~w(rev-parse HEAD)) == pushed
+    assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "upstream/fix/cart\n"
+
+    # A branch that is still there keeps the commits nobody pushed.
+    commit!(path, "not pushed", ~w(--allow-empty))
+    local = git!(path, ~w(rev-parse HEAD))
+    File.rm_rf!(path)
+    assert {:ok, _} = Vcs.restore_worktree(repo, "fix/cart", path)
+    assert git!(path, ~w(rev-parse HEAD)) == local
+  end
+
   # Git resolves a relative path against the repository, and so do the MC's checks.
   test "a relative worktree path is the repository's", %{repo: repo, tmp_dir: dir} do
     assert {:ok, %{"worktree" => %{"path" => path}}} =
@@ -823,6 +871,37 @@ defmodule HalC2.VcsTest do
     emoji = Path.basename(elem(Vcs.worktree_path(repo, "a" <> String.duplicate("😀", 60)), 1))
     assert String.valid?(emoji) and String.length(emoji) == 40
     assert Path.basename(elem(Vcs.worktree_path(repo, "fix/cart"), 1)) == "fix-cart"
+  end
+
+  test "a folder another branch's or repository's worktree has gets a hash",
+       %{repo: repo, tmp_dir: dir} do
+    made = fn cwd, branch ->
+      {:ok, %{"worktree" => %{"path" => path}}} =
+        Vcs.create_worktree(%{"cwd" => cwd, "refName" => "main", "newRefName" => branch})
+
+      Path.basename(path)
+    end
+
+    assert made.(repo, "feat/a") == "feat-a"
+    assert made.(repo, "feat-a") =~ ~r/^feat-a-[0-9a-f]{8}$/
+    # One folder on macOS and Windows.
+    assert made.(repo, "Feat/A") =~ ~r/^Feat-A-[0-9a-f]{8}$/
+
+    # The branch's own worktree does not make its folder another one.
+    assert Path.basename(elem(Vcs.worktree_path(repo, "feat/a"), 1)) == "feat-a"
+
+    same_name = Path.join(dir, "elsewhere/repo")
+    git!(dir, ["clone", "-q", Path.join(dir, "origin.git"), same_name])
+    assert made.(same_name, "feat/a") =~ ~r/^feat-a-[0-9a-f]{8}$/
+  end
+
+  # Git takes an empty folder and refuses one with files; neither is another worktree.
+  test "a folder that is no checkout keeps the plain name", %{repo: repo} do
+    {:ok, path} = Vcs.worktree_path(repo, "fix/cart")
+    File.mkdir_p!(path)
+    assert {:ok, ^path} = Vcs.worktree_path(repo, "fix/cart")
+    File.write!(Path.join(path, "notes.txt"), "mine")
+    assert {:ok, ^path} = Vcs.worktree_path(repo, "fix/cart")
   end
 
   test "a rename under an existing branch's path is flattened", %{repo: repo} do
@@ -888,6 +967,44 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
     HalC2.Test.VcsWatch.settle_cwd(repo)
     refute_received {:hal_c2_vcs, _, _}
+  end
+
+  # Removed and made again with git, so only the watch's own looks find out.
+  test "the watch of a removed worktree closes, and opens with a new one at its path",
+       %{repo: repo, tmp_dir: dir} do
+    path = Path.join(dir, "watched")
+    git!(repo, ["worktree", "add", "-q", "-b", "one", path])
+    assert %{"local" => %{"refName" => "one"}} = HalC2.Vcs.Watch.subscribe(path, self())
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+
+    git!(repo, ["worktree", "remove", path])
+    send(watch, :fetch)
+    assert_receive {:hal_c2_vcs, ^path, %{"local" => %{"isRepo" => false}}}, 5_000
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+    send(watch, :fetch)
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+
+    git!(repo, ["worktree", "add", "-q", "-b", "two", path])
+
+    assert %{"local" => %{"isRepo" => true, "refName" => "two"}} =
+             HalC2.Vcs.Watch.subscribe(path, self(), "second")
+
+    assert %{closed: false, timer: {_, _}} = :sys.get_state(watch)
+    assert_receive {:hal_c2_vcs, ^path, %{"local" => %{"refName" => "two"}}}, 5_000
+  end
+
+  # Git keeps the git directory of a worktree whose folder was deleted, until it prunes.
+  test "the watch of a worktree whose folder was deleted closes", %{repo: repo, tmp_dir: dir} do
+    path = Path.join(dir, "deleted")
+    git!(repo, ["worktree", "add", "-q", "-b", "one", path])
+    assert %{"local" => %{"refName" => "one"}} = HalC2.Vcs.Watch.subscribe(path, self())
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+
+    File.rm_rf!(path)
+    send(watch, :fetch)
+    HalC2.Test.VcsWatch.settle(watch)
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+    assert_received {:hal_c2_vcs, ^path, %{"local" => %{"isRepo" => false}}}
   end
 
   test "a new branch started from a remote ref has no upstream", %{repo: repo} do
@@ -1198,6 +1315,169 @@ defmodule HalC2.VcsTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
   end
 
+  describe "asking GitHub again after a failure" do
+    setup %{repo: repo} do
+      git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+      git!(repo, ~w(checkout -q -b feature/x))
+      publish!(repo, "feature/x")
+
+      clock = :atomics.new(1, signed: true)
+      put_app_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+      %{pass: &:atomics.add(clock, 1, &1)}
+    end
+
+    # hal-c2#3201: the refresh was answered by the failure held for the automatic readers.
+    test "a refresh by hand passes a held failure, an automatic read waits it out", %{
+      repo: repo,
+      pass: pass
+    } do
+      test = self()
+      up = :atomics.new(1, [])
+
+      read = fn answer ->
+        send(test, :asked)
+        if :atomics.get(up, 1) == 1, do: answer, else: {:error, {:failed, "offline"}}
+      end
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch -> read.({:ok, open_pull(7, "feature/x")}) end,
+         fetch_open: fn _cwd, _host, _repository ->
+           read.({:ok, %{pulls: [open_pull(7, "feature/x")], complete: true}})
+         end}
+      )
+
+      # The branch's own read fails and is held, as a turn's end (`pr: :fresh`) finds it.
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+
+      :atomics.put(up, 1, 1)
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      refute_received :asked
+
+      # Refreshes that fail late in the wait leave the automatic reads due when they were:
+      # 20 seconds after the first failure, however often the refresh is pressed.
+      :atomics.put(up, 1, 0)
+      assert {:ok, _} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      pass.(19_000)
+      for _ <- 1..4, do: assert({:ok, _} = Vcs.refresh_status(%{"cwd" => repo}))
+      for _ <- 1..4, do: assert_received(:asked)
+
+      :atomics.put(up, 1, 1)
+      pass.(999)
+      Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+      pass.(1)
+      assert %{"pr" => %{"number" => 7}} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+    end
+
+    test "refreshes asked for while one is read share its read", %{repo: repo} do
+      test = self()
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch ->
+           send(test, {:reading, self()})
+           receive do: (:answer -> {:ok, open_pull(7, "feature/x")})
+         end}
+      )
+
+      refreshes = for _ <- 1..3, do: Task.async(fn -> Vcs.refresh_status(%{"cwd" => repo}) end)
+      assert_receive {:reading, reader}, 10_000
+      wait_for_readers(3)
+      send(reader, :answer)
+
+      for refresh <- refreshes,
+          do: assert({:ok, %{"pr" => %{"number" => 7}}} = Task.await(refresh))
+
+      refute_received {:reading, _}
+    end
+
+    test "a refresh by hand sends nothing while GitHub's rate limit is waited out", %{
+      repo: repo,
+      tmp_dir: dir,
+      pass: pass
+    } do
+      rules = Path.join(dir, "gh-rules.json")
+      log = Path.join(dir, "gh.log")
+      put_app_env(:gh_command, @fake_gh)
+      put_os_env("FAKE_GH_RULES", rules)
+      put_os_env("FAKE_GH_LOG", log)
+      start_supervised!(HalC2.GitHub.Limits)
+      start_supervised!(HalC2.PullRequests.Branches)
+
+      limited = %{"args" => [], "stderr" => "HTTP 429: API rate limit exceeded", "exit" => 1}
+      File.write!(rules, JSON.encode!([limited]))
+
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      sent = gh_calls(log, fn _ -> true end)
+      assert sent != []
+
+      merged = %{
+        "number" => 7,
+        "title" => "PR 7",
+        "url" => "https://github.com/acme/app/pull/7",
+        "baseRefName" => "main",
+        "headRefName" => "feature/x",
+        "state" => "MERGED",
+        "isDraft" => false,
+        "isCrossRepository" => false,
+        "updatedAt" => "2026-08-24T00:00:00Z"
+      }
+
+      File.write!(rules, JSON.encode!([%{"args" => ["pr list"], "stdout" => [merged]}]))
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert gh_calls(log, fn _ -> true end) == sent
+
+      # Once GitHub may be asked again, the refresh asks it, whatever is held here.
+      pass.(900_000)
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+    end
+  end
+
+  defp open_pull(number, branch) do
+    %{
+      "number" => number,
+      "title" => "PR #{number}",
+      "url" => "https://github.com/acme/app/pull/#{number}",
+      "baseRef" => "main",
+      "headRef" => branch,
+      "state" => "open"
+    }
+  end
+
+  # Until `n` callers wait on the one read under way.
+  defp wait_for_readers(n) do
+    waiting =
+      :sys.get_state(HalC2.PullRequests.Branches).readers |> Map.values() |> List.flatten()
+
+    if length(waiting) < n, do: wait_for_readers(n)
+  end
+
+  defp put_app_env(key, value) do
+    prior = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case prior do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
+  end
+
+  defp put_os_env(name, value) do
+    prior = System.get_env(name)
+    System.put_env(name, value)
+    on_exit(fn -> if prior, do: System.put_env(name, prior), else: System.delete_env(name) end)
+  end
+
   defp gh_calls(log, pred) do
     if File.exists?(log) do
       log
@@ -1227,8 +1507,8 @@ defmodule HalC2.VcsTest do
   defp publish!(repo, branch),
     do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
-  defp commit!(repo, message),
-    do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
+  defp commit!(repo, message, opts \\ []),
+    do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message | opts])
 
   defp flush_vcs(repo) do
     receive do

@@ -574,7 +574,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
   step "the pull requests are listed again without the user asking", context do
     before = for {r, _} <- fixture(), into: %{}, do: {r, length(listings_of(context, r))}
-    context |> Map.put(:listed_before, before) |> list()
+    context |> Map.put(:listed_before, before) |> list_after_turns()
+  end
+
+  # A turn just finished in every project, so no listing is answered from memory.
+  defp list_after_turns(context) do
+    for {title, _} <- fixture(),
+        project = World.project(context, title),
+        do: HalC2.PullRequests.turn_finished(project.root)
+
+    list(context)
   end
 
   step "{string} is not asked of GitHub again", %{args: [repository]} = context do
@@ -605,7 +614,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     move_clock(context, context.until)
     before = length(listings_of(context, context.failing))
     logged = gave_up_logged(context, context.failing)
-    context = list(context)
+    context = list_after_turns(context)
     assert length(listings_of(context, context.failing)) > before
     assert gave_up_logged(context, context.failing) == logged + 1
     until = now(context) + hold
@@ -662,7 +671,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     # It shrank to the same size again, which is kept afresh for the next listing.
     worked = context |> listings_of(repository) |> List.last() |> get_in(["variables", "first"])
     before = length(listings_of(context, repository))
-    context = list(context)
+    context = list_after_turns(context)
     again = context |> listings_of(repository) |> Enum.drop(before)
     assert again != [] and Enum.all?(again, &(&1["variables"]["first"] <= worked))
     context
@@ -757,8 +766,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   defp clock(context) do
     ref = :atomics.new(1, signed: true)
     :atomics.put(ref, 1, DateTime.to_unix(~U[2026-11-03 10:00:00Z], :millisecond))
-    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(ref, 1) end)
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    # GitHub's holds and what the MC remembers of its reads run on the same time.
+    for key <- [:github_clock, :pull_requests_clock] do
+      Application.put_env(:hal_c2, key, fn -> :atomics.get(ref, 1) end)
+      ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, key) end)
+    end
+
     Map.put(context, :clock, ref)
   end
 
@@ -1673,7 +1687,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
       "created_at" => it["created"],
       "updated_at" => it["updated"],
       "sha" => "abc#{it["number"]}",
-      "head_pipeline" => it["pipeline"] && %{"status" => it["pipeline"]}
+      "head_pipeline" => it["pipeline"] && %{"status" => it["pipeline"]},
+      "description" => it["description"]
     }
   end
 
@@ -3052,6 +3067,98 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
       |> String.trim_trailing(".")
 
     assert Enum.any?(errors, &String.starts_with?(&1["message"], wanted))
+    context
+  end
+
+  # The host narrows by the label itself; asked without it, it gives its newest rows.
+  step "{string} is on {word} and has 100 open pull requests, 30 of them labelled {string}",
+       %{args: [repository, host, label]} = context do
+    items = for n <- 1..100, do: h(n, %{"labels" => if(n <= 30, do: [label], else: [])})
+    labelled = Enum.filter(items, &(label in &1["labels"]))
+
+    context
+    |> hosted_project(host, items, repository: repository)
+    |> World.cli_rules(narrowed_rule(host, repository, label, labelled))
+    |> Map.put(:labelled, Enum.map(labelled, & &1["number"]))
+  end
+
+  defp narrowed_rule("GitLab", repository, label, items) do
+    %{
+      "cmd" => "glab",
+      "args" => ["api", "state=opened", "labels=#{label}", "&page=1"],
+      "stdout" => Enum.map(items, &gitlab_raw(&1, repository))
+    }
+  end
+
+  step "{word} is asked only for pull requests labelled {string}",
+       %{args: ["GitLab", label]} = context do
+    assert [_ | _] = calls = World.cli_calls(context, "/merge_requests?")
+
+    for call <- calls,
+        do: assert(Enum.any?(call["args"], &(&1 =~ "&labels=#{label}&")), inspect(call["args"]))
+
+    context
+  end
+
+  step "the 30 of them are listed", context do
+    assert Enum.sort(hosted_numbers(context)) == context.labelled
+    assert length(context.labelled) == 30
+    context
+  end
+
+  step "the project {string} has the remote {string} and {string} is an SSH alias of github.com",
+       %{args: [title, remote, alias_name]} = context do
+    home = HalC2.Test.Mc.Host.home(context)
+    File.mkdir_p!(Path.join(home, ".ssh"))
+
+    File.write!(
+      Path.join(home, ".ssh/config"),
+      "Host #{alias_name}\n  HostName github.com\n"
+    )
+
+    context = World.create_project(context, title)
+    World.git!(World.project(context, title).root, ["remote", "add", "origin", remote])
+    context
+  end
+
+  step "gh lists open pull requests for {string}", %{args: [repository]} = context do
+    World.cli_rules(context, %{
+      "repository" => repository,
+      "stdin" => ["query PullRequestList"],
+      "pulls" => [Shared.gh_pr(repository, 71), Shared.gh_pr(repository, 70)]
+    })
+  end
+
+  step "the user opens the pull requests of {string}", %{args: [title]} = context do
+    list(context, %{"projectId" => World.project(context, title).id})
+  end
+
+  step "they are listed", context do
+    assert {:ok, %{"errors" => []}} = context.reply
+
+    assert [{"acme/shop", 71}, {"acme/shop", 70}] =
+             Enum.map(entries(context), &{&1["repository"], &1["number"]})
+
+    context
+  end
+
+  # Past the 8 MiB the MC takes from a CLI otherwise, within the 16 MiB it takes here.
+  step "a GitLab project has merge requests whose descriptions total several megabytes",
+       context do
+    text = String.duplicate("A long description. ", 6_000)
+    items = for n <- 1..90, do: h(n, %{"description" => text})
+    assert (90 * byte_size(text)) in (9 * 1024 * 1024)..(16 * 1024 * 1024)
+    hosted_project(context, "GitLab", items, title: "long")
+  end
+
+  step "the user opens the pull request list for that project", context do
+    list(context, %{"projectId" => context.hosted.id})
+  end
+
+  step "the merge requests load normally up to 16 MiB of output instead of failing as Unavailable",
+       context do
+    assert {:ok, %{"errors" => []}} = context.reply
+    assert Enum.sort(hosted_numbers(context)) == Enum.to_list(1..90)
     context
   end
 end

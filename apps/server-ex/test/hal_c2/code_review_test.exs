@@ -3898,6 +3898,26 @@ defmodule HalC2.CodeReviewTest do
       settle()
       assert %{"status" => "failed", "stopped" => true} = review()
     end
+
+    # The machine that handed the review over is back but its plugin is not yet, so this
+    # machine's run could not read whether it has the commit and stood down for it. Its
+    # plugin then withdraws the take, once, and has no review of its own: read as nothing
+    # to stop, the review was queued here again by the next look, stopped by no one.
+    @tag :laptop
+    test "is stopped when its run stood down for that machine restarting", %{laptop: laptop} do
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+      assert take(%{@ask | "trigger" => "user"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
+
+      assert untake(@ask) == {:ok, nil}
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+      peer_claims()
+      refresh()
+
+      assert %{"status" => "failed", "stopped" => true, "error" => "Stopped.", "elsewhere" => nil} =
+               review()
+    end
   end
 
   # #1836: the machine a review was handed to still runs an earlier head, its row naming
@@ -4516,6 +4536,213 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
+  # #3756: the look a restarted plugin takes, before it hears how a turn ended, ran the
+  # review again whatever ended it. Each end settles the review the same way however the
+  # plugin learns of it, and once.
+  for {order, how} <- [
+        away: "while the plugin was away",
+        mc: "just before the MC went down",
+        look: "after a restart, and a look found it before the plugin heard",
+        event: "after a restart, and the plugin heard before it looked"
+      ] do
+    describe "a review whose agent's turn ended #{how}" do
+      @describetag order: order
+
+      test "fails with the turn's error, and is not run again", %{order: order} do
+        %{"threadId" => thread_id, "checkout" => checkout} = start_review()
+        failure = %{"class" => "permission_error", "message" => "Your account is suspended."}
+        turn_ended(order, thread_id, "failed", failure)
+
+        assert %{"status" => "failed", "threadId" => ^thread_id, "error" => error} = review()
+
+        assert error ==
+                 "The agent's turn ended (failed) before it reported its findings: Your account is suspended."
+
+        assert %{failures: 1, paused_until: nil, reviews: reviews} = plugin_state()
+        assert reviews[@key]["turnRetries"] == nil
+        assert %{"settledOverride" => "settled"} = thread(thread_id)
+        assert File.dir?(checkout)
+      end
+
+      test "fails with an error only its words tell", %{order: order} do
+        %{"threadId" => thread_id} = start_review()
+        turn_ended(order, thread_id, "failed", "Your account is suspended.")
+
+        assert %{"status" => "failed", "threadId" => ^thread_id, "error" => error} = review()
+
+        assert error =~
+                 "ended (failed) before it reported its findings: Your account is suspended."
+
+        assert %{failures: 1} = plugin_state()
+      end
+
+      test "waits in the queue until its usage limit resets", %{order: order} do
+        %{"threadId" => old} = start_review()
+        reset = DateTime.utc_now() |> DateTime.add(7200, :second) |> DateTime.to_iso8601()
+
+        turn_ended(order, old, "failed", %{
+          "class" => "usage_limit",
+          "message" => "Subscription quota exhausted.",
+          "resetAt" => reset
+        })
+
+        assert %{"status" => "queued", "threadId" => nil, "error" => nil} = review()
+        assert %{paused_until: until, failures: 0, reviews: reviews} = plugin_state()
+        assert {:ok, ^until, _} = DateTime.from_iso8601(reset)
+        assert reviews[@key]["turnRetries"] == nil
+        assert GenServer.call(@server, :snapshot)["problem"] =~ "usage limit"
+        assert %{"settledOverride" => "settled"} = thread(old)
+      end
+
+      test "fails as interrupted if it was, and is not run again", %{order: order} do
+        %{"threadId" => thread_id} = start_review()
+        turn_ended(order, thread_id, "interrupted", nil)
+
+        assert %{"status" => "failed", "threadId" => ^thread_id, "error" => error} = review()
+        assert error == "The agent's turn ended (interrupted) before it reported its findings."
+        assert %{failures: 1} = plugin_state()
+      end
+
+      test "fails saying so if it finished without its findings", %{order: order} do
+        %{"threadId" => thread_id} = start_review()
+        turn_ended(order, thread_id, "completed", nil)
+
+        assert %{"status" => "failed", "threadId" => ^thread_id, "error" => error} = review()
+        assert error =~ "The agent finished without reporting its findings."
+        assert %{failures: 1} = plugin_state()
+      end
+
+      test "runs again once if its provider's connection dropped", %{order: order} do
+        %{"threadId" => old} = start_review()
+        failure = %{"class" => "transport_error", "message" => "Codex stream ended."}
+        turn_ended(order, old, "failed", failure)
+
+        assert %{"status" => "running", "threadId" => new} = review()
+        assert new != old
+        assert [%{"status" => "running"}] = active_runs(new)
+        assert %{failures: 1, reviews: reviews} = plugin_state()
+        assert reviews[@key]["turnRetries"] == 1
+      end
+
+      test "posts the findings it reported, once", %{order: order} = context do
+        save_settings(%{"publishing" => "automatic"})
+        %{"threadId" => thread_id} = start_review()
+        assert {:ok, _} = report_from(thread_id)
+        settle()
+        turn_ended(order, thread_id, "completed", nil)
+
+        assert %{"status" => "published", "threadId" => ^thread_id, "verdict" => "approve"} =
+                 review()
+
+        assert [_] = posts(context)
+        assert %{failures: 0} = plugin_state()
+      end
+    end
+  end
+
+  # #3756: a limit that lifted while the plugin was away holds nothing back any more.
+  @tag order: :away
+  test "a review a usage limit stopped, whose reset passed while code-review was away, runs" do
+    %{"threadId" => old} = start_review()
+
+    [ended, reset] =
+      for ago <- [3600, 60],
+          do: DateTime.utc_now() |> DateTime.add(-ago, :second) |> DateTime.to_iso8601()
+
+    failure = %{
+      "class" => "usage_limit",
+      "message" => "Subscription quota exhausted.",
+      "resetAt" => reset
+    }
+
+    away(fn -> end_turn(old, "failed", failure, at: ended) end)
+    look_again()
+
+    assert %{"status" => "running", "threadId" => new} = review()
+    assert new != old
+    assert %{paused_until: nil, failures: 0, reviews: reviews} = plugin_state()
+    assert reviews[@key]["turnRetries"] == nil
+  end
+
+  # Ends the thread's turn as its provider's runtime does, around a restart of the plugin:
+  # before it (`:away`, and `:mc`, where the MC goes down with the plugin and no one tells
+  # it), or after it, with the timer's look first (`:look`) or the word of its end
+  # (`:event`). Returns once the plugin has both looked and, but for `:mc`, heard.
+  defp turn_ended(:away, thread_id, status, failure) do
+    away(fn -> end_turn(thread_id, status, failure) end)
+    heard()
+    look_again()
+  end
+
+  defp turn_ended(:mc, thread_id, status, failure) do
+    away(fn ->
+      end_turn(thread_id, status, failure)
+      for pid <- Task.Supervisor.children(HalC2.Streams.Tasks), do: Process.exit(pid, :kill)
+      HalC2.Streams.flush_shell(thread_id)
+      refute thread_id in HalC2.Orchestration.Recovery.run()
+    end)
+
+    look_again()
+  end
+
+  defp turn_ended(:look, thread_id, status, failure) do
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    assert %{"threadId" => ^thread_id} = review()
+    # What tells the plugin goes through its supervisor, so waits until it is back.
+    {:parent, sup} = Process.info(Process.whereis(@server), :parent)
+    :sys.suspend(sup)
+    end_turn(thread_id, status, failure)
+    look_again()
+    :sys.resume(sup)
+    heard()
+  end
+
+  defp turn_ended(:event, thread_id, status, failure) do
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    assert %{"threadId" => ^thread_id} = review()
+    end_turn(thread_id, status, failure)
+    heard()
+    look_again()
+  end
+
+  defp end_turn(thread_id, status, failure, opts \\ []) do
+    [%{"id" => run_id}] = active_runs(thread_id)
+    :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, status, failure, opts)
+    assert active_runs(thread_id) == []
+    stop_agent(thread_id)
+  end
+
+  # Returns once what followed the turns that ended, the plugin's word of them included,
+  # is done.
+  defp heard do
+    await_children(HalC2.Streams.Tasks)
+    {:parent, sup} = Process.info(Process.whereis(@server), :parent)
+
+    for {:deliveries, tasks, _, _} when is_pid(tasks) <- Supervisor.which_children(sup),
+        do: await_children(tasks)
+
+    settle()
+  end
+
+  defp await_children(supervisor) do
+    for pid <- Task.Supervisor.children(supervisor) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}, Wait.ms()
+    end
+  end
+
+  # The timer's look: the user's own (`refresh/0`) ends a pause.
+  defp look_again do
+    settle()
+    send(@server, :poll)
+    await_look()
+    settle()
+  end
+
+  defp plugin_state, do: :sys.get_state(@server, Wait.ms())
+
   defp report_from(thread_id),
     do:
       HalC2.Plugins.call_tool(
@@ -4537,7 +4764,10 @@ defmodule HalC2.CodeReviewTest do
     HalC2.Streams.flush_shell(thread_id)
     assert thread_id in HalC2.Orchestration.Recovery.run()
     assert active_runs(thread_id) == []
+    stop_agent(thread_id)
+  end
 
+  defp stop_agent(thread_id) do
     for registry <- [HalC2.Codex.Registry, HalC2.Claude.Registry],
         {pid, _} <- Registry.lookup(registry, thread_id),
         do: GenServer.stop(pid, :normal, Wait.ms())
@@ -5868,6 +6098,8 @@ defmodule HalC2.CodeReviewTest do
                      Wait.ms()
 
       refute Map.has_key?(env, "ANTHROPIC_API_KEY")
+      # It says when it is idle, as Claude outside a sandbox does (hal-c2#3719).
+      assert env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] == "1"
       assert ["--allowedTools", "mcp__hal-c2"] in Enum.chunk_every(args, 2, 1)
       assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()

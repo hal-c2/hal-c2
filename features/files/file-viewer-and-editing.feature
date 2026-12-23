@@ -166,7 +166,7 @@ Feature: Viewing and editing files
     Then the example reads "&amp;" exactly as written
 
   # Upstream #36613: open colon-number project folders correctly in VS Code.
-  @backlog @mc @desktop @priority-low
+  @mc @desktop @backlog-desktop @priority-low
   Scenario: VS Code opens a folder whose name ends in a colon and digits
     When the user opens the existing project folder "build:2026" in VS Code
     Then a new window opens the entire folder "build:2026"
@@ -1104,7 +1104,7 @@ Feature: Viewing and editing files
       Then "VS Code" opens "src/app.ts" on this computer
 
     # Upstream #23416: on Linux "zed" can be the OpenZFS event daemon; the Zed editor ships "zeditor".
-    @backlog @mc @desktop @priority-low
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: Zed on Linux is started as "zeditor" when that is installed
       Given the environment's host is Linux with both "zeditor" and the OpenZFS "zed" on its path
       When the user opens "src/app.ts" in "Zed"
@@ -1112,7 +1112,7 @@ Feature: Viewing and editing files
       And "zed" is used only where "zeditor" is not installed
 
     # Upstream #25228: an MC started before the user logged in has no display to give the editor.
-    @backlog @mc @desktop @priority-low
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: An editor opens on the Linux desktop of an MC started before login
       Given the environment's host is Linux and its MC started before the user logged in to the desktop
       When the user opens "src/app.ts" in "VS Code"
@@ -1231,7 +1231,7 @@ Feature: Viewing and editing files
       Then the preview shows three paragraphs
     # Upstream #33479: on Linux the only "zed" on the path was the OpenZFS event daemon, and Zed was
     # still offered as the default editor and ran the daemon.
-    @backlog @mc @desktop @priority-low
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: The OpenZFS "zed" daemon is not offered as the Zed editor
       Given the environment's host is Linux with only the OpenZFS "zed" on its path
       When the user looks at the editors to open "src/app.ts" in
@@ -1286,7 +1286,7 @@ Feature: Viewing and editing files
       When the user opens the thread's workspace in "VS Code"
       Then VS Code connects to "devbox" as "vm+demo"
     # Upstream #34480: opening another project in VS Code replaced the project already open in VS Code.
-    @backlog @mc
+    @mc
     Scenario: Opening a project workspace in VS Code opens a new VS Code window
       Given Project A is already open in a VS Code window
       When the user opens Project B's workspace in VS Code
@@ -1445,7 +1445,7 @@ Feature: Viewing and editing files
 
     # Upstream #33461: on macOS without Zed.app (as well as Linux), editor discovery still fell
     # back to OpenZFS's "zed" daemon on PATH.
-    @backlog @mc @desktop @priority-low
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: OpenZFS "zed" is skipped on macOS as well as Linux when Zed is not installed
       Given the environment's host is macOS without Zed.app installed
       And only the OpenZFS "zed" binary sits in an sbin directory or beside "zpool" on PATH

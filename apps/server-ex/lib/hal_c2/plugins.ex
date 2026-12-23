@@ -155,7 +155,9 @@ defmodule HalC2.Plugins do
   Serves `plugins.<method>` (`HalC2.Rpc`) for a caller holding `scopes` (`:all` for the
   MC itself). A setting or call the plugin's manifest marks `exec` (it changes what the
   MC runs, or where a trust boundary lies) needs `terminal:operate` too; it is checked
-  here, on the plugin's MC, in the same step as the save or the call.
+  here, on the plugin's MC, in the same step as the save or the call. A call that hands a
+  plugin a secret reference to keep (`HalC2.Plugins.Host.secret_references/3`) needs what
+  putting one in a provider instance does: the MC then reads the user's vault for it.
   """
   def handle(method, input, scopes \\ :all)
 
@@ -197,7 +199,8 @@ defmodule HalC2.Plugins do
   # call it let run without is recorded until it ends, so a reload cannot load a version
   # that marks the method exec under it (`unscoped_calls/1`).
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
-    with {:ok, module, context, admitted} <-
+    with :ok <- may_reference(id, input["input"], scopes),
+         {:ok, module, context, admitted} <-
            GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
       try do
         case safely(fn ->
@@ -330,6 +333,26 @@ defmodule HalC2.Plugins do
 
   defp shell?(:all), do: true
   defp shell?(scopes), do: "terminal:operate" in scopes
+
+  # What a settings write putting a secret reference in a provider instance needs
+  # (`HalC2.Rpc.required_scopes/2`).
+  @reference_scopes ~w(settings:write terminal:operate providers:manage)
+
+  defp may_reference(_id, _input, :all), do: :ok
+
+  defp may_reference(id, input, scopes) do
+    missing = @reference_scopes -- HalC2.Auth.Scopes.effective(scopes)
+
+    if missing != [] and "providers:configure" in granted(id) and references?(input),
+      do: {:error, HalC2.Auth.Scopes.required_error(hd(missing))},
+      else: :ok
+  end
+
+  defp references?(%{} = input),
+    do: HalC2.SecretProviders.reference?(input) or Enum.any?(Map.values(input), &references?/1)
+
+  defp references?(input) when is_list(input), do: Enum.any?(input, &references?/1)
+  defp references?(_input), do: false
 
   # Records a call the host lets run without `terminal:operate` (`pid` nil: with it).
   defp admit({:reply, {:ok, module, context}, state}, _id, _method, nil),
@@ -1340,13 +1363,17 @@ defmodule HalC2.Plugins do
       nil
   end
 
-  defp failure_event(%{"class" => class} = failure) when is_binary(class) do
+  @doc """
+  What a `turn.finished` event says of the `failure` its turn ended with: `"error"`, and
+  the structured `"errorClass"` and `"resetAt"` where the provider gave them.
+  """
+  def failure_event(%{"class" => class} = failure) when is_binary(class) do
     %{"errorClass" => class, "error" => failure["message"], "resetAt" => failure["resetAt"]}
   end
 
-  defp failure_event(%{"message" => message}) when is_binary(message), do: %{"error" => message}
-  defp failure_event(message) when is_binary(message), do: %{"error" => message}
-  defp failure_event(_failure), do: %{}
+  def failure_event(%{"message" => message}) when is_binary(message), do: %{"error" => message}
+  def failure_event(message) when is_binary(message), do: %{"error" => message}
+  def failure_event(_failure), do: %{}
 
   @doc """
   Hands a Slack event (`HalC2.Slack.Bot`, `HalC2.Slack`) to every running extension

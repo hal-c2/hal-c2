@@ -9,10 +9,14 @@ defmodule HalC2.PullRequests.Branches do
   A failure is answered again until its wait passes: 20 seconds, doubling with each
   failure in a row up to 15 minutes, and kept past its wait for a long quiet so the
   next one waits longer. `fresh: true` asks past a believed answer, not past a failure's
-  wait; `fresh: :hand`, for a refresh the user asked for, past a failure's wait too;
-  `fresh: time` (`now/0`) only past one read before `time`, so readers checking
-  the same thing since `time` share one read. Readers asking for the same branch while it is being read get that read's
-  answer rather than asking again.
+  wait; `fresh: :hand`, for a refresh the user asked for, past a failure's wait too,
+  unless a Forgejo server said to slow down (GitHub's own limit is waited out in
+  `HalC2.GitHub.Limits`, under every read, until the reset GitHub gives). One that
+  fails again inside the wait leaves the wait as it was, except that a Forgejo server's
+  rate limit is waited out in full from that answer. `fresh: time` (`now/0`) only past
+  one read before `time`, so readers checking the same thing since `time` share one
+  read. Readers asking for the same branch while it is being read get that read's answer
+  rather than asking again.
 
   A repository's open pull requests (`open_pull_requests/4`) are held the same way, keyed
   by host and repository, so every branch and commit of it is matched from one read:
@@ -34,7 +38,8 @@ defmodule HalC2.PullRequests.Branches do
   A change made through the MC, or a hand refresh, forgets what is held (`forget/0,1`, or
   of one pull request with `forget_pull_request/2`) so it is asked again, and a read that
   was under way then answers its callers but is not kept. A call made for something the
-  user asked (`HalC2.GitHub.asked/1`) is never held nor shared. With the service down,
+  user asked (`HalC2.GitHub.asked/1`) is never held nor shared. A Forgejo server's rate
+  limit stays held through a forget as well. With the service down,
   every read asks the host. Times come from `:github_clock` (milliseconds), as in
   `HalC2.GitHub`.
   """
@@ -301,6 +306,9 @@ defmodule HalC2.PullRequests.Branches do
           ((fresh != :hand and match?({:error, _}, entry.answer)) or held?(entry, fresh)) ->
         {:reply, {entry.answer, false}, state}
 
+      entry && slowed?(state.entries, {key, entry}, now) ->
+        {:reply, {entry.answer, false}, state}
+
       (ref = state.reading[key]) && joins?(state.started[ref], fresh) ->
         {:noreply, update_in(state.readers[ref], &[from | &1])}
 
@@ -350,10 +358,13 @@ defmodule HalC2.PullRequests.Branches do
       {{key_cwd, _}, _} -> cwd != nil and key_cwd != cwd
     end
 
+    now = now()
+    kept? = &(keep.(&1) or slowed?(state.entries, &1, now))
+
     {:reply, :ok,
      %{
        state
-       | entries: state.entries |> Enum.filter(keep) |> Map.new(),
+       | entries: state.entries |> Enum.filter(kept?) |> Map.new(),
          reading: state.reading |> Enum.filter(keep) |> Map.new()
      }}
   end
@@ -372,10 +383,13 @@ defmodule HalC2.PullRequests.Branches do
       _ -> false
     end
 
+    now = now()
+    forgotten? = &(held?.(&1) and not slowed?(state.entries, &1, now))
+
     {:reply, :ok,
      %{
        state
-       | entries: Map.reject(state.entries, held?),
+       | entries: Map.reject(state.entries, forgotten?),
          reading: %{}
      }}
   end
@@ -392,7 +406,7 @@ defmodule HalC2.PullRequests.Branches do
       {key, _} ->
         entries = prune(state.entries, now)
         # Read as of when it began: a change made while it ran may be missing from it.
-        entry = %{entry(answer, entries[key], now) | read: started}
+        entry = %{entry(key, answer, entries[key], started, now) | read: started}
 
         {:noreply,
          %{
@@ -454,7 +468,7 @@ defmodule HalC2.PullRequests.Branches do
     kind, reason -> {:error, {:failed, Exception.format_banner(kind, reason)}}
   end
 
-  defp entry({:ok, found}, _before, now) do
+  defp entry(_key, {:ok, found}, _before, _started, now) do
     ttl =
       cond do
         match?(%{pulls: _}, found) or match?(%{api: _}, found) -> @open_pulls_ttl
@@ -465,16 +479,45 @@ defmodule HalC2.PullRequests.Branches do
     %{answer: {:ok, found}, failures: 0, read: now, expires: now + ttl}
   end
 
-  defp entry(error, before, now) do
-    failures = ((before || %{})[:failures] || 0) + 1
-    ttl = min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
-    %{answer: error, failures: failures, read: now, expires: now + ttl}
+  # A read begun inside the last failure's wait is a hand refresh: pressing it while the
+  # host is down leaves the automatic reads due when they were, at once if that has passed
+  # by now. A Forgejo server that answers it with a rate limit is still left alone for a
+  # full wait from that answer.
+  defp entry(key, error, before, started, now) do
+    case before do
+      %{failures: failures, expires: expires} when failures > 0 and expires > started ->
+        expires = if forgejo_limit?(key, error), do: now + failure_wait(failures), else: expires
+        %{answer: error, failures: failures, read: now, expires: expires}
+
+      _ ->
+        failures = ((before || %{})[:failures] || 0) + 1
+        %{answer: error, failures: failures, read: now, expires: now + failure_wait(failures)}
+    end
   end
+
+  defp failure_wait(failures),
+    do: min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
+
+  defp forgejo_limit?({kind, _, _}, {:error, {:rate_limited, _}}), do: kind in [:list, :reader]
+  defp forgejo_limit?(_key, _answer), do: false
+
+  # Whether a Forgejo server's rate limit is being waited out by this entry: nothing below
+  # this process holds its requests back, so neither a hand refresh nor a forget may ask it
+  # sooner. Who a remote is read as waits with its list, since looking the login up asks the
+  # server too (`fj whoami`).
+  defp slowed?(entries, {{:reader, _, _}, %{answer: {:ok, remote}}}, now) do
+    list = {:list, {remote.api, remote.login}, String.downcase(remote.repository)}
+    is_map_key(entries, list) and slowed?(entries, {list, entries[list]}, now)
+  end
+
+  defp slowed?(_entries, {key, entry}, now),
+    do: entry.expires > now and forgejo_limit?(key, entry.answer)
 
   # A failure is kept past its wait, so the next one waits longer, until a long quiet.
   defp prune(entries, now) do
-    Map.reject(entries, fn {_, e} ->
-      e.expires + if(match?({:error, _}, e.answer), do: @failure_max_ttl, else: 0) <= now
+    Map.reject(entries, fn {_, e} = held ->
+      e.expires + if(match?({:error, _}, e.answer), do: @failure_max_ttl, else: 0) <= now and
+        not slowed?(entries, held, now)
     end)
   end
 

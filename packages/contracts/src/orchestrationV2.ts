@@ -1710,6 +1710,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
+  /** True while a task the thread delegated has not ended or its result has not reached it; omitted otherwise. */
+  owedResults: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   /** Start of the activity-owning run; request time while it is preparing. */
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -1734,6 +1736,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   // While the latest root run is still running it holds only the calls that run is
   // blocked on when all it does is wait on another thread (thread wait, delegate_task
   // in wait mode); otherwise empty while a run is active or no pending work remains.
+  // Also each pull request the thread watches while its checks run (taskType
+  // "pull_request_watch"), which runningBackgroundTasks leaves out.
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -1789,6 +1793,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   movedTo: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /** The plugin that started the thread, as `OrchestrationV2AppThread.plugin`. */
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
+  /** When the user's Stop ended the thread's pull request watches, until its next run. */
+  watchesStoppedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;

@@ -14,9 +14,28 @@ ScrollView {
     onScrollSeqChanged: {
         // A jump the host asked for wins over keeping the row being read in place.
         heightBefore = -1
-        if (scrollRequest.to === "top") scroller.scrollToTop()
+        // It also ends a citation's jump that still waits for its row.
+        seeking = !!scrollRequest.reveal
+        if (seeking) {
+            // A followed citation wins over the thread's own opening scroll.
+            opening = false
+            Qt.callLater(seek)
+        }
+        else if (scrollRequest.to === "top") scroller.scrollToTop()
         else if (scrollRequest.to === "bottom") scroller.scrollToBottom()
         else scroller.scrollBy(scrollRequest.by + scrollRequest.page * Math.max(1, layoutHeight - 2))
+    }
+
+    // A followed citation scrolls to its row once that row is laid out: one just mounted
+    // (an opened fold) sits at 0 until then, and its delegate calls back when it moves.
+    property bool seeking: false
+    function seek() {
+        if (!seeking) return
+        const reveal = scrollRequest.reveal
+        const top = rowTop(reveal.key)
+        if (top === 0 && timeline.items[0]?.key !== reveal.key) return
+        seeking = false
+        scrollBy(top + reveal.line - 1 - contentY)
     }
 
     // Where the user is, for the "Scroll to end" offer under the timeline.
@@ -28,6 +47,7 @@ ScrollView {
     readonly property var pageKey: Shell.state.page.key ?? null
     property bool opening: true
     onPageKeyChanged: {
+        seeking = false
         opening = true
         openingHeight = -1
     }
@@ -133,6 +153,7 @@ ScrollView {
                 id: entry
                 readonly property var entryData: modelData
                 objectName: "timelineItem-" + entryData.key
+                onYChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
                 flexDirection: "row"
                 flexShrink: 0
                 justifyContent: entryData.align === "right" ? "flex-end" : "flex-start"

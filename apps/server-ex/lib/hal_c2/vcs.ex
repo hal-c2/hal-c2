@@ -344,11 +344,16 @@ defmodule HalC2.Vcs do
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}
     }
 
-  # How long branch status waits on a background fetch of its upstream before it
-  # answers from the refs it has (upstream #22107: within 5 s in all).
   @status_fetch_wait 4_000
   @status_budget 5_000
-  defp status_fetch_wait,
+
+  @doc """
+  How long in ms something the user waits for waits on a remote: branch status for a
+  background fetch of its upstream, before it answers from the refs it has (upstream
+  #22107: within 5 s in all), and a launch for whether its base is still there
+  (`HalC2.WorktreeSetup.check_remote_base/2`).
+  """
+  def status_fetch_wait,
     do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
 
   @doc """
@@ -358,7 +363,8 @@ defmodule HalC2.Vcs do
   `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
-  `pr: :fresh`. `:status` is a `git status --porcelain=2 --branch -z` output already
+  `pr: :fresh`, which still waits out a failed read, or `pr: :hand`, for a refresh the
+  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z` output already
   read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
@@ -392,6 +398,8 @@ defmodule HalC2.Vcs do
       base = branch.head && Git.base_branch(cwd, branch.head)
       ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
+      # As `HalC2.PullRequests.Branches` takes `fresh:`.
+      fresh = if opts[:pr] == :hand, do: :hand, else: opts[:pr] == :fresh
 
       %{
         "hasUpstream" => branch.upstream != nil,
@@ -400,7 +408,7 @@ defmodule HalC2.Vcs do
         "aheadOfDefaultCount" => if(branch.head && not default?, do: ahead_of_base, else: 0),
         "pr" =>
           if(opts[:pr] && branch.head,
-            do: pull_request(cwd, branch.head, default?, opts[:pr] == :fresh, true)
+            do: pull_request(cwd, branch.head, default?, fresh, true)
           )
       }
     else
@@ -483,7 +491,7 @@ defmodule HalC2.Vcs do
 
     # Git status is read once: the remote half takes its branch lines from the local read.
     with {:ok, local, status} <- read_local_status(cwd, true) do
-      remote = remote_status(cwd, pr: :fresh, status: status)
+      remote = remote_status(cwd, pr: :hand, status: status)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}
     else
@@ -501,14 +509,14 @@ defmodule HalC2.Vcs do
   """
   def branch_pull_request(cwd, branch), do: pull_request(cwd, branch, false, false, false)
 
-  defp pull_request(cwd, branch, default?, fresh?, status?) do
+  defp pull_request(cwd, branch, default?, fresh, status?) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
          {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
          # A branch never pushed, or still on the default branch it was cut from, has
          # no pull request to ask the host for.
          %{} = head <- head_context(cwd, branch, status?),
          %{"state" => state} = pr <-
-           host_pull_request(cwd, String.trim(url), branch, head, fresh?),
+           host_pull_request(cwd, String.trim(url), branch, head, fresh),
          true <- state == "open" or not default? do
       pr
     else
@@ -526,10 +534,10 @@ defmodule HalC2.Vcs do
 
   @host_wait 10_000
 
-  defp host_pull_request(cwd, url, branch, head, fresh?) do
+  defp host_pull_request(cwd, url, branch, head, fresh) do
     if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, head, fresh?),
-      else: other_host_change_request(cwd, url, branch, head, fresh?)
+      do: github_pull_request(cwd, url, branch, head, fresh),
+      else: other_host_change_request(cwd, url, branch, head, fresh)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -543,20 +551,20 @@ defmodule HalC2.Vcs do
   # branch status is polled, and each request is another host read.
   # The repository's open list holds its own branches' pull requests, so a branch whose
   # head is a fork's or another name is asked alone (`HalC2.PullRequests.Head`).
-  defp github_pull_request(cwd, url, branch, head, fresh?) do
+  defp github_pull_request(cwd, url, branch, head, fresh) do
     own? = not head.cross? and head.head == branch
 
     lookup =
       case HalC2.PullRequests.parse_remote(url) do
         %{kind: "github", host: host, repository: repository} when own? ->
           HalC2.PullRequests.Branches.lookup_pooled(cwd, host, repository, branch,
-            fresh: fresh?,
+            fresh: fresh,
             on_read: &reread/1,
             identity: head.identity
           )
 
         _ ->
-          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?)
+          HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh)
       end
 
     case lookup do
@@ -602,13 +610,12 @@ defmodule HalC2.Vcs do
   # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
   # change request last found for this head standing, as an unreachable GitHub does; an
   # answer replaces it. A Forgejo list read stops half a second short with what it has,
-  # so that answer is in before the wait ends. A hand refresh asks Forgejo past a
-  # failure's wait.
-  defp other_host_change_request(cwd, url, branch, head, fresh?) do
+  # so that answer is in before the wait ends.
+  defp other_host_change_request(cwd, url, branch, head, fresh) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
       deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-      opts = [fresh: fresh? && :hand, deadline: deadline]
+      opts = [fresh: fresh, deadline: deadline]
 
       task =
         Task.async(fn ->
@@ -696,18 +703,20 @@ defmodule HalC2.Vcs do
 
   @top_relative ~w(-c diff.relative=false)
 
-  # Line counts against HEAD; before the first commit, staged plus unstaged.
+  # Line counts of the working tree against HEAD; before the first commit, against the
+  # empty tree, so a file staged and then edited again counts what it holds now.
   defp numstat(cwd) do
-    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
-      {:ok, %{status: 0, out: out}} ->
+    case Git.ok(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
+      {:ok, out} ->
         parse_numstat(out)
 
       _ ->
-        Map.merge(
-          numstat_of(cwd, ~w(diff --numstat -z)),
-          numstat_of(cwd, ~w(diff --cached --numstat -z)),
-          fn _, {a, b, p}, {c, d, q} -> {a + c, b + d, p || q} end
-        )
+        with {:error, _} <- Git.ok(cwd, ~w(rev-parse --verify --quiet HEAD)),
+             {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
+          numstat_of(cwd, ["diff", String.trim(tree), "--numstat", "-z", "--"])
+        else
+          _ -> %{}
+        end
     end
   end
 
@@ -895,11 +904,7 @@ defmodule HalC2.Vcs do
   # elsewhere (`--separate-git-dir`) lists that folder as its main worktree: it is
   # no checkout, so it is left out.
   defp worktree_branches(cwd) do
-    git_dir =
-      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-        {:ok, out} -> String.trim(out)
-        _ -> nil
-      end
+    git_dir = common_dir(cwd)
 
     listed =
       case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
@@ -1270,6 +1275,8 @@ defmodule HalC2.Vcs do
       # `HalC2.WorktreeSetup` passes `"submodules" => false` and fills them as its own stage.
       if input["submodules"] != false, do: init_submodules(cwd, path)
       changed(cwd)
+      # A watch on a worktree that was at this path before starts afresh.
+      changed(path)
       {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
     end
   end
@@ -1365,6 +1372,7 @@ defmodule HalC2.Vcs do
     Git.run(cwd, ["worktree", "prune"])
     for name <- List.wrap(branch), do: Git.run(cwd, ["branch", "-D", "--", name])
     changed(cwd)
+    changed(path)
   end
 
   @doc "Whether `name` is a local branch of the checkout `cwd`."
@@ -1373,13 +1381,15 @@ defmodule HalC2.Vcs do
   @doc "How long a checkout's git may run, in ms: `git worktree add`, `git worktree remove` and `git pull`."
   def worktree_timeout, do: Application.get_env(:hal_c2, :worktree_timeout, @worktree_timeout)
 
-  # Git holds its progress back for a moment and words it for the locale; this asks for
-  # it at once, in English. Each write is one percent more, so at most a hundred calls.
+  # Git holds its progress back for a moment; this asks for it at once. Its words are
+  # English already (`Git.run/3`), and the locale is left to the user's: the checkout's
+  # hooks and filters run in it (upstream #27778). Each write is one percent more, so at
+  # most a hundred calls.
   defp checkout_progress(nil), do: []
 
   defp checkout_progress(on_progress) do
     [
-      env: [{"GIT_PROGRESS_DELAY", "0"}, {"LC_ALL", "C"}],
+      env: [{"GIT_PROGRESS_DELAY", "0"}],
       on_stderr: fn data ->
         case Regex.scan(~r/Updating files:\s+(\d+)%/, data) |> List.last() do
           [_, percent] -> on_progress.(String.to_integer(percent))
@@ -1438,11 +1448,7 @@ defmodule HalC2.Vcs do
   # not re-entrant: `fun` calling `in_turn` for the same repository waits on itself for
   # good, where `:global.trans` let it through. No caller does today.
   defp in_turn(cwd, fun) do
-    repo =
-      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-        {:ok, dir} -> String.trim(dir)
-        _ -> Path.expand(cwd)
-      end
+    repo = common_dir(cwd) || Path.expand(cwd)
 
     if GenServer.whereis(HalC2.WorkspaceLease),
       do: HalC2.WorkspaceLease.with_lease({:repository, repo}, fun),
@@ -1451,9 +1457,9 @@ defmodule HalC2.Vcs do
 
   @doc """
   Makes the worktree of `branch` at `path` again after its folder was deleted: on
-  `branch` when it is still there, else on a new `branch` started from its fetched
-  `origin/<branch>` (which it then tracks), the checkout's current branch, the remote's
-  default branch, or the checkout's commit, the first there is.
+  `branch` when it is still there, else on a new `branch` started from its fetched copy
+  on the primary remote (`Git.primary_remote/1`; it then tracks that), the checkout's
+  current branch, the remote's default branch, or the checkout's commit, the first there is.
   """
   def restore_worktree(cwd, branch, path) do
     Git.run(cwd, ~w(worktree prune))
@@ -1461,21 +1467,25 @@ defmodule HalC2.Vcs do
     if branch?(cwd, branch) do
       create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path})
     else
-      start = restore_start(cwd, branch)
+      pushed = pushed_copy(cwd, branch)
+      start = pushed || restore_start(cwd)
       input = %{"cwd" => cwd, "refName" => start, "newRefName" => branch, "path" => path}
 
       with {:ok, _} = created <- create_worktree(input) do
-        if start == "origin/#{branch}",
-          do: Git.run(cwd, ["branch", "--set-upstream-to=#{start}", branch])
-
+        if pushed, do: Git.run(cwd, ["branch", "--set-upstream-to=#{pushed}", branch])
         created
       end
     end
   end
 
-  defp restore_start(cwd, branch) do
+  # `<remote>/<branch>` when the primary remote's copy of `branch` was fetched or pushed.
+  defp pushed_copy(cwd, branch) do
+    remote = Git.primary_remote(cwd)
+    if remote && ref?(cwd, "refs/remotes/#{remote}/#{branch}"), do: "#{remote}/#{branch}"
+  end
+
+  defp restore_start(cwd) do
     cond do
-      ref?(cwd, "refs/remotes/origin/#{branch}") -> "origin/#{branch}"
       current = Git.current_branch(cwd) -> current
       default = remote_default(cwd) -> default
       true -> "HEAD"
@@ -1548,21 +1558,61 @@ defmodule HalC2.Vcs do
   named for the branch, slashes and all in one name, or `{:error, detail}` when the
   worktree location setting is unusable. A name past #{@folder_max} characters
   keeps its start and ends in a hash of the whole branch, so it stays short of the
-  filesystem's limit and two long branches alike at the start still differ.
+  filesystem's limit and two long branches alike at the start still differ. So does a
+  name another checkout already has there: another branch's (`feat/a` and `feat-a`, or
+  `Fix` and `fix`, one folder on macOS and Windows), or that of another repository in a
+  folder of the same name. That hash is of the checkout and the branch.
   """
   def worktree_path(cwd, branch) do
-    with {:ok, root} <- HalC2.WorktreeLocation.root(),
-         do: {:ok, Path.join([root, Path.basename(cwd), folder_name(branch)])}
+    with {:ok, root} <- HalC2.WorktreeLocation.root() do
+      parent = Path.join(root, Path.basename(cwd))
+      name = folder_name(branch)
+
+      if folder_taken?(parent, name, cwd, branch),
+        do: {:ok, Path.join(parent, hashed(name, "#{cwd}\n#{branch}"))},
+        else: {:ok, Path.join(parent, name)}
+    end
   end
 
   defp folder_name(branch) do
     name = String.replace(branch, "/", "-")
+    if String.length(name) > @folder_max, do: hashed(name, branch), else: name
+  end
 
-    if String.length(name) > @folder_max do
-      hash = :crypto.hash(:sha256, branch) |> Base.encode16(case: :lower) |> binary_part(0, 8)
-      String.slice(name, 0, @folder_max - 9) <> "-" <> hash
-    else
-      name
+  defp hashed(name, whole) do
+    hash = :crypto.hash(:sha256, whole) |> Base.encode16(case: :lower) |> binary_part(0, 8)
+    String.slice(name, 0, @folder_max - 9) <> "-" <> hash
+  end
+
+  # Whether a checkout other than `cwd`'s own worktree on `branch` is at `name` in
+  # `parent`, in any case. Anything else there is left for git to refuse.
+  defp folder_taken?(parent, name, cwd, branch) do
+    folded = String.downcase(name)
+
+    entries =
+      case File.ls(parent) do
+        {:ok, entries} -> entries
+        {:error, _} -> []
+      end
+
+    Enum.any?(entries, fn entry ->
+      path = Path.join(parent, entry)
+
+      String.downcase(entry) == folded and File.exists?(Path.join(path, ".git")) and
+        (Git.current_branch(path) != branch or not same_repository?(path, cwd))
+    end)
+  end
+
+  defp same_repository?(one, other) do
+    dir = common_dir(one)
+    dir != nil and dir == common_dir(other)
+  end
+
+  # The git directory every worktree of a repository shares.
+  defp common_dir(cwd) do
+    case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
+      {:ok, dir} -> String.trim(dir)
+      _ -> nil
     end
   end
 
@@ -1780,6 +1830,7 @@ defmodule HalC2.Vcs do
   defp removed(cwd, path) do
     HalC2.PullRequests.Branches.drop_checkout(path)
     changed(cwd)
+    changed(path)
   end
 
   defp ref?(cwd, ref), do: match?({:ok, _}, Git.ok(cwd, ["show-ref", "--verify", "--quiet", ref]))

@@ -9,8 +9,9 @@ QtObject {
     property string themeId: ""
     property var halves: ({})
     property string resolvedId: "hal-c2"
+    property var chosen: ({ light: "hal-c2", dark: "hal-c2" })
     property var available: []
-    property var standardSwatch: []
+    property var standardPictures: ({})
     property var roles: ["canvas", "accent"]
     property var families: [{ title: "Foundation", roles: ["canvas"] }, { title: "Brand & content", roles: ["accent"] }]
     // The editor's draft, and what an import waits on.

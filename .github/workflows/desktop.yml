@@ -32,6 +32,7 @@ on:
       - "native/syntax/**"
       - "native/kde-snap-shot/**"
       - "mise-tasks/qml/kde-feedback"
+      - "mise-tasks/_lib/design-audit.sh"
       - "mise-tasks/desktop/audit"
       - "mise-tasks/desktop/cli"
       - "mise-tasks/qml/test"

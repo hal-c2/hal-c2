@@ -279,12 +279,44 @@ fn from_file(theme: &Map<String, Json>, source: &'static str) -> Option<Definiti
     })
 }
 
-/// The three colours a picker previews a palette with.
-fn swatch_of(colors: &Map<String, Json>) -> Json {
-    ["canvas", "accent", "text"]
+/// The roles a picture of the app draws (ThemePicture.qml).
+const PICTURE_ROLES: [&str; 14] = [
+    "canvas",
+    "border",
+    "ink",
+    "inkTertiary",
+    "sidebar",
+    "sidebarBorder",
+    "selectedContentBackground",
+    "selectedText",
+    "surface",
+    "borderStrong",
+    "messageSurface",
+    "messageForeground",
+    "accent",
+    "accentForeground",
+];
+
+/// The colours of a picture of the app in `colors`, each as the bricks would
+/// draw it: a role the palette leaves out is the one it derives.
+fn picture_of(colors: Map<String, Json>, appearance: &str) -> Json {
+    let colors = with_fixed(colors, appearance);
+    PICTURE_ROLES
         .iter()
-        .map(|role| json!(string_of(colors.get(*role).unwrap_or(&Json::Null))))
-        .collect()
+        .filter_map(|role| {
+            let color = crate::theme::palette_color(&colors, appearance == LIGHT, role)?;
+            Some(((*role).to_owned(), json!(color.to_string())))
+        })
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+/// A palette with the roles every theme shares unless it sets them.
+fn with_fixed(mut colors: Map<String, Json>, appearance: &str) -> Map<String, Json> {
+    for (role, color) in object_of(built_ins().fixed.get(appearance)) {
+        colors.entry(role).or_insert(color);
+    }
+    colors
 }
 
 /// The appearance mode: the system's, or always light or dark.
@@ -336,11 +368,17 @@ pub struct ThemesObject {
     /// The theme drawn now; `hal-c2` for the standard look.
     #[qml(notify, readonly)]
     resolved_id: Atom,
-    /// [{id, label, appearance, appearances, source, collection, swatch}]
+    /// {light, dark}: the theme each appearance draws, `hal-c2` for the
+    /// standard look.
+    #[qml(notify, readonly)]
+    chosen: Value,
+    /// [{id, label, appearance, appearances, source, collection, pictures}],
+    /// `pictures` the colours of ThemePicture for each appearance it has.
     #[qml(notify, readonly)]
     available: Value,
+    /// The standard look's `pictures`.
     #[qml(notify, readonly)]
-    standard_swatch: Value,
+    standard_pictures: Value,
     #[qml(readonly)]
     roles: Value,
     /// [{title, roles}]: the editor's groups.
@@ -381,8 +419,9 @@ impl Default for ThemesObject {
             halves: Value::Undefined,
             appearance: Atom::from(DARK),
             resolved_id: Atom::from(STANDARD_ID),
+            chosen: Value::Undefined,
             available: Value::Undefined,
-            standard_swatch: Value::Undefined,
+            standard_pictures: Value::Undefined,
             roles: Value::Undefined,
             families: Value::Undefined,
             editor_open: false,
@@ -582,6 +621,16 @@ fn system_accent(engine: &Engine, appearance: &str) -> Option<String> {
 
 // --- The view -----------------------------------------------------------------
 
+/// All that the themes on offer and their pictures are made from, besides
+/// the built-in ones.
+#[derive(Default, PartialEq)]
+struct Offered {
+    custom: Option<Json>,
+    published: Vec<Json>,
+    /// The standard look's palettes, light and dark.
+    standard: [Map<String, Json>; 2],
+}
+
 /// One window's themes: what its `Themes` shows and its commands reach.
 struct View {
     bridge: Bridge,
@@ -592,6 +641,8 @@ struct View {
     follows_accent: Cell<bool>,
     appearance: RefCell<&'static str>,
     resolved_id: RefCell<String>,
+    /// What the themes `Themes` shows, and their pictures, were made from.
+    offered: RefCell<Offered>,
     /// The cycle's toast, replaced however fast the shortcut is pressed.
     cycle_toast: RefCell<String>,
     editor_open: Cell<bool>,
@@ -673,7 +724,6 @@ impl View {
     }
 
     fn available(&self) -> Vec<Json> {
-        let appearance = *self.appearance.borrow();
         let mut seen: Vec<String> = Vec::new();
         let mut result = Vec::new();
         for definition in self.definitions() {
@@ -685,11 +735,10 @@ impl View {
                 .into_iter()
                 .filter(|a| definition.has(a))
                 .collect();
-            let shown = if appearances.contains(&appearance) {
-                appearance
-            } else {
-                definition.appearance
-            };
+            let pictures: Map<String, Json> = appearances
+                .iter()
+                .map(|a| ((*a).to_owned(), picture_of(definition.colors_for(a), a)))
+                .collect();
             result.push(json!({
                 "id": definition.id,
                 "label": definition.label,
@@ -697,16 +746,75 @@ impl View {
                 "appearances": appearances,
                 "source": definition.source,
                 "collection": definition.collection,
-                "swatch": swatch_of(&definition.colors_for(shown)),
+                "pictures": pictures,
             }));
         }
         result
     }
 
-    fn standard_swatch(&self) -> Json {
-        swatch_of(&object_of(
-            built_ins().standard.get(*self.appearance.borrow()),
-        ))
+    /// The standard look's palette, in the system's accent where it takes it.
+    fn standard_colors(&self, engine: &Engine, appearance: &str) -> Map<String, Json> {
+        let mut colors = with_fixed(object_of(built_ins().standard.get(appearance)), appearance);
+        if self.follows_accent.get()
+            && let Some(accent) = system_accent(engine, appearance)
+        {
+            color::with_accent(&mut colors, &accent);
+        }
+        colors
+    }
+
+    /// What is drawn when `target` is asked for: the theme's id, the
+    /// appearance it is drawn in and its palette.
+    fn look(
+        &self,
+        engine: &Engine,
+        target: &'static str,
+    ) -> (String, &'static str, Map<String, Json>) {
+        let halves = self.halves();
+        // A half naming a theme that is gone, or that lacks the appearance, is
+        // no choice; the standard look is one, over a theme for both.
+        let half = |appearance: &str| {
+            let id = string_of(halves.get(appearance).unwrap_or(&Json::Null)).to_owned();
+            let drawn = id == STANDARD_ID || self.find(&id).is_some_and(|d| d.has(appearance));
+            if drawn { id } else { String::new() }
+        };
+        // A theme without the appearance asked for keeps its own, unless a
+        // half gives one.
+        let mut appearance = target;
+        if half(target).is_empty()
+            && let Some(base) = self.find(&self.theme_id())
+            && !base.has(target)
+        {
+            appearance = base.appearance;
+        }
+        let mut id = half(appearance);
+        if id.is_empty() {
+            id = self.theme_id();
+        }
+        let colors = self
+            .find(&id)
+            .map(|d| d.colors_for(appearance))
+            .unwrap_or_default();
+        if colors.is_empty() {
+            // No theme, or one no longer anywhere: the standard look. It
+            // takes the accent the user picked for the system; a theme
+            // chosen keeps its own, and so does theme.json naming one,
+            // which lies over this.
+            return (
+                STANDARD_ID.to_owned(),
+                appearance,
+                self.standard_colors(engine, appearance),
+            );
+        }
+        (id, appearance, with_fixed(colors, appearance))
+    }
+
+    /// The theme each appearance draws.
+    fn chosen(&self, engine: &Engine) -> Json {
+        json!({
+            "light": self.look(engine, LIGHT).0,
+            "dark": self.look(engine, DARK).0,
+        })
     }
 
     // -- Showing -------------------------------------------------------------
@@ -723,14 +831,27 @@ impl View {
         let _ = cx.set(ThemesObject::HALVES, Json::Object(self.halves()).to_value());
         let _ = cx.set(ThemesObject::APPEARANCE, Atom::from(appearance));
         let _ = cx.set(ThemesObject::RESOLVED_ID, Atom::from(resolved.as_str()));
-        let _ = cx.set(
-            ThemesObject::AVAILABLE,
-            Json::Array(self.available()).to_value(),
-        );
-        let _ = cx.set(
-            ThemesObject::STANDARD_SWATCH,
-            self.standard_swatch().to_value(),
-        );
+        let _ = cx.set(ThemesObject::CHOSEN, self.chosen(engine).to_value());
+        // The page draws pictures of each: made and set only when what they
+        // are made from changed, or choosing one would draw them all anew.
+        let offered = Offered {
+            custom: self.settings.device_value(CUSTOM_THEMES),
+            published: self.settings.themes(),
+            standard: [LIGHT, DARK].map(|a| self.standard_colors(engine, a)),
+        };
+        if *self.offered.borrow() != offered {
+            let [light, dark] = offered.standard.clone();
+            let standard = json!({
+                "light": picture_of(light, LIGHT),
+                "dark": picture_of(dark, DARK),
+            });
+            let _ = cx.set(
+                ThemesObject::AVAILABLE,
+                Json::Array(self.available()).to_value(),
+            );
+            let _ = cx.set(ThemesObject::STANDARD_PICTURES, standard.to_value());
+            *self.offered.borrow_mut() = offered;
+        }
     }
 
     fn show_editing(&self, engine: &Engine) {
@@ -778,43 +899,7 @@ impl View {
             SYSTEM => LIGHT,
             chosen => chosen,
         };
-        let halves = self.halves();
-        let half =
-            |appearance: &str| string_of(halves.get(appearance).unwrap_or(&Json::Null)).to_owned();
-        // A theme without the appearance asked for keeps its own, unless a
-        // half gives one.
-        let mut appearance = target;
-        if half(target).is_empty()
-            && let Some(base) = self.find(&self.theme_id())
-            && !base.has(target)
-        {
-            appearance = base.appearance;
-        }
-        let mut id = half(appearance);
-        if id.is_empty() {
-            id = self.theme_id();
-        }
-        let mut colors = self
-            .find(&id)
-            .map(|d| d.colors_for(appearance))
-            .unwrap_or_default();
-        if colors.is_empty() {
-            // No theme, or one no longer anywhere: the standard look.
-            id = STANDARD_ID.to_owned();
-            colors = object_of(data.standard.get(appearance));
-        }
-        for (role, color) in object_of(data.fixed.get(appearance)) {
-            colors.entry(role).or_insert(color);
-        }
-        // The standard look takes the accent the user picked for the
-        // system; a theme chosen keeps its own, and so does theme.json
-        // naming one, which lies over this.
-        if id == STANDARD_ID
-            && self.follows_accent.get()
-            && let Some(accent) = system_accent(engine, appearance)
-        {
-            color::with_accent(&mut colors, &accent);
-        }
+        let (id, appearance, mut colors) = self.look(engine, target);
         // The interface rows of Settings → Appearance that are colours:
         // what diffs draw additions and deletions in, and how solid menus,
         // dialogs and the composer are.
@@ -1690,6 +1775,7 @@ impl Controller for Themes {
             follows_accent: Cell::new(cfg!(target_os = "macos")),
             appearance: RefCell::new(LIGHT),
             resolved_id: RefCell::new(STANDARD_ID.to_owned()),
+            offered: RefCell::default(),
             cycle_toast: RefCell::new(String::new()),
             editor_open: Cell::new(false),
             editing: RefCell::new(Map::new()),
@@ -1801,22 +1887,12 @@ impl Controller for Themes {
         // in one appearance takes that half. "Current" is the one drawn now.
         let select = "theme.select";
         let weak = Rc::downgrade(&self.view);
-        commands.add_menu(engine, select, "Change theme", move |_engine| {
+        commands.add_menu(engine, select, "Change theme", move |engine| {
             let Some(view) = weak.upgrade() else {
                 return Vec::new();
             };
             let shown = *view.appearance.borrow();
-            let half = view
-                .halves()
-                .get(shown)
-                .map(string_of)
-                .unwrap_or_default()
-                .to_owned();
-            let drawn = if half.is_empty() {
-                view.theme_id()
-            } else {
-                half
-            };
+            let drawn = view.look(engine, shown).0;
             let terms = vec!["theme".to_owned(), "appearance".to_owned()];
             let run = |f: OnView| {
                 let weak = Rc::downgrade(&view);
@@ -1833,7 +1909,7 @@ impl Controller for Themes {
                     view.choose(engine, "");
                 })),
             );
-            standard.current = drawn.is_empty();
+            standard.current = drawn == STANDARD_ID;
             standard.terms = terms.clone();
             let mut choices = vec![standard];
             for theme in view.available() {
@@ -1986,6 +2062,11 @@ impl Themes {
         }
     }
 
+    /// {light, dark}: the theme each appearance draws.
+    pub fn chosen(&self, engine: &Engine) -> Json {
+        self.view.chosen(engine)
+    }
+
     /// The theme drawn now; [`STANDARD_ID`] for the standard look.
     pub fn resolved_id(&self) -> String {
         self.view.resolved_id.borrow().clone()
@@ -1999,7 +2080,7 @@ impl Themes {
         self.view.halves()
     }
 
-    /// [{id, label, appearance, appearances, source, collection, swatch}]
+    /// [{id, label, appearance, appearances, source, collection, pictures}]
     pub fn available(&self) -> Vec<Json> {
         self.view.available()
     }

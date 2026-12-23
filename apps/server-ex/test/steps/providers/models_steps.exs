@@ -296,8 +296,23 @@ defmodule HalC2.Steps.Providers.Models do
     context
   end
 
+  step "the MC uses its bundled model manifest", context do
+    assert HalC2.ModelManifest.current() == HalC2.ModelManifest.bundled()
+    # A Claude Code that lists no models, at the version that added Sonnet 5.5.
+    World.fake_providers(context, claude_version: "2.1.284")
+  end
+
+  step "the MC has read Claude's model list", context do
+    :ok = HalC2.Claude.Provider.load()
+    context
+  end
+
+  # A custom model is offered under its id; any other is one of Claude's own.
   step "{string} is offered in the model picker for Claude", %{args: [slug]} = context do
-    assert %{"isCustom" => true, "name" => ^slug} = claude_model(context, slug)
+    model = claude_model(context, slug)
+    custom? = context[:custom_model] != nil
+    assert model["isCustom"] == custom?
+    if custom?, do: assert(model["name"] == slug)
     context
   end
 

@@ -13,6 +13,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   alias HalC2.Test.Mc.World
 
   @claude_thread "claude work"
+  @acp_thread "acp work"
 
   # --- background ------------------------------------------------------------------
 
@@ -666,6 +667,64 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  # Codex, Claude and an ACP agent (OpenCode), each with the credential its agent was
+  # handed, presented once after the idle limit.
+  step "the credential of {string} expired while the thread was idle",
+       %{args: [caller]} = context do
+    context = context |> end_turn(caller) |> claude_with_server("hal-c2")
+    context = acp_agent(context, %{"mcpCapabilities" => %{"http" => true}})
+    context = World.send_turn(context, @acp_thread, "hello")
+    World.await_runs(context, @acp_thread, ["completed"])
+
+    for thread <- [caller, @claude_thread, @acp_thread] do
+      "Bearer " <> token = auth = handed(context, thread)
+      idle_since = System.monotonic_time(:millisecond) - (24 * 60 + 1) * 60 * 1_000
+      assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
+      assert {401, _} = HalC2.Mcp.handle(auth, tool_request("hal_c2_thread_list", %{}))
+    end
+
+    Map.put(context, :caller, caller)
+  end
+
+  step "{string} starts a new turn and its agent calls a tool", %{args: [caller]} = context do
+    sessions = {length(World.codex_sessions(context)), acp_sessions(context)}
+    context = hold_turns(context, caller)
+    # Codex and the ACP agent go on in the session they had.
+    assert {length(World.codex_sessions(context)), acp_sessions(context)} == sessions
+
+    responses =
+      for thread <- [caller, @claude_thread, @acp_thread] do
+        HalC2.Mcp.handle(handed(context, thread), tool_request("hal_c2_thread_list", %{}))
+      end
+
+    Map.put(context, :mcp_responses, responses)
+  end
+
+  # Each session stops, which revokes its credential, and the thread's next turn runs.
+  step "a credential that was revoked stays refused", context do
+    threads = [context.caller, @claude_thread, @acp_thread]
+    revoked = for thread <- threads, do: handed(context, thread)
+
+    context = World.open_gate(context, "turn-released")
+    for thread <- [context.caller, @acp_thread], do: end_turn(context, thread)
+    World.await_runs(context, @claude_thread, ["completed", "completed"])
+    for thread <- threads, do: stop_session(context, thread)
+    File.rm!(Path.join([context.mc.home, "gate", "turn-released"]))
+
+    context = hold_turns(context, context.caller)
+
+    for {thread, old} <- Enum.zip(threads, revoked) do
+      new = handed(context, thread)
+      assert new != old, "#{thread} was handed its revoked credential again"
+      assert {200, _} = HalC2.Mcp.handle(new, tool_request("hal_c2_thread_list", %{}))
+
+      assert {401, %{"error" => "invalid_mcp_credential"}} =
+               HalC2.Mcp.handle(old, tool_request("hal_c2_thread_list", %{}))
+    end
+
+    World.open_gate(context, "turn-released")
+  end
+
   step ~r/^(?:it calls a tool|the old agent calls a tool with its credential)$/, context do
     response = HalC2.Mcp.handle(context.credential, tool_request("hal_c2_thread_list", %{}))
     Map.put(context, :mcp_response, response)
@@ -927,8 +986,6 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   end
 
   # --- the server an ACP agent is given ------------------------------------------------
-
-  @acp_thread "acp work"
 
   step "an ACP agent that advertises HTTP MCP servers", context do
     acp_agent(context, %{"mcpCapabilities" => %{"http" => true}})
@@ -1763,6 +1820,38 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   defp claude_credentials(context, name) do
     for servers <- World.claude_mcp_servers(context),
         do: get_in(servers, [name, "headers", "Authorization"])
+  end
+
+  # The credential the thread's agent was last handed.
+  defp handed(context, @claude_thread), do: context |> claude_credentials("hal-c2") |> List.last()
+
+  defp handed(context, @acp_thread) do
+    opened =
+      World.acp_requests(context, "session/new") ++ World.acp_requests(context, "session/resume")
+
+    server =
+      opened |> List.last() |> Map.fetch!("mcpServers") |> Enum.find(&(&1["name"] == "hal-c2"))
+
+    [%{"name" => "Authorization", "value" => auth}] = server["headers"]
+    auth
+  end
+
+  defp handed(context, _codex) do
+    server = get_in(latest_session(context), ["params", "config", "mcp_servers", "hal-c2"])
+    server["http_headers"]["Authorization"]
+  end
+
+  defp acp_sessions(context) do
+    for method <- ~w(session/new session/resume session/load),
+        do: length(World.acp_requests(context, method))
+  end
+
+  # A turn on each of the scenario's three threads that runs until it is let go.
+  defp hold_turns(context, codex) do
+    held = [{codex, "wait for it"}, {@claude_thread, "hold the turn"}, {@acp_thread, "wait"}]
+    context = Enum.reduce(held, context, fn {t, text}, c -> World.send_turn(c, t, text) end)
+    for {thread, _text} <- held, do: await_active(context, thread)
+    context
   end
 
   defp tool_request(name, arguments),
@@ -2617,11 +2706,16 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     Map.put(context, :mcp_response, response)
   end
 
+  # One answer, or one from the agent of each provider the scenario is shown on.
   step "the call is allowed", context do
-    assert {200, %{"result" => %{"structuredContent" => %{"threads" => _}} = result}} =
-             context.mcp_response
+    responses = context[:mcp_responses] || [context.mcp_response]
+    assert Enum.map(responses, &elem(&1, 0)) == Enum.map(responses, fn _ -> 200 end)
 
-    refute result["isError"]
+    for response <- responses do
+      assert {200, %{"result" => %{"structuredContent" => %{"threads" => _}} = result}} = response
+      refute result["isError"]
+    end
+
     context
   end
 

@@ -3,8 +3,10 @@ import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
 
-// The smallest complete shell, and the one to start a rice from: the
-// built-in layout with a title bar of its own across the top. Copy it into
+// The smallest complete shell, and the one to start a rice from. Nothing in
+// it moves, floats or shows through: the title across the top, the threads,
+// the conversation. How many agents work or need you is said in plain words
+// at the title's end, and not at all while none do. Copy it into
 // ~/.config/hal-c2/shell/ and edit; the app reloads on save. Bricks come
 // from HalC2.Bricks, data from the HalC2.Shell singletons (Shell.state,
 // Shell.dispatch, Theme.*, Runtime.*). ShellWindow brings the window
@@ -41,13 +43,11 @@ ShellWindow {
             Layout.preferredHeight: root.underTitleBar ? root.titleBarHeight : implicitHeight
             visible: root.ownTitleBar || root.underTitleBar
             window: root
-        }
 
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            visible: root.ownTitleBar || root.underTitleBar
-            color: Theme.palette.color("border", "#ffffff14")
+            // Words alone; what waits for you is in full ink, the rest muted.
+            status: AgentTally {
+                plain: true
+            }
         }
 
         // Threads, then a tab per page an MC plugin adds; hidden while there are none.
@@ -71,21 +71,10 @@ ShellWindow {
 
                 Sidebar {
                     Layout.fillHeight: true
-                    Layout.preferredWidth: root.sidebarCollapsed ? 0 : 256
-                    Layout.minimumWidth: 0
-                    visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
+                    Layout.preferredWidth: root.sidebarWidth
+                    visible: !root.settingsActive && !root.sidebarCollapsed
                     showBrand: true
                     window: root
-
-                    // Snaps when the system or the "Reduce motion" setting asks for less motion.
-                    Behavior on Layout.preferredWidth {
-                        enabled: !Terminals.reduceMotion
-
-                        NumberAnimation {
-                            duration: 220
-                            easing.type: Easing.OutCubic
-                        }
-                    }
                 }
 
                 SettingsNav {
@@ -110,6 +99,8 @@ ShellWindow {
                         spacing: 0
 
                         Workspace {
+                            id: header
+
                             Layout.fillWidth: true
                             visible: ready
                             sidebarToggle: root.sidebarCollapsed
@@ -165,10 +156,12 @@ ShellWindow {
         }
     }
 
+    // Under the thread's header, so no notice covers a control.
     Notifications {
-        anchors.bottom: parent.bottom
+        anchors.top: parent.top
         anchors.right: parent.right
-        anchors.bottomMargin: 180
-        anchors.rightMargin: 16
+        anchors.topMargin: (titleBar.visible ? titleBar.height : 0) + header.implicitHeight + Theme.space.lg
+        anchors.rightMargin: Theme.space.lg
+        maximumHeight: parent.height - anchors.topMargin - Theme.space.lg
     }
 }

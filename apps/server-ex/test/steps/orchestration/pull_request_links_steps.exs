@@ -1641,13 +1641,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     ask_linked(context, "#{repository}##{number}", host)
   end
 
-  step "{string} and {string} are listed", %{args: [a, b]} = context do
-    assert listed_ids(context) |> Enum.sort() == Enum.sort([id_of(context, a), id_of(context, b)])
-    context
-  end
-
-  # "{string} is listed" / "is not listed" and "{string} comes before
-  # {string}" are shared steps over `context.listing`, which `ask_linked/3`
+  # "{string} is listed" / "is not listed", "{string} and {string} are listed" and
+  # "{string} comes before {string}" are shared steps over `context.listing`, which `ask_linked/3`
   # fills with the threads' scenario names, in the order returned.
 
   defp ask_linked(context, pr, host) do
@@ -1672,13 +1667,6 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
 
     Map.merge(context, %{reply: reply, listing: listing})
   end
-
-  defp listed_ids(context) do
-    assert {:ok, %{"threads" => threads}} = context.reply
-    Enum.map(threads, & &1["id"])
-  end
-
-  defp id_of(context, thread), do: World.thread_id(context, thread)
 
   # --- a reference tied to a checkout (`HalC2.PullRequests.sync_key/1`) ----------------
 

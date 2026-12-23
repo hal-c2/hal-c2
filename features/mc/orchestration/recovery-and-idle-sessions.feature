@@ -13,6 +13,7 @@
 #   https://github.com/pingdotgg/t3code/pull/17223
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/hal-c2/hal-c2/issues/3305
+#   https://github.com/hal-c2/hal-c2/issues/3888
 #   packages/contracts/src/orchestrationV2.ts (run.updated, run-attempt.updated, provider-turn.updated,
 #     node.updated, turn-item.updated, message.updated, runtime-request.updated,
 #     provider-thread.updated, provider-session.updated, queue.resume)
@@ -156,6 +157,21 @@ Feature: Recovering from restarts and releasing idle sessions
     Given thread "t1" had a running turn
     When the MC restarts and a client connects
     Then the client never sees "t1" as running
+
+  # A sidebar row is written a moment after the change it shows, so a crash or a power cut in
+  # that moment leaves the row behind. A thread is then not passed over for what its row said.
+  @mc
+  Scenario: A turn that started just before the MC was killed is ended at the next boot
+    Given thread "t1" started a turn and the MC was killed while its sidebar row still showed it idle
+    When the MC restarts and a client connects
+    Then the turn of "t1" is ended as interrupted
+    And the client never sees "t1" as running
+
+  @mc
+  Scenario: The sidebar shows the last changes made before the MC was killed
+    Given thread "t1" was renamed to "Release notes" and the MC was killed while its sidebar row still had the old title
+    When the MC restarts and a client connects
+    Then the first sidebar row the client gets for "t1" is titled "Release notes"
 
   @mc
   Scenario: Only threads that showed an active run are opened at boot

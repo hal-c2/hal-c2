@@ -2,7 +2,9 @@
 # Fake `claude -p` and `codex exec` for text generation tests. Appends each call
 # (argv, cwd, prompt, pid) to $FAKE_TEXT_LOG and answers every key its JSON schema asks
 # for with "<cli> <key>" (false for booleans). $FAKE_TEXT_ANSWER (a JSON object)
-# replaces answers by key, $FAKE_TEXT_FAIL makes the call fail with that message and
+# replaces answers by key, and $FAKE_TEXT_ANSWER_WHEN (a JSON object of texts to such
+# objects) once more for a prompt that holds the text.
+# $FAKE_TEXT_FAIL makes the call fail with that message and
 # $FAKE_TEXT_HANG makes it never answer. $FAKE_TEXT_EXIT makes it exit with that code
 # (printing $FAKE_TEXT_FAIL, if any, on stderr), and $FAKE_TEXT_STDOUT replaces what
 # Claude prints on stdout (before it exits). Claude's answer reports usage as Claude's does.
@@ -14,12 +16,36 @@ import errno, hashlib, json, os, re, sys, time
 
 args = sys.argv[1:]
 
-# `codex ... mcp list --json`: the servers $FAKE_CODEX_MCP lists (a JSON array), or a
-# failure with $FAKE_CODEX_MCP_FAIL. Logged apart from the writing calls.
+
+def launch_mcp_servers():
+    # What the `mcp_servers` overrides on the command line leave, read as Codex reads them:
+    # the key ends at the first "=" and splits at every dot, and a table replaces the ones
+    # set before it. Returns each server's name and the settings it has.
+    servers = {}
+    for flag, value in zip(args, args[1:]):
+        key, _, setting = value.partition("=")
+        path = key.strip().split(".")
+        if flag not in ("-c", "--config") or path[0] != "mcp_servers":
+            continue
+        if len(path) == 1:
+            import tomllib  # only here: Python 3.11 and later have it
+
+            servers = tomllib.loads("x = " + setting)["x"]
+        else:
+            servers.setdefault(path[1], {})[".".join(path[2:])] = setting
+    return servers
+
+
+# `codex ... mcp list --json`: the servers $FAKE_CODEX_MCP lists (a JSON array) and those
+# the launch arguments define, or a failure with $FAKE_CODEX_MCP_FAIL. Logged apart from
+# the writing calls.
 if args[-3:] == ["mcp", "list", "--json"]:
     if os.environ.get("FAKE_TEXT_LOG"):
         with open(os.environ["FAKE_TEXT_LOG"] + ".mcp", "a") as f:
             f.write(json.dumps(args) + "\n")
+    if "--strict-config" in args:
+        sys.stderr.write("`--strict-config` is not supported for `codex mcp`\n")
+        sys.exit(1)
     if os.environ.get("FAKE_CODEX_MCP_FAIL"):
         sys.stderr.write("cannot list\n")
         sys.exit(1)
@@ -29,10 +55,12 @@ if args[-3:] == ["mcp", "list", "--json"]:
         with open(mcp, encoding="utf-8") as f:
             print(f.read())
         sys.exit(0)
-    print(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    listed = json.loads(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    print(json.dumps(listed + [{"name": name, "enabled": True} for name in launch_mcp_servers()]))
     sys.exit(0)
 
-prompt = sys.stdin.read()
+# A commit subject or a patch may hold bytes that are not UTF-8.
+prompt = sys.stdin.buffer.read().decode("utf-8", "replace")
 codex = args[:1] == ["exec"]
 
 
@@ -100,6 +128,22 @@ if codex:
 else:
     schema = json.loads(args[args.index("--json-schema") + 1])
 
+# With $FAKE_CODEX_MCP_CHECK (the names config.toml describes, a JSON array) `codex exec`
+# refuses a server that only overrides name and none describes, as Codex does, and one
+# still switched on.
+if codex and os.environ.get("FAKE_CODEX_MCP_CHECK"):
+    described = json.loads(os.environ["FAKE_CODEX_MCP_CHECK"])
+    servers = launch_mcp_servers()
+    for name, settings in servers.items():
+        if name not in described and not {"command", "url"} & set(settings):
+            sys.stderr.write("Error loading config.toml: invalid transport in `mcp_servers.%s`\n" % name)
+            sys.exit(1)
+    on = [name for name in set(described) | set(servers)
+          if str(servers.get(name, {}).get("enabled")).lower() != "false"]
+    if on:
+        sys.stderr.write("MCP servers left on: %s\n" % ", ".join(sorted(on)))
+        sys.exit(1)
+
 if os.environ.get("FAKE_TEXT_HANG"):
     while True:
         time.sleep(60)
@@ -119,6 +163,9 @@ name = "codex" if codex else "claude"
 out = {key: (False if spec["type"] == "boolean" else "%s %s" % (name, key))
        for key, spec in schema["properties"].items()}
 out.update(json.loads(os.environ.get("FAKE_TEXT_ANSWER") or "{}"))
+for text, answer in json.loads(os.environ.get("FAKE_TEXT_ANSWER_WHEN") or "{}").items():
+    if text in prompt:
+        out.update(answer)
 
 answers = os.environ.get("FAKE_TEXT_ANSWERS")
 if answers and "title" in out:

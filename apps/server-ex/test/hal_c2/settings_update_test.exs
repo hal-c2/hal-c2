@@ -122,6 +122,36 @@ defmodule HalC2.SettingsUpdateTest do
     assert get_in(HalC2.Settings.settings(), ["plugins", "probe", "providerInstances"]) == []
   end
 
+  test "a client's write leaves a plugin's secret references alone, unless their provider goes" do
+    ref = %{"provider" => "work", "reference" => "op://vault/hub/key"}
+    config = %{"account" => "team.1password.com"}
+    work = %{"kind" => "one_password", "label" => "Work", "config" => config}
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.merge(&1, %{
+          "secretProviders" => %{"work" => work},
+          "plugins" => %{"probe" => %{"enabled" => true, "secretReferences" => %{"a" => ref}}}
+        })
+      )
+
+    references = fn ->
+      get_in(HalC2.Settings.settings(), ["plugins", "probe", "secretReferences"])
+    end
+
+    # A copy from before the plugin kept its reference, or one with another in its place.
+    for held <- [%{}, %{"a" => %{ref | "reference" => "op://vault/other/key"}}] do
+      {read, version} = HalC2.Settings.get()
+      stale = put_in(read, ["plugins", "probe", "secretReferences"], held)
+      assert {:ok, _} = HalC2.Settings.put(Map.put(stale, "a", map_size(held)), version)
+      assert references.() == %{"a" => ref}
+    end
+
+    {read, version} = HalC2.Settings.get()
+    assert {:ok, _} = HalC2.Settings.put(Map.put(read, "secretProviders", %{}), version)
+    assert references.() == %{}
+  end
+
   test "a save over a file that is not valid JSON is refused and leaves the text" do
     {:ok, 1} = HalC2.Settings.update(&Map.put(&1, "a", 1))
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")

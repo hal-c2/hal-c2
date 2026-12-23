@@ -107,6 +107,149 @@ defmodule HalC2.ReviewTest do
     assert %{"truncated" => false, "files" => [%{"path" => "a.txt"}]} = tracked
   end
 
+  # Upstream #28632: git 2.53 adds a nested repository with no commits and then fails the
+  # diff; an older one refuses to add it, and every other untracked file with it.
+  test "a nested repository with no commits is left out of the diff", %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    File.write!(Path.join(repo, "new.txt"), "fresh\n")
+    nested!(repo, "scaffold")
+    nested!(repo, "-lib\n[x]*") |> commit!("nested", ["--allow-empty"])
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+    assert Enum.map(dirty["files"], & &1["path"]) == ["-lib\n[x]*", "a.txt", "new.txt"]
+    assert dirty["truncated"] == false
+  end
+
+  # Upstream #29693: git lists a nested repository as a folder, with a slash at its end.
+  test "a nested repository asked for by its path is shown as a new subproject",
+       %{repo: repo} do
+    path = "vendor/-lib [x]*"
+    nested = nested!(repo, path)
+    commit!(nested, "nested", ["--allow-empty"])
+    head = String.trim(git!(nested, ~w(rev-parse HEAD)))
+    # Neither is the path asked for, though the first matches it as a pattern.
+    File.write!(Path.join(repo, "vendor/-lib xy"), "x\n")
+    nested!(repo, "vendor/-lib [x]*2") |> commit!("other", ["--allow-empty"])
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(file(repo, path))
+    assert [%{"path" => ^path, "additions" => 1, "changeType" => "new"}] = dirty["files"]
+    assert dirty["diff"] =~ "+Subproject commit #{head}"
+  end
+
+  # Upstream #29571: git pairs the two into a rename, which is not a deletion by name.
+  test "a staged deletion paired with a staged copy stays a rename", %{repo: repo} do
+    body = Enum.map_join(1..20, &"line #{&1}\n")
+    File.write!(Path.join(repo, "old.txt"), body)
+    git!(repo, ~w(add old.txt))
+    commit!(repo, "old")
+    git!(repo, ~w(rm -q --cached old.txt))
+    File.write!(Path.join(repo, "new.txt"), body <> "more\n")
+    git!(repo, ~w(add new.txt))
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+
+    assert [
+             %{
+               "path" => "new.txt",
+               "previousPath" => "old.txt",
+               "changeType" => "rename-changed"
+             }
+           ] = dirty["files"]
+  end
+
+  # Upstream #36302. The oversized file is a hole: it takes no room on disk.
+  test "untracked files too large to read are left out, smallest first, marked incomplete",
+       %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    File.write!(Path.join(repo, "small.txt"), "small\n")
+    hole!(Path.join(repo, "huge.bin"), 257 * 1024 * 1024)
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+    assert %{"truncated" => true} = dirty
+    assert dirty["diff"] =~ "+++ b/a.txt"
+    assert dirty["diff"] =~ "+++ b/small.txt"
+    refute dirty["diff"] =~ "huge.bin"
+    refute Map.has_key?(dirty, "files")
+
+    # Asked for on its own, it is said to be incomplete, not unchanged.
+    assert {:ok, %{"sources" => [dirty, _branch]}} =
+             Review.diff_preview(file(repo, "huge.bin"))
+
+    assert %{"truncated" => true, "diff" => ""} = dirty
+
+    # A staged deletion's file on disk is no untracked file to read.
+    git!(repo, ~w(add huge.bin small.txt))
+    commit!(repo, "huge")
+    git!(repo, ~w(rm -q --cached huge.bin))
+    File.write!(Path.join(repo, "new.txt"), "new\n")
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+
+    assert Enum.map(dirty["files"], &{&1["path"], &1["changeType"]}) == [
+             {"a.txt", "change"},
+             {"huge.bin", "deleted"},
+             {"new.txt", "new"}
+           ]
+  end
+
+  # Upstream #33310.
+  test "every file's change type comes with its counts", %{repo: repo} do
+    body = Enum.map_join(1..20, &"line #{&1}\n")
+    for name <- ~w(gone moved edited), do: File.write!(Path.join(repo, name), name <> body)
+    git!(repo, ~w(add .))
+    commit!(repo, "files")
+    git!(repo, ~w(rm -q gone))
+    # A name that reads as a raw entry of the listing it is in.
+    odd = ":100644 100644 a b D"
+    git!(repo, ["mv", "moved", odd])
+    git!(repo, ~w(mv edited renamed))
+    File.write!(Path.join(repo, "renamed"), "edited" <> body <> "more\n")
+    File.write!(Path.join(repo, "a.txt"), "two\n")
+    File.write!(Path.join(repo, "1\t1\tnew"), "new\n")
+
+    assert {:ok, %{"sources" => [dirty, branch]}} = Review.diff_preview(%{"cwd" => repo})
+
+    assert Map.new(dirty["files"], &{&1["path"], {&1["changeType"], &1["previousPath"]}}) == %{
+             "1\t1\tnew" => {"new", nil},
+             "a.txt" => {"change", nil},
+             "gone" => {"deleted", nil},
+             odd => {"rename-pure", "moved"},
+             "renamed" => {"rename-changed", "edited"}
+           }
+
+    assert Enum.all?(branch["files"], &(&1["changeType"] == "new"))
+  end
+
+  # Upstream #36774: git diffs a file with `ident` with its keywords collapsed.
+  test "ident keywords are collapsed only where git collapses them", %{repo: repo} do
+    expanded = "$Id: 1234 $ x $Id: unclosed\n$Id$ $Id: 5 $\n"
+    collapsed = "$Id$ x $Id: unclosed\n$Id$ $Id$\n"
+
+    File.write!(Path.join(repo, ".gitattributes"), """
+    "-k\\\\[x]*" ident
+    set.txt ident=set
+    filtered.txt ident filter=unspecified
+    """)
+
+    for {path, contents} <- [
+          {"-k[x]*", collapsed},
+          {"set.txt", expanded},
+          {"filtered.txt", expanded},
+          {"plain.txt", expanded}
+        ] do
+      File.write!(Path.join(repo, path), expanded)
+
+      assert {path, {:ok, %{"oldContents" => "", "newContents" => contents}}} ==
+               {path,
+                Review.file_contents(%{
+                  "cwd" => repo,
+                  "sourceKind" => "working-tree",
+                  "changeType" => "new",
+                  "oldPath" => path,
+                  "newPath" => path
+                })}
+    end
+  end
+
   test "the MC's own files in the reviewed repository are not shown", %{repo: repo} do
     previous = Application.get_env(:hal_c2, :home)
     home = Path.join(repo, "mc")
@@ -225,8 +368,33 @@ defmodule HalC2.ReviewTest do
             }} = Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
   end
 
-  defp commit!(repo, message),
-    do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
+  # One file of the working tree's diff, asked for on its own.
+  defp file(repo, path),
+    do: %{
+      "cwd" => repo,
+      "file" => %{"path" => path, "previousPath" => nil, "sourceKind" => "working-tree"}
+    }
+
+  defp nested!(repo, path) do
+    dir = Path.join(repo, path)
+    File.mkdir_p!(dir)
+    git!(dir, ~w(init -q))
+    dir
+  end
+
+  defp hole!(path, size) do
+    {:ok, file} = :file.open(path, [:write, :raw])
+    {:ok, _} = :file.position(file, size)
+    :ok = :file.truncate(file)
+    :ok = :file.close(file)
+  end
+
+  defp commit!(repo, message, args \\ []),
+    do:
+      git!(
+        repo,
+        ~w(-c user.name=t -c user.email=t@t commit -q) ++ args ++ ["-m", message]
+      )
 
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir)

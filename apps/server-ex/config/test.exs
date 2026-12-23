@@ -15,10 +15,17 @@ config :hal_c2, scope_runner: :disabled
 config :hal_c2, machine_files: false
 config :logger, level: :warning
 
+# Editor launches never ask this machine's systemd for a desktop session; tests of that
+# name a fake.
+config :hal_c2, editor_systemctl: false
+
 # Text generation never reaches a real model; tests that need it set a fake.
 config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
   text_codex_command: "hal-c2-test-no-codex"
+
+# A pairing link printed in a test never depends on the terminal the tests run in.
+config :hal_c2, pair_columns: nil
 
 # No test runs this machine's `claude` (its health check reads and rewrites
 # `~/.claude.json`); tests that need one set `:claude_command` to a fake.
@@ -38,6 +45,10 @@ config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
 
+# A name published over Tailscale is never asked for on the machine's own tailnet; tests
+# that publish one front it themselves (`HalC2.Test.TailnetFront`).
+config :hal_c2, tailscale_probe: [connect: {"127.0.0.1", 1}, ms: 100]
+
 # Usage pricing never fetches the LiteLLM table; tests that price point this at a file.
 config :hal_c2, usage_rates_url: "hal-c2-test-no-usage-rates.json"
 
@@ -49,6 +60,9 @@ config :hal_c2, model_manifest_url: "hal-c2-test-no-model-manifest.json"
 # point this at a directory of fake ones.
 config :hal_c2, power_supply_dir: nil
 
+# Nothing keeps this machine awake (`HalC2.KeepAwake`); tests that need it set a fake.
+config :hal_c2, keep_awake: false
+
 # fj's stored credentials are never read from this machine; tests that need them
 # point this at their own keys.json.
 config :hal_c2, fj_keys_paths: []
@@ -56,6 +70,10 @@ config :hal_c2, fj_keys_paths: []
 # Provider model lists are never read again on a clock; tests that need it start
 # `HalC2.ModelRefresh` with their own interval.
 config :hal_c2, model_refresh_ms: false
+
+# Codex's login files are not looked at on a clock either; tests that need it start
+# `HalC2.Codex.LoginWatch` with their own interval.
+config :hal_c2, codex_login_check_ms: false
 
 # The cluster process never gossips on its own clock; tests that need it send it
 # `:gossip`.

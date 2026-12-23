@@ -480,19 +480,20 @@ impl Navigation {
         self.publish(engine);
     }
 
-    /// Shows tab `key` ("threads" or a page's key); false for no such tab.
+    /// Shows tab `key` ("threads", a page's key, or a page by its name:
+    /// [`tab_named`]); false for no such tab.
     pub fn select_tab(&mut self, engine: &Engine, key: &str) -> bool {
         let pages = mc_plugin::pages(engine);
-        if !tabs(&pages).iter().any(|tab| tab == key) {
+        let Some(key) = tab_named(&tabs(&pages), key) else {
             return false;
-        }
+        };
         // A tab is chosen to be seen: settings make way for it.
         if matches!(self.route, Route::Settings(_)) {
             self.back(engine);
         }
-        self.tab_environments = page_environments(&pages, key);
+        self.tab_environments = page_environments(&pages, &key);
         if key != self.tab {
-            self.tab = key.to_owned();
+            self.tab = key;
             self.publish(engine);
         }
         true
@@ -973,6 +974,19 @@ fn tabs(pages: &[Json]) -> Vec<String> {
     std::iter::once(THREADS_TAB.to_owned())
         .chain(pages.iter().map(|page| field(page, "key").to_owned()))
         .collect()
+}
+
+/// The tab `key` names among `tabs`: itself, or for `<plugin>/<page>` with no
+/// version the page's tab, when environments running different versions have
+/// not given it several.
+fn tab_named(tabs: &[String], key: &str) -> Option<String> {
+    if tabs.iter().any(|tab| tab == key) {
+        return Some(key.to_owned());
+    }
+    let mut named = tabs
+        .iter()
+        .filter(|tab| tab.rsplit_once('@').is_some_and(|(page, _)| page == key));
+    named.next().filter(|_| named.next().is_none()).cloned()
 }
 
 /// The environments the page tab `key` shows, none for the threads.

@@ -461,7 +461,8 @@ Feature: The HAL-C2 MCP server agents receive
     Then the call is refused with "invalid_mcp_credential"
 
   # Upstream #19491: expiry deleted the credential, so the next turn had nothing to renew.
-  @backlog @mc
+  # Shown on Codex, Claude and an ACP agent.
+  @mc
   Scenario: An idle credential works again once its thread starts a turn
     Given the credential of "caller" expired while the thread was idle
     When "caller" starts a new turn and its agent calls a tool
@@ -995,8 +996,8 @@ Feature: The HAL-C2 MCP server agents receive
     And its web page opens when the app cannot
   # Upstream #34532: per-thread MCP token expiry relied only on wall-clock time, so a clock step
   # backward kept an idle or already-expired token alive past 24 hours. Shown on Claude, whose
-  # next turn starts with a renewed credential; Codex and ACP sessions keep theirs (see the
-  # upstream #19491 scenario above).
+  # next turn starts with a new credential; a Codex or ACP session keeps its own, which its
+  # next turn makes work again (see the upstream #19491 scenario above).
   @mc @plugin-claude
   Scenario: A per-thread MCP token still expires after 24 idle hours if the host clock steps back
     Given a thread's MCP token has been idle for 24 hours

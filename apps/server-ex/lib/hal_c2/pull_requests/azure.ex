@@ -166,11 +166,11 @@ defmodule HalC2.PullRequests.Azure do
   end
 
   # The detail with whether every policy evaluation was read.
-  defp read(project, number) do
+  defp read(project, number, checks \\ :needed) do
     with {:ok, project} <- bind(project),
          {:ok, pr} <- pull_request(project, number),
          {:ok, item} <- item(pr),
-         {:ok, checks, complete?} <- policy_checks(project, pr) do
+         {:ok, checks, complete?} <- checks(project, pr, item["state"], checks) do
       closed = utc(trimmed(pr["closedDate"]))
 
       detail =
@@ -215,10 +215,12 @@ defmodule HalC2.PullRequests.Azure do
   `project`'s pull request `number` as a watch's summary (`HalC2.PullRequests.summaries/1`),
   `{:error, {:forbidden, message}}` when Azure refused this account its repository or
   project (`refusal?/1`), which ends its watch (`HalC2.PullRequests.Sync`), or
-  `{:error, reason}` when it could not be read otherwise.
+  `{:error, reason}` when it could not be read otherwise. Its checks are a second read,
+  which `checks: false` leaves out; a merged or closed pull request whose checks could not
+  be read is still one, with no `checksState`.
   """
-  def summary(project, number) do
-    case read(project, number) do
+  def summary(project, number, opts \\ []) do
+    case read(project, number, if(opts[:checks] == false, do: :none, else: :while_open)) do
       {:ok, detail, _pr, complete?} ->
         checks = detail["checks"]
         statuses = Enum.map(checks, & &1["status"])
@@ -248,6 +250,7 @@ defmodule HalC2.PullRequests.Azure do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+        |> HalC2.Projection.PullRequests.with_running(statuses)
 
       {:error, {:forbidden, _detail}} = refused ->
         refused
@@ -836,6 +839,18 @@ defmodule HalC2.PullRequests.Azure do
   end
 
   # --- policies -----------------------------------------------------------------------
+
+  # A pull request's checks as its reader wants them: `:needed` fails when the policies
+  # cannot be read, `:while_open` only for an open pull request, and `:none` reads none.
+  # Checks not read are not complete.
+  defp checks(_project, _pr, _state, :none), do: {:ok, [], false}
+
+  defp checks(project, pr, state, wanted) do
+    case policy_checks(project, pr) do
+      {:error, _} when wanted == :while_open and state != "open" -> {:ok, [], false}
+      answer -> answer
+    end
+  end
 
   # The Build and Status evaluations, a page at a time up to the most the MC reads:
   # `{:ok, checks, complete?}`, not complete when the page at that ceiling was full.

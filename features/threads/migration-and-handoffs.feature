@@ -48,6 +48,45 @@ Feature: Carrying threads and context across servers and agents
     And the install is left unchanged
 
   @mc
+  Scenario: Records whose times cannot be read come along, and are named
+    Given a T3 Code install on this machine holds the threads "Alpha" and "Beta"
+    And "Alpha" holds a message and its agent session in that install whose times cannot be read
+    When the user imports "Alpha" from that install
+    Then "Alpha" has its messages, its subagent's thread, its attachment and its terminal scrollback
+    And "Alpha" keeps its tie to the agent's session, with the turn it was running ended
+    And the user is told "Alpha" kept those two records without their times
+
+  @mc
+  Scenario: An unreadable record from before a thread was migrated is named once
+    Given a T3 Code install on this machine holds the threads "Alpha" and "Beta"
+    And "Alpha" holds a snooze and a pin from before it was migrated, the snooze unreadable
+    When the user imports "Alpha" from that install
+    Then "Alpha" is pinned as it was before
+    And the user is told once that the snooze of "Alpha" was left out
+    And nothing those records held is shown
+
+  @mc
+  Scenario: The user is told how many records an import left out
+    Given a T3 Code install on this machine holds the threads "Alpha" and "Beta"
+    And "Alpha" holds 30 records in that install that cannot be read, and its subagent's thread 5
+    When the user imports "Alpha" from that install
+    Then "Alpha" has its messages, its subagent's thread, its attachment and its terminal scrollback
+    And the user is told "Alpha" lacks 35 records, the first 20 of them named
+    And nothing those records held is shown
+
+  @mc
+  Scenario: Records left out before an import stopped are still told when it is continued
+    Given a T3 Code install on this machine holds the threads "Alpha" and "Beta"
+    And "Alpha" holds 3 records in that install that cannot be read, and its subagent's thread 2
+    And the attachment of "Alpha" cannot be read
+    And the user imported "Alpha" from that install
+    And the user is told "Alpha" could not be imported
+    And the attachment of "Alpha" can be read again
+    When the user imports "Alpha" from that install
+    Then the user is told "Alpha" lacks 5 records, 2 of them its subagent's
+    And nothing those records held is shown
+
+  @mc
   Scenario: A picked thread joins the project already at its folder
     Given a T3 Code install on this machine holds the threads "Alpha" and "Beta"
     And the project "shop" is at the folder that install worked in

@@ -730,8 +730,12 @@ defmodule HalC2.Settings do
 
       case read(path) do
         {:ok, settings} ->
-          write!(path, fun.(settings))
-          :ok
+          try do
+            write!(path, fun.(settings))
+            :ok
+          rescue
+            error in File.Error -> {:error, Exception.message(error)}
+          end
 
         {:error, reason} ->
           {:error,
@@ -753,7 +757,7 @@ defmodule HalC2.Settings do
   def notify_upgraded(outcome), do: GenServer.cast(__MODULE__, {:upgraded, outcome})
 
   @doc "Tells watchers the published themes changed (`HalC2.EnvironmentThemes`)."
-  def notify_themes(themes), do: GenServer.cast(__MODULE__, {:themes_changed, themes})
+  def notify_themes, do: GenServer.cast(__MODULE__, :themes_changed)
 
   @doc "Tells watchers the usage-limit source snapshots changed (`HalC2.UsageLimitSources`)."
   def notify_usage_limit_sources(sources),
@@ -1120,10 +1124,11 @@ defmodule HalC2.Settings do
 
   # The part of the `plugins` key a client could mean to change: whether each plugin is
   # on, what it was granted and its settings. The host's records of the instances it
-  # added and released (`HalC2.Plugins.Host.seal_records/3`) are left out: a client's
-  # write is sealed to the MC's records anyway, and its copy goes stale on its own
-  # writes, as one deleting a plugin's instance ends the plugin's hold on it.
-  @records ~w(providerInstances releasedInstances)
+  # added and released (`HalC2.Plugins.Host.seal_records/3`) and of the secret references
+  # it keeps are left out: a client's write is sealed to the MC's records anyway, and its
+  # copy goes stale on its own writes, as one deleting a plugin's instance ends the
+  # plugin's hold on it.
+  @records ~w(providerInstances releasedInstances secretReferences)
 
   defp users_part(%{} = plugins) do
     for {id, config} <- plugins,
@@ -1234,8 +1239,8 @@ defmodule HalC2.Settings do
     {:noreply, state}
   end
 
-  def handle_cast({:themes_changed, themes}, state) do
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
+  def handle_cast(:themes_changed, state) do
+    tell_themes(state)
     {:noreply, state}
   end
 
@@ -1334,9 +1339,27 @@ defmodule HalC2.Settings do
     end
   end
 
+  # A default that names a theme file written a moment ago (`mix hal_c2.theme`) must
+  # not reach a watcher before the theme does, and the two are checked on their own
+  # timers, so a change of default reads the themes folder and tells the set first, also
+  # when the themes' own check has found it: that notice may still be waiting here.
+  defp tell_themes_first(state, settings) do
+    keys = ~w(defaultTheme defaultThemeSetAt)
+
+    if Map.take(settings, keys) != Map.take(state.settings, keys), do: tell_themes(state)
+  end
+
+  # Always the set as it is now, so an older one never follows a newer one to a watcher.
+  defp tell_themes(state) do
+    with {:ok, themes} <- HalC2.EnvironmentThemes.refresh(),
+         do: HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
+  end
+
   # `shared` is what the records are before this document's shared keys are compared
   # with them: a member's newer records, saved together with the keys they change.
   defp save(state, settings, write?, shared \\ nil) do
+    tell_themes_first(state, settings)
+
     # A record trimmed here is written even when adopting a hand edit: a later save
     # starts from the file (`disk/1`), and a stale record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)

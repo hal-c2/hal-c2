@@ -8,6 +8,8 @@ defmodule HalC2.TurnLifecycleTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.{TurnWatch, TurnWriter}
+  alias HalC2.Test.Env, as: TestEnv
+  alias HalC2.Test.Loaderless
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -138,15 +140,7 @@ defmodule HalC2.TurnLifecycleTest do
     work: work,
     dir: dir
   } do
-    previous = System.get_env("CLAUDECODE")
-    System.put_env("CLAUDECODE", "1")
-
-    on_exit(fn ->
-      if previous,
-        do: System.put_env("CLAUDECODE", previous),
-        else: System.delete_env("CLAUDECODE")
-    end)
-
+    inside_claude_session()
     claude = Path.join(dir, "orphaned-claude")
     File.write!(claude, "#!/nonexistent/interp\n")
     File.chmod!(claude, 0o755)
@@ -291,33 +285,37 @@ defmodule HalC2.TurnLifecycleTest do
 
   # An ELF file whose loader is missing passes the start check and fails only as it is
   # exec'd, here by the shell behind `nice`, which reports it as the spawner does rather
-  # than leaving `nice`'s own exit 127 (hal-c2/hal-c2#2930). A static `true` names no
-  # loader to take away.
-  @loader (with true_bin when is_binary(true_bin) <- System.find_executable("true"),
-                [loader] <-
-                  Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, File.read!(true_bin)) do
-             loader
-           else
-             _ -> nil
-           end)
+  # than leaving `nice`'s own exit 127 (hal-c2/hal-c2#2930).
+  @loaderless Loaderless.unavailable()
 
-  @tag skip: @loader == nil && "a static true names no loader"
-  test "an unsandboxed Claude turn whose binary cannot be exec'd under nice says where to fix it",
-       %{work: work, dir: dir} do
-    Application.put_env(:hal_c2, :claude_command, [loaderless(Path.join(dir, "claude"))])
-    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
-    {:ok, _} = send_message(thread_id, "m1", "hello")
-    [run] = await_statuses(thread_id, ["failed"])
+  # An MC started from a Claude Code session runs `claude` behind `env -u`, whose own exit
+  # 127 says no more than `nice`'s (hal-c2/hal-c2#3840).
+  for {from, inside?} <- [{"on its own", false}, {"from a Claude Code session", true}] do
+    @tag skip: @loaderless
+    test "a Claude turn whose binary cannot be exec'd says where to fix it, the MC started #{from}",
+         %{work: work, dir: dir} do
+      claude = loaderless(Path.join(dir, "claude"))
+      Application.put_env(:hal_c2, :claude_command, [claude])
+      if unquote(inside?), do: inside_claude_session(), else: outside_claude_session()
 
-    assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
+      assert hd(HalC2.Claude.Provider.scrubbed_command([claude])) ==
+               if(unquote(inside?), do: "env", else: claude)
+
+      thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+      {:ok, _} = send_message(thread_id, "m1", "hello")
+      [run] = await_statuses(thread_id, ["failed"])
+
+      assert run["failure"] ==
+               "Claude could not start: " <> HalC2.Subprocess.Priority.binary_hint("Claude")
+    end
   end
 
-  @tag skip: @loader == nil && "a static true names no loader"
+  @tag skip: @loaderless
   test "an unsandboxed ACP turn whose binary cannot be exec'd under nice says where to fix it",
        %{work: work, dir: dir} do
-    agent = loaderless(Path.join(dir, "opencode"))
-    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
+    # Behind `env -u`, as Antigravity and Muse take the user's keys away.
+    agent = ["env", "-u", "HAL_C2_KEY", loaderless(Path.join(dir, "opencode"))]
+    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => agent})
     thread_id = create_thread(work, "opencode", "gpt-5.4")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     [run] = await_statuses(thread_id, ["failed"])
@@ -327,7 +325,7 @@ defmodule HalC2.TurnLifecycleTest do
     refute run["failure"] =~ "exited with code"
   end
 
-  @tag skip: @loader == nil && "a static true names no loader"
+  @tag skip: @loaderless
   test "an unsandboxed Pi turn whose binary cannot be exec'd under nice says where to fix it",
        %{work: work, dir: dir} do
     loaderless(Path.join([dir, "bin", "pi"]))
@@ -339,7 +337,7 @@ defmodule HalC2.TurnLifecycleTest do
     assert run["failure"] =~ "Settings › Providers › Pi › Binary path"
   end
 
-  @tag skip: @loader == nil && "a static true names no loader"
+  @tag skip: @loaderless
   test "an unsandboxed Codex turn whose binary cannot be exec'd under nice says where to fix it",
        %{work: work, dir: dir} do
     Application.put_env(:hal_c2, :codex_command, [loaderless(Path.join(dir, "codex"))])
@@ -351,16 +349,18 @@ defmodule HalC2.TurnLifecycleTest do
     assert run["failure"] =~ "Settings › Providers › Codex › Binary path"
   end
 
-  # `true` at `path` with its loader gone, run under `nice` as from an MC at nice 0.
+  # A program that cannot be exec'd at `path`, run under `nice` as from an MC at nice 0.
   defp loaderless(path) do
-    true_bin = "true" |> System.find_executable() |> File.read!()
-    gone = String.replace(@loader, "/ld-", "/xx-")
-    File.write!(path, :binary.replace(true_bin, @loader, gone))
-    File.chmod!(path, 0o755)
-    Application.put_env(:hal_c2, :agent_nice_probe, "echo 0")
-    on_exit(fn -> Application.delete_env(:hal_c2, :agent_nice_probe) end)
-    path
+    TestEnv.put_app(:agent_nice_probe, "echo 0")
+    Loaderless.copy(path)
   end
+
+  @session_variables ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION)
+
+  # The MC as started from a Claude Code session, and as started on its own, whatever
+  # started this test run.
+  defp inside_claude_session, do: Enum.each(@session_variables, &TestEnv.put_system(&1, "1"))
+  defp outside_claude_session, do: Enum.each(@session_variables, &TestEnv.delete_system/1)
 
   # The check looks for a bare `claude` on the PATH the program starts with, which
   # the turn's environment can change, not on the MC's own.
@@ -403,6 +403,32 @@ defmodule HalC2.TurnLifecycleTest do
     thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     await_statuses(thread_id, ["completed"])
+  end
+
+  # The agent's own way to settle its thread closes its idle terminals as the user's
+  # does, once the turn has ended. This process stands for the terminal.
+  test "a turn that settles its thread as it ends closes the idle terminals", %{
+    thread_id: thread_id,
+    dir: dir
+  } do
+    codex = ["env", "FAKE_CODEX_GATE=#{dir}", "python3", "-u", @fake_codex]
+    Application.put_env(:hal_c2, :codex_command, codex)
+    start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+    {:ok, _} = Registry.register(HalC2.Terminal.Registry, {thread_id, "term-1"}, nil)
+    {:ok, _} = send_message(thread_id, "m1", "answer from gate")
+    await_statuses(thread_id, ["running"])
+
+    {:ok, %{"settlesWhenTurnEnds" => true}} =
+      Orchestration.dispatch(%{
+        "type" => "thread.settle",
+        "threadId" => thread_id,
+        "whenTurnEnds" => true
+      })
+
+    refute_received {:close_idle, _}
+    File.write!(Path.join(dir, "answer"), "Done.")
+    assert_receive {:close_idle, wanted?}, 5_000
+    assert wanted?.()
   end
 
   # An interrupt pinned to a run stops that run's turn only: its caller read the

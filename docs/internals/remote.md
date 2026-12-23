@@ -37,7 +37,10 @@ connection's chunks are capped and acked rather than sent as fast as the socket 
 Tailscale supplies an endpoint for ordinary pairing, so it needs no separate
 environment type. `mix hal_c2.pair --tailscale`
 ([`HalC2.TailscaleServe`](../../apps/server-ex/lib/hal_c2/tailscale_serve.ex)) maps the machine's
-MagicDNS name to the local listener and the MC uses it as the pairing endpoint.
+MagicDNS name to the local listener and the MC uses it as the pairing endpoint, once it has
+reached its own descriptor there. The machine asks itself for that, so the check is left out
+where `tailscaled` runs with userspace networking, which gives the machine no route to its own
+tailnet address (`TUN` is false in `tailscale status --json`).
 Authentication remains the environment's responsibility for every route. See
 [environment authentication](./environment-auth.md).
 
