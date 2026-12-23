@@ -768,6 +768,14 @@ Feature: Checkpoints, diffs and rewinding
     Then the repository's metadata folder holds no leftover checkpoint files
     And the user's staged files and HEAD are as they were
 
+  # hal-c2#3119: an MC killed outright, or a machine that lost power, cleans up nothing.
+  @mc
+  Scenario: Temporary indexes a killed MC left are removed, a running one's are not
+    Given an MC was killed while it captured a checkpoint of the repository of "t1"
+    And another MC is capturing a checkpoint of the repository of "t1"
+    When a run of "t1" completes after changing "a.txt"
+    Then the repository's metadata folder holds only the running MC's temporary index
+
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
   @mc @priority-high
   Scenario: An interrupted restore leaves no checkpoint files staged
