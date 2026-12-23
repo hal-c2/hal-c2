@@ -4,7 +4,7 @@ import {
   type AssistantCitation,
 } from "@hal-c2/contracts";
 
-import { markdownLines, plainText } from "./host/styledText.ts";
+import { LAYOUT, markdownLines, plainText } from "./host/styledText.ts";
 import { THEME } from "./theme.ts";
 
 /** All but `A-Za-z0-9-._~` as %XX of its UTF-8, as the desktop writes it. */
@@ -138,11 +138,17 @@ export function splitCitations(message: string): {
   return { words: words.replace(/\n{3,}/g, "\n\n").trim(), citations };
 }
 
-/** Text as a quote is looked for in it: layout (wrapping, indentation) does not count. */
-const squash = (text: string) => text.replace(/\s+/g, "");
+/** Text as a quote is looked for in it: without its layout. */
+const squash = (text: string) => text.split(LAYOUT).join("");
+
+/**
+ * What the timeline draws between two lines of a reply that another client's quote of them
+ * leaves out: list and task markers.
+ */
+const DRAWN_BETWEEN = String.raw`(?:[-*+•]|\d+[.)]|\[[xX]?\])*`;
 
 export interface CitedPlace {
-  /** The quoted text without its whitespace, and which of its occurrences in the reply. */
+  /** The quoted text as drawn, without its layout, and which of its occurrences in the reply. */
   readonly needle: string;
   readonly nth: number;
 }
@@ -153,18 +159,24 @@ export interface CitedPlace {
  */
 export function locateCitation(rendered: string, citation: AssistantCitation): CitedPlace | null {
   const reply = squash(rendered);
-  const needle = squash(citation.text);
-  const found: number[] = [];
-  const first = needle === "" ? -1 : reply.indexOf(needle);
-  for (let at = first; at >= 0; at = reply.indexOf(needle, at + 1)) {
-    found.push(at);
-  }
-  if (found.length === 1) return { needle, nth: 0 };
-  const fitting = found.flatMap((at, nth) =>
-    reply.slice(0, at).endsWith(squash(citation.prefix)) &&
-    reply.slice(at + needle.length).startsWith(squash(citation.suffix))
-      ? [nth]
-      : [],
+  const lines = citation.text.split("\n").map(squash).filter(Boolean);
+  if (lines.length === 0) return null;
+  const quoted = lines.map((line) => line.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  // A lookahead, so occurrences that overlap are all found.
+  const found = [...reply.matchAll(new RegExp(`(?=(${quoted.join(DRAWN_BETWEEN)}))`, "g"))].map(
+    (match) => ({ at: match.index, needle: match[1]! }),
   );
-  return fitting.length === 1 ? { needle, nth: fitting[0]! } : null;
+  const fitting =
+    found.length === 1
+      ? found
+      : found.filter(
+          ({ at, needle }) =>
+            reply.slice(0, at).endsWith(squash(citation.prefix)) &&
+            reply.slice(at + needle.length).startsWith(squash(citation.suffix)),
+        );
+  if (fitting.length !== 1) return null;
+  const { at, needle } = fitting[0]!;
+  let nth = 0;
+  for (let i = reply.indexOf(needle); i < at; i = reply.indexOf(needle, i + 1)) nth += 1;
+  return { needle, nth };
 }

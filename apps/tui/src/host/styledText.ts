@@ -855,8 +855,11 @@ function alertColor(title: string, palette: Palette): RGBA {
   }
 }
 
+/** Layout rather than text: whitespace, and the lines of tables and quote bars. */
+export const LAYOUT = /[\s\u2500-\u257f]/;
+
 /**
- * `lines` with the `nth` occurrence of `needle` (text without whitespace, matched across line
+ * `lines` with the `nth` occurrence of `needle` (text without its layout, matched across line
  * breaks) drawn on `bg`, and the first line it is on; null when it is not there.
  */
 export function highlightLines(
@@ -866,12 +869,12 @@ export function highlightLines(
   bg: RGBA,
 ): { readonly lines: ReadonlyArray<StyledText>; readonly first: number } | null {
   let drawn = "";
-  // Where each non-blank code unit of `drawn` is.
+  // Where each code unit of `drawn` is.
   const places: Array<{ line: number; part: number; at: number }> = [];
   lines.forEach((text, line) =>
     text.chunks.forEach((part, index) => {
       for (let at = 0; at < part.text.length; at += 1) {
-        if (/\s/.test(part.text[at]!)) continue;
+        if (LAYOUT.test(part.text[at]!)) continue;
         drawn += part.text[at];
         places.push({ line, part: index, at });
       }

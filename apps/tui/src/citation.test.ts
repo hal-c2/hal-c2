@@ -8,6 +8,8 @@ import {
   locateCitation,
   splitCitations,
 } from "./citation.ts";
+import { highlightLines, markdownLines } from "./host/styledText.ts";
+import { THEME } from "./theme.ts";
 
 describe("replyParts", () => {
   it("splits paragraphs and sentences, with their offsets in the reply", () => {
@@ -86,5 +88,31 @@ describe("a sent message's quotes", () => {
     expect(
       locateCitation("slow query, slow query", { ...citation!, prefix: "slow query, " } as never),
     ).toEqual({ needle: "slowquery", nth: 1 });
+  });
+
+  it("are found across list items and table cells, whose markers another client leaves out", () => {
+    const markdown =
+      "- first item\n- second item\n\n1. one\n2. two\n\n- [x] done\n- [ ] open\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+    const [citation] = splitCitations(link).citations;
+    const drawn = markdownLines(markdown, THEME, 40);
+    const marked = (text: string) => {
+      const place = locateCitation(renderedReply(markdown), { ...citation!, text });
+      const found = place && highlightLines(drawn, place.needle, place.nth, THEME.selectedBg);
+      return found?.lines
+        .map((line) =>
+          line.chunks
+            .filter((part) => part.bg === THEME.selectedBg)
+            .map((part) => part.text)
+            .join(""),
+        )
+        .join(" ")
+        .replace(/[\s\u2500-\u257f]+/g, " ")
+        .trim();
+    };
+    expect(marked("first item\nsecond item")).toBe("first item - second item");
+    expect(marked("one\ntwo")).toBe("one 2. two");
+    expect(marked("done\nopen")).toBe("done - [ ] open");
+    expect(marked("a\nb\n1\n2")).toBe("a b 1 2");
+    expect(marked("first item\none")).toBeUndefined();
   });
 });
