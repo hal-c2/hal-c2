@@ -646,6 +646,7 @@ desktop/native-toasts.feature: A refused settle shows the shell's own toast
 desktop/shell-host.feature: A configured MC release is the MC the desktop app runs
 desktop/shell-host.feature: A development shell does not start an MC release without a home of its own
 desktop/shell-host.feature: A picture can be taken of a busy app that has no MC
+desktop/shell-host.feature: A picture drawn without a window of a shell layout that does not load fails
 desktop/shell-host.feature: A picture drawn without a window shows a thread of a busy app
 desktop/shell-host.feature: A prompt link opened from another app reaches the running desktop
 desktop/shell-host.feature: A prompt link that starts the desktop waits for the MC's projects
