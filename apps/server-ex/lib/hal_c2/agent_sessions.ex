@@ -629,40 +629,8 @@ defmodule HalC2.AgentSessions do
     |> String.trim()
   end
 
-  @doc "A remote URL as `host/owner/repo`, shared by every clone of it."
-  def remote_key(url) do
-    normalized =
-      url
-      |> String.trim()
-      |> String.replace(~r{/+$}, "")
-      |> String.replace(~r/\.git$/i, "")
-      |> String.downcase()
-
-    cond do
-      Regex.match?(~r{^(ssh|https?|git)://}i, normalized) ->
-        uri = URI.parse(normalized)
-        segments = String.split(uri.path || "", "/", trim: true)
-
-        if uri.host && length(segments) > 1,
-          do: azure_key(uri.host, segments) || "#{uri.host}/#{Enum.join(segments, "/")}",
-          else: normalized
-
-      match = Regex.run(~r{^[a-zA-Z0-9._-]+@([^:/\s]+):([^/\s]+(?:/[^/\s]+)+)$}i, normalized) ->
-        [_, host, path] = match
-        azure_key(host, String.split(path, "/")) || "#{host}/#{path}"
-
-      true ->
-        normalized
-    end
-  end
-
-  defp azure_key("ssh.dev.azure.com", ["v3", org, project, repo]),
-    do: "dev.azure.com/#{org}/#{project}/_git/#{repo}"
-
-  defp azure_key("vs-ssh.visualstudio.com", ["v3", org, project, repo]),
-    do: "#{org}.visualstudio.com/#{project}/_git/#{repo}"
-
-  defp azure_key(_, _), do: nil
+  @doc "A remote URL as `host/owner/repo`, shared by every clone of it (`HalC2.RepositoryKey`)."
+  defdelegate remote_key(url), to: HalC2.RepositoryKey, as: :of
 
   defp github_repository(nil), do: nil
 

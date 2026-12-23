@@ -96,6 +96,88 @@ defmodule HalC2.ProjectClonesTest do
              HalC2.SourceControl.clone(%{"remoteUrl" => url, "destinationPath" => other})
   end
 
+  test "a filter of the clone sees the user's locale, and git's own words stay English",
+       %{origin: origin, dir: dir} do
+    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=locale\n")
+    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
+    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m f), cd: origin)
+    seen = Path.join(dir, "locale")
+
+    on_exit(
+      HalC2.Test.CloneGate.git_config(%{
+        "filter.locale.smudge" =>
+          ~s(cat; printf '%s|%s|%s' "$LC_ALL" "$LANG" "$LANGUAGE" > "#{seen}"),
+        "filter.locale.required" => "true"
+      })
+    )
+
+    for {name, value} <- [{"LC_ALL", "C.UTF-8"}, {"LANG", "de_DE.UTF-8"}, {"LANGUAGE", "de"}] do
+      previous = System.get_env(name)
+      System.put_env(name, value)
+
+      on_exit(fn ->
+        if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+      end)
+    end
+
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, _} = start("project-13", origin, Path.join(dir, "shop"))
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done"}]}, 10_000
+    assert File.read!(seen) == "C.UTF-8|de_DE.UTF-8|C"
+  end
+
+  # Upstream #33439
+  test "a clone into the empty folder a forgotten clone left is its project's",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"projectId" => "left"}} = start("left", Path.join(dir, "nowhere"), dest)
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed"}]}, 10_000
+
+    # While the MC knows the failed clone, it is retried, not started over.
+    assert {:error, "A clone into this destination is already in progress."} =
+             start("again", origin, dest)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "left",
+        "trusted" => true
+      })
+
+    :ok = stop_supervised(HalC2.ProjectClones)
+    start_supervised!(HalC2.ProjectClones)
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left", "cwd" => ^dest}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "projectId" => "left"}]},
+                   10_000
+
+    assert File.exists?(Path.join(dest, "README.md"))
+    assert HalC2.ProjectClones.thread_block("again") == HalC2.ProjectClones.thread_block("left")
+
+    # The new files were never trusted.
+    assert [%{"id" => "left", "title" => "left", "trusted" => false}] = HalC2.Projects.stored()
+
+    # A folder with files stays its project's.
+    :ok = stop_supervised(HalC2.ProjectClones)
+    start_supervised!(HalC2.ProjectClones)
+
+    assert {:error, "Destination path already exists and is not empty."} =
+             start("again", origin, dest)
+  end
+
+  test "an address and a folder that start with a dash are not git's options", %{dir: dir} do
+    dest = Path.join(dir, "-checkout")
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"cwd" => ^dest}} = start("dash", "-x:acme/shop", dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed", "error" => error}]}, 10_000
+    # git got as far as the host, and refuses to hand it to ssh.
+    assert error =~ "strange hostname '-x' blocked"
+  end
+
   test "a failed clone says why and can be retried", %{dir: dir} do
     {:ok, []} = HalC2.ProjectClones.subscribe(self())
 
@@ -231,6 +313,16 @@ defmodule HalC2.ProjectClonesTest do
   defp past(started) do
     unless HalC2.Subprocess.Orphans.older?(started, HalC2.Subprocess.Orphans.stamp()),
       do: past(started)
+  end
+
+  defp start(id, url, dest) do
+    HalC2.ProjectClones.start(%{
+      "projectId" => id,
+      "title" => id,
+      "createdAt" => "2026-09-23T00:00:00.000Z",
+      "remoteUrl" => url,
+      "destinationPath" => dest
+    })
   end
 
   # Starts cloning `url` into `dest` as project `id`, held at the checkout of

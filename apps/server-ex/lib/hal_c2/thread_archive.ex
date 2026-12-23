@@ -1255,7 +1255,12 @@ defmodule HalC2.ThreadArchive do
   defp known(_cwd, []), do: []
 
   defp known(cwd, have) do
-    case HalC2.Git.ok(cwd, ["rev-list", "--no-walk=unsorted", "--ignore-missing" | have]) do
+    case HalC2.Git.ok(cwd, [
+           "rev-list",
+           "--no-walk=unsorted",
+           "--ignore-missing",
+           "--end-of-options" | have
+         ]) do
       {:ok, out} -> String.split(out, "\n", trim: true)
       _ -> []
     end

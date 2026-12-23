@@ -4,7 +4,8 @@ defmodule HalC2.ProjectClones do
   the project right away, then clones into its empty folder while clients follow
   git's own progress (`ProjectCloneSnapshot`). Progress is kept in memory only: a
   finished clone is dropped after a short while, a failed one stays until it is
-  retried, and a restart forgets them (the project keeps its folder).
+  retried, and a restart forgets them (the project keeps its folder, and a clone into
+  that folder while it is empty is the project's again).
 
   Stopping a clone (cancel, or deleting its project) kills git and waits for it to
   exit before anything is removed, so a clone git finished in the meantime is kept
@@ -35,7 +36,9 @@ defmodule HalC2.ProjectClones do
     {"SSH_ASKPASS_REQUIRE", "never"},
     {"GCM_INTERACTIVE", "never"},
     {"GIT_PROGRESS_DELAY", "0"},
-    {"LC_ALL", "C"}
+    # git's progress and errors are read in English, while the user's own locale still
+    # reaches the hooks, filters and credential helpers it runs (`HalC2.Git`).
+    {"LANGUAGE", "C"}
   ]
   # How long a killed git may take to report before its worker is killed too.
   @stop_timeout 15_000
@@ -201,25 +204,30 @@ defmodule HalC2.ProjectClones do
       # Running before the project exists, so no thread.create slips in between.
       :ets.insert(__MODULE__, {clone.project_id, "running"})
 
-      case HalC2.Projects.mutate(
-             %{
-               "type" => "project.create",
-               "projectId" => clone.project_id,
-               "title" => title,
-               "workspaceRoot" => clone.dest,
-               "createWorkspaceRootIfMissing" => true
-             },
-             trusted: false
-           ) do
+      case HalC2.Projects.mutate_for_client(%{
+             "type" => "project.create",
+             "projectId" => clone.project_id,
+             "title" => title,
+             "workspaceRoot" => clone.dest,
+             "createWorkspaceRootIfMissing" => true
+           }) do
         {:ok, _} ->
-          reply = %{
-            "projectId" => clone.project_id,
-            "cwd" => clone.dest,
-            "remoteUrl" => redact(clone.url),
-            "repository" => clone.repository
-          }
+          started(state, clone)
 
-          {:reply, {:ok, reply}, state |> run(clone) |> changed()}
+        # The folder is empty, so the project it belongs to is one whose clone never
+        # finished (and that the MC forgot in a restart): it gets this clone.
+        {:error, %{"_tag" => "WorkspaceInUse", "projectId" => owner}} ->
+          :ets.insert(__MODULE__, {owner, "running"})
+
+          # What it holds is about to change, so trust given to it is asked for again.
+          {:ok, _} =
+            HalC2.Projects.mutate(%{
+              "type" => "project.update",
+              "projectId" => owner,
+              "trusted" => false
+            })
+
+          started(state, %{clone | project_id: owner})
 
         error ->
           {:reply, error, phases(state)}
@@ -369,6 +377,17 @@ defmodule HalC2.ProjectClones do
   defp worker?(state, id, pid), do: running?(state, id) and state.runs[id].worker == pid
   # git still runs or the clone's files are being removed.
   defp busy?(state, id), do: running?(state, id) or is_pid(state.runs[id][:removing])
+
+  defp started(state, clone) do
+    reply = %{
+      "projectId" => clone.project_id,
+      "cwd" => clone.dest,
+      "remoteUrl" => redact(clone.url),
+      "repository" => clone.repository
+    }
+
+    {:reply, {:ok, reply}, state |> run(clone) |> changed()}
+  end
 
   defp run(state, clone) do
     server = self()

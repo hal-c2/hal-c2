@@ -225,6 +225,30 @@ defmodule HalC2.ReviewTest do
             }} = Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
   end
 
+  test "a ref that is written as a git option is a ref, never one", %{repo: repo} do
+    for {base, head, written} <- [
+          {"--output=stolen", "feature", "stolen...feature"},
+          {"main", "--output=stolen", "stolen:b.txt"},
+          {"--output=stolen", "--output=stolen", "stolen:a.txt"}
+        ] do
+      Review.diff_preview(%{"cwd" => repo, "baseRef" => base})
+
+      Review.file_contents(%{
+        "cwd" => repo,
+        "sourceKind" => "branch-range",
+        "changeType" => "change",
+        "baseRef" => base,
+        "headRef" => head,
+        "oldPath" => "a.txt",
+        "newPath" => "b.txt"
+      })
+
+      refute File.exists?(Path.join(repo, written))
+    end
+
+    assert Enum.sort(File.ls!(repo)) == [".git", "a.txt", "b.txt"]
+  end
+
   defp commit!(repo, message),
     do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
 

@@ -255,7 +255,7 @@ defmodule HalC2.Vcs do
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
-         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
+         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", "--end-of-options", base, "HEAD"]) do
       tracked = numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--"])
       new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
 
@@ -501,7 +501,7 @@ defmodule HalC2.Vcs do
 
   defp pull_request(cwd, branch, default?, fresh?, status?) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
-         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
+         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", "--", remote]),
          # A branch never pushed, or still on the default branch it was cut from, has
          # no pull request to ask the host for.
          %{} = head <- head_context(cwd, branch, status?),
@@ -746,7 +746,7 @@ defmodule HalC2.Vcs do
   end
 
   defp count(cwd, range) do
-    case Git.ok(cwd, ["rev-list", "--count", range]) do
+    case Git.ok(cwd, ["rev-list", "--count", "--end-of-options", range]) do
       {:ok, n} -> String.to_integer(String.trim(n))
       _ -> 0
     end

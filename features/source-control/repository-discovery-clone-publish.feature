@@ -755,7 +755,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user chooses to publish the repository
     Then publishing begins for "notes"
 
-  @backlog @mc
+  @mc
   Scenario: A clone address or folder that starts with a dash is not read as a git option
     When the user clones the repository "--bare" into the folder "-checkout"
     Then both are taken as the repository and the destination
@@ -794,7 +794,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #33439: a failed or cancelled clone left its project and an empty folder; after a
   # restart that project had no Retry, and every new clone into the folder failed.
-  @backlog @mc
+  @mc
   Scenario: Cloning into the empty folder of a failed clone's project reuses that project
     Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
     And the MC restarted since
@@ -803,7 +803,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And no second project is added for that folder
   # Upstream #34857: a query string or fragment after ".git" broke repository identity
   # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Normalising a remote URL keeps repository identity across query strings and ".git" suffixes
     Given a checkout has the remote URL "<url>"
     When the MC identifies its repository
@@ -823,7 +823,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the path is updated and publishing waits for a separate confirmation
 
   # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A pasted GitLab URL selects the project on its own host
     Given the user adds a GitLab project
     When the user pastes "https://git.example.org/group/sub/app"
@@ -840,7 +840,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #36547: bracketed IPv6 SCP-style remotes (such as git@[2001:db8::1]:org/repo.git)
   # failed to normalise to the same repository identity as ssh://git@[2001:db8::1]/org/repo.git.
-  @backlog @mc
+  @mc
   Scenario: Bracketed IPv6 SCP remotes match equivalent ssh:// repository identities
     Given a repository remote is configured as "git@[2001:db8::1]:acme/shop.git"
     When the MC normalises its repository identity
@@ -848,7 +848,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #36929: repository paths whose segments were percent-encoded differently between a
   # Git remote and a pull request or commit URL failed to match the same project.
-  @backlog @mc
+  @mc
   Scenario: Repository paths match regardless of how their segments are percent-encoded
     Given a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing
     When the MC resolves the canonical repository key for both URLs

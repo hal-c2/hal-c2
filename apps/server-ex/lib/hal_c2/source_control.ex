@@ -420,11 +420,16 @@ defmodule HalC2.SourceControl do
 
   @doc "`sourceControl.lookupRepository`: a repository's name and clone URLs."
   def lookup(%{"provider" => provider, "repository" => given} = input) do
-    repository = if provider == "github", do: github_repository_name(given), else: given
+    {repository, host} =
+      case provider do
+        "github" -> {github_repository_name(given), nil}
+        "gitlab" -> gitlab_repository(given)
+        _ -> {given, nil}
+      end
 
     result =
       if safe_repository?(repository),
-        do: lookup_repository(provider, repository, input),
+        do: lookup_repository(provider, repository, Map.put(input, "host", host)),
         else: repository_error(provider, "lookupRepository", {:error, "invalid repository name"})
 
     naming(result, given, [given, repository])
@@ -482,6 +487,23 @@ defmodule HalC2.SourceControl do
 
   defp github_repository_name(repository), do: repository
 
+  # A pasted GitLab address (upstream #35209) is the project at its path, on its own
+  # host: `{path, host}`, the host with a port it names. A page of the project (`/-/...`)
+  # is the project.
+  defp gitlab_repository(given) when is_binary(given) do
+    address = String.trim(given)
+
+    with [_, authority] <- Regex.run(~r{\Ahttps?://(?:[^/?#]*@)?([^/?#]+)}i, address),
+         [project | _] = String.split(address, "/-/", parts: 2),
+         {_host, path} <- HalC2.RepositoryKey.parts(project) do
+      {path, String.downcase(authority)}
+    else
+      _ -> {given, nil}
+    end
+  end
+
+  defp gitlab_repository(given), do: {given, nil}
+
   defp lookup_repository(provider, repository, input) do
     case provider do
       "github" ->
@@ -495,7 +517,10 @@ defmodule HalC2.SourceControl do
 
       "gitlab" ->
         with {:ok, out, _} <-
-               cmd("glab", ["repo", "view", repository, "-F", "json"], cd: input["cwd"]),
+               cmd("glab", ["repo", "view", repository, "-F", "json"],
+                 cd: input["cwd"],
+                 env: if(host = input["host"], do: [{"GITLAB_HOST", host}], else: [])
+               ),
              {:ok, %{"path_with_namespace" => name} = info} <- JSON.decode(out) do
           {:ok,
            repo(
@@ -819,7 +844,11 @@ defmodule HalC2.SourceControl do
         Task.async(fn ->
           [path | args]
           |> Exile.stream(
-            [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay()] ++ cd
+            [
+              stderr: :consume,
+              ignore_epipe: true,
+              env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
+            ] ++ cd
           )
           |> Enum.reduce({[], [], nil}, fn
             {:stdout, data}, {out, err, status} -> {[out, data], err, status}

@@ -321,7 +321,12 @@ defmodule HalC2.Projects do
       key = HalC2.AgentSessions.remote_key(url)
       # `host/owner/.../name` without the host, in the capitals the remote writes
       # (the key is lowercase, so grouping ignores them).
-      path = display_path(url, key)
+      path =
+        case HalC2.RepositoryKey.parts(url) do
+          {_host, path} -> path
+          nil -> display_path(url, key)
+        end
+
       segments = String.split(path, "/", trim: true)
 
       %{

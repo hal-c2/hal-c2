@@ -232,7 +232,7 @@ defmodule HalC2.Review do
     args = @diff_args ++ ignore_ws
 
     stat =
-      case Git.run(root, args ++ ["--numstat", "-z", ref, "--"] ++ paths,
+      case Git.run(root, args ++ ["--numstat", "-z", "--end-of-options", ref, "--"] ++ paths,
              env: env,
              max_bytes: @metadata_max
            ) do
@@ -252,7 +252,10 @@ defmodule HalC2.Review do
 
       {:ok, ref, files} ->
         {:ok, %{out: out, truncated: truncated}} =
-          Git.run(root, args ++ ["--patch", ref, "--"] ++ paths, env: env, max_bytes: limit)
+          Git.run(root, args ++ ["--patch", "--end-of-options", ref, "--"] ++ paths,
+            env: env,
+            max_bytes: limit
+          )
 
         %{
           diff: if(truncated, do: out <> @truncated_marker, else: out),
@@ -387,7 +390,9 @@ defmodule HalC2.Review do
   defp side(_input, false, read), do: read.()
 
   defp at_revision(input, revision, path) do
-    case Git.run(input["cwd"], ["show", "#{revision}:#{path}"], max_bytes: @file_max) do
+    case Git.run(input["cwd"], ["show", "--end-of-options", "#{revision}:#{path}"],
+           max_bytes: @file_max
+         ) do
       {:ok, %{status: 0, out: out}} ->
         if String.contains?(out, <<0>>),
           do: {:error, git_error(input, "Cannot expand binary file '#{path}'.")},
