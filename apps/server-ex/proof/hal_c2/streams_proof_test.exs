@@ -90,6 +90,7 @@ defmodule HalC2.StreamsProofTest do
         "the relays of subscribers on other MCs; stream_relay.maude models them",
       "HalC2.Streams.start_link/1" => "starts the supervisor tree; the model starts with it up",
       "HalC2.Streams.flush_shell/1" => "the same call as a commit that appends nothing",
+      "HalC2.Streams.remake_shell/1" => "the same call as a commit that appends nothing",
       "HalC2.Streams.state/1" => @read,
       "HalC2.Streams.unrecorded/2" =>
         "drops one process's commits to a stream whose store refused its turn, so nothing is appended or sent; unrecorded_turns.maude models it",
@@ -105,6 +106,7 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server.sequence/1" => @read,
       "HalC2.Streams.Server.get/3" => @read,
       "HalC2.Streams.Server.flush_shell/1" => "the same call as a commit that appends nothing",
+      "HalC2.Streams.Server.remake_shell/1" => "the same call as a commit that appends nothing",
       "HalC2.Streams.Server.start_link/1" => "start-child, which starts the server and names it",
       "HalC2.Streams.Server.handle/1" => "names what a client's copy is a copy of",
       "HalC2.Streams.Server.idle_stop/0" =>
@@ -117,6 +119,7 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server handle_call :sequence" => @read,
       "HalC2.Streams.Server handle_call {:get, _, _}" => @read,
       "HalC2.Streams.Server handle_call :flush_shell" => @sidebar,
+      "HalC2.Streams.Server handle_call :remake_shell" => @sidebar,
       "HalC2.Streams.Server handle_cast {:more, _, _}" => @read,
       "HalC2.Streams.Server handle_cast {:more, _, _, _}" => @read,
       "HalC2.Streams.Server handle_info :shell" => @sidebar,

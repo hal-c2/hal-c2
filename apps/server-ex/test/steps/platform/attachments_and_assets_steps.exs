@@ -46,11 +46,11 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     attachment
   end
 
-  defp send_message(context, attachments) do
+  defp send_message(context, attachments, id \\ "msg-#{System.unique_integer([:positive])}") do
     command = %{
       "type" => "message.dispatch",
       "threadId" => thread(context),
-      "messageId" => "msg-#{System.unique_integer([:positive])}",
+      "messageId" => id,
       "text" => "look at this",
       "attachments" => attachments,
       "dispatchMode" => %{"type" => "queue_after_active"}
@@ -73,6 +73,11 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   defp create_url(context, resource) do
     {reply, context} = rpc(context, "assets.createUrl", %{"resource" => resource})
     Map.put(context, :asset, reply)
+  end
+
+  defp icon_url(context, app) do
+    Mc.ensure(HalC2.Attachments.AppIcon)
+    create_url(context, %{"_tag" => "native-app-icon", "app" => app})
   end
 
   defp asset_url!(context) do
@@ -170,6 +175,16 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
   defp resource(_context, "an asset kind this MC does not know"),
     do: {%{"_tag" => "hologram", "cwd" => "/"}, nil}
+
+  # The file an earlier step put in the project, or the thread's attachment.
+  defp resource(context, "it"), do: context.project_file
+
+  defp resource(context, "the attachment") do
+    claimed = context.claimed
+
+    {%{"_tag" => "attachment", "attachmentId" => claimed["id"]},
+     File.read!(HalC2.Attachments.path(claimed))}
+  end
 
   defp fake_gh(context, rules) do
     home = context.mc.home
@@ -317,12 +332,110 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     payload |> Base.url_decode64!(padding: false) |> JSON.decode!()
   end
 
-  defp attachment_dir_count(context),
+  defp attachment_dir_count(context), do: length(thread_files(context))
+
+  # The files the thread holds.
+  defp thread_files(context),
     do:
       HalC2.Attachments.dir()
       |> Path.join(HalC2.Attachments.thread_segment(thread(context)) <> "-*")
       |> Path.wildcard()
-      |> length()
+
+  # --- a page and the files beside it ------------------------------------------------
+
+  @page_types %{
+    ".html" => "text/html",
+    ".css" => "text/css",
+    ".js" => "text/javascript",
+    ".woff2" => "font/woff2",
+    ".svg" => "image/svg+xml"
+  }
+
+  # "report.html" in the project with the files it is made of, by name.
+  defp write_page(context) do
+    files = %{
+      "report.html" => ~s(<link rel="stylesheet" href="report.css"><h1>Report</h1>),
+      "report.css" => "h1 { color: teal }",
+      "sub/chart.js" => "draw()",
+      "sub/body.woff2" => "font",
+      "logo.svg" => "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+      "sub/more.html" => "<h1>More</h1>"
+    }
+
+    for {name, bytes} <- files do
+      full = Path.join(root(context), name)
+      File.mkdir_p!(Path.dirname(full))
+      File.write!(full, bytes)
+    end
+
+    Map.put(context, :page_files, files)
+  end
+
+  defp read_beside(context, name),
+    do: Mc.request(context.mc, :get, "/api/assets/#{token(asset_url!(context))}/#{name}")
+
+  # A page and an SVG stay sandboxed under a page's URL, as they are under their own.
+  defp assert_page_file(response, context, file) do
+    expected = Map.fetch!(context.page_files, file)
+    assert {200, headers, ^expected} = response
+    type = Map.fetch!(@page_types, Path.extname(file))
+    assert {"content-type", served} = List.keyfind(headers, "content-type", 0)
+    assert String.starts_with?(served, type)
+    assert {"x-content-type-options", "nosniff"} in headers
+
+    if Path.extname(file) in [".html", ".svg"] do
+      assert {_, policy} = List.keyfind(headers, "content-security-policy", 0)
+      assert policy =~ ~r/default-src 'none'.*sandbox$/
+    end
+  end
+
+  # --- images whose header says their size -------------------------------------------
+
+  # The start of an image of `width` by `height`, as its format writes it.
+  defp image("PNG", width, height),
+    do: @png_magic <> <<13::32, "IHDR", width::32, height::32, 8, 6, 0, 0, 0, 0::32>>
+
+  defp image("GIF", width, height),
+    do: <<"GIF89a", width::little-16, height::little-16, 0, 0, 0, 0x3B>>
+
+  defp image("WebP", width, height),
+    do:
+      <<"RIFF", 22::little-32, "WEBP", "VP8X", 10::little-32, 0::32, width - 1::little-24,
+        height - 1::little-24>>
+
+  defp image("JPEG whose metadata is large", width, height) do
+    # A photo's thumbnail and colour profile: three segments of the most one can hold.
+    segment = <<0xFF, 0xE2, 65_535::16, 0::size(65_533)-unit(8)>>
+    jpeg(String.duplicate(segment, 3), width, height)
+  end
+
+  defp jpeg(metadata, width, height),
+    do:
+      <<0xFF, 0xD8, metadata::binary, 0xFF, 0xC0, 17::16, 8, height::16, width::16, 3,
+        0::size(9)-unit(8), 0xFF, 0xD9>>
+
+  # Exif metadata that only says how the photo is turned.
+  defp exif(orientation) do
+    tiff = <<"MM", 42::16, 8::32, 1::16, 0x0112::16, 3::16, 1::32, orientation::16, 0::16, 0::32>>
+    <<0xFF, 0xE1, byte_size(tiff) + 8::16, "Exif", 0, 0, tiff::binary>>
+  end
+
+  defp project_image(context, name, bytes, size \\ nil) do
+    File.write!(Path.join(root(context), name), bytes)
+
+    Map.merge(context, %{
+      project_file:
+        {%{"_tag" => "workspace-file", "threadId" => thread(context), "path" => name}, bytes},
+      image_size: size
+    })
+  end
+
+  defp assert_dimensions(context, width, height) do
+    assert {:ok, %{"imageDimensions" => %{"width" => ^width, "height" => ^height}}} =
+             context.asset
+
+    context
+  end
 
   # --- macOS stand-in: the commands the MC runs to find an application's icon -------
 
@@ -922,7 +1035,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   end
 
   step ~r/^a client asks for (?:that application's|its) icon$/, context do
-    context = create_url(context, %{"_tag" => "native-app-icon", "app" => context.app})
+    context = icon_url(context, context.app)
     read(context, asset_url!(context))
   end
 
@@ -1091,6 +1204,129 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   step "the upload can still be sent again", context do
     context = send_message(context, [context.attachment])
     assert {:ok, _} = context.reply
+    context
+  end
+
+  # One more than a message may carry, each with an upload of its own.
+  step "the client uploaded more images than the thread's provider accepts in one message",
+       context do
+    attachments =
+      for n <- 1..101, do: upload!(context, "image", "#{n}.png", "image/png", png(16))
+
+    Map.put(context, :attachments, attachments)
+  end
+
+  step "the client sends a message naming all of them", context do
+    send_message(context, context.attachments)
+  end
+
+  step "the message fails before any upload is claimed into the thread", context do
+    assert {:error, "You can attach up to 100 files per message or question response.", _} =
+             context.reply
+
+    refute message(context)
+    assert attachment_dir_count(context) == 0
+    # One image fewer goes, so the uploads are as they were.
+    context = send_message(context, tl(context.attachments))
+    assert {:ok, _} = context.reply
+    assert length(message(context)["attachments"]) == 100
+    context
+  end
+
+  # The store cannot write the message, so its sender is not told whether it was taken.
+  step "the client sends a message naming that upload and the send fails without a clear refusal",
+       context do
+    World.put_app_env(:store_hook, {__MODULE__, :disk_full, [thread(context)]})
+    context = send_message(context, [context.attachment])
+    Application.delete_env(:hal_c2, :store_hook)
+    assert {:error, _, _} = context.reply
+    refute message(context)
+    context
+  end
+
+  step "the image stays with the thread", context do
+    assert [copy] = thread_files(context)
+    assert File.read!(copy) == File.read!(HalC2.Attachments.path(context.attachment))
+    Map.put(context, :first_copy, copy)
+  end
+
+  step "sending the same message again does not store the image a second time", context do
+    context = send_message(context, [context.attachment], context.message_id)
+    assert {:ok, _} = context.reply
+    assert [claimed] = message(context)["attachments"]
+    assert HalC2.Attachments.path(claimed) == context.first_copy
+    assert thread_files(context) == [context.first_copy]
+    context
+  end
+
+  def disk_full(id, :append_change, id), do: raise("the disk is full")
+  def disk_full(_id, _stage, _stream_id), do: :ok
+
+  step ~r/^the agent asked two questions and the provider accepts (?<limit>\d+) MiB of images per message$/,
+       %{args: [limit]} = context do
+    context = context |> World.fake_codex() |> World.socket_message("main", "ask two")
+
+    state =
+      World.await_state(context, "main", fn s ->
+        Enum.any?(HalC2.StreamState.list(s, "runtime-request"), &(&1["status"] == "pending"))
+      end)
+
+    [request] = HalC2.StreamState.list(state, "runtime-request")
+
+    [%{"questions" => [%{"id" => first}, %{"id" => second}]}] =
+      state
+      |> HalC2.StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+    # The provider's limit is the one a message has: images of that size together are
+    # within it, and a byte more is not.
+    image = &%{"type" => "image", "sizeBytes" => &1}
+    limit = String.to_integer(limit) * @mb
+    assert :ok = HalC2.Attachments.within_limits([image.(limit)])
+    assert {:error, _} = HalC2.Attachments.within_limits([image.(limit), image.(1)])
+
+    Map.merge(context, %{request: request["id"], questions: [first, second]})
+  end
+
+  step "the user answers both, attaching five 10 MiB images to each", context do
+    bytes = png(10 * @mb)
+
+    by_question =
+      Map.new(context.questions, fn question ->
+        {question, for(n <- 1..5, do: upload!(context, "image", "#{n}.png", "image/png", bytes))}
+      end)
+
+    {reply, context} =
+      World.dispatch(
+        context,
+        %{
+          "type" => "runtime-request.respond",
+          "threadId" => thread(context),
+          "requestId" => context.request,
+          "answers" => Map.new(context.questions, &{&1, "Red"}),
+          "attachmentsByQuestionId" => by_question
+        },
+        "paired"
+      )
+
+    Map.merge(context, %{reply: reply, attachments: by_question |> Map.values() |> Enum.concat()})
+  end
+
+  step ~r/^the answer is refused naming the (?<limit>\d+ MiB) the images may add up to$/,
+       %{args: [limit]} = context do
+    assert {:error, message, _} = context.reply
+    assert message =~ "Images can total up to #{limit} per message or question response."
+
+    # The question still waits for an answer.
+    assert [%{"status" => "pending"}] =
+             HalC2.StreamState.list(HalC2.Streams.state(thread(context)), "runtime-request")
+
+    context
+  end
+
+  step "none of the images is claimed into the thread", context do
+    assert thread_files(context) == []
+    assert Enum.all?(context.attachments, &HalC2.Attachments.path/1)
     context
   end
 
@@ -1427,7 +1663,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
           %{"_tag" => "display-name", "displayName" => name}
       end
 
-    context = create_url(context, %{"_tag" => "native-app-icon", "app" => app})
+    context = icon_url(context, app)
     context |> Map.put(:app, app) |> then(&read(&1, asset_url!(&1)))
   end
 
@@ -1906,10 +2142,16 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   end
 
   step ~r/^the MC serves "(?<file>[^"]+)"$/, %{args: [file]} = context do
-    expected = Map.fetch!(context.favicon_files, file)
-    context = read(context, asset_url!(context))
-    assert {200, _headers, ^expected} = context.response
-    Map.put(context, :expected_favicon_bytes, expected)
+    if context[:page_files] do
+      # A file read under a page's URL.
+      assert_page_file(context.response, context, file)
+      context
+    else
+      expected = Map.fetch!(context.favicon_files, file)
+      context = read(context, asset_url!(context))
+      assert {200, _headers, ^expected} = context.response
+      Map.put(context, :expected_favicon_bytes, expected)
+    end
   end
 
   step "the URL answers only for that file, whatever name is asked for", context do
@@ -2113,11 +2355,17 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
   step ~r/^a draft in the project "\/work\/app" refers to "(?<file>[^"]+)"$/,
        %{args: [file]} = context do
-    bytes = :crypto.strong_rand_bytes(1024)
-    full = Path.join(root(context), file)
-    File.mkdir_p!(Path.dirname(full))
-    File.write!(full, bytes)
-    Map.merge(context, %{draft_file: file, draft_bytes: bytes})
+    context = Map.put(context, :draft_file, file)
+
+    if Path.extname(file) == ".html" do
+      write_page(context)
+    else
+      bytes = :crypto.strong_rand_bytes(1024)
+      full = Path.join(root(context), file)
+      File.mkdir_p!(Path.dirname(full))
+      File.write!(full, bytes)
+      Map.put(context, :draft_bytes, bytes)
+    end
   end
 
   step "{string} is replaced by a link to a file outside the project as its URL is made",
@@ -2924,5 +3172,223 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     assert context.second_paste["id"] == context.first_paste["id"]
     assert File.regular?(HalC2.Attachments.path(context.second_paste))
     context
+  end
+
+  # --- a page's neighbours ---------------------------------------------------------------
+
+  step ~r/^a signed URL for "report\.html" in the project(?:, beside "report\.css" and "\.env")?$/,
+       context do
+    context = write_page(context)
+    File.write!(Path.join(root(context), ".env"), "SECRET=1")
+
+    create_url(context, %{
+      "_tag" => "workspace-file",
+      "threadId" => thread(context),
+      "path" => "report.html"
+    })
+  end
+
+  step "the client reads {string} under that URL", %{args: [name]} = context do
+    root = root(context)
+    # What the names of the scenario's rows would lead to, all of it there to be read.
+    File.write!(Path.join(Path.dirname(root), "secret.txt"), "SECRET=1")
+    context |> read_under(name) |> Map.put(:asked, [name])
+  end
+
+  step ~s(the client reads "notes.md", which is not a page, style, script, font or image under that URL),
+       context do
+    File.write!(Path.join(root(context), "notes.md"), "SECRET=1")
+    read_under(context, "notes.md")
+  end
+
+  step "the client reads a name containing a NUL character under that URL", context do
+    # A name cut at the NUL would be "report.css".
+    read_under(context, "report.css%00.css")
+  end
+
+  step ~s(the client reads "link.css", a link to a file outside the project under that URL),
+       context do
+    outside = host_file(context, "outside.css", "SECRET=1")
+    File.ln_s!(outside, Path.join(root(context), "link.css"))
+    read_under(context, "link.css")
+  end
+
+  defp read_under(context, name), do: Map.put(context, :response, read_beside(context, name))
+
+  step "the MC does not serve it", context do
+    assert {404, _headers, body} = context.response
+    refute body =~ "SECRET"
+    # Written with its dots and slashes encoded, the name leads nowhere else.
+    for name <- context[:asked] || [] do
+      encoded = String.replace(name, [".", "/"], &%{"." => "%2e", "/" => "%2f"}[&1])
+      assert {404, _headers, body} = read_beside(context, encoded)
+      refute body =~ "SECRET"
+    end
+
+    # The same URL does serve what the page is made of.
+    for name <- ["report.html", "report.css"],
+        do: assert_page_file(read_beside(context, name), context, name)
+
+    context
+  end
+
+  step "{string} itself is served under the same URL", %{args: [name]} = context do
+    assert_page_file(read_beside(context, name), context, name)
+    assert_page_file(Mc.request(context.mc, :get, asset_url!(context)), context, name)
+    context
+  end
+
+  step "the MC serves {string} and the files next to it", %{args: [name]} = context do
+    assert_page_file(Mc.request(context.mc, :get, asset_url!(context)), context, name)
+
+    for {beside, _bytes} <- context.page_files,
+        do: assert_page_file(read_beside(context, beside), context, beside)
+
+    context
+  end
+
+  step "an absolute media path outside the project is served as that one file only", context do
+    page = host_file(context, "summary.html", "<h1>Summary</h1>")
+    File.write!(Path.join(Path.dirname(page), "summary.css"), "h1 { color: teal }")
+
+    context =
+      create_url(context, %{
+        "_tag" => "draft-workspace-file",
+        "cwd" => root(context),
+        "path" => page
+      })
+
+    assert {200, _headers, "<h1>Summary</h1>"} =
+             Mc.request(context.mc, :get, asset_url!(context))
+
+    # Neither the file beside it nor the project's own.
+    for name <- ["summary.css", "report.css"],
+        do: assert({404, _headers, _body} = read_beside(context, name))
+
+    # A file that is not media is not served from out there.
+    {:ok, _} = File.copy(page, page <> ".txt")
+
+    assert {{:error, "Only media files are served.", _}, _context} =
+             rpc(context, "assets.createUrl", %{
+               "resource" => %{
+                 "_tag" => "draft-workspace-file",
+                 "cwd" => root(context),
+                 "path" => page <> ".txt"
+               }
+             })
+
+    context
+  end
+
+  # --- image sizes -------------------------------------------------------------------------
+
+  step ~r/^the project holds a (?<format>PNG|GIF|WebP|JPEG whose metadata is large) image$/,
+       %{args: [format]} = context do
+    extension = %{"PNG" => ".png", "GIF" => ".gif", "WebP" => ".webp"}[format] || ".jpg"
+    project_image(context, "picture" <> extension, image(format, 640, 480), {640, 480})
+  end
+
+  step "the project holds a JPEG photo whose metadata says it is rotated a quarter turn",
+       context do
+    project_image(context, "photo.jpg", jpeg(exif(6), 4032, 3024), {4032, 3024})
+  end
+
+  step ~r/^the project holds (?<file>an SVG image|a PNG whose header is cut short|a file named like an image that is not one)$/,
+       %{args: [file]} = context do
+    case file do
+      "an SVG image" ->
+        svg = ~s(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>)
+        project_image(context, "drawing.svg", svg)
+
+      "a PNG whose header is cut short" ->
+        project_image(context, "cut.png", binary_part(image("PNG", 640, 480), 0, 20))
+
+      "a file named like an image that is not one" ->
+        project_image(context, "fake.png", "These are words, and no picture at all.")
+    end
+  end
+
+  step "the answer carries the image's width and height in pixels", context do
+    {width, height} = context.image_size
+    assert_dimensions(context, width, height)
+  end
+
+  step "the width and height are swapped from those stored in the file", context do
+    {width, height} = context.image_size
+    assert_dimensions(context, height, width)
+  end
+
+  step "the answer carries no width and height", context do
+    assert {:ok, answer} = context.asset
+    refute Map.has_key?(answer, "imageDimensions")
+    context
+  end
+
+  step "the HAL-C2 home is reached through a symbolic link", context do
+    link = Path.join(host_dir(context), "home")
+    File.ln_s!(HalC2.Paths.data_dir() |> Path.dirname(), link)
+    World.put_app_env(:home, link)
+    assert HalC2.Workspace.real(HalC2.Attachments.dir()) != HalC2.Attachments.dir()
+    context
+  end
+
+  step "a thread has a PNG image attachment of {int} by {int} pixels",
+       %{args: [width, height]} = context do
+    image = upload!(context, "image", "shot.png", "image/png", image("PNG", width, height))
+    context = send_message(context, [image])
+    assert {:ok, _} = context.reply
+    [claimed] = message(context)["attachments"]
+    Map.put(context, :claimed, claimed)
+  end
+
+  step(
+    "the answer carries the width {int} and the height {int}",
+    %{args: [width, height]} = context,
+    do: assert_dimensions(context, width, height)
+  )
+
+  # --- the icons kept ------------------------------------------------------------------------
+
+  step "a client asked for the icon of an application the host does not have", context do
+    context = context |> mac() |> ask_icon("Nowhere")
+    assert {404, _headers, _body} = context.response
+    assert Enum.any?(mac_calls(context), &(&1 =~ ~r/^mdfind\t.*Nowhere/))
+    Map.put(context, :searched, mac_calls(context))
+  end
+
+  step("a client asks for that icon again within the hour", context,
+    do: ask_icon(context, "Nowhere")
+  )
+
+  step "the MC answers not found without searching the host again", context do
+    assert {404, _headers, _body} = context.response
+    assert mac_calls(context) == context.searched
+    context
+  end
+
+  step "an icon that was found is rebuilt if its converted picture was deleted", context do
+    bundle = mac_app(context, "Sample.app", "", [{"AppIcon.icns", "app-icon-bytes"}])
+    set_spotlight(context, [bundle], ["2026-01-01"])
+    converted = Path.join(HalC2.Paths.cache_dir(), "native-app-icons")
+    conversions = fn -> Enum.count(mac_calls(context), &String.starts_with?(&1, "sips\t")) end
+
+    # Found, and then kept: asked twice, converted once.
+    for _ <- 1..2 do
+      assert {200, _headers, "app-icon-bytes"} = ask_icon(context, "Sample").response
+      assert conversions.() == 1
+    end
+
+    assert [picture] = Path.wildcard(Path.join(converted, "*.png"))
+    File.rm!(picture)
+    assert {200, _headers, "app-icon-bytes"} = ask_icon(context, "Sample").response
+    assert conversions.() == 2
+    assert [^picture] = Path.wildcard(Path.join(converted, "*.png"))
+    context
+  end
+
+  defp ask_icon(context, name) do
+    app = %{"_tag" => "display-name", "displayName" => name}
+    context = icon_url(context, app)
+    read(context, asset_url!(context))
   end
 end

@@ -67,6 +67,9 @@ Item {
     // The sidebar's project icons; a desk shows its sitter's.
     readonly property var projectIcons: Shell.state.projectIcons ?? null
     property string hovered: ""
+    // Whom the mouse is on, and whose target it is over: a neighbour's may be on top.
+    property string pointed: ""
+    property string pointer: ""
 
     // The room as built: pods, seats and who has which.
     property var world: null
@@ -202,6 +205,27 @@ Item {
     function openPerson(id) {
         if (id)
             page.plugin.openThread(id, page.environment);
+    }
+
+    // Who a pointer at (x, y) of `who` is on. The targets of people side by
+    // side overlap, and what is in several belongs to whose body is nearest;
+    // to `who`, the one on top, when none is nearer.
+    function nearest(who, x, y, width, height) {
+        const away = person => {
+            const across = Math.abs(who.x + x - person.x - 8), up = person.y + 23 - who.y - y;
+            if (across > width / 2 || up < 0 || up > height)
+                return Infinity;
+            return Math.hypot(Math.max(0, across - 6), Math.max(0, up - 21));
+        };
+        let key = who.key, least = away(who);
+        for (const each of page.people) {
+            const person = game.actors[each.id];
+            if (person?.visible && away(person) < least) {
+                key = each.id;
+                least = away(person);
+            }
+        }
+        return key;
     }
 
     onEnvironmentChanged: reset()
@@ -554,7 +578,7 @@ Item {
         page.resetting = true;
         staff.keep([]);
         crew.keep([]);
-        page.hovered = "";
+        page.hovered = page.pointed = page.pointer = "";
         page.jobs = [];
         page.outside = [];
         page.doorOpensAt = 0;
@@ -699,6 +723,8 @@ Item {
         staff.keep(people);
         if (page.hovered && !game.actors[page.hovered])
             page.hovered = "";
+        if (page.pointer && !game.actors[page.pointer])
+            page.pointed = page.pointer = "";
         for (const person of people) {
             if (page.arrival[person.id] === undefined)
                 page.arrival[person.id] = page.arrivals++;
@@ -2778,24 +2804,39 @@ Item {
                     // hidden, not disabled, as a MouseArea's enabled leaves
                     // Tab, keys and screen readers in.
                     Touchable {
+                        // Whom the pointer is on, while this is what it is over.
+                        readonly property string pointed: containsMouse ? page.nearest(who, x + mouseX, y + mouseY, width, height) : ""
+
                         objectName: "officePerson:" + who.key
                         name: who.person?.title ?? qsTr("Person")
                         visible: page.settled
-                        x: 2
-                        y: 2
-                        width: 12
-                        height: 21
+                        // Its body, and 24 pixels each way on screen at full size
+                        // and above; 24 of the office's own in one drawn smaller.
+                        // That reaches over people a tile away: see nearest().
+                        readonly property real least: Math.min(24, 24 / game.pixelScale)
+                        x: 8 - width / 2
+                        y: 23 - height
+                        width: Math.max(12, least)
+                        height: Math.max(21, least)
+                        // Let go of, a press goes to the target underneath.
+                        onPressed: mouse => mouse.accepted = page.nearest(who, x + mouse.x, y + mouse.y, width, height) === who.key
                         onActivated: page.openPerson(who.key)
-                        onEntered: page.hovered = who.key
-                        onExited: {
-                            if (page.hovered === who.key && !activeFocus)
-                                page.hovered = "";
+                        onPointedChanged: {
+                            if (pointed) {
+                                page.pointer = who.key;
+                                page.pointed = pointed;
+                                page.hovered = pointed;
+                            } else if (page.pointer === who.key) {
+                                page.pointer = "";
+                                page.pointed = "";
+                                page.hovered = activeFocus ? who.key : "";
+                            }
                         }
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 page.hovered = who.key;
-                            else if (page.hovered === who.key && !containsMouse)
-                                page.hovered = "";
+                            else if (page.hovered === who.key)
+                                page.hovered = page.pointed;
                         }
                     }
 

@@ -53,7 +53,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
     per hour, account and model, each account named by its email or name as kept
     in `usage-labels.json`.
   - `hubs.ex` is the ledger of usage limit hubs and their keys, and adopts the
-    hubs once configured in core settings on the first run.
+    hubs once configured in core settings on the first run. A key given as a
+    secret reference (`addHub` with `{"provider", "reference"}`) stays in the MC's
+    settings as written; its value is read through the host each time and never kept.
   - `usage_limits.ex` reads a hub's pooled accounts for Limits (usage through
     the hub's own `api-call`, mapped by the host like the provider's own) and
     redeems a Codex account's reset credit through the hub.
@@ -76,7 +78,7 @@ settings name none), `auths/` (the accounts), `config-sections.json` and
 `claude/` (the Claude home its standalone instance runs with), the downloaded
 release, `usage.json`, `providers.json` (the ledger of standalone instances and
 suspended takeover entries), `hubs.json` (its usage limit hubs), and
-`hub-keys/` (one management key per hub). The keys, config and ledgers are
+`hub-keys/` (one management key per hub that has no secret reference). The keys, config and ledgers are
 written `0600`.
 
 ## The port

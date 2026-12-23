@@ -16,6 +16,7 @@ defmodule HalC2.AcpModelSwitchTest do
 
     control = %{
       "refuseModels" => ["acme/broken"],
+      "takeThenFail" => ["acme/taken"],
       "reasoning" => %{"acme/fast" => "medium", "acme/smart" => "high"},
       "loseSessions" => true
     }
@@ -101,6 +102,18 @@ defmodule HalC2.AcpModelSwitchTest do
 
     assert turn("m4", "acme/fast", "which model", "low") ==
              {"completed", "model: acme/fast at low with 2 earlier turns"}
+  end
+
+  # The agent took the model and then answered the switch with an error, so the model the
+  # session had before is not the one it is on (upstream's failed `setModel`).
+  test "switching back to a model after a failed switch away from it applies it again" do
+    assert turn("m0", "acme/fast", "which model", nil) ==
+             {"completed", "model: acme/fast at medium"}
+
+    assert {"failed", ""} = turn("m1", "acme/taken", "try the taken model", nil)
+
+    assert turn("m2", "acme/fast", "which model", nil) ==
+             {"completed", "model: acme/fast at medium"}
   end
 
   # The prompt that was to hand the new session the thread never reached it: the agent
