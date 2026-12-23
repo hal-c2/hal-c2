@@ -209,6 +209,8 @@ defmodule HalC2.LocalServersPropTest do
       quiet? = machine |> FakeHost.on(port) |> Enum.any?(&(whose(machine, &1) != :none))
 
       cond do
+        # Listed as it was while its parent ran, if a scan saw it then.
+        machine |> FakeHost.on(port) |> Enum.any?(&orphan?(machine, &1)) -> true
         url in own and not quiet? -> Enum.map(here, & &1["url"]) == [url]
         url in own and here != [] and hd(here)["url"] != url -> false
         true -> listed_right?(machine, port, here)
@@ -250,6 +252,12 @@ defmodule HalC2.LocalServersPropTest do
       process.scope -> if scope?(machine, process), do: named(process.is), else: :other
       true -> above(machine, process.parent)
     end
+  end
+
+  # Only its parent told whose it is, and nothing does now.
+  defp orphan?(machine, {_, process} = holder) do
+    match?({:server, _, _}, process.is) and process.env == {:ok, nil} and
+      process.scope == nil and whose(machine, holder) == :none
   end
 
   # The first process above that names whose it is.
@@ -392,12 +400,19 @@ defmodule HalC2.LocalServersPropTest do
         options[:known_by] == :scope and not scope?(machine, FakeHost.process(kind, options)) ->
           [term: options[:term]]
 
+        # Nothing above it names a thread.
+        options[:known_by] == :parent and not named_above?(machine, more[:parent]) ->
+          [term: options[:term]]
+
         true ->
           options
       end
 
     FakeHost.add(FakeHost.process(kind, [ports: [port]] ++ more ++ options))
   end
+
+  defp named_above?(machine, parent),
+    do: parent != nil and match?({:thread, _, _}, above(machine, parent))
 
   defp below(kind, is, options) do
     case options[:known_by] == :parent and named(is) do

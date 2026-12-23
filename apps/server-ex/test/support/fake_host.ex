@@ -50,6 +50,7 @@ defmodule HalC2.Test.FakeHost do
 
   defp evidence_of({:server, thread, nil}, :scope), do: %{scope: "agent-#{thread}"}
   defp evidence_of({:server, thread, id}, :scope), do: %{scope: "shell-#{thread}-#{id}"}
+  defp evidence_of({:server, _, _}, :parent), do: %{}
   defp evidence_of({:server, thread, id}, _env), do: %{env: entry(thread, id)}
   defp evidence_of({:shell, t, id}, _), do: %{env: entry(t, id), scope: "shell-#{t}-#{id}"}
   defp evidence_of({:agent, t}, _), do: %{env: entry(t, nil), scope: "agent-#{t}"}
