@@ -55,9 +55,11 @@ layout in `DIR` (`--config-dir examples/minimal`), and fails when it does not lo
 
 `qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
 there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and
-`HalC2/Bricks/DefaultShell.qml` elsewhere. A `shell.ljos` (Ljós's API) is given to the loader before a
-`shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones. Keep only one of the two:
-Ljós does not yet run the `shell.ljos` while a `shell.qml` is beside it (hal-c2/ljos-ui#1651). The app
+`HalC2/Bricks/DefaultShell.qml` elsewhere. The folders of `examples/` are built into the app too, as layouts
+to choose in Settings › Appearance: the choice is the device preference `shellLayout`, a name, and the user's
+file is never written (`shell/src/controllers/shell_layouts.rs`). A `shell.ljos` (Ljós's API) is given to the
+loader before a `shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones. Keep only
+one of the two: Ljós does not yet run the `shell.ljos` while a `shell.qml` is beside it (hal-c2/ljos-ui#1651). The app
 lays the config dir's files over its pack (`App::user_qml`, `qml/` beside `shell.qml` on the import path) and
 applies each save as it runs, with the window's state kept: a save that does not load leaves the shell shown
 and says why, and removing `shell.qml` gives the window back to the built-in shell. A change to the checkout's
