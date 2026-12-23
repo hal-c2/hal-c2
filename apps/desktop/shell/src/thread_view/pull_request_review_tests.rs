@@ -166,6 +166,32 @@ fn back_online_a_failed_read_is_read_again() {
     assert_eq!(asked(&mut review).len(), 5);
 }
 
+/// Turning away ends the reads out, even offline where no new ones go.
+#[test]
+fn a_read_asked_before_turning_away_changes_nothing() {
+    let (mut review, first) = loaded();
+    review.set_online(false);
+    for number in [8, 7] {
+        review.set_pull_request(ENVIRONMENT, "p1", "github.com", "acme/app", number);
+    }
+    assert!(asked(&mut review).is_empty(), "offline");
+    review.answer(then_of(&first, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/old b/old\n"})));
+    assert_eq!((review.status(), review.code_status()), ("idle", "idle"));
+    assert_eq!(review.detail(), &json!({}));
+    assert!(review.take_effects().is_empty(), "no code is put up");
+
+    review.set_online(true);
+    let again = asked(&mut review);
+    assert_eq!(again.len(), 5);
+    let mut newer = detail();
+    newer["title"] = json!("Speed up more");
+    review.answer(then_of(&again, "pullRequests.detail"), Ok(newer));
+    assert_eq!(review.status(), "ready");
+    assert_eq!(review.detail()["title"], "Speed up more");
+}
+
 /// A host's rate limit refuses a refresh: what was read stays, with why.
 #[test]
 fn a_refresh_that_fails_keeps_what_was_read() {

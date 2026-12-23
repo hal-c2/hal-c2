@@ -93,6 +93,8 @@ impl Model {
         match step {
             Step::Open(number) => {
                 if *number != self.number {
+                    // Ends the reads out, even offline where none follows.
+                    self.load += 1;
                     self.detail = Held::default();
                     self.code = Held::default();
                 }

@@ -3102,6 +3102,7 @@ source-control/pull-request-review.feature: Copying the number of the reviewed p
 source-control/pull-request-review.feature: Resolving and reopening a thread from the review page
 source-control/pull-request-review.feature: The pull request number cannot be copied
 source-control/pull-request-review.feature: The review page
+source-control/pull-request-review.feature: The review page keeps what was read when reading it again fails
 source-control/pull-request-review.feature: The review page refuses what cannot be sent
 source-control/pull-request-review.feature: The review page while the environment is unreachable
 source-control/pull-request-review.feature: Unmarking a viewed file on the review page

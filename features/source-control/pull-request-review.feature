@@ -648,6 +648,14 @@ Feature: Reviewing a pull request
     When the environment of "Tax work" is reachable again
     Then the user can comment on the review page again
 
+  @desktop @mobile @backlog-mobile
+  Scenario: The review page keeps what was read when reading it again fails
+    Given the user opened pull request 42
+    When reading pull request 42 again fails because the host is limiting requests
+    Then the review page still shows pull request 42 and says why
+    When a read of pull request 42 works again
+    Then the reason is gone from the review page
+
   @desktop @mobile @backlog-mobile @priority-low
   Scenario: Copying the number of the reviewed pull request
     Given the user opened pull request 42
