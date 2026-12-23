@@ -24,7 +24,14 @@ fn dialog_open(world: &World) -> bool {
 fn add_folder(world: &mut World, path: &str) -> Outcome {
     world.open()?;
     home_more(world, "addProject")?;
-    world.wait_until(dialog_open, |_| "the Add project dialog".into())?;
+    // Its field has the keyboard once the dialog is all the way in.
+    world.wait_until(
+        |w| {
+            w.find("addProjectDialog")
+                .is_some_and(|dialog| w.flag(dialog, "opened"))
+        },
+        |_| "the Add project dialog".into(),
+    )?;
     world.type_text(path)?;
     world.touch("addProjectAdd")?;
     world.wait_until(

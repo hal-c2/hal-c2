@@ -175,6 +175,7 @@ pub trait PhoneWorld {
     fn flag(&self, item: ObjectId, name: &str) -> bool;
     fn touch(&mut self, object_name: &str) -> Outcome;
     fn touch_item(&mut self, item: ObjectId) -> Outcome;
+    fn let_popups_settle(&mut self) -> Outcome;
     fn hold(&mut self, item: ObjectId, until: impl Fn(&World) -> bool, what: &str) -> Outcome;
     fn wait_until(
         &mut self,
@@ -382,17 +383,44 @@ impl PhoneWorld for World {
         self.touch_item(item)
     }
 
-    /// A finger on `item`, at its centre.
+    /// A finger on `item`, at its centre, once no sheet is on its way.
     fn touch_item(&mut self, item: ObjectId) -> Outcome {
+        self.let_popups_settle()?;
         let (x, y) = centre(self, item)?;
         self.pointer(|now| PointerEvent::press(x, y, now))?;
         self.pointer(|now| PointerEvent::release(x, y, now))?;
         Ok(())
     }
 
+    /// Time passes until no modal popup is on its way in or out, as it does
+    /// before a person's next tap. A sheet that fades out keeps every touch
+    /// from what is behind it until it is gone, and the window's clock
+    /// stands still between a step's touches, so without this the next one
+    /// falls in the instant the fade starts and reaches nothing.
+    fn let_popups_settle(&mut self) -> Outcome {
+        let on_its_way = |world: &World| {
+            world
+                .find_where(|engine, item| {
+                    let is = |name: &str, value: bool| {
+                        matches!(engine.read_by_name(item, name), Value::Bool(b) if b == value)
+                    };
+                    is("modal", true) && is("opened", false)
+                })
+                .is_some()
+        };
+        let mut passed = 0;
+        while on_its_way(self) && passed < 1000 {
+            self.advance(50)?;
+            self.pump()?;
+            passed += 50;
+        }
+        Ok(())
+    }
+
     /// A finger held on `item` until `until` holds (a long press's menu),
     /// then lifted.
     fn hold(&mut self, item: ObjectId, until: impl Fn(&World) -> bool, what: &str) -> Outcome {
+        self.let_popups_settle()?;
         let (x, y) = centre(self, item)?;
         let finger = |event: PointerEvent| {
             event
