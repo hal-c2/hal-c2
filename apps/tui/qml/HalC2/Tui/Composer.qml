@@ -33,13 +33,15 @@ Item {
         : Shell.state.mode === "ask" && Shell.state.ask !== null ? "ask" : ""
     // What the box is asking for: the mode's name, or the host's question (`ask.label`).
     readonly property string auxLabel: auxMode === "ask" ? Shell.state.ask.label : auxMode
-    // Prefill the title each time a rename opens, and start each commit message
-    // empty (typing breaks a `text` binding).
+    // Prefill the title each time a rename opens (typing breaks a `text` binding).
     onAuxModeChanged: {
         if (auxMode === "rename") renameInput.text = Shell.state.overlay.title
-        if (auxMode === "commit") commitInput.text = ""
         if (auxMode === "join") joinInput.text = ""
     }
+    // Each commit prompt starts with an empty message, and keeps it while its file
+    // picker is open.
+    readonly property int commitSeq: Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.seq : 0
+    onCommitSeqChanged: commitInput.text = ""
     // One question can follow another without the mode changing.
     readonly property int askSeq: Shell.state.ask !== null ? Shell.state.ask.seq : 0
     onAskSeqChanged: if (Shell.state.ask !== null) askInput.text = Shell.state.ask.value
@@ -134,7 +136,8 @@ Item {
             }
         }
         Text {
-            text: (dock.auxMode === "ask" ? "Enter accept" : "Enter " + dock.auxMode) + " · Esc cancel"
+            text: dock.auxMode === "commit" ? Shell.state.git.commitPrompt.hint
+                : (dock.auxMode === "ask" ? "Enter accept" : "Enter " + dock.auxMode) + " · Esc cancel"
             color: Theme.colors.dim
         }
     }

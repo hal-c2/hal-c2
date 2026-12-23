@@ -142,6 +142,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27928
 #   https://github.com/pingdotgg/t3code/pull/36501
 #   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-codex @mc
 Feature: Codex
@@ -438,7 +439,20 @@ Feature: Codex
   Scenario: Codex exiting mid-turn is reported
     Given a Codex turn is running
     When the Codex app-server exits unexpectedly
-    Then the turn fails saying Codex exited unexpectedly
+    Then the turn fails saying Codex was terminated by SIGKILL
+
+  # hal-c2#3706: every such turn said only "Codex exited unexpectedly".
+  Scenario Outline: A Codex process that dies mid-turn says how it ended
+    Given Codex is in the middle of a turn
+    When the Codex process <ends>
+    Then the turn's failure is "Codex <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # Upstream #27924: when a write to the app-server failed while its output stayed open, pending
   # and later requests waited forever and the session was never retired.

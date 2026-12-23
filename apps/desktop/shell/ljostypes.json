@@ -6887,6 +6887,18 @@
               "notify": "numberChanged"
             },
             {
+              "name": "url",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "urlChanged"
+            },
+            {
               "name": "online",
               "type": "bool",
               "kind": "value",

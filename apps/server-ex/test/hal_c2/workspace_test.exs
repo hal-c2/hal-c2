@@ -1,11 +1,16 @@
 defmodule HalC2.WorkspaceTest do
   use ExUnit.Case, async: false
 
+  import HalC2.Test.Env
+
   alias HalC2.Workspace
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
+    # Not the git settings of the machine this runs on.
+    put_system("GIT_CONFIG_GLOBAL", "/dev/null")
+    put_system("GIT_CONFIG_NOSYSTEM", "1")
     root = Path.join(dir, "repo")
     outside = Path.join(dir, "outside")
     File.mkdir_p!(Path.join(root, "src/deep"))
