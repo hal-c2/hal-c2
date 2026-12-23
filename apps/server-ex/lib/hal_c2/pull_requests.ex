@@ -2060,7 +2060,7 @@ defmodule HalC2.PullRequests do
   end
 
   def invalidate(%{"filesViewedOnly" => true}) do
-    Reads.expire_all()
+    Reads.forget_kinds([:files_viewed])
     {:ok, nil}
   end
 

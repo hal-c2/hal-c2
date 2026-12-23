@@ -1132,6 +1132,20 @@ defmodule HalC2.PullRequestsTest do
       assert calls(dir, "pr view") == []
     end
 
+    test "a refresh of review marks alone leaves the other reads", %{dir: dir} do
+      alias HalC2.PullRequests.Reads
+      rules!(dir, [viewer_rule(), detail_rule("Widgets")])
+      assert {:ok, first} = PullRequests.detail(@ref)
+      marks = {"octo", "github.com", "acme/widgets", 5, :files_viewed}
+      Reads.put(marks, 0, ["a.ts"], Reads.token())
+      assert {:ok, ["a.ts"], 0} = Reads.last_good(marks, 0, 0)
+
+      assert {:ok, nil} = PullRequests.invalidate(%{"filesViewedOnly" => true})
+      assert Reads.last_good(marks, 0, 0) == nil
+      assert {:ok, ^first} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 1
+    end
+
     test "another account is not shown what the first one read", %{dir: dir} do
       gh_token!("gho_first")
       rules!(dir, [viewer_rule(), detail_rule("For the first")])

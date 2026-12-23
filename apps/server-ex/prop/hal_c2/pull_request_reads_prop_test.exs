@@ -101,7 +101,8 @@ defmodule HalC2.PullRequestReadsPropTest do
     oneof([
       :all,
       {oneof(@repositories), oneof([nil, 1, 2])},
-      {oneof(@repositories), 1, oneof([[:diff], [:detail, :summary]])}
+      {oneof(@repositories), 1, oneof([[:diff], [:detail, :summary]])},
+      {:every, oneof([[:diff], [:detail, :summary]])}
     ])
   end
 
@@ -214,8 +215,9 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   defp stands?(_key, kept, at, _value), do: kept.at > at
 
-  # Kinds of one pull request are only ever forgotten.
+  # Kinds are only ever forgotten.
   defp drop_in(state, :expire, {_, _, _} = scope), do: drop_in(state, :forget, scope)
+  defp drop_in(state, :expire, {:every, _} = scope), do: drop_in(state, :forget, scope)
 
   defp drop_in(state, how, scope) do
     kept =
@@ -234,6 +236,7 @@ defmodule HalC2.PullRequestReadsPropTest do
   defp lasting?({_, _, _, _, what}), do: what in [:detail, :summary]
 
   defp within?(_key, :all), do: true
+  defp within?({_, _, _, _, what}, {:every, kinds}), do: kind(what) in kinds
   defp within?({_, _, r, n, _}, {r, number}), do: number == nil or n in [nil, number]
   defp within?({_, _, r, n, what}, {r, n, kinds}), do: kind(what) in kinds
   defp within?(_key, _scope), do: false
@@ -241,6 +244,7 @@ defmodule HalC2.PullRequestReadsPropTest do
   # What a read that shares nothing is told by its token: that something of its kind was
   # dropped, not whose.
   defp outdates?({_, _, _, _, what}, {_, _, kinds}), do: kind(what) in kinds
+  defp outdates?({_, _, _, _, what}, {:every, kinds}), do: kind(what) in kinds
   defp outdates?(_key, _scope), do: true
 
   defp kind({kind, _}), do: kind
@@ -366,6 +370,7 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   def drop(:forget, :all), do: Reads.forget_all()
   def drop(:expire, :all), do: Reads.expire_all()
+  def drop(_how, {:every, kinds}), do: Reads.forget_kinds(kinds)
   def drop(:forget, {repository, number}), do: Reads.forget(@host, repository, number)
   def drop(:expire, {repository, number}), do: Reads.expire(@host, repository, number)
   def drop(_how, {repository, n, kinds}), do: Reads.forget_kinds(@host, repository, n, kinds)

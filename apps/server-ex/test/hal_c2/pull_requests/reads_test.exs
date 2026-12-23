@@ -147,6 +147,17 @@ defmodule HalC2.PullRequests.ReadsTest do
     for key <- gone, do: assert(Reads.last_good(key, @now, 1_000) == nil)
   end
 
+  test "forgetting a kind drops it of every pull request, and nothing else" do
+    gone = [key(:files_viewed), key(:files_viewed, account: "other", repository: "acme/blog")]
+    kept = [key(:detail), key({:diff, nil}), key({:list, %{}}, number: nil)]
+    for key <- kept ++ gone, do: Reads.fetch(key, @now, 15_000, says(1))
+    token = Reads.token()
+    Reads.forget_kinds([:files_viewed])
+    Reads.put(hd(gone), @now, 1, token)
+    for key <- kept, do: assert({:ok, 1, _} = Reads.fetch(key, @now, 15_000, says(2)))
+    for key <- gone, do: assert(Reads.last_good(key, @now, 1_000) == nil)
+  end
+
   test "an expired detail is read again, and stands in for a read that fails" do
     for what <- [:detail, {:diff, nil}], do: Reads.fetch(key(what), @now, 15_000, says(1))
     Reads.expire("github.com", "acme/shop", 42)

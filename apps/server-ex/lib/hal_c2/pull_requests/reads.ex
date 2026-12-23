@@ -95,6 +95,9 @@ defmodule HalC2.PullRequests.Reads do
   def forget_kinds(host, repository, number, kinds),
     do: call({:drop, :forget, {lower(host), lower(repository), number, kinds}}, :ok)
 
+  @doc "As `forget_kinds/4`, of every pull request."
+  def forget_kinds(kinds), do: call({:drop, :forget, {:every, kinds}}, :ok)
+
   @doc "As `forget/3`, for a reader who wants the host asked again (see the moduledoc)."
   def expire(host, repository, number \\ nil),
     do: call({:drop, :expire, {lower(host), lower(repository), number}}, :ok)
@@ -359,9 +362,11 @@ defmodule HalC2.PullRequests.Reads do
   end
 
   defp kinds({_host, _repository, _number, kinds}), do: kinds
+  defp kinds({:every, kinds}), do: kinds
   defp kinds(_scope), do: [:all]
 
   defp within?(_key, :all), do: true
+  defp within?({_, _, _, _, what}, {:every, kinds}), do: kind(what) in kinds
 
   defp within?({_, h, r, n, _}, {host, repository, number}),
     do: h == host and r == repository and (number == nil or n in [nil, number])
