@@ -17,6 +17,11 @@ defmodule HalC2.StreamState do
   that differ from its copy (`changed_since/2`) however long the log between is.
   `since` is the seq that record starts at: nothing is known about changes before it.
 
+  `damaged` holds the seqs of the stored events that were read as changing nothing, since
+  their rows were damaged (`HalC2.Store.readable/4`), newest first. It says what this state
+  lacks of the log, to a client that has it (`HalC2.Streams.Server`) and to the doctor once
+  a row is restored (`HalC2.Projection.Check`).
+
   ## Hot and cold
 
   A thread's turn items, messages and nodes grow with every run, and nothing a
@@ -59,6 +64,7 @@ defmodule HalC2.StreamState do
             changed: %{},
             deleted: %{},
             since: 0,
+            damaged: [],
             floor: nil,
             dirty: %{},
             tally: %{},
@@ -79,6 +85,7 @@ defmodule HalC2.StreamState do
           changed: %{key => non_neg_integer},
           deleted: %{key => non_neg_integer},
           since: non_neg_integer,
+          damaged: [pos_integer],
           floor: integer | nil,
           dirty: %{key => String.t() | nil},
           tally: %{String.t() => %{tag => pos_integer}},
@@ -131,9 +138,71 @@ defmodule HalC2.StreamState do
         %__MODULE__{} = state,
         %{seq: seq, kind: kind, entity: id, patch: patch} = event
       ) do
-    if void?(event),
-      do: %{state | seq: seq},
-      else: apply_change(state, seq, kind, id, patch, event)
+    cond do
+      is_map_key(event, :damaged) -> %{state | seq: seq, damaged: [seq | state.damaged]}
+      void?(event) -> %{state | seq: seq}
+      true -> apply_change(state, seq, kind, id, patch, event)
+    end
+  end
+
+  # An event of the log, which only applies if every row it builds on is as it was written.
+  defp apply_stored(
+         state,
+         %{patch: %{"a" => _}, kind: kind, entity: id} = event,
+         path,
+         stream_id
+       ),
+       do: apply_event(state, Store.readable(event, get(state, kind)[id], path, stream_id))
+
+  defp apply_stored(state, event, _path, _stream_id), do: apply_event(state, event)
+
+  @doc """
+  Whether the log's `events`, consecutive ones of a stream, hold a damaged row, as far as
+  they say themselves: an append to what an event before them made is taken to apply.
+  """
+  @spec damaged?([Store.event()]) :: boolean
+  def damaged?(events) do
+    Enum.any?(events, &is_map_key(&1, :damaged)) or
+      misfit(new(), for(e <- events, do: {e.kind, e.entity, e.patch})) != nil
+  end
+
+  @doc """
+  The entity (`{kind, id}`) of the first of `changes` that is no patch, or that appends to
+  what is not text once those before it are applied; nil when all of them apply. A stream
+  asks before it writes them.
+  """
+  @spec misfit(t, [Store.change()]) :: key | nil
+  def misfit(state, changes) do
+    changes = for change <- changes, do: {{elem(change, 0), elem(change, 1)}, elem(change, 2)}
+    appended = for {key, %{"a" => _}} <- changes, uniq: true, do: key
+    entities = if appended == [], do: %{}, else: lookup(state, appended)
+
+    changes
+    |> Enum.reduce_while(entities, fn {key, patch}, entities ->
+      cond do
+        not (Patch.valid?(patch) and Patch.applies?(entities[key], patch)) ->
+          {:halt, {:misfit, key}}
+
+        appended != [] and key in appended ->
+          {:cont, Map.put(entities, key, outline(entities[key], patch))}
+
+        true ->
+          {:cont, entities}
+      end
+    end)
+    |> case do
+      {:misfit, key} -> key
+      _ -> nil
+    end
+  end
+
+  # `entity` after `patch`, but for the text it appends: enough to tell which fields are
+  # text, without copying a long message for each piece streamed into it.
+  defp outline(entity, %{"s" => nil}), do: entity
+
+  defp outline(entity, patch) do
+    {append, rest} = Map.pop(patch, "a", %{})
+    Map.merge(Map.new(append, fn {field, _} -> {field, ""} end), Patch.apply(entity, rest) || %{})
   end
 
   defp apply_change(state, seq, kind, id, patch, event) do
@@ -743,6 +812,10 @@ defmodule HalC2.StreamState do
   read one entity at a time for its hot part (`HalC2.StreamState.Legacy.hot/3`),
   and the state comes back *migrating* (`migration/1`): its cold rows are not
   written yet, and every read of them waits until they are.
+
+  A damaged row changes nothing (`HalC2.Store.readable/4`), and is recorded in the state
+  (`damaged`). The messages the search index holds may have come from one before it was
+  damaged, so a load with `store:` that meets one indexes them again as they now read.
   """
   @spec load(String.t() | reference, String.t(), keyword) :: t
   def load(path, stream_id, opts \\ []) do
@@ -759,7 +832,7 @@ defmodule HalC2.StreamState do
 
           case Store.legacy_snapshot(path, stream_id, max_bytes(max)) do
             {seq, %{} = snapshot} -> {seq, %{migrate(snapshot) | src: src}, false}
-            {:too_big, _seq} -> load_legacy(path, stream_id)
+            {:too_big, _seq} -> load_legacy(path, stream_id, store)
             _ -> {0, %{new() | src: src}, false}
           end
       end
@@ -780,7 +853,8 @@ defmodule HalC2.StreamState do
 
         folded = if store, do: compact(folded, store), else: folded
 
-        if store && not hot? && folded.seq > 0 do
+        # A snapshot past a damaged row keeps it out until a rebuild, as the index does.
+        if store && folded.seq > 0 && (not hot? or folded.damaged != state.damaged) do
           case write(folded, store, [], folded.floor == nil) do
             {:ok, written} -> written
             {:error, _reason} -> folded
@@ -793,7 +867,7 @@ defmodule HalC2.StreamState do
 
   # The hot part of a long legacy snapshot, and the events after it. What they touch
   # is kept in memory, so none of them needs a cold row that is not written yet.
-  defp load_legacy(path, stream_id) do
+  defp load_legacy(path, stream_id, store) do
     {seq, blob} = Store.legacy_blob(path, stream_id)
 
     keep =
@@ -803,7 +877,11 @@ defmodule HalC2.StreamState do
       end)
 
     {state, plan} = HalC2.StreamState.Legacy.hot(blob, hot_items(), keep)
-    state = Store.reduce_stream(path, stream_id, seq, state, &apply_event(&2, &1))
+
+    state =
+      Store.reduce_stream(path, stream_id, seq, state, &apply_stored(&2, &1, path, stream_id))
+
+    if store, do: reindex(state, keep, stream_id, store)
 
     case plan do
       # Nothing went cold: the hot snapshot is the whole one, written as for a short thread.
@@ -854,10 +932,26 @@ defmodule HalC2.StreamState do
   # Events applied as one batch: the cold entities they touch read in one query.
   defp fold(state, [], _store), do: state
 
-  defp fold(state, events, store) do
-    state = promote(state, for(%{kind: kind, entity: id} <- events, do: {kind, id}))
-    state = Enum.reduce(events, state, &apply_event(&2, &1))
-    if store, do: compact(state, store), else: state
+  defp fold(%{src: {path, stream_id}} = state, events, store) do
+    keys = for %{kind: kind, entity: id} <- events, do: {kind, id}
+    state = Enum.reduce(events, promote(state, keys), &apply_stored(&2, &1, path, stream_id))
+
+    if store do
+      # Before the snapshot: one past a damaged row says the index has it too.
+      reindex(state, keys, stream_id, store)
+      compact(state, store)
+    else
+      state
+    end
+  end
+
+  # The index follows commits, so what it holds of a message is from before its row was
+  # damaged. Those after the damaged row are indexed too, since they may build on it.
+  defp reindex(%{damaged: []}, _keys, _stream_id, _store), do: :ok
+
+  defp reindex(state, keys, stream_id, store) do
+    ids = for {"message", id} <- keys, uniq: true, do: id
+    HalC2.Search.reindex(stream_id, ids, state, store)
   end
 
   @doc """
@@ -911,7 +1005,10 @@ defmodule HalC2.StreamState do
 
   @doc "Brings a snapshot written by an older version up to the current shape."
   @spec migrate(t) :: t
-  def migrate(%__MODULE__{v: @version} = state), do: state
+  def migrate(%__MODULE__{v: @version, damaged: _} = state), do: state
+
+  # `damaged` is no new version: an MC from before it reads a snapshot with it as any other.
+  def migrate(%{v: @version} = state), do: struct(__MODULE__, Map.from_struct(state))
 
   # v4 did not tell the row's time from the stream's: they start out the same.
   def migrate(%{v: 4} = state),

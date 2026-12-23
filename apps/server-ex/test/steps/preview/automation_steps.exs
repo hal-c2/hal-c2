@@ -1736,8 +1736,9 @@ defmodule HalC2.Steps.Preview.Automation do
     tool(context, "preview_status", %{})
   end
 
-  # Tab names are one word, so a bare `"<name>" is not` claims no other domain's line.
-  step ~r/^"(?<name>[\w-]+)" is (?<shown>visible|not)$/, %{args: [name, shown]} = context do
+  # Tab names are one capitalised word, so a bare `"<name>" is not` claims no other
+  # domain's line.
+  step ~r/^"(?<name>[A-Z][\w-]*)" is (?<shown>visible|not)$/, %{args: [name, shown]} = context do
     assert {:ok, %{"tabs" => tabs}} = context.result
     tab = context.named_tabs[name]
     assert [%{"shown" => listed}] = Enum.filter(tabs, &(&1["tabId"] == tab))

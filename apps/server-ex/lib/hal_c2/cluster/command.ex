@@ -10,6 +10,8 @@ defmodule HalC2.Cluster.Command do
 
   The joining machine must reach the inviting MC's address: its LAN or tailnet
   address (`HAL_C2_MC_HOST`), or with `--tailscale` its Tailscale Serve name.
+  A `BASE_URL` is that address by another name, such as `http://192.168.1.20:3780`: an
+  http or https address with a host and nothing after its port.
   """
 
   @doc "Runs a subcommand and prints its outcome; exits 1 on failure."

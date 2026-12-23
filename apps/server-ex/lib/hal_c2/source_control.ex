@@ -774,6 +774,9 @@ defmodule HalC2.SourceControl do
           branch &&
             match?({:ok, _}, HalC2.Git.ok(cwd, ["push", "-u", "--", remote_name, branch]))
 
+        # Its first remote makes a project one that groups with its other checkouts.
+        if project = HalC2.Projects.at(cwd), do: HalC2.Projects.identify_repository(project)
+
         {:ok,
          %{
            "repository" => repository,

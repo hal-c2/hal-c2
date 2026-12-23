@@ -84,7 +84,7 @@ Rectangle {
         case "queued":
             return qsTr("Waiting for a free agent");
         case "running":
-            return header.work ? qsTr("The agent is working on it") : qsTr("The agent is running");
+            return header.work ? qsTr("The agent is working on it") : qsTr("The agent is working");
         case "failed":
             return qsTr("Failed");
         case "proposed":

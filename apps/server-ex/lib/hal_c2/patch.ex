@@ -124,6 +124,54 @@ defmodule HalC2.Patch do
   defp quiet?(patch), do: Map.get(patch, "q") == true or Map.delete(patch, "q") == %{}
 
   @doc """
+  Whether `patch` has the shape of one: only the parts above, each of its own type, or
+  the void patch (`HalC2.StreamState.void?/1`). `apply/2` takes any other for granted.
+  """
+  @spec valid?(term) :: boolean
+  # Every stored row is asked, and nearly all of them set fields or append, and no more.
+  def valid?(%{"s" => set} = patch) when map_size(patch) == 1, do: is_map(set) or set == nil
+  def valid?(%{"a" => append} = patch) when map_size(patch) == 1, do: append?(append)
+
+  def valid?(%{} = patch) do
+    Enum.all?(patch, fn
+      {"s", set} -> is_map(set)
+      {"a", append} -> append?(append)
+      {"u", unset} -> is_list(unset) and Enum.all?(unset, &is_binary/1)
+      {part, true} when part in ["d", "q"] -> true
+      _ -> false
+    end)
+  end
+
+  def valid?(_patch), do: false
+
+  defp append?(append), do: is_map(append) and :lists.all(&is_binary/1, Map.values(append))
+
+  @doc """
+  Whether a `valid?/1` patch can be applied to `entity`: what it appends to is a string
+  there, or absent, once its other parts are applied. Only a patch that appends asks.
+  """
+  @spec applies?(entity | nil, t) :: boolean
+  def applies?(entity, %{"a" => append} = patch) when map_size(patch) == 1,
+    do: entity == nil or text?(Map.keys(append), entity)
+
+  def applies?(entity, %{"a" => append} = patch) do
+    entity = if patch["d"] == true, do: %{}, else: entity || %{}
+    fields = Map.keys(append) -- Map.get(patch, "u", [])
+    text?(fields, Map.merge(entity, Map.get(patch, "s", %{})))
+  end
+
+  def applies?(_entity, _patch), do: true
+
+  defp text?([], _entity), do: true
+
+  defp text?([field | fields], entity) do
+    case entity do
+      %{^field => value} when not is_binary(value) -> false
+      _ -> text?(fields, entity)
+    end
+  end
+
+  @doc """
   Applies a patch, returning `nil` when it deletes the entity. Appended strings are
   copied so they never pin a decoded row.
   """

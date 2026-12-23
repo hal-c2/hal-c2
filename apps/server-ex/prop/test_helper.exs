@@ -6,7 +6,15 @@
 HalC2.Test.StopSignal.fail_run()
 HalC2.Test.TmpDir.ensure_short!()
 
-ExUnit.start(exclude: [:slow], assert_receive_timeout: HalC2.Test.Wait.ms())
+# One counterexample file per property, so runs sharing a checkout don't empty one
+# another's store.
+HalC2.Prop.CounterExamples.install(Path.join(Path.dirname(Mix.Project.build_path()), "propcheck"))
+
+ExUnit.start(
+  exclude: [:slow],
+  assert_receive_timeout: HalC2.Test.Wait.ms(),
+  formatters: [ExUnit.CLIFormatter, HalC2.Prop.CounterExamples.Formatter]
+)
 
 # Keep the MC's git include, if we run inside one, out of the tests.
 HalC2.Test.GitEnv.scrub()

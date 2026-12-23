@@ -1,5 +1,6 @@
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
+import { agentImportSection } from "./agentImport.ts";
 import { awsSection } from "./aws.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
@@ -66,6 +67,7 @@ export function registerSettingsSections(
       openFile: options.openFile,
     }),
   );
+  sections.register("agentImport", agentImportSection);
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
   sections.register("secrets", secretsSection);

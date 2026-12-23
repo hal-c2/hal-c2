@@ -994,6 +994,59 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  # Deleted in the remote itself, with nothing fetched since.
+  step "the remote deleted the branch {string} but the project still has its copy",
+       %{args: [branch]} = context do
+    root = World.project(context, "demo").root
+    remote = bare_remote(context, root)
+    World.git!(root, ~w(push -q origin main) ++ ["main:#{branch}"])
+    World.git!(root, ~w(fetch -q origin))
+    World.git!(remote, ["update-ref", "-d", "refs/heads/#{branch}"])
+    assert World.git!(root, ["rev-parse", "--verify", "refs/remotes/origin/#{branch}"]) != ""
+    context
+  end
+
+  step "a client and an agent each request a new worktree fetched first from {string}",
+       %{args: [branch]} = context do
+    context =
+      context
+      |> World.worktree_setup()
+      |> World.launch_titled("caller", "demo", "wait for it")
+
+    World.await_runs(context, "caller", ["running"])
+    before = project_threads(context)
+    strategy = %{"type" => "worktree", "baseRef" => branch, "startFromOrigin" => true}
+
+    input =
+      input(context, "demo", %{
+        "workspaceStrategy" => strategy,
+        "initialMessage" => message("Hello")
+      })
+
+    {client, context} = World.call(context, "orchestration.launchThread", input)
+
+    agent =
+      World.mcp_tool(context, "caller", "hal_c2_thread_launch", %{
+        "title" => "From the deleted branch",
+        "message" => "Hello",
+        "workspaceStrategy" => strategy
+      })
+
+    Map.merge(context, %{refusals: {client, agent}, threads_before: before})
+  end
+
+  step "the MC refuses both before creating a thread, naming {string} as deleted on the remote",
+       %{args: [branch]} = context do
+    named = ~s("origin/#{branch}", a branch the remote "origin" has deleted.)
+    assert {{:error, client, _}, {:error, "invalid_request", agent}} = context.refusals
+    assert client =~ named
+    assert agent =~ named
+    assert project_threads(context) == context.threads_before
+    root = World.project(context, "demo").root
+    assert [_] = Regex.scan(~r/^worktree /m, World.git!(root, ~w(worktree list --porcelain)))
+    context
+  end
+
   # The remote's "trunk" and the checkout's "main" each have a commit of their own, so
   # where the worktree starts tells them apart.
   step "a scheduled task names a deleted branch on a remote whose default is {string}",
