@@ -779,6 +779,22 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert %{"status" => "failed", "runId" => "pr2"} = subagent(id)
     end
 
+    # A rewound turn is hidden, and one cancelled in the queue never ran: a task on either
+    # would not show.
+    test "from outside any thread hangs on the caller's last turn that still shows" do
+      finished()
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          run("pr", 1, "completed", %{"startedAt" => @at}),
+          run("pr2", 2, "rolled_back", %{"startedAt" => @at}),
+          run("pr3", 3, "cancelled")
+        ])
+
+      assert {{:ok, _}, id} = Delegation.follow_up(nil, "c", "um2", "more", fn -> {:ok, %{}} end)
+      assert %{"runId" => "pr"} = subagent(id)
+    end
+
     test "by its caller's agent after its turn, or by another thread, is no task" do
       finished()
       {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr", 1, "completed")])

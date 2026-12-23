@@ -241,12 +241,15 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   # The caller's run a follow-up hangs on: the one at work, or the last that was when the
-  # message came from outside any thread.
+  # message came from outside any thread. A task on a rewound run, or on one that never
+  # started, would not show.
   defp follow_up_run(parent, sender_id) do
     runs = parent |> StreamState.list("run") |> Enum.sort_by(&(&1["ordinal"] || 0), :desc)
     active = Enum.find(runs, &(&1["status"] in @active))
-    active || if(sender_id == nil, do: Enum.find(runs, &(&1["status"] != "queued")))
+    active || if(sender_id == nil, do: Enum.find(runs, &ran?/1))
   end
+
+  defp ran?(run), do: run["status"] not in ~w(queued rolled_back) and not never_started?(run)
 
   # A follow-up's id, from its message's, so a retried send names the same task.
   defp follow_up_id(caller_id, message_id),
