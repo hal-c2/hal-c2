@@ -148,7 +148,7 @@ step(
 step("{string} is still shown as waiting for input", async (ctx: TurnWorld, id: string) => {
   const row = listedRow(ctx, ctx.thread!.title)!;
   expect(row.thread.threadId as string).toBe(id);
-  expect(row.thread.statusLabel).toBe("Awaiting input");
+  expect(row.thread.statusLabel).toBe("Needs answer");
   // Nothing claims the agent is still working on it.
   expect(hostState(ctx, "timeline").working).toBeNull();
 });

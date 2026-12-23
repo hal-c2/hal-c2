@@ -36,6 +36,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_call :rescan" => "rescan",
       # A zip install (`plugins.install`) puts the package on disk, then scans as :rescan.
       "HalC2.Plugins handle_call {:install, _}" => "rescan",
+      # An update of what runs is taken when its compile ends: the scan's step, later.
+      "HalC2.Plugins handle_info {_, _}" => "rescan",
       "HalC2.Plugins handle_call {:subscribe, _, _}" => "subscribe",
       "HalC2.Plugins handle_cast {:worker, _, _, _}" => "worker",
       "HalC2.Plugins handle_cast {:unsubscribe, _, _}" => "unsubscribed",
@@ -75,6 +77,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.mcp_servers/3" => @reads,
       "HalC2.Plugins.tools_of/2" => @reads,
       "HalC2.Plugins.package_module/1" => "the one-plugin-module rule over the modules given",
+      "HalC2.Plugins.build/2" => "compiles sources; starts and stops nothing",
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @checked,
       "HalC2.Plugins handle_info {:sandbox_specs, _, _}" =>
@@ -143,6 +146,8 @@ defmodule HalC2.PluginsProofTest do
         "saves a plugin's provider instances out of the settings again after a save that failed; starts and stops nothing",
       "HalC2.Plugins state :release_retry" =>
         "the timer of that next try, so one failed save sets one; starts and stops nothing",
+      "HalC2.Plugins state :compiling" =>
+        "the updates compiling and who waits for them; a scan changes nothing the model keeps until they end, and then does all of it in one step, as rescan does",
       "HalC2.Plugins state :dir" =>
         "where plugins are scanned from; the model has two fixed plugins",
       "HalC2.Plugins state :supervisor" =>

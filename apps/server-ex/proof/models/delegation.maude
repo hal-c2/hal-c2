@@ -18,10 +18,11 @@ mod DELEGATION is
   ops settled-only always : -> Wake [ctor] .
   ops nowait waiting got timedout dead : -> Wait [ctor] .
   ops up down b1 b2 b3 b4 : -> Phase [ctor] .
-  --- The child's provider: one that wakes itself when background work ends (Codex,
-  --- Claude), or one that does not (Grok, and a subagent Codex spawned for the child,
-  --- whose end the Codex runtime reports as Grok's does).
-  ops wakes-itself grok : -> Prov [ctor] .
+  --- The child's provider: one that wakes itself when background work ends (Codex), one
+  --- whose program does, and is heard to say what it still owes (Claude), or one that
+  --- does not (Grok, and a subagent Codex spawned for the child, whose end the Codex
+  --- runtime reports as Grok's does).
+  ops wakes-itself claude grok : -> Prov [ctor] .
 
   --- The parent: whether its own run is active.
   op parent : Busy -> Item [ctor] .
@@ -62,6 +63,23 @@ mod DELEGATION is
   op stales : Nat -> Item [ctor] .
   --- The provider's run about a command that ended, yet to be queued (a process).
   op wake-due : -> Item [ctor] .
+  --- Claude's notice of a command that ended, held in the store until the turn it starts
+  --- about it, or its word that it is idle; and one whose own turn asked the model
+  --- nothing, which only the next turn or that word answers (hal-c2#3649).
+  ops notice silent : -> Item [ctor] .
+  --- Claude's notice a working turn heard, until the turn's next request tells the model;
+  --- a run whose turn ended with one, held open for the turn Claude owes it; and a
+  --- runtime without that hold, for the check that it is needed.
+  ops due on-hold no-hold : -> Item [ctor] .
+  --- The prompt that continues a Claude run, which its resumed session has yet to start on:
+  --- whether it has first to end a turn about the work the restart cut off; and a runtime
+  --- that takes that turn's end for the prompt's, for the check that it must not.
+  op prompt : Bool -> Item [ctor] .
+  op any-end : -> Item [ctor] .
+  --- The caller moving to another machine, which takes no message meanwhile, and how many
+  --- moves that are called off are to come.
+  op moving : -> Item [ctor] .
+  op moves : Nat -> Item [ctor] .
   --- A check for a quiet child, started off the provider's process (a process).
   op chk : -> Item [ctor] .
 
@@ -77,6 +95,7 @@ mod DELEGATION is
   vars W W' : Wake .
   var E : Bool .
   var X : Wait .
+  var H : Phase .
   var C : Conf .
 
   op attempts : -> Nat .
@@ -89,6 +108,11 @@ mod DELEGATION is
   eq deliver(D, always, B) = delivered .
   eq deliver(D, W, idle) = delivered .
   eq deliver(D, W, B) = acknowledged [owise] .
+
+  --- A message a moving caller refuses is no delivery: the result waits for the move's end.
+  op told : Delivery Wake Busy Conf -> Delivery .
+  ceq told(D, W, B, moving C) = pending if deliver(D, W, B) == delivered .
+  eq told(D, W, B, C) = deliver(D, W, B) [owise] .
 
   op waiter : Wake -> Wait .
   eq waiter(settled-only) = waiting .
@@ -118,9 +142,17 @@ mod DELEGATION is
 
   --- finished/3 and report/5 ----------------------------------------------------------
 
-  --- The end of a run of the child; its report is a task of its own.
+  --- The end of a run of the child; its report is a task of its own. Not of one whose
+  --- turn ends with another owed, which its runtime holds open (turn-held), nor of one
+  --- whose prompt Claude has yet to start on.
   crl [child-end] :
-    child(true, N, K) mc(up) => child(true, N, s K) mc(up) rep(s K, attempts) if K < N .
+    { child(true, N, K) mc(up) C } => { child(true, N, s K) mc(up) rep(s K, attempts) C }
+    if K < N /\ not owed(C) /\ not prompting(C) .
+  --- A turn that failed or was cut short ends its run whatever is owed: Claude's program
+  --- is stopped with it, and the notice gets no turn.
+  crl [child-fail] :
+    { child(true, N, K) due mc(up) C }
+    => { child(true, N, s K) mc(up) rep(s K, attempts) unheld(C) } if K < N .
   --- (What the child does for the user once the task ended is no part of the task.)
   rl [child-start] :
     child(true, 1, 1) mc(up) task(running, D, W) => child(true, 2, 1) mc(up) task(running, D, W) .
@@ -134,26 +166,31 @@ mod DELEGATION is
   --- not seen (hal-c2/hal-c2#508's window, outside this model's claim; see the test).
   op quiet-settle : Conf -> Conf .
   ceq quiet-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
-    = task(ended, deliver(D, W, B), W) child(true, K, K) parent(B) settles(s S)
-      wakes(if deliver(D, W, B) == delivered then s A else A fi) C
+    = task(ended, told(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if told(D, W, B, C) == delivered then s A else A fi) C
     if K > 0 /\ not owes(C) .
   eq quiet-settle(C) = C [owise] .
 
   op owes : Conf -> Bool .
   eq owes(bg C) = true .
   eq owes(stale C) = true .
+  eq owes(notice C) = true .
+  eq owes(silent C) = true .
   eq owes(C) = false [owise] .
   --- A background command still running, which only its end or a cancel clears.
   op commanding : Conf -> Bool .
   eq commanding(bg C) = true .
+  eq commanding(notice C) = true .
+  eq commanding(silent C) = true .
   eq commanding(C) = false [owise] .
 
   --- background work ------------------------------------------------------------------
 
   --- A working run leaves a command running.
   crl [bg-start] :
-    child(true, N, K) bgs(s F) mc(up) task(running, D, W)
-    => child(true, N, K) bg bgs(F) mc(up) task(running, D, W) if K < N .
+    { child(true, N, K) bgs(s F) mc(up) task(running, D, W) C }
+    => { child(true, N, K) bg bgs(F) mc(up) task(running, D, W) C }
+    if K < N /\ not prompting(C) .
   --- A working run leaves a provider subagent no report will end.
   crl [stale-start] :
     child(true, N, K) stales(s F) mc(up) task(running, D, W)
@@ -164,6 +201,49 @@ mod DELEGATION is
   rl [bg-end] :
     bg prov(wakes-itself) child(true, N, K) mc(up)
     => prov(wakes-itself) child(true, N, K) mc(up) (if K == N then wake-due else empty fi) .
+  --- Claude's notice between turns holds the task, in the append that ends the command.
+  --- One a working turn hears is due an answer.
+  rl [bg-end] :
+    bg prov(claude) child(true, N, K) mc(up)
+    => prov(claude) child(true, N, K) mc(up) (if K == N then notice else due fi) .
+  --- The turn's next request tells the model of the notice, or that of the turn Claude
+  --- gives it: in the run held for that turn, or with no hold in a run of its own.
+  rl [request] :
+    { due child(true, N, K) mc(up) C }
+    => { child(true, (if K == N then s N else N fi), K) mc(up) unheld(C) } .
+  --- The turn ended with no request since the notice: the run is held for the next.
+  crl [turn-held] :
+    { due child(true, N, K) mc(up) C } => { due on-hold child(true, N, K) mc(up) C }
+    if K < N /\ owed(due C) /\ not holding(C) .
+  --- Claude's turn about the notice asks the model, a run of the child; or it is empty,
+  --- which is no run (hal-c2#3649). A run the user started meanwhile answers it.
+  rl [notice-run] :
+    notice child(true, N, K) mc(up)
+    => child(true, (if K == N then s N else N fi), K) mc(up) .
+  rl [notice-run] :
+    silent child(true, N, K) mc(up)
+    => child(true, (if K == N then s N else N fi), K) mc(up) .
+  rl [empty-turn] : notice mc(up) => silent mc(up) .
+  --- Or none comes for it in the time it is held (`:claude_notice_hold_ms`), and the child
+  --- is checked. A turn Claude gives it later is one of its own, for a task that ended.
+  rl [notice-timeout] :
+    notice child(true, K, K) mc(up) => child(true, K, K) mc(up) chk .
+  --- Claude says it is idle: nothing is left to answer the notice, and the child is
+  --- checked (Delegation.report/5).
+  rl [claude-idle] :
+    silent child(true, K, K) mc(up) => child(true, K, K) mc(up) chk .
+  --- Or no turn came for the notice the run was held for: the run ends.
+  rl [claude-idle] :
+    due on-hold child(true, N, K) mc(up) => child(true, N, s K) mc(up) rep(s K, attempts) .
+  --- A resumed session ends a turn of its own, empty, about the work the restart cut off
+  --- before it starts on the prompt that continues it: no end of the run.
+  rl [other-turn] :
+    { prompt(true) child(true, N, K) mc(up) C }
+    => { prompt(false) mc(up) C (if taking(C) then child(true, N, s K) rep(s K, attempts)
+                                 else child(true, N, K) fi) } .
+  rl [prompted] :
+    prompt(E) child(true, N, K) mc(up)
+    => child(true, (if K == N then s N else N fi), K) mc(up) .
   rl [bg-end] :
     bg prov(grok) child(true, N, K) mc(up)
     => prov(grok) child(true, N, K) mc(up) (if K == N then chk else empty fi) .
@@ -171,6 +251,26 @@ mod DELEGATION is
   rl [check] : { chk mc(up) C } => { mc(up) quiet-settle(C) } .
   --- The periodic check, for a child no provider process drives: not one about to wake.
   crl [sweep] : { mc(up) C } => { mc(up) quiet-settle(C) } if not waking(C) .
+
+  --- A turn is owed that the runtime holds the run for (Claude.ThreadRuntime's owing/2).
+  op owed : Conf -> Bool .
+  eq owed(due C) = not unholding(C) .
+  eq owed(C) = false [owise] .
+  op unholding : Conf -> Bool .
+  eq unholding(no-hold C) = true .
+  eq unholding(C) = false [owise] .
+  op holding : Conf -> Bool .
+  eq holding(on-hold C) = true .
+  eq holding(C) = false [owise] .
+  op prompting : Conf -> Bool .
+  eq prompting(prompt(E) C) = true .
+  eq prompting(C) = false [owise] .
+  op taking : Conf -> Bool .
+  eq taking(any-end C) = true .
+  eq taking(C) = false [owise] .
+  op unheld : Conf -> Conf .
+  eq unheld(on-hold C) = C .
+  eq unheld(C) = C [owise] .
 
   op waking : Conf -> Bool .
   eq waking(wake-due C) = true .
@@ -212,10 +312,11 @@ mod DELEGATION is
 
   op stop-settle : Conf -> Conf .
   ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
-    = task(ended, deliver(D, W, B), W) child(true, K, K) parent(B) settles(s S)
-      wakes(if deliver(D, W, B) == delivered then s A else A fi) C
+    = task(ended, told(D, W, B, C), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if told(D, W, B, C) == delivered then s A else A fi) C
     if K > 0 /\ not commanding(C) .
-  ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) C if K < N .
+  ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) undue(C)
+    if K < N .
   eq stop-settle(C) = C [owise] .
 
   --- recovery -------------------------------------------------------------------------
@@ -224,29 +325,40 @@ mod DELEGATION is
   rl [reconcile-boot] : { mc(b1) C } => { mc(b2) reconcile(C) } .
   rl [recover-settle] : { mc(b2) C } => { mc(b3) idle-parent(interrupt(C)) } .
 
-  --- Settles a task whose child stopped without reporting.
+  --- Settles a task whose child stopped without reporting; one a clean stop cut short is
+  --- left to continue/0 and the pass after it.
   op reconcile : Conf -> Conf .
   ceq reconcile(task(running, D, W) child(true, K, K) settles(S) C)
-    = task(ended, disposed, W) child(true, K, K) settles(s S) C if K > 0 /\ not owes(C) .
+    = task(ended, disposed, W) child(true, K, K) settles(s S) C
+    if K > 0 /\ not owes(C) /\ not was-cut(C) .
   eq reconcile(task(running, D, W) child(false, 0, 0) settles(S) C)
     = task(failed, disposed, W) child(false, 0, 0) settles(s S) C .
   eq reconcile(C) = C [owise] .
 
-  --- The pass after continue/0: a child never launched may be about to be.
+  --- The pass after continue/0: a child never launched may be about to be. The caller of
+  --- one the restart cut short, with nothing continuing it, is told (hal-c2#3649).
   op resettle : Conf -> Conf .
-  ceq resettle(task(running, D, W) child(true, K, K) settles(S) C)
-    = task(ended, disposed, W) child(true, K, K) settles(s S) C if K > 0 /\ not owes(C) .
-  eq resettle(C) = C [owise] .
+  eq resettle(C) = quiet-settle(C) .
 
   --- Boot ends the child's working run and the commands it left running; the run, or a
   --- turn telling the child which commands stopped, may continue it.
   op interrupt : Conf -> Conf .
   ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C) if K < N or owes(C) .
   eq interrupt(C) = C [owise] .
+  op was-cut : Conf -> Bool .
+  eq was-cut(cut C) = true .
+  eq was-cut(C) = false [owise] .
+  op undue : Conf -> Conf .
+  eq undue(due C) = undue(C) .
+  eq undue(on-hold C) = undue(C) .
+  eq undue(prompt(E) C) = undue(C) .
+  eq undue(C) = C [owise] .
   op unbg : Conf -> Conf .
   eq unbg(bg C) = unbg(C) .
   eq unbg(stale C) = unbg(C) .
-  eq unbg(C) = C [owise] .
+  eq unbg(notice C) = unbg(C) .
+  eq unbg(silent C) = unbg(C) .
+  eq unbg(C) = undue(C) [owise] .
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
   eq idle-parent(C) = C [owise] .
@@ -259,16 +371,20 @@ mod DELEGATION is
 
   --- Recovery.continue/0: a run the restart cut off continues as a new run, or does not.
   --- A child whose caller the user stopped is not continued.
-  crl [continue] : { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) C }
+  crl [continue] :
+    { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) prompt-of(C) C }
     if N < 3 /\ not stop-asked(C) .
-  rl [skip-continue] : { mc(b3) C } => { mc(b4) uncut(C) } .
+  rl [skip-continue] : { mc(b3) C } => { mc(b4) C } .
+  op prompt-of : Conf -> Conf .
+  eq prompt-of(prov(claude) C) = prompt(true) .
+  eq prompt-of(C) = empty [owise] .
   --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/2 does,
   --- or left as it ended, and the mark cleared, so no later boot finishes it again.
   rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
     => { mc(b4) task(cancelled, disposed, W) settles(s S) C } .
   crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
     if T =/= running .
-  crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(C) } if not stop-due(C) .
+  crl [reconcile-after] : { mc(b4) C } => { mc(up) resettle(uncut(C)) } if not stop-due(C) .
 
   op stop-asked : Conf -> Bool .
   eq stop-asked(stop-req C) = true .
@@ -279,10 +395,23 @@ mod DELEGATION is
 
   --- environment ----------------------------------------------------------------------
 
-  --- An MC that stops loses its processes: calls, reports and waits. Its store stays.
-  rl [crash] : { mc(up) faults(s F) C } => { mc(down) faults(F) kill(C) } .
+  --- An MC that stops loses its processes: calls, reports and waits. Its store stays, and
+  --- with it what a boot that did not get to its end had still to act on (cut).
+  crl [crash] : { mc(H) faults(s F) C } => { mc(down) faults(F) kill(C) }
+    if H =/= down /\ H =/= b1 .
+  --- A clean stop loses them too, and Recovery.shut_down/0 ends the child's working run
+  --- and its commands before the MC goes, keeping what the next boot may continue.
+  rl [shut-down] : { mc(up) faults(s F) C } => { mc(down) faults(F) interrupt(kill(C)) } .
   rl [restart] : mc(down) => mc(b1) .
   rl [parent-idle] : parent(busy) mc(up) => parent(idle) mc(up) .
+
+  --- The user moves the idle caller to another machine, and the move is called off.
+  rl [move] : moves(s F) parent(idle) mc(up) => moves(F) moving parent(idle) mc(up) .
+  --- HalC2.ThreadMove then sends it the results it refused (flush_pending/1).
+  rl [move-off] : { moving mc(up) C } => { mc(up) flush(C) } .
+  op flush : Conf -> Conf .
+  eq flush(task(ended, pending, W) wakes(A) C) = task(ended, delivered, W) wakes(s A) C .
+  eq flush(C) = C [owise] .
 
   op kill : Conf -> Conf .
   eq kill(rep(N, K) C) = kill(C) .
@@ -292,6 +421,9 @@ mod DELEGATION is
   eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
+  eq kill(due C) = kill(C) .
+  eq kill(on-hold C) = kill(C) .
+  eq kill(prompt(E) C) = kill(C) .
   eq kill(wait(waiting) C) = wait(dead) kill(C) .
   eq kill(C) = C [owise] .
 
@@ -306,6 +438,24 @@ mod DELEGATION is
   eq async-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
                            cancel-call faults(F) prov(P) bgs(1) } .
+
+  --- As async-start on Claude, whose runtime does not hold a run for the turn it owes.
+  op unheld-start : Nat -> Sys .
+  eq unheld-start(F) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                         wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                         cancel-call faults(F) prov(claude) bgs(1) no-hold } .
+
+  --- As async-start on Claude, whose runtime takes any turn's end for the prompt's.
+  op any-end-start : Nat -> Sys .
+  eq any-end-start(F) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                          wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                          cancel-call faults(F) prov(claude) bgs(1) any-end } .
+
+  --- As async-start, with a move of the caller to come.
+  op moving-start : Nat Prov -> Sys .
+  eq moving-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                            cancel-call faults(F) prov(P) bgs(1) moves(1) } .
 
   --- As async-start, with the user's Stop on the parent to come in place of a cancel.
   op stopped-start : Nat Prov -> Sys .
@@ -343,9 +493,14 @@ mod DELEGATION is
   eq lost-wake({ task(T, delivered, W) wakes(0) C }) = true .
   eq lost-wake({ C }) = false [owise] .
 
-  --- Ended (not cancelled) while the child works or a command of it runs.
+  --- Ended (not cancelled) while the child works, a command of it runs, or Claude owes a
+  --- turn about one that ended or has yet to start on the prompt that continues it.
   ceq owing-settled({ task(ended, D, W) child(true, N, K) C }) = true if K < N .
   eq owing-settled({ task(ended, D, W) bg C }) = true .
+  eq owing-settled({ task(ended, D, W) notice C }) = true .
+  eq owing-settled({ task(ended, D, W) silent C }) = true .
+  eq owing-settled({ task(ended, D, W) due C }) = true .
+  eq owing-settled({ task(ended, D, W) prompt(E) C }) = true .
   eq owing-settled({ C }) = false [owise] .
 
   --- The Stop's mark outlives the Stop: the task ended, nothing is left to cancel it,
@@ -369,17 +524,21 @@ mod DELEGATION-PROPS is
   subsort Sys < State .
 
   --- The task is recorded and running, and its child is not going to work for it: it
-  --- stopped after a run with no command running and no wake to come, or was never
-  --- launched.
+  --- stopped after a run with no command running and no wake to come, its run is held for
+  --- a turn that may not come, or it was never launched.
   --- The task settled.
   --- The user stopped the parent while the task ran.
   --- The task is running and its child is not going to work for it but for a provider
   --- subagent no report ends, which only the user's Stop (or a boot) clears.
-  ops stopped over asked held : -> Prop [ctor] .
+  --- The MC boots with the task running and its child's work cut short, by the stop or
+  --- yet to be by this boot; the boot is done; and the task ended without its caller
+  --- being told.
+  --- The task's result waits for a caller that is moving; and the caller was sent it.
+  ops stopped over asked held cut-short booted untold waits sent : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
-  var K : Nat .
+  vars N K : Nat .
   var C : Conf .
   op launching : Conf -> Bool .
   eq launching(starting C) = true .
@@ -390,6 +549,7 @@ mod DELEGATION-PROPS is
   eq to-check(C) = false [owise] .
   ceq { task(running, D, W) child(true, K, K) C } |= stopped = true
     if K > 0 /\ not owes(C) /\ not to-check(C) .
+  eq { task(running, D, W) on-hold C } |= stopped = true .
   ceq { task(running, D, W) child(false, 0, 0) C } |= stopped = true if not launching(C) .
   eq { C } |= stopped = false [owise] .
   ceq { task(running, D, W) child(true, K, K) C } |= held = true
@@ -397,6 +557,17 @@ mod DELEGATION-PROPS is
   eq { C } |= held = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .
+  ceq { mc(b1) task(running, D, W) child(true, N, K) C } |= cut-short = true
+    if K < N or owes(C) or was-cut(C) .
+  eq { C } |= cut-short = false [owise] .
+  eq { mc(up) C } |= booted = true .
+  eq { C } |= booted = false [owise] .
+  eq { task(ended, pending, W) C } |= waits = true .
+  eq { C } |= waits = false [owise] .
+  eq { task(ended, delivered, W) C } |= sent = true .
+  eq { C } |= sent = false [owise] .
+  eq { task(ended, disposed, W) C } |= untold = true .
+  eq { C } |= untold = false [owise] .
   eq { stop-req C } |= asked = true .
   eq { C } |= asked = false [owise] .
 endm

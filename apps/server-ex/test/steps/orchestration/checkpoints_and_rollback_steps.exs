@@ -2277,6 +2277,53 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- files that cannot be saved first ---------------------------------------------------
+
+  # More untracked repositories with no commit than a capture looks through, so git
+  # refuses to stage the worktree, for root too.
+  step "the user has uncommitted work in the worktree of {string} that git cannot save",
+       %{args: [thread]} = context do
+    cwd = cwd(context, thread)
+    File.write!(Path.join(cwd, "run-1.txt"), "the user's edit\n")
+    File.write!(Path.join(cwd, "notes.txt"), "the user's notes\n")
+
+    for i <- 1..65 do
+      nested = Path.join(cwd, "nested-#{i}")
+      for dir <- ~w(objects refs), do: File.mkdir_p!(Path.join([nested, ".git", dir]))
+      File.write!(Path.join(nested, ".git/HEAD"), "ref: refs/heads/main\n")
+      File.write!(Path.join(nested, "lib.txt"), "lib\n")
+    end
+
+    Map.put(context, :unsaveable, %{
+      files: files(cwd),
+      refs: git(cwd, ["for-each-ref"]),
+      state: World.state(context, thread)
+    })
+  end
+
+  step "the rewind is refused, saying the files could not be saved first and git's reason",
+       context do
+    assert {:error, message, _} = context.reply
+    assert message =~ "The files were not restored: your current files could not be saved first"
+    assert message =~ "Nothing was changed."
+    assert message =~ "does not have a commit checked out"
+    context
+  end
+
+  step "the files, the thread and git's refs are as they were before the rewind", context do
+    cwd = cwd(context, context.run_title)
+    assert files(cwd) == context.unsaveable.files
+    assert git(cwd, ["for-each-ref"]) == context.unsaveable.refs
+    assert World.state(context, context.run_title) == context.unsaveable.state
+    assert rewind_requests(context) == []
+    context
+  end
+
+  step "the user's uncommitted work is untouched", context do
+    assert files(cwd(context, context.run_title)) == context.unsaveable.files
+    context
+  end
+
   # --- index lock on restore -----------------------------------------------------------
 
   step "another git process holds the index lock of the workspace", context do
@@ -3159,7 +3206,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
       context[:rewind_checkpoint] || Checkpoint.checkpoint_id(Checkpoint.scope_id(id), ordinal)
 
     watch(cwd)
-    before = tree(cwd)
+    before = if context[:unsaveable], do: nil, else: tree(cwd)
 
     {reply, context} =
       World.dispatch(
@@ -3193,6 +3240,17 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     )
 
     HalC2.Vcs.Watch.subscribe(cwd, self())
+  end
+
+  # Every file under the worktree with its contents, git's own apart: what `tree/1` says
+  # where git cannot capture it.
+  defp files(cwd) do
+    for path <- Path.wildcard(Path.join(cwd, "**"), match_dot: true),
+        File.regular?(path),
+        relative = Path.relative_to(path, cwd),
+        relative != ".git" and not String.starts_with?(relative, ".git/"),
+        into: %{},
+        do: {relative, File.read!(path)}
   end
 
   # The tree of everything in the worktree (tracked and untracked, minus ignored),

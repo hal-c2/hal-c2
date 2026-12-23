@@ -24,6 +24,13 @@ Feature: Flows on a phone
       When the user taps Flows on the home screen
       Then the Flows page is shown
 
+    Scenario: The phone's list of flows says when it is still loading
+      Given the environment has flows "Triage"
+      When the user opens the Flows page before the environment has listed its flows
+      Then the Flows page says it is loading the flows
+      When the environment lists its flows
+      Then the Flows page lists "Triage"
+
     Scenario: The outline lists the nodes in the order a run reaches them
       Given the flow "Triage" has a "Post to Slack" node fed by a "Template" node fed by a "Manual trigger" node
       When the user opens the flow "Triage"

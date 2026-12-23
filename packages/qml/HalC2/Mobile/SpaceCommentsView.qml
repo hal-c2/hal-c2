@@ -105,6 +105,7 @@ ColumnLayout {
                     Label {
                         Layout.fillWidth: true
                         text: comment.resolved ? qsTr("Resolved") : comment.byAgent ? qsTr("agent") : ""
+                        elide: Text.ElideRight
                         color: Theme.palette.color("textMuted", "#a1a1aa")
                         font.pixelSize: Math.round(12 * Theme.fontScale)
                     }

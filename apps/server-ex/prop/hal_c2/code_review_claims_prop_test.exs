@@ -272,6 +272,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:report, [{"acme/api#1", 1}]},
       {:push, ["acme/api#1"]},
       {:crash, []},
+      {:report, [{"acme/api#2", 1}]},
       {:limited, [{"acme/api#1", 2}]},
       {:restarting, [true]},
       {:push, ["acme/api#2"]},
@@ -1370,9 +1371,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     {m |> put_review(key, %{r | status: :failed}) |> pump(), :ok}
   end
 
-  # The plugin starts again from what it saved, and looks. A run it had in hand past
-  # its claim failed; one offered again failed as it was; one that had not claimed its
-  # commit yet, as one the laptop holds the take of, is queued again (#2661), and
+  # The plugin starts again from what it saved, and looks. A run past its claim goes on
+  # with its agent (#3618); one offered again failed as it was; one that had not claimed
+  # its commit yet, as one the laptop holds the take of, is queued again (#2661), and
   # whatever the laptop answers that run goes nowhere. The take of one the user stopped
   # is withdrawn from the laptop, which then refuses it, its rows as they were (#2725).
   # It counts failures in a row afresh.
@@ -1384,7 +1385,6 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         cond do
           r.status == :running and r[:reoffer] != nil -> put_review(m, key, unoffered(r))
           r.status == :running and not r.claimed -> m |> put_review(key, r) |> queue(key, r.asked)
-          r.status == :running -> put_review(m, key, %{r | status: :failed})
           true -> put_review(m, key, r)
         end
       end)
