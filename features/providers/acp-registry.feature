@@ -1344,6 +1344,12 @@ Feature: ACP registry agents
       | sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA   |
       | sk-proj-AbCdEfGhIj_KlMnOpQrStUv       |
 
+  # hal-c2/hal-c2#3781: the end kept of a long output could start inside a key, whose rest was shown.
+  @priority-high
+  Scenario: A provider key cut off by the length limit of an agent's error output shows no part of itself
+    When "acme" fails after writing a long line full of provider keys to its error output
+    Then neither the failure nor the MC's log shows any part of a key
+    And the failure still ends with the last words "acme" wrote
 
   @backlog
   Scenario: Model provider headers are left out of the agent protocol log
