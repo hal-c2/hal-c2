@@ -99,7 +99,10 @@ pub fn resolve(shell: &Palette, base: &Palette, light: bool, role: &str) -> Opti
         return Some(derived);
     }
     if let Some(found) = resolve_in(base, role) {
-        return Some(found);
+        return Some(match legible_ratio(role) {
+            Some(ratio) => legible(found, ratio, |r| resolve(shell, base, light, r)),
+            None => found,
+        });
     }
     if destructive_fill && let Some(error) = resolve_in(base, "error") {
         return Some(deepened_under_white(error));
@@ -112,6 +115,55 @@ pub fn resolve(shell: &Palette, base: &Palette, light: bool, role: &str) -> Opti
             Color::from_rgba8(0, 0, 0, 143)
         }
     })
+}
+
+/// The contrast a role needs with every surface it is drawn on (WCAG AA): a
+/// control's outline 3:1, the hint in an empty field 4.5:1. A palette that
+/// asks for less is stepped towards its ink ([`legible`]); only theme.json,
+/// which the user writes for this machine, has the last word.
+pub fn legible_ratio(role: &str) -> Option<f64> {
+    match role {
+        "input" => Some(3.0),
+        "placeholder" => Some(4.5),
+        _ => None,
+    }
+}
+
+/// The surfaces fields and buttons sit on, or are filled with.
+const CONTROL_SURFACES: [&str; 6] = [
+    "canvas",
+    "surface",
+    "surfaceRaised",
+    "popover",
+    "sidebar",
+    "inputSurface",
+];
+
+/// `color` mixed towards the theme's ink, no further than it takes to read at
+/// `ratio` on each of the [`CONTROL_SURFACES`].
+fn legible(color: Color, ratio: f64, lookup: impl Fn(&str) -> Option<Color>) -> Color {
+    let (Some(ink), Some(canvas)) = (lookup("ink"), lookup("canvas")) else {
+        return color;
+    };
+    let canvas = over(canvas, canvas);
+    let surfaces = CONTROL_SURFACES.map(|role| lookup(role).map_or(canvas, |s| over(s, canvas)));
+    let reads = |candidate: Color| {
+        surfaces
+            .iter()
+            .all(|&surface| contrast_ratio(over(candidate, surface), surface) >= ratio)
+    };
+    (0..=50)
+        .map(|step| mix(color, ink, f64::from(step) / 50.0))
+        .find(|&candidate| reads(candidate))
+        .unwrap_or(ink)
+}
+
+/// A see-through colour as it looks on an opaque one; `below`'s own alpha is
+/// left out.
+fn over(color: Color, below: Color) -> Color {
+    let ([r, g, b, a], under) = (color.to_rgba_f(), below.to_rgba_f());
+    let at = |top: f64, i: usize| top * a + under[i] * (1.0 - a);
+    Color::from_rgba_f(at(r, 0), at(g, 1), at(b, 2), 1.0)
 }
 
 /// Emphasized sidebar / list selection fill: the theme's accent, deepened
@@ -387,6 +439,72 @@ mod tests {
             )),
             Some([0x44, 0x55, 0x66, 255])
         );
+    }
+
+    #[test]
+    fn every_built_in_theme_outlines_controls_and_shows_hints_legibly() {
+        // As the app reads them: themes.json writes some colours in oklch.
+        let themes = crate::controllers::theme::built_ins();
+        let mut palettes = vec![
+            ("standard light", true, &themes.standard["light"]),
+            ("standard dark", false, &themes.standard["dark"]),
+        ];
+        for theme in &themes.themes {
+            let id = theme["id"].as_str().unwrap();
+            palettes.push((id, theme["appearance"] != "dark", &theme["colors"]));
+            if let Some(dark) = theme["variants"].get("dark") {
+                palettes.push((id, false, dark));
+            }
+        }
+        assert!(palettes.len() > 2);
+        let none = Palette::new();
+        for (id, light, colors) in palettes {
+            let base = colors.as_object().unwrap();
+            for role in ["input", "placeholder"] {
+                let drawn = resolve(&none, base, light, role).unwrap();
+                let ratio = super::legible_ratio(role).unwrap();
+                for surface in super::CONTROL_SURFACES {
+                    let below = resolve(&none, base, light, surface).unwrap();
+                    let got = contrast_ratio(super::over(drawn, below), below);
+                    assert!(got >= ratio, "{id}: {role} on {surface} is {got:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_legible_role_keeps_what_reads_and_what_theme_json_says() {
+        let base = palette(&[
+            ("canvas", "#ffffff"),
+            ("ink", "#000000"),
+            ("input", "#767676"),
+            ("placeholder", "#bbbbbb"),
+        ]);
+        let none = Palette::new();
+        // It reads already, so it is drawn as authored.
+        assert_eq!(
+            hex(resolve(&none, &base, true, "input")),
+            Some([0x76, 0x76, 0x76, 255])
+        );
+        assert_ne!(
+            hex(resolve(&none, &base, true, "placeholder")),
+            Some([0xbb, 0xbb, 0xbb, 255])
+        );
+        let file = palette(&[("placeholder", "#bbbbbb")]);
+        assert_eq!(
+            hex(resolve(&file, &base, true, "placeholder")),
+            Some([0xbb, 0xbb, 0xbb, 255])
+        );
+        // On a canvas of the file's own, the base's outline is solved for it.
+        let dark = palette(&[("canvas", "#101010"), ("ink", "#f0f0f0")]);
+        let grey = palette(&[
+            ("canvas", "#ffffff"),
+            ("ink", "#000000"),
+            ("input", "#303030"),
+        ]);
+        let drawn = resolve(&dark, &grey, false, "input").unwrap();
+        let canvas = resolve(&dark, &grey, false, "canvas").unwrap();
+        assert!(contrast_ratio(drawn, canvas) >= 3.0);
     }
 
     #[test]

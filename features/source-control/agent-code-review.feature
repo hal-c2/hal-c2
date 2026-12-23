@@ -8,6 +8,7 @@
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
 #   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
+#   https://github.com/hal-c2/hal-c2/issues/3924 (a review whose checkout's upload is dropped, or whose sandbox is lost, before its agent starts)
 #   https://github.com/hal-c2/hal-c2/issues/3756 (a review whose turn ended around a restart settles by how it ended)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
@@ -938,6 +939,27 @@ Feature: Agent code review
       And OpenShell answers too late, twice, that it made the review sandbox's provider
       When #12 is reviewed
       Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    # A gateway that stalls drops the command a piece of the checkout went to, though the
+    # piece may be in its file already (#3924).
+    @mc
+    Scenario: A review whose checkout OpenShell dropped on its way into the sandbox is put there again and runs
+      Given pull requests are not trusted and OpenShell is installed
+      And the head of #12 adds a file larger than OpenShell queues of one command's input
+      And OpenShell drops the second piece of the review's checkout, twice
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    # No agent had started in the lost sandbox, and its loss is not the pull request's.
+    @mc
+    Scenario: A review whose sandbox OpenShell loses before its agent starts runs in a new one, a few times
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell loses each review sandbox while the checkout is put in it
+      When the user starts a review of #12
+      Then the review of #12 waits in the queue after three lost sandboxes
+      When the user resumes the reviews
+      Then the review of #12 is failed saying "sandbox is not ready"
+      And its sandbox and the sandbox's provider are deleted
 
     # The API key is the user's, and the rest of the API opens the rest of their
     # account with it, their uploaded files among them.

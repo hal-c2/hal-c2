@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Failure, Outcome, Q, Steps, at, show, text};
 use crate::phone::PhoneWorld;
-use crate::phone::thread::{be_in_thread, have_thread, shown_thread};
+use crate::phone::thread::{be_in_thread, have_thread, open_panel, shown_thread};
 use crate::steps::terminal::{
     FakeTerminals, Terminal, active_terminal, describe_terminal_calls, drawer_open, print,
     send_snapshot, send_terminal, send_terminals, terminal_key, terminal_summary, terminal_writes,
@@ -1187,7 +1187,7 @@ fn register_several(steps: &mut Steps) {
 
     steps.step("the user has the thread's files open", |world, _, _| {
         ensure_thread(world)?;
-        world.touch("openFiles")?;
+        open_panel(world, "files")?;
         world.wait_until(
             |w| w.find("filesPanel").is_some(),
             |w| format!("the files; the screen says: {}", screen_texts(w)),

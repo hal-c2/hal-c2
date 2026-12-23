@@ -1436,6 +1436,7 @@ Rectangle {
                             objectName: "sensitive"
                             // A value read from a secret provider is always sensitive.
                             enabled: variableRow.modelData.secret === null || variableRow.modelData.secret === undefined
+                            disabledReason: qsTr("A value read from a secret provider is always sensitive")
                             subtle: true
                             iconName: variableRow.modelData.sensitive ? "lock" : "lock-open"
                             Accessible.name: variableRow.modelData.sensitive ? qsTr("Mark as not sensitive") : qsTr("Mark as sensitive")
@@ -1519,6 +1520,8 @@ Rectangle {
 
                 Label {
                     objectName: "checked"
+                    height: Theme.control.md
+                    verticalAlignment: Text.AlignVCenter
                     visible: text.length > 0
                     text: page.checkedLabel
                     color: page.muted

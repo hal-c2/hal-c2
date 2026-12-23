@@ -142,7 +142,10 @@ defmodule HalC2.SourceControl.ForgejoTest do
           "/api/v1/repos/acme/renamed" => redirect("/api/v1/repos/acme/shop"),
           "/api/v1/repos/acme/moved" => redirect(elsewhere <> "/api/v1/repos/acme/shop"),
           "/api/v1/repos/acme/signed-out" => redirect("/user/login"),
-          "/api/v1/repos/acme/loop" => redirect("/api/v1/repos/acme/loop")
+          "/api/v1/repos/acme/loop" => redirect("/api/v1/repos/acme/loop"),
+          "/api/v1/repos/acme/huge" => &text(&1, String.duplicate("a", 8 * 1024 * 1024 + 1)),
+          "/api/v1/repos/acme/garbled" => &text(&1, ~s({"full_name": "\xFF"})),
+          "/api/v1/repos/acme/stalled" => stalled(self())
         })
 
       host = String.replace_prefix(base, "http://", "")
@@ -219,6 +222,21 @@ defmodule HalC2.SourceControl.ForgejoTest do
                Forgejo.api(nil, [remote_url: base <> "/acme/loop.git"], "repos/acme/loop")
 
       assert length(FakeHttp.requests(log)) == 6
+    end
+
+    test "an answer over 8 MB or that is not text is refused", %{base: base} do
+      for repo <- ~w(huge garbled) do
+        assert {:error, {:failed, "Forgejo returned an oversized or invalid response."}} =
+                 Forgejo.api(nil, [remote_url: base <> "/acme/#{repo}.git"], "repos/acme/#{repo}")
+      end
+    end
+
+    test "a server that does not answer in time is given up", %{base: base} do
+      assert Forgejo.request_timeout() == 30_000
+      put_app_env(:forgejo_timeout, 100)
+
+      assert {:error, {:failed, "Forgejo API request failed or timed out."}} =
+               Forgejo.api(nil, [remote_url: base <> "/acme/stalled.git"], "repos/acme/stalled")
     end
   end
 
@@ -302,6 +320,25 @@ defmodule HalC2.SourceControl.ForgejoTest do
     fn conn ->
       conn |> Plug.Conn.put_resp_header("location", location) |> Plug.Conn.send_resp(301, "")
     end
+  end
+
+  # Never answers, and ends with the test so stopping the server does not wait for it.
+  defp stalled(test) do
+    fn conn ->
+      ref = Process.monitor(test)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> conn
+      after
+        60_000 -> conn
+      end
+    end
+  end
+
+  defp text(conn, body) do
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json", nil)
+    |> Plug.Conn.send_resp(200, body)
   end
 
   defp put_app_env(key, value) do

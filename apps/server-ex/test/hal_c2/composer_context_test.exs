@@ -295,4 +295,59 @@ defmodule HalC2.ComposerContextTest do
       assert ComposerContext.for_provider("", nil, []) == ""
     end
   end
+
+  test "each limit on a preview annotation is the contract's, at it and one over" do
+    text = fn units -> String.duplicate("a", units - 2) <> "😀" end
+    list = fn count, item -> List.duplicate(item, count) end
+    element = fn key, value -> %{"elements" => [%{key => value}]} end
+    change = fn key, value -> %{"styleChangeDetails" => [%{key => value}]} end
+
+    annotation = fn fields ->
+      record = Map.merge(%{"kind" => "preview-annotation", "contextId" => "a1"}, fields)
+      ComposerContext.check(%{"version" => 1, "records" => [record]})
+    end
+
+    limits =
+      [
+        {"label", 200, &%{"label" => text.(&1)}},
+        {"annotationId", 2_048, &%{"annotationId" => text.(&1)}},
+        {"pageUrl", 2_048, &%{"pageUrl" => text.(&1)}},
+        {"pageTitle", 2_048, &%{"pageTitle" => text.(&1)}},
+        {"comment", 8_000, &%{"comment" => text.(&1)}},
+        {"targetSummary", 2_048, &%{"targetSummary" => text.(&1)}},
+        {"styleChanges", 200, &%{"styleChanges" => list.(&1, "color")}},
+        {"styleChanges", 2_048, &%{"styleChanges" => [text.(&1)]}},
+        {"elements", 50, &%{"elements" => list.(&1, %{})}},
+        {"elementIds", 50, &%{"elementIds" => list.(&1, "e")}},
+        {"elementIds", 2_048, &%{"elementIds" => [text.(&1)]}},
+        {"styleChangeDetails", 200, &%{"styleChangeDetails" => list.(&1, %{})}},
+        {"tagName", 255, &element.("tagName", " " <> text.(&1) <> " ")},
+        {"htmlPreview", 8_000, &element.("htmlPreview", text.(&1))},
+        {"styles", 8_000, &element.("styles", text.(&1))},
+        {"fileName", 2_048, &element.("source", %{"fileName" => text.(&1)})},
+        {"functionName", 2_048, &element.("source", %{"functionName" => text.(&1)})},
+        {"previousValue", 8_000, &change.("previousValue", text.(&1))},
+        {"value", 8_000, &change.("value", text.(&1))}
+      ] ++
+        for(
+          key <- ~w(pageUrl pageTitle selector componentName),
+          do: {key, 2_048, &element.(key, text.(&1))}
+        ) ++
+        for key <- ~w(targetId selector property), do: {key, 2_048, &change.(key, text.(&1))}
+
+    for {field, max, fields} <- limits do
+      assert annotation.(fields.(max)) == :ok, "#{field} at #{max}"
+      assert {:error, message} = annotation.(fields.(max + 1)), "#{field} over #{max}"
+      assert message =~ "preview annotation's #{field} can be at most "
+    end
+
+    records = fn count -> %{"records" => list.(count, @skill)} end
+    assert ComposerContext.check(records.(200)) == :ok
+    assert {:error, "A message can carry at most 200" <> _} = ComposerContext.check(records.(201))
+
+    # Another kind's record, and a context that is not one, are not this check's.
+    long = %{"kind" => "review-comment", "comment" => text.(9_000)}
+    assert ComposerContext.check(%{"records" => [long, "junk"]}) == :ok
+    assert ComposerContext.check(nil) == :ok
+  end
 end

@@ -33,6 +33,38 @@ Item {
         id: one
     }
 
+    ListModel {
+        id: rows
+    }
+
+    // Forty agents, half of them working, in a list with room for four of them, as a long
+    // sidebar has them.
+    Component {
+        id: longList
+
+        ListView {
+            width: 100
+            height: 80
+            // Rows are made past what shows, as every list of rows has it.
+            cacheBuffer: 200
+            model: rows
+            delegate: Item {
+                id: row
+
+                required property int index
+
+                width: 100
+                height: 20
+
+                StatusIcon {
+                    objectName: "icon" + row.index
+                    agentState: row.index < 20 ? "working" : "done"
+                    listRow: row
+                }
+            }
+        }
+    }
+
     SignalSpy {
         id: steps
 
@@ -96,7 +128,10 @@ Item {
             compare(glyph(one).opacity, 1);
             one.agentState = "queued";
             tryVerify(() => glyph(one).opacity < 1);
-            verify(glyph(one).opacity > 0.3);
+            // At the end of the breath too the icon stays at 3:1 on the sidebar.
+            tryCompare(ActivityBeat, "step", 12);
+            fuzzyCompare(glyph(one).opacity, 0.8, 0.001);
+            fuzzyCompare(glyph(one).scale, 0.8, 0.001);
             compare(glyph(one).rotation, 0);
         }
 
@@ -123,6 +158,57 @@ Item {
             compare(glyph(one).opacity, 1);
             Terminals.reduceMotion = false;
             compare(ActivityBeat.timer.running, true);
+        }
+
+        // A row the list keeps out of sight still says it is visible: made
+        // ahead of the scroll, or kept to be used again.
+        function test_only_a_lists_rows_in_view_keep_the_beat_data() {
+            return [
+                {
+                    tag: "new rows",
+                    reuse: false
+                },
+                {
+                    tag: "rows used again",
+                    reuse: true
+                }
+            ];
+        }
+
+        function test_only_a_lists_rows_in_view_keep_the_beat(data) {
+            rows.clear();
+            for (let each = 0; each < 40; ++each)
+                rows.append({});
+            const list = createTemporaryObject(longList, test, {
+                reuseItems: data.reuse
+            });
+            tryCompare(ActivityBeat, "moving", 4);
+            // Rows are made past the view.
+            tryVerify(() => findChild(list, "icon6") !== null);
+
+            // The rows that work are above the view, then in it again.
+            list.contentY = 500;
+            tryCompare(ActivityBeat, "moving", 0);
+            compare(ActivityBeat.timer.running, false);
+            list.contentY = 390;
+            tryCompare(ActivityBeat, "moving", 1);
+            compare(ActivityBeat.timer.running, true);
+            list.contentY = 0;
+            tryCompare(ActivityBeat, "moving", 4);
+            // A kept row says it is where it last was: here, two of them in view.
+            for (const y of [380, 140, 180, 600, 140]) {
+                list.contentY = y;
+                wait(100);
+            }
+            compare(ActivityBeat.moving, 4);
+            list.contentY = 0;
+            tryCompare(ActivityBeat, "moving", 4);
+            rows.remove(1, 39);
+            tryCompare(ActivityBeat, "moving", 1);
+            rows.clear();
+            tryCompare(ActivityBeat, "moving", 0);
+            list.destroy();
+            tryCompare(ActivityBeat, "moving", 0);
         }
 
         function test_a_moving_icon_that_goes_away_stops_the_beat() {

@@ -871,7 +871,7 @@ Feature: Agents drive the preview browser
     @backlog @desktop @priority-low
     Scenario Outline: A click on an element that cannot be clicked is reported as not found
       Given an agent's current tab shows a page with a button that is <state>
-      When the agent clicks that button
+      When the agent clicks that button by its name
       Then the tool fails saying it could not find the target in that tab
       And nothing on the page is clicked
 
@@ -880,6 +880,14 @@ Feature: Agents drive the preview browser
         | missing from the page |
         | hidden                |
         | disabled              |
+
+    # Proved by apps/desktop/shell/tests/preview_automation.rs, not yet by a step.
+    @desktop @backlog-desktop @priority-low
+    Scenario: A click at a point on a disabled button says the button is disabled
+      Given an agent's current tab shows a page with a button that is disabled
+      When the agent clicks at a point on that button
+      Then the tool fails saying what is at that point is disabled and took no click
+      And nothing on the page is clicked
 
     @backlog @desktop @priority-low
     Scenario: A target the agent describes badly is rejected with the reason
@@ -1310,12 +1318,18 @@ Feature: Agents drive the preview browser
       Given an agent is clicking through a page in the thread's browser
       Then the user sees the agent's pointer move to each element it acts on
 
-    # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
     @desktop @backlog-desktop
     Scenario: The user sees which tab an agent is using
       Given an agent is acting in one of the thread's browser tabs
       Then that tab shows that the agent is using it
       And the mark goes once the agent's action ends
+
+    # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
+    @desktop @backlog-desktop
+    Scenario: The user sees each of the agent's clicks as it lands
+      Given an agent is clicking through a page in the thread's browser
+      Then a ring shows once where each click lands
+      And no ring shows for a click the user interrupted before it landed
 
     # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
     @desktop @backlog-desktop

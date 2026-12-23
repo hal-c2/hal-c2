@@ -11,8 +11,8 @@ defmodule HalC2.SourceControl.Http do
   @doc """
   `{:ok, status, headers, body}` (header names lowercased), `{:error, :timeout}` when
   the whole answer did not come within the timeout (a body that stalls part way
-  included), or `{:error, detail}` when no answer came. Options: `:body` (sent as JSON when not a binary),
-  `:timeout` (ms).
+  included), `{:error, :too_large}` for a body over 8 MB, or `{:error, detail}` when no
+  answer came. Options: `:body` (sent as JSON when not a binary), `:timeout` (ms).
   """
   def request(method, url, headers, opts \\ []) do
     headers = Enum.map(headers, fn {name, value} -> {to_charlist(name), to_charlist(value)} end)
@@ -33,7 +33,7 @@ defmodule HalC2.SourceControl.Http do
         {:ok, status, Map.new(headers, fn {k, v} -> {String.downcase("#{k}"), "#{v}"} end), body}
 
       {:ok, _} ->
-        {:error, "The host answered with more than #{@max_bytes} bytes."}
+        {:error, :too_large}
 
       {:error, :timeout} ->
         {:error, :timeout}

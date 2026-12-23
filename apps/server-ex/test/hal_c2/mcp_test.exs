@@ -1931,7 +1931,7 @@ defmodule HalC2.McpTest do
       receive do
         {:hal_c2_stream, ^thread_id, _} -> statuses(thread_id, statuses)
       after
-        5_000 ->
+        HalC2.Test.Wait.ms() ->
           flunk(
             "runs never reached #{inspect(statuses)}: #{inspect(Enum.map(runs(state), & &1["status"]))}"
           )
@@ -1948,7 +1948,7 @@ defmodule HalC2.McpTest do
         receive do
           {:hal_c2_stream, ^thread_id, _} -> await_request(thread_id)
         after
-          5_000 -> flunk("no pending request")
+          HalC2.Test.Wait.ms() -> flunk("no pending request")
         end
     end
   end

@@ -18,7 +18,7 @@ SettingsPage {
     objectName: "storageSettings"
     title: qsTr("Storage")
 
-    component Rule: RowLayout {
+    component Rule: Item {
         id: rule
 
         required property var modelData
@@ -26,123 +26,131 @@ SettingsPage {
 
         objectName: "storageRule:" + modelData.key
         Layout.fillWidth: true
-        spacing: Theme.space.md
+        implicitWidth: line.implicitWidth
+        implicitHeight: line.implicitHeight
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.xxs
+        RowLayout {
+            id: line
 
-            Label {
-                text: rule.modelData.title
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
+            anchors.fill: parent
+            spacing: Theme.space.md
 
-            Label {
-                objectName: "mixed"
-                visible: rule.modelData.mixed
-                text: qsTr("Mixed across selected machines")
-                color: Theme.palette.color("warningForeground", "#fbbf24")
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            Label {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: rule.modelData.description
+                spacing: Theme.space.xxs
+
+                Label {
+                    text: rule.modelData.title
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                Label {
+                    objectName: "mixed"
+                    visible: rule.modelData.mixed
+                    text: qsTr("Mixed across selected machines")
+                    color: Theme.palette.color("warningForeground", "#fbbf24")
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: rule.modelData.description
+                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            // An age is saved once the user settles on it (upstream #22208):
+            // switching on and stepping only draft it; Enter saves it, and so
+            // does leaving the rule after changing it. Focus moving to the
+            // row's switch holds it, so switching off saves nothing.
+            ShellSpinBox {
+                id: days
+
+                property bool touched: false
+
+                function leave() {
+                    if (!rule.modelData.draft)
+                        return;
+                    if (touched)
+                        Shell.dispatch("storageSettings.commit", { key: rule.modelData.key });
+                    else
+                        Shell.dispatch("storageSettings.draft", { key: rule.modelData.key, value: null });
+                    touched = false;
+                }
+
+                objectName: "days"
+                visible: rule.modelData.days && rule.modelData.value !== null && !rule.modelData.mixed
+                enabled: rule.editable
+                from: rule.modelData.min ?? 1
+                to: 3650
+                editable: true
+                value: rule.modelData.value ?? 8
+                textFromValue: (number, locale) => qsTr("%1 days").arg(number)
+                // A cleared field keeps the age it had.
+                valueFromText: (text, locale) => {
+                    const typed = parseInt(text);
+                    return isNaN(typed) ? value : typed;
+                }
+                Accessible.name: qsTr("%1 in days").arg(rule.modelData.title)
+                onValueModified: {
+                    touched = true;
+                    Shell.dispatch("storageSettings.draft", { key: rule.modelData.key, value: value });
+                }
+                Keys.onReturnPressed: {
+                    touched = true;
+                    leave();
+                }
+                Keys.onEnterPressed: {
+                    touched = true;
+                    leave();
+                }
+                Keys.onEscapePressed: {
+                    touched = false;
+                    leave();
+                }
+                onActiveFocusChanged: {
+                    if (!activeFocus && !toggle.activeFocus)
+                        leave();
+                }
+            }
+
+            Label {
+                visible: rule.modelData.days && rule.modelData.value === null && !rule.modelData.mixed
+                text: qsTr("Off")
                 color: Theme.palette.color("inkTertiary", "#a1a1aa")
                 font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
-        }
-
-        // An age is saved once the user settles on it (upstream #22208):
-        // switching on and stepping only draft it; Enter saves it, and so
-        // does leaving the rule after changing it. Focus moving to the
-        // row's switch holds it, so switching off saves nothing.
-        ShellSpinBox {
-            id: days
-
-            property bool touched: false
-
-            function leave() {
-                if (!rule.modelData.draft)
-                    return;
-                if (touched)
-                    Shell.dispatch("storageSettings.commit", { key: rule.modelData.key });
-                else
-                    Shell.dispatch("storageSettings.draft", { key: rule.modelData.key, value: null });
-                touched = false;
             }
 
-            objectName: "days"
-            visible: rule.modelData.days && rule.modelData.value !== null && !rule.modelData.mixed
-            enabled: rule.editable
-            from: rule.modelData.min ?? 1
-            to: 3650
-            editable: true
-            value: rule.modelData.value ?? 8
-            textFromValue: (number, locale) => qsTr("%1 days").arg(number)
-            // A cleared field keeps the age it had.
-            valueFromText: (text, locale) => {
-                const typed = parseInt(text);
-                return isNaN(typed) ? value : typed;
-            }
-            Accessible.name: qsTr("%1 in days").arg(rule.modelData.title)
-            onValueModified: {
-                touched = true;
-                Shell.dispatch("storageSettings.draft", { key: rule.modelData.key, value: value });
-            }
-            Keys.onReturnPressed: {
-                touched = true;
-                leave();
-            }
-            Keys.onEnterPressed: {
-                touched = true;
-                leave();
-            }
-            Keys.onEscapePressed: {
-                touched = false;
-                leave();
-            }
-            onActiveFocusChanged: {
-                if (!activeFocus && !toggle.activeFocus)
-                    leave();
-            }
-        }
+            ShellSwitch {
+                id: toggle
 
-        Label {
-            visible: rule.modelData.days && rule.modelData.value === null && !rule.modelData.mixed
-            text: qsTr("Off")
-            color: Theme.palette.color("inkTertiary", "#a1a1aa")
-            font.pixelSize: Theme.type.meta.size
-        }
-
-        ShellSwitch {
-            id: toggle
-
-            objectName: "control"
-            enabled: rule.editable
-            // A mixed rule is neither: choosing sets it everywhere.
-            checked: !rule.modelData.mixed && (rule.modelData.days ? rule.modelData.value !== null : rule.modelData.value === true)
-            Accessible.name: rule.modelData.title
-            onActiveFocusChanged: {
-                if (!activeFocus && !days.activeFocus)
-                    days.leave();
-            }
-            onToggled: {
-                const key = rule.modelData.key;
-                if (!rule.modelData.days) {
-                    Shell.dispatch("storageSettings.set", { key: key, value: checked });
-                } else if (checked) {
-                    days.touched = false;
-                    Shell.dispatch("storageSettings.draft", { key: key, on: true });
-                    days.forceActiveFocus();
-                } else if (rule.modelData.draft) {
-                    days.touched = false;
-                    Shell.dispatch("storageSettings.draft", { key: key, value: null });
-                } else {
-                    Shell.dispatch("storageSettings.set", { key: key, value: null });
+                objectName: "control"
+                enabled: rule.editable
+                // A mixed rule is neither: choosing sets it everywhere.
+                checked: !rule.modelData.mixed && (rule.modelData.days ? rule.modelData.value !== null : rule.modelData.value === true)
+                Accessible.name: rule.modelData.title
+                onActiveFocusChanged: {
+                    if (!activeFocus && !days.activeFocus)
+                        days.leave();
+                }
+                onToggled: {
+                    const key = rule.modelData.key;
+                    if (!rule.modelData.days) {
+                        Shell.dispatch("storageSettings.set", { key: key, value: checked });
+                    } else if (checked) {
+                        days.touched = false;
+                        Shell.dispatch("storageSettings.draft", { key: key, on: true });
+                        days.forceActiveFocus();
+                    } else if (rule.modelData.draft) {
+                        days.touched = false;
+                        Shell.dispatch("storageSettings.draft", { key: key, value: null });
+                    } else {
+                        Shell.dispatch("storageSettings.set", { key: key, value: null });
+                    }
                 }
             }
         }
@@ -379,6 +387,7 @@ SettingsPage {
                 ShellButton {
                     objectName: "control"
                     enabled: storage.editable && !(deleteNow.run?.running ?? false)
+                    disabledReason: deleteNow.run?.running ? qsTr("The cleanup rules are running") : qsTr("These settings cannot be changed here")
                     text: qsTr("Delete now")
                     onClicked: Shell.dispatch("storageSettings.deleteNow", {})
                 }
@@ -387,53 +396,69 @@ SettingsPage {
             Repeater {
                 model: deleteNow.run?.machines ?? []
 
-                delegate: ColumnLayout {
+                delegate: Item {
                     id: machine
 
                     required property var modelData
 
                     Layout.fillWidth: true
-                    spacing: Theme.space.xxs
+                    implicitWidth: machineLines.implicitWidth
+                    implicitHeight: machineLines.implicitHeight
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: machine.modelData.error
-                            ? qsTr("%1: %2").arg(machine.modelData.label).arg(machine.modelData.error)
-                            : qsTr("%1: %2 recovered").arg(machine.modelData.label).arg(machine.modelData.recovered)
-                        color: Theme.palette.color("ink", "#e4e4e7")
-                        font.pixelSize: Theme.type.meta.size
-                        font.weight: Font.Medium
-                        wrapMode: Text.Wrap
-                    }
+                    ColumnLayout {
+                        id: machineLines
 
-                    Repeater {
-                        model: machine.modelData.entries ?? []
+                        width: parent.width
+                        spacing: Theme.space.xxs
 
-                        // What happened to one worktree, then where it was:
-                        // its machine, checkout and full folder (upstream #20211).
-                        delegate: ColumnLayout {
-                            id: result
-
-                            required property var modelData
-
-                            objectName: "storageResult"
+                        Label {
                             Layout.fillWidth: true
-                            spacing: 0
+                            text: machine.modelData.error
+                                ? qsTr("%1: %2").arg(machine.modelData.label).arg(machine.modelData.error)
+                                : qsTr("%1: %2 recovered").arg(machine.modelData.label).arg(machine.modelData.recovered)
+                            color: Theme.palette.color("ink", "#e4e4e7")
+                            font.pixelSize: Theme.type.meta.size
+                            font.weight: Font.Medium
+                            wrapMode: Text.Wrap
+                        }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: [result.modelData.outcome, result.modelData.threadTitle, result.modelData.size, result.modelData.reason].filter(part => !!part).join(" · ")
-                                color: result.modelData.outcome === "failed" ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("ink", "#e4e4e7")
-                                font.pixelSize: Theme.type.meta.size
-                                elide: Text.ElideRight
-                            }
+                        Repeater {
+                            model: machine.modelData.entries ?? []
 
-                            Label {
+                            // What happened to one worktree, then where it was:
+                            // its machine, checkout and full folder (upstream #20211).
+                            delegate: Item {
+                                id: result
+
+                                required property var modelData
+
+                                objectName: "storageResult"
                                 Layout.fillWidth: true
-                                text: [result.modelData.machine, result.modelData.projectPath, result.modelData.path].filter(part => !!part).join(" · ")
-                                color: storage.muted
-                                font.pixelSize: Theme.type.meta.size
-                                elide: Text.ElideMiddle
+                                implicitWidth: resultLines.implicitWidth
+                                implicitHeight: resultLines.implicitHeight
+
+                                ColumnLayout {
+                                    id: resultLines
+
+                                    width: parent.width
+                                    spacing: 0
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: [result.modelData.outcome, result.modelData.threadTitle, result.modelData.size, result.modelData.reason].filter(part => !!part).join(" · ")
+                                        color: result.modelData.outcome === "failed" ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("ink", "#e4e4e7")
+                                        font.pixelSize: Theme.type.meta.size
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: [result.modelData.machine, result.modelData.projectPath, result.modelData.path].filter(part => !!part).join(" · ")
+                                        color: storage.muted
+                                        font.pixelSize: Theme.type.meta.size
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
                             }
                         }
                     }

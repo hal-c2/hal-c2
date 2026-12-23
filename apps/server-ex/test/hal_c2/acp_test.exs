@@ -178,10 +178,10 @@ defmodule HalC2.AcpTest do
     assert Enum.sort(Enum.map(HalC2.Acp.CursorSkills.workspaces("cursor"), & &1["cwd"])) ==
              Enum.sort(folders)
 
-    epoch = HalC2.Acp.workspaces_epoch("cursor")
+    read = HalC2.Acp.workspace_read("cursor")
     HalC2.Acp.drop("cursor")
     assert HalC2.Acp.CursorSkills.workspaces("cursor") == []
-    assert :dropped = HalC2.Acp.put_workspace("cursor", hd(folders), %{}, epoch)
+    assert :dropped = HalC2.Acp.put_workspace("cursor", hd(folders), %{}, read)
     assert HalC2.Acp.CursorSkills.workspaces("cursor") == []
   end
 

@@ -90,6 +90,53 @@ defmodule HalC2.StorageCleanupTest do
     path
   end
 
+  defp lineage(parent, root \\ nil),
+    do: %{
+      "lineage" => %{
+        "parentThreadId" => parent,
+        "relationshipToParent" => "subagent",
+        "rootThreadId" => root || parent
+      }
+    }
+
+  defp row(id) do
+    :ok = HalC2.Streams.flush_shell(id)
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    {"thread", row} = HalC2.Shell.row(node(), id)
+    row
+  end
+
+  # The user settles thread `id`, long enough ago for a settle script to have run.
+  defp settle(id, at \\ "2026-01-02T00:00:00.000Z") do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.settle",
+        "threadId" => id,
+        "settledAt" => at
+      })
+
+    row(id)
+  end
+
+  defp unsettle(id) do
+    # As a message to it leaves it: neither settled nor kept active by hand.
+    fields = %{
+      "settledOverride" => nil,
+      "settledAt" => nil,
+      "unsettledAt" => "2026-01-04T00:00:00.000Z"
+    }
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => fields}}])
+    row(id)
+  end
+
+  # What settles a subagent's thread once its parent has (`HalC2.Orchestration.Settlement`).
+  defp settle_subagents do
+    start_supervised!({HalC2.Orchestration.Settlement, interval: nil})
+    :ok = HalC2.Orchestration.Settlement.sweep()
+    :ok = stop_supervised(HalC2.Orchestration.Settlement)
+  end
+
   # The thread's latest run stopped at `at` on a usage limit that resets at `reset`.
   defp limit_stop(id, at, reset) do
     run = %{
@@ -631,7 +678,8 @@ defmodule HalC2.StorageCleanupTest do
     refute File.exists?(path)
   end
 
-  # Upstream #30026: a subagent's thread never settles itself, so its worktree stayed.
+  # Upstream #30026: a finished subagent's worktree stayed for ever. Its thread settles with
+  # its parent's (`HalC2.Orchestration.Settlement`), and counts as settled before it has.
   test "a subagent counts as settled once the threads above it settled and are idle",
        %{repo: repo} do
     thread(repo, "th-parent", @settled)
@@ -671,6 +719,127 @@ defmodule HalC2.StorageCleanupTest do
     refute File.exists?(path)
     assert kept(pinned) == "Not settled"
     assert kept(plain) == "Not settled"
+  end
+
+  # A subagent settles with its parent (upstream #19665), and stays settled when the
+  # parent is taken up again: its own settlement does not say its work is over.
+  for rule <- [%{"worktreeUnchanged" => true}, %{"worktreeSettledAfterDays" => 0}] do
+    test "a settled subagent keeps its worktree under #{inspect(rule)} while the thread that started it is active again",
+         %{repo: repo} do
+      thread(repo, "th-parent")
+      sub = thread(repo, "th-sub", lineage("th-parent"))
+      settle("th-parent")
+      settle_subagents()
+      assert %{"settledOverride" => "settled"} = row("th-sub")
+
+      unsettle("th-parent")
+      settings(unquote(Macro.escape(rule)))
+      assert kept(sub) == "Not settled"
+    end
+  end
+
+  test "a subagent counts as settled from when the thread that started it settled again",
+       %{repo: repo} do
+    thread(repo, "th-parent")
+    sub = thread(repo, "th-sub", lineage("th-parent"))
+    settle("th-parent")
+    settle_subagents()
+    unsettle("th-parent")
+
+    settle("th-parent", DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.to_iso8601())
+    settle_subagents()
+    settings(%{"worktreeSettledAfterDays" => 5})
+    assert kept(sub) == "Settled for 3 of 5 days"
+
+    settings(%{"worktreeSettledAfterDays" => 2})
+    refute File.exists?(sub)
+  end
+
+  test "a settled subagent waits for a subagent between it and the settled thread that is active again",
+       %{repo: repo} do
+    thread(repo, "th-parent")
+    thread(repo, "th-middle", lineage("th-parent"))
+    sub = thread(repo, "th-sub", lineage("th-middle", "th-parent"))
+    settle("th-parent")
+    settle_subagents()
+    assert %{"settledOverride" => "settled"} = row("th-middle")
+    settle_subagents()
+    assert %{"settledOverride" => "settled"} = row("th-sub")
+
+    unsettle("th-middle")
+    settings(%{"worktreeUnchanged" => true, "worktreeSettledAfterDays" => 0})
+    assert kept(sub) == "Not settled"
+
+    # It settles again on its own, its parent still settled.
+    settle_subagents()
+    assert %{"settledOverride" => "settled"} = row("th-middle")
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(sub)
+  end
+
+  # A settlement by hand and one that followed the parent are recorded alike, so one by hand
+  # waits for the parent too. An archived or deleted parent never counted as settled.
+  test "a settled subagent's worktree goes only by a settled parent, or with none on this MC",
+       %{repo: repo} do
+    parents = ~w(th-active th-archived th-deleted)
+    for parent <- parents, do: thread(repo, parent)
+
+    kept =
+      for parent <- parents do
+        sub = thread(repo, "#{parent}-sub", lineage(parent))
+        settle("#{parent}-sub")
+        sub
+      end
+
+    orphan = thread(repo, "th-orphan", lineage("th-elsewhere"))
+    settle("th-orphan")
+
+    for {id, field} <- [{"th-archived", "archivedAt"}, {"th-deleted", "deletedAt"}] do
+      at = "2026-01-03T00:00:00.000Z"
+      {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{field => at}}}])
+      row(id)
+    end
+
+    settings(%{"worktreeUnchanged" => true, "worktreeSettledAfterDays" => 0})
+    for path <- kept, do: assert(kept(path) == "Not settled")
+    refute File.exists?(orphan)
+  end
+
+  # Settled, it would not be resumed, and its worktree would go before its reset.
+  test "a subagent stopped on a usage limit does not settle with its parent before its resume",
+       %{repo: repo} do
+    thread(repo, "th-parent")
+    sub = thread(repo, "th-limited", lineage("th-parent"))
+    at = DateTime.utc_now() |> DateTime.to_iso8601()
+    reset = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.to_iso8601()
+    limit_stop("th-limited", at, reset)
+    row("th-limited")
+
+    limits =
+      &%{"autoResumeLimitedThreads" => &1, "storageCleanup" => %{"worktreeUnchanged" => true}}
+
+    {_, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(limits.(true), version)
+    assert [_arm] = HalC2.Orchestration.LimitRecovery.sweep()
+    row("th-limited")
+
+    settle("th-parent")
+    settle_subagents()
+    assert %{"settledOverride" => nil} = Map.put_new(row("th-limited"), "settledOverride", nil)
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(sub) == "Thread is running or has pending work"
+
+    # Cancelled, nothing is to come.
+    recovery = %{row("th-limited")["limitRecovery"] | "autoResume" => false, "snooze" => false}
+
+    {:ok, _} =
+      HalC2.Streams.commit("th-limited", :thread, [
+        {"thread", "th-limited", %{"s" => %{"limitRecovery" => recovery}}}
+      ])
+
+    row("th-limited")
+    settle_subagents()
+    assert %{"settledOverride" => "settled"} = row("th-limited")
   end
 
   # hal-c2/hal-c2#2458 (upstream #21545): on Windows a terminal open at the worktree

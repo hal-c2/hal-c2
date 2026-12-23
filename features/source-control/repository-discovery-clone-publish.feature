@@ -88,7 +88,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #27511: an expired glab login failed as "GitLab CLI command failed.", and the pull
   # request list only said it could not load.
-  @mc @backlog
+  @mc
   Scenario: An expired GitLab CLI login says to sign in again
     Given the GitLab CLI's login can no longer be renewed and glab answers "invalid_grant"
     When the user opens the pull requests of a GitLab project
@@ -151,7 +151,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | the Forgejo CLI has no credentials for the server after it renewed them | the user is told "fj has no credentials for this server. Authenticate again with fj." |
 
   # Legacy: apps/server/src/sourceControl/SourceControlDiscovery.test.ts (falls back to tea when fj is missing or has no account for this server)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo read falls back to the Gitea CLI only when the Forgejo CLI has no account for the server
     Given <state>
     When the MC reads a Forgejo repository on "git.example.com"
@@ -164,7 +164,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | the Forgejo CLI has a login for the server and the Gitea CLI has one too              | the Forgejo CLI    |
 
   # Legacy: apps/server/src/sourceControl/SourceControlDiscovery.test.ts (a configured fj account owns its requests, including authentication errors)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A refusal on a server the Forgejo CLI is signed in to is reported as it is
     Given the Forgejo CLI has a login for "git.example.com" and the Gitea CLI has one too
     And "git.example.com" refuses the Forgejo CLI's token
@@ -173,7 +173,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And the Gitea CLI is not tried
 
   # Legacy: apps/server/src/sourceControl/SourceControlDiscovery.test.ts (handles fj mutation statuses without retrying failures)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A failed change to a Forgejo server is not repeated through another account or tool
     Given the Forgejo CLI and the Gitea CLI both have a login for "git.example.com"
     When the MC posts a comment on "git.example.com" and the server answers with a failure
@@ -181,7 +181,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And the comment is not sent again
 
   # Legacy: apps/server/src/sourceControl/SourceControlDiscovery.test.ts (rejects HTTP failures even when tea exits successfully)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A Forgejo server's failure counts even when the Gitea CLI itself ends well
     Given the Gitea CLI's request to the server is answered with an HTTP error but the CLI exits without an error
     When the MC reads a Forgejo repository
@@ -232,7 +232,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | tea      | "too many requests"         | Forgejo API rate limit exceeded.                                                    |
 
   # Legacy: apps/server/src/sourceControl/ForgejoCli.ts (requestFj: manual redirects, 8 MiB cap, 30 s timeout)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A Forgejo server's odd answer is not trusted when the MC calls its API itself
     Given the repository is read through fj
     And the Forgejo server <answer>
@@ -260,7 +260,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the user is told "No matching Forgejo login. Use `fj auth login`, `fj auth add-token`, or `tea login add` for this server; choose a default when multiple tea accounts match."
 
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (selectRemote)
-  @mc @backlog
+  @mc
   Scenario Outline: The host of a checkout is read from the most telling remote
     Given the checkout's remotes are <remotes>
     When the user asks which host the checkout is on
@@ -274,7 +274,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #16316: git lists a partial clone's remotes with a filter such as "[blob:none]", and
   # those lines were not read.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A partial clone's remotes are read like any other
     Given the checkout is a partial clone of "https://github.com/acme/shop.git" made with a blob filter
     When the user asks which host the checkout is on
@@ -283,7 +283,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #26176: a lookup for "evil.com#.ghe.com/o/n" passed the ".ghe.com" check and sent the
   # GitHub token to api.evil.com; a host that is not a plain host name is refused.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A repository lookup on a host that is not a plain host name sends no token
     Given the MC has a GitHub token
     When a client looks up the repository "<selector>"
@@ -297,7 +297,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | user@evil.com.ghe.com/o/n |
 
   # Legacy: packages/shared/src/sourceControl.ts (detectSourceControlProviderFromRemoteUrl, isSshRemoteUrl)
-  @mc @backlog
+  @mc
   Scenario Outline: A remote is told apart by its host name, however the address is written
     Given the checkout's only remote is "<remote>"
     When the user asks which host the checkout is on
@@ -319,7 +319,6 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
     # Upstream #29457: git reads "host:path" with no user as an SSH remote, taking the user from the
     # SSH config, but no host was found in it, so its pull requests never listed.
-    @backlog
     Examples:
       | remote                           | host               |
       | github.com:acme/app.git          | GitHub             |
@@ -342,7 +341,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #15395: a self-hosted GitLab without "gitlab" in its name stayed unknown, so linking a bare merge request number asked for a full URL.
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (refineUnknownRemote), gitLabAuthStatus.ts
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A self-hosted server is recognised only when the user is signed in to it
     Given the checkout's remote is on "<server>", which is not a well-known host
     And <login>
@@ -355,7 +354,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | git.example.com  | the Forgejo CLI has a login for it         | Forgejo               |
       | git.example.com  | no hosting tool has a login for it         | unknown               |
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A GitHub Enterprise server the GitHub CLI knows is recognised
     Given the checkout's remote is on "ghe.example.com", which is not a well-known host
     And the GitHub CLI lists "ghe.example.com" with <account>
@@ -369,7 +368,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | an expired login   |
 
   # Legacy: apps/server/src/sourceControl/GitLabSourceControlProvider.test.ts (mixed-case provider hosts), gitLabAuthStatus.ts (ports, single-label names)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A self-hosted GitLab is recognised however its name is written
     Given the checkout's remote is on "<remote host>", which is not a well-known host
     And the GitLab CLI has a login for "<login host>"
@@ -383,7 +382,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | selfhosted              | selfhosted              |
 
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (probe timeouts, detection cache)
-  @mc @backlog
+  @mc
   Scenario Outline: A hosting tool that does not answer in time is reported without holding up the rest
     Given <tool> takes longer than <limit> to answer when probed
     When the user asks which source control tools are available
@@ -396,7 +395,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | the Azure CLI  | 20 seconds |
 
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (cached results)
-  @mc @backlog
+  @mc
   Scenario: Asking again within moments reuses the answer but a failure is asked again
     Given the user asked which source control tools are available a moment ago
     When the user asks again within a few seconds
@@ -404,34 +403,34 @@ Feature: Finding hosting tools, cloning and publishing repositories
     But a tool that failed to answer is probed again
 
   # Legacy: apps/server/src/sourceControl/gitHubAuthStatus.ts (minimum gh version, active account)
-  @mc @backlog
+  @mc
   Scenario: A GitHub CLI too old to list its accounts says it needs updating
     Given the GitHub CLI on the MC's machine is older than version 2.81
     When the user asks which source control tools are available
     Then GitHub is reported with a note that the GitHub CLI must be updated to list its accounts
 
   # Legacy: apps/server/src/sourceControl/gitHubAuthStatus.ts, gitLabAuthStatus.ts
-  @mc @backlog
+  @mc
   Scenario: The active account is the one shown when several are signed in
     Given the GitHub CLI is signed in to "work" and "home" on the same host and "home" is active
     When the user asks which source control tools are available
     Then GitHub is reported with the account "home"
 
   # Legacy: apps/server/src/sourceControl/gitHubAuthStatus.ts (token lines removed)
-  @mc @backlog
+  @mc
   Scenario: A token printed by a hosting tool never reaches clients
     Given the GitHub CLI's status output includes a line with the token
     When the user asks which source control tools are available
     Then the account detail shown to the client has no token line
 
   # Legacy: apps/server/src/sourceControl/SourceControlProviderRegistry.ts (resolveLink), GitHubSourceControlProvider.ts, GitLabSourceControlProvider.ts
-  @mc @backlog
+  @mc
   Scenario: A pasted link is resolved with the user's credentials only on github.com and gitlab.com
     When the user pastes a link to a pull request on a host that is not github.com or gitlab.com
     Then the link is not looked up with the signed-in tools' credentials
 
   # Legacy: apps/server/src/sourceControl/BitbucketApi.ts (trusted origin, redirects)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket answer that points at another server is not followed
     Given a Bitbucket answer links to the next page or a redirect on a different host
     When the MC reads the list
@@ -439,14 +438,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And the user is told "The response pointed at that host, outside the configured Bitbucket."
 
   # Legacy: apps/server/src/sourceControl/BitbucketApi.ts (MAX_REDIRECTS, manual redirects)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Bitbucket redirects on the same server are followed a few times only
     Given Bitbucket redirects a request more times than the MC allows
     When the MC makes the request
     Then the request fails instead of following the redirects forever
 
   # Legacy: apps/server/src/sourceControl/BitbucketApi.ts (pagelen clamp, sort, bounded bodies)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Bitbucket lists are limited and most recently updated first
     When the MC lists Bitbucket pull requests asking for 500 at a time
     Then at most 50 are asked for, the most recently updated first
@@ -843,7 +842,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #36290: for Forgejo servers hosted under a URL subpath, the sign-in hint told users
   # to run fj auth login even though fj cannot target subpath servers and loops back to the error.
-  @backlog @mc @plugin-forgejo
+  @mc @plugin-forgejo
   Scenario: Forgejo sign-in hint points subpath-hosted servers to tea
     Given a Forgejo server is hosted under a URL subpath such as "https://git.example.com/forgejo"
     And the user is not signed in to that host

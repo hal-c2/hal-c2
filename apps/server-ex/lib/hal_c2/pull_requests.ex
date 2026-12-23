@@ -543,6 +543,9 @@ defmodule HalC2.PullRequests do
             nil
           else
             case viewers[host] do
+              {:error, {:unauthenticated, _detail}} when first.kind == "gitlab" ->
+                @gitlab_requirements.unauthenticated
+
               {:error, {reason, _detail}} when reason in [:missing, :unauthenticated] ->
                 "This host cannot be browsed here yet."
 
@@ -2511,18 +2514,19 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  # A remote spelled as an SSH alias (`git@work-gitlab:acme/infra.git`) names no
-  # host the kind rules know; the alias's `HostName` in `~/.ssh/config` does, so
-  # the project is read as that host's kind. An alias that resolves to nothing
-  # recognisable stays unknown.
-  defp resolve_ssh_alias(%{kind: "unknown", host: host} = remote) do
+  @doc """
+  `remote` (`parse_remote/1`) on the host its SSH alias stands for: one spelled
+  `git@work-gitlab:acme/infra.git` names no host the kind rules know, and the alias's
+  `HostName` in `~/.ssh/config` does. An alias that resolves to nothing stays unknown.
+  """
+  def resolve_ssh_alias(%{kind: "unknown", host: host} = remote) do
     case ssh_hostname(host) do
       nil -> remote
       hostname -> %{remote | host: hostname, kind: kind(hostname)}
     end
   end
 
-  defp resolve_ssh_alias(remote), do: remote
+  def resolve_ssh_alias(remote), do: remote
 
   # Resolving an alias can start `ssh` (and evaluate the user's config), and
   # `projects/0` asks once per project on unrecognised hosts on every list
@@ -2721,6 +2725,10 @@ defmodule HalC2.PullRequests do
 
       host == "bitbucket.org" or "bitbucket" in labels ->
         "bitbucket"
+
+      # An Enterprise server need not have "github" in its name.
+      github_enterprise?(host) ->
+        "github"
 
       true ->
         "unknown"
