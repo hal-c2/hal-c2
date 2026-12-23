@@ -61,6 +61,16 @@ defmodule HalC2.AgentSandboxTest do
     refute Enum.any?(hosts, &(&1 =~ ~r{[ /]} or &1 == ""))
   end
 
+  # Two runs of one checkout share the MC's home the default folder follows, and the
+  # proxy of one would remove the other's listeners (`HalC2.Test.TmpDir.own_egress!/0`).
+  test "a test run's egress proxy has a folder of its own" do
+    dir = Proxy.base_dir()
+    assert Path.basename(dir) =~ ~r/^hal-c2-test-#{System.pid()}-/
+    assert File.dir?(dir)
+    # A listener's socket is "/<12 bytes>/s" below it, and must fit in 100 bytes.
+    assert byte_size(dir) + 15 <= 100
+  end
+
   describe "the egress proxy's listeners" do
     setup %{tmp_dir: dir} do
       HalC2.Test.Mc.World.put_app_env(:home, dir)
@@ -71,12 +81,8 @@ defmodule HalC2.AgentSandboxTest do
           "p#{System.unique_integer([:positive])}"
         )
 
-      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
-
-      on_exit(fn ->
-        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-        File.rm_rf!(sockets)
-      end)
+      HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, sockets)
+      on_exit(fn -> File.rm_rf!(sockets) end)
 
       %{sockets: sockets}
     end
@@ -150,12 +156,8 @@ defmodule HalC2.AgentSandboxTest do
           "p#{System.unique_integer([:positive])}"
         )
 
-      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
-
-      on_exit(fn ->
-        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-        File.rm_rf!(sockets)
-      end)
+      HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, sockets)
+      on_exit(fn -> File.rm_rf!(sockets) end)
 
       start_supervised!(Proxy)
       {:ok, upstream} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])

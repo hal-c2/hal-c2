@@ -5,6 +5,7 @@
 # as 1000 before a release or 20 while writing a model.
 HalC2.Test.StopSignal.fail_run()
 HalC2.Test.TmpDir.ensure_short!()
+HalC2.Test.TmpDir.own_egress!()
 
 ExUnit.start(exclude: [:slow])
 
