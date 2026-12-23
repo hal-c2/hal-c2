@@ -279,7 +279,8 @@ defmodule HalC2.Environment do
         HalC2.UsageLimitSources.refresh()
 
         probe(
-          ["codex" | HalC2.Claude.Provider.instances()] ++ HalC2.Acp.instances(),
+          ["codex" | HalC2.Settings.instances_of("codex")] ++
+            HalC2.Claude.Provider.instances() ++ HalC2.Acp.instances(),
           input["refreshModels"] == true
         )
 

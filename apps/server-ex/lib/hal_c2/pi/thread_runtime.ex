@@ -105,7 +105,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # waits on that turn's end (`:abort_deadline`).
   @abort_deadline_ms 10_000
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 120_000)
 
@@ -376,7 +376,16 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
-  def handle_call({:start_turn, turn}, _from, state) do
+  # A turn that needs a new Pi while an update replaces it is not taken; the caller waits
+  # and sends it again (`HalC2.ProviderUpdates.running?/1`).
+  def handle_call({:start_turn, turn}, from, state) do
+    if HalC2.ProviderUpdates.running?("pi") and
+         not keeps_pi?(state, turn, Entities.instance(turn.ids)),
+       do: {:reply, :provider_updating, state},
+       else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, turn}, _from, state) do
     conn = state.conn
     prev_last_run = Map.get(state, :last_run_id)
     state = begin_turn(state, turn)
@@ -1214,22 +1223,29 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
   defp open(state, turn) do
-    sandboxed = Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
-
-    trusted =
-      if sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id, state.trusted)
-
-    if state.conn != nil and state.instance == turn.instance and
-         state.mode == turn.runtime_mode and
-         state.trusted == trusted,
-       do: switch(state, turn.native_thread_id),
-       else:
-         launch(
-           state,
-           turn,
-           if(sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id))
-         )
+    if keeps_pi?(state, turn, turn.instance),
+      do: switch(state, turn.native_thread_id),
+      else:
+        launch(
+          state,
+          turn,
+          if(sandboxed?(turn), do: false, else: HalC2.Projects.trusted?(turn.project_id))
+        )
   end
+
+  defp keeps_pi?(%{conn: nil}, _turn, _instance), do: false
+
+  defp keeps_pi?(state, turn, instance) do
+    state.instance == instance and state.mode == turn.runtime_mode and
+      state.trusted ==
+        if(sandboxed?(turn),
+          do: false,
+          else: HalC2.Projects.trusted?(turn.project_id, state.trusted)
+        )
+  end
+
+  defp sandboxed?(turn),
+    do: Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
 
   defp launch(state, turn, trusted) do
     if state.conn, do: Connection.stop(state.conn)

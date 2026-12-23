@@ -9,8 +9,9 @@ defmodule HalC2.ProviderUpdatesPropTest do
   and started when the one before it ends, however it ends. An update always ends, and its
   state says how: `succeeded` at the latest version, `unchanged` behind it, `failed` when
   the installer fails or the update's process dies. A client that goes away changes
-  nothing. A refresh drops a `failed` or `unchanged` that a provider now at its latest
-  version contradicts, and no other state. A provider start (`await/1`) waits exactly for
+  nothing, not even how an update that dies later ends. A refresh drops a `failed` or
+  `unchanged` that a provider now at its latest version contradicts, and no other state:
+  not that of an update that ran while it read the providers. A provider start (`await/1`) waits exactly for
   the running updates of its driver, one instance after the other, never for a queued one
   or another driver's, and is let go as each ends. An installer whose update dies ends
   with it, and so do the programs it started.
@@ -97,7 +98,13 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   # Answers the installers the killed updates left running.
   defp end_case(handler) do
-    for instance <- @instances, pid = owner(instance), do: Process.exit(pid, :kill)
+    # Their ends are recorded before the next case begins; a queued one's first, or it runs.
+    for status <- ["queued", "running"], {instance, ^status} <- shown() do
+      pid = owner(instance)
+      Process.exit(pid, :kill)
+      ended(instance, pid)
+    end
+
     for {_, pid} <- Process.get(:waiters), do: Process.exit(pid, :kill)
     for {_, pid} <- Process.get(:requesters), do: Process.exit(pid, :kill)
     :telemetry.detach(handler)
@@ -155,11 +162,13 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   defp exe(instance), do: Path.join([prefix(instance), "bin", elem(cli(instance), 0)])
   defp version_file(instance), do: exe(instance) <> ".version"
+  defp held(instance), do: exe(instance) <> ".held"
   defp current?(instance), do: File.read!(version_file(instance)) == @latest
 
   # A global npm install of the instance's CLI, and the npm beside it: it starts a program
   # of its own, says it is `up`, waits to be told how to end (its CLI's `gate`, as a killed
-  # one may still be ending while the next runs) and ends so. `pids` lists both.
+  # one may still be ending while the next runs) and ends so. `pids` lists both. The one
+  # read of the CLI's version that finds `held` says it `asked` and answers what it is told.
   defp install(instance) do
     {name, package, format} = cli(instance)
     prefix = prefix(instance)
@@ -167,8 +176,16 @@ defmodule HalC2.ProviderUpdatesPropTest do
     File.mkdir_p!(Path.dirname(real))
     File.mkdir_p!(Path.join(prefix, "bin"))
     File.write!(version_file(instance), "0.1.0")
-    line = String.replace(format, "%s", "$(cat '#{version_file(instance)}')")
-    File.write!(real, "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho \"#{line}\"\n")
+
+    File.write!(real, """
+    #!/bin/sh
+    [ "$1" = --version ] || exit 1
+    if rm '#{held(instance)}' 2>/dev/null
+    then echo asked > '#{prefix}/asked'; read v < '#{prefix}/answer'
+    else v=$(cat '#{version_file(instance)}'); fi
+    echo "#{String.replace(format, "%s", "$v")}"
+    """)
+
     File.chmod!(real, 0o755)
     File.ln_s!(real, exe(instance))
     npm = Path.join(prefix, "bin/npm")
@@ -177,7 +194,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
       {_, 0} =
         System.cmd(
           "mkfifo",
-          for(pipe <- ["up", "gate-claude", "gate-codex"], do: Path.join(prefix, pipe))
+          for(pipe <- ~w(up gate-claude gate-codex asked answer), do: Path.join(prefix, pipe))
         )
 
       File.write!(Path.join(prefix, "pids"), "")
@@ -219,7 +236,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
   end
 
   def command(state) do
-    asked = asked(state) -- state.left
+    asked = asked(state)
+    overtakable = Enum.filter(@instances, &overtakable?(state, &1))
 
     frequency(
       [
@@ -231,23 +249,37 @@ defmodule HalC2.ProviderUpdatesPropTest do
         if(state.running == [],
           do: [],
           else: [
-            {5,
-             {:call, __MODULE__, :finish,
-              [elements(state.running), elements([:installs, :changes_nothing, :fails])]}}
+            {5, {:call, __MODULE__, :finish, [elements(state.running), how()]}}
           ]
         ) ++
         if(asked == [],
           do: [],
           else: [
-            {2, {:call, __MODULE__, :crash, [elements(asked)]}},
-            {1, {:call, __MODULE__, :leave, [elements(asked)]}}
+            {2, {:call, __MODULE__, :crash, [elements(asked)]}}
           ]
+        ) ++
+        if(asked -- state.left == [],
+          do: [],
+          else: [{2, {:call, __MODULE__, :leave, [elements(asked -- state.left)]}}]
+        ) ++
+        if(overtakable == [],
+          do: [],
+          else: [{3, {:call, __MODULE__, :overtaken, [elements(overtakable), how()]}}]
         ) ++
         if(state.waiters == %{},
           do: [],
           else: [{1, {:call, __MODULE__, :abandon, [elements(Map.keys(state.waiters))]}}]
         )
     )
+  end
+
+  defp how, do: elements([:installs, :changes_nothing, :fails])
+
+  # Whether a refresh would look at how the instance's update ended, and another could run
+  # to its end before the refresh has read the providers.
+  defp overtakable?(state, instance) do
+    state.ended[instance] in ["failed", "unchanged"] and not state.current[instance] and
+      not Enum.any?(asked(state), &(prefix_of(&1) == prefix_of(instance)))
   end
 
   defp asked(state), do: state.running ++ List.wrap(state.queued)
@@ -257,8 +289,13 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   def precondition(state, {:call, _, :finish, [instance, _]}), do: instance in state.running
 
-  def precondition(state, {:call, _, op, [instance]}) when op in [:crash, :leave],
+  def precondition(state, {:call, _, :crash, [instance]}), do: instance in asked(state)
+
+  def precondition(state, {:call, _, :leave, [instance]}),
     do: instance in asked(state) and instance not in state.left
+
+  def precondition(state, {:call, _, :overtaken, [instance, _]}),
+    do: overtakable?(state, instance)
 
   def precondition(state, {:call, _, :abandon, [w]}), do: Map.has_key?(state.waiters, w)
   def precondition(_state, _call), do: true
@@ -297,6 +334,12 @@ defmodule HalC2.ProviderUpdatesPropTest do
   def next_state(state, _, {:call, _, :refresh, []}) do
     stale? = fn {instance, status} -> status != "succeeded" and state.current[instance] end
     %{state | ended: Map.reject(state.ended, stale?)}
+  end
+
+  # The refresh drops what it would have, except how the update that overtook it ended.
+  def next_state(state, _, {:call, _, :overtaken, [instance, how]}) do
+    refreshed = next_state(state, nil, {:call, __MODULE__, :refresh, []})
+    next_state(run(refreshed, instance), nil, {:call, __MODULE__, :finish, [instance, how]})
   end
 
   def next_state(state, _, {:call, _, :await, [w, driver]}) do
@@ -465,6 +508,20 @@ defmodule HalC2.ProviderUpdatesPropTest do
     ProviderUpdates.reread_versions(@instances)
     ProviderUpdates.retire_ended(@instances)
     {:ok, shown()}
+  end
+
+  # A refresh that has looked at how `instance`'s last update ended still reads the
+  # providers while another update runs and ends; the version it reads is the latest.
+  def overtaken(instance, how) do
+    ProviderUpdates.reread_versions(@instances)
+    File.write!(held(instance), "")
+    {_, ref} = spawn_monitor(fn -> ProviderUpdates.retire_ended(@instances) end)
+    {"asked\n", 0} = pipe(instance, "cat \"$0/asked\"")
+    {taken, _} = update(make_ref(), instance)
+    {woken, _} = finish(instance, how)
+    {_, 0} = pipe(instance, "echo #{@latest} > \"$0/answer\"")
+    down(ref)
+    {if(taken == :taken and woken == %{}, do: :ok, else: {taken, woken}), shown()}
   end
 
   def await(w, driver) do

@@ -72,7 +72,10 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.commit_active/3" => "started",
       "HalC2.Orchestration.TurnWriter.finish/3" => "finish",
       "HalC2.Orchestration.TurnWriter.abandon/5" => "abandon",
+      # {:start_turn, _} goes on as {:take_turn, _}, or sends the turn back while an update
+      # replaces Codex: nothing changed, and its start comes again after the update.
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take started refused),
+      "HalC2.Codex.ThreadRuntime handle_call {:take_turn, _}" => ~w(take started refused),
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" =>
         ~w(interrupted stale-pin no-turn stop-work),
       # The same interrupt carrying the caller's stop id, so a stop its caller

@@ -24,7 +24,7 @@ defmodule HalC2.ProviderUpdates do
   client that goes away leaves it to finish. It always ends in a `failed`, `unchanged` or
   `succeeded` state. The installer's input is closed, so one that asks a question fails
   at once instead of waiting for an answer; it is killed after 30 minutes; and an update
-  whose process dies ends as failed. A provider process that is about to start waits for
+  whose process dies ends as failed, by a second process that watches it. A provider process that is about to start waits for
   a running update of its driver (`await/1`). All of this is in memory: an MC that
   restarts knows of no update, while an installer the one before it ran goes on by itself.
   """
@@ -49,6 +49,7 @@ defmodule HalC2.ProviderUpdates do
   # An update is given 30 "minutes" (`:provider_update_minute` shortens one in tests)
   # before it is killed: a silent 300 MB download outlives five.
   @update_minutes 30
+  @cut_off "Update stopped before it finished."
   # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
   # configures the tool by once a version check has read it (`mise_tool/3`), else under
   # the provider's short name (always as `mise`). Listing providers never waits on mise.
@@ -410,48 +411,70 @@ defmodule HalC2.ProviderUpdates do
   executable instead of the driver's built-in one.
   """
   def update(%{"provider" => driver} = input) do
-    instance = input["instanceId"] || driver
-    # The answer comes with the process's end, however it ends, under a tag of its own.
+    # The answer comes with the observer's end, however it ends, under a tag of its own.
     tag = make_ref()
-
-    {pid, _ref} =
-      :erlang.spawn_opt(fn -> exit({:shutdown, {:updated, run_update(input)}}) end,
-        monitor: [tag: tag]
-      )
-
-    HalC2.Pump.run(__MODULE__, {:update, tag, pid, driver, instance})
+    :erlang.spawn_opt(HalC2.Pump, :run, [__MODULE__, {:observe, input}], monitor: [tag: tag])
+    HalC2.Pump.run(__MODULE__, {:update, tag, driver})
   end
 
-  # The waits, run by `HalC2.Pump`: for an update's process (`update/1`), and for the end
-  # of one another caller runs (`await/1`).
+  # The waits, run by `HalC2.Pump`: a request's for its update's observer (`update/1`), the
+  # observer's for the update, and `await/1`'s for one another caller runs.
   @doc false
-  def step({:update, tag, _pid, _driver, _instance} = state, :start),
+  def step({:update, tag, _driver} = state, :start),
     do: {:receive, %{tag => true}, :infinity, state}
 
-  def step({:update, _, pid, driver, instance}, {:message, {_, _, :process, pid, reason}}) do
+  def step({:update, _, driver}, {:message, {_, _, :process, _, reason}}) do
     case reason do
       {:shutdown, {:updated, result}} -> {:done, result}
-      _ -> {:done, cut_off(driver, instance, pid)}
+      _ -> {:done, error(driver, @cut_off)}
     end
   end
 
-  def step({:await, tag} = state, :start),
-    do: {:receive, %{tag => true}, (@update_minutes + 5) * minute(), state}
+  # The observer holds the instance from before the update starts until its end is
+  # recorded, so no other update can start between the two.
+  def step({:observe, %{"provider" => driver} = input}, :start) do
+    instance = input["instanceId"] || driver
 
-  def step({:await, _tag}, _ended_or_timeout), do: {:done, :ok}
+    case accept(driver, instance, input["targetVersion"]) do
+      {:ok, command} ->
+        tag = make_ref()
+        update = fn -> run_update(driver, instance, command, input["targetVersion"]) end
 
-  # The update's process died where it was. Its state is ended unless it never got one, or
-  # another update has started since.
+        {pid, _ref} =
+          :erlang.spawn_opt(fn -> exit({:shutdown, {:updated, update.()}}) end,
+            monitor: [tag: tag]
+          )
+
+        {:receive, %{tag => true}, :infinity, {:observe, pid, driver, instance}}
+
+      refused ->
+        exit({:shutdown, {:updated, refused}})
+    end
+  end
+
+  def step({:observe, pid, driver, instance}, {:message, {_, _, :process, pid, reason}}) do
+    result =
+      case reason do
+        {:shutdown, {:updated, result}} -> result
+        _ -> cut_off(driver, instance, pid)
+      end
+
+    release(instance)
+    exit({:shutdown, {:updated, result}})
+  end
+
+  def step({:await, tag, ms} = state, :start), do: {:receive, %{tag => true}, ms, state}
+  def step({:await, _tag, _ms}, _ended_or_timeout), do: {:done, :ok}
+
+  # The update's process died where it was. Its state is ended unless it never got one.
   defp cut_off(driver, instance, pid) do
-    reason = "Update stopped before it finished."
-
     case :persistent_term.get({__MODULE__, instance, :state}, nil) do
       %{:owner => ^pid, "status" => status, "startedAt" => started}
       when status in ["queued", "running"] ->
-        failed(driver, instance, started, reason)
+        failed(driver, instance, started, @cut_off)
 
       _ ->
-        error(driver, reason)
+        error(driver, @cut_off)
     end
   end
 
@@ -464,60 +487,78 @@ defmodule HalC2.ProviderUpdates do
   """
   @spec await(String.t()) :: :ok
   def await(driver) do
-    for instance <- [driver | HalC2.Settings.instances_of(driver)] do
-      with %{:owner => owner, "status" => "running"} <-
-             :persistent_term.get({__MODULE__, instance, :state}, nil),
-           true <- Process.alive?(owner) do
-        tag = make_ref()
-        ref = Process.monitor(owner, tag: tag)
-        :telemetry.execute([:hal_c2, :provider_updates, :wait], %{}, %{instance: instance})
-        HalC2.Pump.run(__MODULE__, {:await, tag})
-        Process.demonitor(ref, [:flush])
-      end
+    for instance <- [driver | HalC2.Settings.instances_of(driver)],
+        {owner, ms} <- [under_way(instance)] do
+      tag = make_ref()
+      ref = Process.monitor(owner, tag: tag)
+      :telemetry.execute([:hal_c2, :provider_updates, :wait], %{}, %{instance: instance})
+      HalC2.Pump.run(__MODULE__, {:await, tag, ms})
+      Process.demonitor(ref, [:flush])
     end
 
     :ok
   end
 
+  @doc """
+  Whether `await/1` would wait for an update of `driver`. A provider runtime asks before it
+  starts a CLI for a turn, and answers the turn `:provider_updating` rather than wait
+  itself: a runtime that waits could not be told to stop.
+  """
+  @spec running?(String.t()) :: boolean
+  def running?(driver),
+    do: Enum.any?([driver | HalC2.Settings.instances_of(driver)], &(under_way(&1) != nil))
+
+  # The process of the update `instance` is running, and for how many more milliseconds it
+  # is waited for; nil when there is none.
+  defp under_way(instance) do
+    with %{:owner => owner, :until => until, "status" => "running"} <-
+           :persistent_term.get({__MODULE__, instance, :state}, nil),
+         ms when ms > 0 <- until - System.monotonic_time(:millisecond),
+         true <- Process.alive?(owner) do
+      {owner, ms}
+    else
+      _ -> nil
+    end
+  end
+
   defp minute, do: Application.get_env(:hal_c2, :provider_update_minute, :timer.minutes(1))
 
-  defp run_update(%{"provider" => driver} = input) do
-    target = input["targetVersion"]
-    instance = input["instanceId"] || driver
+  # The command that updates the instance, which the caller then holds (`release/1`), or why
+  # it cannot be updated.
+  defp accept(driver, instance, target) do
+    with {:path, path} when is_binary(path) <- {:path, executable(driver, instance)},
+         {:command, [_ | _] = command} <- {:command, update_command(driver, path)},
+         {:target, true} <- {:target, target == nil or targeted(command, target) != nil},
+         {:idle, true} <- {:idle, claim(instance)} do
+      {:ok, command}
+    else
+      {:idle, false} ->
+        error(driver, "An update is already running for this provider.")
 
-    try do
-      with {:path, path} when is_binary(path) <- {:path, executable(driver, instance)},
-           {:command, [_ | _] = command} <- {:command, update_command(driver, path)},
-           {:target, true} <- {:target, target == nil or targeted(command, target) != nil},
-           {:idle, true} <- {:idle, claim(instance)} do
-        try do
-          locked(lock_key(command), instance, fn -> run(driver, instance, target) end)
-        after
-          release(instance)
-        end
-      else
-        {:idle, false} ->
-          error(driver, "An update is already running for this provider.")
+      {:path, _} ->
+        error(driver, "#{@names[driver] || driver} is not installed on this machine.")
 
-        {:path, _} ->
-          error(driver, "#{@names[driver] || driver} is not installed on this machine.")
+      {:command, _} ->
+        error(driver, "This installation cannot be updated from here.")
 
-        {:command, _} ->
-          error(driver, "This installation cannot be updated from here.")
-
-        {:target, _} ->
-          error(driver, "This installation cannot install v#{target}.")
-      end
-    rescue
-      exception -> failed(driver, instance, nil, Exception.message(exception))
+      {:target, _} ->
+        error(driver, "This installation cannot install v#{target}.")
     end
+  rescue
+    exception -> error(driver, Exception.message(exception))
+  end
+
+  defp run_update(driver, instance, command, target) do
+    locked(lock_key(command), instance, fn -> run(driver, instance, target) end)
+  rescue
+    exception -> failed(driver, instance, nil, Exception.message(exception))
   end
 
   @doc "Adds the provider's `updateState` to its entry, once it has been updated."
   def put_state(%{"driver" => driver} = entry) do
     case :persistent_term.get({__MODULE__, entry["instanceId"] || driver, :state}, nil) do
       nil -> entry
-      state -> Map.put(entry, "updateState", Map.delete(state, :owner))
+      state -> Map.put(entry, "updateState", Map.drop(state, [:owner, :until]))
     end
   end
 
@@ -539,31 +580,43 @@ defmodule HalC2.ProviderUpdates do
   @doc """
   Drops how the last update of each of `ids` ended when it did not succeed and the
   provider is at its latest version now: it was updated since, outside HAL-C2, and the
-  error would only mislead. An unknown version or latest keeps it, and so does an update
-  still under way.
+  error would only mislead. An unknown version or latest keeps it, and an update that
+  started since is another one, which keeps its state.
   """
   @spec retire_ended([String.t()]) :: :ok
   def retire_ended(ids) do
-    ended? = fn id ->
-      match?(
-        %{"status" => status} when status in ["failed", "unchanged"],
-        :persistent_term.get({__MODULE__, id, :state}, nil)
-      )
-    end
-
-    ids = Enum.filter(ids, ended?)
+    ended =
+      for id <- ids,
+          %{"status" => status} = state when status in ["failed", "unchanged"] <- [
+            :persistent_term.get({__MODULE__, id, :state}, nil)
+          ],
+          into: %{},
+          do: {id, state}
 
     for %{"instanceId" => id, "versionAdvisory" => %{"status" => "current"}} <-
-          if(ids == [], do: [], else: HalC2.Environment.providers()),
-        # Another update may have started while the providers were read.
-        id in ids and ended?.(id),
-        do: :persistent_term.erase({__MODULE__, id, :state})
+          if(ended == %{}, do: [], else: HalC2.Environment.providers()),
+        is_map_key(ended, id),
+        do: erase_state(id, ended[id])
 
     :ok
   end
 
-  # One update per instance at a time, held from the request to its end, queued or
-  # running; a second is refused, not queued behind it.
+  # Erases exactly `state`: an update may have written a newer one since it was read.
+  defp erase_state(instance, state) do
+    key = {__MODULE__, instance, :state}
+
+    writing(instance, fn ->
+      if :persistent_term.get(key, nil) == state, do: :persistent_term.erase(key)
+    end)
+  end
+
+  # Every write of an instance's state holds this, so `erase_state/2` compares and erases
+  # with none in between. Nothing under it waits for anything.
+  defp writing(instance, fun),
+    do: :global.trans({{__MODULE__, :state, instance}, self()}, fun, [node()])
+
+  # One update per instance at a time, held by its observer from the request to its end,
+  # queued or running; a second is refused, not queued behind it.
   defp claim(instance),
     do: :global.set_lock({{__MODULE__, :instance, instance}, self()}, [node()], 0)
 
@@ -925,15 +978,22 @@ defmodule HalC2.ProviderUpdates do
     finished =
       if status in ["succeeded", "failed", "unchanged"], do: HalC2.Orchestration.Entities.now()
 
-    # `:owner` is the update's process, never sent to clients (`put_state/1`).
-    HalC2.PersistentTerm.put({__MODULE__, instance, :state}, %{
+    # `:owner` is the update's process, and `:until` when it is no longer waited for
+    # (`await/1`): neither is sent to clients (`put_state/1`).
+    until = System.monotonic_time(:millisecond) + (@update_minutes + 5) * minute()
+
+    state = %{
       :owner => self(),
+      :until => until,
       "status" => status,
       "startedAt" => started,
       "finishedAt" => finished,
       "message" => message,
       "output" => output
-    })
+    }
+
+    key = {__MODULE__, instance, :state}
+    writing(instance, fn -> HalC2.PersistentTerm.put(key, state) end)
 
     receipt = %{instance: instance, status: status}
     :telemetry.execute([:hal_c2, :provider_updates, :state], %{}, receipt)

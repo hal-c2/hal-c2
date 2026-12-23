@@ -2405,13 +2405,18 @@ defmodule HalC2.Orchestration do
   # Files a restore is putting back in this checkout (or one overlapping it) would
   # change under the provider's work, so the turn first waits for it, and what it
   # checks next holds for after the wait (a provider turned off meanwhile). An update
-  # replacing the provider's CLI is waited for the same way, unless the thread's session
-  # already runs and no CLI has to start.
+  # replacing the provider's CLI is waited for the same way when the turn has to start one.
+  # With no runtime for the thread it has to; a runtime that is there says so itself as it
+  # takes the turn (`:provider_updating`), and the turn begins again after the wait. The
+  # wait is always this process's, which a stop cancels (`interrupt_any/2`).
   defp begin_turn_now(thread_id, turn) do
     HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
 
+    # An ACP agent's `ids.driver` is its instance.
+    driver = HalC2.TextGeneration.driver(turn.ids.instance)
+
     unless session_running?(thread_id, [session_registry(runtime(turn.ids.instance))]),
-      do: HalC2.ProviderUpdates.await(turn.ids.driver)
+      do: HalC2.ProviderUpdates.await(driver)
 
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
@@ -2460,8 +2465,11 @@ defmodule HalC2.Orchestration do
 
       true ->
         case contain(turn) do
-          {:ok, turn} ->
-            start_turn_now(thread_id, turn)
+          {:ok, contained} ->
+            with :provider_updating <- start_turn_now(thread_id, contained) do
+              HalC2.ProviderUpdates.await(driver)
+              begin_turn_now(thread_id, turn)
+            end
 
           # The project runs its agents in a sandbox this machine cannot make: the turn
           # fails rather than run the agent bare.
@@ -2684,6 +2692,9 @@ defmodule HalC2.Orchestration do
              :ok <- open_and_start(thread_id, turn) do
           :ok
         else
+          :provider_updating ->
+            :provider_updating
+
           {:error, {:open_session, error}} ->
             HalC2.Orchestration.TurnWriter.abandon(
               thread_id,
@@ -2737,10 +2748,11 @@ defmodule HalC2.Orchestration do
 
   # The provider's runtime starting the turn: a runtime that could not be started (the
   # provider's session refused, or crashed opening) is `{:open_session, error}`. One that
-  # stopped on the way exits, as before.
+  # stopped on the way exits, as before. `:provider_updating` is its answer when it would
+  # start a CLI an update is replacing.
   defp open_and_start(thread_id, turn) do
     case start_turn_unless_deleted(thread_id, turn) do
-      :ok -> :ok
+      taken when taken in [:ok, :provider_updating] -> taken
       other -> {:error, {:open_session, other}}
     end
   rescue
@@ -4297,10 +4309,24 @@ defmodule HalC2.Orchestration do
            %{"runId" => run_id, "instanceId" => active && run_instance(active)},
            {thread_id, run_id}
          ) do
-      {:ok, :ok} -> :ok
+      :ok -> stop_unstarted(thread_id, active)
+      {:ok, :held} -> :ok
       other -> other
     end
   end
+
+  # A runtime that stopped the work an earlier turn left running answers the stop though it
+  # never heard of the run the stop is for, whose start was cancelled before it got there
+  # (while it waited for a provider update, say). That run ends here.
+  defp stop_unstarted(thread_id, %{"id" => run_id}) do
+    run = StreamState.get(HalC2.Streams.state(thread_id), "run")[run_id]
+
+    if run["status"] == "starting" and not HalC2.Orchestration.TurnWatch.driven?(run_id),
+      do: HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil),
+      else: :ok
+  end
+
+  defp stop_unstarted(_thread_id, _no_run), do: :ok
 
   # `active` is the runtime of the turn the stop is for (`active_runtime/2`), nil
   # between turns.
@@ -4325,6 +4351,9 @@ defmodule HalC2.Orchestration do
     cond do
       :ok in results ->
         :ok
+
+      :held in results ->
+        {:ok, :held}
 
       # Between turns, a runtime whose background work would not stop (a Codex
       # terminal still listed after it was ended) says why.
@@ -4363,14 +4392,14 @@ defmodule HalC2.Orchestration do
   defp stop_reached?({:error, message} = refusal) when is_binary(message), do: no_turn?(refusal)
   defp stop_reached?(_refusal), do: false
 
-  # A runtime's answer to a stop: `:ok`, its `{:error, message}`, or `:gone` for
+  # A runtime's answer to a stop: `:ok`, `:held`, its `{:error, message}`, or `:gone` for
   # one that died as it was asked (its turn is `interrupt_undriven/2`'s to end).
   defp interrupt_result(runtime, thread_id, run_id) do
     case runtime.interrupt(thread_id, run_id) do
       :ok -> :ok
       # The runtime has the stop and takes it in turn (`HalC2.RuntimeStop`): the run is
       # stopping, not gone, so the answer is not "no running turn" (#648).
-      :held -> :ok
+      :held -> :held
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> :gone
     end

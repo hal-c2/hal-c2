@@ -115,7 +115,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Agents that ask HAL-C2 about every tool: HAL-C2 applies the access mode for them.
   @gated ~w(opencode pi)
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
 
@@ -360,8 +360,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # A turn that needs a new agent process while an update replaces the agent's CLI is not
+  # taken; the caller waits and sends it again (`HalC2.ProviderUpdates.running?/1`).
   @impl true
-  def handle_call({:start_turn, turn}, _from, state) do
+  def handle_call({:start_turn, turn}, from, state) do
+    if HalC2.ProviderUpdates.running?(HalC2.Acp.driver(turn.ids.driver)) and
+         not keeps_session?(state, turn),
+       do: {:reply, :provider_updating, state},
+       else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, turn}, _from, state) do
     driver = turn.ids.driver
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:#{driver}:#{turn.ids.run}")
     # Its messages start in segment 0; a tool starts the next (`next_segment/2`).
@@ -1653,20 +1662,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   # switches: a revoked project's configuration is not kept, a trusted one's is loaded.
   # And so does a turn in another folder than the agent's, as after a move into a
   # worktree: the agent resumes its session there (upstream #34794).
-  defp ensure_session(%{conn: conn, session_id: sid, agent: agent, mode: mode} = state, turn)
+  defp keeps_session?(%{conn: conn, session_id: sid, agent: agent, mode: mode} = state, turn)
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
-    if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
-         agent_id(agent) == state.agent_id and
-         state.trusted == turn_trusted(turn, state.trusted) and
-         state.cwd in [nil, Map.get(turn, :cwd)],
-       do: {:ok, state},
-       else: ensure_session(%{state | session_id: nil}, turn)
+    HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
+      agent_id(agent) == state.agent_id and
+      state.trusted == turn_trusted(turn, state.trusted) and
+      state.cwd in [nil, Map.get(turn, :cwd)]
   end
+
+  defp keeps_session?(_state, _turn), do: false
 
   # The agent's launch and its session's servers share one project environment
   # load (`HalC2.ProjectEnvironment.once/1`).
-  defp ensure_session(state, turn),
-    do: HalC2.ProjectEnvironment.once(fn -> launch_session(state, turn) end)
+  defp ensure_session(state, turn) do
+    if keeps_session?(state, turn),
+      do: {:ok, state},
+      else: HalC2.ProjectEnvironment.once(fn -> launch_session(state, turn) end)
+  end
 
   defp launch_session(state, turn) do
     driver = turn.ids.driver
