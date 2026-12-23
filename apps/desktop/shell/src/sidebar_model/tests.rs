@@ -198,7 +198,7 @@ fn a_rows_state_splits_the_start_of_a_run_and_ranks_the_rest() {
     }
     // Work still open after the run is what makes a thread wait.
     assert_eq!(
-        of(json!({"latestRunId": "r", "status": "completed", "pendingBackgroundTasks": 1})),
+        of(json!({"latestRunId": "r", "status": "completed", "pendingBackgroundTasks": ["bg"]})),
         "waiting"
     );
 
