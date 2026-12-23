@@ -60,7 +60,7 @@ defmodule HalC2.Orchestration do
   # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
   # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
-                              delegatedCompletion providerWake notification resumedRunId
+                              delegatedCompletion resent providerWake notification resumedRunId
                               usageLimitContinuationOfRunId idleCompactionOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
@@ -7638,8 +7638,9 @@ defmodule HalC2.Orchestration do
   # no switch of its own, takes no new message (`HalC2.Settings.provider_off/2`). The
   # MC's own delivery of a delegated result is recorded anyway, so the result reaches
   # the thread; its run then does not start, for the same reason (`begin_turn_now/2`).
+  # One sent again after that (`resent`) waits for the provider like any message.
   defp provider_refusal(thread, command) do
-    if command["delegatedCompletion"] == nil,
+    if command["delegatedCompletion"] == nil or command["resent"] == true,
       do: HalC2.Settings.provider_off(thread["projectId"], message_instance(thread, command))
   end
 
