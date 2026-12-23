@@ -386,7 +386,8 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(add README.md))
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
       git!(dir, ["worktree", "add", "-q", "--detach", linked])
-      git = Path.join(dir, ".git")
+      # As the sweep names it: the scratch directory's own path can go through a link.
+      git = String.trim(git!(dir, ~w(rev-parse --absolute-git-dir)))
       git_dirs = %{main: git, linked: Path.join(git, "worktrees/linked")}
 
       ids = %{killed: IndexFiles.id(pid(killed)), live: IndexFiles.id(pid(live))}
