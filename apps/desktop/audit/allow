@@ -6,3 +6,7 @@
 # audit until the line here moves too, and nothing else in the file is let
 # through.
 
+
+# What the command palette floats over: it closes on a press outside, but is
+# not modal, so the shell's shortcuts still reach it.
+layout-occluded HalC2/Bricks/CommandPalette.qml  # hal-c2/ljos-ui#1682
