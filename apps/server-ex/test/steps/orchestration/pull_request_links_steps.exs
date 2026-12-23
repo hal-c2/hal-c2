@@ -1101,6 +1101,102 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
+  step "the MC is waiting for the host to answer about {string}, linked to {string}",
+       %{args: [pr, thread]} = context do
+    test = self()
+
+    # Every read says it is out and answers with the state it is then given.
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test, {:reading, self()})
+
+      receive do
+        {:answer, state} -> Map.new(refs, &{&1, pr_answer(&1, state)})
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    flush(context)
+    context = context |> github_checkout() |> link(thread, pr, "manual") |> ok!()
+    assert_receive {:reading, reader}, 30_000
+    Map.put(context, :reader, reader)
+  end
+
+  step "{string} is unlinked from {string} and linked again before the host answers",
+       %{args: [pr, thread]} = context do
+    [first] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+
+    context =
+      context
+      |> command(thread, "thread.pull-request.unlink", key(pr))
+      |> ok!()
+      |> link(thread, pr, "manual")
+      |> ok!()
+
+    [second] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert second["linkedAt"] > first["linkedAt"]
+    context
+  end
+
+  step "the host's answer arrives and says merged", context do
+    # Asked while the service waits for the answer, so it replies once it has dealt with it
+    # and before it reads for the new link, which then waits for an answer in turn. What
+    # `:sys.get_state/1` sends: calling it would only ask after the answer.
+    asked = make_ref()
+    send(HalC2.PullRequests.Sync, {:system, {self(), asked}, :get_state})
+    send(context.reader, {:answer, "merged"})
+    assert_receive {^asked, _state}, 30_000
+    context
+  end
+
+  step "the new link of {string} to {string} shows no state and {string} is not settled",
+       %{args: [thread, pr, thread]} = context do
+    # The settling first: a merge written to the new link settles the thread.
+    row = settlement_sweep(context, thread)
+    assert row["settledOverride"] != "settled" and row["settledAt"] == nil
+    [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert link["snapshot"] == nil
+    refute Map.has_key?(link, "accessRefused")
+    context
+  end
+
+  step "the MC's read of {string} for the new link says merged, which the link then shows and {string} is settled",
+       %{args: [pr, thread]} = context do
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, "merged"})
+    _ = :sys.get_state(HalC2.PullRequests.Sync, :infinity)
+
+    [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert %{"state" => "merged", "mergedAt" => "2" <> _} = link["snapshot"]
+    assert %{"settledOverride" => "settled"} = settlement_sweep(context, thread)
+    context
+  end
+
+  # `thread` once the MC has settled what it settles by itself (a merged pull request's
+  # thread is, unless the user turned that off), on rows that are up to date.
+  defp settlement_sweep(context, thread) do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    HalC2.Test.Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    flush(context)
+    :ok = HalC2.Orchestration.Settlement.sweep()
+    flush(context)
+    World.thread(context, thread)
+  end
+
+  # What a read of a pull request answers; one merged was merged just now.
+  defp pr_answer(%{"number" => number}, state),
+    do: %{
+      "mergedAt" => if(state == "merged", do: World.iso_from_now(0)),
+      "title" => "PR #{number}",
+      "state" => state,
+      "isDraft" => false,
+      "headBranch" => "feature/x",
+      "baseBranch" => "main",
+      "updatedAt" => World.iso_from_now(0)
+    }
+
   step "the MC reads {string} from the host", %{args: [pr]} = context do
     before = context[:asked_before] || 0
     await_cli(context, &(summary_calls(&1, pr) > before))
