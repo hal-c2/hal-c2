@@ -108,11 +108,11 @@ Item {
 /// `click()` sends no event, and its label's own reaches the button.
 const BUTTON_PAGE: &str = r#"
 function page(does) {
-    var listeners = [], ran = 0;
+    var listeners = [], heard = [];
     function deliver(target) {
         if (does.stops) return;
         listeners.slice().forEach(function (f) { f({ isTrusted: false, target: target }); });
-        ran++;
+        heard.push("click");
     }
     function element(tag, parent) {
         return {
@@ -121,6 +121,7 @@ function page(does) {
             contains: function (other) { return other === this; },
             getBoundingClientRect: function () { return { left: 0, top: 0, width: 20, height: 40 }; },
             dispatchEvent: function (e) {
+                heard.push(e.type);
                 if (e.type === "mousedown" && does.pressDisables) button.disabled = true;
             },
             focus: function () {},
@@ -139,14 +140,14 @@ function page(does) {
             }
         },
         MouseEvent: function (type) { this.type = type; },
-        ran: function () { return ran; }
+        heard: function () { return heard.join(" "); }
     };
 }
 "#;
 
 /// A click by script at (10, 20) on a [`BUTTON_PAGE`] that `does` what it
-/// says: the runtime's answer, and how often the button's handler ran.
-fn click_by_script(does: Json) -> (Json, u64) {
+/// says: the runtime's answer, and the mouse events the page's handlers got.
+fn click_by_script(does: Json) -> (Json, Json) {
     let at = json!({"x": 10, "y": 20});
     let (aim, click) = (
         script::call("clickTarget", &at),
@@ -159,7 +160,7 @@ var does = {does}, on = page(does);
 (function (window, document, MouseEvent) {{ return ({aim}); }})(on.window, on.document, on.MouseEvent);
 if (does.navigates) on = page({{ disabled: true }});
 var answer = (function (window, document, MouseEvent) {{ return ({click}); }})(on.window, on.document, on.MouseEvent);
-return JSON.stringify({{ answer: JSON.parse(answer), ran: on.ran() }});
+return JSON.stringify({{ answer: JSON.parse(answer), heard: on.heard() }});
 }})()"#
     );
     let engine = App::new("test").build_engine();
@@ -168,23 +169,23 @@ return JSON.stringify({{ answer: JSON.parse(answer), ran: on.ran() }});
         .expect("the runtime runs")
         .to_js_string();
     let mut said: Json = serde_json::from_str(&said).expect("the runtime answers JSON");
-    let ran = said["ran"].as_u64().expect("a count");
-    (said["answer"].take(), ran)
+    (said["answer"].take(), said["heard"].take())
 }
 
 /// The agent was told it had clicked a disabled button (#3930), and a click
-/// on such a button's label ran its handler, as no user's click does.
+/// on such a button's label ran its handler. As with a user's click, the page
+/// hears nothing, not even the press.
 #[test]
 fn a_click_by_script_on_a_disabled_button_says_it_is_disabled() {
     for on_label in [false, true] {
-        let (answer, ran) = click_by_script(json!({"disabled": true, "onLabel": on_label}));
+        let (answer, heard) = click_by_script(json!({"disabled": true, "onLabel": on_label}));
         assert_eq!(
             answer,
             json!({"ok": false, "kind": "error",
                    "reason": "the element at (10, 20) is disabled, so it took no click"}),
             "on its label: {on_label}"
         );
-        assert_eq!(ran, 0, "on its label: {on_label}");
+        assert_eq!(heard, "", "on its label: {on_label}");
     }
 }
 
@@ -192,16 +193,20 @@ fn a_click_by_script_on_a_disabled_button_says_it_is_disabled() {
 /// was not disabled when it was aimed at is not blamed on that.
 #[test]
 fn a_click_by_script_is_called_disabled_for_no_other_reason() {
-    for (does, ran) in [
-        (json!({}), 1),
-        (json!({"onLabel": true}), 1),
-        (json!({"stops": true}), 0),
-        (json!({"pressDisables": true}), 0),
-        (json!({"navigates": true}), 0),
+    let (pressed, clicked) = ("mousedown mouseup", "mousedown mouseup click");
+    for (does, heard) in [
+        (json!({}), clicked),
+        (json!({"onLabel": true}), clicked),
+        (json!({"stops": true}), pressed),
+        (json!({"pressDisables": true}), pressed),
+        (json!({"navigates": true}), pressed),
     ] {
         assert_eq!(
             click_by_script(does.clone()),
-            (json!({"ok": true, "value": {"x": 10, "y": 20}}), ran),
+            (
+                json!({"ok": true, "value": {"x": 10, "y": 20}}),
+                json!(heard)
+            ),
             "{does}"
         );
     }

@@ -386,9 +386,10 @@
     },
     clicked: function () { return state.clicked; },
     // What a user click would do, for a page that cannot take real input.
-    // Fails when it was aimed at a disabled control and no click arrived. A
-    // click that is missing for another reason (the press disabled the control,
-    // the page stopped it, the document is a new one) is not called disabled.
+    // Fails, sending the page nothing, when it was aimed at a control that is
+    // still disabled and no click arrived. A click that is missing for another
+    // reason (the press disabled the control, the page stopped it, the document
+    // is a new one) is not called disabled.
     clickScript: function (a) {
       var el = a.x !== undefined ? document.elementFromPoint(a.x, a.y) : state.target;
       if (!el) throw new Fail("missing");
@@ -396,13 +397,13 @@
       var off = disabledControl(el);
       el = off || el;
       var r = el.getBoundingClientRect(), x = a.x !== undefined ? a.x : r.left + r.width / 2, y = a.y !== undefined ? a.y : r.top + r.height / 2;
+      if (off && off === state.aimedDisabled && !state.clicked) {
+        throw new Fail("error", "the element at (" + x + ", " + y + ") is disabled, so it took no click");
+      }
       mouse(el, "mousedown", x, y);
       if (el.focus) el.focus();
       mouse(el, "mouseup", x, y);
       if (el.click) el.click(); else mouse(el, "click", x, y);
-      if (off && off === state.aimedDisabled && !state.clicked) {
-        throw new Fail("error", "the element at (" + x + ", " + y + ") is disabled, so it took no click");
-      }
       return { x: x, y: y };
     },
     type: function (a) {
