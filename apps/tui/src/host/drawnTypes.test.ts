@@ -89,6 +89,17 @@ describe("the types that draw text", () => {
     });
   }
 
+  for (const type of ["AsciiText", "BigText"]) {
+    it(`${type}: draws only the letters of its words`, async () => {
+      const body = `${type} { font: "tiny"; text: value }`;
+      const { app, screen, written } = await draw(body, { value: "H\x1b]0;stolen\x07I" });
+      expect(app.warnings).toEqual([]);
+      expect(screen.trim()).not.toBe("");
+      expect(screen).toBe((await draw(body, { value: "HI" })).screen);
+      expectClean(written);
+    });
+  }
+
   it("keeps the colours the TUI gives its own spans", async () => {
     const red = RGBA.fromHex("#ff0000");
     const value = new StyledText([

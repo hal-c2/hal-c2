@@ -709,7 +709,7 @@ function presentActivity(
             : "tool",
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
-    // The call as the MC sent it, which a settled group's summary reads.
+    // The call's own fields, made safe to draw, which a settled group's summary reads.
     payload: { ...itemPayload(item, projection), turnItem: item },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
