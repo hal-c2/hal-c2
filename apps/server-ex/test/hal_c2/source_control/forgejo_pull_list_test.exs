@@ -202,6 +202,51 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
     assert length(FakeHttp.requests(log)) == 2
   end
 
+  # hal-c2#3201: unlike GitHub's, a Forgejo server's rate limit has no gate below the held
+  # answer, so a refresh by hand asked a server that had just said to wait.
+  test "a hand refresh waits out a rate limit, and asks nothing of the server", %{tmp_dir: tmp} do
+    clock = :atomics.new(1, signed: true)
+    put_app_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+    up = :atomics.new(1, [])
+
+    {base, log} =
+      FakeHttp.start(%{
+        @list => fn _conn ->
+          if :atomics.get(up, 1) == 1,
+            do: {200, [pull(1, "feat/x")]},
+            else: {429, %{"message" => "slow down"}}
+        end
+      })
+
+    signed_in(tmp, [base])
+    # fj asks the server who it is signed in as when a login is looked up.
+    lookups = Path.join(tmp, "lookups")
+    File.write!(Path.join(tmp, "fj"), "#!/bin/sh\necho x >> '#{lookups}'\nexit 0\n")
+    ask = fn -> ChangeRequests.for_branch(nil, remote(base), "feat/x", fresh: :hand) end
+
+    # Twice, so the wait (40 seconds) outlasts the 30 the look-up's answer is held for.
+    assert ask.() == :unknown
+    :atomics.add(clock, 1, 20_000)
+    assert ask.() == :unknown
+    assert length(FakeHttp.requests(log)) == 2
+    File.rm!(lookups)
+
+    # The token `fj whoami` last vouched for is believed no more, so a look-up asks again.
+    :persistent_term.erase({HalC2.SourceControl.Forgejo, :authenticated})
+    :atomics.put(up, 1, 1)
+    assert ask.() == :unknown
+    # "Refresh pull requests" forgets what is held, but not that the server said to wait.
+    Branches.forget()
+    :atomics.add(clock, 1, 39_999)
+    assert ask.() == :unknown
+    assert length(FakeHttp.requests(log)) == 2
+    refute File.exists?(lookups)
+
+    :atomics.add(clock, 1, 1)
+    assert %{"number" => 1} = ask.()
+    assert length(FakeHttp.requests(log)) == 3
+  end
+
   test "branch status keeps the change request it had while the list cannot say", %{
     tmp_dir: tmp
   } do

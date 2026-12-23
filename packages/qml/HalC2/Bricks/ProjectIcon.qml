@@ -20,12 +20,15 @@ Item {
     // True while sitting on an emphasized selection fill so accent-tinted
     // symbols invert to selectedText instead of blending into the selection.
     property bool emphasized: false
+    // The surface the tile is made of. A theme may leave it see-through, so it
+    // is laid on the sidebar's: the letters are measured against what shows.
+    property color raised: Theme.palette.color("surfaceRaised", "#1c1f26")
     readonly property string fallbackText: name.trim().charAt(0).toUpperCase()
     readonly property string kind: icon?.kind ?? (fallbackText.length > 0 ? "monogram" : "")
     readonly property color tint: icon?.tint ?? defaultTint
     // The raised surface in the project's colour, so the colour carries
     // at the sidebar's 14px.
-    readonly property color monogramBackground: Qt.tint(Theme.palette.color("surfaceRaised", "#1c1f26"), Qt.alpha(tint, 0.22))
+    readonly property color monogramBackground: Qt.tint(Qt.tint(Theme.palette.color("sidebar", "#0a0a0a"), raised), Qt.alpha(tint, 0.22))
     // The project's colour, deepened or lightened in its own hue until the
     // letters stand out from their tile at 4.5:1 (WCAG 2.2 1.4.3): a vivid
     // colour on its own tint is only about 2.5:1. A tile its hue cannot

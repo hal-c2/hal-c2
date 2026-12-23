@@ -586,9 +586,11 @@ defmodule HalC2.Environment do
 
   # A row Claude Code lists for an alias the user gave a model of their own
   # (`HalC2.Claude.Provider.custom_alias?/2`) shows that model, which is what it runs.
+  # Every other row stays as it is, one without a slug too.
   defp renamed_aliases(models, custom, id) do
-    for %{"slug" => slug} = row <- models do
-      with true <- HalC2.Claude.Provider.custom_alias?(slug, id),
+    for row <- models do
+      with %{"slug" => slug} <- row,
+           true <- HalC2.Claude.Provider.custom_alias?(slug, id),
            %{} = model <-
              Enum.find_value(List.wrap(custom), fn setting ->
                with %{"slug" => ^slug} = model <- custom_model(setting, "claudeAgent", nil),

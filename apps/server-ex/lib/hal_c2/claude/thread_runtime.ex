@@ -728,13 +728,14 @@ defmodule HalC2.Claude.ThreadRuntime do
   # cancelled, as Claude reports a task it stopped; a command ends interrupted.
   def handle_call(:interrupt, _from, %{turn: nil, session: session} = state)
       when session != nil and state.work != %{} do
-    state =
+    ended =
       state
       |> end_work(&match?(%{sub: %{}}, &1), "cancelled")
       |> end_work("interrupted")
 
+    if state.notices != [], do: report_quiet(state.thread_id)
     GenServer.stop(session)
-    {:reply, :ok, %{state | session: nil, permission_mode: nil}}
+    {:reply, :ok, %{ended | session: nil, permission_mode: nil}}
   end
 
   def handle_call(:interrupt, _from, state), do: {:reply, {:error, "no running turn"}, state}
@@ -1308,9 +1309,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn ->
           end_turn(state, "failed", ProviderEnding.failure("Claude", reason))
 
-        # Between turns the exit cut off the background work it ran, as a release does.
+        # Between turns the exit cut off the background work it ran, as a release does,
+        # and the turn that would have answered a held notice.
         true ->
-          end_work(state, "interrupted")
+          ended = end_work(state, "interrupted")
+          if state.notices != [], do: report_quiet(state.thread_id)
+          ended
       end
 
     # A wake waiting for its run ends there, cut short, and the work it started with it.
@@ -2681,13 +2685,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # environment (none is even loaded), no attachments directory, and nothing durable,
   # since an exec stream ends with the MC.
   defp in_sandbox(opts, %{sandbox: true} = turn, _state, _claude) do
-    env = %{
-      "MCP_TOOL_TIMEOUT" => to_string(HalC2.Mcp.tool_timeout_ms()),
-      # Its policy lets through the model's requests alone (`HalC2.OpenShell.Policy`).
-      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" => "1"
-    }
-
-    with {:ok, sandbox} <- HalC2.OpenShell.Review.for_turn(turn, env) do
+    with {:ok, sandbox} <- HalC2.OpenShell.Review.for_turn(turn, Map.new(session_env(turn))) do
       {:ok,
        Keyword.merge(opts,
          add_dirs: [],
@@ -2705,7 +2703,7 @@ defmodule HalC2.Claude.ThreadRuntime do
      Keyword.merge(opts,
        cd: turn.cwd,
        add_dirs: [],
-       env: [{"MCP_TOOL_TIMEOUT", "3600000"}, {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"}],
+       env: session_env(turn),
        durable: state.thread_id,
        contain: Map.get(turn, :contain),
        command: command(turn, claude)
@@ -2732,8 +2730,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The environment of the turn's `claude`. Its MCP client gives up on a tool after 60 s
   # unless told otherwise, which cuts HAL-C2's waiting tools short. It says when it has
-  # nothing left to run only when asked to (`activity/2`).
+  # nothing left to run only when asked to (`activity/2`), from Claude Code 2.1.83 on (the
+  # Agent SDK's changelog, 0.2.83). A sandboxed review's gets only what is named here; its
+  # sandbox lets through the model's requests alone.
   @doc false
+  def session_env(%{sandbox: true}), do: review_env(HalC2.Mcp.tool_timeout_ms())
+  def session_env(%{review_sandbox: true}), do: review_env(3_600_000)
+
   def session_env(turn) do
     instance = Entities.instance(turn.ids)
 
@@ -2773,6 +2776,14 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp child_cache_ttl(_turn, _instance), do: []
+
+  defp review_env(tool_timeout_ms) do
+    [
+      {"MCP_TOOL_TIMEOUT", to_string(tool_timeout_ms)},
+      {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"},
+      {"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"}
+    ]
+  end
 
   # The `claude` the turn's instance runs: its binary path in settings, else the one on PATH.
   # Session variables of a Claude session the MC was started from do not reach it.
@@ -3035,17 +3046,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp wake?(%{"type" => type}) when type in ~w(assistant user stream_event), do: true
   defp wake?(_message), do: false
 
-  # A command the thread waits on (`hal_c2_background_wait`) that ends between turns
-  # holds the thread working until Claude's turn answering it has a run: its notice
-  # waits for that turn (`wake/2`), which ends the command when it replays it. Ended at
-  # once, the command would leave the thread idle until the wake's run started. A
-  # delegated task waits on every command, marked or not (`Delegation.owed_work?/1`), so
-  # all are held for a Claude that says when no answer is coming (`activity/2`).
+  # Work the thread waits on (`hal_c2_background_wait`), a command or a subagent, that
+  # ends between turns holds the thread working until Claude's turn answering it has a
+  # run: its notice waits for that turn (`wake/2`), which ends the work when it replays
+  # it. Ended at once, the work would leave the thread idle until the wake's run started.
+  # A delegated task waits on every command and subagent, marked or not
+  # (`Delegation.owed_work?/1`), so all are held for a Claude that says when no answer is
+  # coming (`activity/2`).
   defp hold_notice?(state, %{"type" => "system", "subtype" => "task_notification"} = task) do
     case state.work[state.tasks[task["task_id"]] || task["tool_use_id"]] do
-      %{awaited: true, sub: nil} -> true
-      %{sub: nil} -> state.activity != nil and own_notice?(state, task)
-      _ -> false
+      %{awaited: true} -> true
+      %{} -> state.activity != nil and own_notice?(state, task)
+      nil -> false
     end
   end
 
@@ -3062,7 +3074,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     Process.send_after(self(), {:release_notices, List.last(notices)["task_id"]}, hold)
   end
 
-  # Held notices end their commands: the run that holds the thread working now is
+  # Held notices end their work: the run that holds the thread working now is
   # another, or the work is ending anyway.
   defp release_notices(%{notices: []} = state), do: state
 
@@ -3072,22 +3084,24 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> Enum.reverse()
       |> Enum.reduce(%{state | notices: []}, &release_notice/2)
 
-  # Held notices no turn of Claude's will answer: their commands end, and with no run to
+  # Held notices no turn of Claude's will answer: their work ends, and with no run to
   # follow, a delegated task that waited on them is told here. Of a CLI that neither says
   # it is idle nor ran a turn for them nothing is known, so a task there is left to the
   # periodic check (`HalC2.Orchestration.IdleSessions`).
   defp unanswered(state, notices) do
-    thread_id = state.thread_id
     kept = state.notices -- notices
     hold_notices(kept)
     released = %{release_notices(%{state | notices: notices}) | notices: kept}
 
     if state.activity != nil or Enum.any?(notices, & &1["emptyTurn"]),
-      do:
-        HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
+      do: report_quiet(state.thread_id)
 
     released
   end
+
+  # No run is coming to end the task the thread was delegated, so it ends here if quiet.
+  defp report_quiet(thread_id),
+    do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
 
   # A held notice released without a wake (timeout, turn start, or work ending) ends its
   # work without queuing a stale origin in `:wake_origins` for an unrelated future wake.
@@ -3103,6 +3117,19 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp release_notice(notice, state), do: message(notice, state)
+
+  # A task that starts again ended before: the notice held for it is of that end, and
+  # let go later it would end the work the task does now.
+  defp release_restarted(state, task_id) do
+    case Enum.split_with(state.notices, &(&1["task_id"] == task_id)) do
+      {[], _} ->
+        state
+
+      {ended, kept} ->
+        hold_notices(kept)
+        ended |> Enum.reverse() |> Enum.reduce(%{state | notices: kept}, &message/2)
+    end
+  end
 
   # Claude started a turn by itself: the thread gets a message for it, from the agent,
   # whose run (`handle_call({:start_turn, %{wake: true}})`) queues behind any other.
@@ -5858,7 +5885,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Ambient tasks, such as watchers, are not activity.
   defp task_started(state, %{"task_id" => task_id} = task) do
     state =
-      Map.update(state, :finished_tasks, MapSet.new(), &MapSet.delete(&1, task_id))
+      state
+      |> release_restarted(task_id)
+      |> Map.update(:finished_tasks, MapSet.new(), &MapSet.delete(&1, task_id))
 
     tool = task["tool_use_id"] || task_id
     background? = task["is_backgrounded"] == true
