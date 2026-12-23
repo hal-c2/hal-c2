@@ -220,14 +220,15 @@ defmodule HalC2.ProjectClones do
           :ets.insert(__MODULE__, {owner, "running"})
 
           # What it holds is about to change, so trust given to it is asked for again.
-          {:ok, _} =
-            HalC2.Projects.mutate(%{
-              "type" => "project.update",
-              "projectId" => owner,
-              "trusted" => false
-            })
-
-          started(state, %{clone | project_id: owner})
+          case HalC2.Projects.mutate(%{
+                 "type" => "project.update",
+                 "projectId" => owner,
+                 "trusted" => false
+               }) do
+            {:ok, _} -> started(state, %{clone | project_id: owner})
+            # Deleted since it was found.
+            error -> {:reply, error, phases(state)}
+          end
 
         error ->
           {:reply, error, phases(state)}

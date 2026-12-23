@@ -168,6 +168,49 @@ defmodule HalC2.ProjectClonesTest do
              start("again", origin, dest)
   end
 
+  test "a clone whose folder's project is deleted just then is refused, and others go on",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    File.mkdir_p!(dest)
+    clones = Process.whereis(HalC2.ProjectClones)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "left",
+        "title" => "left",
+        "workspaceRoot" => dest
+      })
+
+    # Held, the project's stream takes the delete first and then the clone's update,
+    # which was decided while the project was still there.
+    stream = HalC2.Streams.ensure("left")
+    :ok = :sys.suspend(stream)
+    1 = :erlang.trace(stream, true, [:receive])
+
+    delete =
+      Task.async(fn ->
+        HalC2.Projects.mutate(%{"type" => "project.delete", "projectId" => "left"})
+      end)
+
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", _, _}}, 10_000
+    clone = Task.async(fn -> start("again", origin, dest) end)
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^clones, _}, _}}, 10_000
+    :erlang.trace(stream, false, [:receive])
+    :ok = :sys.resume(stream)
+
+    assert {:ok, _} = Task.await(delete)
+    assert Task.await(clone) == {:error, "unknown project left"}
+    assert Process.whereis(HalC2.ProjectClones) == clones
+
+    # The folder is free now.
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"projectId" => "again"}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "projectId" => "again"}]},
+                   10_000
+  end
+
   test "an address and a folder that start with a dash are not git's options", %{dir: dir} do
     dest = Path.join(dir, "-checkout")
     {:ok, []} = HalC2.ProjectClones.subscribe(self())
