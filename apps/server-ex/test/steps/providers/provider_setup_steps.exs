@@ -2045,6 +2045,260 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     {next_ms, read}
   end
 
+  # --- how an update ends, and what waits for it ------------------------------------------
+
+  # The updater asks its question on the input it is given; the command would sit there
+  # for the 30 seconds an update has here.
+  step "a provider's update command stops to read an answer", context do
+    World.put_app_env(:provider_update_minute, 1_000)
+
+    context
+    |> HalC2.Steps.Settings.Updates.install("Codex", "a global npm install")
+    |> HalC2.Steps.Settings.Updates.check()
+    |> npm_update(
+      ~s(printf 'Replace the installed Codex? [y/N] '\nread answer || { echo "npm error no answer was given" >&2; exit 1; })
+    )
+  end
+
+  step "the user updates the provider", context do
+    {reply, context} =
+      World.call_keeping(
+        context,
+        "server.updateProvider",
+        %{"provider" => "codex"},
+        "default",
+        60_000
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the update fails with the command's own message", context do
+    message = "Update command exited with code 1: npm error no answer was given"
+    assert {:error, ^message, _} = context.reply
+    assert %{"status" => "failed", "message" => ^message} = state = codex_update_state()
+    assert state["output"] =~ "Replace the installed Codex?"
+    context
+  end
+
+  step "it does not wait until it times out", context do
+    %{"startedAt" => started, "finishedAt" => finished} = codex_update_state()
+    [started, finished] = for at <- [started, finished], do: elem(DateTime.from_iso8601(at), 1)
+    assert DateTime.diff(finished, started, :millisecond) < 30_000
+    context
+  end
+
+  # One of each: Codex's updater fails, and Homebrew leaves Claude at the version it had.
+  step "a provider's previous update ended as failed or unchanged", context do
+    context =
+      context
+      |> Acp.ready()
+      |> HalC2.Steps.Settings.Updates.install("Codex", "a global npm install")
+      |> npm_update(~s(echo "npm error code EACCES" >&2\nexit 1))
+
+    homebrew(
+      context,
+      "claude-code",
+      :claude_command,
+      "fake_claude.py",
+      "%s (Claude Code)",
+      "1.0.0"
+    )
+
+    {_, context} = World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    context =
+      for driver <- ["codex", "claudeAgent"], reduce: context do
+        context ->
+          update = %{"provider" => driver}
+
+          {_, context} =
+            World.call_keeping(context, "server.updateProvider", update, "default", 60_000)
+
+          context
+      end
+
+    assert %{"status" => "failed"} = Acp.provider("codex")["updateState"]
+    assert %{"status" => "unchanged"} = Acp.provider("claudeAgent")["updateState"]
+    context
+  end
+
+  step "the provider is then updated outside HAL-C2 to the latest version", context do
+    for version <- [
+          "npm/lib/node_modules/@openai/codex/bin/version",
+          "homebrew/claude-code.version"
+        ],
+        do: File.write!(Path.join(context.mc.home, version), "9.9.9")
+
+    context
+  end
+
+  step "the user refreshes providers", context do
+    {reply, context} =
+      World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    assert {:ok, %{"providers" => providers}} = reply
+    Map.put(context, :providers, providers)
+  end
+
+  step "the stale update error or unchanged notice clears from the provider row", context do
+    {opened, context} = opened_providers(context, "opened after")
+
+    for providers <- [context.providers, opened], driver <- ["codex", "claudeAgent"] do
+      provider = Enum.find(providers, &(&1["instanceId"] == driver))
+      assert provider["versionAdvisory"]["status"] == "current"
+      assert provider["updateState"] == nil
+    end
+
+    context
+  end
+
+  # Homebrew holds Claude's update, which will leave it at the version it has.
+  step "a client is open on Settings while Claude updates", context do
+    context = Acp.ready(context)
+
+    homebrew(
+      context,
+      "claude-code",
+      :claude_command,
+      "fake_claude.py",
+      "%s (Claude Code)",
+      "1.0.0"
+    )
+
+    :persistent_term.put(
+      {HalC2.ProviderUpdates, "claudeAgent"},
+      {"1.1.0", System.monotonic_time(:millisecond)}
+    )
+
+    hold = held_install(context, "claude-code")
+    {_, context} = opened_providers(context, "settings")
+    update = Task.async(fn -> HalC2.ProviderUpdates.update(%{"provider" => "claudeAgent"}) end)
+    {_, context} = shown_claude(context, "settings", &(&1["updateState"]["status"] == "running"))
+    Map.merge(context, %{update: update, hold: hold})
+  end
+
+  step "the update finishes without changing Claude's version", context do
+    release_to_reader(context.hold)
+    assert {:ok, _} = Task.await(context.update, 30_000)
+    context
+  end
+
+  step "the client stops showing Claude as updating", context do
+    ended? = &(&1["updateState"]["status"] not in ["queued", "running"])
+    {claude, context} = shown_claude(context, "settings", ended?)
+
+    assert %{
+             "status" => "unchanged",
+             "message" =>
+               "Update command completed, but HAL-C2 still detects an outdated provider version."
+           } = claude["updateState"]
+
+    Map.put(context, :claude, claude)
+  end
+
+  step "it shows what a client opened afterwards shows", context do
+    # All but when each list was put together, which is stamped as it is read.
+    unstamped = &Map.delete(&1, "checkedAt")
+    {providers, context} = opened_providers(context, "opened after")
+    opened = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    assert unstamped.(opened) == unstamped.(context.claude)
+
+    # Nor is an older list still on its way to it: what comes with the next change says the same.
+    HalC2.Settings.notify_providers()
+    {claude, context} = shown_claude(context, "settings", fn _ -> true end)
+    assert unstamped.(claude) == unstamped.(context.claude)
+    context
+  end
+
+  # A Homebrew Codex whose update is held, run as the fake that logs what it is asked.
+  step "a one-click update is currently installing for a provider", context do
+    context = World.create_project(context, "shop")
+    World.put_env("FAKE_CODEX_LOG", Path.join(context.mc.home, "codex-requests.log"))
+    context = context |> homebrew_codex() |> World.providers()
+    File.write!(Path.join(context.mc.home, "homebrew/codex.upgrade"), "0.2.0")
+    hold = held_install(context, "codex")
+
+    Acp.put_settings(
+      &Map.put(&1, "textGenerationModelSelection", %{
+        "instanceId" => "codex",
+        "model" => "gpt-5.4-mini"
+      })
+    )
+
+    {_, context} = opened_providers(context)
+    update = Task.async(fn -> HalC2.ProviderUpdates.update(%{"provider" => "codex"}) end)
+    running? = &(&1["updateState"]["status"] == "running")
+    {_, context} = shown(context, "default", "codex", running?)
+    Map.merge(context, %{update: update, hold: hold})
+  end
+
+  # Both ask for Codex while it is replaced, and each says it waits.
+  step "a thread launch or text generation request targets that provider", context do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :provider_updates, :wait],
+        fn _event, _measurements, %{instance: instance}, _ -> send(test, {:waits, instance}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    root = World.project(context).root
+    launch = Task.async(fn -> World.launch_on(context, "Waiting", "codex", "hello") end)
+    assert_receive {:waits, "codex"}, 15_000
+    title = Task.async(fn -> HalC2.TextGeneration.thread_title(root, "name this") end)
+    assert_receive {:waits, "codex"}, 15_000
+    Map.merge(context, %{launch: launch, title: title})
+  end
+
+  step "it waits for the update to finish before starting the provider process", context do
+    text_log = Path.join(Acp.dir(context), "text.log")
+    refute "end codex" in brew_log(context)
+    assert World.codex_requests(context, "turn/start") == []
+    refute File.exists?(text_log)
+
+    release_to_reader(context.hold)
+    assert {:ok, _} = Task.await(context.update, 30_000)
+    launched = Task.await(context.launch, 30_000)
+    assert {:ok, %{"title" => _}} = Task.await(context.title, 30_000)
+    World.await_runs(launched, "Waiting", ["completed"], 30_000)
+
+    assert brew_log(context) == ["start codex", "end codex"]
+    assert [_] = World.codex_requests(context, "turn/start")
+    assert File.exists?(text_log)
+    launched
+  end
+
+  # Makes Homebrew hold its next upgrade of `name` until `release_to_reader/1`.
+  defp held_install(context, name) do
+    hold = Path.join(context.mc.home, "homebrew/#{name}.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    ExUnit.Callbacks.on_exit(fn -> release(hold) end)
+    hold
+  end
+
+  defp shown_claude(context, client, fun), do: shown(context, client, "claudeAgent", fun)
+
+  # The first entry of `instance` in the lists the MC sends `client` that `fun` accepts.
+  defp shown(context, client, instance, fun) do
+    entry = fn frame ->
+      providers = frame["providers"] || frame["config"]["providers"] || []
+      Enum.find(providers, &(&1["instanceId"] == instance))
+    end
+
+    {frame, ws} =
+      Mc.await(
+        World.client(context, client),
+        &(&1["t"] in ["config", "config.providers"] and entry.(&1) != nil and fun.(entry.(&1)))
+      )
+
+    {entry.(frame), World.put_client(context, client, ws)}
+  end
+
   # A policy for `driver` that supports every release and recommends `version`.
   defp recommending(driver, version),
     do: %{

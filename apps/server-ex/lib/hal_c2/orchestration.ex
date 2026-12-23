@@ -2285,9 +2285,9 @@ defmodule HalC2.Orchestration do
   # runtime never unregisters itself (only `:release` does), so its entry can
   # outlive it until the Registry handles its own DOWN: only a live pid counts,
   # or a dead session would keep its credential from being revoked above.
-  defp session_running?(thread_id) do
-    Enum.any?(@session_registries, fn registry ->
-      Process.whereis(registry) != nil and
+  defp session_running?(thread_id, registries \\ @session_registries) do
+    Enum.any?(registries, fn registry ->
+      registry != nil and Process.whereis(registry) != nil and
         Enum.any?(Registry.lookup(registry, thread_id), fn {pid, _} -> Process.alive?(pid) end)
     end)
   end
@@ -2404,9 +2404,14 @@ defmodule HalC2.Orchestration do
   # starts no turn: the run fails and says why. So does a run the handoff refused.
   # Files a restore is putting back in this checkout (or one overlapping it) would
   # change under the provider's work, so the turn first waits for it, and what it
-  # checks next holds for after the wait (a provider turned off meanwhile).
+  # checks next holds for after the wait (a provider turned off meanwhile). An update
+  # replacing the provider's CLI is waited for the same way, unless the thread's session
+  # already runs and no CLI has to start.
   defp begin_turn_now(thread_id, turn) do
     HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
+
+    unless session_running?(thread_id, [session_registry(runtime(turn.ids.instance))]),
+      do: HalC2.ProviderUpdates.await(turn.ids.driver)
 
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->

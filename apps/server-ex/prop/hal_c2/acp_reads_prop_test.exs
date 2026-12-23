@@ -205,29 +205,31 @@ defmodule HalC2.AcpReadsPropTest do
         do: [
           {3, {:call, __MODULE__, :reload, [state.next]}},
           {1, {:call, __MODULE__, :boot, [state.next]}},
-          {3, {:call, __MODULE__, :periodic, [state.next, boolean()]}},
+          {if(ready?(state), do: 6, else: 1),
+           {:call, __MODULE__, :periodic, [state.next, frequency([{3, false}, {1, true}])]}},
           {3, {:call, __MODULE__, :list, [state.next, starts_read?(state)]}}
         ],
         else: [{3, {:call, __MODULE__, :list, [state.next, false]}}]
 
+    # A periodic check over a ready agent mostly fails: that is what may be held back.
     releases =
-      if state.reads == [],
-        do: [],
-        else: [
-          {5,
-           {:call, __MODULE__, :release,
-            [
-              oneof(Enum.map(state.reads, & &1.n)),
-              frequency([
-                {3, :answers},
-                {3, :raises},
-                {1, :refuses},
-                {1, :signed_out},
-                {1, :dies},
-                {1, :hangs_up}
-              ])
-            ]}}
-        ]
+      for read <- state.reads do
+        failing = if read.current and read.holds and ready?(state), do: 3, else: 1
+
+        {if(failing == 3, do: 6, else: 2),
+         {:call, __MODULE__, :release,
+          [
+            read.n,
+            frequency([
+              {3, :answers},
+              {3, :raises},
+              {failing, :refuses},
+              {failing, :signed_out},
+              {failing, :dies},
+              {failing, :hangs_up}
+            ])
+          ]}}
+      end
 
     other = if state.agent == :a, do: :b, else: :a
 
@@ -299,7 +301,10 @@ defmodule HalC2.AcpReadsPropTest do
   defp holds?(state, read, outcome),
     do:
       read.current and read.holds and outcome in [:refuses, :dies, :hangs_up] and
-        state.shown != nil and state.failure == nil and not state.signed_out
+        ready?(state)
+
+  defp ready?(state),
+    do: state.shown != nil and state.failure == nil and not state.signed_out
 
   # A reload keeps the models shown before it (`kept`), for a check that fails.
   defp start(state, n, kept \\ nil, holds \\ false) do

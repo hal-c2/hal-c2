@@ -14,7 +14,8 @@ defmodule HalC2.ModelRefreshPropTest do
 
   property "model lists are read at least once an interval, and failures sooner" do
     forall {interval, retry, outcomes} <-
-             {integer(2, 100_000), integer(1, 100_000), list(oneof([true, false, :held]))} do
+             {clock(), clock(), list(oneof([true, false, :held]))} do
+      interval = interval + 1
       retry = min(retry, interval)
       state = %{interval: interval, retry: retry, full_at: interval, backoff: retry}
 
@@ -40,4 +41,8 @@ defmodule HalC2.ModelRefreshPropTest do
       ok?
     end
   end
+
+  # Milliseconds or whole seconds: one wide `integer/2` stays near its low end, and an
+  # interval under 30 seconds never meets a held failure's recheck.
+  defp clock, do: let({n, unit} <- {integer(1, 900), elements([1, 1_000])}, do: n * unit)
 end

@@ -473,6 +473,9 @@ defmodule HalC2.TextGeneration do
       "additionalProperties" => false
     }
 
+    # An update may be replacing the CLI this is about to start.
+    HalC2.ProviderUpdates.await(driver(selection))
+
     {label, result} =
       case driver(selection) do
         "claudeAgent" ->

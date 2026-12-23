@@ -488,7 +488,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27992: an older provider list could be published after the update's final state,
   # and open clients stayed on "Updating Claude" until reloaded.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: Open clients see an update's final state
     Given a client is open on Settings while Claude updates
     When the update finishes without changing Claude's version
@@ -684,7 +684,7 @@ Feature: Provider setup, updates and sign-in
     Then mise downloads nothing
     And when the CLI's version check fails the provider shows no version
   # Upstream #33974: an update command that read its input waited until it timed out.
-  @backlog @mc
+  @mc
   Scenario: A provider update that asks for input fails at once
     Given a provider's update command stops to read an answer
     When the user updates the provider
@@ -706,7 +706,7 @@ Feature: Provider setup, updates and sign-in
     Then the MC re-probes that provider instead of reusing the failed sign-in snapshot
 
   # Upstream #31186: provider turns and text generation started while a one-click provider update was still installing.
-  @backlog @mc
+  @mc
   Scenario: Provider launches and text generation wait for an in-progress provider update
     Given a one-click update is currently installing for a provider
     When a thread launch or text generation request targets that provider
@@ -783,7 +783,7 @@ Feature: Provider setup, updates and sign-in
     And it reports the install as managed by MacPorts with "sudo port upgrade"
 
   # Upstream #24338: after a provider update finished as failed or unchanged, the stale message stayed on the provider row even after refreshing showed the provider was up to date.
-  @backlog @mc
+  @mc
   Scenario: Refreshing providers clears a stale update failure once the provider is current
     Given a provider's previous update ended as failed or unchanged
     And the provider is then updated outside HAL-C2 to the latest version

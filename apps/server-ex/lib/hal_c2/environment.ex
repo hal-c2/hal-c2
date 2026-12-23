@@ -291,6 +291,7 @@ defmodule HalC2.Environment do
   defp probe(ids, models?) do
     # A CLI that was passed over may have been mended since.
     HalC2.ProviderCli.forget()
+    HalC2.ProviderUpdates.reread_versions(ids)
 
     # A plugin reads what its proxy serves (`HalC2.Plugins.Host.provider_routes/3`).
     if models?, do: HalC2.Plugins.provider_models(ids)
@@ -311,6 +312,7 @@ defmodule HalC2.Environment do
     # A sign-in a client has open lists the agent's methods anew.
     Enum.each(agents, &HalC2.ProviderAuth.refresh/1)
 
+    HalC2.ProviderUpdates.retire_ended(ids)
     HalC2.Settings.notify_providers()
   end
 
