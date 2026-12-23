@@ -114,6 +114,28 @@ defmodule HalC2.Acp.OpenCodeTest do
     assert length(FakeHttp.requests(log)) == 2
   end
 
+  # A full page may start after the turn's own message, at one that was steered in.
+  test "a full page does not say which message a session's first turn started with" do
+    {server, log} = server(%{"/session/ses_a/message" => newest(@source)})
+
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 3}) == nil
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 100}) == "msg_1"
+    assert length(FakeHttp.requests(log)) == 2
+
+    long =
+      for n <- 1..150,
+          do: %{
+            "info" => %{
+              "id" => "msg_#{n}",
+              "role" => if(rem(n, 2) == 1, do: "user", else: "assistant")
+            }
+          }
+
+    {server, _} = server(%{"/session/ses_a/message" => newest(long)})
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 10}) == nil
+    assert OpenCode.turn_message(server, "ses_a", nil) == "msg_1"
+  end
+
   test "a read of the session that hangs is given up after its timeout" do
     {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(silent)

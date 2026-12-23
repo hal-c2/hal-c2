@@ -120,13 +120,19 @@ defmodule HalC2.Acp.OpenCode do
   The first user message after `leaf` (the newest message before the turn began, nil
   when the session was empty): the turn's own message, whatever was steered in after it.
   It is looked for in the newest 100 messages, then in the whole session; given `:recent`,
-  only in that many of the newest. A read gets `:timeout` ms.
+  only in that many of the newest. With no `leaf`, as many messages as were asked for may
+  start after the turn's own, at one steered in, so they do not say. A read gets
+  `:timeout` ms.
   """
   @spec turn_message(server, String.t(), String.t() | nil, map) :: String.t() | nil
   def turn_message(server, session, leaf, opts \\ %{}) do
     server = Map.merge(server, Map.take(opts, [:timeout]))
     limit = opts[:recent] || 100
-    recent = with {:ok, list} <- messages(server, session, limit), do: after_leaf(list, leaf)
+
+    recent =
+      with {:ok, list} <- messages(server, session, limit) do
+        if leaf == nil and length(list) >= limit, do: :missing, else: after_leaf(list, leaf)
+      end
 
     found =
       case recent do
