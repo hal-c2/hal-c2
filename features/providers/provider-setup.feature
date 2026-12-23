@@ -698,7 +698,7 @@ Feature: Provider setup, updates and sign-in
     When the client that asked for it disconnects before it finishes
     Then the update ends as failed with "Update stopped before it finished."
   # Upstream #34485: applying provider settings returned a cached failed sign-in snapshot when the provider's own fields were unchanged.
-  @backlog @mc
+  @mc
   Scenario: Applying settings rechecks a provider whose previous sign-in failed
     Given a provider's last probe reported a sign-in failure
     And the user signs in externally without changing the provider's saved settings
@@ -713,7 +713,7 @@ Feature: Provider setup, updates and sign-in
     Then it waits for the update to finish before starting the provider process
 
   # Upstream #27706: a provider CLI installed in the read-only Nix store offered an update that could never modify it.
-  @backlog @mc
+  @mc
   Scenario: A provider installed in the Nix store does not offer an in-app update
     Given a provider CLI binary resides in the read-only Nix store
     When HAL-C2 checks for updates to that provider
@@ -775,7 +775,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #36229: agent CLIs installed via MacPorts under /opt/local were treated as
   # self-updating or npm-updatable instead of manual package-manager installs.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: MacPorts-owned agent CLIs are marked manual-only instead of auto-updating
     Given an agent CLI binary is owned by MacPorts under "/opt/local"
     When the MC checks how to update that provider

@@ -91,4 +91,52 @@ defmodule HalC2.ModelRefreshTest do
     assert Process.alive?(pid)
     assert pid == Process.whereis(ModelRefresh)
   end
+
+  @tag :capture_log
+  test "settings applied check the signed-out providers, once more if applied meanwhile" do
+    test = self()
+
+    check = fn ->
+      send(test, {:checking, self()})
+      assert_receive :end_check, 5_000
+    end
+
+    pid =
+      start_supervised!({ModelRefresh, interval: 900_000, retry: 60_000, sign_ins: check})
+
+    apply_settings = fn ->
+      send(pid, {:hal_c2_settings, node(), %{}})
+      :sys.get_state(pid)
+    end
+
+    apply_settings.()
+    assert_receive {:checking, first}, 5_000
+    for _ <- 1..3, do: apply_settings.()
+    refute_received {:checking, _}
+
+    # The one that ran may have read a login from before: one more follows, also a crash.
+    Process.exit(first, :kill)
+    assert_receive {:checking, second}, 5_000
+    send(second, :end_check)
+
+    apply_settings.()
+    assert_receive {:checking, _}, 5_000
+  end
+
+  test "a process from before settings were watched runs on after an upgrade" do
+    old = %{interval: 900, retry: 1, full_at: 900, backoff: 60, tasks: self(), task: nil}
+
+    assert {:ok, %{held: [], sign_ins: %{task: nil}} = state} =
+             ModelRefresh.code_change("0", old, nil)
+
+    assert_received :watch_settings
+    assert {:ok, ^state} = ModelRefresh.code_change("0", state, nil)
+    refute_received :watch_settings
+
+    # The read it had running answers in the old shape: it is let go and asked again.
+    assert {:ok, %{task: nil}} =
+             ModelRefresh.code_change("0", %{old | task: {make_ref(), :full}}, nil)
+
+    assert_receive :tick, 5_000
+  end
 end

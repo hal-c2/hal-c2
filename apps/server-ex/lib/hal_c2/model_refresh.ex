@@ -18,6 +18,12 @@ defmodule HalC2.ModelRefresh do
   (`:recheck`). That check's failure is shown. A signed-out answer is never held back,
   and neither is anything a refresh by hand or the boot check finds.
 
+  Applying settings, whichever they are, checks each enabled provider that is shown
+  signed out again, as a refresh of it by hand does: nothing watches a CLI's own login,
+  so the user may have signed in outside HAL-C2. One such check runs at a time, and
+  settings applied meanwhile are followed by one more. Its receipt is the telemetry event
+  `[:hal_c2, :model_refresh, :sign_ins]` with `%{again: boolean}`, whether one follows.
+
   The reads run in an unlinked task, so this process stays free for an upgrade to
   suspend, and a read that crashes is retried rather than taking it down. Each
   tick's receipt is the telemetry event `[:hal_c2, :model_refresh, :read]`, with
@@ -36,8 +42,8 @@ defmodule HalC2.ModelRefresh do
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   # Options (for tests): `:interval` and `:retry` in place of the app env's
-  # `:model_refresh_ms` and `:model_refresh_retry_ms`, and `:read`, the function
-  # each tick's reads run (`run/2`).
+  # `:model_refresh_ms` and `:model_refresh_retry_ms`, `:read`, the function each
+  # tick's reads run (`run/2`), and `:sign_ins`, the one applied settings run.
   @impl true
   def init(opts) do
     case Keyword.get_lazy(opts, :interval, fn ->
@@ -58,7 +64,11 @@ defmodule HalC2.ModelRefresh do
         # Linked, so its reads end with this process.
         {:ok, tasks} = Task.Supervisor.start_link()
         read = Keyword.get(opts, :read, &run/2)
-        {:ok, Map.merge(state, %{task: nil, tasks: tasks, read: read, held: []})}
+        :ok = HalC2.Settings.watch(self())
+        sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_signed_out/0), task: nil}
+
+        {:ok,
+         Map.merge(state, %{task: nil, tasks: tasks, read: read, held: [], sign_ins: sign_ins})}
 
       _off ->
         :ignore
@@ -92,7 +102,59 @@ defmodule HalC2.ModelRefresh do
     done(state, action, %{acp: [], failing: true, held: []})
   end
 
+  # `sign_ins.task` is the check that runs, and whether settings were applied since.
+  def handle_info({:hal_c2_settings, _mc, _settings}, %{sign_ins: sign_ins} = state) do
+    case sign_ins.task do
+      nil -> {:noreply, check_sign_ins(state)}
+      {ref, _again} -> {:noreply, put_in(state.sign_ins.task, {ref, true})}
+    end
+  end
+
+  def handle_info({ref, _done}, %{sign_ins: %{task: {ref, again}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, sign_ins_checked(state, again)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, %{sign_ins: %{task: {ref, again}}} = state) do
+    Logger.warning("checking signed-out providers failed: #{inspect(reason)}")
+    {:noreply, sign_ins_checked(state, again)}
+  end
+
+  # Settings may be suspended for the same upgrade, so it is asked only now.
+  def handle_info(:watch_settings, state) do
+    :ok = HalC2.Settings.watch(self())
+    {:noreply, state}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # A process from before failures were held back and settings watched. A read it has
+  # running answers in the old shape, so it is let go and the next tick reads again.
+  @impl true
+  def code_change(_old, state, _extra) when is_map_key(state, :sign_ins), do: {:ok, state}
+
+  def code_change(_old, state, _extra) do
+    send(self(), :watch_settings)
+    if state.task, do: Process.send_after(self(), :tick, state.retry)
+    sign_ins = %{check: &check_signed_out/0, task: nil}
+    {:ok, Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})}
+  end
+
+  defp check_sign_ins(%{sign_ins: %{check: check}} = state) do
+    task = Task.Supervisor.async_nolink(state.tasks, check)
+    put_in(state.sign_ins.task, {task.ref, false})
+  end
+
+  defp sign_ins_checked(state, again) do
+    :telemetry.execute([:hal_c2, :model_refresh, :sign_ins], %{}, %{again: again})
+    if again, do: check_sign_ins(state), else: put_in(state.sign_ins.task, nil)
+  end
+
+  defp check_signed_out do
+    for %{"enabled" => true, "auth" => %{"status" => "unauthenticated"}, "instanceId" => id} <-
+          HalC2.Environment.providers(),
+        do: HalC2.Environment.refresh_providers(%{"instanceId" => id})
+  end
 
   defp done(state, action, read) do
     outcome = if read.held != [], do: :held, else: read.failing

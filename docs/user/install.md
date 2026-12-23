@@ -186,8 +186,9 @@ When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** appears only when HAL-C2 can tell which
 installer owns the CLI (its own update command, Homebrew, or a global npm, pnpm,
 bun, or Vite+ install) and runs that installer. Otherwise update the CLI the same
-way you installed it. Homebrew installs compare against the version Homebrew
-offers, which can trail the npm release by a few hours.
+way you installed it: a CLI from Nix through Nix, and one from MacPorts with the
+`sudo port upgrade` command HAL-C2 shows. Homebrew installs compare against the
+version Homebrew offers, which can trail the npm release by a few hours.
 
 Add another provider instance for a separate account or configuration. Each
 instance can have its own environment variables, such as API keys or a custom

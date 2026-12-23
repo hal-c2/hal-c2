@@ -89,7 +89,7 @@ defmodule HalC2.ProviderUpdates do
     # A command the user runs by hand (WinGet) is shown, but never run for them.
     shown =
       (update && shown_command(driver, path, instance, update, checks?)) ||
-        manual_command(driver, path)
+        manual_command(driver, path) || macports_command(path)
 
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
@@ -272,6 +272,74 @@ defmodule HalC2.ProviderUpdates do
   end
 
   defp manual_command(_driver, _path), do: nil
+
+  # MacPorts upgrades what it installed, as root: the user runs that.
+  defp macports_command(nil), do: nil
+
+  defp macports_command(path) do
+    with name when is_binary(name) <- macport(path),
+         do: ["sudo", "port", "upgrade", name],
+         else: (_ -> nil)
+  end
+
+  # Whether no updater here can replace the CLI: the Nix store is read-only, and a
+  # MacPorts prefix is root's (until MacPorts said whose the file is, it counts as its).
+  defp by_hand?(path),
+    do:
+      nix_store?(path) or nix_store?(HalC2.Paths.canonical(path) || path) or macport(path) != nil
+
+  defp nix_store?(path),
+    do: String.starts_with?(path, Application.get_env(:hal_c2, :nix_store, "/nix/store/"))
+
+  # The MacPorts port that installed the CLI, as `port` last said: its name, `:unknown`
+  # when MacPorts has not said or could not, or nil when none did (npm's global packages
+  # live under the same prefix). Asked in the background, at most hourly.
+  defp macport(path) do
+    beside = Path.join(Path.dirname(path), "port")
+    port = if File.regular?(beside), do: beside, else: System.find_executable("port")
+    prefix = port && HalC2.Paths.canonical(port |> Path.dirname() |> Path.dirname())
+    real = HalC2.Paths.canonical(path)
+
+    if prefix && real && String.starts_with?(real, prefix <> "/") do
+      {owner, read_at} = :persistent_term.get({__MODULE__, :macport, real}, {:unknown, nil})
+
+      if read_at == nil or System.monotonic_time(:millisecond) - read_at > @ttl,
+        do: refresh_macport(port, real, owner)
+
+      owner
+    end
+  end
+
+  defp refresh_macport(port, real, before) do
+    key = {__MODULE__, :macport, real}
+
+    if :persistent_term.get({key, :reading}, false) == false do
+      HalC2.PersistentTerm.put({key, :reading}, true)
+
+      Task.start(fn ->
+        try do
+          owner = read_macport(port, real)
+          HalC2.PersistentTerm.put(key, {owner, System.monotonic_time(:millisecond)})
+          if owner != before, do: HalC2.Settings.notify_providers()
+        after
+          HalC2.PersistentTerm.put({key, :reading}, false)
+        end
+      end)
+    end
+  end
+
+  defp read_macport(port, real) do
+    case HalC2.Command.run(port, ["provides", real], timeout: 30_000) do
+      {:ok, %{stdout: out}} ->
+        case Regex.run(~r/ is provided by: ([\w.+-]+)\s*$/m, out) do
+          [_, name] -> name
+          nil -> if String.contains?(out, " is not provided by "), do: nil, else: :unknown
+        end
+
+      {:error, _} ->
+        :unknown
+    end
+  end
 
   defp chocolatey?(path),
     do: path |> String.replace("\\", "/") |> String.downcase() |> String.contains?("/chocolatey/")
@@ -912,7 +980,7 @@ defmodule HalC2.ProviderUpdates do
     real = real_path(path)
 
     cond do
-      not File.exists?(real) ->
+      not File.exists?(real) or by_hand?(path) ->
         nil
 
       String.contains?(real, "/Caskroom/") ->
@@ -948,6 +1016,10 @@ defmodule HalC2.ProviderUpdates do
       # configured under (`mise_named/3` finds it).
       @mise_tools[driver] != nil and mise?(path, real) ->
         ["mise", "upgrade", @mise_tools[driver]]
+
+      # After mise and Volta, whose own program may live there while what it installs does not.
+      by_hand?(path) ->
+        nil
 
       # A global package manager that put the package where it lives owns it.
       package != nil and String.contains?(real, "/.vite-plus/") ->

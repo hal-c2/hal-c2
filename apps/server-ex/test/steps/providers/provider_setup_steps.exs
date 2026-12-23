@@ -2273,6 +2273,174 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     launched
   end
 
+  # --- installs no updater here can replace -----------------------------------------------
+
+  # Laid out as npm would, with an npm beside it: only the store says it cannot be updated.
+  step "a provider CLI binary resides in the read-only Nix store", context do
+    World.put_app_env(:nix_store, Path.join(context.mc.home, "nix/store/"))
+    package = "nix/store/abc-codex-0.1.0/lib/node_modules/@openai/codex/bin"
+    context = codex_at(context, "#{package}/codex.js", "nix-profile/bin/codex")
+    npm = Path.join(context.mc.home, "nix/store/abc-codex-0.1.0/bin/npm")
+    log = Path.join(context.mc.home, "updater.log")
+    fake_npm(npm, log, Path.join(context.mc.home, package))
+    Map.put(context, :updater_log, log)
+  end
+
+  step "HAL-C2 checks for updates to that provider", context do
+    HalC2.Steps.Settings.Updates.check(context)
+  end
+
+  step "it does not offer an in-app update action that would fail on the read-only store",
+       context do
+    assert %{"status" => "behind_latest", "canUpdate" => false, "updateCommand" => nil} =
+             HalC2.Steps.Settings.Updates.advisory(context, "Codex")
+
+    no_update_runs(context, ["codex"])
+  end
+
+  # Codex as npm lays it out and Claude where its own updater would run, both under the
+  # prefix of a `port` that says they are its own.
+  step "an agent CLI binary is owned by MacPorts under {string}", %{args: [prefix]} = context do
+    prefix = String.trim_leading(prefix, "/")
+    package = "#{prefix}/lib/node_modules/@openai/codex/bin"
+    context = codex_at(context, "#{package}/codex.js", "#{prefix}/bin/codex")
+    in_home = &Path.join(context.mc.home, &1)
+    log = in_home.("updater.log")
+    fake_npm(in_home.("#{prefix}/bin/npm"), log, in_home.(package))
+
+    claude = in_home.("#{prefix}/share/claude/claude")
+    File.mkdir_p!(Path.dirname(claude))
+
+    File.write!(claude, """
+    #!/bin/sh
+    if [ "$1" = update ]; then echo "claude update" >> #{sh(log)}; fi
+    echo "0.1.0 (Claude Code)"
+    """)
+
+    File.ln_s!(claude, in_home.("#{prefix}/bin/claude"))
+    World.put_app_env(:claude_command, [in_home.("#{prefix}/bin/claude")])
+
+    port = in_home.("#{prefix}/bin/port")
+
+    File.write!(port, """
+    #!/bin/sh
+    [ "$1" = provides ] || exit 1
+    echo "$2 is provided by: $(basename "$2" .js)-cli"
+    """)
+
+    for path <- [claude, port], do: File.chmod!(path, 0o755)
+    Map.put(context, :updater_log, log)
+  end
+
+  # MacPorts is asked beside the check, and clients hear once it answered.
+  step "the MC checks how to update that provider", context do
+    :ok = HalC2.Settings.watch(self())
+
+    {_, context} = World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+    ports_named(context)
+  end
+
+  step "it does not run npm or the CLI's built-in updater", context do
+    no_update_runs(context, ["codex", "claudeAgent"])
+  end
+
+  step "it reports the install as managed by MacPorts with {string}",
+       %{args: [command]} = context do
+    {providers, context} = opened_providers(context, "opened after")
+
+    for {driver, port} <- [{"codex", "codex-cli"}, {"claudeAgent", "claude-cli"}] do
+      advisory = Enum.find(providers, &(&1["instanceId"] == driver))["versionAdvisory"]
+      assert advisory["canUpdate"] == false
+      assert advisory["updateCommand"] == "#{command} #{port}"
+    end
+
+    context
+  end
+
+  defp ports_named(context) do
+    named? = &(Acp.provider(&1)["versionAdvisory"]["updateCommand"] != nil)
+
+    if Enum.all?(["codex", "claudeAgent"], named?) do
+      context
+    else
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      ports_named(context)
+    end
+  end
+
+  # Asked to update them all the same, the MC refuses and starts no updater.
+  defp no_update_runs(context, drivers) do
+    context =
+      for driver <- drivers, reduce: context do
+        context ->
+          update = %{"provider" => driver}
+
+          {reply, context} =
+            World.call_keeping(context, "server.updateProvider", update, "default", 60_000)
+
+          assert {:error, _, _} = reply
+          context
+      end
+
+    refute File.exists?(context.updater_log)
+    context
+  end
+
+  # --- a sign-in the MC did not see -------------------------------------------------------
+
+  step "a provider's last probe reported a sign-in failure", context do
+    ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")
+    Acp.control(ctx, "acme", %{"auth" => "file", "methods" => @login})
+    Acp.add_registry_instance(@checked, "acme")
+    HalC2.Acp.load()
+    assert %{"auth" => %{"status" => "unauthenticated"}} = Acp.provider(@checked)
+
+    ExUnit.Callbacks.start_supervised!(
+      {HalC2.ModelRefresh, interval: :timer.minutes(15), retry: :timer.minutes(1)}
+    )
+
+    ctx
+  end
+
+  step "the user signs in externally without changing the provider's saved settings", context do
+    File.write!(Path.join(Acp.dir(context), "acme.auth"), "signed in")
+    # Nothing told the MC.
+    assert %{"auth" => %{"status" => "unauthenticated"}} = Acp.provider(@checked)
+    context
+  end
+
+  step "settings are applied", context do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :sign_ins],
+      fn _event, _measurements, %{again: again}, _ -> send(test, {:sign_ins, again}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    asked = length(Acp.requests(context, "acme", "session/new"))
+    saved = HalC2.Settings.settings()["providerInstances"]
+    Acp.put_settings(&Map.put(&1, "enableProviderUpdateChecks", false))
+    assert HalC2.Settings.settings()["providerInstances"] == saved
+    assert_receive {:sign_ins, false}, 30_000
+    Map.put(context, :asked, asked)
+  end
+
+  step "the MC re-probes that provider instead of reusing the failed sign-in snapshot",
+       context do
+    assert length(Acp.requests(context, "acme", "session/new")) > context.asked
+    {providers, context} = opened_providers(context, "opened after")
+
+    assert %{"status" => "ready", "models" => [_ | _]} =
+             entry = Enum.find(providers, &(&1["instanceId"] == @checked))
+
+    refute entry["auth"]["status"] == "unauthenticated"
+    context
+  end
+
   # Makes Homebrew hold its next upgrade of `name` until `release_to_reader/1`.
   defp held_install(context, name) do
     hold = Path.join(context.mc.home, "homebrew/#{name}.hold")
