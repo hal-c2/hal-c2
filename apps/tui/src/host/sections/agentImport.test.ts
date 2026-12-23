@@ -318,4 +318,35 @@ describe("agent session import page", () => {
     expect(page.text()).not.toContain("Import 1 project");
     expect(page.text()).not.toContain("[x]");
   });
+
+  test("a session that may not add projects imports only into the ones there are", async () => {
+    const page = setup(
+      { "agentSessions.scan": scanOf(project("/new"), project("/old", { projectId: "p1" })) },
+      { scopes: ["orchestration:read", "orchestration:operate"] },
+    );
+    await page.open();
+    expect(page.text()).toContain("adding one needs terminal:operate on desk");
+    await page.run("Select all");
+    expect(page.text()).toContain("[x] old");
+    expect(page.text()).toContain("Import 1 project");
+    expect(page.text()).not.toContain("] new");
+  });
+
+  test("says when the scan stopped at its limit", async () => {
+    const page = setup({
+      "agentSessions.scan": () => ({ candidates: [project("/app")], truncated: true }),
+    });
+    await page.open();
+    expect(page.text()).toContain("Scan limit reached.");
+  });
+
+  test("says a machine is offline without asking it", async () => {
+    const page = setup(
+      { "agentSessions.scan": two },
+      { machines: [{ ...machine("a", "desk", true), online: false }] },
+    );
+    await page.open();
+    expect(page.text()).toContain("desk is offline.");
+    expect(page.count("agentSessions.scan")).toBe(0);
+  });
 });

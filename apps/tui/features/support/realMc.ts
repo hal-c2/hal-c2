@@ -88,15 +88,13 @@ export async function startRealMc(
   const waiting: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
   const announced = new Promise<string | null>((resolve) => {
     void (async () => {
-      let text = "";
       let pending = "";
       for await (const part of proc.stdout.pipeThrough(new TextDecoderStream())) {
-        text += part;
-        const token = /\/ws\?(?:[^\s&]*&)*token=([^\s&]+)/.exec(text)?.[1];
-        if (token) resolve(token);
         const lines = (pending + part).split("\n");
         pending = lines.pop() ?? "";
         for (const line of lines) {
+          const token = /\/ws\?(?:[^\s&]*&)*token=([^\s&]+)/.exec(line)?.[1];
+          if (token) resolve(token);
           const answer = /^@@eval (\S*)$/.exec(line)?.[1];
           if (answer !== undefined) {
             waiting.shift()?.resolve(JSON.parse(Buffer.from(answer, "base64").toString("utf8")));
