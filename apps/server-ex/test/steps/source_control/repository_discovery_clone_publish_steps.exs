@@ -10,6 +10,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   alias HalC2.Test.CloneGate
   alias HalC2.Test.FakeHttp
   alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.Host
   alias HalC2.Test.Mc.World
   alias HalC2.SourceControl
   alias HalC2.SourceControl.Forgejo
@@ -885,6 +886,266 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
           do: Map.put(rule, "cmd", tool)
 
     context |> World.fake_cli(Map.keys(@tools)) |> World.cli_rules(rules)
+  end
+
+  # --- which host a checkout is on ----------------------------------------------------
+
+  step ~r/^the checkout's remotes are (?<remotes>.+)$/, %{args: [remotes]} = context do
+    found =
+      Regex.scan(~r/"([^"]+)" on (GitLab|GitHub|an unknown server|another unknown)/, remotes)
+
+    assert length(found) == 2, "cannot read the remotes #{inspect(remotes)}"
+
+    remotes =
+      for [_, name, on] <- found, into: %{} do
+        {name,
+         case on do
+           "GitLab" -> "https://gitlab.com"
+           "GitHub" -> "https://github.com"
+           "an unknown server" -> "https://git.one.example"
+           "another unknown" -> "https://git.two.example"
+         end}
+      end
+
+    context
+    |> host_checkout(for {name, base} <- remotes, do: {name, base <> "/acme/shop.git"})
+    |> Map.put(:remote_hosts, remotes)
+  end
+
+  step ~r/^the host is the one of "(?<remote>[^"]+)"(?:, the first)?$/,
+       %{args: [remote]} = context do
+    assert context.host["baseUrl"] == Map.fetch!(context.remote_hosts, remote)
+    context
+  end
+
+  # Cloned from this machine and then pointed at the address: git keeps the filter of the
+  # clone, which is what it lists beside the remote.
+  step "the checkout is a partial clone of {string} made with a blob filter",
+       %{args: [url]} = context do
+    source = World.git_repo(context, "partial-source")
+    World.git!(source, ~w(config uploadpack.allowFilter true))
+    root = Path.join(Mc.tmp_dir(context.mc, "partial"), "shop")
+    World.git!(source, ["clone", "-q", "--filter=blob:none", "file://#{source}", root])
+    World.git!(root, ["remote", "set-url", "origin", url])
+    assert World.git!(root, ~w(remote -v)) =~ " (fetch) [blob:none]"
+
+    context
+    |> World.create_project("shop", %{"workspaceRoot" => root})
+    |> host_tools()
+    |> Map.put(:cwd, root)
+  end
+
+  step "the checkout's only remote is {string}", %{args: [remote]} = context do
+    host_checkout(context, [{"origin", remote}])
+  end
+
+  step "the checkout's remote is on {string}, which is not a well-known host",
+       %{args: [server]} = context do
+    # A server on a port of this machine is reached without TLS.
+    scheme = if server =~ "localhost", do: "http", else: "https"
+
+    context
+    |> host_checkout([{"origin", "#{scheme}://#{server}/acme/shop.git"}])
+    |> Map.put(:server, server)
+  end
+
+  step "the GitLab CLI has a login for it", context do
+    glab_login(context, context.server)
+  end
+
+  step "the GitLab CLI has a login for {string}", %{args: [host]} = context do
+    glab_login(context, host)
+  end
+
+  step "the Forgejo CLI has a login for it", context do
+    context
+    |> fj_storage_file(JSON.encode!(keys_map(%{context.server => fj_host("a-token")})))
+    |> fj_installed([whoami_rule("ada")])
+  end
+
+  # Each tool is signed in, elsewhere.
+  step "no hosting tool has a login for it", context do
+    context
+    |> glab_login("gitlab.elsewhere.example")
+    |> fj_storage_file(JSON.encode!(keys_map(%{"codeberg.org" => fj_host("a-token")})))
+    |> fj_installed([whoami_rule("ada")])
+    |> tea_logins([tea_login("other", "https://git.elsewhere.example", "true")])
+  end
+
+  # gh keeps a host in its `hosts.yml` when the login there expires, and the server refuses it.
+  step ~r/^the GitHub CLI lists "(?<host>[^"]+)" with (?<account>a working login|an expired login)$/,
+       %{args: [host, account]} = context do
+    working? = account == "a working login"
+    context = World.gh_sign_in_enterprise(context, host)
+    login = %{"active" => true, "login" => "monalisa", "host" => host}
+
+    status = %{
+      "cmd" => "gh",
+      "args" => ["auth status"],
+      "stdout" => %{
+        "hosts" => %{
+          host => [Map.put(login, "state", if(working?, do: "success", else: "error"))]
+        }
+      }
+    }
+
+    answers =
+      if working?,
+        do: [
+          %{
+            "args" => ["api user", "--hostname #{host}"],
+            "stdout" => %{"id" => 7, "login" => "monalisa"}
+          },
+          %{
+            "args" => ["api graphql", "--hostname #{host}"],
+            "repository" => "acme/shop",
+            "pulls" => [Shared.gh_pr("acme/shop", 7)]
+          }
+        ],
+        else: [
+          %{
+            "args" => ["api", "--hostname #{host}"],
+            "stderr" => "gh: Bad credentials (HTTP 401)\n",
+            "exit" => 1
+          }
+        ]
+
+    context |> World.cli_rules([status | answers]) |> Map.put(:signed_in?, working?)
+  end
+
+  step "the user asks which host the checkout is on", context do
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    assert %{"kind" => _, "name" => _, "baseUrl" => _} = host = status["sourceControlProvider"]
+    Map.merge(context, %{status: status, host: host})
+  end
+
+  step ~r/^the host is reported as "(?<name>[^"]+)"$/, %{args: [name]} = context do
+    kind =
+      case name do
+        "GitHub" <> _ -> "github"
+        "GitLab" <> _ -> "gitlab"
+        "Bitbucket" <> _ -> "bitbucket"
+        "Azure DevOps" -> "azure-devops"
+        "Forgejo" -> "forgejo"
+        _ -> "unknown"
+      end
+
+    assert %{"name" => ^name, "kind" => ^kind} = context.host
+    context
+  end
+
+  step "the host is reported as Forgejo", context do
+    assert %{"name" => "Forgejo", "kind" => "forgejo"} = context.host
+    context
+  end
+
+  # A server nothing here knows is called by its own name.
+  step "the host is reported as unknown", context do
+    assert %{"kind" => "unknown", "name" => name} = context.host
+    assert name == context.server
+    context
+  end
+
+  step "the host is reported as GitHub for {string}", %{args: [repository]} = context do
+    assert context.host == %{
+             "kind" => "github",
+             "name" => "GitHub",
+             "baseUrl" => "https://github.com"
+           }
+
+    {{:ok, result}, context} =
+      context
+      |> World.cli_rules([
+        %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
+        %{
+          "args" => ["api graphql"],
+          "repository" => repository,
+          "pulls" => [Shared.gh_pr(repository, 7)]
+        }
+      ])
+      |> list_open()
+
+    assert listed(result) == [{"github.com", repository, 7}]
+    context
+  end
+
+  step "{string} is listed among the checkout's remotes", %{args: [remote]} = context do
+    assert context.status["hasPrimaryRemote"]
+
+    {%{"refs" => refs}, context} =
+      World.call!(context, "vcs.listRefs", %{
+        "cwd" => context.cwd,
+        "includeMatchingRemoteRefs" => true
+      })
+
+    assert remote in for(%{"remoteName" => name} <- refs, do: name), inspect(refs)
+    context
+  end
+
+  # Every request is that server's, the one an expired login has refused too.
+  step ~r/^the checkout's pull requests are listed from "(?<host>[^"]+)", not github.com$/,
+       %{args: [host]} = context do
+    {reply, context} = list_open(context)
+
+    if context.signed_in? do
+      assert {:ok, result} = reply
+      assert listed(result) == [{host, "acme/shop", 7}]
+    else
+      assert {:error, _, %{"provider" => "github", "reason" => "cli-unauthenticated"}} = reply
+    end
+
+    asked = for call <- World.cli_calls(context, ~r"^api "), do: Enum.join(call["args"], " ")
+    assert asked != []
+    for args <- asked, do: assert(args =~ "--hostname #{host}")
+    context
+  end
+
+  defp list_open(context) do
+    HalC2.PullRequests.invalidate(%{})
+    World.call(context, "pullRequests.list", %{"state" => "open"})
+  end
+
+  defp listed(result),
+    do: for(pr <- result["entries"], do: {pr["host"], pr["repository"], pr["number"]})
+
+  # The project "shop" with `remotes` (`[{name, url}]`), added last first: the order git
+  # lists them in is by name, not by age.
+  defp host_checkout(context, remotes) do
+    context = World.create_project(context, "shop")
+    root = World.project(context, "shop").root
+    for {name, url} <- Enum.reverse(remotes), do: World.git!(root, ["remote", "add", name, url])
+    context |> host_tools() |> Map.put(:cwd, root)
+  end
+
+  # Every hosting tool is the scenario's, signed in nowhere until a step says otherwise,
+  # and so are gh's hosts and the SSH configuration: this machine's own are never read.
+  defp host_tools(context) do
+    Host.home(context)
+
+    context
+    |> World.gh_config()
+    |> World.fake_cli(["gh", "glab", "ssh"])
+    |> World.cli_rules([
+      %{"cmd" => "ssh", "args" => [], "stderr" => "no such host\n", "exit" => 255},
+      %{"cmd" => "glab", "args" => [], "stderr" => "not logged in\n", "exit" => 1}
+    ])
+    |> no_fj()
+    |> tea_logins([])
+  end
+
+  # glab exits 1 when any server it knows is signed out, and lists the others.
+  defp glab_login(context, host) do
+    World.cli_rules(context, %{
+      "cmd" => "glab",
+      "args" => ["auth status"],
+      "exit" => 1,
+      "stderr" => """
+      gitlab.com
+        x gitlab.com: API call failed: 401 Unauthorized
+      #{host}
+        ✓ Logged in to #{host} as octocat (/home/u/.config/glab-cli/config.yml)
+      """
+    })
   end
 
   # --- tokens and trust --------------------------------------------------------------

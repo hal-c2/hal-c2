@@ -260,7 +260,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the user is told "No matching Forgejo login. Use `fj auth login`, `fj auth add-token`, or `tea login add` for this server; choose a default when multiple tea accounts match."
 
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (selectRemote)
-  @mc @backlog
+  @mc
   Scenario Outline: The host of a checkout is read from the most telling remote
     Given the checkout's remotes are <remotes>
     When the user asks which host the checkout is on
@@ -274,7 +274,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #16316: git lists a partial clone's remotes with a filter such as "[blob:none]", and
   # those lines were not read.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A partial clone's remotes are read like any other
     Given the checkout is a partial clone of "https://github.com/acme/shop.git" made with a blob filter
     When the user asks which host the checkout is on
@@ -297,7 +297,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | user@evil.com.ghe.com/o/n |
 
   # Legacy: packages/shared/src/sourceControl.ts (detectSourceControlProviderFromRemoteUrl, isSshRemoteUrl)
-  @mc @backlog
+  @mc
   Scenario Outline: A remote is told apart by its host name, however the address is written
     Given the checkout's only remote is "<remote>"
     When the user asks which host the checkout is on
@@ -319,7 +319,6 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
     # Upstream #29457: git reads "host:path" with no user as an SSH remote, taking the user from the
     # SSH config, but no host was found in it, so its pull requests never listed.
-    @backlog
     Examples:
       | remote                           | host               |
       | github.com:acme/app.git          | GitHub             |
@@ -342,7 +341,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #15395: a self-hosted GitLab without "gitlab" in its name stayed unknown, so linking a bare merge request number asked for a full URL.
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (refineUnknownRemote), gitLabAuthStatus.ts
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A self-hosted server is recognised only when the user is signed in to it
     Given the checkout's remote is on "<server>", which is not a well-known host
     And <login>
@@ -355,7 +354,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | git.example.com  | the Forgejo CLI has a login for it         | Forgejo               |
       | git.example.com  | no hosting tool has a login for it         | unknown               |
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A GitHub Enterprise server the GitHub CLI knows is recognised
     Given the checkout's remote is on "ghe.example.com", which is not a well-known host
     And the GitHub CLI lists "ghe.example.com" with <account>
@@ -369,7 +368,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | an expired login   |
 
   # Legacy: apps/server/src/sourceControl/GitLabSourceControlProvider.test.ts (mixed-case provider hosts), gitLabAuthStatus.ts (ports, single-label names)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario Outline: A self-hosted GitLab is recognised however its name is written
     Given the checkout's remote is on "<remote host>", which is not a well-known host
     And the GitLab CLI has a login for "<login host>"

@@ -1016,4 +1016,28 @@ defmodule HalC2.GitTest do
     assert HalC2.Git.remote_url(dir, "origin") == "https://github.com/acme/shop.git"
     assert HalC2.Git.remote_url(dir, "upstream") == nil
   end
+
+  # What `git remote -v` prints after the address of a partial clone, or in its place for a
+  # rewritten one, is no part of it (upstream #16316).
+  test "every remote is listed with the address it is configured with", %{tmp_dir: dir} do
+    git = fn args -> {_, 0} = System.cmd("git", args, cd: dir) end
+    git.(~w(init -q))
+    assert HalC2.Git.remote_urls(dir) == []
+
+    git.(~w(remote add origin https://github.com/acme/shop.git))
+    git.(~w(remote set-url --add origin https://mirror.example/shop.git))
+    git.(~w(config remote.origin.partialclonefilter blob:none))
+    git.(~w(remote add a.b gh:acme/shop))
+    git.(~w(config url.https://github.com/.insteadOf gh:))
+    git.(~w(config remote.zed.prune true))
+    git.(~w(config remote.pushDefault origin))
+
+    assert HalC2.Git.remote_urls(dir) == [
+             {"a.b", "gh:acme/shop"},
+             {"origin", "https://github.com/acme/shop.git"},
+             {"zed", nil}
+           ]
+
+    assert Enum.map(HalC2.Git.remote_urls(dir), &elem(&1, 0)) == HalC2.Git.remotes(dir)
+  end
 end

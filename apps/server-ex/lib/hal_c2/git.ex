@@ -885,6 +885,30 @@ defmodule HalC2.Git do
   end
 
   @doc """
+  The repository's remotes with the URL each is fetched from (`remote_url/2`; nil when it
+  has none), `[{name, url}]` in the order git lists them, or [] when git fails. Read from
+  the configuration, as `git remote -v` also prints a partial clone's filter after the
+  URL (upstream #16316) and applies `insteadOf`.
+  """
+  def remote_urls(root) do
+    case ok(root, ["config", "-z", "--get-regexp", "^remote\\..+\\.[^.]+$"]) do
+      {:ok, out} ->
+        out
+        |> String.split("\0", trim: true)
+        |> Enum.reduce(%{}, fn entry, remotes ->
+          [key | value] = String.split(entry, "\n", parts: 2)
+          [_, name, option] = Regex.run(~r/^remote\.(.+)\.([^.]+)$/s, key)
+          url = if option == "url", do: List.first(value)
+          Map.update(remotes, name, url, &(&1 || url))
+        end)
+        |> Enum.sort()
+
+      _ ->
+        []
+    end
+  end
+
+  @doc """
   The URL `remote` is fetched from, as configured (before any `insteadOf`), or nil. A
   remote can list more than one URL, a push mirror after the first; git fetches from
   the first, where `git config --get` would answer the last.

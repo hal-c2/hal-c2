@@ -28,7 +28,8 @@ defmodule HalC2.SourceControl.Cli do
   and `:host`, the GitLab host a `glab` command is for (`GITLAB_HOST`): without it a
   command that names no host goes to the one glab picks from the checkout's remotes or
   the MC's environment, which need not be where the merge request was found
-  (upstream #23695).
+  (upstream #23695). `:any_exit` takes what a command that exits non-zero printed as its
+  answer: `glab auth status` does when one of several servers is not signed in to.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, binary, binary} | {:error, {reason, String.t()}}
@@ -51,8 +52,13 @@ defmodule HalC2.SourceControl.Cli do
         input: opts[:input]
       ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
 
+    any_exit? = opts[:any_exit] == true
+
     case HalC2.Command.run(path, args, run_opts) do
       {:ok, %{code: 0, stdout: out, stderr: err}} ->
+        {:ok, out, err}
+
+      {:ok, %{stdout: out, stderr: err}} when any_exit? ->
         {:ok, out, err}
 
       {:ok, %{stdout: out, stderr: err}} ->
