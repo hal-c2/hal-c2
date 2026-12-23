@@ -876,8 +876,8 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # The sign-in read lands in the background and re-announces the providers;
   # wait for the announcement that carries `status`, and keep its list.
-  defp await_claude_auth(context, status) do
-    if get_in(claude(context.providers || []), ["auth", "status"]) == status do
+  defp await_claude_auth(context, status, instance \\ "claudeAgent") do
+    if get_in(claude(context[:providers] || [], instance), ["auth", "status"]) == status do
       context
     else
       id = System.unique_integer([:positive])
@@ -901,7 +901,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
       settled = fn frame ->
         frame["id"] == id and
-          get_in(claude(providers_of.(frame) || []), ["auth", "status"]) == status
+          get_in(claude(providers_of.(frame) || [], instance), ["auth", "status"]) == status
       end
 
       {frame, client} = Mc.await(client, settled, 10_000)
@@ -3365,7 +3365,8 @@ defmodule HalC2.Steps.Providers.Claude do
     JSON.decode!(json)
   end
 
-  defp claude(providers), do: Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+  defp claude(providers, instance \\ "claudeAgent"),
+    do: Enum.find(providers, &(&1["instanceId"] == instance))
 
   defp listed_model(context, slug), do: Enum.find(context.models, &(&1["slug"] == slug))
 
@@ -11883,9 +11884,9 @@ defmodule HalC2.Steps.Providers.Claude do
     :sys.get_state(pid).turn.prompt.uuid
   end
 
-  defp claude_says(context, message) do
-    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
-    send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
+  defp claude_says(context, message, title \\ @thread) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, title))
+    send(pid, {:claude, :sys.get_state(pid, :infinity).session, {:message, message}})
   end
 
   # --- what a closed session leaves (upstream #34505, #25159, #22834) ----------------
@@ -12039,12 +12040,11 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # A delegated Claude child of the thread "caller", its task over; its process is the
   # newest Claude's.
-  defp finished_delegate(context, name, task) do
+  defp finished_delegate(context, name, task, caller \\ "codex") do
+    input = %{"task" => task, "target" => %{"providerInstanceId" => "claudeAgent"}}
+
     assert {:ok, %{"taskId" => id, "childThreadId" => child}} =
-             World.mcp_tool(context, "caller", "delegate_task", %{
-               "task" => task,
-               "target" => %{"providerInstanceId" => "claudeAgent"}
-             })
+             World.mcp_tool(context, "caller", "delegate_task", input, caller)
 
     context = put_in(context, [:threads, name], child)
     task = &StreamState.get(&1, "subagent")[id]
@@ -12419,4 +12419,485 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # What the MC holds about the Claude process it is talking to.
   defp claude_channel(context), do: :sys.get_state(:sys.get_state(runtime(context)).session)
+
+  # --- what a Stop hook says (upstream #22964) ---------------------------------------------------
+
+  # As Claude Code 2.1.303 sends a plugin's `systemMessage`.
+  step "a Claude plugin's Stop hook reports {string} as a notice", %{args: [summary]} = context do
+    context = running_turn(context)
+    claude_informs(context, "notice", summary)
+    Map.put(context, :summary, summary)
+  end
+
+  step "a Claude turn ends", context do
+    context = claude_ends_turn(context)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the thread shows no warning for that summary", context do
+    assert claude_notices(context) == []
+    refute inspect(World.stream(context, @thread).entities, limit: :infinity) =~ context.summary
+    context
+  end
+
+  step "a Stop hook warning or one that stops the agent continuing is still shown", context do
+    context = World.post_message(context, @thread, "wait for me")
+    World.await_running(context, @thread)
+    claude_informs(context, "warning", "Stop says: the secrets scan did not run")
+
+    claude_informs(context, "notice", "Stop says: the budget is spent", %{
+      "prevent_continuation" => true
+    })
+
+    claude_informs(context, "notice", "Another notice")
+    context = claude_ends_turn(context)
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    assert claude_notices(context) == [
+             "Another notice",
+             "Stop says: the budget is spent",
+             "Stop says: the secrets scan did not run"
+           ]
+
+    context
+  end
+
+  defp claude_informs(context, level, text, more \\ %{}) do
+    claude_says(
+      context,
+      Map.merge(
+        %{
+          "type" => "system",
+          "subtype" => "informational",
+          "level" => level,
+          "content" => text,
+          "uuid" => "informs-#{:erlang.phash2({level, text})}"
+        },
+        more
+      )
+    )
+  end
+
+  defp claude_notices(context) do
+    for(
+      %{"type" => "system_notice"} = item <-
+        StreamState.list(World.stream(context, @thread), "turn-item"),
+      do: item["message"]
+    )
+    |> Enum.sort()
+  end
+
+  # --- a subagent's answer without Claude Code's note (upstream #34821) ---------------------------
+
+  # An Agent call of the running turn, or of its subagent `parent`, as Claude Code sends it.
+  defp claude_starts_agent(context, id, input, parent \\ nil) do
+    input = Map.merge(%{"description" => "Helper", "prompt" => "Look around"}, input)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "parent_tool_use_id" => parent,
+      "message" => %{
+        "id" => "m-#{id}",
+        "role" => "assistant",
+        "content" => [
+          %{"type" => "tool_use", "id" => id, "name" => "Agent", "input" => input}
+        ]
+      }
+    })
+
+    started = fn state ->
+      Enum.find(StreamState.list(state, "subagent"), &(&1["nativeTaskRef"]["nativeId"] == id))
+    end
+
+    context |> World.await_state(@thread, started) |> started.()
+  end
+
+  step "a Claude subagent finishes with a leading tools-used-before-summary note followed by {string}",
+       %{args: [answer]} = context do
+    context = running_turn(context)
+    %{"id" => id} = claude_starts_agent(context, "agent-noted", %{})
+
+    note = "<tools-used-before-summary>Read, Bash</tools-used-before-summary>\n\n"
+    Map.merge(context, %{subagent: id, noted: note <> answer})
+  end
+
+  step "the parent receives the subagent's result", context do
+    claude_says(context, %{
+      "type" => "user",
+      "parent_tool_use_id" => nil,
+      "message" => %{
+        "role" => "user",
+        "content" => [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => "agent-noted",
+            "content" => [%{"type" => "text", "text" => context.noted}]
+          }
+        ]
+      }
+    })
+
+    context
+  end
+
+  step "the summary reads {string} without the leading tools-used note",
+       %{args: [answer]} = context do
+    state =
+      World.await_state(context, @thread, fn state ->
+        StreamState.get(state, "subagent")[context.subagent]["status"] == "completed"
+      end)
+
+    subagent = StreamState.get(state, "subagent")[context.subagent]
+    assert subagent["result"] == answer
+    assert subagent_item(state, subagent)["result"] == answer
+    context
+  end
+
+  # --- the model an agent file picks -------------------------------------------------------------
+
+  step "a subagent whose agent file sets its own model", context do
+    {context, _home} = skills_home(context)
+    agents = Path.join([World.project(context).root, ".claude", "agents"])
+    File.mkdir_p!(agents)
+
+    File.write!(
+      Path.join(agents, "review.md"),
+      "---\nname: reviewer\ndescription: Reviews\nmodel: haiku\n---\nReview it.\n"
+    )
+
+    context
+  end
+
+  step "the subagent runs", context do
+    context = running_turn(context)
+    subagent = claude_starts_agent(context, "agent-review", %{"subagent_type" => "reviewer"})
+    Map.put(context, :subagent, subagent)
+  end
+
+  step "its row and thread show that model, not the parent's", context do
+    refute World.thread(context, @thread)["modelSelection"]["model"] =~ "haiku"
+    assert context.subagent["model"] == "haiku"
+    assert shown_model(context.subagent) == "haiku"
+    context
+  end
+
+  step "an agent it spawns starts with its owner's model", context do
+    nested =
+      claude_starts_agent(
+        context,
+        "agent-nested",
+        %{"subagent_type" => "general-purpose", "run_in_background" => true},
+        "agent-review"
+      )
+
+    assert nested["model"] == "haiku"
+    assert shown_model(nested) == "haiku"
+    context
+  end
+
+  # The model a subagent's own thread shows, once that thread exists: it is written
+  # after the row in its parent.
+  defp shown_model(%{"childThreadId" => id}) do
+    World.await_stream(id, &StreamState.get(&1, "thread")[id])["modelSelection"]["model"]
+  end
+
+  # --- where a signed-out instance signs in (upstream #32951) -------------------------------------
+
+  step "a Claude instance uses the config directory {string}", %{args: [dir]} = context do
+    context = World.fake_providers(context)
+    HalC2.Test.Mc.Host.home(context)
+    World.put_os_env("CLAUDE_CONFIG_DIR", nil)
+
+    write_settings(context, fn settings ->
+      put_in(settings, [Access.key("providerInstances", %{}), @work], %{
+        "driver" => "claudeAgent",
+        "enabled" => true,
+        "config" => %{"homePath" => dir}
+      })
+    end)
+  end
+
+  step "the CLI is not signed in there", context do
+    signed_out(context)
+  end
+
+  step "the instance's sign-in hint names {string}", %{args: [dir]} = context do
+    work = claude(await_claude_auth(context, "unauthenticated", @work).providers, @work)
+    assert work["message"] =~ "claude auth login"
+    assert work["message"] =~ "CLAUDE_CONFIG_DIR set to #{dir}"
+
+    # The built-in instance keeps Claude's own directory, which needs no naming.
+    own = claude(await_claude_auth(context, "unauthenticated").providers)
+    assert own["message"] =~ "claude auth login"
+    refute own["message"] =~ "CLAUDE_CONFIG_DIR"
+    context
+  end
+
+  # --- a custom endpoint that rewrites the version (upstream #34176) ------------------------------
+
+  step "Claude Code {word} runs through the custom API endpoint {string}",
+       %{args: [version, host]} = context do
+    World.put_os_env("ANTHROPIC_BASE_URL", nil)
+    World.put_os_env("FAKE_CLAUDE_VERSION", version)
+
+    context
+    |> World.fake_providers(claude_version: version)
+    |> instance_env(%{"ANTHROPIC_BASE_URL" => "https://#{host}/v1"})
+    |> Map.put(:claude_version, version)
+  end
+
+  step "a turn fails because the model needs a newer Claude Code than the {word} the endpoint reported",
+       %{args: [reported]} = context do
+    refusal =
+      "API Error: 400 Claude Code #{reported} does not support this model; version 2.1.290 " <>
+        "or newer is required. Run 'claude update', or update the Claude desktop app, then try again."
+
+    context |> Map.put(:refusal, refusal) |> refused_model(@thread)
+  end
+
+  step "the turn's error says {string} rewrote the version and updating Claude Code will not fix it",
+       %{args: [host]} = context do
+    error = last_error(context)
+    assert error =~ "endpoint #{host}"
+    assert error =~ "rewrote the version"
+    assert error =~ "Updating Claude Code will not fix this"
+    refute error =~ "claude update"
+    context
+  end
+
+  step "without a custom endpoint the error is Claude's own", context do
+    context = context |> instance_env(%{}) |> refused_model("Direct")
+    assert last_error(context, "Direct") == context.refusal
+    context
+  end
+
+  # Until Claude has read a message with `text`.
+  defp await_sent(context, text) do
+    World.await_provider_log(context, "claude", fn entry ->
+      content = get_in(entry, ["in", "message", "content"])
+      content != nil and String.contains?(JSON.encode!(content), text)
+    end)
+  end
+
+  # A turn of a new thread that ends as Claude Code ends one the API refused.
+  defp refused_model(context, title) do
+    text = "wait for me on #{title}"
+    context = World.launch_on(context, title, "claudeAgent", text)
+    await_sent(context, text)
+
+    # The fake opens a turn with this too, but maybe not before the test speaks.
+    claude_says(
+      context,
+      %{
+        "type" => "system",
+        "subtype" => "init",
+        "claude_code_version" => context.claude_version
+      },
+      title
+    )
+
+    claude_says(
+      context,
+      %{
+        "type" => "result",
+        "subtype" => "success",
+        "is_error" => true,
+        "terminal_reason" => "api_error",
+        "result" => context.refusal
+      },
+      title
+    )
+
+    context
+  end
+
+  # --- which login pays (upstream #29855) ---------------------------------------------------------
+
+  step "a Claude instance authenticates via ANTHROPIC_API_KEY, apiKeyHelper or a Console managed key",
+       context do
+    for name <- ~w(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL),
+        do: World.put_os_env(name, nil)
+
+    context |> World.fake_providers() |> Map.put(:managed, "/login managed key")
+  end
+
+  step "provider status is probed", context do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+
+    labels =
+      for {name, source, env} <- [
+            {:key, "ANTHROPIC_API_KEY", %{"ANTHROPIC_API_KEY" => "sk-ant-test"}},
+            {:helper, "apiKeyHelper", %{}},
+            {:managed, context.managed, %{}},
+            {:bedrock, context.managed, %{"CLAUDE_CODE_USE_BEDROCK" => "1"}},
+            {:endpoint, context.managed, %{"ANTHROPIC_BASE_URL" => "https://proxy.test"}}
+          ],
+          into: %{} do
+        # Beside a subscription, as a login kept from before the key was set.
+        World.put_os_env("FAKE_CLAUDE_API_KEY_SOURCE", source)
+        for {name, value} <- env, do: World.put_os_env(name, value)
+        World.reset_provider_caches()
+        :ok = HalC2.ProviderUsageLimits.refresh(["claudeAgent"])
+        :sys.get_state(HalC2.ProviderUsageLimits)
+        auth = claude(HalC2.Environment.providers())["auth"]
+        for {name, _} <- env, do: World.put_os_env(name, nil)
+        {name, auth}
+      end
+
+    Map.put(context, :logins, labels)
+  end
+
+  step "it shows the {string} auth label while Bedrock and custom-endpoint labels still take precedence",
+       %{args: [label]} = context do
+    for login <- [:key, :helper, :managed] do
+      assert %{"status" => "authenticated", "label" => ^label} = context.logins[login]
+    end
+
+    assert context.logins.bedrock["label"] == "Amazon Bedrock"
+    assert context.logins.endpoint["label"] == "Custom API endpoint"
+    context
+  end
+
+  # --- a delegated child's prompt cache (upstream #22841) -----------------------------------------
+
+  @cache_ttl "CLAUDE_CODE_PROMPT_CACHE_TTL"
+
+  defp subagent_cache_setting(context, settings) do
+    {context, home} = context |> World.fake_providers() |> skills_home()
+    File.write!(Path.join(home, "settings.json"), JSON.encode!(settings))
+    context
+  end
+
+  step "the user's Claude settings set the subagent prompt cache lifetime to 5 minutes",
+       context do
+    subagent_cache_setting(context, %{"subagentPromptCacheTtl" => "5m"})
+  end
+
+  step "the user has no subagent prompt cache setting", context do
+    subagent_cache_setting(context, %{})
+  end
+
+  step "the instance sets a 1 hour prompt cache and the subagent setting is 5 minutes", context do
+    context
+    |> subagent_cache_setting(%{"subagentPromptCacheTtl" => "5m"})
+    |> instance_env(%{@cache_ttl => "1h"})
+  end
+
+  step "a Claude thread delegates a task to a Claude child thread", context do
+    context = World.launch_on(context, "caller", "claudeAgent", "wait for it")
+    await_sent(context, "wait for it")
+    World.await_row(World.thread_id(context, "caller"), & &1)
+    parents = length(start_envs(context))
+    {context, _pid} = finished_delegate(context, "child", "say Done", "claudeAgent")
+    {parents, children} = Enum.split(start_envs(context), parents)
+    assert parents != [] and children != []
+    Map.merge(context, %{parent_envs: parents, child_envs: children})
+  end
+
+  step ~r/^the child runs with (?<cache>a 5 minute prompt cache|a 1 hour prompt cache|Claude's default prompt cache)$/,
+       %{args: [cache]} = context do
+    ttl =
+      %{
+        "a 5 minute prompt cache" => "5m",
+        "a 1 hour prompt cache" => "1h",
+        "Claude's default prompt cache" => nil
+      }[cache]
+
+    assert Enum.map(context.child_envs, & &1[@cache_ttl]) == [ttl]
+    context
+  end
+
+  step "the parent keeps Claude's usual prompt cache", context do
+    for env <- context.parent_envs, do: assert(env[@cache_ttl] == nil)
+    context
+  end
+
+  # --- the size Claude compacts at (upstream #22654, #29220) --------------------------------------
+
+  step ~r/^HAL-C2 sets Claude to compact at (?<ours>[\d,]+) tokens and Claude's settings say (?<theirs>[\d,]+)$/,
+       %{args: [ours, theirs]} = context do
+    context = World.fake_providers(context, claude_version: "999.0.0")
+    {context, home} = skills_home(context)
+    size = &(&1 |> String.replace(",", "") |> String.to_integer())
+
+    File.write!(
+      Path.join(home, "settings.json"),
+      JSON.encode!(%{"autoCompactWindow" => size.(theirs)})
+    )
+
+    context
+    |> World.put_settings(%{
+      "providers" => %{"claudeAgent" => %{"autoCompactWindow" => to_string(size.(ours))}}
+    })
+    |> Map.merge(%{model: "claude-opus-5-5", window: size.(ours)})
+  end
+
+  step "a Claude turn runs", context do
+    context
+    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+    })
+    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+  end
+
+  step ~r/^the context meter says the conversation compacts at about (?<size>[\d,]+) tokens$/,
+       %{args: [size]} = context do
+    assert %{"maxTokens" => 1_000_000, "autoCompactThreshold" => at} = context_usage(context)
+    assert at == size |> String.replace(",", "") |> String.to_integer()
+
+    # Claude compacts there too: what it starts with ranks over its own settings files.
+    assert [settings] =
+             for(["--settings", json] <- pairs(last_argv(context)), do: JSON.decode!(json))
+
+    assert settings["autoCompactWindow"] == context.window
+    context
+  end
+
+  # 600,000 characters of answers, about 150,000 tokens, on another provider.
+  step "a thread's history is handed to a new Claude session", context do
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    [run] = World.runs(context, @thread)
+    on = Map.take(run, ~w(providerInstanceId modelSelection providerThreadId))
+
+    context =
+      for n <- 1..20, reduce: context do
+        context ->
+          id = "handed-run-#{n}"
+          extra = Map.merge(on, %{"id" => id, "ordinal" => run["ordinal"] + n})
+          answer = "answer #{n} " <> String.duplicate("x", 30_000)
+
+          context
+          |> World.add_run(@thread, "completed", nil, extra)
+          |> World.add_message(@thread, "user", "ask #{n}", nil, %{"runId" => id})
+          |> World.add_message(@thread, "assistant", answer, nil, %{"runId" => id})
+      end
+
+    context =
+      context
+      |> switch_provider("claudeAgent", context.model)
+      |> World.post_message(@thread, "Carry on")
+
+    World.await_state(context, @thread, fn state ->
+      match?(
+        %{"status" => "completed", "providerInstanceId" => "claudeAgent"},
+        HalC2.Projection.Shell.latest_run(StreamState.list(state, "run"))
+      )
+    end)
+
+    context
+  end
+
+  step ~r/^at most (?<size>[\d,]+) tokens of history are brought along$/,
+       %{args: [size]} = context do
+    prompt = last_prompt(context)
+    assert prompt =~ "<conversation_history>"
+    assert prompt =~ "answer 20"
+    # Four characters to a token, as the MC counts them.
+    assert div(String.length(prompt) + 3, 4) <=
+             size |> String.replace(",", "") |> String.to_integer()
+
+    context
+  end
 end

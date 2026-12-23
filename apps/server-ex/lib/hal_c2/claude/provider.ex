@@ -341,6 +341,40 @@ defmodule HalC2.Claude.Provider do
       System.get_env(key)
   end
 
+  @doc """
+  The host of the custom API endpoint instance `instance`'s Claude sends its requests to,
+  nil when that is Anthropic's own or not a web address.
+  """
+  @spec custom_endpoint_host(String.t()) :: String.t() | nil
+  def custom_endpoint_host(instance) do
+    with url when is_binary(url) <- trim(env_value(instance, "ANTHROPIC_BASE_URL")),
+         {:ok, %URI{scheme: scheme, host: host}} <- URI.new(url),
+         true <- scheme in ["http", "https"] and host not in [nil, "", "api.anthropic.com"] do
+      host
+    else
+      _ -> nil
+    end
+  end
+
+  @cache_ttl "CLAUDE_CODE_PROMPT_CACHE_TTL"
+  @subagent_cache_ttl "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"
+
+  @doc """
+  The prompt cache lifetime the user chose for subagents of instance `instance` at
+  `cwd` (nil for a project whose settings are not read), "5m" or "1h": Claude Code's
+  variable for it, else the setting `subagentPromptCacheTtl`. Nil when neither says, and
+  when the instance sets its conversations' lifetime itself, which Claude then follows.
+  """
+  @spec subagent_cache_ttl(String.t(), String.t() | nil) :: String.t() | nil
+  def subagent_cache_ttl(instance, cwd) do
+    if trim(env_value(instance, @cache_ttl)) == nil do
+      case trim(env_value(instance, @subagent_cache_ttl)) do
+        ttl when ttl in ["5m", "1h"] -> ttl
+        _ -> HalC2.Claude.Skills.subagent_cache_ttl(config_dir(instance, cwd), cwd)
+      end
+    end
+  end
+
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
@@ -447,11 +481,8 @@ defmodule HalC2.Claude.Provider do
     env = effective_env(id)
 
     cond do
-      truthy?(env["CLAUDE_CODE_USE_BEDROCK"]) ->
-        {:authenticated, %{"type" => "bedrock", "label" => "Amazon Bedrock"}}
-
-      truthy?(env["CLAUDE_CODE_USE_VERTEX"]) ->
-        {:authenticated, %{"type" => "vertex", "label" => "Google Vertex AI"}}
+      cloud = cloud_backend(env) ->
+        {:authenticated, cloud}
 
       present?(env["ANTHROPIC_API_KEY"]) or present?(env["ANTHROPIC_AUTH_TOKEN"]) ->
         label =
@@ -467,7 +498,7 @@ defmodule HalC2.Claude.Provider do
             {:authenticated, %{}}
 
           :signed_out ->
-            {:unauthenticated, sign_in_hint()}
+            {:unauthenticated, sign_in_hint(id)}
 
           :unreadable ->
             if older?(version, @auth_status_floor), do: {:authenticated, %{}}, else: :unknown
@@ -475,8 +506,35 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp sign_in_hint,
-    do: "Claude is not signed in. Run `claude auth login` on this machine to sign in."
+  # An instance with a config directory of its own signs in there: a bare
+  # `claude auth login` would sign in `~/.claude` instead (upstream #32951).
+  defp sign_in_hint(id) do
+    own = home_path(id) || trim(HalC2.Settings.instance_env(id)["CLAUDE_CONFIG_DIR"])
+    inherited = if trim(System.get_env("CLAUDE_CONFIG_DIR")), do: config_dir(id)
+
+    where =
+      case own || inherited do
+        nil -> ""
+        dir -> ", with CLAUDE_CONFIG_DIR set to #{dir},"
+      end
+
+    "Claude is not signed in. Run `claude auth login` on this machine#{where} to sign in."
+  end
+
+  @doc "The `auth` fields of the cloud `env` (`effective_env/1`) runs Claude on, nil for none."
+  @spec cloud_backend(map) :: map | nil
+  def cloud_backend(env) do
+    cond do
+      truthy?(env["CLAUDE_CODE_USE_BEDROCK"]) ->
+        %{"type" => "bedrock", "label" => "Amazon Bedrock"}
+
+      truthy?(env["CLAUDE_CODE_USE_VERTEX"]) ->
+        %{"type" => "vertex", "label" => "Google Vertex AI"}
+
+      true ->
+        nil
+    end
+  end
 
   defp truthy?(value),
     do: is_binary(value) and String.downcase(String.trim(value)) in ["1", "true", "yes"]

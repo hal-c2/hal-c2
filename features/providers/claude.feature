@@ -1140,7 +1140,7 @@ Feature: Claude
     Then it says the conversation compacts at about 617,000 tokens
 
   # Upstream #22654
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: History handed to Claude stays under the point where it compacts
     Given Claude is set to compact the conversation at 150,000 tokens on a model with a larger window
     When a thread's history is handed to a new Claude session
@@ -1162,7 +1162,7 @@ Feature: Claude
       | launch settings   |
 
   # Upstream #29220: HAL-C2's own setting still wins.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A compaction size set in HAL-C2 wins over Claude's own settings
     Given HAL-C2 sets Claude to compact at 650,000 tokens and Claude's settings say 500,000
     When a Claude turn runs
@@ -2235,7 +2235,7 @@ Feature: Claude
     Then the turn ends failed on a usage limit
     And the queued message stays held until the limit resets
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Claude subagent shows the model its agent file picks
     Given a subagent whose agent file sets its own model
     When the subagent runs
@@ -2849,7 +2849,7 @@ Feature: Claude
 
   # Upstream #22841: a delegated Claude child uses the prompt cache lifetime the user set for
   # Claude's own subagents.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A delegated Claude child follows the user's subagent prompt cache setting
     Given the user's Claude settings set the subagent prompt cache lifetime to 5 minutes
     When a Claude thread delegates a task to a Claude child thread
@@ -2858,7 +2858,7 @@ Feature: Claude
 
   # Upstream #22841: an explicit prompt cache lifetime on the instance still wins, and no setting
   # leaves Claude's default.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A delegated Claude child's prompt cache when the subagent setting does not decide it
     Given <setup>
     When a Claude thread delegates a task to a Claude child thread
@@ -3016,14 +3016,14 @@ Feature: Claude
     And the thread is no longer shown as working
 
   # Upstream #32951: a signed-out second Claude instance said to sign in without saying where.
-  @backlog @priority-low
+  @priority-low
   Scenario: A signed-out Claude instance says which config directory to sign in to
     Given a Claude instance uses the config directory "~/.claude-work"
     And the CLI is not signed in there
     Then the instance's sign-in hint names "~/.claude-work"
   # Upstream #34176: a custom endpoint that rewrote Claude Code's version got the model refused with
   # "Run claude update", which could not help; the error now names the endpoint.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A model refused for an old version reported by a custom endpoint names that endpoint
     Given Claude Code 2.1.322 runs through the custom API endpoint "gateway.example.test"
     When a turn fails because the model needs a newer Claude Code than the 2.1.280 the endpoint reported
@@ -3032,7 +3032,7 @@ Feature: Claude
 
   # Upstream #22964: Claude plugins whose Stop hook returns a passive summary added a warning after
   # every turn, burying the hook warnings that need action.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A passive summary from a Claude Stop hook is not shown as a warning
     Given a Claude plugin's Stop hook reports "Stop says: 40 scans, 0 findings" as a notice
     When a Claude turn ends
@@ -3219,7 +3219,7 @@ Feature: Claude
 
   # Upstream #34821: Claude subagent results began with Claude Code's "<tools-used-before-summary>"
   # accounting note, polluting the parent's subagent summary.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude subagent result omits Claude Code's tools-used note
     Given a Claude subagent finishes with a leading tools-used-before-summary note followed by "All tests pass."
     When the parent receives the subagent's result
@@ -3489,7 +3489,7 @@ Feature: Claude
 
   # Upstream #29855: Claude instances authenticated via ANTHROPIC_API_KEY, apiKeyHelper or a
   # Console /login managed key showed a bare "Authenticated" label instead of "Claude API Key".
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude API-key logins report "Claude API Key" in provider status
     Given a Claude instance authenticates via ANTHROPIC_API_KEY, apiKeyHelper or a Console managed key
     When provider status is probed

@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{Budget, Ending}
+  alias HalC2.Claude.{AgentFiles, Budget, Ending}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -2591,7 +2591,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        }
        # Which `claude` it is, for what its end says of it. A runtime adopted from before
        # an upgrade has none.
-       |> Map.put(:started, started)}
+       |> Map.put(:started, started)
+       # Where it reads the project's agent files (`subagent_model/2`).
+       |> Map.put(:cwd, Map.get(turn, :cwd))}
     else
       {:started, {:error, reason}, started} ->
         {:ended, reason, Map.put(state, :started, started)}
@@ -2729,9 +2731,28 @@ defmodule HalC2.Claude.ThreadRuntime do
        if(turn.launch.mcp,
          do: [{"MCP_TOOL_TIMEOUT", to_string(HalC2.Mcp.tool_timeout_ms())}],
          else: []
-       ) ++ [{"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"}])
+       ) ++
+       child_cache_ttl(turn, instance) ++ [{"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"}])
     |> then(&HalC2.Claude.Provider.spawn_env(instance, &1))
   end
+
+  # Claude Code gives its subagents a prompt cache lifetime of their own. A delegated
+  # child is the user's subagent but a main conversation to its own Claude, so it is
+  # told that lifetime as its conversation's (upstream #22841).
+  defp child_cache_ttl(%{ids: %{thread: thread}} = turn, instance) do
+    # An untrusted project's settings are not read, as Claude does not read them.
+    cwd = if turn.launch[:trusted], do: Map.get(turn, :cwd)
+
+    with %{"lineage" => %{"relationshipToParent" => "subagent"}} <-
+           StreamState.get(HalC2.Streams.state(thread), "thread")[thread],
+         ttl when is_binary(ttl) <- Provider.subagent_cache_ttl(instance, cwd) do
+      [{"CLAUDE_CODE_PROMPT_CACHE_TTL", ttl}]
+    else
+      _ -> []
+    end
+  end
+
+  defp child_cache_ttl(_turn, _instance), do: []
 
   # The `claude` the turn's instance runs: its binary path in settings, else the one on PATH.
   # Session variables of a Claude session the MC was started from do not reach it.
@@ -3419,8 +3440,11 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        ) do
     ids = state.turn.ids
-    # The model the CLI resolved its `--model` to.
-    state = AppliedModel.record(state, message["model"])
+    # The model the CLI resolved its `--model` to, and the Claude Code that runs.
+    state =
+      state
+      |> AppliedModel.record(message["model"])
+      |> Map.put(:claude_code_version, message["claude_code_version"])
 
     if session_id != state.session_id do
       commit(state, fn stream ->
@@ -3646,6 +3670,22 @@ defmodule HalC2.Claude.ThreadRuntime do
        when turn != nil,
        do: notice(state, message, "model-fallback", "Claude switched models after a refusal.")
 
+  # What a plugin's Stop hook reports in passing: Claude Code 2.1.303 sends its
+  # `systemMessage` as a notice that starts "Stop says: " after every turn (upstream
+  # #22964). A hook that warns, or stops Claude going on, is shown below.
+  defp claude_message(
+         %{
+           "type" => "system",
+           "subtype" => "informational",
+           "level" => "notice",
+           "content" => "Stop says: " <> _
+         } = message,
+         state
+       )
+       when not is_map_key(message, "prevent_continuation") or
+              :erlang.map_get("prevent_continuation", message) != true,
+       do: state
+
   # Claude's notices above info level, such as a hook's reason for blocking the prompt
   # (Upstream #21231). Info-level ones are for the transcript only.
   defp claude_message(
@@ -3692,7 +3732,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     state = %{state | steered: false}
     reason = result["terminal_reason"]
     failed? = failed_result?(result)
-    limit = if failed?, do: failure(result, state.turn)
+    limit = if failed?, do: failure(result, state.turn, state[:claude_code_version])
 
     status =
       cond do
@@ -4556,7 +4596,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A failed turn's structured failure. A turn stopped by a usage limit reports the
   # latest window's reset, or none when any window's reset is unknown.
-  defp failure(result, turn) do
+  defp failure(result, turn, version) do
     limits = Map.get(turn, :limits, %{})
     reason = result["terminal_reason"]
     api_status = result["api_error_status"]
@@ -4598,8 +4638,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       %{
         "class" => "provider_error",
         "message" =>
-          shown || api_error_text(result) || structured || api_status_message(api_status) ||
-            result["result"] || joined_errors(result) || result["subtype"] ||
+          shown || rewritten_version(result, turn, version) || api_error_text(result) ||
+            structured || api_status_message(api_status) || result["result"] ||
+            joined_errors(result) || result["subtype"] ||
             "Claude reported an error.",
         "code" =>
           cond do
@@ -4698,6 +4739,28 @@ defmodule HalC2.Claude.ThreadRuntime do
   # errors (Upstream #19136); a long one is cut to 500 characters.
   defp api_error_text(%{"result" => "API Error:" <> _ = text}), do: String.slice(text, 0, 500)
   defp api_error_text(_result), do: nil
+
+  @outdated ~r/^API Error: 400 Claude Code (\d+\.\d+\.\d+) does not support this model; version (\d+\.\d+\.\d+) or newer is required\./
+
+  # A custom endpoint can pass on an older Claude Code version than the one that runs
+  # (`version`): the API then asks for an update that would change nothing, so the
+  # failure names the endpoint (upstream #34176).
+  defp rewritten_version(%{"result" => "API Error: 400 " <> _ = text}, turn, version)
+       when is_binary(version) do
+    with [_, reported, required] <- Regex.run(@outdated, text),
+         {:ok, running} <- Version.parse(version),
+         :lt <- Version.compare(reported, running),
+         true <- Version.compare(running, required) != :lt,
+         host when is_binary(host) <- Provider.custom_endpoint_host(Entities.instance(turn.ids)) do
+      "The custom API endpoint #{host} reported Claude Code #{reported}, but this thread " <>
+        "runs Claude Code #{version}. Updating Claude Code will not fix this: the endpoint, " <>
+        "or a proxy behind it, rewrote the version."
+    else
+      _ -> nil
+    end
+  end
+
+  defp rewritten_version(_result, _turn, _version), do: nil
 
   defp joined_errors(result) do
     case List.wrap(result["errors"]) |> Enum.filter(&is_binary/1) do
@@ -4857,7 +4920,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       NativeSubagent.start(work_ids(state), tool_id, %{
         "prompt" => input["prompt"],
         "title" => input["description"],
-        "model" => input["model"]
+        "model" => subagent_model(state, input) || block[:owner_model]
       })
 
     put_in(state.work[tool_id], %{
@@ -4927,6 +4990,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp pending_send(state, _tool), do: {nil, state}
 
+  # The model a subagent's launch call or its agent file names. An untrusted project's
+  # agent files are not Claude's to read either.
+  defp subagent_model(state, input) do
+    cwd = if state.launch[:trusted], do: state[:cwd]
+    AgentFiles.model(Entities.instance(work_ids(state)), cwd, input)
+  end
+
   # The subagent of this thread that Claude knows as the agent `to` (its task id).
   defp resumable(state, to) when is_binary(to) do
     HalC2.Streams.state(state.thread_id)
@@ -4953,14 +5023,17 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        )
        when is_list(content) do
-    origin =
+    {origin, owner_model} =
       case running_subagent(state, parent) do
-        {_tool, work} -> work_origin(work)
-        nil -> nil
+        {_tool, work} -> {work_origin(work), recorded_model(state, work)}
+        nil -> {nil, nil}
       end
 
+    launched =
+      for block <- content, parent_work?(block), do: Map.put(block, :owner_model, owner_model)
+
     state
-    |> parent_work(Enum.filter(content, &parent_work?/1), origin)
+    |> parent_work(launched, origin)
     |> to_subagent(parent, fn sub ->
       {blocks, placed} =
         placed(sub[:placed], message["message"]["id"], with_presentation(content, message))
@@ -4995,6 +5068,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp sidechain(_message, _parent, state), do: state
+
+  # What the subagent of `work` runs on, where it differs from its thread's.
+  defp recorded_model(state, %{sub: %{id: id}}),
+    do: StreamState.get(HalC2.Streams.state(state.thread_id), "subagent")[id]["model"]
+
+  defp recorded_model(_state, _work), do: nil
 
   defp parent_work?(%{"type" => "tool_use", "name" => "Monitor"}), do: true
   defp parent_work?(block), do: background_launch?(block)
@@ -5906,7 +5985,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     case state.work[tool] do
       %{sub: %{} = sub} ->
         sub = if stopped?(state, status), do: cut_short(sub), else: sub
-        NativeSubagent.finish(sub, status, result, opts)
+        NativeSubagent.finish(sub, status, without_tools_note(result), opts)
 
       %{item: %{id: item_id, node: node_id}} ->
         end_item(state, item_id, node_id, status, fn item ->
@@ -5923,6 +6002,15 @@ defmodule HalC2.Claude.ThreadRuntime do
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
   end
+
+  # Claude Code opens a subagent's result with a note to the model that called it, on
+  # the tools the subagent used. It is not part of the answer (upstream #34821).
+  @tools_note ~r/\A\s*<tools-used-before-summary>[^<]*<\/tools-used-before-summary>\s*/
+
+  defp without_tools_note(result) when is_binary(result),
+    do: String.replace(result, @tools_note, "")
+
+  defp without_tools_note(result), do: result
 
   # A subagent was stopped when it ends cancelled or interrupted, or ends in any way while
   # the user stops its turn: an unmarked error from its own call after a Stop fails the

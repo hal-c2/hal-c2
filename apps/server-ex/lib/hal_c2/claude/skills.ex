@@ -376,6 +376,36 @@ defmodule HalC2.Claude.Skills do
   @spec auto_mode(String.t(), String.t() | nil) :: :allowed | :disabled | :unreadable
   def auto_mode(config_dir, cwd), do: policy(config_dir, cwd, &auto_disabled_in?/1)
 
+  @max_settings_bytes 1_048_576
+
+  @doc """
+  The prompt cache lifetime a session at `cwd` gives its subagents
+  (`subagentPromptCacheTtl`, "5m" or "1h"), from the highest of the same layers that
+  sets one Claude knows, else nil. A file over a mebibyte is no layer.
+  """
+  @spec subagent_cache_ttl(String.t(), String.t() | nil) :: String.t() | nil
+  def subagent_cache_ttl(config_dir, cwd) do
+    config_dir
+    |> settings_paths(cwd)
+    |> Enum.reverse()
+    |> Enum.find_value(fn path ->
+      with {:ok, text} <- read_bounded(path, @max_settings_bytes),
+           {:ok, %{"subagentPromptCacheTtl" => ttl}} when ttl in ["5m", "1h"] <-
+             decode_lenient(text),
+           do: ttl,
+           else: (_ -> nil)
+    end)
+  end
+
+  # Only the settings files `settings_paths/2` names are read.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_bounded(path, max) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size <= max -> File.read(path)
+      _ -> :error
+    end
+  end
+
   @doc "Whether a decoded Claude settings map turns bypassing permissions off."
   @spec bypass_disabled_in?(term) :: boolean
   def bypass_disabled_in?(settings),
@@ -416,7 +446,9 @@ defmodule HalC2.Claude.Skills do
     end
   end
 
-  defp repository_root(cwd) do
+  @doc "The repository `cwd` is in, nil outside one."
+  @spec repository_root(String.t()) :: String.t() | nil
+  def repository_root(cwd) do
     cwd = Path.expand(cwd)
 
     Stream.unfold(cwd, fn
@@ -465,14 +497,10 @@ defmodule HalC2.Claude.Skills do
   # Claude's settings are JSON with comments and trailing commas allowed.
   @spec decode_lenient(String.t()) :: {:ok, term} | :error
   def decode_lenient(text) do
-    text
-    |> strip_comments()
-    |> strip_trailing_commas()
-    |> JSON.decode()
-    |> case do
-      {:ok, value} -> {:ok, value}
-      _ -> :error
-    end
+    with true <- String.valid?(text),
+         {:ok, value} <- text |> strip_comments() |> strip_trailing_commas() |> JSON.decode(),
+         do: {:ok, value},
+         else: (_ -> :error)
   end
 
   # Comments outside strings; string literals pass through word for word.

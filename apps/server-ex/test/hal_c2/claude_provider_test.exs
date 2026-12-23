@@ -299,6 +299,68 @@ defmodule HalC2.ClaudeProviderTest do
     assert Provider.entrypoint() == "hal-c2"
   end
 
+  # Upstream #22841.
+  test "the subagents' prompt cache lifetime comes from the highest place that sets one", %{
+    tmp_dir: dir
+  } do
+    home = Path.join(dir, "claude-config")
+    cwd = Path.join(dir, "shop")
+    for path <- [home, Path.join(cwd, ".claude")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["", "SUBAGENT_"], do: with_env("CLAUDE_CODE_#{name}PROMPT_CACHE_TTL", nil)
+
+    ttl = &Provider.subagent_cache_ttl("claudeAgent", &1)
+
+    set = fn file, value ->
+      File.write!(file, JSON.encode!(%{"subagentPromptCacheTtl" => value}))
+    end
+
+    assert ttl.(cwd) == nil
+    set.(Path.join(home, "settings.json"), "5m")
+    assert ttl.(cwd) == "5m"
+    set.(Path.join(cwd, ".claude/settings.json"), "1h")
+    assert ttl.(cwd) == "1h"
+    # A project whose settings Claude does not read.
+    assert ttl.(nil) == "5m"
+
+    # Claude takes only the two lifetimes it knows, and a settings file has a size limit.
+    set.(Path.join(cwd, ".claude/settings.json"), "2h")
+    assert ttl.(cwd) == "5m"
+
+    File.write!(
+      Path.join(cwd, ".claude/settings.json"),
+      JSON.encode!(%{
+        "subagentPromptCacheTtl" => "1h",
+        "note" => String.duplicate("x", 1_048_576)
+      })
+    )
+
+    assert ttl.(cwd) == "5m"
+
+    File.write!(Path.join(cwd, ".claude/settings.json"), <<"{", 255, "}">>)
+    assert ttl.(cwd) == "5m"
+
+    with_env("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", "1h")
+    assert ttl.(cwd) == "1h"
+    # The conversations' own lifetime then holds for a child too.
+    with_env("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")
+    assert ttl.(cwd) == nil
+  end
+
+  test "a custom endpoint is named by its host, Anthropic's own is none" do
+    for {url, host} <- [
+          {"https://gateway.test:8443/v1", "gateway.test"},
+          {"http://localhost:4000", "localhost"},
+          {"https://api.anthropic.com", nil},
+          {"not an address", nil},
+          {"ftp://gateway.test", nil},
+          {nil, nil}
+        ] do
+      with_env("ANTHROPIC_BASE_URL", url)
+      assert Provider.custom_endpoint_host("claudeAgent") == host
+    end
+  end
+
   # A missing one too: the start check looks past `env` (hal-c2/hal-c2#2887).
   test "Claude runs through env -u when the MC was started inside a Claude Code session", %{
     tmp_dir: dir
