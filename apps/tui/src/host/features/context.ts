@@ -71,7 +71,9 @@ export function createContextFeature(kit: FeatureKit): Feature {
       | undefined;
 
   const attach = (record: KnownComposerContextRecord, said: string) => {
-    if (kit.addContext(record)) kit.status(said, "success");
+    const to = kit.addContext(record);
+    // A review comment made while a question is open goes with its answer.
+    if (to) kit.status(to === "answer" ? said.replace(/prompt\.$/, "answer.") : said, "success");
     else kit.status("Open a thread to attach context to its prompt.", "warning");
   };
 

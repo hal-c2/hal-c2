@@ -509,6 +509,7 @@ export function createHost(options: HostOptions): Host {
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
     timestampFormat: () => timestampFormat,
+    environmentId: () => environmentId,
     inlineImages: (options.inlineImages ?? null) !== null,
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
@@ -519,6 +520,7 @@ export function createHost(options: HostOptions): Host {
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
     rewind: () => composer?.rewind,
+    giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
@@ -1446,6 +1448,8 @@ export function createHost(options: HostOptions): Host {
     }
     // A paste the composer does not take (plain text) is inserted by the prompt.
     if (action === "composer.paste") return composer!.dispatch(action, payload);
+    // A comment held by the open question comes off before the prompt's chips.
+    if (action === "composer.context.remove" && threadView.dispatch(action, payload)) return true;
     if (composer!.dispatch(action, payload)) return true;
     if (threadActions.dispatch(action, payload)) return true;
     // ↑/↓ walk the approvals only while the prompt is empty (then they edit it).
@@ -1908,7 +1912,8 @@ export function createHost(options: HostOptions): Host {
       },
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
-      addContext: (record) => composer!.addContext(record),
+      addContext: (record) =>
+        threadView.addAnswerContext(record) ? "answer" : composer!.addContext(record) && "prompt",
       addCitation: (citation) => composer!.addCitation(citation),
       citations: () => composer!.citations(),
       commentCitation: (id, comment) => composer!.commentCitation(id, comment),
@@ -1932,6 +1937,8 @@ export function createHost(options: HostOptions): Host {
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();
+      // Thread links name an environment: which one is ours changes how they read.
+      threadView.sync(store.getState(), store.getState());
       // The shortcuts the user gave project actions join the client's own chords.
       state.set("projectActionKeys", projectActionKeymap(config.keybindings ?? []));
     },

@@ -20,6 +20,7 @@ defmodule HalC2.Projects do
   # `existing_script_ids` is an import's saved script ids, already saved under
   # whatever rules then held: a create carrying them keeps them. It is an
   # option, not a field of `m`, so no client can name its own ids existing.
+  # `imported` marks a project the user already had, whose folder is kept as it is.
   @spec mutate(map, keyword) :: {:ok, map} | {:error, String.t()}
   def mutate(m, opts \\ []) do
     case apply_mutation(m, opts) do
@@ -64,6 +65,9 @@ defmodule HalC2.Projects do
 
       owner = owner(root, id) ->
         {:error, {:owned, "Workspace #{root} already belongs to project #{owner}.", owner}}
+
+      opts[:imported] != true and worktree_container?(root) ->
+        {:error, container_error(root)}
 
       true ->
         make_missing_dirs!(root)
@@ -124,7 +128,9 @@ defmodule HalC2.Projects do
         nil -> if(error = shape_refusal(fields, existing), do: {:refused, error})
       end
 
-    case refused || (fields["workspaceRoot"] && owner(fields["workspaceRoot"], id)) do
+    root = fields["workspaceRoot"]
+
+    case refused || (root && (owner(root, id) || moved_to_container(root, id))) do
       {:refused, error} ->
         {:error, error}
 
@@ -433,7 +439,8 @@ defmodule HalC2.Projects do
 
   @doc """
   `identify_repositories/0` for one project, whose checkout may just have got its remote:
-  it was published (`HalC2.SourceControl.Publish`). It is grouped with its other
+  a clone of it finished (`HalC2.ProjectClones`), it was published
+  (`HalC2.SourceControl.Publish`), or a turn in it ended. It is grouped with its other
   checkouts, and offered on other machines, without waiting for a restart.
   """
   @spec identify_repository(String.t()) :: :ok
@@ -730,6 +737,49 @@ defmodule HalC2.Projects do
   end
 
   defp relative_root(_), do: nil
+
+  # A project already in such a folder keeps it, so an update naming it is not refused.
+  defp moved_to_container(root, id) do
+    if saved(id)["workspaceRoot"] != root and worktree_container?(root),
+      do: {:refused, container_error(root)}
+  end
+
+  defp container_error(root) do
+    "#{root} holds a repository's worktrees but is not a checkout itself. " <>
+      "Add one of its worktrees as the project instead."
+  end
+
+  # Whether `root` holds a repository (its `.git`, or one its `.git` file names inside it)
+  # and linked worktrees of it, but no checkout of its own: every checkout has an index.
+  # Anything git does not say for certain is an ordinary folder.
+  defp worktree_container?(root) do
+    real = HalC2.Workspace.real(root)
+
+    File.exists?(Path.join(root, ".git")) and
+      HalC2.Git.bounded(10_000, fn ->
+        with {:ok, out} <-
+               HalC2.Git.ok(root, ~w(rev-parse --is-bare-repository --absolute-git-dir)),
+             [bare, git_dir] <- String.split(out, "\n", trim: true),
+             true <- within?(HalC2.Workspace.real(git_dir), real),
+             false <- File.exists?(Path.join(git_dir, "index")),
+             # A repository with no commit yet has no index either.
+             true <-
+               bare == "true" or
+                 match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse -q --verify HEAD^{commit}))),
+             {:ok, list} <- HalC2.Git.ok(root, ~w(worktree list --porcelain -z)) do
+          # The first entry is the repository itself.
+          list
+          |> String.split("\0\0", trim: true)
+          |> Enum.drop(1)
+          |> Enum.any?(fn "worktree " <> entry ->
+            path = entry |> String.split("\0") |> hd()
+            File.dir?(path) and within?(HalC2.Workspace.real(path), real)
+          end)
+        else
+          _ -> false
+        end
+      end) == {:ok, true}
+  end
 
   defp relative?(path), do: path != "" and Path.type(path) != :absolute
 

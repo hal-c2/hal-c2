@@ -3,10 +3,10 @@
 // steps then change `ctx.thread` with `updateThread`, which pushes it through
 // the fake client like a live server event. Client calls answer through
 // `ctx.respond`, so a scenario can make one fail after boot.
-import type { OrchestrationThread } from "@hal-c2/contracts";
+import { DEFAULT_SERVER_SETTINGS, type OrchestrationThread } from "@hal-c2/contracts";
 
 import type { TuiClient, TuiThreadPage } from "../../src/connection.ts";
-import type { Environment } from "./environment.ts";
+import { ENVIRONMENT_ID, type Environment } from "./environment.ts";
 import { project, shell, thread as baseThread } from "./fakeClient.ts";
 import { boot, snapshot, useClient, type World } from "./world.ts";
 
@@ -244,6 +244,14 @@ export async function openThread(
     detail,
     ...(projectTitle !== undefined && {
       shellSnapshot: shell(undefined, [{ ...project, title: projectTitle }] as never),
+    }),
+    // The Background's MC says which environment it is: thread links name one.
+    ...(environment !== undefined && {
+      getServerConfig: async () =>
+        ({
+          settings: DEFAULT_SERVER_SETTINGS,
+          environment: { environmentId: ENVIRONMENT_ID },
+        }) as never,
     }),
     approve: (...args) => (respond.approve ?? (async () => {}))(...args),
     respondUserInput: (...args) => (respond.respondUserInput ?? (async () => {}))(...args),
