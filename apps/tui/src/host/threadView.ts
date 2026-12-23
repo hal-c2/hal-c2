@@ -1685,12 +1685,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         setQuestion(shownQuestion(activeQuestion(), to, question.typed));
         return true;
       }
-      case "userInput.toggle":
+      case "userInput.toggle": {
         const current = activeQuestion()?.questions[question.questionIndex];
         // Once something is typed, Space is the answer field's own.
         if (!current?.multiSelect || question.typed[current.id]?.trim()) return false;
         toggleOption();
         return true;
+      }
       case "userInput.answer.set": {
         const text = field(payload, "text");
         const customAnswer = typeof text === "string" ? text : "";
