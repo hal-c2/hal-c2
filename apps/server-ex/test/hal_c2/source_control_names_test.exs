@@ -100,7 +100,8 @@ defmodule HalC2.SourceControlNamesTest do
             ["api", "user", "--hostname=" <> host],
             ["pr", "list", "--repo", name],
             ["pr", "list", "--repo=" <> name],
-            ["pr", "list", "-R", name]
+            ["pr", "list", "-R", name],
+            ["pr", "list", "-R" <> name]
           ],
           do: assert({:error, {:failed, _}} = HalC2.GitHub.gh(dir, args))
     end

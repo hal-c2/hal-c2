@@ -51,6 +51,9 @@ defmodule HalC2.GitHubOddHostPropTest do
         :create -> ["repo", "create", "#{host}/o/n", "--private"]
         :repo -> ["pr", "list", "--repo", "#{host}/o/n"]
         :repo_glued -> ["pr", "list", "--repo=#{host}/o/n"]
+        :short -> ["pr", "list", "-R", "#{host}/o/n"]
+        :short_glued -> ["pr", "list", "-R#{host}/o/n"]
+        :short_equals -> ["pr", "list", "-R=#{host}/o/n"]
         :hostname -> ["api", "user", "--hostname", host]
         :hostname_glued -> ["api", "user", "--hostname=#{host}"]
       end
@@ -71,7 +74,19 @@ defmodule HalC2.GitHubOddHostPropTest do
     end
   end
 
-  defp way, do: oneof([:view, :create, :repo, :repo_glued, :hostname, :hostname_glued])
+  defp way do
+    oneof([
+      :view,
+      :create,
+      :repo,
+      :repo_glued,
+      :short,
+      :short_glued,
+      :short_equals,
+      :hostname,
+      :hostname_glued
+    ])
+  end
 
   # Pieces of real host names with odd characters among them, more often than not one
   # that ends as GitHub's own do.

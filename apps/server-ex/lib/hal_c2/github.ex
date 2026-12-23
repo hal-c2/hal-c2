@@ -156,6 +156,7 @@ defmodule HalC2.GitHub do
       Enum.flat_map(args, fn
         "--repo=" <> repository -> ["--repo", repository]
         "--hostname=" <> host -> ["--hostname", host]
+        "-R" <> repository when repository != "" -> ["-R", String.trim_leading(repository, "=")]
         arg -> [arg]
       end)
 
