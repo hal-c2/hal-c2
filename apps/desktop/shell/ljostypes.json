@@ -5909,6 +5909,18 @@
               "constant": false,
               "group": false,
               "notify": "liveAgentCountChanged"
+            },
+            {
+              "name": "blockedAgentCount",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "blockedAgentCountChanged"
             }
           ],
           "signals": [],

@@ -691,14 +691,19 @@ fn open_thread() -> Json {
     })
 }
 
-/// The window's connection live, as ConnectionHealthController publishes it.
-fn connected(engine: &Engine) {
-    // Its first snapshot is in: until then home has only the connection to show.
+/// The thread list's first snapshot, with nothing in it: until one is in, home
+/// has only the connection to show, and shows it in its middle.
+fn first_snapshot(engine: &Engine) {
     Bridge::of(engine).publish(
         engine,
         "sidebar",
         serde_json::json!({"projects": [], "scopeProjectKey": ""}),
     );
+}
+
+/// The window's connection live, as ConnectionHealthController publishes it.
+fn connected(engine: &Engine) {
+    first_snapshot(engine);
     Bridge::of(engine).publish(
         engine,
         "connection",
@@ -2458,8 +2463,10 @@ fn the_minimal_example_draws_its_title_bar_at_the_top() {
             "at {width}"
         );
         assert!(example.shown(example.centre()), "at {width}");
-        // Not connected, and no thread's header: the chip is in the title
-        // bar, beside the title rather than over it.
+        // Its threads in but the connection gone, and no thread's header: the
+        // chip is in the title bar, beside the title rather than over it.
+        first_snapshot(&example.engine);
+        example.advance(50);
         let shown = notices(&example);
         assert_eq!(shown.len(), 1, "at {width}");
         assert!(

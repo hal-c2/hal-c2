@@ -103,13 +103,14 @@ Button {
             }
 
             Text {
-                visible: control.text.length > 0
                 text: control.keptEnd.length > 0 ? control.text.slice(0, -control.keptEnd.length).trim() : control.text
                 font: control.font
                 color: control.tint
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
-                implicitHeight: control.text.length > 0 ? contentHeight : 0
+                // No words, no height. Not `visible`: a button measured while
+                // hidden (ShellSplitButton) would miss its words arriving.
+                Layout.preferredHeight: control.text.length > 0 ? contentHeight : 0
                 Layout.leftMargin: control.text.length > 0 && control.iconName.length > 0 ? Theme.space.sm : 0
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
