@@ -770,6 +770,319 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     context
   end
 
+  # --- a client older than the MC --------------------------------------------------------
+
+  step "the project {string} overrides the thread title instructions",
+       %{args: [project]} = context do
+    context
+    |> override(project, %{"threadTitleInstructions" => "Name the ticket"})
+    |> Map.put(:project_id, World.project(context, project).id)
+  end
+
+  # A client that decodes what it reads with its schema: the overrides it does not know,
+  # and a project's entry left empty, are gone from what it writes back. These are the
+  # first release's overrides.
+  step "a client built before that setting existed", context do
+    knows = ~w(defaultModelSelection defaultThreadEnvMode newWorktreesStartFromOrigin
+               defaultAutoPull)
+
+    Map.put(context, :knows, knows)
+  end
+
+  step "the user changes the project's auto-pull from that client", context do
+    older_edit(context, &Map.put(&1, "defaultAutoPull", false))
+  end
+
+  step "the project keeps its thread title instructions override", context do
+    assert {:ok, _} = context.reply
+
+    assert saved()["projectSettingsOverrides"][context.project_id] == %{
+             "threadTitleInstructions" => "Name the ticket",
+             "defaultAutoPull" => false
+           }
+
+    resolved = HalC2.Settings.for_project(context.project_id)
+    assert resolved["threadTitleInstructions"] == "Name the ticket"
+    assert resolved["defaultAutoPull"] == false
+    context
+  end
+
+  step "resetting a setting the client knows still removes that override", context do
+    context = older_edit(context, &Map.delete(&1, "defaultAutoPull"))
+    assert {:ok, _} = context.reply
+
+    assert saved()["projectSettingsOverrides"][context.project_id] == %{
+             "threadTitleInstructions" => "Name the ticket"
+           }
+
+    context
+  end
+
+  # --- a save that fails ------------------------------------------------------------------
+
+  # A provider's secret is stored before the document that redacts it is written; a
+  # folder where the document is staged makes that write fail.
+  step "the MC's settings cannot be written", context do
+    context = World.update_settings(context, secret_instance("sk-earlier"))
+    assert HalC2.Settings.instance_env("claude_work") == %{"TOKEN" => "sk-earlier"}
+    File.mkdir_p!(settings_path() <> ".hal-c2.tmp")
+    Map.put(context, :settings_before, {HalC2.Settings.get(), File.read!(settings_path())})
+  end
+
+  step "a client saves a provider instance with a new secret value", context do
+    context = read(context, "default")
+    %{"settings" => settings, "version" => version} = context.read["default"]
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{
+        "settings" => Map.merge(settings, secret_instance("sk-refused")),
+        "version" => version
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the secret store holds the earlier value", context do
+    assert HalC2.Settings.instance_env("claude_work") == %{"TOKEN" => "sk-earlier"}
+
+    kept =
+      for file <- File.ls!(Path.join(HalC2.Paths.data_dir(), "secrets")),
+          do: File.read!(Path.join([HalC2.Paths.data_dir(), "secrets", file]))
+
+    refute "sk-refused" in kept
+    assert context.settings_before == {HalC2.Settings.get(), File.read!(settings_path())}
+    context
+  end
+
+  defp secret_instance(value) do
+    token = %{"name" => "TOKEN", "value" => value, "sensitive" => true}
+
+    %{
+      "providerInstances" => %{
+        "claude_work" => %{"driver" => "claudeAgent", "environment" => [token]}
+      }
+    }
+  end
+
+  defp older_edit(context, edit) do
+    context = read(context, "older")
+    %{"settings" => settings, "version" => version} = context.read["older"]
+
+    entries =
+      for {id, entry} <- settings["projectSettingsOverrides"], into: %{} do
+        entry = Map.take(entry, context.knows)
+        {id, if(id == context.project_id, do: edit.(entry), else: entry)}
+      end
+
+    entries = Map.reject(entries, fn {_id, entry} -> entry == %{} end)
+
+    {reply, context} =
+      World.call(
+        context,
+        "hal-c2.writeSettings",
+        %{
+          "settings" => %{settings | "projectSettingsOverrides" => entries},
+          "version" => version
+        },
+        "older"
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  # --- what an older version left ----------------------------------------------------------
+
+  step "settings.json has no choice recorded for Grok", context do
+    choose(context, %{"grok" => %{"customModels" => ["grok-9"]}})
+  end
+
+  step "settings.json turns Grok off", context do
+    choose(context, %{"grok" => %{"enabled" => false}})
+  end
+
+  # A thread's sidebar row keeps every provider instance it ran on.
+  step "threads of this MC ran on Grok", context do
+    context = World.create_thread(context, "Ran on Grok", "hal-c2")
+
+    World.put_entity(context, "Ran on Grok", "provider-thread", "provider-thread:grok", %{
+      "s" => %{
+        "appThreadId" => World.thread_id(context, "Ran on Grok"),
+        "driver" => "grok",
+        "providerInstanceId" => "grok",
+        "status" => "idle"
+      }
+    })
+  end
+
+  step "no thread has run on Grok, Cursor or OpenCode", context do
+    context |> World.create_thread("Ran on Codex", "hal-c2") |> Map.put(:written, saved())
+  end
+
+  # As the MC starts, with what `context.while_stopped` changed before it did.
+  step "the MC reads the settings", context do
+    mc = Mc.restart(context.mc, context[:while_stopped] || fn -> :ok end)
+    Map.merge(context, %{mc: mc, clients: %{}})
+  end
+
+  step "the MC reads the settings for the first time", context do
+    Map.merge(context, %{mc: Mc.restart(context.mc), clients: %{}})
+  end
+
+  step "Grok is enabled", context do
+    assert HalC2.Acp.enabled?("grok")
+    # The choice is saved, beside what the user wrote.
+    assert saved() == put_in(context.written, ["providers", "grok", "enabled"], true)
+    context
+  end
+
+  step "Grok is not enabled", context do
+    refute HalC2.Acp.enabled?("grok")
+    assert saved() == context.written
+    context
+  end
+
+  step "those providers are not enabled", context do
+    for provider <- ~w(grok cursor opencode), do: refute(HalC2.Acp.enabled?(provider), provider)
+    assert saved() == context.written
+    context
+  end
+
+  step "settings.json holds settings an older version kept on each project", context do
+    context = World.create_project(context, "shop")
+    [one, two] = for title <- ["hal-c2", "shop"], do: World.project(context, title).id
+    script = %{"id" => "s", "name" => "Dev", "command" => "make", "icon" => "play"}
+
+    edit_file(%{
+      "timestampFormat" => "24-hour",
+      "projectAutoPullOverrides" => %{one => true, two => false},
+      "projectAgentBrowserAccessOverrides" => %{one => false},
+      "projectScriptOverrides" => %{two => [script]}
+    })
+
+    Map.put(context, :kept_per_project, %{
+      one => %{"defaultAutoPull" => true, "enableAgentBrowserAccess" => false},
+      two => %{"defaultAutoPull" => false, "defaultProjectScripts" => [script]}
+    })
+  end
+
+  step "those settings are kept as that project's overrides", context do
+    assert saved() == %{
+             "timestampFormat" => "24-hour",
+             "projectSettingsOverrides" => context.kept_per_project
+           }
+
+    for {id, overrides} <- context.kept_per_project do
+      assert Map.take(HalC2.Settings.for_project(id), Map.keys(overrides)) == overrides
+    end
+
+    context
+  end
+
+  step "they are not carried over again after the user changes the overrides", context do
+    id = World.project(context, "hal-c2").id
+
+    # One reset, one changed.
+    changed =
+      put_in(saved(), ["projectSettingsOverrides", id], %{"enableAgentBrowserAccess" => true})
+
+    {_, version} = HalC2.Settings.get()
+    assert {:ok, _} = HalC2.Settings.put(changed, version)
+    context = %{context | mc: Mc.restart(context.mc)}
+    assert saved() == changed
+    assert HalC2.Settings.settings() == changed
+    context
+  end
+
+  step "settings.json sets the response streaming mode to {string} for every project",
+       %{args: [mode]} = context do
+    streaming(context, nil, &Map.put(&1, "responseStreamingMode", mode))
+  end
+
+  step "settings.json sets the response streaming mode to {string} for the project {string} only",
+       %{args: [mode, project]} = context do
+    context = World.create_project(context, project)
+    id = World.project(context, project).id
+    entry = %{"responseStreamingMode" => mode, "defaultAutoPull" => true}
+    streaming(context, id, &Map.put(&1, "projectSettingsOverrides", %{id => entry}))
+  end
+
+  step "the streaming mode is {string}", %{args: [mode]} = context do
+    settings = HalC2.Settings.for_project(context.streaming_project)
+    assert settings["responseStreamingMode"] == mode
+    context
+  end
+
+  step "every other setting is as it was written", context do
+    path =
+      if id = context.streaming_project,
+        do: ["projectSettingsOverrides", id, "responseStreamingMode"],
+        else: ["responseStreamingMode"]
+
+    {_, others} = pop_in(context.written, path)
+    assert {"paragraph", ^others} = pop_in(HalC2.Settings.settings(), path)
+    # Only read: the file keeps what the user wrote until the next save.
+    assert saved() == context.written
+    context
+  end
+
+  # --- a project's new model -----------------------------------------------------------------
+
+  step "the project {string} overrides the default model with {string} at extra high effort",
+       %{args: [project, model]} = context do
+    effort = %{"id" => "reasoningEffort", "value" => "xhigh"}
+    selection = %{"instanceId" => "codex", "model" => model, "options" => [effort]}
+
+    context
+    |> override(project, %{"defaultModelSelection" => selection})
+    |> Map.put(:project_id, World.project(context, project).id)
+  end
+
+  # The file was edited by hand since, so the MC puts the change on what the file holds.
+  step "the user changes the project's default model to {string}", %{args: [model]} = context do
+    context = read(context, "default")
+    edit_file(%{"timestampFormat" => "24-hour"})
+    %{"settings" => settings, "version" => version} = context.read["default"]
+    selection = %{"instanceId" => "codex", "model" => model}
+
+    settings =
+      put_in(
+        settings,
+        ["projectSettingsOverrides", context.project_id, "defaultModelSelection"],
+        selection
+      )
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "the project's default model is {string} with its own default options",
+       %{args: [model]} = context do
+    resolved = HalC2.Settings.for_project(context.project_id)
+    assert resolved["defaultModelSelection"] == %{"instanceId" => "codex", "model" => model}
+    assert resolved["timestampFormat"] == "24-hour"
+    context
+  end
+
+  step "no effort is saved for it from {string}", %{args: [old]} = context do
+    override = saved()["projectSettingsOverrides"][context.project_id]
+    assert Map.keys(override["defaultModelSelection"]) == ["instanceId", "model"]
+    refute JSON.encode!(override) =~ old
+    context
+  end
+
+  defp choose(context, providers) do
+    edit_file(%{"timestampFormat" => "24-hour", "providers" => providers})
+    Map.put(context, :written, saved())
+  end
+
+  defp streaming(context, project, change) do
+    edit_file(change.(%{"timestampFormat" => "24-hour", "worktreeSubmodules" => true}))
+    Map.merge(context, %{written: saved(), streaming_project: project})
+  end
+
   defp settings_path, do: Path.join(HalC2.Paths.config_dir(), "settings.json")
 
   defp saved do

@@ -1072,13 +1072,35 @@ defmodule HalC2.Settings do
   defp read(path) do
     with {:ok, text} <- File.read(path),
          {:ok, %{} = settings} <- JSON.decode(text) do
-      {:ok, settings}
+      {:ok, current(settings)}
     else
       {:error, :enoent} -> {:ok, %{}}
       {:ok, _not_an_object} -> {:error, :not_an_object}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # The document with each value this version retired read as its nearest current one, the
+  # projects' overrides too. The file says so at its next save.
+  defp current(settings) do
+    settings = current_values(settings)
+
+    case settings["projectSettingsOverrides"] do
+      %{} = projects ->
+        projects =
+          Map.new(projects, fn {id, entry} ->
+            {id, if(is_map(entry), do: current_values(entry), else: entry)}
+          end)
+
+        Map.put(settings, "projectSettingsOverrides", projects)
+
+      _ ->
+        settings
+    end
+  end
+
+  defp current_values(settings),
+    do: Map.new(settings, fn {key, value} -> {key, Shared.current_value(key, value)} end)
 
   defp schedule_check do
     case Application.get_env(:hal_c2, :settings_check_ms, 2_000) do
@@ -1291,7 +1313,8 @@ defmodule HalC2.Settings do
   # What a client changed from the `base` it read, put on the `disk` document: a hand edit
   # the MC has not noticed yet stays unless the client changed that very setting. Objects
   # all three hold are merged the same way, key by key (`providers.codex` kept beside a
-  # client's change to `providers.claude`).
+  # client's change to `providers.claude`). A model selection is one value: its options are
+  # its model's, so a client's new model takes none the file holds for another.
   defp carry_over(client, base, disk) when disk == base, do: client
 
   defp carry_over(client, base, disk) do
@@ -1300,7 +1323,7 @@ defmodule HalC2.Settings do
         reduce: disk do
       acc ->
         case {Map.fetch(client, key), base[key], acc[key]} do
-          {{:ok, %{} = value}, %{} = read, %{} = held} ->
+          {{:ok, %{} = value}, %{} = read, %{} = held} when not is_map_key(value, "model") ->
             Map.put(acc, key, carry_over(value, read, held))
 
           {{:ok, value}, _, _} ->
@@ -1315,6 +1338,8 @@ defmodule HalC2.Settings do
   # `shared` is what the records are before this document's shared keys are compared
   # with them: a member's newer records, saved together with the keys they change.
   defp save(state, settings, write?, shared \\ nil) do
+    settings = current(settings)
+
     # A record trimmed here is written even when adopting a hand edit: a later save
     # starts from the file (`disk/1`), and a stale record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)
@@ -1424,9 +1449,13 @@ defmodule HalC2.Settings do
   # A settings process updated in place by a release upgrade does not run `init/1` again, so one
   # from before shared settings takes up their records here, one from before its
   # watchers were kept in a table makes it, and one from before its settings were kept
-  # gives that table an heir.
+  # gives that table an heir. The document it holds may have values this version retired:
+  # the next check reads the file again (no `stamp` is its own), and finds the records
+  # already saying the same.
   @impl true
   def code_change(_old, %{shared: _} = state, _extra) do
+    state = %{state | stamp: nil, shared: Shared.sanitize(state.shared)}
+    :ets.insert(__MODULE__, {:shared, state.shared})
     :ets.insert(__MODULE__, {:held, state.held})
     :ets.setopts(__MODULE__, HalC2.Heir.option(@heirs))
     {:ok, keep_watchers_table(state)}

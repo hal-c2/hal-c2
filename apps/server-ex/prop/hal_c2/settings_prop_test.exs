@@ -27,7 +27,15 @@ defmodule HalC2.SettingsPropTest do
   (`hal-c2.updateModelPreferences`): two changing different models at once both keep
   theirs, a device's lists move in only while the environment has none and are refused
   when one is not a list, and lists settings.json holds that are not lists heal on the
-  next change to them.
+  next change to them. A client older than the MC decodes the document it read and
+  drops the project overrides it does not know: its write keeps those as they are, and
+  still resets the ones it knows (`HalC2.Settings.KnownKeys`). A save that cannot be
+  written, whichever of its files fails, changes neither the document nor a secret.
+  What an older version left is carried over as the MC starts
+  (`HalC2.Settings.CarryOver`): the agent threads used is turned on once, and never over
+  a choice, whether the MC is killed on the way, a save is refused or the store cannot be
+  read; settings kept per project become overrides where there are none. A streaming mode
+  this version retired reads as its nearest wherever it comes from.
   """
 
   use ExUnit.Case, async: false
@@ -50,6 +58,10 @@ defmodule HalC2.SettingsPropTest do
   # (the runtime reads "0300000" as 300000), and a change to one it refuses.
   @legacy_provider %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "0300000"}}}
   @changed_provider %{"autoCompactWindow" => "0400000"}
+  # Overrides of two projects: every client knows the first, and each client some more.
+  @first_override "newWorktreesStartFromOrigin"
+  @overrides ~w(defaultAutoPull threadTitleInstructions providerInstances)
+  @folded %{"projectSettingsFolded" => false}
 
   setup do
     previous = :persistent_term.get({HalC2.Environment, :id}, nil)
@@ -107,8 +119,13 @@ defmodule HalC2.SettingsPropTest do
   # The file check is driven by hand (`check/0`), never by a timer.
   defp setup do
     Application.put_env(:hal_c2, :settings_check_ms, nil)
-    HalC2.Prop.scratch_home("settings")
-    HalC2.Prop.start_services([HalC2.Heir, Settings])
+    home = HalC2.Prop.scratch_home("settings")
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Heir,
+      Settings
+    ])
   end
 
   # --- model ------------------------------------------------------------------
@@ -119,6 +136,8 @@ defmodule HalC2.SettingsPropTest do
   # clock as :local. held: the document could not be read at start, so members'
   # records wait. rules: what keybindings.json holds, and bound whether there is one.
   # link and rules_link: settings.json and keybindings.json are links into a dotfiles folder.
+  # ran: the agents threads ran on, and whether a sidebar row says so yet. kept: the
+  # agents threads used have been carried over.
   def initial_state,
     do: %{
       doc: %{},
@@ -133,7 +152,10 @@ defmodule HalC2.SettingsPropTest do
       rules: [],
       bound: false,
       link: false,
-      rules_link: false
+      rules_link: false,
+      secret: "",
+      ran: %{},
+      kept: false
     }
 
   def command(state) do
@@ -160,6 +182,17 @@ defmodule HalC2.SettingsPropTest do
             {3, {:call, __MODULE__, :put_over_hand_edit, [edits(), edits()]}},
             {1, {:call, __MODULE__, :merge, [@legacy_provider]}},
             {1, {:call, __MODULE__, :merge, [poisoned_preferences()]}},
+            {2, {:call, __MODULE__, :merge, [overridden()]}},
+            {5, {:call, __MODULE__, :put_by_client, [knows(), override_edits()]}},
+            {2, {:call, __MODULE__, :put_secret, [secret_value()]}},
+            {2,
+             {:call, __MODULE__, :put_secret_unwritable,
+              [oneof([:settings, :secret]), secret_value()]}},
+            {2, {:call, __MODULE__, :secret, []}},
+            {3, {:call, __MODULE__, :merge, [left_by_older()]}},
+            {2, {:call, __MODULE__, :thread_ran, [oneof(["grok", "codex"]), boolean()]}},
+            {5,
+             {:call, __MODULE__, :carry_over, [oneof([:done, :killed, :unwritable, :no_store])]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
@@ -205,7 +238,17 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  defp shared_value, do: oneof(["x", "y", true])
+  # "token" is a streaming mode this version retired, and any other key's own value.
+  defp shared_value, do: oneof(["x", "y", true, "token"])
+
+  # What an older version's document says, or does not, of Grok and of its projects.
+  defp left_by_older do
+    let {grok, pulls, folded} <-
+          {oneof([%{}, %{"enabled" => false}, %{"enabled" => true}, %{"customModels" => []}]),
+           map(oneof(["p1", "p2"]), oneof([true, false])), oneof([%{}, %{}, @folded])} do
+      Map.merge(folded, %{"providers" => %{"grok" => grok}, "projectAutoPullOverrides" => pulls})
+    end
+  end
 
   # One change a client's model picker sends, over two providers and two models.
   defp model_change do
@@ -258,6 +301,32 @@ defmodule HalC2.SettingsPropTest do
         }
       }
     end
+  end
+
+  defp secret_value, do: oneof(["sk-1", "sk-2"])
+
+  # What a client knows of the overrides: all it was built with, or `:all` for one that
+  # edits the JSON as it is.
+  defp knows, do: oneof([:all, let(more <- list(oneof(@overrides)), do: Enum.uniq(more))])
+
+  defp override_value, do: oneof([true, false, "x", %{"codex" => %{"enabled" => false}}])
+
+  defp overridden do
+    let entries <-
+          map(oneof(["p1", "p2"]), map(oneof([@first_override | @overrides]), override_value())) do
+      %{"projectSettingsOverrides" => Map.reject(entries, fn {_id, entry} -> entry == %{} end)}
+    end
+  end
+
+  # What a client's user sets or resets, of what it knows (`put_by_client/2` skips others).
+  defp override_edits do
+    resize(
+      3,
+      list(
+        {oneof(["p1", "p2"]), oneof([@first_override | @overrides]),
+         oneof([override_value(), :reset])}
+      )
+    )
   end
 
   # Settings set or removed, at the top or inside `nest`'s objects, as a hand edit or a
@@ -328,7 +397,15 @@ defmodule HalC2.SettingsPropTest do
   def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
 
   def precondition(state, {:call, _, op, _})
-      when op in [:put_on_read, :put_provider_changed, :add_instance, :add_labelled],
+      when op in [
+             :put_on_read,
+             :put_provider_changed,
+             :add_instance,
+             :add_labelled,
+             :put_by_client,
+             :put_secret,
+             :put_secret_unwritable
+           ],
       do: state.file != :garbage and not state.held
 
   # A shrunk sequence can leave a version that is no longer stale.
@@ -399,11 +476,41 @@ defmodule HalC2.SettingsPropTest do
   defp advance(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
 
+  # The overrides the client does not know are not its to change; the rest are as its
+  # user left them.
+  defp advance(state, _result, {:call, _, :put_by_client, [knows, edits]}) do
+    entries =
+      for {project, key, value} <- edits,
+          knows?(knows, key),
+          reduce: overrides(state.doc) do
+        entries ->
+          entry = entries[project] || %{}
+          entry = if value == :reset, do: Map.delete(entry, key), else: Map.put(entry, key, value)
+          Map.put(entries, project, entry)
+      end
+
+    entries = Map.reject(entries, fn {_project, entry} -> entry == %{} end)
+
+    # A client that decodes with a schema writes the map even when nothing is in it, and
+    # so does one that sets an override.
+    doc =
+      if entries == %{} and not Map.has_key?(state.doc, "projectSettingsOverrides"),
+        do: state.doc,
+        else: Map.put(state.doc, "projectSettingsOverrides", entries)
+
+    accepted(state, doc)
+  end
+
+  defp advance(state, _result, {:call, _, :put_secret, [value]}) do
+    doc = Map.put(state.doc, "providers", %{"opencode" => %{"serverPassword" => "••••••"}})
+    %{accepted(state, doc) | secret: value}
+  end
+
   defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
 
   defp advance(state, _result, {:call, _, :external_edit, [doc, _in_place?]}) do
-    if doc == state.doc and not state.held do
+    if current(doc) == state.doc and not state.held do
       %{state | file: doc, exists: true}
     else
       state |> accepted(doc) |> Map.put(:file, doc)
@@ -492,7 +599,7 @@ defmodule HalC2.SettingsPropTest do
             into: %{},
             do: {key, value}
           ),
-        else: state.file
+        else: current(state.file)
 
     %{
       state
@@ -538,7 +645,72 @@ defmodule HalC2.SettingsPropTest do
     }
   end
 
+  defp advance(state, _result, {:call, _, :thread_ran, [agent, row?]}),
+    do: %{state | ran: Map.update(state.ran, agent, row?, &(&1 or row?))}
+
+  # Each half is saved by itself, or not at all: a save that is refused changes nothing.
+  defp advance(state, _result, {:call, _, :carry_over, [how]}) do
+    refused? = state.file == :garbage or how == :unwritable
+    state = carried(state, per_project(state.doc), refused?)
+
+    if state.kept or how == :no_store do
+      state
+    else
+      used = grok_kept(state.doc, state.ran["grok"] == true)
+      done? = used == state.doc or not refused?
+      every_row? = Enum.all?(state.ran, fn {_agent, row?} -> row? end)
+
+      %{
+        carried(state, used, refused?)
+        | kept: done? and every_row? and how != :killed
+      }
+    end
+  end
+
   defp advance(state, _result, _call), do: state
+
+  defp carried(state, doc, refused?),
+    do: if(doc == state.doc or refused?, do: state, else: accepted(state, doc))
+
+  # A version that has the overrides wrote the older map only to repeat them.
+  defp per_project(%{"projectSettingsFolded" => _} = doc), do: doc
+
+  defp per_project(%{"projectAutoPullOverrides" => pulls} = doc) when pulls != %{} do
+    entries =
+      for {project, on} <- pulls, reduce: overrides(doc) do
+        entries ->
+          entry = Map.merge(%{"defaultAutoPull" => on}, entries[project] || %{})
+          Map.put(entries, project, entry)
+      end
+
+    doc |> Map.delete("projectAutoPullOverrides") |> Map.put("projectSettingsOverrides", entries)
+  end
+
+  defp per_project(doc), do: doc
+
+  defp grok_kept(doc, used?) do
+    providers = if is_map(doc["providers"]), do: doc["providers"], else: %{}
+    grok = providers["grok"] || %{}
+
+    if used? and not Map.has_key?(grok, "enabled"),
+      do: Map.put(doc, "providers", Map.put(providers, "grok", Map.put(grok, "enabled", true))),
+      else: doc
+  end
+
+  defp current(%{"responseStreamingMode" => "token"} = doc),
+    do: %{doc | "responseStreamingMode" => "paragraph"}
+
+  defp current(doc), do: doc
+
+  defp overrides(doc) do
+    case doc["projectSettingsOverrides"] do
+      %{} = entries -> entries
+      _ -> %{}
+    end
+  end
+
+  defp knows?(:all, _key), do: true
+  defp knows?(knows, key), do: key == @first_override or key in knows
 
   # A member's records taken up: the newer ones win, the document takes their keys,
   # and the rules file their rules.
@@ -546,8 +718,14 @@ defmodule HalC2.SettingsPropTest do
     # No rules arrive as an unset, as this MC records them.
     incoming =
       Map.new(incoming, fn
-        {"keybindings", %{"value" => []} = record} -> {"keybindings", Map.delete(record, "value")}
-        other -> other
+        {"keybindings", %{"value" => []} = record} ->
+          {"keybindings", Map.delete(record, "value")}
+
+        {"responseStreamingMode", %{"value" => "token"} = record} ->
+          {"responseStreamingMode", %{record | "value" => "paragraph"}}
+
+        other ->
+          other
       end)
 
     records =
@@ -646,6 +824,8 @@ defmodule HalC2.SettingsPropTest do
   # A change that was accepted: the document, the file, the version, the watcher's mail,
   # and a stamp on every shared key whose value is not the one its record holds.
   defp accepted(state, doc) do
+    doc = current(doc)
+
     %{
       state
       | doc: doc,
@@ -729,8 +909,15 @@ defmodule HalC2.SettingsPropTest do
     do: result == {:ok, state.version + 2}
 
   def postcondition(state, {:call, _, op, _}, result)
-      when op in [:merge, :drop, :put_on_read],
+      when op in [:merge, :drop, :put_on_read, :put_by_client, :put_secret],
       do: result == {:ok, state.version + 1}
+
+  def postcondition(_state, {:call, _, :put_secret_unwritable, _}, result),
+    do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
+
+  # The password the document redacts is the last one saved.
+  def postcondition(state, {:call, _, :secret, _}, result),
+    do: result == if(password(state.doc) == nil, do: nil, else: state.secret)
 
   def postcondition(state, {:call, _, :model_change, [change]}, result) do
     if refused?(change),
@@ -778,7 +965,7 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(state, {:call, _, :saved, _}, result) do
     case state.file do
       :garbage -> match?({:error, _}, result)
-      file -> result == {:ok, file}
+      file -> result == {:ok, current(file)}
     end
   end
 
@@ -954,6 +1141,93 @@ defmodule HalC2.SettingsPropTest do
       {:ok, %{"version" => version}} -> {:ok, version}
       other -> other
     end
+  end
+
+  # A client's save of the overrides its user edited. One that `knows` only some decodes
+  # what it reads: the others, and a project's entry left empty, are not in its write.
+  def put_by_client(knows, edits) do
+    {:ok, %{"settings" => read, "version" => version}} =
+      HalC2.Rpc.handle("hal-c2.readSettings", %{})
+
+    # What the MC fills in for the client is not this model's.
+    read = Map.drop(read, ~w(idleCompaction compactIdleThreads))
+
+    entries =
+      for {id, entry} <- read["projectSettingsOverrides"], into: %{} do
+        {id, Map.filter(entry, fn {key, _value} -> knows?(knows, key) end)}
+      end
+
+    entries =
+      for {project, key, value} <- edits, knows?(knows, key), reduce: entries do
+        entries ->
+          entry = entries[project] || %{}
+          entry = if value == :reset, do: Map.delete(entry, key), else: Map.put(entry, key, value)
+          Map.put(entries, project, entry)
+      end
+
+    entries = Map.reject(entries, fn {_project, entry} -> entry == %{} end)
+
+    case write(Map.put(read, "projectSettingsOverrides", entries), version) do
+      {:ok, %{"version" => version}} -> {:ok, version}
+      other -> other
+    end
+  end
+
+  # A client's save of an OpenCode server password, which goes to the secret store.
+  def put_secret(value),
+    do: put_on_read(%{"providers" => %{"opencode" => %{"serverPassword" => value}}})
+
+  # The same when settings.json, or the secret, cannot be written: a directory is where
+  # the MC stages it.
+  def put_secret_unwritable(which, value) do
+    tmp = if which == :settings, do: tmp_beside("settings.json"), else: password_path() <> ".tmp"
+    File.mkdir_p!(tmp)
+    # A value no save stored, so there is always one to write.
+    put_secret(value <> "-refused")
+  after
+    File.rm_rf!(tmp_beside("settings.json"))
+    File.rm_rf!(password_path() <> ".tmp")
+  end
+
+  def secret,
+    do:
+      HalC2.ProviderSecrets.server_password(
+        {:provider, "opencode"},
+        password(Settings.settings())
+      )
+
+  # A thread that ran on `agent`, whose sidebar row says so, or is not stored yet.
+  def thread_ran(agent, row?) do
+    id = "t-" <> agent
+    {:ok, seq} = HalC2.Store.append([{:thread, id, [{"thread", id, %{"s" => %{"id" => id}}}]}])
+    row = %{"id" => id, "providerInstanceHistory" => [agent]}
+    if row?, do: HalC2.Store.put_shell(id, seq, {"thread", row}), else: :ok
+  end
+
+  # The step the MC starts with, killed before it is marked done, with a settings.json
+  # that cannot be written, or without a store to read.
+  def carry_over(how) do
+    kept = "settings:used-providers-kept"
+    marked? = HalC2.Store.meta(HalC2.Store.path(), kept) != nil
+    if how == :unwritable, do: File.mkdir_p!(tmp_beside("settings.json"))
+    if how == :no_store, do: HalC2.Prop.stop_service(HalC2.Store)
+    {result, _log} = ExUnit.CaptureLog.with_log(&HalC2.Settings.CarryOver.run/0)
+    if how == :no_store, do: HalC2.Prop.start_service(HalC2.Store)
+    if how == :killed and not marked?, do: HalC2.Store.delete_meta(kept)
+    result
+  after
+    File.rm_rf!(tmp_beside("settings.json"))
+  end
+
+  defp password(doc) do
+    with %{"opencode" => %{"serverPassword" => password}} <- doc["providers"],
+         do: password,
+         else: (_ -> nil)
+  end
+
+  defp password_path do
+    name = "server-password-#{Base.url_encode64("provider-opencode", padding: false)}.bin"
+    Path.join([HalC2.Paths.data_dir(), "secrets", name])
   end
 
   # A save that changes Claude's auto-compact window to one its pattern refuses.

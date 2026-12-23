@@ -765,29 +765,22 @@ defmodule HalC2.Steps.Providers.Opencode do
     context = external(context, "secret", &inventory/1)
     path = settings_file()
 
-    # As an older MC wrote it, while this one is stopped.
-    mc =
-      HalC2.Test.Mc.restart(context.mc, fn ->
-        File.rm(password_file())
-        settings = JSON.decode!(File.read!(path))
+    # As an older MC wrote it, while this one is stopped ("the MC reads the settings").
+    Map.put(context, :while_stopped, fn ->
+      File.rm(password_file())
+      settings = JSON.decode!(File.read!(path))
 
-        File.write!(
-          path,
-          JSON.encode!(put_in(settings, ["providers", "opencode", "serverPassword"], "secret"))
-        )
-      end)
-
-    %{context | mc: mc, clients: %{}}
-  end
-
-  step "the MC reads the settings", context do
-    assert get_in(HalC2.Settings.settings(), ["providers", "opencode", "serverPassword"]) ==
-             @marker
-
-    context
+      File.write!(
+        path,
+        JSON.encode!(put_in(settings, ["providers", "opencode", "serverPassword"], "secret"))
+      )
+    end)
   end
 
   step "the password is kept in the secret store and removed from the settings file", context do
+    assert get_in(HalC2.Settings.settings(), ["providers", "opencode", "serverPassword"]) ==
+             @marker
+
     assert File.read!(password_file()) == "secret"
     refute File.read!(settings_file()) =~ "secret"
     context

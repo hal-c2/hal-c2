@@ -81,7 +81,7 @@ defmodule HalC2.Settings.Shared do
   def sanitize(records) when is_map(records) do
     for {unit, %{"at" => at, "by" => by} = record} <- records,
         unit in @units and is_integer(at) and at >= 0 and is_binary(by),
-        record = record |> Map.take(~w(at by value)) |> no_rules(unit),
+        record = record |> Map.take(~w(at by value)) |> no_rules(unit) |> current(unit),
         valid?(unit, record),
         into: %{},
         do: {unit, record}
@@ -93,6 +93,18 @@ defmodule HalC2.Settings.Shared do
   # anything else, the rules file it leaves would be stamped over it as a change.
   defp no_rules(%{"value" => []} = record, "keybindings"), do: Map.delete(record, "value")
   defp no_rules(record, _unit), do: record
+
+  defp current(%{"value" => value} = record, unit),
+    do: %{record | "value" => current_value(unit, value)}
+
+  defp current(record, _unit), do: record
+
+  @doc """
+  `value` of the setting `key`, or for one this version retired its nearest current one:
+  replies streamed token by token come a paragraph at a time.
+  """
+  def current_value("responseStreamingMode", "token"), do: "paragraph"
+  def current_value(_key, value), do: value
 
   defp valid?(unit, record) do
     case Map.fetch(record, "value") do

@@ -91,6 +91,9 @@ defmodule HalC2.Acp do
 
   defp builtin(id), do: if(Map.has_key?(@agents, id), do: {id, %{}})
 
+  @doc "Whether `driver` is one of the built-in agents, which are off until turned on."
+  def built_in?(driver), do: Map.has_key?(@agents, driver)
+
   @doc "The driver an instance runs (\"grok\", \"opencode\", \"pi\", ...), or nil."
   def driver(instance) do
     case instance(instance) do

@@ -1003,9 +1003,11 @@ defmodule HalC2.WorktreeSetup do
 
   # The project's actions as the clients resolve them (`resolveProjectScripts`): its own
   # list in settings, else the environment's defaults once the legacy fields are folded.
-  # Before that, the legacy `projectScriptOverrides` map (which TS clients still write
-  # back with every settings change; null there meant the defaults), else the scripts
-  # its row carries, else the defaults.
+  # Before that, the legacy `projectScriptOverrides` map an older version left (null there
+  # meant the defaults; what is not null is carried over as the MC starts,
+  # `HalC2.Settings.CarryOver`), else the scripts its row carries, else the defaults. TS
+  # clients write that map back too, with `projectSettingsFolded`: it only repeats the
+  # overrides there, so a project they lack was reset.
   defp saved_scripts(project) do
     {settings, _} = HalC2.Settings.get()
     id = project["id"]
@@ -1022,7 +1024,7 @@ defmodule HalC2.WorktreeSetup do
       settings["projectSettingsFolded"] == true ->
         defaults
 
-      is_map_key(legacy, id) ->
+      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
         legacy[id] || defaults
 
       true ->
