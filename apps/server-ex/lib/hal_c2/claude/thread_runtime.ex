@@ -987,10 +987,19 @@ defmodule HalC2.Claude.ThreadRuntime do
   # the run is settled as interrupted here (`:settle_interrupt`).
   defp interrupt_now(%{turn: turn, session: session} = state)
        when turn != nil and session != nil do
-    Session.control(session, "interrupt")
+    ask_interrupt(session)
     settle = Application.get_env(:hal_c2, :claude_interrupt_timeout_ms, 10_000)
     Process.send_after(self(), {:settle_interrupt, turn.ids.run}, settle)
     %{state | interrupted: true}
+  end
+
+  # A session that closed before the interrupt reached it has no turn left to end: its
+  # exit, on its way here, settles the run (upstream #25159). One that is up and does not
+  # answer still fails the call.
+  defp ask_interrupt(session) do
+    Session.control(session, "interrupt")
+  catch
+    :exit, {reason, {GenServer, :call, _}} when reason != :timeout -> {:error, :closed}
   end
 
   # A Stop the thread recorded that the save does not hold as sent: the MC went between
@@ -3227,7 +3236,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp drop_wake(state, wake, buffer, last_ids) do
-    if wake.open and state.session != nil, do: Session.control(state.session, "interrupt")
+    if wake.open and state.session != nil, do: ask_interrupt(state.session)
 
     state = %{
       state

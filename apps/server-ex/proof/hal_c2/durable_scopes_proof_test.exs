@@ -98,7 +98,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.ps_process_result/1" => @fallback,
       "HalC2.Subprocess.Orphans.stamp/0" => @fallback,
       "HalC2.Subprocess.Orphans.started/1" => @fallback,
-      "HalC2.Subprocess.Orphans.sweep_group/3" => @fallback,
+      "HalC2.Subprocess.Orphans.sweep_group/4" => @fallback,
       "HalC2.Subprocess.Orphans.unreadable_stat/1" => @fallback,
       "HalC2.Subprocess.Orphans handle_info _" => "catch-all ignores unexpected messages",
 

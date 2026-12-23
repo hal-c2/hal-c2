@@ -244,6 +244,50 @@ defmodule HalC2.SubprocessScopesTest do
              } = diag["agentScopes"]
     end
 
+    # A job in a session of its own, the program ending when its stdin closes; says its pid.
+    @moved_job "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $!; read _"
+
+    # Upstream #34505: with no scope to hold it, only the program's mark reaches it.
+    @tag skip: not File.dir?("/proc/self")
+    test "without a user manager, a job that left the agent's group ends with the agent" do
+      FakeSystemd.install!(probe: {:error, "no bus"})
+      start_orphans!()
+
+      stopped = fn sub -> Subprocess.stop(sub) end
+
+      exits = fn sub ->
+        Exile.Process.close_stdin(sub.proc)
+        assert {:ok, _} = Subprocess.exited(sub, 5_000)
+      end
+
+      for {ends, opts} <- [{stopped, []}, {exits, []}, {stopped, [durable: "t1"]}] do
+        {sub, job} = start_moved(opts)
+        ends.(sub)
+        # The job leads its own group. An exit ends it without waiting.
+        assert Subprocess.group_gone?(job, System.monotonic_time(:millisecond) + 5_000)
+        assert Orphans.gone?(job)
+      end
+    end
+
+    # Such a program may detach something on purpose (a browser, the update's script).
+    @tag skip: not File.dir?("/proc/self")
+    test "without a user manager, a job of a program that is no agent stays once it leaves its group" do
+      FakeSystemd.install!(probe: {:error, "no bus"})
+      start_orphans!()
+      {sub, job} = start_moved(scope: false)
+      Subprocess.stop(sub)
+      refute Orphans.gone?(job)
+    end
+
+    defp start_moved(opts) do
+      {:ok, %{reader: reader} = sub} = Subprocess.start(["sh", "-c", @moved_job], opts)
+      assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
+      Subprocess.ack(sub)
+      job = String.to_integer(line)
+      on_exit(fn -> Exile.Process.Nif.nif_kill(job, :sigkill) end)
+      {sub, job}
+    end
+
     test "falls back cleanly and reports reason when systemd user manager is unreachable" do
       FakeSystemd.install!(
         probe: {:error, "systemd user manager is not reachable: Failed to connect to bus"}

@@ -1092,14 +1092,16 @@ defmodule HalC2.Subprocess.Durable do
 
   defp unstopped?(dir), do: File.exists?(Path.join(dir, "unstopped"))
 
-  # What the program left in its group outlives it, a dev server say, and with the dir
-  # gone nothing could name it. A dir whose commands could not all be killed stays, so
+  # What the program left outlives it, a dev server say, and with the dir gone nothing
+  # could name it: what is in its group, and for one without a scope, which would have
+  # held it, also what moved to a group of its own (upstream #34505). A dir whose commands could not all be killed stays, so
   # the next boot's `survivors/0` comes here again.
   defp remove(dir) do
     forget(dir)
 
-    with %{"group" => group, "mark" => mark} <- meta(dir),
-         :kept <- sweep(Path.join(dir, "meta"), group, mark) do
+    with %{"group" => group, "mark" => mark} = meta <- meta(dir),
+         group = if(meta["scope"], do: group, else: :any),
+         :kept <- Orphans.sweep_group(Path.join(dir, "meta"), group, mark, meta["started"]) do
       :ok
     else
       _ ->
@@ -1113,17 +1115,6 @@ defmodule HalC2.Subprocess.Durable do
     if memory?() do
       if remembered(dir, :unsaved) != [], do: unledger(dir, :all)
       :ets.delete(@memory, dir)
-    end
-  end
-
-  # In a process of its own, as `shell/3`.
-  defp sweep(path, group, mark) do
-    {runner, ref} =
-      spawn_monitor(fn -> exit({:swept, Orphans.sweep_group(path, group, mark)}) end)
-
-    receive do
-      {:DOWN, ^ref, :process, ^runner, {:swept, outcome}} -> outcome
-      {:DOWN, ^ref, :process, ^runner, _crash} -> :kept
     end
   end
 

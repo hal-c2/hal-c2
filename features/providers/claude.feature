@@ -3169,14 +3169,14 @@ Feature: Claude
     Then MCP tool registration gets its own deadline after CLI initialization rather than timing out during boot
 
   # Upstream #34505: closing a Claude session left behind background jobs the CLI had moved out of its process group.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Closing a Claude session stops background jobs moved out of its process group
     Given a Claude turn spawned a background job that moved into its own process group
     When the Claude session closes
     Then the MC also terminates that descendant background job
 
   # Upstream #25159: a worktree handoff closing a streaming Claude session errored when cleanup wrote an interrupt to the closed transport.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Interrupting a Claude turn after session teardown succeeds cleanly
     Given a Claude session is torn down while a turn is still streaming
     When cleanup attempts to interrupt that turn
@@ -3457,7 +3457,7 @@ Feature: Claude
 
   # Upstream #22834: on Linux without a systemd user manager, restarted MCs could leave earlier
   # Claude processes alive when recovering interrupted runs.
-  @backlog @mc
+  @mc
   Scenario: Restarted Linux MCs without systemd reap recorded Claude survivors before recovery
     Given the MC runs on Linux without a systemd user manager and recorded active Claude worker processes
     When the MC restarts after an abrupt exit

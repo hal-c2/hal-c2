@@ -956,6 +956,14 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
         continue
+    # "leave a job in its own group": a background command that moved to a process group of
+    # its own, as a shell with job control moves one; the answer is its pid.
+    if text == "leave a job in its own group":
+        import subprocess
+        job = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}j", "role": "assistant", "content": [{"type": "text", "text": f"job {job.pid}"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": f"job {job.pid}", "session_id": session})
+        continue
     # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
     # whose turn ends while a command of its own runs on. After the turn Claude reports
     # the subagent completed ("Waiting on the build") and wakes the parent, which answers.

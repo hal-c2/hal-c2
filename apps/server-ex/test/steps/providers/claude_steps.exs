@@ -9,7 +9,8 @@ defmodule HalC2.Steps.Providers.Claude do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.Mc
+  alias HalC2.Subprocess.Orphans
+  alias HalC2.Test.{FakeSystemd, Mc}
   alias HalC2.Test.Mc.World
 
   @thread "Claude work"
@@ -11884,5 +11885,152 @@ defmodule HalC2.Steps.Providers.Claude do
   defp claude_says(context, message) do
     [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
     send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
+  end
+
+  # --- what a closed session leaves (upstream #34505, #25159, #22834) ----------------
+
+  # Without a user manager there is no scope to hold what the session starts, so only
+  # the program's mark reaches a job that left its group.
+  defp without_user_manager(context) do
+    FakeSystemd.install!(probe: {:error, "Failed to connect to bus: No such file or directory"})
+    ExUnit.Callbacks.on_exit(&FakeSystemd.uninstall!/0)
+    context
+  end
+
+  step "a Claude turn spawned a background job that moved into its own process group", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> without_user_manager()
+      |> World.launch_on(@thread, "claudeAgent", "leave a job in its own group")
+
+    World.await_runs(context, @thread, ["completed"])
+    [%{"text" => "job " <> job}] = assistant_messages(World.stream(context, @thread))
+    job = String.to_integer(job)
+
+    # The job goes with the scenario, by its pid and only while it is still this job.
+    started = Orphans.started(job)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if Orphans.started(job) == started, do: Exile.Process.Nif.nif_kill(job, :sigkill)
+    end)
+
+    [%{"pid" => claude}] = claude_processes(context)
+    {:ok, stat} = File.read("/proc/#{job}/stat")
+    # After the command's name: state, parent, group.
+    [_state, _parent, group | _] =
+      stat |> String.split(") ") |> List.last() |> String.split(" ")
+
+    assert group == "#{job}"
+    Map.merge(context, %{job: job, claude: claude})
+  end
+
+  step "the Claude session closes", context do
+    refute Orphans.gone?(context.job)
+    release_claude(context)
+    assert Orphans.gone?(context.claude)
+    context
+  end
+
+  step "the MC also terminates that descendant background job", context do
+    assert Orphans.gone?(context.job), "the job outlived the session"
+    context
+  end
+
+  # The interrupt is the runtime's next message when its session goes, as when a handoff
+  # closes it: the runtime learns of the exit only after it has tried to interrupt.
+  step "a Claude session is torn down while a turn is still streaming", context do
+    context = running_turn(context)
+    runtime = runtime(context)
+    session = :sys.get_state(runtime).session
+    :ok = :sys.suspend(runtime)
+    Map.merge(context, %{claude_runtime: runtime, closing: session})
+  end
+
+  step "cleanup attempts to interrupt that turn", context do
+    %{claude_runtime: runtime, closing: session} = context
+    [%{"id" => run}] = World.runs(context, @thread)
+    id = World.thread_id(context, @thread)
+    :erlang.trace(runtime, true, [:receive])
+
+    interrupt =
+      Task.async(fn -> HalC2.Claude.ThreadRuntime.interrupt(id, run) end)
+
+    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:interrupt, ^run}}}, 5_000
+    :erlang.trace(runtime, false, [:receive])
+    :ok = GenServer.stop(session)
+    ref = Process.monitor(runtime)
+    :ok = :sys.resume(runtime)
+    Map.merge(context, %{interrupt: Task.await(interrupt), runtime_ref: ref})
+  end
+
+  step "it skips writing to the closed transport without raising an error", context do
+    assert context.interrupt == :ok
+    World.await_runs(context, @thread, ["interrupted"])
+    %{runtime_ref: ref, claude_runtime: runtime} = context
+    assert %{session: nil, turn: nil} = :sys.get_state(runtime)
+    refute_received {:DOWN, ^ref, :process, _, _}
+
+    refute Enum.any?(
+             World.provider_log(context, "claude"),
+             &match?(%{"in" => %{"request" => %{"subtype" => "interrupt"}}}, &1)
+           )
+
+    context
+  end
+
+  # The workers are the CLI the MC runs, started as it starts them and holding the test's
+  # pipes, so they outlive "the MC": their records name one that is gone. A turn was
+  # running too, for recovery to settle.
+  step "the MC runs on Linux without a systemd user manager and recorded active Claude worker processes",
+       context do
+    context = context |> World.fake_providers() |> without_user_manager()
+    argv = Application.get_env(:hal_c2, :claude_command) ++ ["--output-format", "stream-json"]
+
+    workers =
+      for _ <- 1..2 do
+        {:ok, sub} = HalC2.Subprocess.start(argv)
+        assert sub.scope == nil
+        recorded_by_a_gone_mc(sub)
+        sub
+      end
+
+    context
+    |> World.launch_on(@thread, "claudeAgent", "wait for me")
+    |> tap(&World.await_running(&1, @thread))
+    |> Map.put(:workers, workers)
+  end
+
+  defp recorded_by_a_gone_mc(sub) do
+    pid = HalC2.Subprocess.os_pid(sub)
+    [path] = Path.wildcard(Path.join(Orphans.dir(), "#{pid}-*.json"))
+    record = path |> File.read!() |> JSON.decode!()
+    gone = Map.put(record["mc"], "started", "an earlier boot")
+    File.write!(path, JSON.encode!(%{record | "mc" => gone}))
+  end
+
+  # `Mc.restart/1` taken apart, to look between the services' start and the recovery.
+  step "the MC restarts after an abrupt exit", context do
+    pids = Enum.map(context.workers, &HalC2.Subprocess.os_pid/1)
+    refute Enum.any?(pids, &Orphans.gone?/1)
+    %{home: home, port: port} = Mc.stop(context.mc)
+    refute Enum.any?(pids, &Orphans.gone?/1), "the stop ended the workers"
+    mc = Mc.start(home, port)
+    # What recovery finds as it starts: the thread's run, still as the MC left it.
+    before = %{gone: Enum.map(pids, &Orphans.gone?/1), run: hd(World.runs(context, @thread))}
+    HalC2.Orchestration.Recovery.run()
+    Map.merge(context, %{mc: mc, clients: %{}, before_recovery: before})
+  end
+
+  step "it reaps any surviving recorded Claude processes before running turn recovery",
+       context do
+    assert context.before_recovery.gone == [true, true]
+    assert context.before_recovery.run["status"] == "running"
+    assert [%{"status" => "interrupted"}] = World.runs(context, @thread)
+
+    # The application starts them in that order.
+    ids = Enum.map(HalC2.Application.children(), &Supervisor.child_spec(&1, []).id)
+    assert Enum.find_index(ids, &(&1 == Orphans)) < Enum.find_index(ids, &(&1 == :recovery))
+    context
   end
 end
