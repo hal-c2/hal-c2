@@ -3,6 +3,7 @@ defmodule HalC2.Subprocess.PriorityTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Subprocess.Priority
+  alias HalC2.Test.Loaderless
 
   setup do
     on_exit(fn -> Application.delete_env(:hal_c2, :agent_nice_probe) end)
@@ -266,28 +267,111 @@ defmodule HalC2.Subprocess.PriorityTest do
     exec_fails_past_the_check(dir, &Priority.wrap/1)
   end
 
+  # What an adapter puts in front of its program, `env` found on PATH or by its path.
+  defp env_forms do
+    [
+      [],
+      ["env", "-u", "HAL_C2_GONE"],
+      [System.find_executable("env"), "-u", "HAL_C2_GONE", "-uHAL_C2_X", "--unset=HAL_C2_Y"],
+      ["env", "HAL_C2_SET=a b"],
+      ["env", "PATH=#{System.get_env("PATH")}"],
+      ["env", "-u", "HAL_C2_GONE", "--", "HAL_C2_SET=a b"]
+    ]
+  end
+
   defp exec_fails_past_the_check(dir, launch) do
-    true_bin = System.find_executable("true") |> File.read!()
+    if orphan = Loaderless.copy(Path.join(dir, "no-loader")) do
+      # Word for word the same, whatever stands in front (hal-c2/hal-c2#3840).
+      outs =
+        for env <- env_forms() do
+          [cmd | args] = launch.(env ++ [orphan, "--flag"])
+          assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+          out |> String.split("\n", trim: true) |> List.last()
+        end
 
-    case Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, true_bin) do
-      [loader] ->
-        orphan = Path.join(dir, "no-loader")
-        gone = String.replace(loader, "/ld-", "/xx-")
-        File.write!(orphan, :binary.replace(true_bin, loader, gone))
-        File.chmod!(orphan, 0o755)
-
-        [cmd | args] = launch.([orphan])
-        assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
-        assert out =~ "[spawner] execvp(): failed"
-        assert out =~ orphan
-
-      nil ->
-        # A static `true` names no loader to take away.
-        :ok
+      assert Enum.uniq(outs) == ["[spawner] execvp(): failed: cannot start '#{orphan}'"]
     end
 
-    [cmd | args] = launch.(["sh", "-c", "exit 127"])
-    assert {"", 127} = System.cmd(cmd, args, stderr_to_stdout: true)
+    for env <- env_forms(), status <- [125, 126, 127] do
+      [cmd | args] = launch.(env ++ ["sh", "-c", "exit #{status}"])
+      assert {"", ^status} = System.cmd(cmd, args, stderr_to_stdout: true)
+    end
+  end
+
+  # `env` takes its variables away and sets its own, and the program otherwise starts as
+  # without one: its pid, group, nice, ignored signals, open files, stdin, arguments and
+  # every other variable, also those named like the prelude's own (hal-c2/hal-c2#3840).
+  @tag :tmp_dir
+  test "a program behind env starts as it does without one", %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :agent_nice_probe, "echo 0")
+    typed = Path.join(dir, "typed")
+    File.write!(typed, "typed\n")
+
+    # A shell with a signal ignored and a file open becomes the launch, and the program
+    # says what it was given.
+    outer = ~S(trap '' HUP; typed=$1; shift; echo $$; exec "$@" <"$typed" 7</dev/null)
+
+    report = ~S"""
+    echo $$; ps -o pgid=,nice= -p $$; grep SigIgn /proc/$$/status 2>/dev/null
+    ls /dev/fd | wc -l; cat; printf '<%s>' "$@"; echo; echo environment; exec env
+    """
+
+    words = ["a b", "", "q'\"$x`\\", "two\nlines", "*"]
+    given = for name <- ~w(HAL_C2_GONE HAL_C2_X HAL_C2_Y HAL_C2_SET c d i k n), do: {name, "kept"}
+
+    started = fn launch, env ->
+      argv = launch.(env ++ ["sh", "-c", report, "sh" | words])
+
+      {out, 0} =
+        System.cmd("sh", ["-c", outer, "outer", typed | argv], env: given, stderr_to_stdout: true)
+
+      [said, environment] = String.split(out, "environment\n", parts: 2)
+      [outer_pid, pid, ps | rest] = String.split(said, "\n")
+      [group, nice] = String.split(ps)
+      assert pid == outer_pid
+      # The port that started the outer shell gave it its group.
+      assert group == pid
+
+      # `_` is the shell's own note of what it ran last, and `SHLVL` counts shells.
+      variables =
+        for line <- String.split(environment, "\n", trim: true),
+            [name, value] <- [String.split(line, "=", parts: 2)],
+            name not in ~w(_ SHLVL),
+            into: %{},
+            do: {name, value}
+
+      {{nice, rest}, variables}
+    end
+
+    for launch <- [&Priority.checked/1, &Priority.wrap/1] do
+      {how, variables} = started.(launch, [])
+      assert {_, [_, _ | _]} = how
+      assert Enum.join(elem(how, 1), "\n") =~ "typed\n" <> Enum.map_join(words, &"<#{&1}>")
+      for {name, value} <- given, do: assert(variables[name] == value)
+
+      assert {^how, left} =
+               started.(launch, ["env", "-u", "HAL_C2_GONE", "-uHAL_C2_X", "--unset=HAL_C2_Y"])
+
+      assert left == Map.drop(variables, ~w(HAL_C2_GONE HAL_C2_X HAL_C2_Y))
+
+      assert {^how, set} = started.(launch, ["env", "HAL_C2_SET=a b", "c=mine"])
+      assert set == Map.merge(variables, %{"HAL_C2_SET" => "a b", "c" => "mine"})
+    end
+  end
+
+  # What a shell would add or change itself is `env`'s alone: no shell runs behind it.
+  test "a program env gives an emptied environment, or a shell's own variables, gets just that" do
+    path = System.find_executable("env")
+
+    for launch <- [&Priority.checked/1, &Priority.wrap/1] do
+      [cmd | args] = launch.(["env", "-i", "HAL_C2_SET=1", path])
+      assert {"HAL_C2_SET=1\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+
+      [cmd | args] = launch.(["env", "-u", "PWD", "A-B=1", path])
+      assert {out, 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+      refute out =~ ~r/^PWD=/m
+      assert out =~ ~r/^A-B=1$/m
+    end
   end
 
   # ...while a builtin shadowed by a program on PATH still runs that program.

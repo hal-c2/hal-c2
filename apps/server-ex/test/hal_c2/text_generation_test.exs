@@ -2,7 +2,10 @@ defmodule HalC2.TextGenerationTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Settings, TextGeneration}
+  alias HalC2.Test.Env, as: TestEnv
+  alias HalC2.Test.Loaderless
   alias HalC2.TextGeneration.{Prompts, Style}
+  import HalC2.Subprocess.Priority, only: [binary_hint: 1]
 
   @moduletag :tmp_dir
   @fake Path.expand("../support/fake_text_cli.py", __DIR__)
@@ -90,6 +93,61 @@ defmodule HalC2.TextGenerationTest do
   end
 
   defp after_flag(argv, flag), do: Enum.at(argv, Enum.find_index(argv, &(&1 == flag)) + 1)
+
+  # The writer runs `claude` behind `env -u` in an MC started from a Claude Code session,
+  # and says the same as without (hal-c2/hal-c2#3840).
+  for {from, inside?} <- [{"on its own", false}, {"from a Claude Code session", true}] do
+    describe "a Claude writer, the MC started #{from}," do
+      setup do
+        if unquote(inside?),
+          do: TestEnv.put_system("CLAUDECODE", "1"),
+          else: TestEnv.delete_system("CLAUDECODE")
+      end
+
+      @tag skip: Loaderless.unavailable()
+      test "that cannot be exec'd says where to fix it", %{repo: repo, tmp_dir: dir} do
+        claude = Loaderless.copy(Path.join(dir, "claude"))
+        assert title_failure(repo, claude) =~ "Claude could not start: #{binary_hint("Claude")}"
+      end
+
+      test "that exits with a status of its own says what it printed", %{repo: repo, tmp_dir: dir} do
+        claude = Path.join(dir, "claude")
+
+        for status <- [125, 126, 127] do
+          File.write!(claude, "#!/bin/sh\ncat >/dev/null\nexit #{status}\n")
+          File.chmod!(claude, 0o755)
+          assert title_failure(repo, claude) =~ "Claude CLI command failed with code #{status}."
+
+          File.write!(
+            claude,
+            "#!/bin/sh\ncat >/dev/null\necho its own words >&2\nexit #{status}\n"
+          )
+
+          assert title_failure(repo, claude) =~ "Claude CLI command failed: its own words"
+        end
+      end
+
+      test "gets its prompt and none of the session's variables", %{repo: repo, log: log} do
+        install([:claude])
+        assert {:ok, %{"title" => _}} = TextGeneration.thread_title(repo, "Fix the login page")
+        assert [%{"prompt" => prompt} = call] = calls(log)
+        assert prompt =~ "Fix the login page"
+        assert call["claudecode"] == nil
+      end
+    end
+  end
+
+  defp title_failure(repo, claude) do
+    install([])
+    Application.put_env(:hal_c2, :text_claude_command, claude)
+
+    settings!(%{
+      "textGenerationModelSelection" => %{"instanceId" => "claudeAgent", "model" => "x"}
+    })
+
+    assert {:error, message} = TextGeneration.thread_title(repo, "Fix it")
+    message
+  end
 
   describe "model routing" do
     test "commits use the source control writer and titles the text generation model", %{

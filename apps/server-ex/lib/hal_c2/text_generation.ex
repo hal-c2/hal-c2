@@ -24,6 +24,7 @@ defmodule HalC2.TextGeneration do
   alias HalC2.Acp.Antigravity
   alias HalC2.Acp.Antigravity.Session, as: AntigravitySession
   alias HalC2.JsonRpc.Connection
+  alias HalC2.Subprocess.Priority
   alias HalC2.TextGeneration.Prompts
 
   # Text generation defaults: the selection, and each provider's model.
@@ -1491,7 +1492,8 @@ defmodule HalC2.TextGeneration do
   Runs a provider CLI in `cwd` with `input` on stdin: `{:ok, stdout}` or `{:error,
   message}`. Options: `:timeout` (default `timeout/0`), `:env`, `:label` (the CLI's
   name in a failure: "Claude CLI command failed: …") and `:unexpected` (what a
-  failure that is not the CLI's own output says, instead of its details).
+  failure that is not the CLI's own output says, instead of its details). A CLI that
+  cannot be started says so, also one behind `env` (`HalC2.Subprocess.Priority.checked/1`).
   """
   def run_cli(argv, cwd, input, opts \\ []) do
     case exec_cli(argv, cwd, input, opts) do
@@ -1507,6 +1509,7 @@ defmodule HalC2.TextGeneration do
       Task.async(fn ->
         try do
           [command | args]
+          |> Priority.checked()
           |> Exile.stream(
             cd: cwd,
             input: if(input == "", do: [], else: [input]),
@@ -1533,7 +1536,11 @@ defmodule HalC2.TextGeneration do
 
       {:ok, {out, err, status}} ->
         out = IO.iodata_to_binary(out)
-        {:failed, out, failure_message(command, opts[:label], failure(err), status)}
+        err = IO.iodata_to_binary(err)
+
+        if status == {:status, 125} and err =~ "[spawner] execvp(): failed",
+          do: {:error, not_started_message(command, opts[:label])},
+          else: {:failed, out, failure_message(command, opts[:label], failure(err), status)}
 
       {:ok, {:raised, error}} ->
         # The user sees only the general failure; a bad binary path or a vanished
@@ -1548,6 +1555,11 @@ defmodule HalC2.TextGeneration do
     end
   end
 
+  defp not_started_message(command, nil), do: "#{Path.basename(command)} could not start."
+
+  defp not_started_message(_command, label),
+    do: "#{label} could not start: #{Priority.binary_hint(label)}"
+
   defp failure_message(command, nil, detail, status),
     do: "#{Path.basename(command)} failed (#{inspect(status)}): #{detail}"
 
@@ -1559,7 +1571,7 @@ defmodule HalC2.TextGeneration do
 
   # CLIs print a banner first and the reason last; keep the error lines when there are any.
   defp failure(err) do
-    lines = err |> IO.iodata_to_binary() |> String.split("\n", trim: true)
+    lines = String.split(err, "\n", trim: true)
     errors = Enum.filter(lines, &String.starts_with?(&1, "ERROR"))
 
     if(errors == [], do: lines, else: Enum.uniq(errors))
