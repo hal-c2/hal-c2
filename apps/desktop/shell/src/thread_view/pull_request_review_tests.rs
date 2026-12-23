@@ -255,6 +255,86 @@ fn the_code_is_read_a_slice_at_a_time() {
     assert_eq!(review.code_status(), "ready");
 }
 
+/// Ready with `diff --git a/x b/x` on screen, and a refresh asked.
+fn refreshing_code() -> (Review, Then) {
+    let (mut review, first) = loaded();
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/x b/x\n"})));
+    review.take_effects();
+    review.reload();
+    let code = then_of(&asked(&mut review), "POST /api/pull-requests/diff");
+    (review, code)
+}
+
+/// The next slice's read, the only thing a slice with more to come asks for
+/// while code is on screen.
+fn only_the_next_slice(review: &mut Review) -> Then {
+    let effects = review.take_effects();
+    let [Effect::Post { then, .. }] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    then.clone()
+}
+
+#[test]
+fn a_refresh_of_the_code_replaces_it_once_the_last_slice_is_in() {
+    let (mut review, code) = refreshing_code();
+    review.answer(code, Err("limited".into()));
+    review.reload();
+    let code = then_of(&asked(&mut review), "POST /api/pull-requests/diff");
+    review.answer(
+        code,
+        Ok(json!({"patch": "diff --git a/y b/y", "nextCursor": "c2"})),
+    );
+    let next = only_the_next_slice(&mut review);
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", "limited")
+    );
+    review.answer(next, Ok(json!({"patch": "diff --git a/z b/z\n"})));
+    assert_eq!(
+        review.take_effects(),
+        vec![Effect::Patch(
+            "diff --git a/y b/y\ndiff --git a/z b/z\n".into()
+        )]
+    );
+    assert_eq!((review.code_status(), review.code_message()), ("ready", ""));
+}
+
+#[test]
+fn a_refresh_that_fails_on_a_later_slice_keeps_the_code() {
+    let (mut review, code) = refreshing_code();
+    review.answer(
+        code,
+        Ok(json!({"patch": "diff --git a/y b/y", "nextCursor": "c2"})),
+    );
+    let next = only_the_next_slice(&mut review);
+    review.answer(next, Err("limited".into()));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", "limited")
+    );
+    assert!(review.take_effects().is_empty(), "the code stays");
+}
+
+#[test]
+fn a_first_read_that_fails_on_a_later_slice_is_an_error() {
+    let (mut review, first) = loaded();
+    review.answer(
+        then_of(&first, "POST /api/pull-requests/diff"),
+        Ok(json!({"patch": "diff --git a/x b/x", "nextCursor": "c2"})),
+    );
+    let effects = review.take_effects();
+    let Some(Effect::Post { then, .. }) = effects.last() else {
+        panic!("{effects:?}");
+    };
+    review.answer(then.clone(), Err("limited".into()));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("error", "limited")
+    );
+}
+
 #[test]
 fn a_reply_for_the_pull_request_before_is_dropped() {
     let (mut review, first) = loaded();

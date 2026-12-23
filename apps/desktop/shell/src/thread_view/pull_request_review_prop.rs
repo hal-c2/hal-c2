@@ -60,6 +60,8 @@ struct Model {
     code: Held,
     /// The code on screen, whole or not.
     patch: String,
+    /// The slices read so far, and which load is reading them.
+    slices: (usize, Vec<String>),
 }
 
 impl Model {
@@ -127,9 +129,6 @@ impl Model {
             }
         }
         self.collect(review);
-        if self.code.shown.as_deref() == Some("") {
-            self.code.shown = Some(self.patch.clone());
-        }
     }
 
     fn answered(&mut self, is_code: bool, ok: bool, more: bool, said: String, why: String) {
@@ -138,16 +137,24 @@ impl Model {
         } else {
             &mut self.detail
         };
-        held.failed = if ok { String::new() } else { why };
-        if ok {
-            held.shown = match (is_code, more) {
-                (false, _) => Some(said),
-                // The first slice replaces the code before; the last one makes it whole.
-                (true, true) => None,
-                // Filled in from what the review puts on screen.
-                (true, false) => Some(String::new()),
-            };
+        if !ok {
+            held.failed = why;
+            return;
         }
+        let mut read = said;
+        if is_code {
+            if self.slices.0 != self.load {
+                self.slices = (self.load, Vec::new());
+            }
+            self.slices.1.push(read);
+            // Code on screen, and why it is not newer, stay until the last slice.
+            if more {
+                return;
+            }
+            read = self.slices.1.join("\n");
+        }
+        held.failed.clear();
+        held.shown = Some(read);
     }
 
     fn check(&self, review: &Review) -> Result<(), TestCaseError> {

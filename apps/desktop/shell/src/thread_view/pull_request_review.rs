@@ -592,7 +592,7 @@ impl Review {
         );
     }
 
-    /// Slices are whole files, so each one shows as it lands.
+    /// Slices are whole files, so a first read shows each one as it lands.
     fn read_code(&mut self, cursor: &str, patch: String) {
         let body = if cursor.is_empty() {
             self.reference()
@@ -1063,7 +1063,7 @@ impl Review {
                 }
                 let slice = match result {
                     Ok(slice) => slice,
-                    // The code read before stays until a first slice replaces it.
+                    // The code read before stays until a whole newer read replaces it.
                     Err(e) if self.code_status == "ready" => return self.set_code("ready", &e),
                     Err(e) => return self.set_code("error", &e),
                 };
@@ -1072,15 +1072,19 @@ impl Review {
                     whole.push('\n');
                 }
                 whole.push_str(text(&slice, "patch"));
-                self.effects.push(Effect::Patch(whole.clone()));
                 let next = text(&slice, "nextCursor");
                 if next.is_empty() {
+                    self.effects.push(Effect::Patch(whole));
                     self.set_code("ready", "");
-                } else {
-                    let next = next.to_owned();
-                    self.set_code("loading", "");
-                    self.read_code(&next, whole);
+                    return;
                 }
+                // Code on screen waits for the last slice of its refresh.
+                if self.code_status != "ready" {
+                    self.effects.push(Effect::Patch(whole.clone()));
+                    self.set_code("loading", "");
+                }
+                let next = next.to_owned();
+                self.read_code(&next, whole);
             }
             Then::Viewed {
                 generation,
