@@ -8,13 +8,12 @@ import HalC2.Shell
 // something that comes by itself); a state that waits for the person, or is
 // over, is still. StatusIcon draws one by its key:
 //
-//   StatusIcon { agentState: row.state }
-//   Text { text: AgentState.word(row.state); color: AgentState.color(row.state) }
+//   StatusIcon { agentState: row.agentState }
+//   Text { text: AgentState.word(row.agentState); color: AgentState.color(row.agentState) }
 //
-// The keys are the `state` of a sidebar row and of an agent's row (Rust's
-// `sidebar_model::state` and `summary::agent_state`), and what a client adds:
-// "offline", "moving", "woke" and "done". An unknown key, and "ready", is a
-// row at rest: no word, no icon.
+// The keys are the `state` of a thread's row (Rust's `sidebar_model::state`)
+// and the `agentState` of a subagent's (`summary::agent_state`). An unknown
+// key, and "", is a row at rest: no word, no icon.
 QtObject {
     id: states
 
@@ -28,6 +27,7 @@ QtObject {
             waiting: { word: qsTr("Waiting"), spoken: qsTr("Waiting on background work"), icon: "pause", motion: "none", tone: "quiet" },
             approval: { word: qsTr("Needs approval"), icon: "shield", motion: "none", tone: "warning" },
             input: { word: qsTr("Needs answer"), icon: "message-circle", motion: "none", tone: "accent" },
+            plan: { word: qsTr("Plan ready"), icon: "list-todo", motion: "none", tone: "accent" },
             limited: { word: qsTr("Limited"), spoken: qsTr("Stopped at a usage limit"), icon: "circle-alert", motion: "none", tone: "warning" },
             paused: { word: qsTr("Paused"), icon: "pause", motion: "none", tone: "quiet" },
             blocked: { word: qsTr("Blocked"), icon: "circle-alert", motion: "none", tone: "warning" },

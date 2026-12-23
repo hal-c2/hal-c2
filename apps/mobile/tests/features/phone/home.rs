@@ -121,9 +121,10 @@ fn put_state(world: &mut World, state: &str) -> Outcome {
             // Just started: a longer run adds its time to the word.
             row["latestRunStartedAt"] = json!(iso(now - Duration::seconds(5)));
         } else if state == "has a queued turn waiting to start" {
-            // The session is up and idle; the queued turn has not started a run.
+            // The latest run is queued and nothing of it has started.
+            run("queued");
+            row["latestRunStartedAt"] = Json::Null;
             row["activeProviderThreadId"] = json!("p1");
-            row["status"] = json!("idle");
         } else if state.starts_with("waits for the user") || state.starts_with("asks the user") {
             run("running");
             let kind = if state.starts_with("asks") {
@@ -147,7 +148,11 @@ fn put_state(world: &mut World, state: &str) -> Outcome {
             row["lastVisitedAt"] = json!(iso(now - Duration::seconds(3600)));
         }
     });
-    if state == "has a turn running" {
+    // A queued thread counts as working, so the list folds it away with them.
+    if matches!(
+        state.as_str(),
+        "has a turn running" | "has a queued turn waiting to start"
+    ) {
         unfold_working(world, "Fix cart")?;
     }
     Ok(())

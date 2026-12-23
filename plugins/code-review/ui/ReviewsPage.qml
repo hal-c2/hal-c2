@@ -620,6 +620,7 @@ Item {
                                     y: stateName.topPadding + (stateName.height - stateName.topPadding - stateName.bottomPadding - height) / 2
                                     visible: ["running", "queued", "publishing"].includes(entry.modelData.status)
                                     agentState: entry.modelData.status === "queued" ? "queued" : "working"
+                                    listRow: entry
                                     size: Theme.icon.sm
                                 }
                             }

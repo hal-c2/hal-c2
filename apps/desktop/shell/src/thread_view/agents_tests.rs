@@ -449,11 +449,60 @@ fn a_subagent_reads_its_status_and_what_it_came_to() {
     assert_eq!(w.of("Subagent", "ended"), "Failed at 9:59 AM");
     assert_eq!(w.of("C", "statusLabel"), "Stopped");
     assert_eq!(w.of("C", "detail"), "");
-    assert_eq!(w.of("D", "statusLabel"), "Working");
+    // Its MC does not say what it waits on.
+    assert_eq!(w.of("D", "statusLabel"), "Needs approval");
+    assert_eq!(w.of("D", "agentState"), "approval");
     assert_eq!(w.of("D", "detail"), "reading files");
     assert_eq!(w.of("D", "section"), "active");
     assert_eq!(w.agents.index_of(&d), Some(0));
     assert_eq!(w.agents.index_of("nope"), None);
+}
+
+// plans-and-subagents.feature: "A waiting subagent says whether it waits on an
+// approval or a question". The MC marks the parent's turn item, never the
+// subagent's entity.
+#[test]
+fn a_subagent_waiting_on_the_user_says_what_it_needs() {
+    let mut w = World::new();
+    let tax = w.start("Tax tests", 90);
+    w.start("Docs", 80);
+    w.open();
+    assert_eq!(w.of("Tax tests", "agentState"), "working");
+    assert_eq!(w.agents.blocked_agent_count(), 0);
+    let item = |status: &str, waiting_on: Json| {
+        obj(
+            json!({"id": "turn-item:subagent:task-tax-tests", "type": "subagent",
+                   "subagentId": "task-tax-tests", "status": status, "waitingOn": waiting_on}),
+        )
+    };
+    for (waiting_on, label, state) in [
+        (json!("approval"), "Needs approval", "approval"),
+        (json!("question"), "Needs answer", "input"),
+        (json!(null), "Needs approval", "approval"),
+    ] {
+        w.notes.clear();
+        w.items.insert("wait".into(), item("waiting", waiting_on));
+        w.read();
+        assert_eq!(w.of("Tax tests", "statusLabel"), label);
+        assert_eq!(w.of("Tax tests", "agentState"), state);
+        assert_eq!(w.of("Tax tests", "section"), "active");
+        assert_eq!(w.of("Docs", "agentState"), "working");
+        assert_eq!(w.agents.blocked_agent_count(), 1);
+        assert_eq!(w.agents.live_agent_count(), 2);
+    }
+    // Answered, it works again, and the banner's counts are told.
+    w.items.insert("wait".into(), item("running", json!(null)));
+    w.read();
+    assert_eq!(w.of("Tax tests", "statusLabel"), "Working");
+    assert_eq!(w.agents.blocked_agent_count(), 0);
+    assert!(w.notes.contains(&Note::Count));
+    // Ended, a wait left on its item says nothing.
+    w.items
+        .insert("wait".into(), item("waiting", json!("approval")));
+    w.finish_after(&tax, 75);
+    w.read();
+    assert_eq!(w.of("Tax tests", "statusLabel"), "Completed");
+    assert_eq!(w.of("Tax tests", "agentState"), "done");
 }
 
 #[test]
@@ -482,6 +531,11 @@ fn elapsed_times_read_as_the_tab_shows_them() {
 enum Step {
     Start(u8),
     Settle(u8, &'static str),
+    /// A subagent's thread starts to wait on the user, on what its turn item
+    /// says; the entity goes on as it was.
+    Wait(u8, Option<&'static str>),
+    /// The user answers.
+    Answer(u8),
     Command(u8),
     Finish(u8),
     RollBack,
@@ -504,6 +558,9 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         4 => (0u8..6).prop_map(Step::Start),
         4 => ((0u8..6), settled).prop_map(|(n, s)| Step::Settle(n, s)),
+        3 => ((0u8..6), prop::sample::select(vec![None, Some("approval"), Some("question")]))
+            .prop_map(|(n, on)| Step::Wait(n, on)),
+        2 => (0u8..6).prop_map(Step::Answer),
         3 => (0u8..4).prop_map(Step::Command),
         3 => (0u8..4).prop_map(Step::Finish),
         1 => Just(Step::RollBack),
@@ -521,7 +578,8 @@ proptest! {
 
     /// However work starts and settles and the tab shows and hides, the
     /// view follows by row signals alone (never a reset), the active rows
-    /// stay above the finished ones in their order, and the timers run
+    /// stay above the finished ones in their order, a subagent that waits on
+    /// the user says so until it is answered or ends, and the timers run
     /// exactly while they should.
     #[test]
     fn the_tab_keeps_its_rows_in_order_and_its_timers_honest(
@@ -544,12 +602,27 @@ proptest! {
                         w.set(&id, json!({"status": status, "completedAt": done, "updatedAt": done}));
                     }
                 }
+                Step::Wait(n, on) => {
+                    let id = format!("task-agent-{n}");
+                    if w.subagents.contains_key(&id) {
+                        let item = json!({"id": id, "type": "subagent", "subagentId": id,
+                                          "runId": "run-1", "ordinal": 0, "status": "waiting",
+                                          "waitingOn": on});
+                        w.items.insert(id, obj(item));
+                    }
+                }
+                Step::Answer(n) => {
+                    if let Some(item) = w.items.get_mut(&format!("task-agent-{n}")) {
+                        item.insert("status".into(), json!("running"));
+                        item.insert("waitingOn".into(), Json::Null);
+                    }
+                }
                 Step::Command(n) => {
                     let run = if n % 2 == 0 { "run-1" } else { "run-2" };
                     w.command(&format!("cmd {n}"), run);
                 }
                 Step::Finish(n) => {
-                    if let Some(item) = w.items.values_mut().find(|i| i["input"] == json!(format!("cmd {n}"))) {
+                    if let Some(item) = w.items.values_mut().find(|i| i.get("input") == Some(&json!(format!("cmd {n}")))) {
                         item.insert("status".into(), json!("completed"));
                     }
                 }
@@ -590,6 +663,21 @@ proptest! {
             let sections: Vec<String> = (0..w.agents.count()).map(|r| w.value(r, "section")).collect();
             let first_finished = sections.iter().position(|s| s == "finished").unwrap_or(sections.len());
             prop_assert!(sections[first_finished..].iter().all(|s| s == "finished"), "{}", w.describe());
+            for row in 0..w.agents.count() {
+                let id = format!("task-{}", w.value(row, "title").to_lowercase().replace(' ', "-"));
+                let Some(agent) = w.subagents.get(&id) else { continue };
+                let waits = w.items.get(&id).filter(|i| i["status"] == "waiting");
+                let state = match (agent["status"].as_str().unwrap_or(""), waits) {
+                    ("running" | "idle", Some(i)) if i["waitingOn"] == "question" => "input",
+                    ("running" | "idle", Some(_)) => "approval",
+                    ("running", None) => "working",
+                    ("idle", None) => "idle",
+                    ("completed", _) => "done",
+                    ("failed", _) => "failed",
+                    _ => "stopped",
+                };
+                prop_assert_eq!(w.value(row, "agentState"), state, "{}", w.describe());
+            }
             let running = (0..w.agents.count()).any(|r| w.value(r, "running") == "true");
             prop_assert_eq!(w.agents.ticking(), w.agents.active() && running);
             prop_assert_eq!(w.agents.next_day().is_some(), w.agents.active() && w.agents.count() > 0);
