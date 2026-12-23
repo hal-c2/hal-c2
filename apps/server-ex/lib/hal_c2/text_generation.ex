@@ -61,6 +61,7 @@ defmodule HalC2.TextGeneration do
   @doc """
   A commit message for the staged changes: `%{"subject", "body"}`, and a
   branch name (under the namespace the writer chose, else `feature/`) when asked for. Options: `:policy` (`HalC2.TextGeneration.Style`).
+  Under Conventional Commits the subject's description starts lowercase (`lowercase_description/1`).
   """
   def commit_message(
         cwd,
@@ -79,7 +80,8 @@ defmodule HalC2.TextGeneration do
            generate(cwd, :writer, prompt, Map.new(keys, &{&1, :string}),
              operation: "a commit message"
            ) do
-      result = %{"subject" => commit_subject(out["subject"]), "body" => String.trim(out["body"])}
+      subject = commit_subject(out["subject"], opts[:policy][:kind])
+      result = %{"subject" => subject, "body" => String.trim(out["body"])}
 
       {:ok,
        if(include_branch,
@@ -91,24 +93,39 @@ defmodule HalC2.TextGeneration do
 
   @doc """
   A pull request's `%{"title", "body"}` for a branch's commits and diff. Options:
-  `:policy` and `:template`, the repository's pull request template.
+  `:policy`, `:template`, the repository's pull request template, and
+  `:thread_history`, what the thread the pull request is opened from did.
+
+  A writer given the history may answer the conversation instead, with the state of the
+  checks, say. A body that names nothing the branch changed (`describes?/2`) is
+  therefore written once more without the history, and that answer is the text.
   """
   def pr_content(cwd, base, head, commits, diff_stat, diff_patch, opts \\ []) do
-    prompt =
-      Prompts.pr(
-        base,
-        head,
-        commits,
-        diff_stat,
-        diff_patch,
-        opts[:template],
-        opts[:policy] || %{},
-        opts[:thread_history]
-      )
+    write = fn history ->
+      prompt =
+        Prompts.pr(
+          base,
+          head,
+          commits,
+          diff_stat,
+          diff_patch,
+          opts[:template],
+          opts[:policy] || %{},
+          history
+        )
 
-    with {:ok, out} <-
-           generate(cwd, :writer, prompt, %{"title" => :string, "body" => :string},
-             operation: "pull request content"
+      generate(cwd, :writer, prompt, %{"title" => :string, "body" => :string},
+        operation: "pull request content"
+      )
+    end
+
+    history = opts[:thread_history]
+
+    with {:ok, out} <- write.(history),
+         {:ok, out} <-
+           if(history in [nil, ""] or describes?(out["body"], [commits, diff_stat]),
+             do: {:ok, out},
+             else: write.(nil)
            ) do
       title =
         case out["title"] |> String.trim() |> String.split(~r/\r?\n/) |> hd() |> String.trim() do
@@ -1728,19 +1745,75 @@ defmodule HalC2.TextGeneration do
 
   # --- output ----------------------------------------------------------------------
 
-  defp commit_subject(raw) do
+  # One line of at most 72 characters (graphemes, so none is split), without a code
+  # fence or quotes around it or a final full stop.
+  defp commit_subject(raw, policy_kind) do
     subject =
       raw
-      |> String.trim()
-      |> String.split(~r/\r?\n/)
-      |> hd()
-      |> String.trim()
-      |> String.replace(~r/\.+$/, "")
-      |> String.trim()
+      |> String.split(~r/\R/u)
+      |> Enum.map(&bare/1)
+      |> Enum.find("", &(&1 != "" and not String.starts_with?(&1, "```")))
 
-    if subject == "",
-      do: "Update project files",
-      else: subject |> String.slice(0, 72) |> String.trim_trailing()
+    subject =
+      if policy_kind == "conventional_commits", do: lowercase_description(subject), else: subject
+
+    case subject |> String.slice(0, 72) |> bare() do
+      "" -> "Update project files"
+      subject -> subject
+    end
+  end
+
+  @quotes [{"```", "```"}, {"`", "`"}, {~s("), ~s(")}, {"'", "'"}, {"“", "”"}, {"‘", "’"}]
+
+  # A line without the full stops that end it and the quotes around the whole of it. Quotes
+  # that also appear inside belong to the text, as in `"a" and "b"`.
+  defp bare(line) do
+    trimmed = line |> String.trim() |> String.replace(~r/\.+$/, "") |> String.trim()
+
+    unquoted = Enum.find_value(@quotes, trimmed, &unquoted(trimmed, &1))
+    if unquoted == line, do: line, else: bare(unquoted)
+  end
+
+  defp unquoted(line, {open, close}) do
+    size = byte_size(line) - byte_size(open) - byte_size(close)
+
+    if size >= 0 and String.starts_with?(line, open) and String.ends_with?(line, close) do
+      inner = binary_part(line, byte_size(open), size)
+      if not String.contains?(inner, [open, close]), do: inner
+    end
+  end
+
+  # commitlint refuses a Conventional Commit whose description starts with a capital. Only
+  # an ordinary capitalized word is changed: one that is all capitals (HTTP), holds a
+  # capital further in (GitHub) or is a name with other signs in it (Node.js) is kept.
+  defp lowercase_description(subject) do
+    Regex.replace(
+      ~r/^([a-z][a-z0-9-]*(?:\([^()]*\))?!?:\s+)(\p{Lu})(?=[\p{Ll}\p{M}'’\/-]+[,:;!?)]*(?:\s|$))/u,
+      subject,
+      fn _, type, letter -> type <> String.downcase(letter) end
+    )
+  end
+
+  # Words that say nothing about which change a text is about.
+  @empty_words ~w(about after also been before branch change changed changes check checks
+    commit commits deletion deletions file files from have insertion insertions into more pull
+    request requests summary test testing tests than that their them then there these they
+    this when which while will with your)
+
+  # Whether `text` names anything the branch changed: it shares a word of four or more
+  # letters with `sources`, the commit subjects and the changed files as the writer saw
+  # them. What else it talks about does not matter, so a description that mentions checks
+  # or CI passes.
+  defp describes?(text, sources) do
+    named = sources |> Enum.map_join("\n", &Prompts.limit_section(&1, 12_000)) |> words()
+    not MapSet.disjoint?(words(text), named)
+  end
+
+  defp words(text) do
+    ~r/\p{Lu}?\p{Ll}{3,}|\p{L}{4,}/u
+    |> Regex.scan(String.replace_invalid(text))
+    |> MapSet.new(fn [word] -> String.downcase(word) end)
+    |> MapSet.difference(MapSet.new(@empty_words))
   end
 
   @doc "A git branch name fragment from free text (`update` when nothing is left)."

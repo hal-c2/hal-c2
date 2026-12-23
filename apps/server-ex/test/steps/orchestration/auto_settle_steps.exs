@@ -654,12 +654,12 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   step "Bitbucket reports the pull request {word}", %{args: [outcome]} = context do
     put_bitbucket_pull(outcome, World.iso_from_now(0))
-    bitbucket_sweep(context)
+    host_sweep(context)
   end
 
   step "Bitbucket reports the pull request merged but gives no merge time yet", context do
     put_bitbucket_pull("merged", nil)
-    bitbucket_sweep(context)
+    host_sweep(context)
   end
 
   # Settling judges a pull request by when it merged or closed (`Settlement.settled_at/4`):
@@ -714,12 +714,87 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context
   end
 
+  # --- Azure DevOps ----------------------------------------------------------------------
+
+  @azure "https://dev.azure.com/acme/shop/_git/shop"
+
+  step "a thread linked to an Azure DevOps pull request whose checks cannot be read", context do
+    context = World.create_project(context, "shop")
+    root = World.project(context, "shop").root
+    World.git!(root, ["remote", "add", "origin", @azure])
+
+    context
+    |> World.fake_cli(["az"])
+    |> World.cli_rules(%{
+      "cmd" => "az",
+      "args" => ["repos pr policy list", "--id 5"],
+      "stderr" => "ERROR: TF400813: The user is not authorized to access this resource.\n",
+      "exit" => 1
+    })
+    |> worked("t1", -@hour)
+    |> link_on_host("t1", "dev.azure.com", "acme/shop/_git/shop", @azure <> "/pullrequest/5")
+  end
+
+  step "Azure DevOps reports the pull request {word}", %{args: [outcome]} = context do
+    closed_on = World.iso_from_now(0)
+
+    context
+    |> World.cli_rules(%{
+      "cmd" => "az",
+      "args" => ["repos pr show", "--id 5"],
+      "stdout" => %{
+        "pullRequestId" => 5,
+        "title" => "PR 5",
+        "status" => %{"merged" => "completed", "closed" => "abandoned"}[outcome],
+        "sourceRefName" => "refs/heads/feature/t1",
+        "targetRefName" => "refs/heads/main",
+        "creationDate" => World.iso_from_now(-@hour),
+        "closedDate" => closed_on,
+        "repository" => %{
+          "id" => "shop-guid",
+          "name" => "shop",
+          "webUrl" => @azure,
+          "project" => %{"id" => "project-guid", "name" => "shop"}
+        }
+      }
+    })
+    |> Map.merge(%{azure_outcome: outcome, azure_closed_on: closed_on})
+    |> host_sweep()
+  end
+
+  step "the thread settles, judged by the time Azure DevOps recorded the pull request closing",
+       context do
+    row = World.await_row(World.thread_id(context, "t1"), &(&1["settledOverride"] == "settled"))
+    [%{"snapshot" => snapshot}] = row["pullRequests"]
+    assert snapshot["state"] == context.azure_outcome
+    # The checks were asked for, and Azure did not give them.
+    assert World.cli_calls(context, "repos pr policy list") != []
+    assert snapshot["checksState"] == nil
+
+    at = snapshot[if(context.azure_outcome == "merged", do: "mergedAt", else: "closedAt")]
+
+    assert HalC2.Projection.JS.epoch_ms(at) ==
+             HalC2.Projection.JS.epoch_ms(context.azure_closed_on)
+
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   # Linked as the thread's own work, before Bitbucket has been read: that holds the thread.
   defp bitbucket_thread(context, worked_ms) do
     HalC2.Steps.SourceControl.Shared.fake_bitbucket(context)
-    context = context |> worked("t1", worked_ms) |> link_bitbucket("t1")
+
+    context =
+      context
+      |> worked("t1", worked_ms)
+      |> link_on_host(
+        "t1",
+        "bitbucket.org",
+        "acme/demo",
+        "https://bitbucket.org/acme/demo/pull-requests/5"
+      )
+
     Map.put(context, :thread, "t1")
   end
 
@@ -741,8 +816,8 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     HalC2.Steps.SourceControl.FakeBitbucket.put_pull_request("acme/demo", 5, pull)
   end
 
-  # The MC reads Bitbucket for the link, then decides whether the thread settles.
-  defp bitbucket_sweep(context) do
+  # The MC reads the host for the link, then decides whether the thread settles.
+  defp host_sweep(context) do
     Mc.ensure({Settlement, interval: nil})
     Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     :ok = HalC2.PullRequests.Sync.sweep()
@@ -756,17 +831,18 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context
   end
 
-  defp link_bitbucket(context, thread) do
+  # Links pull request 5 of `repository` on `host`, as if since the thread was made.
+  defp link_on_host(context, thread, host, repository, url) do
     id = World.thread_id(context, thread)
 
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "thread.pull-request.link",
         "threadId" => id,
-        "host" => "bitbucket.org",
-        "repository" => "acme/demo",
+        "host" => host,
+        "repository" => repository,
         "number" => 5,
-        "url" => "https://bitbucket.org/acme/demo/pull-requests/5",
+        "url" => url,
         "source" => "manual"
       })
 

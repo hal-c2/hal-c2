@@ -72,7 +72,7 @@ Feature: Committing with written or generated messages
     Then the writer model writes the commit message from the staged diff
     And the commit is made with that message
 
-  @backlog @mc
+  @mc
   Scenario Outline: The commit subject the writer gives is cleaned up
     When the writer model answers the commit message <raw>
     Then the commit subject is <subject>
@@ -245,7 +245,7 @@ Feature: Committing with written or generated messages
     Then the writer model sees the conventions once
 
   # Upstream #29580: with log.showSignature on, "No signature" lines were read as commit subjects.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Signature lines from git log never reach the writer model
     Given the user's git config shows commit signatures in git log
     And the writing style is Repository conventions
@@ -262,7 +262,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #29879: with diff.relative on, a project in a subfolder showed the writer model only
   # the changes inside that folder, though the commit and the pull request carried the rest too.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A subfolder project's writer sees changes outside the folder when diff.relative is set
     Given "shop" is the folder "apps/shop" of a larger repository
     And the user's git config sets diff.relative
@@ -289,7 +289,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #31819: a later request in the conversation, such as babysitting the pull request,
   # was followed by the writer and published a status message as the title and body.
-  @backlog @mc
+  @mc
   Scenario: The writer of a pull request is not steered by unrelated requests in the conversation
     Given the thread's conversation ends with the user asking the agent to watch the pull request's checks
     When the user opens a pull request without writing its text
@@ -374,7 +374,7 @@ Feature: Committing with written or generated messages
     Then "feature/tax" has no recorded merge base
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveBaseRangeRef)
-  @mc @backlog
+  @mc
   Scenario: The pull request text describes the changes since the base as the remote has it
     Given the local "main" is behind "origin/main"
     When the user runs "Create PR" for a branch based on "main"
@@ -410,7 +410,7 @@ Feature: Committing with written or generated messages
       | patch             | 60,000 |
 
   # Legacy: apps/server/src/git/GitManager.ts (runPrStep: bodyFile)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: The written description is handed to the host through a file that is removed afterwards
     When the user runs "Create PR" and the host accepts or refuses the pull request
     Then the description file in the MC's temporary folder is gone
@@ -589,7 +589,7 @@ Feature: Committing with written or generated messages
     Then the message they wrote is still available
 
   # Upstream #36716: first commit dialog shows net file changes.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: The first commit shows net changes
     Given the user staged a new one-line file and replaced that line without staging again
     When the user prepares the first commit with all changes
@@ -603,7 +603,7 @@ Feature: Committing with written or generated messages
     Then the commit is refused before staging the file
 
   # Upstream #36938: conventional commit subjects start lowercase.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Generated Conventional Commit descriptions start lowercase
     Given the user chose Conventional Commits for generated messages
     When the writer proposes "fix(api): Retry failed calls"
