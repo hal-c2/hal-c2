@@ -99,7 +99,10 @@ defmodule HalC2.TerminalTest do
       # Other ids share these names: `thread/x`, or a launch key of `a/b`.
       shared = %{
         "thread:x" => "thread_x.log",
-        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log"
+        "thread:mcp:#{uuid}:launch:a:b" => "thread_mcp_#{uuid}_launch_a_b.log",
+        # The current layout's own prefix, in any case a disk may fold.
+        "terminal_#{uuid}" => "terminal_#{uuid}.log",
+        "Terminal:#{uuid}:fork" => "Terminal_#{uuid}_fork.log"
       }
 
       for {id, name} <- Map.merge(owned, shared) do
@@ -196,6 +199,15 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"history" => history}} = Terminal.open(%{input | "threadId" => "thread:x"})
       refute history =~ "theirs"
       assert File.read!(terminals_dir("thread_x.log")) == "theirs\n"
+
+      # A name in the current layout's own prefix is never looked up as an older one.
+      File.write!(terminals_dir("TERMINAL_#{uuid}.log"), "theirs\n")
+
+      assert {:ok, %{"history" => history}} =
+               Terminal.open(%{input | "threadId" => "TERMINAL:#{uuid}"})
+
+      refute history =~ "theirs"
+      assert File.read!(terminals_dir("TERMINAL_#{uuid}.log")) == "theirs\n"
     end
 
     test "a replay window cut inside a character starts on a character boundary" do
@@ -534,6 +546,70 @@ defmodule HalC2.TerminalTest do
     test "a missing cwd is a contract error", %{input: input} do
       assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
+    end
+
+    test "SHELL is one path, or a path and its flags when there is no such file", %{
+      input: input,
+      tmp_dir: dir
+    } do
+      program = fn path ->
+        path = Path.join(dir, path)
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, "#!/bin/sh\nread _\n")
+        File.chmod!(path, 0o755)
+        path
+      end
+
+      spaced = program.("Jane Doe/bin/my sh")
+      dashed = program.("a -l/sh")
+      plain = program.("sh")
+      # A folder is not a shell, though it is what a cut at the first space would leave.
+      File.mkdir_p!(Path.join(dir, "Jane"))
+
+      for {value, shell} <- [
+            {spaced, spaced},
+            {" #{spaced} ", spaced},
+            {spaced <> " -l", spaced},
+            {spaced <> "  --login -i", spaced},
+            {dashed, dashed},
+            {plain, plain},
+            {plain <> " -l", plain},
+            {plain <> " login", plain},
+            {"", "/bin/sh"}
+          ] do
+        System.put_env("SHELL", value)
+        Application.put_env(:hal_c2, :terminal_shells, ["/bin/sh"])
+        on_exit(fn -> Application.delete_env(:hal_c2, :terminal_shells) end)
+        assert {value, Terminal.shell()} == {value, [shell]}
+      end
+
+      # What no file answers to is named whole.
+      System.put_env("SHELL", "/no/Jane Doe/sh -l")
+      Application.put_env(:hal_c2, :terminal_shells, [])
+      ExUnit.CaptureLog.capture_log(fn -> assert {:ok, _} = Terminal.attach(input, self()) end)
+
+      assert_receive {:hal_c2_terminal, _,
+                      %{"message" => "No shell found (tried /no/Jane Doe/sh)"}}
+    end
+
+    test "only Bash on macOS is told to be a login shell" do
+      bash = System.find_executable("bash")
+
+      for {os, shell, flags} <- [
+            {{:unix, :darwin}, bash, ["-l"]},
+            {{:unix, :darwin}, "/bin/sh", []},
+            {{:unix, :linux}, bash, []}
+          ] do
+        Application.put_env(:hal_c2, :os_type, os)
+        on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
+        System.put_env("SHELL", shell)
+        assert Terminal.shell() == [shell | flags]
+        # As a fallback too.
+        System.put_env("SHELL", "/no/such/shell")
+        Application.put_env(:hal_c2, :terminal_shells, [shell])
+        on_exit(fn -> Application.delete_env(:hal_c2, :terminal_shells) end)
+        assert Terminal.shell() == [shell | flags]
+      end
     end
 
     test "watchers see terminals come and go, labelled by what runs in them", %{input: input} do

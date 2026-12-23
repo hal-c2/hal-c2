@@ -34,6 +34,17 @@ function decodes<S extends Schema.Top>(schema: S, input: unknown): boolean {
   }
 }
 
+describe("TerminalCwdNotFoundError", () => {
+  it("says why a removed worktree could not be made again, or that the folder is missing", () => {
+    const cwd = "/work/feature";
+    const message = (error: object) =>
+      decodeTerminalError({ _tag: "TerminalCwdNotFoundError", cwd, ...error }).message;
+
+    expect(message({})).toBe("Terminal cwd does not exist: /work/feature");
+    expect(message({ reason: "The branch is gone." })).toBe("The branch is gone.");
+  });
+});
+
 describe("TerminalProviderEnvironmentError", () => {
   it("round-trips its required cause without exposing it in the message", () => {
     const cause = { operation: "read-secret", detail: "secret backend unavailable" };

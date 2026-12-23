@@ -265,10 +265,12 @@ export class TerminalCwdNotFoundError extends Schema.TaggedError<TerminalCwdNotF
   "TerminalCwdNotFoundError",
   {
     cwd: Schema.String,
+    // Why the thread's own removed worktree could not be made again, in its place.
+    reason: Schema.optional(Schema.String),
   },
 ) {
   override get message() {
-    return `Terminal cwd does not exist: ${this.cwd}`;
+    return this.reason ?? `Terminal cwd does not exist: ${this.cwd}`;
   }
 }
 
