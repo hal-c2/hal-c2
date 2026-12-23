@@ -470,6 +470,12 @@ Feature: Threads that work on or link pull requests
     Then the user is told "Use a pull request URL, checkout command, 123, or #123."
     And neither local nor worktree can be chosen
 
+  # hal-c2 #3476: GitLab writes a merge request `!42`, not `#42`.
+  @desktop
+  Scenario: A GitLab merge request to start a thread on is named as GitLab writes it
+    When the user types "https://gitlab.com/acme/shop/-/merge_requests/42" to start a pull request thread
+    Then the dialog shows "!42 · feature/tax to main"
+
   @desktop
   Scenario: Clearing the reference asks for one
     Given the user typed "42" to start a pull request thread

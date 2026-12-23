@@ -613,14 +613,17 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  # A clone that waits for its answer gives up after this; a tracked clone
+  # A clone a client waits on gives up after this; a tracked clone
   # (`HalC2.ProjectClones`) has no deadline, as a user cancels it instead.
   @clone_timeout 120_000
 
-  @doc "`sourceControl.cloneRepository`: clones and waits for it."
-  def clone(%{"destinationPath" => dest} = input) do
+  @doc """
+  `sourceControl.cloneRepository`: clones and waits for it, for at most `timeout` ms
+  (two minutes by default, as long as a client waits).
+  """
+  def clone(%{"destinationPath" => dest} = input, timeout \\ nil) do
     dest = Path.expand(dest)
-    timeout = Application.get_env(:hal_c2, :clone_timeout, @clone_timeout)
+    timeout = timeout || Application.get_env(:hal_c2, :clone_timeout, @clone_timeout)
 
     existed? = File.exists?(dest)
 

@@ -862,7 +862,8 @@ ShellWindow {
                                                 Chip {
                                                     visible: root.git !== null && root.git.pullRequest !== null
                                                     kind: "git-pull-request"
-                                                    text: root.git && root.git.pullRequest ? "#" + root.git.pullRequest.number : ""
+                                                    // GitLab writes a merge request `!12`.
+                                                    text: root.git && root.git.pullRequest ? (root.git.pullRequest.url.includes("/-/merge_requests/") ? "!" : "#") + root.git.pullRequest.number : ""
                                                 }
                                             }
                                         }

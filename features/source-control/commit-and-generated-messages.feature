@@ -98,15 +98,61 @@ Feature: Committing with written or generated messages
     Then nothing is committed
     And the status line reads "Commit needs a message."
 
-  @mc @desktop
+  @mc @desktop @tui
   Scenario: Committing only the files the user picked
     When the user leaves "src/tax.ts" out of the commit and commits
     Then the commit holds only "src/cart.ts"
     And "src/tax.ts" is still changed in the working tree
 
+  # The terminal client lists the changed files in its picker, from the commit message prompt.
+  @tui
+  Scenario: A file left out of the commit can be put back
+    When the user leaves "src/tax.ts" out of the commit and puts it back
+    And the user finishes the commit
+    Then a commit "Add tax to the cart" holds both files
+
+  @tui
+  Scenario: With every file left out nothing is committed
+    When the user leaves every file out of the commit
+    And the user asks to commit anyway
+    Then nothing is committed
+    And the user is told every file is left out
+
+  @tui
+  Scenario Outline: The choice of files holds for one commit
+    When the user leaves "src/tax.ts" out of a commit and then <moves on>
+    Then the next commit holds every changed file
+
+    Examples:
+      | moves on                            |
+      | cancels it                          |
+      | commits it                          |
+      | switches to another thread and back |
+
+  @tui
+  Scenario: A file left out stays out while the list of changes moves
+    When the user leaves "src/tax.ts" out of the commit and "src/total.ts" changes
+    And the user finishes the commit
+    Then the commit holds "src/cart.ts" and "src/total.ts"
+
+  # The MC lists a folder of very many new files as one row, "new/".
+  @tui
+  Scenario: A file left out stays out when its folder is listed as one row
+    When the user leaves "new/key.pem" out of the commit and "new/" is listed as one row
+    And the user finishes the commit
+    Then the commit holds "src/cart.ts" and "src/tax.ts"
+
+  # The changes list a rename as one row, under its new name.
+  @mc
+  Scenario: A renamed file the user picked is committed as a move
+    Given the user has renamed "src/cart.ts" to "src/basket.ts" since the last commit
+    When the user leaves "src/tax.ts" out of the commit and commits
+    Then the last commit moves "src/cart.ts" to "src/basket.ts"
+    And "src/tax.ts" is still changed in the working tree
+
   # Upstream #28275: a failed index reset before committing picked files was ignored, so the commit
   # could hold files the user left out; the commit now stops with the reset's error.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Committing picked files stops when the index cannot be reset
     Given the index of "shop" cannot be rewritten
     When the user leaves "src/tax.ts" out of the commit and commits
@@ -272,6 +318,14 @@ Feature: Committing with written or generated messages
     Given the checkout is on a detached HEAD
     When the user runs "Create PR"
     Then the action fails with "Cannot create a pull request from detached HEAD."
+
+  # hal-c2#3658: the clients hold the action back themselves; the MC refuses it too.
+  @mc
+  Scenario: A pull request is not created while a merge waits on its commit
+    Given a resolved merge has no changes against HEAD
+    When the user runs "Create PR"
+    Then the action fails with "Commit the merge before creating a PR."
+    And nothing is pushed and no pull request is opened
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveBaseBranch)
   @mc @shared @backlog-desktop @backlog-mobile
