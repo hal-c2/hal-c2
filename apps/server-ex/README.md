@@ -108,7 +108,7 @@ callback.
 
 ```sh
 bin/hal-c2-service cluster invite            # on a member: prints a link, good once for 5 minutes
-bin/hal-c2-service cluster join LINK         # on the new machine
+bin/hal-c2-service cluster join 'LINK'       # on the new machine
 bin/hal-c2-service cluster                   # this machine and the members it is connected to
 bin/hal-c2-service cluster remove LABEL      # no member admits that machine any more
 ```
