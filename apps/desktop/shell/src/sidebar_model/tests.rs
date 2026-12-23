@@ -244,6 +244,32 @@ fn the_tally_counts_every_projects_threads_in_any_layout() {
     );
 }
 
+// The section keeps a thread for a moment after it stops; a count beside it
+// that dropped the thread at once said another number.
+#[test]
+fn the_tally_counts_as_working_what_the_working_section_lists() {
+    let thread = |id: &str, extra: Value| thread_from_row("e", &with(row(id), extra));
+    let running = json!({"latestRunId": "r", "activeRunId": "r", "status": "running"});
+    let stopped = json!({"latestRunId": "r", "status": "idle", "latestRunCompletedAt": AT});
+    let before = [thread("t1", running.clone()), thread("t2", running.clone())];
+    let after = [thread("t1", running), thread("t2", stopped)];
+    let mut tracker = WorkingTracker::default();
+    for (threads, at, count) in [
+        (&before, now(), 2),
+        (&after, now() + 1, 2),
+        (&after, now() + 1 + WORKING_EXIT_GRACE_MS, 1),
+    ] {
+        tracker.observe(threads, at);
+        let input = Input {
+            working: Some(&tracker),
+            ..Input::default()
+        };
+        let view = build(threads, &input, &None, &|_| all(), at);
+        assert_eq!(view.state["working"].as_array().unwrap().len(), count);
+        assert_eq!(view.state["tally"]["working"], count);
+    }
+}
+
 #[test]
 fn completed_is_unread_only_after_a_visit_before_it() {
     let base = json!({"latestRunId": "r", "latestRunCompletedAt": "2026-09-23T08:00:00Z"});
@@ -1096,6 +1122,7 @@ mod working_tracker {
                     environment_id: "e".into(),
                     id: format!("t{i}"),
                     created_at: AT.into(),
+                    listed: true,
                     pending_background_tasks: usize::from(busy),
                     has_pending_approvals: asking,
                     latest_run: failed.then(|| RunSummary {
@@ -1133,6 +1160,13 @@ mod working_tracker {
                     tracker.next_deadline(),
                     reference.states.values().filter_map(|s| s.1).min()
                 );
+                let input = Input {
+                    working: Some(&tracker),
+                    ..Input::default()
+                };
+                let view = build(&threads, &input, &None, &|_| all(), now);
+                let at_work = threads.iter().filter(|t| reference.is_working(t)).count();
+                prop_assert_eq!(&view.state["tally"]["working"], &json!(at_work));
             }
         }
     }

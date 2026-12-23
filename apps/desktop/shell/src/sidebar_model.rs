@@ -1666,9 +1666,10 @@ fn ago(iso: &str, now_ms: i64) -> String {
 
 /// How many threads are working, how many need the user (an approval or an
 /// answer) and how many failed or hit a usage limit and were not put away,
-/// for a shell's status line. A thread that waits on its background work is
-/// working, as in the Working section, so a shell showing both agrees with
-/// itself. Over every project, whichever the list is scoped to and however it
+/// for a shell's status line. One that neither needs the user nor failed is
+/// working for as long as the Working section (`shelf`) keeps it, the moment
+/// after it stops included, so a shell showing both agrees with itself. Over
+/// every project, whichever the list is scoped to and however it
 /// is laid out; a thread on a machine that is out of reach counts for none,
 /// since what it last said may no longer hold.
 ///
@@ -1676,8 +1677,16 @@ fn ago(iso: &str, now_ms: i64) -> String {
 /// counts: the longest waiting, or the one after the open thread when that is
 /// among them, so going there again and again visits each. Null when the open
 /// thread is the only one.
-fn tally(threads: &[Thread], offline: &HashSet<String>, open: &Nullable, now_ms: i64) -> Value {
-    let mut working = 0;
+fn tally(
+    threads: &[Thread],
+    shelf: Option<&WorkingTracker>,
+    offline: &HashSet<String>,
+    open: &Nullable,
+    now_ms: i64,
+) -> Value {
+    let is_working =
+        |thread: &Thread| shelf.map_or_else(|| working(thread), |s| s.is_working(thread));
+    let mut at_work = 0;
     let (mut needs_you, mut failed) = (Vec::new(), Vec::new());
     for thread in threads
         .iter()
@@ -1692,7 +1701,7 @@ fn tally(threads: &[Thread], offline: &HashSet<String>, open: &Nullable, now_ms:
             {
                 failed.push(entry());
             }
-            _ if self::working(thread) => working += 1,
+            _ if is_working(thread) => at_work += 1,
             _ => {}
         }
     }
@@ -1708,7 +1717,7 @@ fn tally(threads: &[Thread], offline: &HashSet<String>, open: &Nullable, now_ms:
         }
     };
     json!({
-        "working": working,
+        "working": at_work,
         "needsYou": needs_you.len(),
         "needsYouNext": next(&mut needs_you),
         "failed": failed.len(),
@@ -2116,7 +2125,13 @@ pub fn build(
     let open = &input.active_thread_key;
     field(
         "tally",
-        tally(threads, &input.offline_environments, open, now_ms),
+        tally(
+            threads,
+            working_shelf,
+            &input.offline_environments,
+            open,
+            now_ms,
+        ),
     );
     field("snoozed", snoozed);
     field("settled", settled);

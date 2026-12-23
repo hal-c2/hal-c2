@@ -41,15 +41,28 @@ Rectangle {
             buttonHeight: bar.implicitHeight
         }
 
-        Label {
+        // In the middle of the bar, so it stays put as the status changes;
+        // aside only when what is beside it reaches that far.
+        Item {
+            id: titleRoom
+
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space.md
             Layout.rightMargin: Theme.space.md
-            text: bar.window.title
-            color: bar.foreground
-            font.pixelSize: Theme.type.meta.size
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignHCenter
+            implicitWidth: titleText.implicitWidth
+            implicitHeight: titleText.implicitHeight
+
+            Label {
+                id: titleText
+
+                objectName: "titleBarTitle"
+                x: Math.max(0, Math.min(titleRoom.width - width, Math.round((bar.width - width) / 2) - titleRoom.x))
+                width: Math.min(implicitWidth, titleRoom.width)
+                text: bar.window.title
+                color: bar.foreground
+                font.pixelSize: Theme.type.meta.size
+                elide: Text.ElideRight
+            }
         }
 
         RowLayout {
