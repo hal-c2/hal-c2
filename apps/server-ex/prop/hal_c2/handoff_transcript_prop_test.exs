@@ -182,12 +182,11 @@ defmodule HalC2.HandoffTranscriptPropTest do
     numtests: HalC2.Prop.numtests(300) do
     path = oneof(~w(a.md lib/a.md b.md))
 
-    forall {found, reported} <-
-             {list(path),
-              list(
-                {path, boolean(), oneof([nil, [], [%{"path" => "x"}]]),
-                 frequency([{4, "completed"}, {1, "failed"}])}
-              )} do
+    change =
+      {path, boolean(), oneof([nil, [], [%{"path" => "x"}]]),
+       frequency([{4, "completed"}, {1, "failed"}])}
+
+    forall [found, reported] <- [list(path), list(change)] do
       found = Enum.uniq(found)
 
       changes =
