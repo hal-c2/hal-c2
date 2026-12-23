@@ -64,7 +64,21 @@ export type SectionItem =
       readonly run?: () => void;
       /** The label is a line wider than the pane: shown through the page's sideways window. */
       readonly scroll?: boolean;
+      /**
+       * A sideways mouse drag starting `column` cells into the label, or null for a press
+       * that only runs the row. A press released where it started runs the row too.
+       */
+      readonly drag?: (column: number) => RowDrag | null;
     };
+
+/** A drag of a row in progress. Escape, or anything else the page is told, cancels it. */
+export interface RowDrag {
+  /** The pointer is `columns` cells right of where it pressed. */
+  readonly to: (columns: number) => void;
+  /** Released, after having moved. */
+  readonly drop: () => void;
+  readonly cancel: () => void;
+}
 
 export interface SectionPage {
   readonly title: string;
@@ -144,6 +158,8 @@ export interface TuiSettingsSectionState {
   /** Every line of the page as plain text, in order (plugins and tests read it). */
   readonly lines: ReadonlyArray<string>;
   readonly selectedId: string | null;
+  /** Rows can be dragged: the page takes the mouse over them (`section.press` and on). */
+  readonly draggable: boolean;
   /** The one-line field (mode "sectionInput"); `seq` changes each time it opens. */
   readonly input: {
     readonly label: string;
@@ -163,6 +179,7 @@ export const NO_SETTINGS_SECTION: TuiSettingsSectionState = {
   rows: [],
   lines: [],
   selectedId: null,
+  draggable: false,
   input: null,
   confirm: null,
 };
@@ -235,6 +252,7 @@ interface Painted {
   readonly text: string;
   readonly paint: (selected: boolean) => StyledText;
   readonly run?: (() => void) | undefined;
+  readonly drag?: ((column: number) => RowDrag | null) | undefined;
 }
 
 /**
@@ -357,6 +375,7 @@ function paint(
         selectable: true,
         text: `  ${labelText}${first === "" ? "" : ` ${first}`}`,
         run: item.run,
+        drag: item.drag,
         paint: (selected) =>
           styled(
             chunk(selected ? "▸ " : "  ", { fg: THEME.accent }),
@@ -410,6 +429,16 @@ export function createSettingsSections(ctx: {
   let question: { text: string; yes: () => void; no: (() => void) | undefined } | null = null;
   let inputSeq = 0;
   let painted: Painted[] = [];
+  /** The rows on screen, top to bottom. */
+  let shown: Painted[] = [];
+  /** A press on a draggable row, the screen column it was made at and where it is now. */
+  let dragging: {
+    readonly id: string;
+    readonly from: number;
+    readonly drag: RowDrag;
+    at: number;
+    moved: boolean;
+  } | null = null;
   /** How far the page's wide lines are slid left (the planner's list). */
   let sideways = 0;
   let farthest = 0;
@@ -452,12 +481,13 @@ export function createSettingsSections(ctx: {
     );
     // Keep the selection in view, with the lines above it (its heading) when they fit.
     const start = Math.max(0, Math.min(at - Math.floor(capacity / 2), painted.length - capacity));
+    shown = painted.slice(start, start + capacity);
     ctx.publish({
       open: true,
       id: current.id,
       title: page.title,
       hint: farthest > 0 ? `${HINT}${HINT_SIDEWAYS}` : HINT,
-      rows: painted.slice(start, start + capacity).map((row) => ({
+      rows: shown.map((row) => ({
         id: row.id,
         selectable: row.selectable,
         selected: row.id === selectedId,
@@ -466,6 +496,7 @@ export function createSettingsSections(ctx: {
       })),
       lines: painted.map((row) => row.text),
       selectedId,
+      draggable: dragging !== null || shown.some((row) => row.drag !== undefined),
       input: field
         ? {
             label: field.label,
@@ -523,7 +554,57 @@ export function createSettingsSections(ctx: {
     now: ctx.now,
   });
 
+  const cancelDrag = () => {
+    const open = dragging;
+    dragging = null;
+    open?.drag.cancel();
+  };
+
+  /** Run a row, as Enter or a click does. */
+  const activate = (id: string | null) => {
+    if (id !== null) selectedId = id;
+    const row = painted.find((candidate) => candidate.id === selectedId);
+    if (id !== null) publish();
+    row?.run?.();
+  };
+
+  /**
+   * A press `column` cells into the line `line` of the rows, at screen column `x`. Only the
+   * left button drags.
+   */
+  const press = (line: number, column: number, x: number, button: number) => {
+    cancelDrag();
+    const row = shown[line];
+    if (!row?.selectable) return;
+    // The label starts after the selection marker.
+    const drag = button === 0 ? (row.drag?.(column - 2) ?? null) : null;
+    if (drag) dragging = { id: row.id, from: x, drag, at: x, moved: false };
+    else activate(row.id);
+  };
+
+  /** The pointer is at screen column `x`: true when that changed the drag. */
+  const dragTo = (x: number) => {
+    if (!dragging || x === dragging.at) return false;
+    dragging.at = x;
+    dragging.moved = true;
+    dragging.drag.to(x - dragging.from);
+    return true;
+  };
+
+  const release = (x: number) => {
+    dragTo(x);
+    const done = dragging;
+    dragging = null;
+    if (!done) return;
+    if (done.moved) done.drag.drop();
+    else {
+      done.drag.cancel();
+      activate(done.id);
+    }
+  };
+
   const close = () => {
+    cancelDrag();
     if (!current) return;
     const closing = current;
     current = null;
@@ -542,6 +623,7 @@ export function createSettingsSections(ctx: {
   const open = (id: string, payload: unknown) => {
     const section = sections.get(id);
     if (!section) return false;
+    cancelDrag();
     if (current && current !== section) close();
     const opening = current !== section;
     current = section;
@@ -596,7 +678,29 @@ export function createSettingsSections(ctx: {
       while (pending.size > 0) await Promise.allSettled(pending);
     },
     dispatch: (action: string, payload: unknown): boolean => {
+      const number = (name: string) => Number(field$(payload, name));
+      // Escape drops a drag and nothing else; any other word to the page drops it first.
+      const dragAction = action === "section.drag" || action === "section.release";
+      if (dragging && !dragAction && action.startsWith("section.")) {
+        cancelDrag();
+        if (action === "section.back") {
+          publish();
+          return true;
+        }
+      }
       switch (action) {
+        case "section.press":
+          press(number("line"), number("column"), number("x"), number("button"));
+          publish();
+          return true;
+        case "section.drag":
+          if (dragTo(number("x"))) publish();
+          return true;
+        case "section.release":
+          if (!dragging) return true;
+          release(number("x"));
+          publish();
+          return true;
         case "section.open": {
           const id = field$(payload, "id");
           return typeof id === "string" ? open(id, payload) : true;
@@ -625,10 +729,7 @@ export function createSettingsSections(ctx: {
           return true;
         case "section.activate": {
           const id = field$(payload, "id");
-          if (typeof id === "string") selectedId = id;
-          const row = painted.find((candidate) => candidate.id === selectedId);
-          if (typeof id === "string") publish();
-          row?.run?.();
+          activate(typeof id === "string" ? id : null);
           return true;
         }
         case "section.input.submit": {

@@ -20,6 +20,7 @@ import {
   type Selection,
   selectionEquals,
 } from "./sidebar.logic.ts";
+import { sigil } from "./linkNames.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -122,6 +123,8 @@ export interface Store {
       readonly generateMessage?: boolean;
       /** Move the work onto a new branch first. */
       readonly featureBranch?: boolean;
+      /** Commit only these paths, as the status lists them; absent commits every change. */
+      readonly filePaths?: ReadonlyArray<string>;
     },
   ) => void;
   /** Pull the selected thread's worktree from upstream. */
@@ -422,6 +425,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
             action,
             ...(message ? { commitMessage: message } : {}),
             ...(runOptions.featureBranch ? { featureBranch: true } : {}),
+            ...(runOptions.filePaths ? { filePaths: runOptions.filePaths } : {}),
           },
           (event) => {
             if (event.kind === "phase_started") {
@@ -447,7 +451,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
                       ? [
                           {
                             kind: "output" as const,
-                            text: `PR${result.pr.number ? ` #${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
+                            text: `PR${result.pr.number ? ` ${sigil(result.pr.url ?? result.toast.cta.url)}${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
                           },
                         ]
                       : []),
