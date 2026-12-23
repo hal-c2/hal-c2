@@ -290,11 +290,11 @@ Item {
                 font.pixelSize: Theme.type.meta.size
                 elide: Text.ElideRight
             }
-            Button {
+            ShellButton {
                 objectName: "agentsBannerView"
                 visible: !agentsBanner.agentsShown
                 text: qsTr("View")
-                flat: true
+                subtle: true
                 Accessible.name: qsTr("View agents")
                 onClicked: Shell.dispatch("rightPanel.add", {
                         kind: "agents"
