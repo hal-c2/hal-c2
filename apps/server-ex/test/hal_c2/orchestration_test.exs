@@ -1717,6 +1717,10 @@ defmodule HalC2.OrchestrationTest do
     test "a rename while a title is generating keeps the user's title", %{tmp_dir: dir} do
       thread_id = launch("list the files")
       _ = await_run(thread_id, "completed")
+      # Put back, not deleted: config/test.exs names a missing CLI, and without it every
+      # later title in this run is written by the machine's real `codex`.
+      previous = Application.fetch_env!(:hal_c2, :text_codex_command)
+      on_exit(fn -> Application.put_env(:hal_c2, :text_codex_command, previous) end)
       Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Generated"))
       hold_titles()
 
@@ -5508,6 +5512,26 @@ defmodule HalC2.OrchestrationTest do
       assert HalC2.Attachments.path(upload)
     end
 
+    test "an answer whose second question cannot be claimed gives the first one's copies back" do
+      thread_id = launch("ask two")
+      request = await_request(thread_id)
+      upload = pending_upload()
+      before = attachment_files()
+      never = %{upload | "id" => "pending-00000000-0000-0000-0000-000000000000"}
+
+      assert {:error, "Attachment 'a.png' was not uploaded." <> _} =
+               Orchestration.dispatch(%{
+                 "type" => "runtime-request.respond",
+                 "threadId" => thread_id,
+                 "requestId" => request["id"],
+                 "answers" => %{"color" => "Red", "trim" => "Red"},
+                 "attachmentsByQuestionId" => %{"color" => [upload], "trim" => [never]}
+               })
+
+      assert attachment_files() == before
+      assert [%{"status" => "pending"}] = StreamState.list(current(thread_id), "runtime-request")
+    end
+
     test "dismissing a question tells Claude no and cancels the request" do
       thread_id = launch("ask me", "claudeAgent")
       request = await_request(thread_id)
@@ -7089,10 +7113,7 @@ defmodule HalC2.OrchestrationTest do
   defp hold_titles do
     Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
 
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :effects_hook)
-      Application.delete_env(:hal_c2, :text_codex_command)
-    end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
   end
 
   # Holds a title effect before it runs until it is sent `:release`, or a minute passes.

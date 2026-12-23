@@ -10,6 +10,7 @@ import { THEME } from "../theme.ts";
 import { LOCAL_ONLY_HINT, type TuiClusterState } from "./clusterState.ts";
 import type { TuiLoadBalancingState } from "./loadBalancingState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
+import { sigil } from "../linkNames.ts";
 
 /** One labelled line of the overview; `keys` rows name a key chord. */
 export interface TuiSettingsRow {
@@ -156,7 +157,7 @@ export function buildTuiSettingsState(input: {
         title: "Source control",
         rows: [
           row("branch", status?.refName ?? "—", width),
-          row("pull request", pr ? `#${pr.number} ${pr.state}` : "—", width),
+          row("pull request", pr ? `${sigil(pr.url)}${pr.number} ${pr.state}` : "—", width),
           row(
             "working tree",
             !status

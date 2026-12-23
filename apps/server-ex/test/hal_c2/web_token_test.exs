@@ -71,23 +71,11 @@ defmodule HalC2.WebTokenTest do
   # but `--https`.
   test "HAL-C2 publishes over Tailscale as a proxy that marks what it forwards",
        %{tmp_dir: dir} do
-    state = Path.join(dir, "tailscale.json")
-    File.write!(state, JSON.encode!(%{"self" => %{"DNSName" => "box.tail.ts.net."}}))
-    saved = Application.get_env(:hal_c2, :tailscale_command)
+    answer = JSON.encode!(%{"environmentId" => HalC2.Environment.id()})
+    state = HalC2.Test.TailnetFront.join(dir, "box.tail.ts.net", %{}, answer)
 
-    on_exit(fn ->
-      if saved,
-        do: Application.put_env(:hal_c2, :tailscale_command, saved),
-        else: Application.delete_env(:hal_c2, :tailscale_command)
-    end)
-
-    Application.put_env(:hal_c2, :tailscale_command, [
-      "env",
-      "FAKE_TAILSCALE_STATE=#{state}",
-      Path.expand("../support/fake_tailscale.py", __DIR__)
-    ])
-
-    assert {:ok, "https://box.tail.ts.net"} = HalC2.TailscaleServe.publish(3780)
+    assert {:ok, "https://box.tail.ts.net"} =
+             HalC2.TailscaleServe.publish("http://127.0.0.1:3780")
 
     assert %{"serve" => %{"box.tail.ts.net:443" => "http://127.0.0.1:3780"}} =
              state |> File.read!() |> JSON.decode!()

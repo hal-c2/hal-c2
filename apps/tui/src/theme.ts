@@ -1,6 +1,7 @@
 import { RGBA, SyntaxStyle } from "@opentui/core";
 import type { EnvironmentTheme } from "@hal-c2/contracts";
 
+import { AGENT_STATES } from "./agentStates.ts";
 import { environmentThemePalette } from "./environmentTheme.ts";
 import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestrationV2Adapter.ts";
 import type { StatusKind } from "./store.ts";
@@ -26,7 +27,7 @@ const PENDING_APPROVAL: ThreadStatus = {
   glyph: "◆",
   color: "red",
   bold: true,
-  label: "Pending approval",
+  label: AGENT_STATES.approval.word,
   rank: 0,
 };
 const AWAITING_INPUT: ThreadStatus = {
@@ -34,7 +35,7 @@ const AWAITING_INPUT: ThreadStatus = {
   glyph: "◆",
   color: "yellow",
   bold: true,
-  label: "Awaiting input",
+  label: AGENT_STATES.input.word,
   rank: 1,
 };
 const PLAN_READY: ThreadStatus = {
@@ -50,7 +51,7 @@ const WORKING: ThreadStatus = {
   glyph: "●",
   color: "green",
   bold: true,
-  label: "Working",
+  label: AGENT_STATES.working.word,
   rank: 3,
 };
 const WAITING: ThreadStatus = {
@@ -58,7 +59,7 @@ const WAITING: ThreadStatus = {
   glyph: "◐",
   color: "green",
   bold: false,
-  label: "Waiting",
+  label: AGENT_STATES.waiting.word,
   rank: 4,
 };
 const CONNECTING: ThreadStatus = {
@@ -66,7 +67,7 @@ const CONNECTING: ThreadStatus = {
   glyph: "◌",
   color: "cyan",
   bold: false,
-  label: "Connecting",
+  label: AGENT_STATES.starting.word,
   rank: 5,
 };
 const ERRORED: ThreadStatus = {
@@ -74,15 +75,22 @@ const ERRORED: ThreadStatus = {
   glyph: "✕",
   color: "red",
   bold: true,
-  label: "Error",
+  label: AGENT_STATES.failed.word,
   rank: 6,
+};
+/** A failed run that a reset of the usage limit puts right: it ranks and groups as a failure. */
+const LIMITED: ThreadStatus = {
+  ...ERRORED,
+  color: "yellow",
+  label: AGENT_STATES.limited.word,
 };
 const READY: ThreadStatus = {
   key: "ready",
   glyph: "○",
   color: "cyan",
   bold: false,
-  label: "Ready",
+  // At rest: the dot alone, no word.
+  label: "",
   rank: 7,
 };
 const COMPLETED: ThreadStatus = {
@@ -90,7 +98,7 @@ const COMPLETED: ThreadStatus = {
   glyph: "✓",
   color: "green",
   bold: false,
-  label: "Completed",
+  label: AGENT_STATES.done.word,
   rank: 8,
 };
 const IDLE: ThreadStatus = {
@@ -98,7 +106,7 @@ const IDLE: ThreadStatus = {
   glyph: "○",
   color: "gray",
   bold: false,
-  label: "Idle",
+  label: AGENT_STATES.idle.word,
   rank: 9,
 };
 
@@ -126,7 +134,7 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
     return {
       ...CONNECTING,
       key: "moving",
-      label: `Moving to ${thread.moving.label}`,
+      label: `${AGENT_STATES.moving.word} to ${thread.moving.label}`,
     };
   }
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
@@ -139,9 +147,11 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
     case "running":
       return WORKING;
     case "starting":
-      return CONNECTING;
+      return thread.startingAs
+        ? { ...CONNECTING, label: AGENT_STATES[thread.startingAs].word }
+        : CONNECTING;
     case "error":
-      return ERRORED;
+      return thread.lastErrorClass === "usage_limit" ? LIMITED : ERRORED;
     case "ready":
       return READY;
     case "stopped":

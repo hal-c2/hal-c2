@@ -485,6 +485,13 @@ Feature: Plans and subagents
     Then the subagent is shown as "Needs approval"
     And the subagent's row has no spinner
 
+  # Sources: #3705
+  # The word of AgentState.qml for a subagent that has not started.
+  @tui @backlog-desktop @backlog-mobile
+  Scenario: A subagent that has not started is shown as queued
+    Given the agent has a subagent that is yet to start
+    Then the subagent is shown as "Queued"
+
   # Sources: #3039
   # The parent's item for a delegated task says what its subagent waits on (`waitingOn`), so no
   # client reads the subagent's own thread for it.
@@ -1085,6 +1092,20 @@ Feature: Plans and subagents
       | state                           | status                |
       | two of them are still working   | 2 of 3 agents working |
       | all three have finished         | 3 agents done         |
+
+  @mobile
+  Scenario: The thread counts the turn's working subagents once
+    Given the agent started three subagents in this turn
+    When two of them are still working
+    Then the thread's status says "2 of 3 agents working"
+    And the conversation does not count them again
+
+  @mobile
+  Scenario: An earlier turn's working subagent is counted without a tab to open
+    Given the agent started the subagent "Tax tests" in an earlier turn and it still works
+    When the agent starts a turn without subagents
+    Then the conversation counts "1 agent working"
+    And it offers no Agents tab
 
   @mobile
   Scenario: The thread's status says nothing about subagents once the turn has settled

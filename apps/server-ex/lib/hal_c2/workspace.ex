@@ -4,9 +4,14 @@ defmodule HalC2.Workspace do
   `searchContents`, `writeFile`): the composer's @-mentions, the file tree and
   viewer, and search.
 
-  Entries come from git where the root is a repository (tracked and untracked files
-  that are not ignored), else from a bounded walk; at most 25,000, kept a few seconds
-  (`invalidate/1` drops them when a turn ends). Content search runs ripgrep. Literal
+  Entries come from git where the root is in a repository (tracked and untracked files
+  that are not ignored), else from a bounded walk, as for a root the repository around it
+  ignores; at most 25,000, kept a few seconds (`invalidate/1` ends that when a turn
+  ends). A link is an entry of its target's kind, and neither the entries nor a content
+  search go through one. This process has one task at a time list a root, however many
+  callers wait for it; a caller waits a few seconds for a newer list than the last good
+  one, then takes that. Content search runs ripgrep, and
+  answers with what it found once its time is up. Literal
   search falls back to git grep where ripgrep is missing; regex search then explains
   that it needs ripgrep. Writes, and reads by a relative path, stay inside
   the workspace root, symlinks included; a write by an absolute path only replaces a
@@ -30,6 +35,14 @@ defmodule HalC2.Workspace do
   @table __MODULE__
   @max_entries 25_000
   @ttl_ms 10_000
+  # How long a list is good for when none newer can be had, how long a caller that has it
+  # waits for one, and how long listing a root may take.
+  @stale_ms 5 * 60_000
+  @rescan_wait_ms 3_000
+  @scan_ms 60_000
+  # How long a content search may run: a desktop calls a request slow after 15 s, and a
+  # first search of 170,000 files, none of them in the page cache, took 2 s.
+  @content_search_ms 10_000
   @read_max_bytes 1_048_576
   @image_read_max_bytes 10 * 1_048_576
   @chat_image_extensions ~w(.avif .bmp .gif .jpeg .jpg .png .svg .tif .tiff .webp)
@@ -41,24 +54,123 @@ defmodule HalC2.Workspace do
   @impl true
   def init(nil) do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
-    {:ok, nil}
+    {:ok, idle()}
   end
 
+  defp idle do
+    {:ok, tasks} = Task.Supervisor.start_link()
+    %{tasks: tasks, scans: %{}}
+  end
+
+  # The version before kept no state, and lists of another shape.
+  @impl true
+  def code_change(_version, nil, _extra) do
+    :ets.delete_all_objects(@table)
+    {:ok, idle()}
+  end
+
+  def code_change(_version, state, _extra), do: {:ok, state}
+
   @doc """
-  Forgets a root's cached entries (a turn may have changed its files), and tells the
-  Space pages that are files of it to look again (`HalC2.Space.Files`).
+  Has a root's entries listed again when they are next asked for (a turn may have changed
+  its files), and tells the Space pages that are files of it to look again
+  (`HalC2.Space.Files`).
   """
   def invalidate(root) do
     HalC2.Space.Files.changed(root)
-    forget(root)
+    changed(root)
   end
 
-  defp forget(root) do
-    :ets.delete(@table, Path.expand(root))
-    :ok
-  rescue
-    ArgumentError -> :ok
+  defp changed(root) do
+    GenServer.call(__MODULE__, {:changed, canonical_root(root)})
+  catch
+    :exit, _ -> :ok
   end
+
+  # `scans` holds the task listing each root, with the callers waiting for it. Those that
+  # asked after the root changed wait for the scan after it (`next`). One that ran out of
+  # time stays, `overdue`, until its task is gone, so a folder that hangs holds one task.
+  @impl true
+  def handle_call({:scan, root}, from, state) do
+    case {state.scans[root], cached(root)} do
+      {nil, {:fresh, _value}} -> {:reply, :ok, state}
+      {nil, _stale} -> {:noreply, start_scan(state, root, [from])}
+      {%{overdue: true}, _} -> {:reply, {:error, overdue()}, state}
+      {%{changed: true}, _} -> {:noreply, wait_for(state, root, :next, from)}
+      {_scan, _} -> {:noreply, wait_for(state, root, :waiting, from)}
+    end
+  end
+
+  def handle_call({:changed, root}, _from, state) do
+    :ets.update_element(@table, root, {4, false})
+
+    {:reply, :ok, if(state.scans[root], do: put_in(state.scans[root].changed, true), else: state)}
+  end
+
+  @impl true
+  def handle_info({ref, :ok}, state) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finish_scan(state, ref, :ok)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    message =
+      case reason do
+        {%{__exception__: true} = error, _stack} -> Exception.message(error)
+        _ -> "Listing the project's files failed: #{inspect(reason)}"
+      end
+
+    {:noreply, finish_scan(state, ref, {:error, message})}
+  end
+
+  # Killing the task stops the git it runs (`ls_files/2`).
+  def handle_info({:overdue, root, ref}, state) do
+    case state.scans[root] do
+      %{task: %Task{ref: ^ref, pid: pid}} = scan ->
+        Process.exit(pid, :kill)
+        for from <- scan.waiting ++ scan.next, do: GenServer.reply(from, {:error, overdue()})
+        {:noreply, put_in(state.scans[root], %{scan | overdue: true, waiting: [], next: []})}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  defp start_scan(state, root, waiting) do
+    task =
+      Task.Supervisor.async_nolink(state.tasks, fn ->
+        value = scan(root, cached(root) != nil)
+        # Fresh only once `finish_scan/3` knows the root has not changed since.
+        :ets.insert(@table, {root, now(), value, false})
+        :ok
+      end)
+
+    timer = Process.send_after(self(), {:overdue, root, task.ref}, scan_ms())
+    scan = %{task: task, timer: timer, waiting: waiting, next: [], changed: false, overdue: false}
+    put_in(state.scans[root], scan)
+  end
+
+  defp wait_for(state, root, list, from),
+    do: update_in(state.scans[root][list], &[from | &1])
+
+  defp finish_scan(state, ref, reply) do
+    case Enum.find(state.scans, fn {_root, scan} -> scan.task.ref == ref end) do
+      {root, scan} ->
+        Process.cancel_timer(scan.timer)
+        if reply == :ok and not scan.changed, do: :ets.update_element(@table, root, {4, true})
+        for from <- scan.waiting, do: GenServer.reply(from, reply)
+        state = %{state | scans: Map.delete(state.scans, root)}
+        if scan.next == [], do: state, else: start_scan(state, root, scan.next)
+
+      nil ->
+        state
+    end
+  end
+
+  defp overdue, do: "Listing the project's files took longer than #{div(scan_ms(), 1_000)} s."
+
+  defp scan_ms, do: Application.get_env(:hal_c2, :workspace_scan_ms, @scan_ms)
+  defp now, do: System.monotonic_time(:millisecond)
 
   @doc """
   The paths of the files under `root` as they are now, relative to it and not cached:
@@ -100,7 +212,48 @@ defmodule HalC2.Workspace do
         |> Enum.filter(&(input["imageOnly"] != true or image?(&1["path"])))
         |> rank(root, String.downcase(query))
 
+      matches = nested_worktree_files(root, entries, input) ++ matches
       {:ok, %{"entries" => Enum.take(matches, limit), "truncated" => length(matches) > limit}}
+    end
+  end
+
+  # The files of ignored worktrees inside the project that the query names in full, from
+  # the project or from the worktree: the entries leave those out, and a thread working in
+  # one links to them. Only the worktrees git knows of, so no other ignored file is found.
+  defp nested_worktree_files(root, entries, input) do
+    query = input["query"] |> to_string() |> String.trim_leading("@") |> normalize()
+
+    if String.contains?(query, "/") and Path.type(query) == :relative and
+         input["kind"] != "directory" and (input["imageOnly"] != true or image?(query)) and
+         not Enum.any?(entries, &String.ends_with?("/" <> &1["path"], "/" <> query)) do
+      for worktree <- nested_worktrees(root),
+          path <- [query, "#{worktree}/#{query}"],
+          within?(worktree, path),
+          {:ok, full} <- [inside_file(root, path, fn _, message -> {:error, message} end)],
+          not in_git?(root, path) and not in_git?(root, Path.relative_to(real(full), root)),
+          target_kind(full) == "file",
+          uniq: true,
+          do: %{"path" => path, "kind" => "file"}
+    else
+      []
+    end
+  end
+
+  defp in_git?(root, path) do
+    segments = Path.split(path)
+    ".git" in segments or git_folder?(root, segments)
+  end
+
+  defp nested_worktrees(root) do
+    case HalC2.Git.ok(root, ~w(worktree list --porcelain -z), timeout: 5_000) do
+      {:ok, out} ->
+        for "worktree " <> rest <- String.split(out, <<0, 0>>),
+            worktree = rest |> String.split(<<0>>) |> hd() |> real(),
+            worktree != root and within?(root, worktree),
+            do: Path.relative_to(worktree, root)
+
+      _ ->
+        []
     end
   end
 
@@ -173,16 +326,22 @@ defmodule HalC2.Workspace do
   also reads the backslashes as separators). Any other path is returned as it came.
   """
   def home_path(path) do
-    windows? = Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt}
-
     case path do
-      "~/" <> rest -> Path.join(HalC2.Paths.user_home(), rest)
-      "~\\" <> rest when windows? -> Path.join(HalC2.Paths.user_home(), slashes(rest))
-      _ -> path
+      "~/" <> rest ->
+        Path.join(HalC2.Paths.user_home(), rest)
+
+      "~\\" <> rest ->
+        if windows?(), do: Path.join(HalC2.Paths.user_home(), slashes(rest)), else: path
+
+      _ ->
+        path
     end
   end
 
-  defp slashes(path), do: String.replace(path, "\\", "/")
+  defp windows?, do: Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt}
+
+  # A backslash separates folders on Windows and is a character of a name elsewhere.
+  defp slashes(path), do: if(windows?(), do: String.replace(path, "\\", "/"), else: path)
 
   defp read_target(root, relative, error) do
     home = home_path(relative)
@@ -328,14 +487,14 @@ defmodule HalC2.Workspace do
 
       case grep(root, query, regex, input) do
         {:ok, matches, truncated} ->
-          {:ok, %{"matches" => drop_protected(matches, root), "truncated" => truncated}}
+          {:ok, %{"matches" => matches, "truncated" => truncated}}
 
         # A regex that does not compile is searched for literally.
         {:regex_error, message} ->
           with {:ok, matches, truncated} <- grep(root, query, false, input) do
             {:ok,
              %{
-               "matches" => drop_protected(matches, root),
+               "matches" => matches,
                "truncated" => truncated,
                "regexFallbackError" => message
              }}
@@ -345,14 +504,6 @@ defmodule HalC2.Workspace do
           entries_error("ProjectSearchContentsError", cwd, "search_index_search_failed", message)
       end
     end
-  end
-
-  defp drop_protected(matches, root) do
-    ctx = protection(mc_roots())
-
-    if overlaps_protected?(root, ctx),
-      do: Enum.reject(matches, &protected_with?(real(Path.join(root, &1["path"])), ctx)),
-      else: matches
   end
 
   @doc "A path under `root` that stays under it once symlinks resolve (asset URLs)."
@@ -365,67 +516,143 @@ defmodule HalC2.Workspace do
   # --- the index -------------------------------------------------------------------
 
   defp index(root, tag) do
-    now = System.monotonic_time(:millisecond)
-
-    case :ets.lookup(@table, root) do
-      [{^root, at, value}] when now - at < @ttl_ms ->
+    case cached(root) do
+      {:fresh, value} ->
         {:ok, value}
 
-      _ ->
-        value = scan(root)
-        :ets.insert(@table, {root, now, value})
-        {:ok, value}
+      {:stale, value} ->
+        wait = Application.get_env(:hal_c2, :workspace_rescan_wait_ms, @rescan_wait_ms)
+        with {:error, _} <- rescan(root, wait), do: {:ok, value}
+
+      nil ->
+        with {:error, message} <- rescan(root, :infinity),
+             do: entries_error(tag, root, "search_index_create_failed", message)
     end
-  rescue
-    error -> entries_error(tag, root, "search_index_create_failed", Exception.message(error))
   end
 
-  defp scan(root) do
-    files =
-      case HalC2.Git.run(
-             root,
-             ~w(-c core.fsmonitor=false ls-files -z --cached --others --exclude-standard)
-           ) do
-        {:ok, %{status: 0, out: out}} ->
-          files = out |> String.split(<<0>>, trim: true) |> Enum.uniq()
-          ignored = tracked_ignored(root)
-          Enum.reject(files, &(&1 in ignored))
+  # What is known of `root`'s files: `:fresh`, or `:stale` once it may have changed.
+  defp cached(root) do
+    case :ets.lookup(@table, root) do
+      [{^root, at, value, current?}] ->
+        age = now() - at
 
-        _ ->
+        cond do
+          current? and age < @ttl_ms -> {:fresh, value}
+          age < @stale_ms -> {:stale, value}
+          true -> nil
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  # Waits for a scan of `root`, the one running or a new one: the server answers each
+  # within its time (`:overdue`).
+  defp rescan(root, wait) do
+    with :ok <- GenServer.call(__MODULE__, {:scan, root}, wait),
+         {_, value} <- cached(root) do
+      {:ok, value}
+    else
+      {:error, message} -> {:error, message}
+      nil -> {:error, "The project's files could not be listed."}
+    end
+  catch
+    :exit, _ -> {:error, "The project's files could not be listed."}
+  end
+
+  # `keep?` when a good list is there to go on with: git failing in a repository then
+  # fails the scan. Without one the walk is better than nothing.
+  defp scan(root, keep? \\ false) do
+    names =
+      case git_sees?(root) && ls_files(root, ~w(--cached --others)) do
+        false ->
+          walk(root)
+
+        {:ok, %{status: 0, out: out}} ->
+          ignored = tracked_ignored(root)
+          out |> String.split(<<0>>, trim: true) |> Enum.reject(&(&1 in ignored))
+
+        failure ->
+          message = with {_, %{err: err}} <- failure, do: err, else: ({_, reason} -> reason)
+          if keep? and not (message =~ "not a git repository"), do: raise(message)
           walk(root)
       end
 
-    files = Enum.reject(files, &String.starts_with?(&1, ".git/"))
+    listed = listed_kind(root)
 
-    # Names only here, so the lexical path decides: no per-file symlink walk over a
-    # whole checkout, and reads re-check resolved paths.
-    ctx = protection(mc_roots())
+    # A repository in the project, a submodule or one git lists as `name/`, is a folder.
+    {files, folders} =
+      for name <- names,
+          path = String.trim_trailing(name, "/"),
+          kind = listed.(path) do
+        {path, kind}
+      end
+      |> Enum.uniq()
+      |> Enum.split_with(&match?({_path, "file"}, &1))
 
-    files =
-      if overlaps_protected?(root, ctx),
-        do: Enum.reject(files, &protected_with?(Path.expand(Path.join(root, &1)), ctx)),
-        else: files
-
-    # A link is the one name that does not say where it leads, so a link into the MC's
-    # directories goes here, once a scan, and the cached index never holds one. Git and
-    # the walk never enter a linked folder: only a listed file can be a link.
-    files = Enum.reject(files, &linked_protected?(Path.join(root, &1), ctx))
+    folders = Enum.map(folders, &elem(&1, 0))
 
     directories =
-      files
-      |> Enum.flat_map(fn file -> file |> Path.dirname() |> ancestors() end)
-      |> Enum.uniq()
-      |> Enum.sort()
+      Enum.flat_map(files, fn {file, _} -> file |> Path.dirname() |> ancestors() end) ++
+        Enum.flat_map(folders, &ancestors/1)
 
     entries =
-      Enum.map(directories, &%{"path" => &1, "kind" => "directory"}) ++
-        Enum.map(Enum.sort(files), &%{"path" => &1, "kind" => "file"})
+      Enum.map(directories |> Enum.uniq() |> Enum.sort(), &%{"path" => &1, "kind" => "directory"}) ++
+        Enum.map(Enum.sort(files), fn {file, _} -> %{"path" => file, "kind" => "file"} end)
 
     {Enum.take(entries, @max_entries), length(entries) > @max_entries}
   end
 
-  defp linked_protected?(path, ctx),
-    do: match?({:ok, _}, :prim_file.read_link(path)) and protected_with?(real(path), ctx)
+  # The kind a path git or the walk named is listed as, nil for one that is not. A link
+  # is the one name that does not say where it leads, so it is resolved and held to what
+  # a folder's listing shows (`listed?/3`); git and the walk never enter a linked folder.
+  # A name that is not UTF-8 cannot be sent to a client. A deleted file is one until git
+  # is told of it.
+  defp listed_kind(root) do
+    protected? = protected_name(root)
+
+    fn path ->
+      full = Path.join(root, path)
+
+      case String.valid?(path) and kind(:file.read_link_info(full, [:raw, time: :posix])) do
+        false ->
+          nil
+
+        :symlink ->
+          if listed?(root, Path.dirname(full), full), do: target_kind(full)
+
+        type ->
+          if not protected?.(path), do: if(type == :directory, do: "directory", else: "file")
+      end
+    end
+  end
+
+  # The kind of what `path` leads to, nil when that is neither a folder nor a file.
+  defp target_kind(path) do
+    case kind(:file.read_file_info(path, [:raw, time: :posix])) do
+      :directory -> "directory"
+      :regular -> "file"
+      _ -> nil
+    end
+  end
+
+  # Asked with raw calls: the file server is one process for the whole MC, which a file
+  # system that hangs would hold up for every thread.
+  defp kind({:ok, info}), do: File.Stat.from_record(info).type
+  defp kind({:error, _}), do: nil
+
+  # Whether a path under the real `root` that goes through no link is the MC's own. The
+  # name decides, with no symlink walk for every file of a checkout.
+  defp protected_name(root) do
+    ctx = protection(mc_roots())
+
+    if overlaps_protected?(root, ctx),
+      do: &protected_with?(Path.join(root, &1), ctx),
+      else: fn _path -> false end
+  end
 
   defp ancestors("."), do: []
   defp ancestors(dir), do: [dir | ancestors(Path.dirname(dir))]
@@ -435,18 +662,22 @@ defmodule HalC2.Workspace do
 
   # Stops one past the limit, so the index can tell it was cut short.
   defp walk(root, relative, acc) do
-    case File.ls(Path.join(root, relative)) do
+    case :prim_file.list_dir_all(Path.join(root, relative)) do
       {:ok, names} ->
+        # A name that is not text comes as the bytes it is.
+        names = Enum.map(names, &if(is_list(&1), do: List.to_string(&1), else: &1))
+
         Enum.reduce(Enum.sort(names), acc, fn name, {files, count} = acc ->
           path = if relative == "", do: name, else: "#{relative}/#{name}"
-          full = Path.join(root, path)
 
-          cond do
-            count > @max_entries -> acc
-            name in @walk_skip -> acc
-            File.dir?(full) and not symlink?(full) -> walk(root, path, acc)
-            File.regular?(full) -> {[path | files], count + 1}
-            true -> acc
+          if count > @max_entries or name in @walk_skip do
+            acc
+          else
+            case kind(:file.read_link_info(Path.join(root, path), [:raw, time: :posix])) do
+              :directory -> walk(root, path, acc)
+              type when type in [:regular, :symlink] -> {[path | files], count + 1}
+              _ -> acc
+            end
           end
         end)
 
@@ -455,18 +686,20 @@ defmodule HalC2.Workspace do
     end
   end
 
-  defp symlink?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
+  defp symlink?(path), do: kind(:file.read_link_info(path, [:raw, time: :posix])) == :symlink
 
   # Fuzzy ranking: a name that starts with the query, then one that contains it, then
-  # a path containing it, then the query's letters in order; shorter paths first.
+  # a path containing it, then the query's letters in order, then a name that has it but
+  # for two letters typed the wrong way round; shorter paths first.
   # An empty query browses: the most recently changed entries first, by modification
   # frecency.
   defp rank(entries, root, "") do
     Enum.sort_by(
       entries,
       fn entry ->
-        case File.stat(Path.join(root, entry["path"]), time: :posix) do
-          {:ok, %File.Stat{mtime: mtime}} -> mtime
+        # Raw: a whole project's worth of these would queue up in the file server.
+        case :file.read_file_info(Path.join(root, entry["path"]), [:raw, time: :posix]) do
+          {:ok, info} -> File.Stat.from_record(info).mtime
           {:error, _} -> 0
         end
       end,
@@ -475,6 +708,9 @@ defmodule HalC2.Workspace do
   end
 
   defp rank(entries, _root, query) do
+    # In a shorter one it could as well be another word.
+    slips? = String.length(query) >= 5
+
     entries
     |> Enum.flat_map(fn entry ->
       path = String.downcase(entry["path"])
@@ -486,6 +722,7 @@ defmodule HalC2.Workspace do
           String.contains?(name, query) -> 1
           String.contains?(path, query) -> 2
           subsequence?(path, query) -> 3
+          slips? and swapped?(name, query) -> 4
           true -> nil
         end
 
@@ -502,6 +739,20 @@ defmodule HalC2.Workspace do
     do: subsequence?(text, query)
 
   defp subsequence?(<<_::utf8, text::binary>>, query), do: subsequence?(text, query)
+
+  # Whether `name` has `query` in it with two letters next to each other swapped.
+  defp swapped?(name, query) when byte_size(name) < byte_size(query), do: false
+
+  defp swapped?(<<_::utf8, rest::binary>> = name, query),
+    do: swapped_here?(name, query) or swapped?(rest, query)
+
+  defp swapped_here?(<<c::utf8, name::binary>>, <<c::utf8, query::binary>>),
+    do: swapped_here?(name, query)
+
+  defp swapped_here?(<<a::utf8, b::utf8, name::binary>>, <<b::utf8, a::utf8, query::binary>>),
+    do: String.starts_with?(name, query)
+
+  defp swapped_here?(_name, _query), do: false
 
   defp image?(path), do: String.downcase(Path.extname(path)) in @image_extensions
 
@@ -574,34 +825,62 @@ defmodule HalC2.Workspace do
       target = real(full)
 
       within?(root_real, target) and
-        not (File.dir?(full) and within?(target, real(dir_path))) and
-        ".git" not in Path.split(Path.relative_to(target, root_real))
+        not (target_kind(full) == "directory" and within?(target, real(dir_path))) and
+        ".git" not in Path.split(Path.relative_to(target, root_real)) and
+        not mc_protected?(target)
     else
       true
     end
   end
 
+  # Whether git answers for the project at `root`. Not outside a repository, nor where the
+  # one around it ignores the project's own folder: someone who opened that folder wants its
+  # files, so it is taken for one without git. A folder with a `.git` is the top of its own
+  # repository, which no rule above it covers. When git cannot say, the project is seen.
+  defp git_sees?(root) do
+    # Asked by its name from the folder above, as git never calls `.` ignored, and without
+    # the index, as a file tracked in it would make it not ignored.
+    args = ~w(-c core.fsmonitor=false check-ignore --no-index -q --)
+    opts = [timeout: content_search_ms(), stop_children: {__MODULE__, make_ref()}]
+
+    kind(:file.read_link_info(Path.join(root, ".git"), [:raw, time: :posix])) != nil or
+      case HalC2.Git.run(root, args ++ ["../" <> Path.basename(real(root))], opts) do
+        {:ok, %{status: 0}} -> false
+        {:ok, %{err: err}} -> not (err =~ "not a git repository")
+        {:error, _} -> true
+      end
+  end
+
   # Tracked files an ignore rule has since come to cover (`--cached --ignored`);
   # untracked ones are already left out by the scan's own `--exclude-standard`.
   defp tracked_ignored(root) do
-    case HalC2.Git.run(
-           root,
-           ~w(-c core.fsmonitor=false ls-files -z --cached --ignored --exclude-standard)
-         ) do
+    case ls_files(root, ~w(--cached --ignored)) do
       {:ok, %{status: 0, out: out}} -> out |> String.split(<<0>>, trim: true) |> MapSet.new()
       _ -> MapSet.new()
     end
   end
 
-  # What git would ignore; nothing outside a repository.
+  # Stopped with the scan or search it is for, should that be ended (`:overdue`).
+  defp ls_files(root, which) do
+    HalC2.Git.run(
+      root,
+      ~w(-c core.fsmonitor=false ls-files -z --exclude-standard) ++ which,
+      stop_children: {__MODULE__, make_ref()}
+    )
+  end
+
+  # What git would ignore; nothing in a project it does not see, which is only asked when
+  # there is something to mark.
   defp ignored(_root, []), do: MapSet.new()
 
   defp ignored(root, paths) do
     input = Enum.map_join(paths, "", &(&1 <> <<0>>))
 
     case HalC2.Git.run(root, ~w(-c core.fsmonitor=false check-ignore -z --stdin), input: input) do
-      {:ok, %{status: status, out: out}} when status in [0, 1] ->
-        out |> String.split(<<0>>, trim: true) |> MapSet.new()
+      {:ok, %{status: 0, out: out}} ->
+        if git_sees?(root),
+          do: out |> String.split(<<0>>, trim: true) |> MapSet.new(),
+          else: MapSet.new()
 
       _ ->
         MapSet.new()
@@ -621,98 +900,321 @@ defmodule HalC2.Workspace do
 
   # Matching lines kept from one file, so one noisy file cannot fill a search.
   @content_max_per_file 100
+  # Enough for the limit many times over; a search that prints more is stopped.
+  @content_max_bytes 20_000_000
 
   defp ripgrep(rg, root, query, regex, input) do
+    {cwd, prefix, rules, handed_over} = ripgrep_rules(root)
+
+    # No `RIPGREP_CONFIG_PATH`: one that follows links would lead out of the project. Nor
+    # the user's git ignore file, which ripgrep would hold a folder without git to.
     args =
-      ["--json", "--max-count", "#{@content_max_per_file}", "--max-filesize", "1M"] ++
+      ["--no-config", "--no-ignore-global", "--no-messages", "--json"] ++
+        ["--max-count", "#{@content_max_per_file}", "--max-filesize", "1M"] ++
         if(input["caseSensitive"] == true, do: ["--case-sensitive"], else: ["--ignore-case"]) ++
         if(input["wholeWord"] == true, do: ["--word-regexp"], else: []) ++
-        if(regex, do: [], else: ["--fixed-strings"]) ++ ["-e", query, "."]
+        if(regex, do: [], else: ["--fixed-strings"]) ++ rules
 
-    case run([rg | args], root) do
-      {:ok, 2, _out, err} ->
+    what = ["-e", query, "--", String.trim_trailing(prefix, "/")]
+
+    {result, out} =
+      with_ignore_file(handed_over, fn file ->
+        collect(&stream([rg | args] ++ file ++ what, cwd, &1))
+      end)
+
+    case result do
+      # It also exits so for a file it cannot read, having searched the others.
+      {:ok, {:ok, {2, err}}} when out == "" ->
         if regex, do: {:regex_error, String.trim(err)}, else: {:error, String.trim(err)}
 
-      {:ok, _status, out, _err} ->
-        {matches, truncated} =
-          out
-          |> String.split("\n", trim: true)
-          |> Stream.map(&JSON.decode!/1)
-          |> Stream.filter(&match?(%{"type" => "match", "data" => %{}}, &1))
-          |> Stream.map(& &1["data"])
-          |> Stream.map(&ripgrep_match/1)
-          |> Stream.reject(&is_nil/1)
-          |> take_matches(input["limit"] || 100)
+      {:exit, reason} ->
+        {:error, "The search stopped: #{inspect(reason)}"}
 
-        {:ok, matches, truncated}
-
-      {:error, message} ->
-        {:error, message}
+      _ ->
+        out
+        |> ripgrep_files(prefix)
+        |> found(root, input, not match?({:ok, {:ok, _}}, result), &ripgrep_match/2)
     end
   end
 
-  defp ripgrep_match(data) do
-    case get_in(data, ["lines", "text"]) do
-      text when is_binary(text) ->
-        content = String.trim_trailing(text, "\n")
+  # Where ripgrep runs for `root`, what it calls the root there, the arguments that have
+  # it leave out what the entries do, and further rules for it to be given in a file
+  # (`with_ignore_file/2`). It reads every `.gitignore` itself, but of the other rules only
+  # some: not a `core.excludesFile` the repository sets, say. So it is given the files git
+  # reads, which count from the top of the repository.
+  defp ripgrep_rules(root) do
+    with true <- git_sees?(root),
+         {:ok, out} <- HalC2.Git.ok(root, ~w(rev-parse --show-cdup --git-path info/exclude)) do
+      [up, exclude] = String.split(out, "\n", parts: 2)
+      top = Path.expand(up, root)
+      exclude = Path.expand(String.replace_suffix(exclude, "\n", ""), root)
+      # The last one wins, as `info/exclude` does for git.
+      files = [global_ignore_file(root, top), exclude]
 
-        %{
-          "path" => data |> get_in(["path", "text"]) |> String.trim_leading("./"),
-          "lineNumber" => data["line_number"],
-          "lineContent" => content,
-          "matchRanges" =>
-            for %{"start" => s, "end" => e} <- data["submatches"] || [] do
-              # ripgrep counts bytes; clients count characters.
-              %{"start" => chars(text, s), "end" => chars(text, e)}
-            end
-        }
+      if top == root,
+        do: {top, "./", ignore_files(files), ""},
+        else: ripgrep_rules_below(top, Path.relative_to(root, top), files)
+    else
+      _ ->
+        # ripgrep takes any `.git` above for a repository, one git refuses too, and would
+        # go by the `.gitignore` files the walk does not read.
+        rules = ["--no-ignore-vcs" | Enum.flat_map(@walk_skip, &["--glob", "!" <> &1])]
+        {root, "./", rules, ""}
+    end
+  end
+
+  # For the project `below` the top of its repository, the rules above it are given too.
+  # ripgrep 14 also holds a rule anchored to the top (`/app/a.txt`) to the folder it is
+  # asked to search, so that `app/app/a.txt` is missed, and 13 leaves such a rule out.
+  defp ripgrep_rules_below(top, below, files) do
+    rules = ["--no-ignore-parent", "--no-ignore-exclude"]
+    between = below |> Path.dirname() |> ancestors() |> Enum.reverse()
+
+    {top, "./#{below}/", rules ++ ignore_files(files ++ [gitignore(top)]),
+     Enum.map_join(between, "", &rules_from_top(top, &1))}
+  end
+
+  defp ignore_files(files) do
+    for file <- files, file && File.regular?(file), arg <- ["--ignore-file", file], do: arg
+  end
+
+  # Git reads none through a link.
+  defp gitignore(folder) do
+    file = Path.join(folder, ".gitignore")
+    if match?({:ok, %{type: :regular}}, File.lstat(file)), do: file
+  end
+
+  # The rules in the `.gitignore` of a `folder`, written to count from the top.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp rules_from_top(top, folder) do
+    with file when is_binary(file) <- gitignore(Path.join(top, folder)),
+         {:ok, rules} <- File.read(file) do
+      # Its name may hold what means something in a pattern. `*` will do, as nothing but
+      # what is in this very folder is searched.
+      folder = String.replace(folder, ~r{[^/]+}, "*")
+
+      rules
+      |> String.replace_prefix("\uFEFF", "")
+      |> String.split(["\r\n", "\n"])
+      |> Enum.map_join("", &rule_from_top(&1, folder))
+    else
+      _ -> ""
+    end
+  end
+
+  defp rule_from_top("#" <> _comment, _folder), do: ""
+  defp rule_from_top("!" <> rule, folder), do: rule_from_top(rule, folder, "!")
+  defp rule_from_top(rule, folder), do: rule_from_top(rule, folder, "")
+
+  defp rule_from_top(rule, folder, sign) do
+    cond do
+      # ripgrep reads no further than a line that is not UTF-8.
+      not String.valid?(rule) or rule =~ ~r{^[ /]*$} -> ""
+      # A slash before the end anchors a rule to its folder.
+      rule =~ ~r{/(?! *$)} -> "#{sign}/#{folder}/#{String.replace_prefix(rule, "/", "")}\n"
+      true -> "#{sign}/#{folder}/**/#{rule}\n"
+    end
+  end
+
+  # Runs `fun` with the arguments that give ripgrep `rules`, over those it was given
+  # before them.
+  defp with_ignore_file("", fun), do: fun.([])
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_ignore_file(rules, fun) do
+    HalC2.Scratch.with_dir("search", fn dir ->
+      file = Path.join(dir, "ignore")
+      File.write!(file, rules)
+      fun.(["--ignore-file", file])
+    end)
+  end
+
+  defp global_ignore_file(root, top) do
+    case HalC2.Git.ok(root, ~w(config -z --type=path --get core.excludesFile)) do
+      {:ok, <<0>>} ->
+        nil
+
+      {:ok, out} ->
+        Path.expand(String.trim_trailing(out, <<0>>), top)
 
       _ ->
-        nil
+        config =
+          case System.get_env("XDG_CONFIG_HOME") do
+            dir when dir in [nil, ""] -> Path.join(HalC2.Paths.user_home(), ".config")
+            dir -> dir
+          end
+
+        Path.join(config, "git/ignore")
     end
+  end
+
+  # `{path, its match lines}` for each file in ripgrep's output, which prints one file's
+  # lines together. The last line may be cut short, and a name that is not UTF-8 comes as
+  # `bytes`: no client could ask for that file.
+  defp ripgrep_files(out, prefix) do
+    out
+    |> String.split("\n")
+    |> Enum.drop(-1)
+    |> Enum.reduce([], fn
+      ~s({"type":"begin") <> _ = line, files -> [{ripgrep_path(line, prefix), []} | files]
+      ~s({"type":"match") <> _ = line, [{path, lines} | files] -> [{path, [line | lines]} | files]
+      _line, files -> files
+    end)
+    |> Enum.flat_map(fn {path, lines} -> if path, do: [{path, Enum.reverse(lines)}], else: [] end)
+  end
+
+  defp ripgrep_path(line, prefix) do
+    path = get_in(JSON.decode!(line), ["data", "path", "text"])
+    path && String.replace_prefix(path, prefix, "")
+  end
+
+  defp ripgrep_match(path, lines) do
+    Stream.flat_map(lines, fn line ->
+      case JSON.decode!(line)["data"] do
+        %{"lines" => %{"text" => text}} = data ->
+          [
+            %{
+              "path" => path,
+              "lineNumber" => data["line_number"],
+              "lineContent" => String.trim_trailing(text, "\n"),
+              "matchRanges" =>
+                for %{"start" => s, "end" => e} <- data["submatches"] || [] do
+                  # ripgrep counts bytes; clients count characters.
+                  %{"start" => chars(text, s), "end" => chars(text, e)}
+                end
+            }
+          ]
+
+        _ ->
+          []
+      end
+    end)
   end
 
   defp git_grep(_root, _query, true, _input),
     do: {:error, "Regex search needs ripgrep installed on this environment."}
 
   defp git_grep(root, query, false, input) do
-    in_repo = match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir)))
+    in_repo = git_sees?(root) and match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir)))
     limit = input["limit"] || 100
 
+    # Where git does not see the project, the folders the walk skips.
+    skipped = for name <- @walk_skip, tail <- ["", "/**"], do: ":(exclude,glob)**/#{name}#{tail}"
+
     args =
-      ["grep", "-z", "-n", "--column", "-o", "-I", "--untracked", "-m", to_string(limit + 1)] ++
-        if(in_repo, do: [], else: ["--no-index"]) ++
+      ["grep", "-z", "-n", "--column", "-o", "-I", "-m", to_string(limit + 1)] ++
+        [if(in_repo, do: "--untracked", else: "--no-index")] ++
         if(input["caseSensitive"] == true, do: [], else: ["-i"]) ++
         if(input["wholeWord"] == true, do: ["-w"], else: []) ++
-        ["-F", "-e", query, "--"]
+        ["-F", "-e", query, "--", "."] ++ if(in_repo, do: [], else: skipped)
 
-    case HalC2.Git.run(root, args, max_bytes: 10_000_000) do
-      {:ok, %{status: status, out: out}} when status in [0, 1] ->
-        {matches, truncated} =
-          out
-          |> String.split("\n", trim: true)
-          |> Stream.flat_map(fn line ->
-            case String.split(line, <<0>>, parts: 4) do
-              [path, number, column, matched] ->
-                [{path, String.to_integer(number), String.to_integer(column), matched}]
+    {result, out} =
+      collect(fn keep ->
+        HalC2.Git.bounded(content_search_ms(), fn ->
+          HalC2.Git.run(root, args,
+            max_bytes: @content_max_bytes,
+            on_stdout: keep,
+            stop_children: {__MODULE__, make_ref()}
+          )
+        end)
+      end)
 
-              _ ->
-                []
-            end
-          end)
-          |> Stream.chunk_by(fn {path, _number, _column, _matched} -> path end)
-          |> Stream.flat_map(&git_file_matches(root, &1))
-          |> take_matches(limit)
-
-        {:ok, matches, truncated}
-
-      {:ok, %{err: err}} ->
+    case result do
+      {:ok, {:ok, %{status: status, err: err}}} when status not in [0, 1, :stopped] ->
         {:error, String.trim(err)}
 
-      {:error, message} ->
+      {:ok, {:error, message}} ->
         {:error, message}
+
+      _ ->
+        ignored = if in_repo, do: tracked_ignored(root), else: []
+
+        out
+        |> git_hits([])
+        |> Enum.chunk_by(&elem(&1, 0))
+        |> Enum.map(fn [{path, _, _, _} | _] = hits -> {path, hits} end)
+        |> Enum.filter(fn {path, _} -> String.valid?(path) and path not in ignored end)
+        |> found(root, input, not match?({:ok, {:ok, %{truncated: false}}}, result), fn _, hits ->
+          git_file_matches(root, hits)
+        end)
     end
   end
+
+  # `{path, line, column, text}` for each hit git grep printed. Read a field at a time,
+  # as a name may have a newline in it; the last hit may be cut short.
+  defp git_hits(out, hits) do
+    with [path, rest] <- :binary.split(out, <<0>>),
+         [line, rest] <- :binary.split(rest, <<0>>),
+         [column, rest] <- :binary.split(rest, <<0>>),
+         [text, rest] <- :binary.split(rest, "\n") do
+      git_hits(rest, [{path, String.to_integer(line), String.to_integer(column), text} | hits])
+    else
+      _ -> Enum.reverse(hits)
+    end
+  end
+
+  # The answer from what was found in each file, `matches` reading a file's matches out
+  # of it: in the order of the files' names, so a search answers the same way twice, and
+  # `partial` when it was stopped before it had seen every file.
+  defp found(files, root, input, partial, matches) do
+    protected? = protected_name(root)
+
+    {matches, more} =
+      files
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Stream.reject(fn {path, _} -> protected?.(path) end)
+      |> Stream.flat_map(fn {path, found} -> matches.(path, found) end)
+      |> take_matches(input["limit"] || 100)
+
+    {:ok, matches, partial or more}
+  end
+
+  # What `fun` returns and what it gave the function it is passed: kept here, as a search
+  # that is stopped takes the process reading it along.
+  defp collect(fun) do
+    table = :ets.new(:workspace_search, [:ordered_set, :public])
+
+    try do
+      result = fun.(&:ets.insert(table, {System.unique_integer([:monotonic]), &1}))
+      {result, table |> :ets.tab2list() |> Enum.map(&elem(&1, 1)) |> IO.iodata_to_binary()}
+    after
+      :ets.delete(table)
+    end
+  end
+
+  # Runs a search, giving `keep` its output as it comes: `{:ok, {:ok, {status, stderr}}}`
+  # once it ends, `{:ok, :full}` past the most it may print, `:timeout` past its time. It
+  # is stopped with all it started in the last two.
+  defp stream(argv, cwd, keep) do
+    HalC2.Git.stopping(argv, content_search_ms(), fn argv, env ->
+      argv
+      |> Exile.stream(
+        cd: cwd,
+        env: HalC2.Subprocess.Env.overlay(env),
+        stderr: :consume,
+        ignore_epipe: true
+      )
+      |> Enum.reduce_while({0, []}, fn
+        {:stdout, _data}, {size, _err} when size > @content_max_bytes ->
+          {:halt, :full}
+
+        {:stdout, data}, {size, err} ->
+          keep.(data)
+          {:cont, {size + byte_size(data), err}}
+
+        {:stderr, data}, {size, err} ->
+          {:cont, {size, [err, data]}}
+
+        {:exit, {:status, status}}, {_size, err} ->
+          {:halt, {:ok, {status, IO.iodata_to_binary(err)}}}
+
+        {:exit, reason}, _ ->
+          exit(reason)
+      end)
+    end)
+  end
+
+  defp content_search_ms, do: Application.get_env(:hal_c2, :content_search_ms, @content_search_ms)
 
   defp git_file_matches(root, [{path, _number, _column, _matched} | _] = matches) do
     full = Path.join(root, path)
@@ -725,8 +1227,11 @@ defmodule HalC2.Workspace do
       |> Enum.chunk_by(fn {_path, number, _column, _matched} -> number end)
       |> Enum.take(@content_max_per_file)
       |> Enum.map(fn [{_path, number, _column, _matched} | _] = line_matches ->
-        content = Enum.at(lines, number - 1, "")
-
+        {Enum.at(lines, number - 1, ""), number, line_matches}
+      end)
+      # A line that is not UTF-8 cannot be sent to a client.
+      |> Enum.filter(fn {content, _number, _matches} -> String.valid?(content) end)
+      |> Enum.map(fn {content, number, line_matches} ->
         %{
           "path" => path,
           "lineNumber" => number,
@@ -760,31 +1265,6 @@ defmodule HalC2.Workspace do
 
   defp chars(text, bytes),
     do: text |> binary_part(0, min(bytes, byte_size(text))) |> String.length()
-
-  defp run(cmd, cd) do
-    {out, err, status} =
-      Exile.stream(cmd, cd: cd, stderr: :consume, ignore_epipe: true)
-      |> Enum.reduce_while({[], [], nil}, fn
-        {:stdout, data}, {out, err, status} ->
-          # Enough for the limit many times over; the rest is dropped.
-          if IO.iodata_length(out) > 20_000_000,
-            do: {:halt, {out, err, status}},
-            else: {:cont, {[out, data], err, status}}
-
-        {:stderr, data}, {out, err, status} ->
-          {:cont, {out, [err, data], status}}
-
-        {:exit, {:status, status}}, {out, err, _} ->
-          {:cont, {out, err, status}}
-
-        {:exit, other}, {out, err, _} ->
-          {:cont, {out, err, other}}
-      end)
-
-    {:ok, status, IO.iodata_to_binary(out), IO.iodata_to_binary(err)}
-  rescue
-    error -> {:error, Exception.message(error)}
-  end
 
   # --- paths -----------------------------------------------------------------------
 
@@ -934,8 +1414,10 @@ defmodule HalC2.Workspace do
   defp inside(root, relative, error) do
     relative = normalize(relative)
 
+    # A `..` between backslashes is refused where they are part of a name too: what reads
+    # the path next may take them for separators.
     cond do
-      Path.type(relative) != :relative or ".." in Path.split(relative) ->
+      Path.type(relative) != :relative or ".." in String.split(relative, ["/", "\\"]) ->
         error.("workspace_path_outside_root", "'#{relative}' is outside the workspace.")
 
       not within?(real(root), real(Path.join(root, relative))) ->
@@ -980,7 +1462,8 @@ defmodule HalC2.Workspace do
     next = Path.join(acc, part)
 
     # Not through the file server (`HalC2.MachineFiles.Share` runs this).
-    case :prim_file.read_link(next) do
+    # With the names that are not UTF-8, which come as the bytes they are.
+    case :prim_file.read_link_all(next) do
       {:ok, target} ->
         target = IO.chardata_to_string(target)
         real(Path.split(target) ++ rest, acc, links + 1)
@@ -992,7 +1475,7 @@ defmodule HalC2.Workspace do
 
   defp normalize(relative) do
     relative
-    |> String.replace("\\", "/")
+    |> slashes()
     |> String.trim_leading("./")
     |> String.trim_trailing("/")
   end

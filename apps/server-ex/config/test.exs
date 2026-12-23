@@ -15,10 +15,17 @@ config :hal_c2, scope_runner: :disabled
 config :hal_c2, machine_files: false
 config :logger, level: :warning
 
+# Editor launches never ask this machine's systemd for a desktop session; tests of that
+# name a fake.
+config :hal_c2, editor_systemctl: false
+
 # Text generation never reaches a real model; tests that need it set a fake.
 config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
   text_codex_command: "hal-c2-test-no-codex"
+
+# A pairing link printed in a test never depends on the terminal the tests run in.
+config :hal_c2, pair_columns: nil
 
 # No test runs this machine's `claude` (its health check reads and rewrites
 # `~/.claude.json`); tests that need one set `:claude_command` to a fake.
@@ -37,6 +44,10 @@ config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
 
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
+
+# A name published over Tailscale is never asked for on the machine's own tailnet; tests
+# that publish one front it themselves (`HalC2.Test.TailnetFront`).
+config :hal_c2, tailscale_probe: [connect: {"127.0.0.1", 1}, ms: 100]
 
 # Usage pricing never fetches the LiteLLM table; tests that price point this at a file.
 config :hal_c2, usage_rates_url: "hal-c2-test-no-usage-rates.json"
@@ -71,3 +82,7 @@ config :hal_c2, editor_scan_cache_ms: 0, editor_system_dirs: []
 # Each scenario's MC has a fresh home; the Mermaid helper's font choice is kept in one
 # place for them all, so only the first drawing of a run scans the system's fonts.
 config :hal_c2, mermaid_font_cache: Path.join(System.tmp_dir!(), "hal-c2-test-mermaid")
+
+# A turn's diff shows everything when git takes too long to say what a pull brought in;
+# on a loaded machine a test would see that instead of what it checks.
+config :hal_c2, checkpoint_turn_start_timeout_ms: 60_000

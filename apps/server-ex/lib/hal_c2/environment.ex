@@ -11,6 +11,9 @@ defmodule HalC2.Environment do
 
   @protocol 3
 
+  @doc "The orchestration protocol this build speaks, as its descriptor says."
+  def protocol, do: @protocol
+
   @doc """
   The descriptor served at `/.well-known/hal-c2/environment`, without the machine's
   id: the endpoint is not signed in.

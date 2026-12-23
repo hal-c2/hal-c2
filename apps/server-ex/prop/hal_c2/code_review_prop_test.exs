@@ -10,7 +10,7 @@ defmodule HalC2.CodeReviewPropTest do
   Three pull requests (`acme/api#1`, `acme/api#2`, `acme/web#1`) each have two head
   commits to push between, and the same two rebased onto a newer `main`. The commands
   open and close them, push, rebase, break a head so its
-  checkout fails, turn Codex off so a review's thread is refused once it is checked
+  pull ref is gone, let a pull ref lag behind the head GitHub lists, turn Codex off so a review's thread is refused once it is checked
   out, keep every review in a sandbox or review trusted pull requests here (the
   sandbox, which this MC with no OpenShell cannot open, fails the review once it is
   checked out and never runs it here), hold checkouts at the fetch and posts at
@@ -30,7 +30,8 @@ defmodule HalC2.CodeReviewPropTest do
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, hand
   this machine a running review to be sandboxed (refused, as it runs outside one, and
-  sandboxed from its next run on), and crash it. After every step:
+  sandboxed from its next run on), and crash it, also while the agent of a running
+  review ends with no plugin to hear it. After every step:
 
   - one review runs per pull request: each run has a thread of its own once it starts
     and none before, and a retry replaces a run rather than adding one;
@@ -55,8 +56,11 @@ defmodule HalC2.CodeReviewPropTest do
   - a new run stops the thread it replaces before its checkout goes, and a report from
     a thread the review moved past, or whose review is published, is refused;
   - turning the plugin off or restarting it calls off the checkouts and posts in flight,
-    and the look for pull requests, and leaves no checkout no review points at; a
-    restart queues again a run it cut short at its fetch, which started no agent (#2661);
+    and the look for pull requests, and leaves no checkout no review points at;
+  - a review running when the plugin restarts runs on while its agent does, and one
+    whose agent is gone, or which it cut short at its fetch and so started none
+    (#2661), is queued again, counted with its dropped connections and failed once
+    there were three (#3618);
   - a look that finds a pull request closed takes the checkout its last run kept,
     unless the review is queued, running or posting, and a sweep (`sweep/0`) takes
     every checkout no review owns and the folders it leaves empty, never one a run is
@@ -75,7 +79,9 @@ defmodule HalC2.CodeReviewPropTest do
   - an automatic review of a pull request nobody trusted waits for the user, as a draft
     does, and so does one whose author is trusted but whose commits a stranger
     supplied (`supply/1`); a trusted one is checked out only at a head whose suppliers
-    a look read, so a push no look read since it started fails its run;
+    a look read, so a push no look read since it started fails its run; a pull ref that
+    lags is no push, and its run is checked out at the head GitHub lists under the same
+    rule (#3714);
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -459,6 +465,82 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:break, ["acme/api#1"]}, {:start, ["acme/api#1"]}, {:refresh, []}])
   end
 
+  # It fetched the head the list still showed instead of the pushed one it had read, and
+  # failed as one with new commits.
+  test "a pushed head GitHub wrote no pull ref for is reviewed at a start before the next look" do
+    replay([{:push, ["acme/web#1"]}, {:break, ["acme/web#1"]}, {:start, ["acme/web#1"]}])
+  end
+
+  # #3618: a restart failed every running review. One whose agent works on runs on, and
+  # is settled by its report or the end of its turn as if nothing had happened.
+  test "reviews running when the plugin restarts run on, and are settled by their agents" do
+    replay([
+      {:start, ["acme/api#1"]},
+      {:start, ["acme/web#1"]},
+      {:crash, []},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:turn_finished, [{"acme/web#1", 1}, "failed"]}
+    ])
+  end
+
+  # Also from #3618: one whose agent ended while the plugin was away runs again, beside
+  # one whose agent works on, and its old agent's report and turn count for nothing.
+  test "a review whose agent ended while the plugin was away runs again" do
+    replay([
+      {:start, ["acme/api#1"]},
+      {:start, ["acme/web#1"]},
+      {:cut_off, [{"acme/api#1", 1}]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:turn_finished, [{"acme/api#1", 1}, "failed"]},
+      {:report, [{"acme/api#1", 2}, :findings]}
+    ])
+  end
+
+  # Also from #3618: not for ever, as a review may be what brings the plugin down. A
+  # retry of the user's counts afresh.
+  test "a review cut short again and again fails, until it is asked for again" do
+    replay([
+      {:save, [{"reviewsPerAuthorPerDay", 0}]},
+      {:save, [{"reviewsPerRepositoryPerDay", 0}]},
+      {:start, ["acme/api#1"]},
+      {:cut_off, [{"acme/api#1", 1}]},
+      {:cut_off, [{"acme/api#1", 2}]},
+      {:disable, [:plain]},
+      {:enable, []},
+      {:dropped, [{"acme/api#1", 3}, :class]},
+      {:cut_off, [{"acme/api#1", 4}]},
+      {:retry, ["acme/api#1"]},
+      {:cut_off, [{"acme/api#1", 5}]}
+    ])
+  end
+
+  # From hal-c2/hal-c2#3714: GitHub left refs/pull/N/head behind the branch, and each
+  # review failed as one with new commits. The head GitHub lists is reviewed instead,
+  # also under an approval, unless it moved past what was read or approved as well.
+  test "a head whose pull ref lags behind it is reviewed, and one that moved is not" do
+    replay([{:lag, ["acme/api#1"]}, {:start, ["acme/api#1"]}, {:refresh, []}])
+
+    replay([
+      {:distrust, ["acme/api#1"]},
+      {:lag, ["acme/api#1"]},
+      {:refresh, []},
+      {:approve, ["acme/api#1", true]},
+      {:refresh, []}
+    ])
+
+    replay([
+      {:lag, ["acme/api#1"]},
+      {:lag, ["acme/api#1"]},
+      {:hold, [true]},
+      {:start, ["acme/api#1"]},
+      {:push, ["acme/api#1"]},
+      {:lag, ["acme/api#1"]},
+      {:rebase, ["acme/api#1"]},
+      {:lag, ["acme/api#1"]},
+      {:hold, [false]}
+    ])
+  end
+
   # #2584 (#2333's fix): a review handed over to be sandboxed while it runs here
   # outside one is refused, the run going on, and its next run is sandboxed. Found by
   # this property: the refusal kept that mark unsaved, and a restart lost it.
@@ -474,6 +556,7 @@ defmodule HalC2.CodeReviewPropTest do
       {:start, ["acme/api#1"]},
       {:take, ["acme/api#1"]},
       {:crash, []},
+      {:report, [{"acme/api#1", 1}, :findings]},
       {:retry, ["acme/api#1"]}
     ])
   end
@@ -749,7 +832,8 @@ defmodule HalC2.CodeReviewPropTest do
       # `labeled`: whether it carries both labels, agent-review added by monalisa and
       # ship-it by hubot (and monalisa at the same time); `comment`: when hubot last commented the review command, as
       # `tick` counts the comments; `edits`: how often it changed, as `updatedAt` shows;
-      # `supplied`: whether its author supplied its commits, or a stranger did.
+      # `supplied`: whether its author supplied its commits, or a stranger did;
+      # `behind`: the head its pull ref is still at while it lags, or nil.
       prs:
         Map.new(
           @keys,
@@ -758,6 +842,7 @@ defmodule HalC2.CodeReviewPropTest do
              open: true,
              head: 1,
              broken: false,
+             behind: nil,
              trusted: true,
              supplied: true,
              labeled: false,
@@ -823,6 +908,12 @@ defmodule HalC2.CodeReviewPropTest do
           Enum.at(m.runs[key], k - 1),
           do: key
 
+    # A running review with an agent, to end while the plugin is away.
+    working =
+      for {key, %{status: :running, run: k}} <- m.reviews,
+          Enum.at(m.runs[key], k - 1),
+          do: {key, k}
+
     # Mostly a running review, often one still held at its fetch.
     running = for {key, %{status: :running}} <- m.reviews, do: key
     stopped = if running == [], do: key, else: frequency([{4, elements(running)}, {1, key}])
@@ -858,6 +949,10 @@ defmodule HalC2.CodeReviewPropTest do
         {1, {:call, __MODULE__, :sweep, []}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
+        if(m.crashes < 2 and working != [],
+          do: [{3, {:call, __MODULE__, :cut_off, [elements(working)]}}],
+          else: []
+        ) ++
         if(running != [], do: [{1, {:call, __MODULE__, :take, [elements(running)]}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
         if(launched != [],
@@ -870,7 +965,8 @@ defmodule HalC2.CodeReviewPropTest do
             # connection. At weight 1 each they were ~0.4% of the steps, so random runs
             # rarely reached the requeue or the pause.
             {16,
-             {:call, __MODULE__, :turn_finished, [run, oneof(~w(completed failed interrupted))]}},
+             {:call, __MODULE__, :turn_finished,
+              [run, oneof(~w(completed failed exited interrupted))]}},
             {5, {:call, __MODULE__, :limited, [run]}},
             {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
           ],
@@ -893,6 +989,7 @@ defmodule HalC2.CodeReviewPropTest do
       {2, {:call, __MODULE__, :save, [trust_setting()]}},
       {2, {:call, __MODULE__, :toggle_open, [key]}},
       {1, {:call, __MODULE__, :break, [key]}},
+      {2, {:call, __MODULE__, :lag, [key]}},
       {1, {:call, __MODULE__, :codex, [boolean()]}},
       {2, {:call, __MODULE__, :gate, [oneof([:open, :closed])]}},
       {1, {:call, __MODULE__, :refuse, [boolean()]}},
@@ -965,6 +1062,11 @@ defmodule HalC2.CodeReviewPropTest do
   defp allowed?(m, {:call, _, :enable, _}), do: not m.enabled
   defp allowed?(m, {:call, _, :crash, _}), do: m.enabled and m.crashes < 2
 
+  defp allowed?(m, {:call, _, :cut_off, [{key, k}]}),
+    do:
+      m.enabled and m.crashes < 2 and match?(%{status: :running, run: ^k}, m.reviews[key]) and
+        Enum.at(m.runs[key], k - 1) == true
+
   defp allowed?(m, {:call, _, :take, [key]}),
     do: m.enabled and match?(%{status: :running}, m.reviews[key])
 
@@ -975,13 +1077,20 @@ defmodule HalC2.CodeReviewPropTest do
   defp allowed?(m, {:call, _, :late_published, [{key, k}]}),
     do: m.enabled and k < length(m.runs[key] || [])
 
-  # Only a start of `key` alone that would make its thread has a launch to stop.
+  # Only a start of `key` alone that would make its thread has a launch to stop. A run
+  # refused what it fetched reads the pull request too, before any claim: not `key`'s, nor
+  # that of a review the start let out of the queue, unless nobody stands behind it.
   defp allowed?(m, {:call, c, :start_stop, [key]}) do
     {after_start, _} = step(m, {:call, c, :start, [key]})
     running = fn m -> for {key, %{status: :running}} <- m.reviews, do: key end
 
     m.enabled and not m.hold and key not in running.(m) and
       Enum.sort(running.(after_start)) == Enum.sort([key | running.(m)]) and
+      fetched(after_start, key) == m.prs[key].head and
+      Enum.all?(after_start.reviews, fn {other, r} ->
+        other == key or r.run == get_in(m.reviews, [other, :run]) or
+          match?({false, nil, _, _, _, _}, r.launched)
+      end) and
       Enum.at(after_start.runs[key], after_start.reviews[key].run - 1) == true
   end
 
@@ -990,10 +1099,11 @@ defmodule HalC2.CodeReviewPropTest do
     do: m.enabled and held_start?(m, key)
 
   # A run gets to its claim only when its fetch, the only one held, goes on and it would
-  # launch.
+  # launch, and asks the server, which is suspended, of no other head than it began at.
   defp allowed?(m, {:call, _, :end_start, [key, :claim]}) do
     with true <- m.enabled and held_start?(m, key),
-         %{run: k} <- m.reviews[key],
+         %{run: k, launched: {trusted, _, _, _, read, _}} <- m.reviews[key],
+         true <- not trusted or fetched(m, key) == read,
          [{^key, ^k}] <- m.held_runs,
          %{status: :running, run: ^k} <- resolve(m, key, k, true).reviews[key] do
       Enum.at(resolve(m, key, k, true).runs[key], k - 1) == true
@@ -1002,6 +1112,11 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
+  # A run held at its fetch already has the commit it falls back to, so no ref goes from
+  # under a head pushed since.
+  defp allowed?(m, {:call, _, :break, [key]}),
+    do: not held_start?(m, key) or elem(m.reviews[key].launched, 4) == m.prs[key].head
+
   # Shrinking can drop the save that made `heading` differ; saving the same one
   # leaves the preview current, so the command no longer tests staleness.
   defp allowed?(m, {:call, _, :heading_staleness, [_key, heading]}),
@@ -1009,7 +1124,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp allowed?(m, {:call, _, cmd, _}) when cmd in @plugin_commands, do: m.enabled
 
-  defp allowed?(m, {:call, _, cmd, [key]}) when cmd in [:push, :rebase],
+  defp allowed?(m, {:call, _, cmd, [key]}) when cmd in [:push, :rebase, :lag],
     do: not m.prs[key].broken
 
   defp allowed?(_m, _call), do: true
@@ -1194,7 +1309,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :end_start, [key, how]}) do
     if held_start?(m, key) do
       r = m.reviews[key]
-      r = if how == :claim, do: %{r | reviewed: m.prs[key].head}, else: r
+      r = if how == :claim, do: %{r | reviewed: checked_out(m, key)}, else: r
       m = %{m | held_runs: List.delete(m.held_runs, {key, r.run})}
       {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
     else
@@ -1357,6 +1472,10 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :enable, []}), do: {restart(%{m | enabled: true, crashes: 0}), :ok}
   defp step(m, {:call, _, :crash, []}), do: {restart(%{m | crashes: m.crashes + 1}), nil}
 
+  # The plugin crashes, and the agent of a running review ends before it is back.
+  defp step(m, {:call, _, :cut_off, [run]}),
+    do: {restart(%{m | crashes: m.crashes + 1, held_runs: [run | m.held_runs]}), nil}
+
   # A waiting draft is saved as before reports were made safe, and the plugin loads it.
   defp step(m, {:call, _, :age, [key]}) do
     m =
@@ -1435,10 +1554,10 @@ defmodule HalC2.CodeReviewPropTest do
     do: {update_pr(m, key, &%{&1 | labeled: not &1.labeled, edits: &1.edits + 1}), :ok}
 
   defp step(m, {:call, _, :push, [key]}),
-    do: {update_pr(m, key, &%{&1 | head: pushed(&1.head)}), :ok}
+    do: {update_pr(m, key, &%{&1 | head: pushed(&1.head), behind: nil}), :ok}
 
   defp step(m, {:call, _, :rebase, [key]}),
-    do: {update_pr(m, key, &%{&1 | head: rebased(&1.head)}), :ok}
+    do: {update_pr(m, key, &%{&1 | head: rebased(&1.head), behind: nil}), :ok}
 
   defp step(m, {:call, _, :distrust, [key]}),
     do: {update_pr(m, key, &%{&1 | trusted: not &1.trusted, edits: &1.edits + 1}), :ok}
@@ -1453,7 +1572,9 @@ defmodule HalC2.CodeReviewPropTest do
     do: {update_pr(m, key, &%{&1 | open: not &1.open}), :ok}
 
   defp step(m, {:call, _, :break, [key]}),
-    do: {update_pr(m, key, &%{&1 | broken: not &1.broken}), :ok}
+    do: {update_pr(m, key, &%{&1 | broken: not &1.broken, behind: nil}), :ok}
+
+  defp step(m, {:call, _, :lag, [key]}), do: {update_pr(m, key, &lagged/1), :ok}
 
   defp step(m, {:call, _, :codex, [on]}), do: {%{m | codex: on}, :ok}
 
@@ -1537,16 +1658,24 @@ defmodule HalC2.CodeReviewPropTest do
     put_review(m, key, %{m.reviews[key] | drops: r.drops})
   end
 
-  # A run held at its fetch, before it claimed the commit, started no agent: the plugin
-  # ended or turned off queues it again as it loads its reviews (#2661), in the order
-  # of their keys, still from a new push if it was (a rebase it may carry).
+  # A run held at its fetch, before it claimed the commit, started no agent (#2661), and
+  # one cut off (`cut_off/1`) has none left: the plugin ended or turned off queues it
+  # again as it starts, in the order of their keys, still from a new push if it was (a
+  # rebase it may carry). Each counts as a dropped connection does, and the fourth fails.
   defp requeue_held(m) do
     m.held_runs
     |> Enum.sort()
     |> Enum.reduce(%{m | held_runs: []}, fn {key, k}, m ->
       case m.reviews[key] do
-        %{status: :running, run: ^k} -> requeue(m, key)
-        _ -> m
+        %{status: :running, run: ^k, drops: drops} when drops < 3 ->
+          m = requeue(m, key)
+          put_review(m, key, %{m.reviews[key] | drops: drops + 1})
+
+        %{status: :running, run: ^k} = r ->
+          put_review(m, key, %{r | status: :failed})
+
+        _ ->
+          m
       end
     end)
   end
@@ -1619,6 +1748,10 @@ defmodule HalC2.CodeReviewPropTest do
   # The head a push moves to, on the same base, and the same change rebased onto the
   # other: the heads 1 and 2 are on the first commit of `main`, 3 and 4 on its second,
   # and a head's change is `patch/1`.
+  # A push whose pull ref GitHub does not move, or, where it lags, the ref moved at last.
+  defp lagged(%{behind: nil, head: h} = pr), do: %{pr | head: pushed(h), behind: h}
+  defp lagged(pr), do: %{pr | behind: nil}
+
   defp pushed(h) when h <= 2, do: 3 - h
   defp pushed(h), do: 7 - h
   defp rebased(h) when h <= 2, do: h + 2
@@ -1884,7 +2017,7 @@ defmodule HalC2.CodeReviewPropTest do
                run: length(runs),
                launched:
                  {r.trusted, r.approved, m.settings.here and r[:sandbox] != true,
-                  m.settings.new_pushes and not m.settings.rebases, r.read},
+                  m.settings.new_pushes and not m.settings.rebases, r.read, r.seen},
                started: m.tick,
                stopped: false,
                carried: false,
@@ -1965,22 +2098,38 @@ defmodule HalC2.CodeReviewPropTest do
          end))
   end
 
-  # Run `k` of `key` gets past the fetch: a head whose refs/pull ref GitHub never wrote
-  # (`broken`) is fetched by its commit instead, so it is checked out as any other is,
-  # as it is now, and gets the run's thread. `seen`: whether a snapshot showed the
-  # run, held at its fetch.
+  # The head the run of `key` finds at its pull ref, or, where GitHub never wrote that
+  # ref (`broken`), fetches by its commit: the one the list showed as it started.
+  defp fetched(m, key) do
+    %{broken: broken, behind: behind, head: head} = m.prs[key]
+    if broken, do: elem(m.reviews[key].launched, 5), else: behind || head
+  end
+
+  # The head the run of `key` is checked out at, or nil: what it fetched, or else the
+  # head GitHub lists, whichever it may review first. Nobody trusted, that is only the
+  # head the user approved. Trusted, only one whose suppliers a look read: the one it
+  # began at, or one a look read as it fetched while the review is still trusted (#1796).
+  defp checked_out(m, key) do
+    r = m.reviews[key]
+    {trusted, approved, _, _, read, _} = r.launched
+
+    Enum.find([fetched(m, key), m.prs[key].head], fn head ->
+      if trusted,
+        do: head == read or (head == r.read and r.trusted),
+        else: head == approved
+    end)
+  end
+
+  # Run `k` of `key` gets past the fetch: it is checked out (`checked_out/2`) and gets
+  # its thread. `seen`: whether a snapshot showed the run, held at its fetch.
   defp resolve(m, key, k, seen) do
     case m.reviews[key] do
       %{status: :running, run: ^k} = r ->
-        {trusted, approved, here, carry, read} = r.launched
-        head = m.prs[key].head
+        {trusted, _, here, carry, _, _} = r.launched
+        head = checked_out(m, key)
 
         cond do
-          # Nobody trusted, it is checked out only at the head the user approved.
-          # Trusted, only at a head whose suppliers a look read: the one it began at, or
-          # one a look read as it fetched while the review is still trusted (#1796).
-          (not trusted and approved != m.prs[key].head) or
-              (trusted and head != read and not (head == r.read and r.trusted)) ->
+          head == nil ->
             m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
 
           # A new push that only rebased the change its review published or kept, under
@@ -2011,11 +2160,11 @@ defmodule HalC2.CodeReviewPropTest do
           # cannot open: checked out, it fails before its thread starts, and never runs
           # here instead. Codex turned off refuses its thread the same way, checked out.
           not (trusted and here) or not m.codex ->
-            r = %{r | status: :failed, reviewed: m.prs[key].head}
+            r = %{r | status: :failed, reviewed: head}
             m |> put_review(key, r) |> fail() |> pump()
 
           true ->
-            m = put_review(m, key, %{r | reviewed: m.prs[key].head})
+            m = put_review(m, key, %{r | reviewed: head})
             %{m | runs: Map.update!(m.runs, key, &List.replace_at(&1, k - 1, true))}
         end
 
@@ -2107,16 +2256,15 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # The plugin starts again from what it saved: a run it was starting failed, unless
-  # held at its fetch (`requeue_held/1`); a post it was making waits, and it looks at
-  # once.
+  # The plugin starts again from what it saved: a run whose agent works on runs on, and
+  # one with none is queued again (`requeue_held/1`); a post it was making waits, and it
+  # looks at once.
   defp restart(m) do
     m = requeue_held(m)
 
     m =
       Enum.reduce(m.reviews, m, fn {key, r}, m ->
         case r.status do
-          :running -> put_review(m, key, %{r | status: :failed})
           :publishing -> put_review(m, key, %{r | status: :waiting})
           _ -> m
         end
@@ -2637,6 +2785,19 @@ defmodule HalC2.CodeReviewPropTest do
   defp told({:error, _, _, _}), do: :error
   defp told(nil), do: nil
 
+  # A provider's program that exited fails the turn with its last words, whatever they name.
+  def turn_finished({key, k}, "exited") do
+    event = %{
+      "type" => "turn.finished",
+      "threadId" => tid(key, k),
+      "status" => "failed",
+      "error" => "Codex exited with code 1: 429 Too Many Requests: rate limit reached"
+    }
+
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
   def turn_finished({key, k}, status) do
     event = %{"type" => "turn.finished", "threadId" => tid(key, k), "status" => status}
     # Compiled when the plugin starts, so unknown to the compiler here.
@@ -2785,6 +2946,26 @@ defmodule HalC2.CodeReviewPropTest do
     observe(nil, :restarted)
   end
 
+  # Crashes the plugin, and ends the agent of run `k` before it is started again: no
+  # plugin hears that turn end, as when the MC stops with it.
+  def cut_off({key, k}) do
+    pid = Process.whereis(@server)
+    tid = tid(key, k)
+
+    killing(fn ->
+      {:parent, supervisor} = Process.info(pid, :parent)
+      :ok = :sys.suspend(supervisor)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+      :ok = HalC2.Orchestration.stop_plugin_thread(tid, @id)
+      :ok = :sys.resume(supervisor)
+      await_restart(pid)
+    end)
+
+    observe(nil, :restarted)
+  end
+
   def save({field, value}),
     do: observe(plugins("saveSettings", %{"id" => @id, "settings" => %{field => value}}))
 
@@ -2802,7 +2983,7 @@ defmodule HalC2.CodeReviewPropTest do
       sha(key, head)
     ])
 
-    put_world(put_in(world.prs[key].head, head))
+    put_world(put_in(world.prs[key], %{pr | head: head, behind: nil}))
     observe(:ok)
   end
 
@@ -2821,7 +3002,7 @@ defmodule HalC2.CodeReviewPropTest do
       sha(key, head)
     ])
 
-    put_world(put_in(world.prs[key].head, head))
+    put_world(put_in(world.prs[key], %{pr | head: head, behind: nil}))
     observe(:ok)
   end
 
@@ -2879,7 +3060,23 @@ defmodule HalC2.CodeReviewPropTest do
       do: git!(fx_dir(), ["--git-dir", bare(repo), "update-ref", ref, sha(key, pr.head)]),
       else: git!(fx_dir(), ["--git-dir", bare(repo), "update-ref", "-d", ref])
 
-    put_world(put_in(world.prs[key].broken, not pr.broken))
+    put_world(put_in(world.prs[key], %{pr | broken: not pr.broken, behind: nil}))
+    observe(:ok)
+  end
+
+  # Every head is on the remote already, so GitHub lists the new one and serves it by its
+  # id while the pull ref stays.
+  def lag(key) do
+    world = Process.get(:cr_world)
+    pr = lagged(world.prs[key])
+    {repo, number} = @prs[key]
+
+    if pr.behind == nil do
+      ref = "refs/pull/#{number}/head"
+      git!(fx_dir(), ["--git-dir", bare(repo), "update-ref", ref, sha(key, pr.head)])
+    end
+
+    put_world(put_in(world.prs[key], pr))
     observe(:ok)
   end
 
@@ -3575,6 +3772,7 @@ defmodule HalC2.CodeReviewPropTest do
              open: true,
              head: 1,
              broken: false,
+             behind: nil,
              trusted: true,
              supplied: true,
              edits: 0,

@@ -1099,12 +1099,15 @@ defmodule HalC2.AuthPropTest do
       "cols" => 80,
       "rows" => 24,
       "command" => "ls",
-      "restartIfNotRunning" => true
+      "restartIfNotRunning" => true,
+      "maxHistoryBytes" => 1_000
     }
+
+    watch = Map.take(attach, ["threadId", "terminalId", "maxHistoryBytes"])
 
     case HalC2.Rpc.terminal_watch(attach, scopes) do
       {:ok, ^attach} -> :controls
-      {:ok, watch} when watch == %{"threadId" => "th", "terminalId" => "default"} -> :watch
+      {:ok, ^watch} -> :watch
       {:ok, other} -> {:attached, other}
       {:error, scope} -> {:refused, scope}
     end
@@ -1546,4 +1549,285 @@ defmodule HalC2.AuthDevTokenPropTest do
 
   defp restore_dev_token({:ok, token}), do: Application.put_env(:hal_c2, :dev_auth_token, token)
   defp restore_dev_token(:error), do: Application.delete_env(:hal_c2, :dev_auth_token)
+end
+
+defmodule HalC2.AuthOlderMemberPropTest do
+  @moduledoc """
+  The calls whose scopes only the MC they are for can tell (`HalC2.Rpc.scoped_methods/0`),
+  made over this MC's socket to a member of its cluster, against what a grant may do: a
+  call is served only to a grant that covers what the call needs, whatever release the
+  member runs. The member is a whole MC on a `:peer` VM, as it is today or with the scope
+  rules of the last release before the scopes were split (`HalC2.Test.UnsplitMc`).
+
+  A member of today serves every grant that covers the call. An older one does for a
+  grant from before the split, for one naming everything it asks, and for the MC's own
+  token; a call it cannot tell about is refused, saying that member needs updating.
+  """
+
+  use ExUnit.Case, async: false
+  use PropCheck
+
+  alias HalC2.Auth.Scopes
+  alias HalC2.Test.PeerEnv
+  alias HalC2.Web.Socket
+
+  @moduletag timeout: :infinity
+  @moduletag capture_log: true
+
+  @legacy ~w(orchestration:read orchestration:operate terminal:operate review:write
+             access:read access:write relay:read relay:write)
+  @settings ~w(settings:write)
+  @shell ~w(terminal:operate)
+  @providers ~w(providers:manage terminal:operate)
+
+  # What each call needs of the caller, and what a member from before the split asks for
+  # it. None changes the member's settings or plugins, so every case finds it the same: a
+  # write names a version it has left behind, an instance no driver, a plugin nobody's.
+  @calls [
+    {:settings, @settings, ~w(orchestration:operate)},
+    {:usage_source, @settings ++ @shell, ~w(orchestration:operate terminal:operate)},
+    {:provider, @settings ++ @providers, ~w(orchestration:operate terminal:operate)},
+    {:instance, @providers, ~w(orchestration:operate terminal:operate)},
+    {:file, ~w(filesystem:write), ~w(orchestration:operate)},
+    {:file_outside, ~w(filesystem:write terminal:operate), @shell},
+    {:file_absolute, @shell, @shell},
+    {:plugin_call, ~w(orchestration:operate), []},
+    {:plugin_settings, ~w(orchestration:operate), []}
+  ]
+
+  setup_all do
+    {owner, peer} = start_peer()
+    on_exit(fn -> stop_peer(owner) end)
+    %{peer: peer}
+  end
+
+  property "a scoped call is served only to a grant that covers it, whatever the member runs",
+           [numtests: HalC2.Prop.numtests(120)],
+           %{peer: peer} do
+    forall [release, grant] <- [oneof([:current, :unsplit]), grant()] do
+      HalC2.Prop.explain(
+        fn ->
+          HalC2.Prop.scratch_home("auth-older-member")
+
+          HalC2.Prop.start_services([
+            {HalC2.Store, path: HalC2.Store.home_path()},
+            HalC2.Streams,
+            HalC2.Shell
+          ])
+
+          member = member(peer)
+          run(peer, release)
+          {:push, _hello, socket} = Socket.init([])
+          may = if grant == :all, do: Scopes.all(), else: Scopes.effective(grant)
+          socket = %{socket | scopes: if(grant == :all, do: :all, else: may)}
+
+          wrong =
+            for {call, needs, asks} <- @calls,
+                reply = call(socket, member, call(call, peer)),
+                not right?(reply, release, grant, may, call, needs, asks),
+                do: {call, reply}
+
+          HalC2.Prop.stop_services()
+
+          (wrong == [])
+          |> when_fail(IO.inspect(wrong, label: "#{release} member, grant #{inspect(grant)}"))
+          |> aggregate([release])
+        end,
+        fn -> %{release: release, grant: grant} end
+      )
+    end
+  end
+
+  # A grant of any kind: in the vocabulary from before the split, naming a few scopes, or
+  # naming all but a few, which is where one scope decides; and the MC's own token.
+  defp grant do
+    few = &let(scopes <- resize(3, list(oneof(&1))), do: Enum.uniq(scopes))
+
+    frequency([
+      {1, :all},
+      {4, let(without <- few.(@legacy), do: @legacy -- without)},
+      {2, let(scopes <- resize(6, list(oneof(Scopes.all()))), do: Enum.uniq(scopes))},
+      {6, let(without <- few.(Scopes.all()), do: Scopes.all() -- without)}
+    ])
+  end
+
+  # What the model says of a reply: served to a grant that covers the call and to no
+  # other. An older member asks its own scopes too, and is sent no settings write it
+  # would have to judge for a grant without `providers:manage`; a caller who may do it
+  # but is refused there is told what to update.
+  defp right?(reply, release, grant, may, call, needs, asks) do
+    covered? = grant == :all or needs -- may == []
+
+    decided? =
+      release == :current or grant == :all or
+        (asks -- may == [] and
+           (call not in [:settings, :usage_source] or "providers:manage" in may))
+
+    case refusal(reply) do
+      nil -> covered? and decided?
+      message -> not (covered? and decided?) and (not covered? or message =~ "Update HAL-C2 on")
+    end
+  end
+
+  # The words of a refusal for want of a scope, else nil: the call got past the checks.
+  defp refusal({:error, %{"_tag" => "EnvironmentScopeRequiredError", "message" => message}}),
+    do: message
+
+  defp refusal(_reply), do: nil
+
+  # The member's reply to one call, which past the checks is the one `served` knows: a
+  # member that crashed on it has not refused it.
+  defp call(socket, member, {method, payload, served}) do
+    id = System.unique_integer([:positive])
+
+    frame = %{
+      "t" => "rpc",
+      "id" => id,
+      "environment" => member,
+      "method" => method,
+      "payload" => payload
+    }
+
+    {:ok, _} = Socket.handle_in({JSON.encode!(frame), [opcode: :text]}, socket)
+
+    receive do
+      {:rpc_reply, ^id, reply} ->
+        if refusal(reply) == nil and not served.(reply),
+          do: raise("#{method} was answered #{inspect(reply)}")
+
+        reply
+    after
+      30_000 -> raise "#{method} was not answered"
+    end
+  end
+
+  defp call(:settings, peer), do: write(peer, & &1)
+
+  defp call(:usage_source, peer),
+    do: write(peer, &Map.put(&1, "usageLimitSources", [%{"url" => "http://127.0.0.1:1"}]))
+
+  defp call(:provider, peer) do
+    write(peer, fn settings ->
+      codex = Map.put(settings["providers"]["codex"] || %{}, "binaryPath", "/elsewhere/codex")
+      Map.put(settings, "providers", Map.put(settings["providers"] || %{}, "codex", codex))
+    end)
+  end
+
+  defp call(:instance, _peer) do
+    {"hal-c2.addProviderInstance", %{"label" => "Work"},
+     &match?({:error, %{"_tag" => "ProviderInstanceIdError"}}, &1)}
+  end
+
+  defp call(:file, _peer), do: file(project(), "notes.txt")
+  defp call(:file_outside, _peer), do: file(Path.dirname(project()), "notes.txt")
+  defp call(:file_absolute, _peer), do: file(project(), Path.join(project(), "notes.txt"))
+
+  defp call(:plugin_call, _peer) do
+    {"plugins.call", %{"id" => "nobody", "method" => "x", "input" => %{}},
+     &match?({:error, _}, &1)}
+  end
+
+  defp call(:plugin_settings, _peer),
+    do: {"plugins.saveSettings", %{"id" => "nobody", "settings" => %{}}, &match?({:error, _}, &1)}
+
+  # The member's settings changed by `change`, over a version it has left behind.
+  defp write(peer, change) do
+    {settings, _version} = :erpc.call(peer, HalC2.Settings, :get, [])
+
+    {"hal-c2.writeSettings", %{"settings" => change.(settings), "version" => -1},
+     &match?({:error, %{"_tag" => "StaleSettings"}}, &1)}
+  end
+
+  defp file(cwd, path) do
+    {"projects.writeFile", %{"cwd" => cwd, "relativePath" => path, "contents" => "x"},
+     &match?({:ok, _}, &1)}
+  end
+
+  defp home, do: Path.expand("../../tmp/prop/auth-older-member-b-#{System.pid()}", __DIR__)
+  # Beside the home, whose files no save reaches.
+  defp project, do: Path.join(home() <> "-work", "project")
+
+  # The peer's environment, once this case's shell has heard of it.
+  defp member(peer) do
+    :ok = HalC2.Shell.subscribe(self())
+
+    case List.keyfind(HalC2.Shell.environments(), peer, 0) do
+      {^peer, %{"environmentId" => id}} ->
+        id
+
+      nil ->
+        receive do
+          {:hal_c2_shell, {:environment, ^peer, %{"environmentId" => id}}} -> id
+        after
+          30_000 -> raise "the member never said who it is"
+        end
+    end
+  end
+
+  # Has the member run `release`, unless the last case left it there.
+  defp run(peer, release) do
+    if :persistent_term.get({__MODULE__, :release}, :current) != release do
+      if release == :unsplit,
+        do: HalC2.Test.UnsplitMc.install(peer),
+        else: HalC2.Test.UnsplitMc.upgrade(peer)
+
+      :persistent_term.put({__MODULE__, :release}, release)
+    end
+  end
+
+  # A peer stops with the process that started it, and `setup_all`'s ends before the
+  # property runs, so the peer belongs to a process of its own until `stop_peer/1`.
+  defp start_peer do
+    unless :erlang.is_alive() do
+      {_, 0} = System.cmd("epmd", ["-daemon"])
+      name = :"hal_c2_prop_older#{System.unique_integer([:positive])}@127.0.0.1"
+      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
+    end
+
+    File.rm_rf!(home())
+    File.rm_rf!(Path.dirname(project()))
+    File.mkdir_p!(home())
+    driver = self()
+
+    owner =
+      spawn(fn ->
+        {:ok, peer, node} =
+          :peer.start(%{
+            name: :"hal_c2_older_b#{System.unique_integer([:positive])}",
+            host: ~c"127.0.0.1",
+            longnames: true,
+            args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+          })
+
+        send(driver, {:peer, self(), node})
+
+        receive do
+          :stop -> :peer.stop(peer)
+        end
+      end)
+
+    node =
+      receive do
+        {:peer, ^owner, node} -> node
+      after
+        60_000 -> raise "the peer never started"
+      end
+
+    # Without PropCheck, which starts only under Mix.
+    :ok = :erpc.call(node, HalC2.Prop.ThreadMoveCluster, :load_mc, [])
+    PeerEnv.start_mc(&:erpc.call(node, &1, &2, &3), start_mc: true, home: home(), port: 0)
+    :erpc.call(node, HalC2.Prop.ThreadMoveCluster, :create_project, ["p", project()])
+    # A save by absolute path is of a file already there.
+    File.write!(Path.join(project(), "notes.txt"), "")
+    {owner, node}
+  end
+
+  defp stop_peer(owner) do
+    ref = Process.monitor(owner)
+    send(owner, :stop)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :persistent_term.erase({__MODULE__, :release})
+    end
+  end
 end

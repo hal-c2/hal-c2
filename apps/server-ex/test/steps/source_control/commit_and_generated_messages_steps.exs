@@ -177,6 +177,23 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     context
   end
 
+  step "the user has renamed {string} to {string} since the last commit",
+       %{args: [old, new]} = context do
+    World.git!(context.cwd, ["add", "--", old])
+    World.git!(context.cwd, ["commit", "-q", "-m", "Add the cart", "--", old])
+    World.git!(context.cwd, ["mv", old, new])
+    context
+  end
+
+  step "the last commit moves {string} to {string}", %{args: [old, new]} = context do
+    result(context)
+
+    assert World.git!(context.cwd, ~w(show --name-status -M --format= HEAD)) ==
+             "R100\t#{old}\t#{new}"
+
+    context
+  end
+
   step "{string} is still changed in the working tree", %{args: [path]} = context do
     assert World.git!(context.cwd, ~w(status --porcelain)) =~ path
     context
@@ -1015,6 +1032,14 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     World.git!(cwd, ~w(add README.md))
     assert World.git!(cwd, ~w(status --porcelain --untracked-files=all)) == ""
     Map.put(context, :parents, World.git!(cwd, ~w(rev-parse HEAD MERGE_HEAD)))
+  end
+
+  step "nothing is pushed and no pull request is opened", context do
+    [head, _merge_head] = String.split(context.parents)
+    branch = World.git!(context.cwd, ~w(branch --show-current))
+    refute World.git!(context.bare, ["rev-parse", "refs/heads/" <> branch]) == head
+    assert World.cli_calls(context, "pr create") == []
+    context
   end
 
   step "the merge commit records both parents", context do

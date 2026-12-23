@@ -22,6 +22,7 @@ import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is se
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_death  # dies mid-turn when a step asks it to
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
@@ -786,6 +787,14 @@ for line in sys.stdin:
             hold_after_answer = False
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": json.loads(asked_under.group(1)), "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
+            continue
+        # "ask two" asks two questions in one request.
+        if "ask two" in text:
+            pending_ctx = ctx
+            hold_after_answer = False
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
+                {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
+                for name in ["Color", "Trim"]]}})
             continue
         if "ask" in text:
             pending_ctx = ctx

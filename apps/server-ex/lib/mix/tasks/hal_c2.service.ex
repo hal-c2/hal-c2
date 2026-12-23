@@ -7,6 +7,7 @@ defmodule Mix.Tasks.HalC2.Service do
       mix hal_c2.service install     # start now and at every boot (Linux) or login (macOS)
       mix hal_c2.service install --lan       # and let other devices pair over the network
       mix hal_c2.service install --no-start  # rewrite the unit, leaving what runs running
+      mix hal_c2.service install --allow-downgrade  # even over a service that ran a newer version
       mix hal_c2.service status      # whether it is installed and up to date, and what to fix
       mix hal_c2.service restart     # start it again on the version installed now
       mix hal_c2.service uninstall   # stop it and remove it from startup

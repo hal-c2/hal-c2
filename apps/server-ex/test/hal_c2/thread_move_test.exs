@@ -89,6 +89,62 @@ defmodule HalC2.ThreadMoveTest do
     refute_received {:moved, _}
   end
 
+  # Review of hal-c2#3718: a moving thread refuses the result of a task it delegated, and
+  # nothing brought it that result again.
+  test "a thread whose move is called off hears the task that ended meanwhile", %{
+    context: context
+  } do
+    {_context, id, mover} = hold_move(context)
+    owe_result(id)
+    HalC2.Orchestration.Delegation.flush_pending(id)
+    refute told?(HalC2.Streams.state(id))
+
+    Process.exit(mover, :kill)
+    World.await_stream(id, &told?/1)
+  end
+
+  test "a thread that arrives hears the task that ended before it left", %{context: context} do
+    {context, id, mover} = hold_move(context, :sending, ["desktop"], &owe_result/1)
+    send(mover, :release)
+    assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
+    :ok = Machines.on(context, "desktop", HalC2.Streams, :subscribe, [id, self(), nil])
+    await_told(context, "desktop", id)
+  end
+
+  # A task of the thread that ended while the thread took no message.
+  defp owe_result(id) do
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"subagent", "task",
+         %{
+           "s" => %{
+             "id" => "task",
+             "origin" => "app_owned",
+             "childThreadId" => "child",
+             "title" => "Child",
+             "status" => "completed",
+             "result" => "Done.",
+             "runId" => "gone",
+             "completionWake" => "always",
+             "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+           }
+         }}
+      ])
+  end
+
+  defp await_told(context, machine, id) do
+    if not told?(Machines.on(context, machine, HalC2.Streams, :state, [id])) do
+      assert_receive {:hal_c2_stream, ^id, _}, 30_000
+      await_told(context, machine, id)
+    end
+  end
+
+  defp told?(state) do
+    HalC2.StreamState.get(state, "subagent")["task"]["completionDelivery"]["state"] ==
+      "delivered" and
+      Map.has_key?(HalC2.StreamState.get(state, "message"), "message:delegate-result:task")
+  end
+
   # A rename while the thread was moving used to be taken, and lost on the destination.
   test "a moving thread refuses to be renamed", %{context: context} do
     {context, id, mover} = hold_move(context)
@@ -462,8 +518,14 @@ defmodule HalC2.ThreadMoveTest do
   end
 
   # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.
-  # Each of `others` joins the cluster with a project "shop".
-  defp hold_move(context, stage \\ :sending, others \\ ["desktop"]) do
+  # Each of `others` joins the cluster with a project "shop"; `prepare` is given the
+  # thread before the move begins.
+  defp hold_move(
+         context,
+         stage \\ :sending,
+         others \\ ["desktop"],
+         prepare \\ fn _id -> :ok end
+       ) do
     context = Machines.cluster(context, "laptop", others)
     Mc.ensure(HalC2.ThreadMove)
     root = Path.join(context.mc.home, "shop")
@@ -478,6 +540,7 @@ defmodule HalC2.ThreadMoveTest do
 
     context = World.create_thread(context, "Plan", "shop")
     id = World.thread_id(context, "Plan")
+    prepare.(id)
 
     Application.put_env(:hal_c2, :thread_move_hook, {Machines, :hold_move, [self(), stage]})
     on_exit(fn -> Application.delete_env(:hal_c2, :thread_move_hook) end)

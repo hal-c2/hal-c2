@@ -92,6 +92,7 @@ defmodule HalC2.ClusterProofTest do
       "HalC2.Cluster handle_call :entry" =>
         "describes this MC to an inviter, whose admit takes it; changes nothing",
       "HalC2.Cluster.invite/1" => "makes a cluster-only invite; changes no table",
+      "HalC2.Cluster.read_invite/1" => "reads an invite's link; changes nothing",
       "HalC2.Cluster.join_challenge/1" => "cluster_join.maude models the join handshake",
       "HalC2.Cluster.join_admit/1" => "cluster_join.maude models the join handshake",
       "HalC2.Cluster handle_call :identity" => "reads this MC's key for the join handshake",
