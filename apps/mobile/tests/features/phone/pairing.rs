@@ -13,6 +13,7 @@ use hal_c2_mc::pairing::Outcome as Exchanged;
 
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
+use crate::phone::home::home_more;
 use crate::phone::thread::thread_row;
 use crate::phone::{Phone, PhoneWorld, fake_exchange};
 use hal_c2_shell::controllers::saved_environments::SavedEnvironments;
@@ -326,12 +327,12 @@ pub fn show_environment(world: &mut World, name: &str) -> Outcome {
     if world.find("pairingSettings").is_none() {
         // From a thread, back to where the environment is.
         for _ in 0..3 {
-            if world.find("environment").is_some() {
+            if world.find("homeMore").is_some() {
                 break;
             }
             world.back()?;
         }
-        world.touch("environment")?;
+        home_more(world, "environment")?;
     }
     world.wait_until(
         |world| world.find("pairingSettings").is_some(),

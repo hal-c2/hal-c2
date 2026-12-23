@@ -20,6 +20,8 @@ Item {
 
     readonly property var model: Shell.state.flows ?? null
     readonly property var flows: model ? model.flows : []
+    // This machine's list has not come yet, so an empty one says nothing.
+    readonly property bool listing: model === null || model.listing === true
     // The cluster's machines, this one first: {id, label, online, own}.
     readonly property var machines: model ? (model.machines ?? []) : []
     readonly property bool clustered: machines.length > 1
@@ -36,7 +38,7 @@ Item {
                 text: run.nodes[id].proposal
             })) : []
     readonly property string pluginId: flow && flow.owner && flow.owner.type === "plugin" ? flow.owner.pluginId : ""
-    readonly property var held: flow ? flow.held : null
+    readonly property var held: flow ? (flow.held ?? null) : null
     // The node a held flow names: the one an override conflicts on, or the first a grant is missing for.
     readonly property string heldNodeId: !held ? "" : held.nodeId ? held.nodeId : held.code === "awaitingGrant" && (held.missing ?? []).length > 0 ? held.missing[0].nodeId : ""
     readonly property var heldNode: heldNodeId.length > 0 ? (nodes.find(node => node.id === heldNodeId) ?? null) : null
@@ -55,6 +57,7 @@ Item {
         return true;
     }
 
+    // A flow's state in a list row, where the reason it is held is said too.
     function statusLine(flow) {
         if (flow.held)
             return flow.held.reason;
@@ -226,9 +229,11 @@ Item {
 
                 objectName: "flowRow:" + modelData.name
                 width: ListView.view.width
-                implicitHeight: screen.clustered ? 72 : 60
+                implicitHeight: Math.max(screen.clustered ? 72 : 60, flowContent.implicitHeight + 16)
                 leftPadding: 16
                 rightPadding: 4
+                topPadding: 8
+                bottomPadding: 8
                 // Its machine offline: listed, but nothing it does can reach it.
                 enabled: modelData.available !== false || modelData.id === screen.openFlowId
                 opacity: enabled ? 1 : 0.55
@@ -237,6 +242,8 @@ Item {
                 onPressAndHold: screen.flowMenu(modelData)
 
                 contentItem: RowLayout {
+                    id: flowContent
+
                     spacing: 12
 
                     ShellIcon {
@@ -278,6 +285,7 @@ Item {
 
                     Switch {
                         objectName: "flowEnabled"
+                        Layout.preferredHeight: 48
                         checked: flowRow.modelData.enabled
                         Accessible.name: (flowRow.modelData.enabled ? qsTr("Turn %1 off") : qsTr("Turn %1 on")).arg(flowRow.modelData.name)
                         // The MC's answer sets it; until then it shows what it was.
@@ -302,8 +310,9 @@ Item {
                 visible: screen.flows.length === 0
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                text: qsTr("No flows yet. A flow runs nodes when something happens, such as a message or a schedule.")
+                text: screen.listing ? qsTr("Loading the flows…") : qsTr("No flows yet. A flow runs nodes when something happens, such as a message or a schedule.")
                 color: screen.muted
+                font.pixelSize: Math.round(14 * Theme.fontScale)
             }
         }
     }
@@ -348,7 +357,7 @@ Item {
             }
         }
 
-        // The flow's state and its latest run, in a line.
+        // The flow's state and its latest run, in a line; why it is held is said under it.
         Label {
             objectName: "flowRunLine"
             Layout.fillWidth: true
@@ -358,12 +367,12 @@ Item {
             bottomPadding: 8
             visible: screen.flow !== null
             wrapMode: Text.Wrap
-            color: screen.flow && (screen.flow.held || screen.flow.triggerError) ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
+            color: screen.held !== null || screen.flow && screen.flow.triggerError ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
             font.pixelSize: Math.round(12 * Theme.fontScale)
             text: {
                 if (!screen.flow)
                     return "";
-                const state = screen.statusLine(screen.flow);
+                const state = screen.held !== null ? qsTr("Held") : screen.statusLine(screen.flow);
                 if (screen.run === null)
                     return qsTr("%1 · Not run yet").arg(state);
                 const runLine = screen.run.status === "failed" && screen.run.error ? qsTr("Last run failed: %1").arg(screen.run.error) : qsTr("Last run: %1").arg(screen.run.status);
@@ -390,7 +399,7 @@ Item {
                 font.pixelSize: Math.round(13 * Theme.fontScale)
             }
 
-            Button {
+            MobileButton {
                 objectName: "flowHeldResetNode"
                 visible: screen.held !== null && screen.held.code === "overrideConflict" && screen.heldNode !== null
                 text: screen.heldNode ? qsTr("Reset %1").arg(screen.heldNode.label || screen.heldNode.id) : ""
@@ -398,7 +407,7 @@ Item {
                 onClicked: Shell.dispatch("flow.node.reset", { flowId: screen.openFlowId, nodeIds: [screen.heldNodeId] })
             }
 
-            Button {
+            MobileButton {
                 objectName: "flowHeldShowNode"
                 visible: screen.held !== null && screen.held.code === "awaitingGrant" && screen.heldNode !== null
                 text: qsTr("Review")
@@ -477,6 +486,7 @@ Item {
                 wrapMode: Text.Wrap
                 text: screen.model && screen.model.loading ? qsTr("Loading the flow…") : qsTr("No nodes yet. Add a trigger to start.")
                 color: screen.muted
+                font.pixelSize: Math.round(14 * Theme.fontScale)
             }
         }
     }

@@ -994,6 +994,7 @@ flows/cluster.feature: A new flow is made on the machine the user picks
 flows/cluster.feature: An offline machine's flows stay listed, unavailable, until it is back
 flows/cluster.feature: The Flows page lists every member's flows, each naming its machine
 flows/cluster.feature: What the user does with a flow goes to the machine that owns it
+flows/editor.feature: A Flows page still waiting for its list says so
 flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
