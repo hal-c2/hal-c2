@@ -949,6 +949,11 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   /**
+   * The computer does not go to sleep on its own while agents work. The MC holds idle
+   * sleep off where the system has a way to (Linux with systemd, macOS).
+   */
+  keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * Whether agents may drive the in-app preview browser. Turning this off
    * withholds the MCP credential, so the `hal-c2` server (and with it every
    * `preview_*` tool) is never attached to a provider session, and the prompt
@@ -1328,6 +1333,7 @@ export const ServerSettingsPatch = Schema.Struct({
   nativeSubagents: Schema.optionalKey(NativeSubagents),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
+  keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   mcpConnectors: Schema.optionalKey(Schema.Array(McpConnector)),
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
