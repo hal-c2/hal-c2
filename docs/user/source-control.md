@@ -7,7 +7,8 @@ repositories, create pull requests, and review changes.
 
 Install Git and configure authentication on the machine running your HAL-C2 server. For a remote
 environment, do this on the remote machine. After signing in, open **Settings › Source Control**
-and choose **Rescan**.
+and choose **Rescan**. A rescan also finds tools installed since the server started. A tool that
+is installed but fails or takes too long to answer shows what was run and what it said.
 
 ### GitHub
 

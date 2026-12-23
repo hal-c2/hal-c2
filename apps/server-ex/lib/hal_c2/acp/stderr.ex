@@ -17,7 +17,7 @@ defmodule HalC2.Acp.Stderr do
     {~r"\bBearer\s+[A-Za-z0-9._\-+=/]+"i, "Bearer [redacted]"},
     {~r"\bAuthorization:\s*Basic\s+\S+"i, "Authorization: Basic [redacted]"},
     {~r"\bx-api-key:\s*\S+"i, "x-api-key: [redacted]"},
-    {~r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|ghp_[A-Za-z0-9]+|xox[a-zA-Z]-[A-Za-z0-9-]+)",
+    {~r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|gh[pousr]_[A-Za-z0-9]+|github_pat_\w+|glpat-[\w.\-]+|xox[a-zA-Z]-[A-Za-z0-9-]+)",
      "[redacted]"}
   ]
 
