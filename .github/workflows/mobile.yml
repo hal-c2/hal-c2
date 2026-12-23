@@ -17,7 +17,8 @@ name: mobile
 
 on:
   # The phone's crate, the shell, controllers and MC client it runs on (and the features
-  # World and steps its runner shares), and the bricks and the phone's QML it compiles.
+  # World and steps its runner shares), and the bricks and the phone's QML it compiles,
+  # and the plugins, whose pages the design audit opens.
   # Scenarios alone do not start it, as in desktop.yml: the Ledger check in ci.yml
   # fails one that breaks the RATCHET, and the main check runs the rest.
   pull_request:
@@ -25,6 +26,8 @@ on:
       - "apps/mobile/**"
       - "apps/desktop/**"
       - "packages/qml/**"
+      - "plugins/**"
+      - "!plugins/*/mc/**"
       - "mise-tasks/_lib/design-audit.sh"
       - "mise-tasks/mobile/audit"
       - ".github/workflows/mobile.yml"

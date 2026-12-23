@@ -943,6 +943,7 @@ fn settle_and_output(
     let out = match out {
         Output::Png(out) => out,
         Output::Audit(audit) => {
+            scripted_run::reached(&engine, &capture.steps)?;
             let failed = audit.report(&engine, &picture, root)?;
             store::flush(&engine);
             return Ok((failed, loader));

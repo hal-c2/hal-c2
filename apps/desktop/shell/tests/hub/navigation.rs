@@ -69,7 +69,7 @@ pub(crate) fn rows(hub: &Hub, mc: &str, rev: u32, rows: Vec<Json>) {
 }
 
 /// A shell over the MC and nothing kept.
-fn plain() -> Launch {
+pub(crate) fn plain() -> Launch {
     Launch {
         mc_origin: Some(ORIGIN.into()),
         ..Launch::default()
@@ -86,7 +86,7 @@ pub(crate) fn launch(state: &Path) -> Launch {
 
 /// A hub over `launch` whose MC has answered with env-1 holding project p1
 /// and the threads `(id, title)`.
-fn hub_with(launch: Launch, threads: &[(&str, &str)]) -> Hub {
+pub(crate) fn hub_with(launch: Launch, threads: &[(&str, &str)]) -> Hub {
     let hub = Hub::with(launch);
     hub.mc.set_ready(&hub.engine, true);
     let mut list = vec![project("a", "p1")];
@@ -453,7 +453,7 @@ fn pull_requests_are_listed_once_an_environment_supports_them() {
 
 // ---- Plugin pages ----------------------------------------------------------
 
-fn reviews(revision: &str, page: &str) -> Json {
+pub(crate) fn reviews(revision: &str, page: &str) -> Json {
     json!({"id": "reviews", "name": "Reviews", "revision": revision, "status": "running",
         "contributes": {"pages": [{"id": page, "title": "Inbox", "icon": "inbox",
             "qml": "Inbox.qml"}]}})
@@ -461,7 +461,7 @@ fn reviews(revision: &str, page: &str) -> Json {
 
 /// `list` is what `environment` runs now, at `revision`; its files come at
 /// once.
-fn plugins(hub: &Hub, environment: &str, revision: &str, list: Vec<Json>) {
+pub(crate) fn plugins(hub: &Hub, environment: &str, revision: &str, list: Vec<Json>) {
     hub.mc.frame(
         &hub.engine,
         "plugins",

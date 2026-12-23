@@ -375,24 +375,19 @@ fn picture(app: App, options: Options) -> Result<bool, String> {
 }
 
 /// The pairing a phone under `--load` starts with, as an earlier run kept it.
+/// Refused in a home paired with an MC of the user's.
 fn paired_with_the_load(options: &Options) -> Result<(), String> {
     let data = options.start.launch.data_dir.as_deref();
     let file = data.ok_or("--load needs a home")?.join("pairing.json");
-    let kept = hal_c2_mobile::pairing::save(
-        &file,
-        &Session {
-            origin: loaded::ORIGIN.into(),
-            token: "audit".into(),
-            label: "Workstation".into(),
-            environment_id: loaded::ENVIRONMENT.into(),
-            expires_at: String::new(),
-        },
-    );
-    if kept {
-        Ok(())
-    } else {
-        Err(format!("{}: not written", file.display()))
-    }
+    let session = Session {
+        origin: loaded::ORIGIN.into(),
+        token: "audit".into(),
+        label: "Workstation".into(),
+        environment_id: loaded::ENVIRONMENT.into(),
+        expires_at: String::new(),
+    };
+    hal_c2_mobile::pairing::save_unless_paired(&file, &session)
+        .map_err(|e| format!("--load: {e}; give it a --home-dir of its own"))
 }
 
 /// A picture without a window: the pairing screen when the phone has no
@@ -559,6 +554,7 @@ fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, Object
         }
     }
     let Some(out) = options.screenshot.as_ref().or(options.render.as_ref()) else {
+        scripted_run::reached(engine, &options.steps)?;
         let failed = options.audit.report(engine, &picture, root)?;
         store::flush(engine);
         return Ok((failed, loader));

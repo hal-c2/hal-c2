@@ -12,6 +12,7 @@ use hal_c2_shell::scripted_run::{self, Step};
 use serde_json::json;
 
 use crate::Hub;
+use crate::navigation::{hub_with, plain, plugins, reviews};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -116,4 +117,76 @@ fn steps_wait_for_the_mcs_first_snapshot() {
     );
     hub.advance(1);
     assert_eq!(*log.borrow(), vec!["demo.first null"]);
+}
+
+/// Dispatches `specs` as an audit's `--action`s and says whether the shell
+/// is where the last of them lead.
+fn reached(hub: &Hub, specs: &[&str]) -> Result<(), String> {
+    let steps: Vec<Step> = specs.iter().map(|spec| action(spec)).collect();
+    for step in &steps {
+        scripted_run::run(&hub.engine, step);
+        hub.advance(0);
+    }
+    scripted_run::reached(&hub.engine, &steps)
+}
+
+#[test]
+fn a_place_the_shell_did_not_open_is_named() {
+    let hub = hub_with(plain(), &[("t1", "One")]);
+    plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
+    let thread = r#"thread.open={"key":"env-1:t1"}"#;
+
+    for places in [
+        &[][..],
+        &["demo.first"],
+        &[thread],
+        &[r#"tabs.select={"key":"reviews/inbox"}"#],
+        &[r#"tabs.select={"key":"reviews/inbox@r1"}"#],
+        &["settings.open"],
+        &[r#"settings.navigate={"to":"/settings/general"}"#],
+        &["keybindings.open"],
+        &["connections.open"],
+        &["cluster.open"],
+        &["usage.open"],
+        &["space.open"],
+        &["flows.open"],
+        &[thread, r#"rightPanel.add={"kind":"agents"}"#],
+        &[thread, r#"panel.open={"tab":"diff"}"#],
+        // Only the last place counts, and a panel is of the thread it is on.
+        &[r#"thread.open={"key":"env-1:gone"}"#, thread],
+        &[
+            thread,
+            r#"rightPanel.add={"kind":"agents"}"#,
+            "settings.open",
+        ],
+    ] {
+        assert_eq!(reached(&hub, places), Ok(()), "{places:?}");
+    }
+
+    let gone = r#"thread.open={"key":"env-1:gone"}"#;
+    assert_eq!(
+        reached(&hub, &[thread, gone]),
+        Err(format!("--action {gone}: the shell is not there"))
+    );
+    drop(hub);
+    for places in [
+        &[thread, r#"tabs.select={"key":"reviews/other"}"#][..],
+        // A page is not another whose name its own begins with.
+        &[
+            r#"tabs.select={"key":"reviews/inbox"}"#,
+            r#"tabs.select={"key":"reviews/in"}"#,
+        ],
+        &[thread, r#"tabs.select={}"#],
+        // `panel.open` knows fewer tabs than the panel has.
+        &[thread, r#"panel.open={"tab":"agents"}"#],
+        &[thread, r#"rightPanel.add={"kind":"nothing"}"#],
+    ] {
+        let hub = hub_with(plain(), &[("t1", "One")]);
+        plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
+        let last = places.last().unwrap();
+        assert_eq!(
+            reached(&hub, places),
+            Err(format!("--action {last}: the shell is not there"))
+        );
+    }
 }

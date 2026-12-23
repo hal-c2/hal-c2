@@ -29,9 +29,9 @@
 --load --settle 1500 --action 'thread.open={"key":"env-away:a0"}'
 
 # The panels beside a thread.
---load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}' --action 'panel.open={"tab":"agents"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}' --action 'rightPanel.add={"kind":"agents"}'
 --load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'panel.open={"tab":"diff"}' --matrix 'current; scheme=dark'
---load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'panel.open={"tab":"pullRequests"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'rightPanel.add={"kind":"pull-requests"}'
 
 # Settings and the pages of the app's own.
 --action 'settings.navigate={"to":"/settings/general"}' --matrix 'current; scheme=dark; font-scale=2 size=640x480'

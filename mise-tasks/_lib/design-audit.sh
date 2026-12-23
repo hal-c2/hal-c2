@@ -13,7 +13,8 @@
 # user's, so nothing is written beside the original.
 #
 # A place passes only when its audit printed its summary: a program that ends
-# without one audited nothing, whatever it exits with.
+# without one audited nothing, whatever it exits with. The program itself
+# refuses to audit a place its actions did not reach.
 #
 # HAL_C2_AUDIT_JOBS is how many run at a time (half the processors, at most
 # 4); HAL_C2_AUDIT_TIMEOUT the seconds one may take (180).
@@ -34,15 +35,16 @@ audit_place() {
     shift
   done
   local config="$home/config/shell"
-  mkdir -p "$config"
+  # `|| return`: a caller that takes the exit code turns off `set -e` here.
+  mkdir -p "$config" || return 2
   if [[ -n "$shell" ]]; then
     # Under its own name, so audit/allow can say `glass/shell.qml`.
     config="$home/$(basename "$shell")"
-    cp -R "../../$shell" "$config"
+    cp -R "../../$shell" "$config" || return 2
     args+=(--config-dir "$config")
   fi
   [[ -n "$first_run" ]] ||
-    echo '{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}' >"$config/preferences.json"
+    echo '{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}' >"$config/preferences.json" || return 2
   local limit=()
   # macOS has no timeout(1) of its own.
   ! command -v timeout >/dev/null || limit=(timeout "${HAL_C2_AUDIT_TIMEOUT:-180}")
@@ -93,8 +95,9 @@ design_audit() {
   for i in "${!places[@]}"; do
     # The pool: a new place starts when one of the running ones ends.
     while (($(jobs -pr | wc -l) >= jobs)); do sleep 0.1; done
-    # A place is the shell's words: JSON and looks are quoted.
-    eval "words=(${places[i]})"
+    # A place is words quoted as the shell's, of which nothing is run.
+    words=()
+    while IFS= read -r line; do words+=("$line"); done < <(xargs printf '%s\n' <<<"${places[i]}")
     audit_place "$audit_scratch/$i" "${words[@]}" "$@" >"$audit_scratch/$i.log" 2>&1 &
     pids[i]=$!
   done
