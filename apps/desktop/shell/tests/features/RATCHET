@@ -1815,6 +1815,7 @@ plugins/plugin-contributions.feature: The UI part of an MC plugin can call its M
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the next tab, Threads]
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the previous tab, Threads]
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Threads, the next tab, Reviews]
+plugins/plugin-contributions.feature: The mark goes under the thread's title at a large text size
 plugins/plugin-contributions.feature: The plugin list shows what each MC plugin is
 plugins/plugin-contributions.feature: The same plugin in two versions is a tab for each version
 plugins/plugin-contributions.feature: The same plugin on two environments is one tab

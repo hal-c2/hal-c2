@@ -142,6 +142,13 @@ Feature: What plugins add to the clients
       When the thread list is shown
       Then the thread's row shows the mark "code-review" gives "review" threads
 
+    @desktop
+    Scenario: The mark goes under the thread's title at a large text size
+      Given "code-review" started a listed "review" thread
+      And the thread list is shown
+      When the user sets the interface font to "Inter" at 32
+      Then the mark is under the thread's title
+
     @desktop @mobile @tui
     Scenario: A plugin thread shows the plugin's header above the conversation
       Given "code-review" started a "review" thread
