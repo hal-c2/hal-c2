@@ -2,15 +2,26 @@ defmodule HalC2.Attachments.AppIcon do
   @moduledoc """
   The icon of an application on the host, for a work log entry that names one
   (`native-app-icon` assets). This MC reads the freedesktop entries a Linux host
-  installs: the
-  `applications/*.desktop` files under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, and the
-  icon their `Icon=` key names from the hicolor theme or `pixmaps`.
+  installs: the `applications/*.desktop` files under `$XDG_DATA_HOME` and
+  `$XDG_DATA_DIRS`, and the icon their `Icon=` key names from the hicolor theme or
+  `pixmaps`.
 
   On macOS it asks Spotlight (`mdfind`, `mdls`) for the application, reads its bundle's
   `Info.plist` (`plutil`) and converts the icon to a 64 by 64 PNG (`sips`) in the cache
   directory. `Application.get_env(:hal_c2, :host_os)` (`:darwin`) and `:mac_tools_dir`
   (where those four commands are, `/usr/bin` otherwise) let tests stand in for a Mac.
+
+  A search reads every application's entry, or runs those commands, so what it found, an
+  icon or none, is kept for an hour, for the 256 applications asked about last. Clients
+  asking at the same moment wait for one search. An icon whose file has gone is searched
+  for again.
   """
+
+  use GenServer
+
+  @table __MODULE__
+  @kept_ms 60 * 60_000
+  @max_kept 256
 
   @icon_size 64
   @command_timeout 5_000
@@ -18,14 +29,83 @@ defmodule HalC2.Attachments.AppIcon do
   @sizes ~w(64x64 48x48 128x128 96x96 256x256 32x32 scalable)
   @extensions ~w(.png .svg)
 
-  @doc "The icon file for an app reference (`app-id` or `display-name`), or `nil`."
-  def resolve(app) do
-    cond do
-      control_name?(app) -> nil
-      darwin?() -> mac_icon(app)
-      true -> desktop_icon(app)
+  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @doc """
+  The icon file for an app reference (`app-id` or `display-name`), or `nil`. `now` is in
+  monotonic ms.
+  """
+  def resolve(app, now \\ System.monotonic_time(:millisecond)) do
+    if not control_name?(app) do
+      # Where an icon is looked for is part of what was asked.
+      key = :erlang.md5(:erlang.term_to_binary({app, darwin?(), tools_dir(), data_dirs()}))
+
+      with :error <- kept(key, now),
+           do: GenServer.call(__MODULE__, {:search, key, app, now}, :infinity)
     end
   end
+
+  defp kept(key, now) do
+    case :ets.lookup(@table, key) do
+      [{^key, icon, until}] when until > now ->
+        if icon == nil or File.regular?(icon), do: icon, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  # The state is the searches under way, by monitor: what each looks for, from when, and
+  # who waits for it.
+  @impl true
+  def init(nil) do
+    :ets.new(@table, [:named_table, :protected, read_concurrency: true])
+    {:ok, %{}}
+  end
+
+  @impl true
+  def handle_call({:search, key, app, now}, from, searches) do
+    with :error <- kept(key, now) do
+      case Enum.find(searches, fn {_ref, search} -> search.key == key end) do
+        {ref, search} ->
+          {:noreply, %{searches | ref => %{search | waiting: [from | search.waiting]}}}
+
+        nil ->
+          {_pid, ref} = spawn_monitor(fn -> exit({:searched, search(app)}) end)
+          {:noreply, Map.put(searches, ref, %{key: key, now: now, waiting: [from]})}
+      end
+    else
+      icon -> {:reply, icon, searches}
+    end
+  end
+
+  # A search that failed is no answer to keep.
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, reason}, searches) do
+    {%{key: key, now: now, waiting: waiting}, searches} = Map.pop!(searches, ref)
+
+    icon =
+      with {:searched, icon} <- reason do
+        keep(key, icon, now + @kept_ms)
+        icon
+      else
+        _ -> nil
+      end
+
+    for from <- waiting, do: GenServer.reply(from, icon)
+    {:noreply, searches}
+  end
+
+  defp keep(key, icon, until) do
+    :ets.insert(@table, {key, icon, until})
+
+    if :ets.info(@table, :size) > @max_kept do
+      {oldest, _icon, _until} = Enum.min_by(:ets.tab2list(@table), &elem(&1, 2))
+      :ets.delete(@table, oldest)
+    end
+  end
+
+  defp search(app), do: if(darwin?(), do: mac_icon(app), else: desktop_icon(app))
 
   defp control_name?(%{"_tag" => "display-name", "displayName" => name}),
     do: String.match?(name, ~r/[\x00-\x1f\x7f]/)
@@ -218,7 +298,7 @@ defmodule HalC2.Attachments.AppIcon do
   # arguments and no shell.
   # sobelow_skip ["CI.System"]
   defp tool(name, args) do
-    command = Path.join(Application.get_env(:hal_c2, :mac_tools_dir, "/usr/bin"), name)
+    command = Path.join(tools_dir(), name)
 
     task =
       Task.async(fn ->
@@ -234,6 +314,8 @@ defmodule HalC2.Attachments.AppIcon do
       _ -> :error
     end
   end
+
+  defp tools_dir, do: Application.get_env(:hal_c2, :mac_tools_dir, "/usr/bin")
 
   defp icon(entry) do
     case key(entry, "Icon") do

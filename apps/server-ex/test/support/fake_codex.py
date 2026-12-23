@@ -787,6 +787,14 @@ for line in sys.stdin:
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": json.loads(asked_under.group(1)), "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
+        # "ask two" asks two questions in one request.
+        if "ask two" in text:
+            pending_ctx = ctx
+            hold_after_answer = False
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
+                {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
+                for name in ["Color", "Trim"]]}})
+            continue
         if "ask" in text:
             pending_ctx = ctx
             hold_after_answer = "then hold" in text

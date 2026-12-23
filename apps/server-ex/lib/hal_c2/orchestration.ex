@@ -413,46 +413,17 @@ defmodule HalC2.Orchestration do
     # A resend of a message the thread already has was delivered, plan and all.
     ref = command["sourcePlanRef"]
     plan = unless ref == nil or delivered?(thread_id, command["messageId"]), do: ref
-    uploads = command["attachments"] || []
 
     with :ok <- claim_plan(thread_id, command["messageId"], plan) do
-      # Uploads join the thread before the message names them.
-      case HalC2.Attachments.claim(thread_id, uploads) do
-        {:ok, attachments} ->
-          case claimed(thread_id, command, attachments) do
-            {:ok, claimed_command} ->
-              sent = dispatch_message(thread_id, claimed_command)
-              # The file a long text was folded into goes unless the message names it.
-              drop_unnamed(thread_id, claimed_command["attachments"] -- attachments)
-
-              case sent do
-                # A resend names its first copies, so the copies this claim made go.
-                {:sent, reply} ->
-                  HalC2.Attachments.release(uploads, attachments)
-                  reply
-
-                # A message refused for good gives its uploads and its plan back. One
-                # refused only for now (the same message is still being sent) leaves
-                # the plan with the send under way; the copies this claim made
-                # are its own, never the first send's, so they go either way.
-                {:error, reason} = refused ->
-                  HalC2.Attachments.release(uploads, attachments)
-                  unless still_sending?(reason), do: reopen_plan(command["messageId"], plan)
-                  refused
-
-                sent ->
-                  sent
-              end
-
-            # The text could not be folded into a file (`claimed/3` gave the copies back).
-            {:error, _} = refused ->
-              reopen_plan(command["messageId"], plan)
-              refused
-          end
-
-        {:error, _} = refused ->
-          reopen_plan(command["messageId"], plan)
+      case send_claimed(thread_id, command) do
+        # A message refused for good gives its plan back. One refused only for now (the
+        # same message is still being sent) leaves it with the send under way.
+        {:error, reason} = refused ->
+          unless still_sending?(reason), do: reopen_plan(command["messageId"], plan)
           refused
+
+        sent ->
+          sent
       end
     end
   end
@@ -1234,11 +1205,16 @@ defmodule HalC2.Orchestration do
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
-        with {:ok, response} <- response(thread_id, command) do
+        with :ok <- answer_within_limits(command),
+             {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
             {:error, _} = refused ->
-              release_answers(command, response)
+              release_answers(
+                command["attachmentsByQuestionId"] || %{},
+                response["questionAnswer"]["attachmentsByQuestionId"] || %{}
+              )
+
               refused
 
             # The user is back in the thread: answering ends its snooze, as a message
@@ -1850,14 +1826,27 @@ defmodule HalC2.Orchestration do
     |> Enum.filter(&is_tuple/1)
   end
 
+  # A provider gets every question's files in one answer, so its limits are on them all.
+  defp answer_within_limits(command) do
+    command["attachmentsByQuestionId"]
+    |> Kernel.||(%{})
+    |> Enum.flat_map(fn {_question, attachments} -> List.wrap(attachments) end)
+    |> HalC2.Attachments.within_limits()
+  end
+
   defp response(thread_id, %{"answers" => %{} = answers} = command) do
     by_question = command["attachmentsByQuestionId"] || %{}
 
     claimed =
       Enum.reduce_while(by_question, {:ok, %{}}, fn {question, attachments}, {:ok, acc} ->
         case HalC2.Attachments.claim(thread_id, attachments) do
-          {:ok, claimed} -> {:cont, {:ok, Map.put(acc, question, claimed)}}
-          {:error, message} -> {:halt, {:error, message <> " Attach it again."}}
+          {:ok, claimed} ->
+            {:cont, {:ok, Map.put(acc, question, claimed)}}
+
+          # None of the answer's uploads stay claimed, whichever question held them.
+          {:error, message} ->
+            release_answers(by_question, acc)
+            {:halt, {:error, message <> " Attach it again."}}
         end
       end)
 
@@ -1886,16 +1875,12 @@ defmodule HalC2.Orchestration do
 
   defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
 
-  defp release_answers(%{"attachmentsByQuestionId" => by_question}, %{
-         "questionAnswer" => %{"attachmentsByQuestionId" => claimed}
-       }) do
-    for {question, attachments} <- by_question,
-        do: HalC2.Attachments.release(attachments, claimed[question] || [])
+  defp release_answers(by_question, claimed) do
+    for {question, copies} <- claimed,
+        do: HalC2.Attachments.release(by_question[question], copies)
 
     :ok
   end
-
-  defp release_answers(_command, _response), do: :ok
 
   # The records an answer's context links point at (`context`, as a message carries
   # them), or nil for none.
@@ -3228,8 +3213,19 @@ defmodule HalC2.Orchestration do
       |> then(&if(mark = opts[:plugin], do: Map.put(&1, "plugin", mark), else: &1))
       |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
-    reuse? = input["reuseExistingThread"] == true
     command = message && first_message(thread_id, input, message)
+
+    recorded =
+      one_send(command, fn ->
+        record_launch(thread_id, strategy, input, thread, command, titling)
+      end)
+
+    with {:ok, created, first} <- recorded,
+         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+  end
+
+  defp record_launch(thread_id, strategy, input, thread, command, titling) do
+    reuse? = input["reuseExistingThread"] == true
 
     # The first message is recorded with the thread, so a client never sees the thread
     # without its run, and a message refused leaves no empty thread behind. A new
@@ -3288,9 +3284,7 @@ defmodule HalC2.Orchestration do
       end)
 
     release_unused_worktree_claims(in_worktree, transacted)
-
-    with {:ok, created, first} <- transacted,
-         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+    transacted
   end
 
   # Releases uploads claimed and long text folded for a worktree launch whenever the
@@ -3305,27 +3299,17 @@ defmodule HalC2.Orchestration do
   # A first message sent in place keeps what it claimed, but for a long text's file the
   # message does not name (`drop_unnamed/2`); a resend names its first copies.
   defp release_unused_worktree_claims(
-         {:ok, :in_place, _command, {_uploads, _attachments, folded}},
+         {:ok, :in_place, _command, {_copies, folded}},
          {:ok, _created, {:in_place, command, {:ok, decided}}}
        )
        when decided != :sent,
        do: drop_unnamed(command["threadId"], folded)
 
-  # The folded files come from `HalC2.Attachments.path/1`: `safe_id?` ids created by this
-  # launch inside the attachments directory.
-  # sobelow_skip ["Traversal.FileModule"]
   defp release_unused_worktree_claims(
-         {:ok, _project, _command, {uploads, attachments, folded}},
+         {:ok, _project, command, {copies, folded}},
          _transacted
-       ) do
-    HalC2.Attachments.release(uploads, attachments)
-
-    for file <- folded,
-        path = HalC2.Attachments.path(file),
-        do: File.rm(path)
-
-    :ok
-  end
+       ),
+       do: drop_unnamed(command["threadId"], copies ++ folded)
 
   defp release_unused_worktree_claims(_in_worktree, _transacted), do: :ok
 
@@ -3485,7 +3469,8 @@ defmodule HalC2.Orchestration do
     uploads = command["attachments"] || []
 
     with %{"workspaceRoot" => _} <- project || {:error, "The project is not on this MC."},
-         {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
+         {:ok, attachments} <-
+           HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
          {:ok, command} <- claimed(thread_id, command, attachments) do
       folded = (command["attachments"] || []) -- attachments
 
@@ -3494,7 +3479,7 @@ defmodule HalC2.Orchestration do
         |> Map.put("dispatchMode", %{"type" => "defer_start"})
         |> Map.put("workspacePreparation", %{"type" => "worktree"})
 
-      {:ok, project, command, {uploads, attachments, folded}}
+      {:ok, project, command, {copies(uploads, attachments), folded}}
     end
   end
 
@@ -3511,10 +3496,11 @@ defmodule HalC2.Orchestration do
     command = Map.put_new_lazy(command, "messageId", fn -> Entities.new_id("message") end)
     uploads = command["attachments"] || []
 
-    with {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
+    with {:ok, attachments} <-
+           HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
          {:ok, command} <- claimed(thread_id, command, attachments) do
       folded = (command["attachments"] || []) -- attachments
-      {:ok, :in_place, command, {uploads, attachments, folded}}
+      {:ok, :in_place, command, {copies(uploads, attachments), folded}}
     end
   end
 
@@ -4533,30 +4519,80 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  defp dispatch_message(thread_id, command) do
-    decide = fn state ->
+  # A message sent with its uploads joining the thread before it names them. The copies
+  # and the folded text no message then names go: a refused message's, so its uploads can
+  # be sent again, or those of a resend that names others than the message has. A send
+  # that fails without saying whether the message was taken keeps its copies, which the
+  # message finds when it is sent again (`HalC2.Attachments.claim/3`).
+  defp send_claimed(thread_id, command) do
+    uploads = command["attachments"] || []
+
+    recorded =
+      one_send(command, fn ->
+        with {:ok, attachments} <-
+               HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
+             {:ok, command} <- claimed(thread_id, command, attachments) do
+          {decided, _moved, _titling} = recorded = record_message(thread_id, command)
+          copies = copies(uploads, attachments)
+          folded = command["attachments"] -- attachments
+          kept? = match?({:ok, _}, decided) and decided != {:ok, :sent}
+          drop_unnamed(thread_id, if(kept?, do: folded, else: copies ++ folded))
+          {:recorded, command, recorded, if(kept?, do: copies, else: [])}
+        end
+      end)
+
+    with {:recorded, claimed, recorded, copies} <- recorded do
+      sent = send_recorded(thread_id, claimed, recorded)
+
+      # Taken into the thread, then refused by the provider.
+      if match?({:error, _}, sent),
+        do: one_send(command, fn -> drop_unnamed(thread_id, copies) end)
+
+      sent
+    end
+  end
+
+  # One send of a message at a time claims its uploads and records it, so a send that is
+  # refused cannot remove the copies another is about to name.
+  defp one_send(command, fun) do
+    if pending_upload?(command) do
+      key = {__MODULE__, :send, command["threadId"], command["messageId"]}
+      :global.trans({key, self()}, fun, [node()])
+    else
+      fun.()
+    end
+  end
+
+  # The copies claiming `uploads` made or found, without what the thread already had.
+  defp copies(uploads, claimed) do
+    for {%{"id" => from}, %{"id" => id} = copy} <- Enum.zip(uploads, claimed),
+        from != id,
+        do: copy
+  end
+
+  defp record_message(thread_id, command) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
       {changes, result} = decide_dispatch(state, thread_id, command)
       titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
       changes = Enum.reject(changes ++ [titling], &is_nil/1)
       {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}
-    end
+    end)
+  end
 
-    case HalC2.Streams.transact(thread_id, :thread, decide) do
-      {{:ok, :sent} = decided, _moved, _titling} ->
-        {:sent, dispatched(thread_id, command, decided)}
+  defp send_recorded(thread_id, command, {{:ok, :sent} = decided, _moved, _titling}),
+    do: dispatched(thread_id, command, decided)
 
-      {{:ok, _} = decided, moved, titling} ->
-        if titling, do: regenerate_title(thread_id)
+  defp send_recorded(thread_id, command, {{:ok, _} = decided, moved, titling}) do
+    if titling, do: regenerate_title(thread_id)
 
-        case dispatched(thread_id, command, decided) do
-          {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
-          other -> other
-        end
-
-      {{:error, _} = error, _moved, _titling} ->
-        error
+    case dispatched(thread_id, command, decided) do
+      {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
+      other -> other
     end
   end
+
+  defp send_recorded(_thread_id, _command, {{:error, _} = refused, _moved, _titling}),
+    do: refused
 
   # A thread an agent named before its first message (an MCP launch that tracks an
   # issue, say) keeps that name when the user's first message arrives, and has it
@@ -5278,13 +5314,11 @@ defmodule HalC2.Orchestration do
              claimed =
                Enum.map(claimed, &(Enum.find(kept, fn a -> a["id"] == &1["id"] end) || &1)),
              {:ok, command} <- claimed(thread_id, command, claimed) do
-          new_claims =
-            for {%{"id" => from}, %{"id" => to} = copy} <- Enum.zip(uploads, claimed),
-                from != to,
-                do: copy
-
           folded = command["attachments"] -- claimed
-          candidates = Enum.uniq_by(new_claims ++ folded ++ stale ++ removed, & &1["id"])
+
+          candidates =
+            Enum.uniq_by(copies(uploads, claimed) ++ folded ++ stale ++ removed, & &1["id"])
+
           {:ok, command, candidates}
         end
 
@@ -5434,7 +5468,7 @@ defmodule HalC2.Orchestration do
         {:ok, if(is_binary(text), do: Map.put(command, "text", text), else: command)}
 
       {:error, _} = refused ->
-        HalC2.Attachments.release(uploads, attachments)
+        drop_unnamed(thread_id, copies(uploads, attachments))
         refused
     end
   end

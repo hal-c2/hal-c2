@@ -39,6 +39,7 @@ defmodule HalC2.ThreadFilesProofTest do
     covers: %{
       "HalC2.Attachments.fold_long_text/3" => ~w(fold),
       "HalC2.Attachments.claim/2" => ~w(fold answer-claim),
+      "HalC2.Attachments.claim/3" => ~w(fold answer-claim),
       "HalC2.Attachments.copy_into/2" => ~w(copy copy-failed),
       "HalC2.Attachments.delete_thread/1" => ~w(cleanup rmfiles),
       "HalC2.Attachments.path/1" => ~w(hasFile carried copy),
@@ -66,6 +67,8 @@ defmodule HalC2.ThreadFilesProofTest do
       "HalC2.Attachments.with_window_notes/2" => @files,
       "HalC2.Attachments.thread_segment/1" => @files,
       "HalC2.Attachments.valid_id?/1" => @files,
+      "HalC2.Attachments.within_limits/1" =>
+        "refuses a message or answer too large for a provider before any file is copied",
       "HalC2.Attachments.read/1" => @files,
       "HalC2.Attachments.unreadable?/1" =>
         "checks that a turn's images still have files before the turn starts; it reads, never changes, the files the model tracks",
