@@ -114,9 +114,16 @@ defmodule HalC2.ProviderAuth do
 
     Enum.any?(running(), fn {other, server} ->
       (other == instance or (key != nil and login_key(other) == key)) and
-        GenServer.call(server, :changing?, 5_000)
+        ask(server, :changing?)
     end)
+  end
+
+  # A process too busy to answer is ending a sign-in whose agent is slow to stop
+  # (`end_flow/3`), so the answer is yes; one that has gone has nothing running.
+  defp ask(server, question) do
+    GenServer.call(server, question, 5_000)
   catch
+    :exit, {:timeout, _} -> true
     :exit, _ -> false
   end
 
@@ -207,11 +214,9 @@ defmodule HalC2.ProviderAuth do
   @doc "Whether a sign-in is running for an instance."
   def signing_in?(instance) do
     case lookup(instance) do
-      [{server, _}] -> GenServer.call(server, :signing_in?, 5_000)
+      [{server, _}] -> ask(server, :signing_in?)
       [] -> false
     end
-  catch
-    :exit, _ -> false
   end
 
   @doc """
