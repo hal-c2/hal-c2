@@ -104,7 +104,9 @@ mod SETTINGS-SHARED is
   op stamp : Nat Rec -> Nat .
   eq stamp(T, R) = max(T, tm(R) + 1) .
 
-  --- local/5, for one key: a record of the value written, unless it is the one held.
+  --- local/5, for one key: a record of the value written, unless it is the one held. A value
+  --- no member would take up (an unreadable snooze list) is not stamped in the code, so it
+  --- is no write here: every W the model writes is one sanitize/1 keeps.
   op local : Rec Nat Nat Id -> Rec .
   eq local(R, W, A, N) = if W == val(R) then R else r(A, N, W) fi .
 

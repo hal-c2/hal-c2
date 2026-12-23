@@ -261,7 +261,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   /** The times a thread can be snoozed until, as a submenu. */
   const snoozeMenu = (thread: TuiThreadShell): ThreadSubmenu => {
-    const presets = resolveSnoozePresets(new Date(ctx.now()));
+    const presets = resolveSnoozePresets(new Date(ctx.now()), ctx.store.getState().snoozeOptions);
     return {
       items: [
         { id: "header", label: `Snooze ${clip(thread.title, 24)} until`, header: true },

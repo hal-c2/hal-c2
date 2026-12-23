@@ -595,7 +595,7 @@ pub fn register(steps: &mut Steps) {
                 "the menu is {}",
                 menu_is(world)
             );
-            pick(world, "snooze:tomorrow")
+            pick(world, "snooze:at:tomorrow:09:00")
         },
     );
     steps.step(

@@ -498,9 +498,13 @@ pub fn register(steps: &mut Steps) {
                 .map(|item| text(&item["id"]))
                 .collect();
             expect!(
-                ["snooze:hour", "snooze:tomorrow", "snooze:custom"]
-                    .iter()
-                    .all(|id| choices.iter().any(|c| c == id)),
+                [
+                    "snooze:after:60",
+                    "snooze:at:tomorrow:09:00",
+                    "snooze:custom",
+                ]
+                .iter()
+                .all(|id| choices.iter().any(|c| c == id)),
                 "the snooze choices are {}",
                 choices.join(", ")
             );

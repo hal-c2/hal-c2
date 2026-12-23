@@ -655,6 +655,16 @@ Feature: Reviewing a pull request
     Then the clipboard holds "#42"
     And the user sees a "success" toast "PR number copied"
 
+  # hal-c2 #3476: GitLab writes a merge request `!42`, not `#42`.
+  @desktop @mobile @backlog-mobile @priority-low
+  Scenario: A GitLab merge request's number is copied as GitLab writes it
+    Given pull request 42 is a merge request on GitLab
+    And the user opened pull request 42
+    When the user copies the pull request number
+    Then the clipboard holds "!42"
+    And the review tab is titled "PR !42"
+    And the review page shows "!42 · Open · octocat · feature/tax › main"
+
   @desktop @mobile @backlog-mobile
   Scenario: The pull request number cannot be copied
     Given the user opened pull request 42

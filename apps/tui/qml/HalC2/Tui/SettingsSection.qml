@@ -22,6 +22,9 @@ Rectangle {
     color: Theme.colors.bg
     flexDirection: "column"
     paddingX: 1
+    // Heard here, so a drag that leaves the rows it started on is still followed.
+    onMouseDrag: (mouse) => Shell.dispatch("section.drag", { x: mouse.screenX })
+    onMouseUp: (mouse) => Shell.dispatch("section.release", { x: mouse.screenX })
 
     Text {
         objectName: "settingsSectionHeader"
@@ -32,18 +35,38 @@ Rectangle {
         color: Theme.colors.accent
         Span { text: "  ·  " + page.section.hint; color: Theme.colors.dim }
     }
-    Repeater {
-        model: page.section.rows
-        delegate: Rectangle {
-            flexShrink: 0
-            height: 1
-            color: modelData.selected ? Theme.colors.selectedBg : Theme.colors.bg
-            onMouseDown: if (modelData.selectable) Shell.dispatch("section.activate", { id: modelData.id })
-            Text {
-                wrapMode: "none"
-                truncate: true
-                text: modelData.line
+    Item {
+        flexDirection: "column"
+        flexShrink: 0
+        Repeater {
+            model: page.section.rows
+            delegate: Rectangle {
+                flexShrink: 0
+                height: 1
+                color: modelData.selected ? Theme.colors.selectedBg : Theme.colors.bg
+                onMouseDown: if (modelData.selectable) Shell.dispatch("section.activate", { id: modelData.id })
+                Text {
+                    wrapMode: "none"
+                    truncate: true
+                    text: modelData.line
+                }
             }
+        }
+        // Where rows can be dragged, this takes the mouse for them: a redraw replaces
+        // every row, and a drag must keep the thing that heard its press.
+        Rectangle {
+            objectName: "settingsSectionDrag"
+            z: 1
+            visible: page.section.draggable
+            position: "absolute"
+            top: 0
+            left: 0
+            width: "100%"
+            height: "100%"
+            color: "transparent"
+            onMouseDown: (mouse) => Shell.dispatch("section.press", {
+                line: mouse.y, column: mouse.x, x: mouse.screenX, button: mouse.button
+            })
         }
     }
     Item { flexGrow: 1; flexShrink: 1 }

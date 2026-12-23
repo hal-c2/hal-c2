@@ -86,6 +86,20 @@ step("the checkout's branch has an open pull request", (ctx: World) => {
   setCheckout(ctx, vcsStatus(CHECKOUTS["'s branch has an open pull request"]));
 });
 
+step("the checkout's branch has an open merge request on GitLab", (ctx: World) => {
+  const open = CHECKOUTS["'s branch has an open pull request"]!;
+  const url = "https://gitlab.com/acme/shop/-/merge_requests/42";
+  setCheckout(ctx, vcsStatus({ ...open, pr: { ...open.pr!, url } }));
+});
+
+step("the user looks at the source control panel", async (ctx: World) => {
+  await focusPanel(ctx);
+});
+
+step("the panel names it {string}", async (ctx: World, name: string) => {
+  expect(await settle(ctx)).toContain(name);
+});
+
 step("the workspace has uncommitted changes", (ctx: World) => {
   setCheckout(ctx, vcsStatus(changes("src/cart.ts", "src/tax.ts")));
 });

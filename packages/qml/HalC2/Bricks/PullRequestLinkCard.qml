@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 
 // The card a pull request link in the conversation shows on hover, as the
 // web's PullRequestLinkPreview drew it: repository, number and state, the
@@ -86,7 +87,7 @@ ToolTip {
                 }
                 Label {
                     textFormat: Text.PlainText
-                    text: "#" + (card.preview.number ?? "")
+                    text: LinkNames.sigil(card.address) + (card.preview.number ?? "")
                     color: card.muted
                     font.family: card.uiFamily
                     font.pixelSize: Theme.type.caption.size
