@@ -67,6 +67,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35409
 #   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
 #   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-antigravity @mc @priority-low
 Feature: Antigravity
@@ -373,6 +374,19 @@ Feature: Antigravity
     Given the Antigravity runtime does not support sign-out
     When the user signs out
     Then the user is told to update the provider
+
+  # hal-c2#3706: the turn named an exit code but neither a signal nor what the runtime printed.
+  Scenario Outline: An Antigravity process that dies mid-turn says how it ended
+    Given Antigravity is in the middle of a turn
+    When the Antigravity process <ends>
+    Then the turn's failure is "Antigravity <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # hal-c2#3412, hal-c2#3460: a runtime that dies during a health check, a sign-out, text
   # generation, a sign-in or a model refresh says how it ended and what it last printed, its

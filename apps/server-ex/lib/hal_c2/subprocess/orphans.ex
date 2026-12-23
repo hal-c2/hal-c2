@@ -1181,6 +1181,84 @@ defmodule HalC2.Subprocess.Orphans do
     :gone
   end
 
+  @doc """
+  The pid of something a program left at work in the folder `dir` (a canonical path): a
+  process with its `mark`, in any group, whose working directory or an open file is `dir`
+  or inside it. nil when there is none, and where nobody can look (no `/proc`, as on
+  macOS; no mark). Nothing is signalled. `since` (`stamp/0`) is from before the program
+  started, and passes over everything older. A process whose environment, working
+  directory or files cannot be read, as an agent that protects its memory, is not seen.
+
+  What is found has about `wait` ms to go first: one just killed takes a moment to.
+  """
+  @spec left_behind(String.t() | nil, String.t() | nil, String.t(), integer) ::
+          pos_integer | nil
+  def left_behind(mark, since, dir, wait) do
+    if is_binary(mark) and mark != "",
+      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, 10, MapSet.new())
+  end
+
+  # `strangers`: the pids known not to count, not read again, so each look reads only
+  # what is new. A process gone by the time it was read may have started another since
+  # the listing, so after a look that met one comes another, `again` times at most: where
+  # short-lived processes come and go all the time, every look meets one.
+  defp look(sought, wait, again, strangers) do
+    names = with {:ok, names} <- File.ls("/proc"), do: names, else: (_ -> [])
+
+    found =
+      names
+      |> Enum.filter(&(&1 =~ ~r/^\d+$/ and &1 not in strangers))
+      |> Enum.group_by(&trace(&1, sought))
+
+    strangers = MapSet.union(strangers, MapSet.new(found[:stranger] || []))
+
+    cond do
+      found[:left] && wait > 0 ->
+        # Nothing signals an outside process's death.
+        Process.sleep(10)
+        look(sought, wait - 10, again, strangers)
+
+      left = found[:left] ->
+        left |> hd() |> String.to_integer()
+
+      found[:gone] && again > 0 ->
+        Process.sleep(10)
+        look(sought, wait, again - 1, strangers)
+
+      true ->
+        nil
+    end
+  end
+
+  # `pid` is a number listed in `/proc`. One `:outside` may still move into the folder.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp trace(pid, {entry, since, dir}) do
+    with {:ok, {state, started, _}} when state not in ["Z", "X"] <- process_result(pid),
+         false <- older?(started, since),
+         {:ok, environ} <- File.read("/proc/#{pid}/environ"),
+         # Empty also for a moment while the process starts a program.
+         true <- environ == "" or has?(environ, entry),
+         {:ok, cwd} <- link("/proc/#{pid}/cwd"),
+         {:ok, fds} <- File.ls("/proc/#{pid}/fd") do
+      open = for fd <- fds, {:ok, path} <- [link("/proc/#{pid}/fd/#{fd}")], do: path
+      if Enum.any?([cwd | open], &inside?(&1, dir)), do: :left, else: :outside
+    else
+      :gone -> :gone
+      {:error, reason} when reason in [:enoent, :esrch] -> :gone
+      _ -> :stranger
+    end
+  end
+
+  # A name that is not UTF-8 comes as its bytes.
+  defp link(path) do
+    with {:ok, target} when is_list(target) <- :file.read_link_all(path),
+         do: {:ok, List.to_string(target)}
+  end
+
+  # The kernel marks the path of what was deleted.
+  defp inside?(path, dir),
+    do: path in [dir, dir <> " (deleted)"] or String.starts_with?(path, dir <> "/")
+
   # Marks are read afresh each round, so a command that forked meanwhile is caught and
   # each pid is signalled right after its mark is read. A sweep of `:any` does not read
   # a process found without the mark again (`strangers`): what it inherited at its
@@ -1321,8 +1399,10 @@ defmodule HalC2.Subprocess.Orphans do
   # can prove. Compared whole, so no other variable's value can pass for it.
   defp marked?(pid, entry) do
     case File.read("/proc/#{pid}/environ") do
-      {:ok, environ} -> entry in :binary.split(environ, <<0>>, [:global])
+      {:ok, environ} -> has?(environ, entry)
       {:error, _} -> false
     end
   end
+
+  defp has?(environ, entry), do: entry in :binary.split(environ, <<0>>, [:global])
 end

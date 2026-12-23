@@ -466,15 +466,6 @@ defmodule HalC2.JsonRpc.Connection do
     %{state | exit_status: status, stderr: stderr, oom: oom}
   end
 
-  @doc """
-  The failure a connection's exit `reason` names when an out-of-memory kill in the
-  program's scope ended it ("Killed: out of memory."), else nil: for a provider's runtime
-  to fail its turn with rather than a bare exit.
-  """
-  @spec oom_failure(term) :: String.t() | nil
-  def oom_failure({:shutdown, {:ended, %{"oom" => true, "message" => message}}}), do: message
-  def oom_failure(_reason), do: nil
-
   # The calls still waiting fail with `:closed`, or with an error the program's end
   # names, marked `"ended" => true`: an error reply of the program's own never is.
   @impl true

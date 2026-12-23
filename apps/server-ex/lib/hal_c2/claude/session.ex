@@ -282,7 +282,7 @@ defmodule HalC2.Claude.Session do
   end
 
   # How a session whose program is gone (its output ended, `:eof`, or it could not be
-  # written to) stops, for the turn to say (`HalC2.Claude.Ending`):
+  # written to) stops, for the turn to say (`HalC2.ProviderEnding`):
   # `{:shutdown, :cannot_start}` for a program that said nothing and that the spawner
   # could not exec (its line on stderr, exit 125); `{:shutdown, :oom_killed}` for one an
   # out-of-memory kill in its scope ended (`Subprocess.oom_killed?/1`);

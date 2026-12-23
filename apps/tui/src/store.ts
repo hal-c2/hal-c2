@@ -122,6 +122,8 @@ export interface Store {
       readonly generateMessage?: boolean;
       /** Move the work onto a new branch first. */
       readonly featureBranch?: boolean;
+      /** Commit only these paths, as the status lists them; absent commits every change. */
+      readonly filePaths?: ReadonlyArray<string>;
     },
   ) => void;
   /** Pull the selected thread's worktree from upstream. */
@@ -422,6 +424,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
             action,
             ...(message ? { commitMessage: message } : {}),
             ...(runOptions.featureBranch ? { featureBranch: true } : {}),
+            ...(runOptions.filePaths ? { filePaths: runOptions.filePaths } : {}),
           },
           (event) => {
             if (event.kind === "phase_started") {
