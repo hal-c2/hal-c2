@@ -2300,7 +2300,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     result =
       if turn.native_thread_id,
         do: resume.(),
-        else: Connection.call(state.conn, "thread/start", params)
+        else: start_native(state, params)
 
     # A session Codex archived outside HAL-C2 is unarchived and resumed once:
     # the same session, not a fresh conversation. Any other resume error is
@@ -2327,6 +2327,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:error, step_failure(:open_session, reason), state}
     end
     |> opened_with(params)
+  end
+
+  # A new Codex conversation. A delegated child's says it is a subagent's, so Codex does
+  # not count it among the threads a user started (upstream #36525).
+  defp start_native(state, params) do
+    params =
+      if subagent_thread?(state),
+        do: Map.put(params, "threadSource", "subagent"),
+        else: params
+
+    Connection.call(state.conn, "thread/start", params)
   end
 
   defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
@@ -2356,7 +2367,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:error, @thread_in_use, state}
 
       recoverable_resume?(reason) ->
-        case Connection.call(state.conn, "thread/start", params) do
+        case start_native(state, params) do
           {:ok, %{"thread" => %{"id" => id}} = reply} ->
             {:ok, Map.put(opened(state, id, reply), :fresh_start, true)}
 
@@ -5618,9 +5629,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp wakes?(state),
     do:
       Map.get(state, :last_turn_status) == "completed" and not Map.get(state, :stopped) and
-        not native_subagent_thread?(state)
+        not subagent_thread?(state)
 
-  defp native_subagent_thread?(state) do
+  defp subagent_thread?(state) do
     thread =
       state.thread_id
       |> HalC2.Streams.state()
