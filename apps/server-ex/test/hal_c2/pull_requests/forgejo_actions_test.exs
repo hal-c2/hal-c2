@@ -71,9 +71,10 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
 
   # Serves the repository `repo` (merged over one octocat may push to, or failing when
   # `:unreadable`) and pull request 7 (`pull` merged over one hubot opened), answering every change with success.
-  defp serve(repo \\ %{}, pull \\ %{}) do
+  # `routes` adds to them.
+  defp serve(repo \\ %{}, pull \\ %{}, routes \\ %{}) do
     {base, log} =
-      FakeHttp.start(%{
+      %{
         "/api/v1/user" => {200, %{"login" => "octocat"}},
         @api =>
           if(repo == :unreadable,
@@ -97,7 +98,9 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
         "#{@api}/pulls/7/update" => {200, %{}},
         "#{@api}/issues/7/comments" => {201, %{"id" => 1}},
         "#{@api}/pulls/7/requested_reviewers" => {201, []}
-      })
+      }
+      |> Map.merge(routes)
+      |> FakeHttp.start()
 
     System.put_env("HAL_C2_FORGEJO_API_BASE_URL", base)
     log
@@ -218,5 +221,111 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
       for %{"method" => "GET", "path" => "#{@api}/pulls/7"} = r <- FakeHttp.requests(log), do: r
 
     assert length(reads) == 1
+  end
+
+  test "reviewers are suggested once each, those asked first, never the author" do
+    user = &%{"login" => &1, "full_name" => &2}
+
+    log =
+      serve(
+        %{},
+        %{
+          "requested_reviewers" => [user.("gone", ""), user.("mona", "Mona L")],
+          "requested_reviewers_teams" => [%{"id" => 3, "name" => "core"}]
+        },
+        %{
+          "#{@api}/assignees" =>
+            {200, [user.("hubot", ""), user.("mona", "Mona L"), user.("octo", "Octavia")]}
+        }
+      )
+
+    ids = fn {:ok, list} ->
+      refute list["truncated"]
+      for c <- list["candidates"], do: {c["kind"], c["id"], c["isRequested"]}
+    end
+
+    assert ids.(PullRequests.reviewer_candidates(@ref)) == [
+             {"user", "gone", true},
+             {"user", "mona", true},
+             {"team", "core", true},
+             {"user", "octo", false}
+           ]
+
+    # The assignees are one unpaged answer, asked for once.
+    assert [_] = for(%{"path" => @api <> "/assignees"} = r <- FakeHttp.requests(log), do: r)
+
+    assert ids.(PullRequests.reviewer_candidates(Map.put(@ref, "query", "OCTAV"))) ==
+             [{"user", "octo", false}]
+  end
+
+  describe "labels" do
+    @tax %{"id" => 1, "name" => "tax", "color" => "ff0000", "description" => ""}
+    @odd %{"id" => 2, "name" => "../a%2F", "color" => "00ff00", "description" => "Odd"}
+    @shared %{"id" => 9, "name" => "org-wide", "color" => "0000ff", "description" => ""}
+    @old %{"id" => 5, "name" => "legacy", "color" => "", "description" => ""}
+    @labels %{
+      (@api <> "/labels") => {200, [@tax, @odd]},
+      "/api/v1/orgs/acme/labels" => {200, [@shared]},
+      (@api <> "/issues/7/labels") => {200, []}
+    }
+
+    defp set(labels, applied),
+      do: PullRequests.set_labels(Map.merge(@ref, %{"labels" => labels, "applied" => applied}))
+
+    test "are the repository's and the organization's, after an applied one neither has" do
+      serve(%{}, %{"labels" => [@old, @tax]}, @labels)
+      assert {:ok, list} = PullRequests.label_candidates(@ref)
+
+      assert for(l <- list["candidates"], do: {l["name"], l["isApplied"]}) ==
+               [{"legacy", true}, {"tax", true}, {"../a%2F", false}, {"org-wide", false}]
+
+      refute list["truncated"]
+    end
+
+    test "are still listed for an owner that is a person, who has no organization" do
+      serve(%{}, %{}, Map.delete(@labels, "/api/v1/orgs/acme/labels"))
+      assert {:ok, list} = PullRequests.label_candidates(@ref)
+      assert for(l <- list["candidates"], do: l["name"]) == ["tax", "../a%2F"]
+    end
+
+    test "are added to those there, by id" do
+      log = serve(%{}, %{"labels" => [@old]}, @labels)
+      assert {:ok, nil} = set(["../a%2F", "org-wide"], true)
+      assert changes(log) == [{"POST", "#{@api}/issues/7/labels"}]
+      assert [body] = for(%{"method" => "POST", "body" => b} <- FakeHttp.requests(log), do: b)
+      assert JSON.decode!(body) == %{"labels" => [2, 9]}
+    end
+
+    test "change nothing when one of them does not exist" do
+      log = serve(%{}, %{}, @labels)
+      assert refused(set(["tax", "nope"], true)) =~ "could not be found"
+      assert changes(log) == []
+    end
+
+    test "come off by id, one already gone being nothing to do" do
+      log =
+        serve(
+          %{},
+          %{"labels" => [@tax, @odd, @old]},
+          Map.merge(@labels, %{
+            # Somebody took it off since the read.
+            (@api <> "/issues/7/labels/1") => {404, %{"message" => "gone"}},
+            (@api <> "/issues/7/labels/2") => {200, %{}}
+          })
+        )
+
+      assert {:ok, nil} = set(["tax", "../a%2F", "never-there"], false)
+
+      assert changes(log) ==
+               for(id <- [1, 2], do: {"DELETE", "#{@api}/issues/7/labels/#{id}"})
+    end
+
+    test "are refused to an account that cannot push" do
+      log = serve(reader(), %{"labels" => [@tax]}, @labels)
+      assert refused(PullRequests.label_candidates(@ref)) =~ "change its labels"
+      assert refused(set(["tax"], true)) =~ "change its labels"
+      assert refused(set(["tax"], false)) =~ "change its labels"
+      assert changes(log) == []
+    end
   end
 end

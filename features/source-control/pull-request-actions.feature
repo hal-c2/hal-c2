@@ -301,7 +301,7 @@ Feature: Acting on a pull request
 
   # GitHub reports no repository role to a GitHub App, so the MC offers the
   # write actions and lets GitHub refuse the ones the app was not given.
-  @backlog @mc
+  @mc
   Scenario: A GitHub App installation token is offered the write actions
     Given the MC's GitHub credential is a GitHub App installation token
     When the user looks at the actions of pull request 42
@@ -367,7 +367,7 @@ Feature: Acting on a pull request
 
   # Upstream #22489: the reviewer menu filtered only its first page of 100 people, so others on a
   # larger repository could not be asked.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: The reviewer menu on <host> finds people past its first page
     Given a pull request on <host> whose repository has 300 people who may be asked to review
     And "zed" is not among the first 100 the menu loaded
@@ -379,6 +379,10 @@ Feature: Acting on a pull request
     Examples:
       | host   |
       | GitHub |
+
+    @backlog
+    Examples:
+      | host   |
       | GitLab |
 
   # Upstream #22489: hosts that cannot search keep narrowing the loaded page.
@@ -527,7 +531,7 @@ Feature: Acting on a pull request
 
   # Upstream #23580: Forgejo and Gitea answer the assignee list in one piece, and reading it as
   # pages repeated every assignee hundreds of times.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: The <host> reviewer menu lists each assignee once
     Given a pull request on <host> whose repository has the assignees "hubot", "mona" and "octo"
     When the user opens the reviewer menu
@@ -1342,7 +1346,7 @@ Feature: Acting on a pull request
     Then the user is told "You need write access on this repository to merge."
     And pull request 42 is not merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: An action a host does not have is refused
     Given an open change request on <host>
     When a client asks for the action "<action>" on it
@@ -1456,7 +1460,7 @@ Feature: Acting on a pull request
     When the user looks at the actions of a Bitbucket pull request
     Then the lookup is reported as failed
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Hosts without labels refuse to change them
     Given an open change request on <host>
     When the user adds the label "tax"
@@ -1487,20 +1491,20 @@ Feature: Acting on a pull request
     Then the user is told "This host cannot say who may review a change request."
     But asking "alice@acme.test" for a review is accepted
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Taking back one review request leaves the other reviewers
     Given "hubot" and "octocat" have been asked to review a change request
     When the user takes back the request to "hubot"
     Then "octocat" is still a requested reviewer
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Approving the workflows of a pull request from the same repository does nothing
     Given pull request 42 comes from a branch in "acme/shop" itself
     When the user approves its workflows
     Then no workflow is approved
     And the user is not shown an error
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Workflows are not approved when the fork's head cannot be told apart
     Given pull request 42 comes from a fork and its workflows wait for approval
     And <situation>
@@ -1515,7 +1519,7 @@ Feature: Acting on a pull request
       | GitHub lists more than 1000 workflow runs awaiting approval         | GitHub returned more than 1000 workflow runs awaiting approval.          |
       | GitHub does not report the fork's head revision                     | GitHub did not report a complete head revision for #42.                  |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Workflows are approved only for the revision the user saw
     Given pull request 42 comes from a fork and 2 of its workflows wait for approval
     And the fork owner pushes a new revision after the first workflow was approved
@@ -1524,7 +1528,7 @@ Feature: Acting on a pull request
     And the user is told "The head revision of #42 changed before its workflows could be approved."
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts (decodeReviewerCandidatesJson)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: People and teams already asked lead the reviewer suggestions
     Given "hubot" and the team "acme/core" have been asked to review pull request 42
     And "hubot" could not be asked again because they no longer have access to "acme/shop"
@@ -1533,7 +1537,7 @@ Feature: Acting on a pull request
     And the other people who may be asked follow them
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts (decodeReviewerCandidatesJson, teams asked only where already requested)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A team is listed among the suggestions only once it has been asked
     Given the organization has the team "acme/design", which has not been asked to review pull request 42
     When the user opens the reviewer suggestions of pull request 42
@@ -1541,7 +1545,7 @@ Feature: Acting on a pull request
     But a team already asked is listed, so that its request can be taken back
 
   # Legacy: apps/server/src/pullRequest/BitbucketPullRequestApi.ts, GitLabPullRequestCli.ts, ForgejoPullRequestProvider.ts (listReviewerCandidates)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Each host suggests the people it lets be asked, and never the author
     Given an open change request on <host> opened by "octocat"
     When the user opens its reviewer suggestions
@@ -1550,14 +1554,18 @@ Feature: Acting on a pull request
     And those already asked are marked as requested
 
     Examples:
-      | host      | who                                                  |
-      | GitHub    | the people who may be assigned in the repository     |
-      | GitLab    | the people with access to the project                |
-      | Forgejo   | the people the repository may assign issues to       |
-      | Bitbucket | the members of the workspace the repository is in    |
+      | host    | who                                              |
+      | GitHub  | the people who may be assigned in the repository |
+      | Forgejo | the people the repository may assign issues to   |
+
+    @backlog
+    Examples:
+      | host      | who                                               |
+      | GitLab    | the people with access to the project             |
+      | Bitbucket | the members of the workspace the repository is in |
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts, GitLabPullRequestCli.ts, ForgejoPullRequestProvider.ts, BitbucketPullRequestApi.ts (candidate truncation)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A very long list of people to ask is cut short and says so
     Given a change request on <host> in a project with more people to ask than one read holds
     When the user opens its reviewer suggestions
@@ -1565,14 +1573,18 @@ Feature: Acting on a pull request
     And the suggestions say they were cut short
 
     Examples:
+      | host   |
+      | GitHub |
+
+    @backlog
+    Examples:
       | host      |
-      | GitHub    |
       | GitLab    |
       | Forgejo   |
       | Bitbucket |
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (setReviewerRequest)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Asking someone already listed as a reviewer asks them again and leaves the others
     Given "hubot" and "octocat" are listed as reviewers of a change request
     And "hubot" has already reviewed it
@@ -1581,7 +1593,7 @@ Feature: Acting on a pull request
     And "octocat" is still a requested reviewer
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts (decodeLabelCandidatesJson)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Labels on a pull request that the repository no longer defines still lead the label suggestions
     Given pull request 42 carries the label "legacy", which "acme/shop" no longer defines
     When the user opens the label suggestions of pull request 42
@@ -1589,7 +1601,7 @@ Feature: Acting on a pull request
     And the labels the repository defines follow
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts, ForgejoPullRequestProvider.ts (label candidate truncation)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A very long list of labels is cut short and says so
     Given a change request on <host> in a repository with more labels than one read holds
     When the user opens its label suggestions
@@ -1602,7 +1614,7 @@ Feature: Acting on a pull request
       | Forgejo |
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (setLabels)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Naming a label the repository does not have changes nothing
     Given an open pull request on Forgejo
     When the user adds the labels "tax" and "no-such-label"
@@ -1610,7 +1622,7 @@ Feature: Acting on a pull request
     And pull request 42 gets neither label
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts (toCanWrite: an unknown permission is not write access)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A repository permission the host does not report is not taken as write access
     Given GitHub does not report the user's permission on "acme/shop" at all
     When the user looks at the actions of pull request 42
@@ -1618,7 +1630,7 @@ Feature: Acting on a pull request
     But the permissions GitHub does report one by one are taken as they are
 
   # Legacy: apps/server/src/pullRequest/gitHubPullRequestJson.ts (toCanTriage)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Triage access is enough to change labels but not to merge or ask for reviews
     Given the user has triage access to "acme/shop"
     When the user looks at the actions of pull request 42

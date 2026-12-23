@@ -93,6 +93,71 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
     )
   end
 
+  # --- people and labels ------------------------------------------------------------------
+
+  step ~r/^an open change request on (?<host>Forgejo) opened by "(?<author>[^"]+)"$/,
+       %{args: [_host, author]} = context do
+    context
+    |> forgejo(
+      pull: %{"user" => user(author), "requested_reviewers" => [user("hubot")]},
+      assignees: [author, "hubot", "mona"]
+    )
+    |> Map.merge(%{people: ["hubot", "mona"], asked: ["hubot"]})
+  end
+
+  step ~r/^a pull request on (?<host>Forgejo|Gitea) whose repository has the assignees "hubot", "mona" and "octo"$/,
+       %{args: [host]} = context do
+    forgejo(context,
+      host: if(host == "Gitea", do: "gitea.com", else: "codeberg.org"),
+      pull: %{"user" => user("octo")},
+      assignees: ["hubot", "mona", "octo"]
+    )
+  end
+
+  step "{string}, {string} and {string} are each listed once, apart from the pull request's author",
+       %{args: logins} = context do
+    author = Agent.get(context.forgejo_state, & &1.pull["user"]["login"])
+    assert author in logins
+    assert Enum.sort(for c <- context.suggested, do: c["login"]) == Enum.sort(logins -- [author])
+    :ok
+  end
+
+  step "the list is read with one request", context do
+    assert [_] = requests(context, "GET", "#{@api}/assignees")
+    :ok
+  end
+
+  step ~r/^a change request on (?<host>Forgejo) in a repository with more labels than one read holds$/,
+       context do
+    labels = for n <- 1..600, do: "label-#{n}"
+    context |> forgejo(labels: labels) |> Map.put(:labels_read, Enum.take(labels, 500))
+  end
+
+  step "an open pull request on Forgejo", context do
+    forgejo(context, number: 42, labels: ["bug", "tax"])
+  end
+
+  step "the user adds the labels {string} and {string}", %{args: labels} = context do
+    {reply, context} =
+      World.call(
+        context,
+        "pullRequests.setLabels",
+        Map.merge(Shared.pr_ref(context), %{"labels" => labels, "applied" => true})
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "pull request {int} gets neither label", %{args: [number]} = context do
+    assert number == context.pr_number
+    assert Agent.get(context.forgejo_state, & &1.pull["labels"]) == []
+
+    assert for(%{"method" => m} = r when m != "GET" <- FakeHttp.requests(context.forgejo), do: r) ==
+             []
+
+    :ok
+  end
+
   # --- looking and acting ---------------------------------------------------------------
 
   step "a reader without write access looks at its actions", context do
@@ -233,11 +298,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
 
   # Makes the project and the fake server, `opts` reshaping the repository (`:repo`) and
   # the pull request (`:pull`), or making the repository unreadable or its branch
-  # undeletable.
+  # undeletable; `:number` and `:host` place it elsewhere, `:assignees` (logins) and
+  # `:labels` (names) are the repository's.
   defp forgejo(context, opts \\ []) do
     context = World.create_project(context, @repository)
     root = World.project(context, @repository).root
-    World.git!(root, ["remote", "add", "origin", "https://codeberg.org/#{@repository}.git"])
+    host = opts[:host] || "codeberg.org"
+    number = opts[:number] || @number
+    World.git!(root, ["remote", "add", "origin", "https://#{host}/#{@repository}.git"])
 
     state =
       ExUnit.Callbacks.start_supervised!(
@@ -252,7 +320,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
                  },
                  opts[:repo] || %{}
                ),
-             pull: Map.merge(pull(), opts[:pull] || %{}),
+             pull: Map.merge(pull(number), opts[:pull] || %{}),
+             assignees: Enum.map(opts[:assignees] || [], &user/1),
+             labels:
+               for(
+                 {name, id} <- Enum.with_index(opts[:labels] || [], 1),
+                 do: %{"id" => id, "name" => name, "color" => "0e8a16", "description" => ""}
+               ),
              repo_unreadable: opts[:repo_unreadable] == true,
              branch_undeletable: opts[:branch_undeletable] == true,
              branch: :kept,
@@ -263,21 +337,23 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
       )
 
     context
-    |> Shared.forgejo_api(routes(state))
-    |> Map.merge(%{forgejo_state: state, pr_repository: @repository, pr_number: @number})
+    |> Shared.forgejo_api(routes(state, number), host)
+    |> Map.merge(%{forgejo_state: state, pr_repository: @repository, pr_number: number})
   end
 
-  defp pull do
+  defp pull(number) do
     %{
-      "number" => @number,
+      "number" => number,
       "title" => "Forge work",
       "body" => "",
-      "html_url" => "https://codeberg.org/#{@repository}/pulls/#{@number}",
+      "html_url" => "https://codeberg.org/#{@repository}/pulls/#{number}",
       "state" => "open",
       "merged" => false,
       "mergeable" => true,
       "is_locked" => false,
       "user" => user("hubot"),
+      "labels" => [],
+      "requested_reviewers" => [],
       "created_at" => "2026-12-01T10:00:00Z",
       "updated_at" => "2026-12-02T10:00:00Z",
       "merge_base" => @base,
@@ -292,7 +368,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
 
   defp user(login), do: %{"login" => login, "full_name" => "", "avatar_url" => ""}
 
-  defp routes(state) do
+  defp routes(state, number) do
     %{
       "/api/v1/user" => {200, user("octocat")},
       @api => fn _conn ->
@@ -301,7 +377,23 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
           %{repo: repo} -> {200, repo}
         end
       end,
-      "#{@api}/pulls/#{@number}" => fn conn ->
+      # The assignees come whole whatever page is asked for; labels come a page at a time.
+      "#{@api}/assignees" => fn _conn -> {200, Agent.get(state, & &1.assignees)} end,
+      "#{@api}/labels" => fn conn ->
+        %{"page" => page, "limit" => limit} = Plug.Conn.fetch_query_params(conn).query_params
+        {page, limit} = {String.to_integer(page), String.to_integer(limit)}
+        {200, state |> Agent.get(& &1.labels) |> Enum.slice((page - 1) * limit, limit)}
+      end,
+      "#{@api}/issues/#{number}/labels" => fn conn ->
+        ids = JSON.decode!(conn.assigns.fake_http_body)["labels"]
+
+        Agent.update(state, fn s ->
+          put_in(s, [:pull, "labels"], Enum.filter(s.labels, &(&1["id"] in ids)))
+        end)
+
+        {200, []}
+      end,
+      "#{@api}/pulls/#{number}" => fn conn ->
         if conn.method == "PATCH" do
           wanted = JSON.decode!(conn.assigns.fake_http_body)["state"]
           Agent.update(state, &put_in(&1, [:pull, "state"], wanted))
@@ -309,10 +401,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
 
         {200, Agent.get(state, & &1.pull)}
       end,
-      "#{@api}/pulls/#{@number}/merge" => fn conn -> merged(state, conn) end,
-      "#{@api}/pulls/#{@number}/update" => {200, %{}},
-      "#{@api}/issues/#{@number}/comments" => {201, %{"id" => 1, "body" => "Noted"}},
-      "#{@api}/pulls/#{@number}/requested_reviewers" => {201, []}
+      "#{@api}/pulls/#{number}/merge" => fn conn -> merged(state, conn) end,
+      "#{@api}/pulls/#{number}/update" => {200, %{}},
+      "#{@api}/issues/#{number}/comments" => {201, %{"id" => 1, "body" => "Noted"}},
+      "#{@api}/pulls/#{number}/requested_reviewers" => {201, []}
     }
   end
 
@@ -373,8 +465,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
 
   defp offered!(context), do: context[:offered] || offered(Shared.pr_detail!(context))
 
-  # What the page offers: what the host can do and the account may. Forgejo changes no
-  # labels here yet (`capabilities.labels`), so whether the account may is what is shown.
+  # What the page offers: what the host can do and the account may.
   defp offered(%{"capabilities" => caps, "viewerPermissions" => may} = detail) do
     allowed = detail["mergeCapabilities"] || %{}
 
@@ -383,7 +474,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsForgejo do
       comment: caps["comment"] and may["comment"],
       verdicts: Enum.filter(caps["review"]["verdicts"], &(&1 in may["verdicts"])),
       request_reviewers: caps["reviewers"]["request"] and may["requestReviewers"],
-      labels: may["labels"] == true,
+      labels: caps["labels"] and may["labels"],
       merge_methods: Enum.filter(caps["mergeMethods"], &(allowed[&1] == true)),
       update_methods: Enum.filter(caps["updateMethods"] || [], &(&1 in may["updateMethods"])),
       behind: detail["baseComparison"] == "behind"

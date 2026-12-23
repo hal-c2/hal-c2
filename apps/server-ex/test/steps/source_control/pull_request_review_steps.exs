@@ -2984,7 +2984,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   @hosts %{
     "Azure DevOps" => {"azure-devops", "https://dev.azure.com/acme/infra/_git/infra"},
     "Bitbucket" => {"bitbucket", "git@bitbucket.org:acme/infra.git"},
-    "Forgejo" => {"forgejo", "https://codeberg.org/acme/infra.git"}
+    "Forgejo" => {"forgejo", "https://codeberg.org/acme/infra.git"},
+    "GitLab" => {"gitlab", "git@gitlab.com:acme/infra.git"}
   }
 
   # A project whose checkout's remote is on the named host, and a reference to
@@ -3019,6 +3020,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step ~r/^an open change request on (?<host>Azure DevOps)$/, %{args: [host]} = context do
     open_on_host(context, host)
+  end
+
+  step "a client asks for the action {string} on it", %{args: [action]} = context do
+    context = host_call(context, "pullRequests.runAction", %{"action" => action})
+    assert {:error, _, _} = context.reply
+    context
+  end
+
+  step "the user adds the label {string}", %{args: [label]} = context do
+    host_call(context, "pullRequests.setLabels", %{"labels" => [label], "applied" => true})
   end
 
   step "the user tries to post a comment", context do

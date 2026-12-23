@@ -585,8 +585,8 @@ defmodule HalC2.PullRequests.Forgejo do
         "resolve" => false,
         "verdicts" => @verdicts
       },
-      "reviewers" => %{"request" => true, "listCandidates" => false},
-      "labels" => false
+      "reviewers" => %{"request" => true, "listCandidates" => true},
+      "labels" => true
     }
 
   @doc """
@@ -837,6 +837,127 @@ defmodule HalC2.PullRequests.Forgejo do
              body: %{"reviewers" => ids.("user"), "team_reviewers" => ids.("team")}
            ),
          do: :ok
+  end
+
+  @doc """
+  Who a review may be asked of, as `GitHub.reviewer_candidates/2` answers it: whoever is
+  already asked first, then those the repository may assign issues to, never the author.
+  Forgejo gives its assignees in one answer, neither paged nor searched, so nobody is
+  cut off, and a `query` narrows them here.
+  """
+  def reviewer_candidates(ctx, query \\ nil) do
+    needle = down(trimmed(query) || "")
+
+    with {:ok, pull} <- pull(ctx),
+         {:ok, users} <- list(ctx.cwd, target(ctx), "#{base(ctx)}/assignees") do
+      author = login(pull["user"])
+
+      asked =
+        for(u <- pull["requested_reviewers"] || [], a = actor(u), do: candidate(a, "user", true)) ++
+          for t <- pull["requested_reviewers_teams"] || [], name = trimmed(t["name"]) do
+            candidate(%{"login" => name, "name" => nil, "avatarUrl" => nil}, "team", true)
+          end
+
+      people = for u <- users, a = actor(u), do: candidate(a, "user", false)
+
+      candidates =
+        (asked ++ people)
+        |> Enum.uniq_by(&{&1["kind"], &1["id"]})
+        |> Enum.reject(&(&1["kind"] == "user" and &1["id"] == author))
+        |> Enum.filter(&String.contains?(down("#{&1["login"]} #{&1["name"]}"), needle))
+
+      {:ok, %{"candidates" => candidates, "truncated" => false}}
+    end
+  end
+
+  defp candidate(actor, kind, requested?),
+    do: Map.merge(actor, %{"id" => actor["login"], "kind" => kind, "isRequested" => requested?})
+
+  @doc """
+  The labels the pull request may carry, its repository's and its organization's, with
+  the applied ones marked; an applied one neither list holds leads.
+  """
+  def label_candidates(ctx) do
+    with {:ok, pull} <- pull(ctx),
+         {:ok, defined, truncated?} <- defined_labels(ctx) do
+      worn = pull["labels"] || []
+      applied = MapSet.new(worn, & &1["id"])
+      known = MapSet.new(defined, & &1["id"])
+
+      {:ok,
+       %{
+         "candidates" =>
+           for l <- Enum.reject(worn, &(&1["id"] in known)) ++ defined,
+               name = trimmed(l["name"]) do
+             %{
+               "name" => name,
+               "color" => trimmed(l["color"]),
+               "description" => trimmed(l["description"]),
+               "isApplied" => l["id"] in applied
+             }
+           end,
+         "truncated" => truncated?
+       }}
+    end
+  end
+
+  @doc """
+  Puts `labels` on the pull request, or takes them off, leaving every other label as it
+  is. Labels go to Forgejo by id, and one the repository does not have changes nothing.
+  One already taken off is nothing to do.
+  """
+  def set_labels(ctx, labels, true) do
+    with {:ok, defined, _} <- defined_labels(ctx) do
+      ids = for name <- labels, do: Enum.find_value(defined, &(&1["name"] == name && &1["id"]))
+
+      if nil in ids do
+        {:error, {:failed, "One or more requested labels could not be found."}}
+      else
+        with {:ok, _, _} <-
+               Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/issues/#{ctx.number}/labels",
+                 method: "POST",
+                 body: %{"labels" => ids}
+               ),
+             do: :ok
+      end
+    end
+  end
+
+  def set_labels(ctx, labels, false) do
+    with {:ok, pull} <- pull(ctx) do
+      ids = for l <- pull["labels"] || [], l["name"] in labels, do: l["id"]
+
+      Enum.reduce_while(ids, :ok, fn id, :ok ->
+        path = "#{base(ctx)}/issues/#{ctx.number}/labels/#{id}"
+
+        case Forgejo.api(ctx.cwd, target(ctx), path, method: "DELETE") do
+          {:ok, _, _} -> {:cont, :ok}
+          {:error, {:not_found, _}} -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  # `{:ok, labels, cut_short?}`. An owner that is no organization has none of its own.
+  defp defined_labels(ctx) do
+    owner = ctx.repository |> String.split("/") |> hd() |> URI.encode(&URI.char_unreserved?/1)
+
+    with {:ok, own, cut?} <- labels(ctx, "#{base(ctx)}/labels") do
+      case labels(ctx, "orgs/#{owner}/labels") do
+        {:ok, shared, shared_cut?} -> {:ok, own ++ shared, cut? or shared_cut?}
+        {:error, {reason, _}} when reason in [:not_found, :forbidden] -> {:ok, own, cut?}
+        error -> error
+      end
+    end
+  end
+
+  defp labels(ctx, path) do
+    case read_pages(ctx.cwd, target(ctx), path) do
+      {:ok, rows} -> {:ok, rows, false}
+      {:cut, rows} -> {:ok, rows, true}
+      error -> error
+    end
   end
 
   @doc """
@@ -1333,7 +1454,15 @@ defmodule HalC2.PullRequests.Forgejo do
   # be below the `limit` asked for. A short page is read as the last only once that
   # size is known. A total that changes between pages means the list changed while it
   # was read, and a row may have moved to a page already read: that read is an error.
-  defp pages(cwd, target, path, page \\ 1, acc \\ [], size \\ nil, first \\ nil) do
+  defp pages(cwd, target, path) do
+    case read_pages(cwd, target, path) do
+      {:cut, _} -> {:error, {:failed, "Too many pages to read from Forgejo."}}
+      read -> read
+    end
+  end
+
+  # As `pages/3`, but `{:cut, rows}` with those read when more are known to follow.
+  defp read_pages(cwd, target, path, page \\ 1, acc \\ [], size \\ nil, first \\ nil) do
     separator = if String.contains?(path, "?"), do: "&", else: "?"
 
     with {:ok, rows, meta} <-
@@ -1364,8 +1493,8 @@ defmodule HalC2.PullRequests.Forgejo do
         total != first -> {:error, {:failed, "Forgejo's list changed while it was read."}}
         more? == :unknown -> {:error, {:failed, "Forgejo's list could not be read to its end."}}
         not more? -> {:ok, acc}
-        page >= @max_pages -> {:error, {:failed, "Too many pages to read from Forgejo."}}
-        true -> pages(cwd, target, path, page + 1, acc, size, first)
+        page >= @max_pages -> {:cut, acc}
+        true -> read_pages(cwd, target, path, page + 1, acc, size, first)
       end
     end
   end
