@@ -591,8 +591,8 @@ defmodule HalC2.Steps.Platform.StorageMigration do
     assert context.service_output == "Background service removed."
     refute File.exists?(context.old_unit)
 
-    assert Storage.service(context, "status").service_output ==
-             "Background service: not installed"
+    assert Storage.service(context, "status").service_output =~
+             ~r/\ABackground service: not installed\n/
 
     context
   end

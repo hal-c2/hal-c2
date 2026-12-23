@@ -258,6 +258,13 @@ defmodule HalC2.Test.FakeOpenShell do
   def busy(%{store: store}, count),
     do: Agent.update(store, &Map.put(&1, :busy, count))
 
+  @doc """
+  Makes the next `count` DeleteSandbox calls answer FAILED_PRECONDITION and delete
+  nothing, as a driver still at work on the sandbox (#3618).
+  """
+  def refuse_delete(%{store: store}, count),
+    do: Agent.update(store, &Map.put(&1, :refuse_delete, count))
+
   @doc "The providers in the fake's store, by name: `%{type, credentials, labels}`."
   def providers(%{store: store}), do: Agent.get(store, & &1.providers)
 
@@ -782,6 +789,20 @@ defmodule HalC2.Test.FakeOpenShell do
     end
 
     defp unary(conn, "DeleteSandbox", body, config) do
+      refused =
+        Agent.get_and_update(config.store, fn store ->
+          left = Map.get(store, :refuse_delete, 0)
+          {left > 0, Map.put(store, :refuse_delete, max(left - 1, 0))}
+        end)
+
+      if refused,
+        do: error(conn, 9, "previous driver operation is still pending"),
+        else: delete_sandbox(conn, body, config)
+    end
+
+    defp unary(conn, _method, _body, _config), do: error(conn, 12, "unimplemented")
+
+    defp delete_sandbox(conn, body, config) do
       request = Pb.DeleteSandboxRequest.decode(body)
       mode = Map.get(config, :delete, :completed)
       if mode != :completed, do: notify(config, "DeleteSandbox", request)
@@ -826,8 +847,6 @@ defmodule HalC2.Test.FakeOpenShell do
           })
       end
     end
-
-    defp unary(conn, _method, _body, _config), do: error(conn, 12, "unimplemented")
 
     defp mounts(%{spec: %{template: %{driver_config: %Google.Protobuf.Struct{} = config}}}) do
       config |> Google.Protobuf.to_map() |> Map.values() |> Enum.flat_map(&(&1["mounts"] || []))

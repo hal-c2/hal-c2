@@ -727,6 +727,17 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert :ok = Review.close("Another-Thread", "stopped")
   end
 
+  # #3618: the driver may still be at work on the sandbox its review is done with.
+  test "a deletion the gateway refuses at first is asked for again", %{gateway: g, repo: repo} do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    FakeOpenShell.refuse_delete(g, 3)
+    :ok = Review.close(@thread, "stopped")
+
+    assert_receive {:openshell_request, "DeleteSandbox", %{name: ^name}}, 5_000
+    assert FakeOpenShell.sandboxes(g) == %{}
+  end
+
   test "a lease is reaped once it has ended, with or without the MC", %{gateway: g} do
     now = System.os_time(:second)
     FakeOpenShell.put_sandbox(g, "review-old", owned(Review.labels("old", now - 1)))
