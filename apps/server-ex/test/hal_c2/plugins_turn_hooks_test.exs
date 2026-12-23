@@ -12,7 +12,7 @@ defmodule HalC2.PluginsTurnHooksTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.TurnWatch
+  alias HalC2.Orchestration.{TurnWatch, TurnWriter}
   alias HalC2.Plugins.{Feed, Host}
 
   @moduletag :tmp_dir
@@ -930,6 +930,104 @@ defmodule HalC2.PluginsTurnHooksTest do
     :ok = HalC2.Claude.ThreadRuntime.interrupt(thread_id, running["id"])
     await_statuses(thread_id, ["interrupted"])
     refute Host.run_active?("reader", thread_id, running["id"])
+  end
+
+  describe "how the latest run of a plugin's own thread went" do
+    setup %{thread_id: thread_id} do
+      grant(%{"owner" => ["threads:organize"], "other" => ["threads:organize"], "bare" => []})
+
+      # As `Host.launch_thread/4` marks a thread its plugin started.
+      {:ok, _} =
+        HalC2.Streams.transact(thread_id, :thread, fn state ->
+          mark = &Map.put(&1, "plugin", %{"id" => "owner"})
+          {[Orchestration.upsert(state, "thread", thread_id, mark)], {:ok, :marked}}
+        end)
+
+      :ok
+    end
+
+    test "is running until it ends, and told to its own plugin alone", %{thread_id: thread_id} do
+      assert Host.thread_run("owner", thread_id) == nil
+
+      {:ok, _} = send_message(thread_id, "m1", "wait m1")
+      [run] = await_statuses(thread_id, ["running"])
+      assert Host.thread_run("owner", thread_id) == :running
+      assert Host.thread_running?("owner", thread_id)
+      assert Host.thread_run("other", thread_id) == nil
+      assert Host.thread_run("bare", thread_id) == nil
+
+      :ok = HalC2.Claude.ThreadRuntime.interrupt(thread_id, run["id"])
+      [%{"completedAt" => at}] = await_statuses(thread_id, ["interrupted"])
+
+      assert {:ended, %{"status" => "interrupted", "endedAt" => ^at} = ended} =
+               Host.thread_run("owner", thread_id)
+
+      refute is_map_key(ended, "cutOffBy")
+      refute Host.thread_running?("owner", thread_id)
+      assert Host.thread_run("other", thread_id) == nil
+
+      # The latest run's end, not an earlier one's.
+      {:ok, _} = send_message(thread_id, "m2", "hello")
+      await_statuses(thread_id, ["interrupted", "completed"])
+      assert {:ended, %{"status" => "completed"} = ended} = Host.thread_run("owner", thread_id)
+      assert ended["error"] == nil
+    end
+
+    test "has the failure's class, words and reset", %{thread_id: thread_id} do
+      {:ok, _} = send_message(thread_id, "m1", "wait m1")
+      [run] = await_statuses(thread_id, ["running"])
+      reset = "2126-01-01T00:00:00.000Z"
+
+      :ok =
+        TurnWriter.abandon(thread_id, run["id"], "failed", %{
+          "class" => "usage_limit",
+          "message" => "Subscription quota exhausted.",
+          "resetAt" => reset
+        })
+
+      assert {:ended,
+              %{
+                "status" => "failed",
+                "errorClass" => "usage_limit",
+                "error" => "Subscription quota exhausted.",
+                "resetAt" => ^reset
+              }} = Host.thread_run("owner", thread_id)
+    end
+
+    test "has the words of a failure that has no more", %{thread_id: thread_id} do
+      {:ok, _} = send_message(thread_id, "m1", "wait m1")
+      [run] = await_statuses(thread_id, ["running"])
+      :ok = TurnWriter.abandon(thread_id, run["id"], "failed", "Your account is suspended.")
+
+      assert {:ended, %{"status" => "failed", "error" => "Your account is suspended."}} =
+               Host.thread_run("owner", thread_id)
+    end
+
+    test "has the failure of a run its provider never started", %{thread_id: thread_id} do
+      {:ok, _} = send_message(thread_id, "m1", "wait m1")
+      [run] = await_statuses(thread_id, ["running"])
+
+      {:ok, _} =
+        HalC2.Streams.transact(thread_id, :thread, fn state ->
+          unstarted = &Map.merge(&1, %{"status" => "starting", "startedAt" => nil})
+          {[Orchestration.upsert(state, "run", run["id"], unstarted)], {:ok, :unstarted}}
+        end)
+
+      assert Host.thread_run("owner", thread_id) == :running
+      :ok = TurnWriter.abandon(thread_id, run["id"], "failed", "Not signed in.")
+      assert %{"startedAt" => nil} = state(thread_id) |> StreamState.fetch("run", run["id"])
+
+      assert {:ended, %{"status" => "failed", "error" => "Not signed in."}} =
+               Host.thread_run("owner", thread_id)
+    end
+
+    test "says when the MC cut it off", %{thread_id: thread_id} do
+      {:ok, _} = send_message(thread_id, "m1", "wait m1")
+      await_statuses(thread_id, ["running"])
+      Orchestration.Recovery.settle(thread_id)
+
+      assert {:ended, %{"cutOffBy" => "restart"}} = Host.thread_run("owner", thread_id)
+    end
   end
 
   test "a plugin reads the turns a thread ran, oldest first, each with its calls",

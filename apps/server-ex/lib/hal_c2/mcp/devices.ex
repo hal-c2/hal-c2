@@ -8,10 +8,16 @@ defmodule HalC2.Mcp.Devices do
   comes back as image content (`{:ok, structured, content}`). Agents get the tools
   only where the user allowed it: `enableAgentDeviceAccess`, or the thread's
   project override of it.
+
+  A `hostId` argument is a host's id, or its label as the user calls it; every tool
+  takes it the same way (`with_host/2`).
   """
 
   @tools ~w(device_list device_open device_screenshot device_close)
   @local "local"
+  # How much of the hosts and their labels an error repeats to an agent.
+  @named_hosts 10
+  @named_length 64
 
   def names, do: @tools
 
@@ -28,7 +34,8 @@ defmodule HalC2.Mcp.Devices do
   end
 
   defp run("device_list", args, caller) do
-    with {:ok, state} <- listed() do
+    with {:ok, state} <- listed(),
+         {:ok, args} <- with_host(args, state) do
       host = args["hostId"]
       mine = &(host == nil or &1 == host)
 
@@ -50,8 +57,9 @@ defmodule HalC2.Mcp.Devices do
   # Agent access is checked before anything boots or a session is recorded.
   defp run("device_open", args, caller) do
     with {:ok, state} <- listed(),
+         {:ok, args} <- with_host(args, state),
          {:ok, target} <- pick(state["devices"], args),
-         {:ok, agent_args, command} <-
+         {:ok, _args, _command} <-
            HalC2.Devices.agent_target(caller.thread_id, target["hostId"], target["id"]),
          {:ok, session} <-
            HalC2.Devices.open(%{
@@ -59,7 +67,11 @@ defmodule HalC2.Mcp.Devices do
              "hostId" => target["hostId"],
              "deviceId" => target["id"],
              "platform" => target["platform"]
-           }) do
+           }),
+         # An Android virtual device changes id as it boots, and the agent's session goes
+         # by the id the device is listed under in the thread.
+         {:ok, agent_args, command} <-
+           HalC2.Devices.agent_target(caller.thread_id, session["hostId"], session["deviceId"]) do
       device =
         Enum.find(HalC2.Devices.state()["devices"], &(&1["id"] == session["deviceId"])) || target
 
@@ -75,42 +87,94 @@ defmodule HalC2.Mcp.Devices do
   end
 
   defp run("device_screenshot", args, caller) do
-    target =
-      if args["deviceId"] do
-        %{"hostId" => args["hostId"] || @local, "deviceId" => args["deviceId"]}
-      else
-        HalC2.Devices.state()["sessions"]
-        |> Enum.filter(
-          &(&1["threadId"] == caller.thread_id and args["hostId"] in [nil, &1["hostId"]])
-        )
-        |> List.last()
-      end
+    state = HalC2.Devices.state()
 
-    if target do
-      with {:ok, device, png} <- HalC2.Devices.screenshot(target) do
-        {width, height} = png_size(png)
-        metadata = %{"mimeType" => "image/png", "width" => width, "height" => height}
-        structured = %{"device" => device, "screenshot" => metadata}
+    with {:ok, args} <- with_host(args, state),
+         {:ok, target} <- screenshot_target(args, state["sessions"], caller.thread_id),
+         {:ok, device, png} <- screenshot(target) do
+      {width, height} = png_size(png)
+      metadata = %{"mimeType" => "image/png", "width" => width, "height" => height}
+      structured = %{"device" => device, "screenshot" => metadata}
 
-        {:ok, structured,
-         [
-           %{"type" => "text", "text" => JSON.encode!(structured)},
-           %{"type" => "image", "data" => Base.encode64(png), "mimeType" => "image/png"}
-         ]}
-      end
-    else
-      unavailable("No device is open in this thread. Call device_open first.")
+      {:ok, structured,
+       [
+         %{"type" => "text", "text" => JSON.encode!(structured)},
+         %{"type" => "image", "data" => Base.encode64(png), "mimeType" => "image/png"}
+       ]}
     end
   end
 
   defp run("device_close", args, caller) do
-    input =
-      args
-      |> Map.take(~w(hostId deviceId shutdown))
-      |> Map.put("threadId", caller.thread_id)
-
-    with {:ok, _} <- HalC2.Devices.close(input), do: {:ok, %{}}
+    with {:ok, args} <- with_host(args, HalC2.Devices.state()),
+         {:ok, _} <-
+           args
+           |> Map.take(~w(hostId deviceId shutdown))
+           |> Map.put("threadId", caller.thread_id)
+           |> HalC2.Devices.close(),
+         do: {:ok, %{}}
   end
+
+  # The device named, or the one the thread opened last.
+  defp screenshot_target(%{"deviceId" => id} = args, _sessions, _thread) when is_binary(id),
+    do: {:ok, %{"hostId" => args["hostId"] || @local, "deviceId" => id}}
+
+  defp screenshot_target(args, sessions, thread) do
+    sessions
+    |> Enum.filter(&(&1["threadId"] == thread and args["hostId"] in [nil, &1["hostId"]]))
+    |> List.last()
+    |> case do
+      nil -> unavailable("No device is open in this thread. Call device_open first.")
+      session -> {:ok, session}
+    end
+  end
+
+  # A hub that refuses has most often lost the device: it powered off, or booted again
+  # under another id.
+  defp screenshot(target) do
+    with {:error, %{"reason" => "hub_rejected", "cause" => cause} = error} <-
+           HalC2.Devices.screenshot(target) do
+      message =
+        "Device screenshot failed: the device hub refused it. #{cause} " <>
+          "Call device_list for current ids, or device_open to open the device again."
+
+      {:error, %{error | "message" => message}}
+    end
+  end
+
+  # `args` with its `hostId` as the id of one of the hosts `state` lists: that id, or the
+  # one host labelled so, whatever the letter case.
+  defp with_host(%{"hostId" => named} = args, state) when is_binary(named) do
+    hosts = state["hosts"]
+    label = &(&1 |> String.trim() |> String.downcase())
+
+    with nil <- Enum.find(hosts, &(&1["id"] == named)),
+         [] <- Enum.filter(hosts, &(label.(&1["label"]) == label.(named))) do
+      unavailable("No device host is called #{cut(named)}. The hosts are #{host_names(hosts)}.")
+    else
+      %{"id" => id} ->
+        {:ok, %{args | "hostId" => id}}
+
+      [%{"id" => id}] ->
+        {:ok, %{args | "hostId" => id}}
+
+      shared ->
+        unavailable(
+          "More than one device host is called #{cut(named)}: #{host_names(shared)}. " <>
+            "Pass the id of the one you mean as hostId."
+        )
+    end
+  end
+
+  defp with_host(args, _state), do: {:ok, args}
+
+  # Each host as `label (id)`.
+  defp host_names(hosts) do
+    names = Enum.map(hosts, &"#{cut(&1["label"])} (#{&1["id"]})")
+    {named, more} = Enum.split(names, @named_hosts)
+    Enum.join(if(more == [], do: named, else: named ++ ["#{length(more)} more"]), ", ")
+  end
+
+  defp cut(text), do: String.slice(text, 0, @named_length)
 
   defp listed do
     with {:ok, state} <- HalC2.Devices.list(%{}) do

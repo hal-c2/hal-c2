@@ -33,6 +33,14 @@ defmodule HalC2.Editors do
     {"webstorm", ["webstorm"], [], :line_column}
   ]
 
+  # VS Code opens a folder in the window used last, replacing what was there, unless told
+  # otherwise. The builds of its own source take its flag; a fork whose CLI is not
+  # documented is left as it was.
+  @own_window ~w(vscode vscode-insiders vscodium)
+
+  # The variables that lead a program to the user's desktop.
+  @display ~w(DISPLAY WAYLAND_DISPLAY XAUTHORITY)
+
   # Mac editors found by their application bundle, `{bundle name, launcher in the bundle}`.
   # A bundle may carry a version (`IntelliJ IDEA 2026.1.4.app`) but no other word, so
   # `Visual Studio Code - Insiders.app` is not `Visual Studio Code`.
@@ -115,14 +123,46 @@ defmodule HalC2.Editors do
   # the PATH. Then the PATH, then where installers put it when that is not on the PATH (an
   # MC run as a service has a short one): `~/.local/bin`, the system folders and, for
   # JetBrains IDEs, the Toolbox's scripts, numbered ones (`idea1`) included. Nil when none
-  # is found.
+  # is found. Zed is `zeditor` on Linux distributions where `zed` is taken, so that name is
+  # looked for everywhere before `zed` is.
   defp find_command(id, commands, style) do
     os = os_type()
 
-    preferred(os, id) || Enum.find_value(commands, &on_path(os, &1)) ||
-      Enum.find_value(install_dirs(os, style), fn {dir, numbered?} ->
-        Enum.find_value(commands, &executable_in(os, dir, &1, numbered?))
+    preferred(os, id) ||
+      commands
+      |> Enum.sort_by(&(&1 != "zeditor"))
+      |> Enum.find_value(fn command ->
+        on_path(os, command) ||
+          Enum.find_value(install_dirs(os, style), fn {dir, numbered?} ->
+            installed(os, dir, command, numbered?)
+          end)
       end)
+  end
+
+  # `executable_in/4`, less a `zed` that is OpenZFS's event daemon and not the editor.
+  defp installed(os, dir, name, numbered?) do
+    path = executable_in(os, dir, name, numbered?)
+
+    if path && not (name == "zed" and match?({:unix, _}, os) and zfs_daemon?(path)),
+      do: path
+  end
+
+  # Told by where the program really is, never by running it: the daemon sits in an `sbin`
+  # folder or beside `zpool`. A link to the editor (`~/.local/bin/zed`) leads elsewhere.
+  defp zfs_daemon?(path) do
+    real = followed(path, 8)
+
+    Enum.any?([path, real], &(Path.basename(Path.dirname(&1)) == "sbin")) or
+      File.exists?(Path.join(Path.dirname(real), "zpool"))
+  end
+
+  # `path` is a program found on the PATH or an install folder; only its links are read.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp followed(path, hops) do
+    case File.read_link(path) do
+      {:ok, to} when hops > 0 -> followed(Path.expand(to, Path.dirname(path)), hops - 1)
+      _ -> path
+    end
   end
 
   defp os_type, do: Application.get_env(:hal_c2, :os_type, :os.type())
@@ -215,6 +255,8 @@ defmodule HalC2.Editors do
     Enum.find_value(path_dirs(), &executable_in(os, &1, command, false))
   end
 
+  # Every `zed` on the PATH is looked at: the first may be the daemon.
+  defp on_path(os, "zed"), do: Enum.find_value(path_dirs(), &installed(os, &1, "zed", false))
   defp on_path(_os, command), do: System.find_executable(command)
 
   defp path_dirs do
@@ -334,7 +376,7 @@ defmodule HalC2.Editors do
 
     case wsl_show(target, reveal) || windows_folder_handler(target, reveal) do
       {command, args} ->
-        launch(command, args)
+        launch(command, args, input)
 
       nil ->
         case system_file_manager() do
@@ -343,19 +385,24 @@ defmodule HalC2.Editors do
              %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "file-manager"}}
 
           command ->
-            launch(command, show(command, target, reveal))
+            launch(command, show(command, target, reveal), input)
         end
     end
   end
 
   # The default editor is handed a path alone: there is no common way to say a line.
-  def open(%{"cwd" => target, "editor" => "default"}) do
+  def open(%{"cwd" => target, "editor" => "default"} = input) do
     case default_editor() do
       nil ->
         {:error, %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "default"}}
 
       {command, args} ->
-        launch(command, with_file(args, tilde(Regex.replace(~r/:\d+(?::\d+)?$/, target, ""))))
+        file =
+          if File.dir?(expand(target)),
+            do: target,
+            else: Regex.replace(~r/:\d+(?::\d+)?$/, target, "")
+
+        launch(command, with_file(args, tilde(file)), input)
     end
   end
 
@@ -376,7 +423,8 @@ defmodule HalC2.Editors do
 
           command ->
             with :ok <- shim_safe(command, target) do
-              launch(command, base ++ args(style, target, input["projectRoot"]))
+              args = base ++ own_window(id, target) ++ args(style, target, input["projectRoot"])
+              launch(command, args, input)
             end
         end
     end
@@ -431,12 +479,22 @@ defmodule HalC2.Editors do
 
   defp placeholder_value(_file_parameter, file), do: file
 
+  # Only a whole folder asks for a window of its own: a file goes to the window that has
+  # its project. A folder already open keeps its window, which VS Code brings forward.
+  defp own_window(id, target),
+    do: if(id in @own_window and File.dir?(expand(target)), do: ["--new-window"], else: [])
+
   # The target is expanded to an absolute path first: a relative name that
   # starts with `-` would otherwise reach the editor as one of its own flags. A
   # JetBrains IDE is also given the project's root (when the client says it) ahead of the
-  # file, so it opens the file in that project's window, not the one used last.
+  # file, so it opens the file in that project's window, not the one used last. An existing
+  # folder is opened whole even when its name ends like a position (`build:2026`); a file
+  # that only exists under such a name is still read as `path:line`, which clients send.
   defp args(style, target, project_root) do
-    case {style, Regex.run(~r/^(.*?):(\d+)(?::(\d+))?$/, target)} do
+    position =
+      if not File.dir?(expand(target)), do: Regex.run(~r/^(.*?):(\d+)(?::(\d+))?$/, target)
+
+    case {style, position} do
       {:goto, [_, path, line]} ->
         ["--goto", "#{expand(path)}:#{line}"]
 
@@ -803,7 +861,76 @@ defmodule HalC2.Editors do
 
   defp absolute?(path), do: Path.type(path) == :absolute
 
-  defp display?, do: Enum.any?(["DISPLAY", "WAYLAND_DISPLAY"], &(System.get_env(&1, "") != ""))
+  defp display?, do: own_display?() or desktop?(session_display())
+
+  defp own_display?,
+    do: Enum.any?(["DISPLAY", "WAYLAND_DISPLAY"], &(System.get_env(&1, "") != ""))
+
+  defp desktop?(session),
+    do: session != nil and Enum.any?(["DISPLAY", "WAYLAND_DISPLAY"], &Map.has_key?(session, &1))
+
+  # An MC started before the user logged in to the desktop has no display of its own, but
+  # the login hands its display to systemd's user manager. The display variables it keeps,
+  # or nil when there is nothing to ask: the MC has a display, the host is not a Linux
+  # desktop, or systemd cannot say in time. `config :hal_c2, editor_systemctl:` names the
+  # command in tests, false for none.
+  defp session_display do
+    with {:unix, :linux} <- os_type(),
+         false <- wsl?(),
+         false <- own_display?(),
+         name when is_binary(name) <-
+           Application.get_env(:hal_c2, :editor_systemctl, "systemctl"),
+         systemctl when systemctl != nil <- System.find_executable(name) do
+      lookup(
+        fn ->
+          Exile.stream!([systemctl, "--user", "show-environment"], stderr: :disable)
+          |> Enum.join()
+          |> display_variables()
+        end,
+        nil
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  # `NAME=value` lines; systemd writes a value with unusual characters as `$'...'`.
+  defp display_variables(environment) do
+    for line <- String.split(environment, "\n"),
+        [name, value] <- [String.split(line, "=", parts: 2)],
+        name in @display,
+        value = unquoted(value),
+        value != "",
+        into: %{},
+        do: {name, value}
+  end
+
+  defp unquoted("$'" <> quoted),
+    do: Regex.replace(~r/\\(.)/, String.trim_trailing(quoted, "'"), "\\1")
+
+  defp unquoted(value), do: value
+
+  # What a launch adds to the MC's environment: the desktop session's variables the MC
+  # does not have. An error when systemd answers and nobody is logged in to a desktop,
+  # unless the MC was started in a terminal of VS Code's remote window: `code` there
+  # opens in the window on the user's own computer and needs no display here.
+  defp desktop_env do
+    session = session_display()
+
+    cond do
+      session == nil ->
+        {:ok, []}
+
+      desktop?(session) ->
+        {:ok, for({name, value} <- session, System.get_env(name, "") == "", do: {name, value})}
+
+      System.get_env("VSCODE_IPC_HOOK_CLI", "") != "" ->
+        {:ok, []}
+
+      true ->
+        :no_desktop
+    end
+  end
 
   # The file manager only ever shows folders: a folder opens, anything else is shown
   # selected in the folder that holds it. Handing a file to `open`, `explorer` or
@@ -975,18 +1102,36 @@ defmodule HalC2.Editors do
   # not exit on its own (`xdg-open` starting a terminal editor with no terminal) kept the
   # MC's end of the pipe open, and the process and its port stayed until the MC stopped.
   # The shell returns as soon as it has started the program, so this does not wait on it.
-  defp launch(command, args) do
+  defp launch(command, args, %{"cwd" => target, "editor" => editor}) do
     case Application.get_env(:hal_c2, :os_type, :os.type()) do
       {:win32, _} ->
         launch_detached(command, args)
+        {:ok, nil}
 
       _ ->
-        script = ~s("$@" </dev/null >/dev/null 2>&1 &)
-        argv = ["-c", script, "sh" | new_session() ++ [command | args]]
-        System.cmd("/bin/sh", argv, env: HalC2.Subprocess.Env.overlay())
-    end
+        case desktop_env() do
+          {:ok, session} ->
+            script = ~s("$@" </dev/null >/dev/null 2>&1 &)
+            argv = ["-c", script, "sh" | new_session() ++ [command | args]]
+            System.cmd("/bin/sh", argv, env: HalC2.Subprocess.Env.overlay() ++ session)
+            {:ok, nil}
 
-    {:ok, nil}
+          :no_desktop ->
+            cause =
+              "nobody is logged in to a desktop on this host, so there is nowhere to show it"
+
+            {:error,
+             %{
+               "_tag" => "ExternalLauncherEditorSpawnError",
+               "editor" => editor,
+               "target" => target,
+               "command" => command,
+               "args" => args,
+               "cause" => cause,
+               "message" => "Cannot open the editor: " <> cause <> "."
+             }}
+        end
+    end
   end
 
   # On Windows the editor is spawned detached: no standard streams, and the port is
@@ -998,7 +1143,7 @@ defmodule HalC2.Editors do
   # failure. The close is isolated from that rescue: a program that exits before the
   # close runs still counts as started, never as failed.
   # Accepted divergences from Explorer, unverified on a real Windows host (tracked in
-  # #397): these apply to every Windows launch through `launch/2`, not just the
+  # #397): these apply to every Windows launch through `launch/3`, not just the
   # default editor — named editors and the file manager go through here too.
   # Whether `.cmd`/`.bat` shims run is unverified: `:spawn_executable` is
   # CreateProcess-backed, but Elixir's `System.cmd` docs warn batch files run

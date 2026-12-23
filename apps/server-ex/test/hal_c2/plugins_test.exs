@@ -419,6 +419,64 @@ defmodule HalC2.PluginsTest do
 
   @operator ~w(orchestration:read orchestration:operate)
 
+  test "a call that hands a plugin a secret reference needs what a provider's does" do
+    exec_package("keeper")
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "keeper", "acceptPermissions" => []})
+
+    grant = fn granted ->
+      HalC2.Settings.update(&put_in(&1, ["plugins", "keeper", "granted"], granted))
+    end
+
+    reference = %{"provider" => "work", "reference" => "op://vault/hub/key"}
+    needed = ~w(settings:write terminal:operate providers:manage)
+
+    instance = %{
+      "driver" => "claudeAgent",
+      "environment" => [%{"name" => "KEY", "value" => "", "secret" => reference}]
+    }
+
+    settings = Map.put(HalC2.Settings.settings(), "providerInstances", %{"work" => instance})
+    assert HalC2.Rpc.required_scopes("hal-c2.writeSettings", %{"settings" => settings}) == needed
+
+    call = fn input, scopes ->
+      payload = %{"id" => "keeper", "method" => "status", "input" => input}
+      HalC2.Rpc.handle_with_scopes("plugins.call", payload, ["orchestration:read" | scopes])
+    end
+
+    inputs = [%{"key" => reference}, reference, %{"hubs" => [%{"key" => reference}]}]
+    grant.(["providers:configure"])
+
+    for one <- [[], ["settings:write"]],
+        two <- [[], ["terminal:operate"]],
+        three <- [[], ["providers:manage"]],
+        # Named, so that the grant is exact and holds none of the others.
+        scopes = ["filesystem:read"] ++ one ++ two ++ three do
+      for input <- inputs do
+        case needed -- scopes do
+          [] ->
+            assert {:ok, "status"} = call.(input, scopes)
+
+          [missing | _] ->
+            assert {:error, %{"_tag" => tag, "requiredPermission" => ^missing}} =
+                     call.(input, scopes)
+
+            assert tag == "EnvironmentScopeRequiredError"
+        end
+      end
+
+      # A typed key needs what the call always did.
+      assert {:ok, "status"} = call.(%{"key" => "typed", "provider" => "work"}, scopes)
+    end
+
+    # A device paired before the scopes were split still holds them all.
+    assert {:ok, "status"} = call.(hd(inputs), ~w(orchestration:operate terminal:operate))
+    assert {:error, _} = call.(hd(inputs), ~w(orchestration:operate))
+
+    # One that may not keep a reference has its input to itself.
+    grant.([])
+    assert {:ok, "status"} = call.(hd(inputs), [])
+  end
+
   test "a save without the shell's scope cannot change a setting the manifest marks exec" do
     exec_package("runner")
     assert {:ok, _} = save("runner", %{"program" => "/opt/runner", "key" => "k1"})

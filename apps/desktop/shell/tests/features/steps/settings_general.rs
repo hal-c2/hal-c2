@@ -447,7 +447,7 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             let evening = sidebar::snooze_presets(world.engine())
                 .into_iter()
-                .find(|preset| preset.id == "evening")
+                .find(|preset| preset.id == "at:today:18:00")
                 .map(|preset| preset.when_label)
                 .unwrap_or_default();
             // en-US reads "6:00 PM" however the CLDR data spaces it.

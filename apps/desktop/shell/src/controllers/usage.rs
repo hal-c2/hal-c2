@@ -26,6 +26,7 @@
 //! 7 | 30 | 90, windowLabel, environmentId ("" for all), environments [{id,
 //! label, status: scanning | ready | failed | outdated | offline}], scanning,
 //! refreshing, notices [text], message (why there is nothing to show, or ""),
+//! detail (what will show there and when, or ""),
 //! summary {costUsd, totalTokens, sessions, unpricedShare, cacheSavingsUsd,
 //! cachedInputTokens, uncachedInputTokens, cacheCreationTokens, outputTokens,
 //! providers [{id, label, costUsd, totalTokens, sessions}], beside [{id,
@@ -1694,13 +1695,19 @@ impl Usage {
         } else {
             json!({})
         };
-        // Why there is nothing to show.
-        let mut message = "";
+        // Why there is nothing to show, and what will show there and when.
+        let (mut message, mut detail) = ("", "");
         if chosen.is_empty() {
-            message = if limits_shown {
-                "Connect an environment to see limits."
+            (message, detail) = if limits_shown {
+                (
+                    "Connect an environment to see limits.",
+                    "Once one is connected, its limits show here.",
+                )
             } else {
-                "Connect an environment to see usage."
+                (
+                    "Connect an environment to see usage.",
+                    "Once one is connected, its cost and tokens show here.",
+                )
             };
         } else if limits_shown {
             if self.open
@@ -1708,13 +1715,20 @@ impl Usage {
                 && array(&limits, "notices").is_empty()
             {
                 message = "No provider on the selected environments reports subscription limits.";
+                detail = "Limits show here once a provider reports them.";
             }
         } else if merged.is_null() {
             if scanning {
                 message = "Reading session history…";
+                detail = "Cost and tokens show here as each one is read.";
             }
         } else if array(&merged, "periods").is_empty() {
             message = "No activity in this window.";
+            detail = if self.window_days == 90 {
+                "Cost and tokens show here after an agent's next turn."
+            } else {
+                "Pick a longer window, or wait for an agent's next turn."
+            };
         }
         let now = self.zone.at((self.clock)());
         let window_label = if self.window_days == 1 {
@@ -1744,6 +1758,7 @@ impl Usage {
                 "refreshing": self.refreshing > 0,
                 "notices": notices,
                 "message": message,
+                "detail": detail,
                 "summary": merged,
                 "limits": limits,
             }),

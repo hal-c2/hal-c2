@@ -169,9 +169,10 @@ defmodule HalC2.Codex.Provider do
 
   @doc """
   Records what a check of instance `id` found (`:ok`, a failure map as
-  `probe/1` writes, or `nil` for no finished check), as the probe does.
+  `probe/2` writes, or `nil` for no finished check), as the probe does.
   """
   def record_check(id, nil) do
+    :persistent_term.erase({__MODULE__, id, :held})
     HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
     :ok
   end
@@ -179,6 +180,7 @@ defmodule HalC2.Codex.Provider do
   def record_check(id, value), do: put_check(id, value)
 
   defp put_check(id, value) do
+    :persistent_term.erase({__MODULE__, id, :held})
     HalC2.PersistentTerm.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
     :ok
   end
@@ -203,15 +205,36 @@ defmodule HalC2.Codex.Provider do
   def load(id) when is_binary(id), do: load([id])
 
   def load(ids) when is_list(ids) do
-    {_pid, ref} =
-      spawn_monitor(fn ->
-        for id <- ids, do: probe(id)
-      end)
-
-    receive do
-      {:DOWN, ^ref, :process, _, _} -> :ok
-    end
+    _ = check_apart(ids, false)
+    :ok
   end
+
+  @doc """
+  The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
+  make a ready Codex unavailable. It is held back and its id returned, to be checked
+  again soon: a second failure is recorded, unless a check of any kind recorded something
+  in between.
+  """
+  @spec periodic_check([String.t()]) :: [String.t()]
+  def periodic_check(ids), do: check_apart(ids, true)
+
+  # Probes `ids` in a process of their own and answers those whose failure it held back.
+  defp check_apart(ids, hold?) do
+    check = fn -> for id <- ids, probe(id, hold?) == :held, do: id end
+    # The answer comes with the process's end, however it ends, under a tag of its own.
+    tag = make_ref()
+    :erlang.spawn_opt(fn -> exit({:shutdown, {:held, check.()}}) end, monitor: [tag: tag])
+    HalC2.Pump.run(__MODULE__, {:check, tag})
+  end
+
+  # The wait for a check's process, run by `HalC2.Pump`.
+  @doc false
+  def step({:check, tag} = state, :start), do: {:receive, %{tag => true}, :infinity, state}
+
+  def step({:check, _}, {:message, {_, _, :process, _, {:shutdown, {:held, ids}}}}),
+    do: {:done, ids}
+
+  def step({:check, _}, {:message, _died}), do: {:done, []}
 
   @doc false
   def installed?(id \\ "codex") do
@@ -240,7 +263,9 @@ defmodule HalC2.Codex.Provider do
   @catalog_wait_ms 3_000
   @catalog_poll_ms 100
 
-  defp probe(id) do
+  # `hold?` holds back the first failure of a Codex whose last check passed
+  # (`periodic_check/1`): `:held`.
+  defp probe(id, hold?) do
     # The probe's connection is linked to it: a Codex that dies as it starts must
     # fail this check, not take the probe with it before it records anything.
     Process.flag(:trap_exit, true)
@@ -342,7 +367,7 @@ defmodule HalC2.Codex.Provider do
 
     case result do
       :next ->
-        probe(id)
+        probe(id, hold?)
 
       :ok ->
         put_check(id, :ok)
@@ -351,13 +376,13 @@ defmodule HalC2.Codex.Provider do
         put_check(id, %{"warning" => message})
 
       {:spawn, _} ->
-        put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+        failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
 
       {:exited, message} ->
-        put_check(id, %{"installed" => true, "message" => message})
+        failed(id, hold?, %{"installed" => true, "message" => message})
 
       {:failed, message} ->
-        put_check(id, %{
+        failed(id, hold?, %{
           "installed" => true,
           "message" => "Codex app-server provider probe failed: #{message}."
         })
@@ -365,22 +390,33 @@ defmodule HalC2.Codex.Provider do
   rescue
     # Starting the app-server is where a check can raise (a port that will not
     # open at all): that, too, is a Codex that could not be started.
-    _error -> put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+    _error -> failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
   catch
     :exit, {:timeout, _} ->
-      put_check(id, %{
+      failed(id, hold?, %{
         "installed" => true,
         "message" => "Timed out while checking Codex app-server provider status."
       })
 
     :exit, _reason ->
-      put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+      failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
 
     _, _ ->
-      put_check(id, %{
+      failed(id, hold?, %{
         "installed" => true,
         "message" => "Codex app-server provider probe failed: invalid response."
       })
+  end
+
+  defp failed(id, hold?, failure) do
+    held = {__MODULE__, id, :held}
+
+    if hold? and check(id) == :ok and not :persistent_term.get(held, false) do
+      HalC2.PersistentTerm.put(held, true)
+      :held
+    else
+      put_check(id, failure)
+    end
   end
 
   # A Codex that dies at once can stop its connection before this call reaches it;
@@ -699,22 +735,27 @@ defmodule HalC2.Codex.Provider do
 
   @doc """
   The launch arguments `codex exec` takes: config overrides and feature switches
-  (`--strict-config`, `-c`/`--config`, `--enable`, `--disable`). The rest belong to
-  `app-server` alone.
+  (`--strict-config`, `-c`/`--config`, `--enable`, `--disable`), the local model
+  provider (`--oss`, `--local-provider`) and the profile (`-p`/`--profile`). The rest
+  belong to `app-server` alone.
   """
   @spec exec_args([String.t()]) :: [String.t()]
-  def exec_args(["--strict-config" = arg | rest]), do: [arg | exec_args(rest)]
+  def exec_args([arg | rest]) when arg in ~w(--strict-config --oss), do: [arg | exec_args(rest)]
 
-  def exec_args([arg, value | rest]) when arg in ~w(--config -c --enable --disable) do
+  def exec_args([arg, value | rest])
+      when arg in ~w(--config -c --enable --disable --local-provider --profile -p) do
     if String.starts_with?(value, "-"),
       do: exec_args([value | rest]),
       else: [arg, value | exec_args(rest)]
   end
 
   def exec_args([arg | rest]) do
-    if String.starts_with?(arg, ["--config=", "-c=", "--enable=", "--disable="]),
-      do: [arg | exec_args(rest)],
-      else: exec_args(rest)
+    if String.starts_with?(
+         arg,
+         ~w(--config= -c= --enable= --disable= --local-provider= --profile= -p=)
+       ),
+       do: [arg | exec_args(rest)],
+       else: exec_args(rest)
   end
 
   def exec_args([]), do: []
@@ -785,7 +826,7 @@ defmodule HalC2.Codex.Provider do
   def listed_models(id \\ "codex"), do: :persistent_term.get(models_key(id), nil)
 
   @doc """
-  Records the models a check of instance `id` read, as `probe/1` does; `nil`
+  Records the models a check of instance `id` read, as `probe/2` does; `nil`
   forgets them. The `codex` instance's list is also the catalog clients are shown.
   """
   def record_models(id \\ "codex", models)

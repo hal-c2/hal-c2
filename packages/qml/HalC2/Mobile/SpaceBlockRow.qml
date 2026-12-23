@@ -198,297 +198,329 @@ Rectangle {
         anchors.rightMargin: 4
         spacing: 4
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-            spacing: 2
+            implicitHeight: body.implicitHeight
 
-            // Its height follows its width, which a layout would write over.
-            Item {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.preferredHeight: picture.height
-                // An image by its address is never fetched: its caption and address show instead.
-                visible: row.kind === "image" && row.imageId.length > 0
+            ColumnLayout {
+                id: body
 
-                SpaceBlockImage {
-                    id: picture
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 2
 
-                    objectName: "spaceBlockImage:" + row.text
-                    width: parent.width
-                    imageId: row.imageId
-                    state_: row.imageState
-                    url: row.onScreen ? row.imageUrl : ""
-                    naturalWidth: row.imageWidth
-                    naturalHeight: row.imageHeight
-                    readOnly: row.readOnly
-                }
-            }
-
-            Label {
-                objectName: "spaceMarkdownAbove:" + row.text
-                visible: row.markdownAbove.length > 0 && source.visible
-                text: row.markdownAbove
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.family: row.mono
-                font.pixelSize: Math.round(13 * Theme.fontScale)
-                font.features: { "liga": 0, "calt": 0 }
-            }
-
-            // The text, and what the MC writes before and after it on its line.
-            RowLayout {
-                id: source
-
-                Layout.fillWidth: true
-                visible: row.kind !== "subpage_link" && row.kind !== "chart" && row.kind !== "generated" && !row.diagramShown
-                spacing: 4
-
-                // Under the line above, as the MC writes it: a section's summary under its tag.
-                Label {
-                    objectName: "spaceMarkdownLead:" + row.text
-                    visible: text.length > 0
-                    text: row.markdownLead.slice(0, row.markdownLead.length - row.marker.length)
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.family: row.mono
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
-                    font.features: { "liga": 0, "calt": 0 }
-                }
-
-                CheckBox {
-                    objectName: "spaceTick:" + row.text
-                    visible: row.kind === "checklist"
-                    enabled: !row.readOnly
-                    checked: row.checked
-                    Accessible.name: row.text
-                    onToggled: {
-                        Shell.dispatch("space.block.setChecked", { blockId: row.blockId, checked: checked });
-                        checked = Qt.binding(() => row.checked);
-                    }
-                }
-
-                // A raw block's lines keep their length: it scrolls sideways, the others wrap.
-                Flickable {
-                    id: scroller
-
-                    Layout.fillWidth: true
-                    // A divider and a section's end have no text: their Markdown is all they show.
-                    visible: row.textShown
-                    // Up to its text's width when something follows it on its line.
-                    Layout.maximumWidth: row.markdownTail.length > 0 ? Math.max(40, (row.editor?.implicitWidth ?? 0) + 2) : Number.POSITIVE_INFINITY
-                    Layout.preferredHeight: contentHeight
-                    contentWidth: row.editor !== null ? editorLoader.width : width
-                    contentHeight: row.editor !== null ? editorLoader.height : drawnLoader.height
-                    flickableDirection: Flickable.HorizontalFlick
-                    boundsBehavior: Flickable.StopAtBounds
-                    interactive: contentWidth > width
-                    clip: row.raw
-
-                    // The text drawn, at its size and with its tick's strikeout: a tap
-                    // on a link opens it, anywhere else edits the source, as a
-                    // keyboard's focus does.
-                    Loader {
-                        id: drawnLoader
-
-                        active: row.drawn
-                        visible: row.editor === null
-                        width: scroller.width
-
-                        sourceComponent: FocusScope {
-                            height: Math.max(drawnText.implicitHeight, 24)
-                            activeFocusOnTab: true
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("Block text")
-                            onActiveFocusChanged: {
-                                if (activeFocus)
-                                    row.edit();
-                            }
-
-                            Markdown {
-                                id: drawnText
-
-                                objectName: "spaceBlockText:" + row.text
-                                width: parent.width
-                                selectable: false
-                                spaceLinks: true
-                                text: row.drawnSource
-                                bulletDepth: row.listBullets
-                                numberDepth: row.listNumbers
-                                textColor: Theme.palette.color("text", "#e4e4e7")
-                                fontSize: Math.round((row.kind === "heading" ? [24, 20, 18, 17, 16, 15][Math.min(Math.max(row.level, 1), 6) - 1] : 15) * Theme.fontScale)
-                                fontWeight: row.kind === "heading" ? Font.DemiBold : Font.Normal
-                                struck: row.kind === "checklist" && row.checked
-                                opacity: row.kind === "checklist" && row.checked ? 0.6 : 1
-                                onLinkActivated: link => {
-                                    const target = row.openable(link);
-                                    if (target.length > 0)
-                                        row.openTarget(target);
-                                }
-                            }
-
-                            TapHandler {
-                                onTapped: eventPoint => {
-                                    // The brick's own controls (a code block's copy, a table's) answer their tap.
-                                    if (drawnText.controlAt(eventPoint.position.x, eventPoint.position.y))
-                                        return;
-                                    // Links activate through drawnText.onLinkActivated; tapping one must not edit the block.
-                                    const link = row.openable(drawnText.linkAt(eventPoint.position.x, eventPoint.position.y));
-                                    if (link.length > 0)
-                                        return;
-                                    row.edit(eventPoint.position.x, eventPoint.position.y);
-                                }
-                            }
-                        }
-                    }
-
-                    Loader {
-                        id: editorLoader
-
-                        // A diagram keeps its source while it is drawn, a tap away.
-                        active: (row.textShown || row.diagramCode.length > 0) && (!row.drawn || row.sourceShown)
-                        sourceComponent: editorComponent
-                    }
-
-                    Component {
-                        id: editorComponent
-
-                        TextEdit {
-                            id: sourceEditor
-
-                            objectName: "spaceBlockEditor:" + row.text
-                            width: row.sourceKind ? Math.max(scroller.width, implicitWidth) : scroller.width
-                            readOnly: row.readOnly
-                            textFormat: TextEdit.PlainText
-                            wrapMode: row.sourceKind ? TextEdit.NoWrap : TextEdit.Wrap
-                            color: Theme.palette.color("text", "#e4e4e7")
-                            selectionColor: Theme.palette.color("accent", "#2563eb")
-                            opacity: row.kind === "checklist" && row.checked ? 0.6 : 1
-                            font.family: row.sourceKind ? (Theme.fontMono.length > 0 ? Theme.fontMono : "monospace") : Application.font.family
-                            // A second-level heading is the usual one; a first is larger and the rest step down.
-                            font.pixelSize: Math.round((row.kind === "heading" ? [24, 20, 18, 17, 16, 15][Math.min(Math.max(row.level, 1), 6) - 1] : row.sourceKind ? 13 : 15) * Theme.fontScale)
-                            font.weight: row.kind === "heading" ? Font.DemiBold : Font.Normal
-                            font.strikeout: row.kind === "checklist" && row.checked
-                            Accessible.name: qsTr("Block text")
-                            Component.onCompleted: text = row.text
-                            // Leaving it writes it, and a drawn block is drawn again.
-                            onActiveFocusChanged: {
-                                if (activeFocus)
-                                    return;
-                                row.commit();
-                                text = row.text;
-                                row.sourceShown = false;
-                            }
-                            // Typing in raw Markdown past the edge brings the cursor back into view.
-                            onCursorRectangleChanged: {
-                                if (!row.sourceKind || !activeFocus)
-                                    return;
-                                if (cursorRectangle.x < scroller.contentX)
-                                    scroller.contentX = cursorRectangle.x;
-                                else if (cursorRectangle.x + cursorRectangle.width > scroller.contentX + scroller.width)
-                                    scroller.contentX = cursorRectangle.x + cursorRectangle.width - scroller.width;
-                            }
-                            // A heading or a checklist item is one line.
-                            Keys.onReturnPressed: event => {
-                                if (row.kind === "heading" || row.kind === "checklist")
-                                    sourceEditor.focus = false;
-                                else
-                                    event.accepted = false;
-                            }
-                        }
-                    }
-                }
-
-                Label {
-                    objectName: "spaceMarkdownTail:" + row.text
-                    visible: row.markdownTail.length > 0
-                    text: row.markdownTail
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.family: row.mono
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
-                    font.features: { "liga": 0, "calt": 0 }
-                }
-
+                // Its height follows its width, which a layout would write over.
                 Item {
                     Layout.fillWidth: true
-                    visible: row.markdownTail.length > 0 || !scroller.visible
+                    Layout.topMargin: 8
+                    Layout.preferredHeight: picture.height
+                    // An image by its address is never fetched: its caption and address show instead.
+                    visible: row.kind === "image" && row.imageId.length > 0
+
+                    SpaceBlockImage {
+                        id: picture
+
+                        objectName: "spaceBlockImage:" + row.text
+                        width: parent.width
+                        imageId: row.imageId
+                        caption: row.text
+                        state_: row.imageState
+                        url: row.onScreen ? row.imageUrl : ""
+                        naturalWidth: row.imageWidth
+                        naturalHeight: row.imageHeight
+                        readOnly: row.readOnly
+                    }
                 }
-            }
 
-            Label {
-                objectName: "spaceMarkdownBelow:" + row.text
-                visible: row.markdownBelow.length > 0 && source.visible
-                text: row.markdownBelow
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.family: row.mono
-                font.pixelSize: Math.round(13 * Theme.fontScale)
-                font.features: { "liga": 0, "calt": 0 }
-            }
+                Label {
+                    objectName: "spaceMarkdownAbove:" + row.text
+                    visible: row.markdownAbove.length > 0 && source.visible
+                    text: row.markdownAbove
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.family: row.mono
+                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                    font.features: { "liga": 0, "calt": 0 }
+                }
 
-            // The diagram in place of its source, or why it isn't drawn under it.
-            MermaidDiagram {
-                id: diagram
+                // The text, and what the MC writes before and after it on its line.
+                // At large text a wide tag before it goes above it instead.
+                GridLayout {
+                    id: source
 
-                objectName: "spaceDiagram:" + row.text
-                Layout.fillWidth: true
-                Layout.preferredHeight: implicitHeight
-                visible: row.diagramCode.length > 0 && !row.diagramSource
-                active: row.onScreen && row.diagramCode.length > 0
-                code: row.diagramCode
-                padding: 0
-            }
+                    Layout.fillWidth: true
+                    visible: row.kind !== "subpage_link" && row.kind !== "chart" && row.kind !== "generated" && !row.diagramShown
+                    columns: row.textShown && row.kind !== "checklist" && lead.implicitWidth > width / 2 ? 1 : 3
+                    columnSpacing: 4
+                    rowSpacing: 0
 
-            // What a page's update wrote: Markdown nobody edits by hand.
-            Loader {
-                Layout.fillWidth: true
-                active: row.kind === "generated"
-                visible: active
+                    // Under the line above, as the MC writes it: a section's summary under its tag.
+                    Label {
+                        id: lead
 
-                sourceComponent: ColumnLayout {
-                    spacing: 2
+                        objectName: "spaceMarkdownLead:" + row.text
+                        visible: text.length > 0
+                        text: row.markdownLead.slice(0, row.markdownLead.length - row.marker.length)
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.family: row.mono
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                        font.features: { "liga": 0, "calt": 0 }
+                    }
 
-                    Markdown {
-                        objectName: "spaceGenerated"
-                        Layout.fillWidth: true
-                        spaceLinks: true
-                        text: SpaceLinks.renderWikilinks(row.text)
-                        onLinkActivated: link => {
-                            const target = row.openable(link);
-                            if (target.length > 0)
-                                row.openTarget(target);
+                    CheckBox {
+                        objectName: "spaceTick:" + row.text
+                        Layout.minimumWidth: 44
+                        visible: row.kind === "checklist"
+                        enabled: !row.readOnly
+                        checked: row.checked
+                        Accessible.name: row.text
+                        onToggled: {
+                            Shell.dispatch("space.block.setChecked", { blockId: row.blockId, checked: checked });
+                            checked = Qt.binding(() => row.checked);
                         }
                     }
 
-                    Label {
-                        text: qsTr("Written by this page's update")
-                        color: Theme.palette.color("textMuted", "#a1a1aa")
-                        font.pixelSize: Math.round(12 * Theme.fontScale)
+                    // The rest of the line: the text, and what follows it, which goes
+                    // under the text where the two have no room beside each other.
+                    Item {
+                        id: line
+
+                        readonly property real besideTail: width - tail.implicitWidth - source.columnSpacing
+                        readonly property real textWidth: Math.max(40, (row.editor?.implicitWidth ?? 0) + 2)
+                        readonly property bool tailBelow: row.textShown && tail.visible && besideTail < Math.min(textWidth, 100 * Theme.fontScale)
+
+                        Layout.fillWidth: true
+                        implicitHeight: tailBelow ? scroller.height + tail.implicitHeight : Math.max(row.textShown ? scroller.height : 0, tail.visible ? tail.implicitHeight : 0)
+
+                        // A raw block's lines keep their length: it scrolls sideways, the others wrap.
+                        Flickable {
+                            id: scroller
+
+                            y: line.tailBelow ? 0 : Math.round((line.height - height) / 2)
+                            // A divider and a section's end have no text: their Markdown is all they show.
+                            visible: row.textShown
+                            // Up to its text's width when something follows it on its line.
+                            width: tail.visible && !line.tailBelow ? Math.min(line.besideTail, line.textWidth) : line.width
+                            height: contentHeight
+                            contentWidth: row.editor !== null ? editorLoader.width : width
+                            contentHeight: row.editor !== null ? editorLoader.height : drawnLoader.height
+                            flickableDirection: Flickable.HorizontalFlick
+                            boundsBehavior: Flickable.StopAtBounds
+                            interactive: contentWidth > width
+                            clip: row.raw
+
+                            // The text drawn, at its size and with its tick's strikeout: a tap
+                            // on a link opens it, anywhere else edits the source, as a
+                            // keyboard's focus does.
+                            Loader {
+                                id: drawnLoader
+
+                                active: row.drawn
+                                visible: row.editor === null
+                                width: scroller.width
+
+                                sourceComponent: FocusScope {
+                                    height: Math.max(drawnText.implicitHeight, 24)
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.EditableText
+                                    Accessible.name: qsTr("Block text")
+                                    onActiveFocusChanged: {
+                                        if (activeFocus)
+                                            row.edit();
+                                    }
+
+                                    Markdown {
+                                        id: drawnText
+
+                                        objectName: "spaceBlockText:" + row.text
+                                        width: parent.width
+                                        selectable: false
+                                        spaceLinks: true
+                                        text: row.drawnSource
+                                        bulletDepth: row.listBullets
+                                        numberDepth: row.listNumbers
+                                        textColor: Theme.palette.color("text", "#e4e4e7")
+                                        fontSize: Math.round((row.kind === "heading" ? [24, 20, 18, 17, 16, 15][Math.min(Math.max(row.level, 1), 6) - 1] : 15) * Theme.fontScale)
+                                        fontWeight: row.kind === "heading" ? Font.DemiBold : Font.Normal
+                                        struck: row.kind === "checklist" && row.checked
+                                        opacity: row.kind === "checklist" && row.checked ? 0.6 : 1
+                                        onLinkActivated: link => {
+                                            const target = row.openable(link);
+                                            if (target.length > 0)
+                                                row.openTarget(target);
+                                        }
+                                    }
+
+                                    TapHandler {
+                                        onTapped: eventPoint => {
+                                            // The brick's own controls (a code block's copy, a table's) answer their tap.
+                                            if (drawnText.controlAt(eventPoint.position.x, eventPoint.position.y))
+                                                return;
+                                            // Links activate through drawnText.onLinkActivated; tapping one must not edit the block.
+                                            const link = row.openable(drawnText.linkAt(eventPoint.position.x, eventPoint.position.y));
+                                            if (link.length > 0)
+                                                return;
+                                            row.edit(eventPoint.position.x, eventPoint.position.y);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                id: editorLoader
+
+                                // A diagram keeps its source while it is drawn, a tap away.
+                                active: (row.textShown || row.diagramCode.length > 0) && (!row.drawn || row.sourceShown)
+                                sourceComponent: editorComponent
+                            }
+
+                            Component {
+                                id: editorComponent
+
+                                TextEdit {
+                                    id: sourceEditor
+
+                                    objectName: "spaceBlockEditor:" + row.text
+                                    width: row.sourceKind ? Math.max(scroller.width, implicitWidth) : scroller.width
+                                    readOnly: row.readOnly
+                                    textFormat: TextEdit.PlainText
+                                    wrapMode: row.sourceKind ? TextEdit.NoWrap : TextEdit.Wrap
+                                    color: Theme.palette.color("text", "#e4e4e7")
+                                    selectionColor: Theme.palette.color("accent", "#2563eb")
+                                    opacity: row.kind === "checklist" && row.checked ? 0.6 : 1
+                                    font.family: row.sourceKind ? (Theme.fontMono.length > 0 ? Theme.fontMono : "monospace") : Application.font.family
+                                    // A second-level heading is the usual one; a first is larger and the rest step down.
+                                    font.pixelSize: Math.round((row.kind === "heading" ? [24, 20, 18, 17, 16, 15][Math.min(Math.max(row.level, 1), 6) - 1] : row.sourceKind ? 13 : 15) * Theme.fontScale)
+                                    font.weight: row.kind === "heading" ? Font.DemiBold : Font.Normal
+                                    font.strikeout: row.kind === "checklist" && row.checked
+                                    Accessible.name: qsTr("Block text")
+                                    Component.onCompleted: text = row.text
+                                    // Leaving it writes it, and a drawn block is drawn again.
+                                    onActiveFocusChanged: {
+                                        if (activeFocus)
+                                            return;
+                                        row.commit();
+                                        text = row.text;
+                                        row.sourceShown = false;
+                                    }
+                                    // Typing in raw Markdown past the edge brings the cursor back into view.
+                                    onCursorRectangleChanged: {
+                                        if (!row.sourceKind || !activeFocus)
+                                            return;
+                                        if (cursorRectangle.x < scroller.contentX)
+                                            scroller.contentX = cursorRectangle.x;
+                                        else if (cursorRectangle.x + cursorRectangle.width > scroller.contentX + scroller.width)
+                                            scroller.contentX = cursorRectangle.x + cursorRectangle.width - scroller.width;
+                                    }
+                                    // A heading or a checklist item is one line.
+                                    Keys.onReturnPressed: event => {
+                                        if (row.kind === "heading" || row.kind === "checklist")
+                                            sourceEditor.focus = false;
+                                        else
+                                            event.accepted = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            id: tail
+
+                            objectName: "spaceMarkdownTail:" + row.text
+                            y: line.tailBelow ? scroller.height : Math.round((line.height - height) / 2)
+                            x: row.textShown && !line.tailBelow ? scroller.width + source.columnSpacing : 0
+                            width: Math.min(implicitWidth, line.width - x)
+                            elide: Text.ElideRight
+                            visible: row.markdownTail.length > 0
+                            text: row.markdownTail
+                            color: Theme.palette.color("textMuted", "#a1a1aa")
+                            font.family: row.mono
+                            font.pixelSize: Math.round(13 * Theme.fontScale)
+                            font.features: { "liga": 0, "calt": 0 }
+                        }
                     }
                 }
-            }
 
-            Loader {
-                Layout.fillWidth: true
-                Layout.topMargin: 6
-                active: row.kind === "chart"
-                visible: active
-
-                sourceComponent: SpaceChart {
-                    chart: row.chart
+                Label {
+                    objectName: "spaceMarkdownBelow:" + row.text
+                    visible: row.markdownBelow.length > 0 && source.visible
+                    text: row.markdownBelow
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.family: row.mono
+                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                    font.features: { "liga": 0, "calt": 0 }
                 }
-            }
 
-            MobileButton {
-                objectName: "spaceLink:" + row.linkedTitle
-                visible: row.kind === "subpage_link"
-                subtle: true
-                text: row.linkedTitle
-                onClicked: row.linkOpened(row.linkedPageId, row.linkedTitle)
-            }
+                // The diagram in place of its source, or why it isn't drawn under it.
+                MermaidDiagram {
+                    id: diagram
 
-            Label {
-                visible: row.byAgent
-                text: qsTr("agent")
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(12 * Theme.fontScale)
+                    objectName: "spaceDiagram:" + row.text
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: implicitHeight
+                    visible: row.diagramCode.length > 0 && !row.diagramSource
+                    active: row.onScreen && row.diagramCode.length > 0
+                    code: row.diagramCode
+                    padding: 0
+                }
+
+                // What a page's update wrote: Markdown nobody edits by hand.
+                Loader {
+                    Layout.fillWidth: true
+                    active: row.kind === "generated"
+                    visible: active
+
+                    sourceComponent: ColumnLayout {
+                        spacing: 2
+
+                        Markdown {
+                            objectName: "spaceGenerated"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spaceLinks: true
+                            text: SpaceLinks.renderWikilinks(row.text)
+                            onLinkActivated: link => {
+                                const target = row.openable(link);
+                                if (target.length > 0)
+                                    row.openTarget(target);
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Written by this page's update")
+                            wrapMode: Text.Wrap
+                            color: Theme.palette.color("textMuted", "#a1a1aa")
+                            font.pixelSize: Math.round(12 * Theme.fontScale)
+                        }
+                    }
+                }
+
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    active: row.kind === "chart"
+                    visible: active
+
+                    sourceComponent: SpaceChart {
+                        chart: row.chart
+                    }
+                }
+
+                MobileButton {
+                    objectName: "spaceLink:" + row.linkedTitle
+                    visible: row.kind === "subpage_link"
+                    subtle: true
+                    text: row.linkedTitle
+                    onClicked: row.linkOpened(row.linkedPageId, row.linkedTitle)
+                }
+
+                Label {
+                    visible: row.byAgent
+                    text: qsTr("agent")
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Math.round(12 * Theme.fontScale)
+                }
             }
         }
 
@@ -510,13 +542,22 @@ Rectangle {
             onClicked: row.diagramSource = !row.diagramSource
         }
 
-        MobileIconButton {
-            objectName: "spaceBlockMenu:" + row.text
-            Layout.alignment: row.kind === "chart" || row.diagramShown ? Qt.AlignTop : Qt.AlignVCenter
+        // Beside the block's middle, and at the top of a chart or a diagram.
+        Item {
+            Layout.fillHeight: true
             visible: !row.readOnly
-            iconName: "ellipsis"
-            label: qsTr("Actions for this block")
-            onClicked: row.menuRequested()
+            implicitWidth: menuButton.implicitWidth
+            implicitHeight: menuButton.implicitHeight
+
+            MobileIconButton {
+                id: menuButton
+
+                objectName: "spaceBlockMenu:" + row.text
+                y: row.kind === "chart" || row.diagramShown ? 0 : Math.round((parent.height - height) / 2)
+                iconName: "ellipsis"
+                label: qsTr("Actions for this block")
+                onClicked: row.menuRequested()
+            }
         }
     }
 }

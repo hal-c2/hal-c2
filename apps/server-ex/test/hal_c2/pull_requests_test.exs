@@ -543,7 +543,7 @@ defmodule HalC2.PullRequestsTest do
     ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
     assert {:ok, %{"number" => 7}} = PullRequests.detail(ref)
 
-    assert [_ | _] = reads = Enum.filter(calls(dir, ""), &(&1["cmd"] == "glab"))
+    assert [_ | _] = reads = Enum.filter(calls(dir, "api "), &(&1["cmd"] == "glab"))
     assert Enum.all?(reads, &(&1["gitlabHost"] == "gitlab.acme.dev"))
   end
 
@@ -1105,6 +1105,190 @@ defmodule HalC2.PullRequestsTest do
              PullRequests.Checkout.prepare(input)
   end
 
+  describe "remembered reads" do
+    setup do
+      start_supervised!(HalC2.PullRequests.Reads)
+      :ok = clock(0)
+      on_exit(fn -> Application.delete_env(:hal_c2, :pull_requests_clock) end)
+    end
+
+    test "opening a pull request again asks GitHub nothing until its allowance is over",
+         %{dir: dir} do
+      rules!(dir, [viewer_rule(), detail_rule("Widgets")])
+      assert {:ok, %{"title" => "Widgets", "observedAt" => 0} = first} = PullRequests.detail(@ref)
+      # The checks and the summary are cut from the same read.
+      assert {:ok, %{"checks" => [_]}} = PullRequests.checks(@ref)
+      assert {:ok, %{"title" => "Widgets", "observedAt" => 0}} = PullRequests.summary(@ref)
+
+      clock(15_000)
+      assert {:ok, ^first} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 1
+
+      rules!(dir, [viewer_rule(), detail_rule("Gadgets")])
+      clock(15_001)
+
+      assert {:ok, %{"title" => "Gadgets", "observedAt" => 15_001}} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 2
+      assert calls(dir, "pr view") == []
+    end
+
+    test "a refresh of review marks alone leaves the other reads", %{dir: dir} do
+      alias HalC2.PullRequests.Reads
+      rules!(dir, [viewer_rule(), detail_rule("Widgets")])
+      assert {:ok, first} = PullRequests.detail(@ref)
+      marks = {"octo", "github.com", "acme/widgets", 5, :files_viewed}
+      Reads.put(marks, 0, ["a.ts"], Reads.token())
+      assert {:ok, ["a.ts"], 0} = Reads.last_good(marks, 0, 0)
+
+      assert {:ok, nil} = PullRequests.invalidate(%{"filesViewedOnly" => true})
+      assert Reads.last_good(marks, 0, 0) == nil
+      assert {:ok, ^first} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 1
+    end
+
+    test "another account is not shown what the first one read", %{dir: dir} do
+      gh_token!("gho_first")
+      rules!(dir, [viewer_rule(), detail_rule("For the first")])
+      assert {:ok, %{"title" => "For the first"}} = PullRequests.detail(@ref)
+
+      gh_token!("gho_second")
+
+      refused = %{
+        "args" => ["api graphql"],
+        "exit" => 1,
+        "stderr" => "gh: Not Found (HTTP 404)\n"
+      }
+
+      rules!(dir, [viewer_rule(), refused])
+      assert {:error, _} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 2
+    end
+
+    test "an answer GitHub fails to renew is shown again, one it refuses is not", %{dir: dir} do
+      rules!(dir, [viewer_rule(), detail_rule("Widgets")])
+      assert {:ok, first} = PullRequests.detail(@ref)
+
+      down!(dir)
+      clock(60_000)
+      assert {:ok, ^first} = PullRequests.detail(@ref)
+      # A plugin acts on what it reads, so it is told of the failure.
+      assert {:error, _} = PullRequests.plugin_handle("detail", @ref)
+      clock(600_001)
+      assert {:error, _} = PullRequests.detail(@ref)
+
+      rules!(dir, [
+        viewer_rule(),
+        %{"args" => ["api graphql"], "exit" => 1, "stderr" => "gh: Not Found (HTTP 404)\n"}
+      ])
+
+      clock(60_000)
+      assert {:error, _} = PullRequests.detail(@ref)
+      # Refused once, it is gone, whatever the host says next.
+      down!(dir)
+      assert {:error, _} = PullRequests.detail(@ref)
+    end
+
+    test "a plugin has GitHub asked each time, and views read what it was told", %{dir: dir} do
+      rules!(dir, [viewer_rule(), detail_rule("Widgets")])
+      for _ <- 1..2, do: assert({:ok, _} = PullRequests.plugin_handle("detail", @ref))
+      assert detail_reads(dir) == 2
+      assert {:ok, %{"title" => "Widgets"}} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 2
+    end
+
+    test "a read begun before the user's action is not shown after it", %{dir: dir} do
+      [started, release] = for name <- ~w(started release), do: Path.join(dir, name)
+      {_, 0} = System.cmd("mkfifo", [started, release])
+      run = ~s(echo > "#{started}"; cat "#{release}" > /dev/null)
+      comment = %{"args" => ["pr comment 5"]}
+
+      rules!(dir, [viewer_rule(), Map.put(detail_rule("Before"), "run", run), comment])
+      slow = Task.async(fn -> PullRequests.detail(@ref) end)
+      HalC2.Test.Fifo.read!(started)
+
+      rules!(dir, [viewer_rule(), detail_rule("After"), comment])
+      assert {:ok, nil} = PullRequests.comment(Map.put(@ref, "body", "Looks good"))
+      assert {:ok, %{"title" => "After"}} = PullRequests.detail(@ref)
+
+      File.write!(release, "\n")
+      assert {:ok, %{"title" => "Before"}} = Task.await(slow, 30_000)
+      # The slow answer came last and is still not the one kept.
+      assert {:ok, %{"title" => "After"}} = PullRequests.detail(@ref)
+      assert detail_reads(dir) == 2
+    end
+
+    test "a pull request seen merged is known merged without a read", %{dir: dir} do
+      gone = %{"host" => "github.com", "repository" => "acme/widgets", "number" => 6}
+      ref = %{gone | "number" => 5}
+      rules!(dir, [viewer_rule(), detail_rule("Widgets", %{"state" => "MERGED"})])
+      assert {:ok, %{"state" => "merged"}} = PullRequests.detail(@ref)
+      asked = length(calls(dir, "api "))
+
+      clock(500_000)
+      assert %{^ref => %{"state" => "merged"}} = merged = PullRequests.merged([ref, gone])
+      assert map_size(merged) == 1
+      assert length(calls(dir, "api ")) == asked
+    end
+
+    test "a new head drops the diff read for the one before", %{dir: dir} do
+      diff = %{"args" => ["pr diff 5"], "stdout" => "diff --git a/a b/a\n"}
+      rules!(dir, [viewer_rule(), detail_rule("Widgets"), diff])
+      assert {:ok, _} = PullRequests.detail(@ref)
+      for _ <- 1..2, do: assert({:ok, _} = PullRequests.diff(@ref))
+      assert length(calls(dir, "pr diff")) == 1
+
+      rules!(dir, [viewer_rule(), detail_rule("Widgets", %{"headRefOid" => "def5678"}), diff])
+      clock(20_000)
+      assert {:ok, _} = PullRequests.detail(@ref)
+      assert {:ok, _} = PullRequests.diff(@ref)
+      assert length(calls(dir, "pr diff")) == 2
+    end
+  end
+
+  test "GitLab narrows a listing by what it can, and may answer over 8 MiB", %{dir: dir} do
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    on_exit(fn -> Application.delete_env(:hal_c2, :glab_command) end)
+    project!(dir, "p2", "https://gitlab.com/acme/app.git")
+
+    row = %{
+      "iid" => 3,
+      "title" => "Long",
+      "state" => "opened",
+      "description" => String.duplicate("a", 9 * 1024 * 1024),
+      "labels" => ["bug"],
+      "author" => %{"username" => "octo"},
+      "source_branch" => "long",
+      "target_branch" => "main",
+      "web_url" => "https://gitlab.com/acme/app/-/merge_requests/3",
+      "created_at" => "2026-01-01T00:00:00Z",
+      "updated_at" => "2026-01-02T00:00:00Z"
+    }
+
+    rules!(dir, [
+      %{"cmd" => "glab", "args" => ["api user"], "stdout" => %{"id" => 7, "username" => "octo"}},
+      %{"cmd" => "glab", "args" => ["/merge_requests?"], "stdout" => [row]}
+    ])
+
+    list = fn filters ->
+      File.write!(Path.join(dir, "gh.log"), "")
+
+      assert {:ok, %{"entries" => entries, "errors" => []}} =
+               PullRequests.list(%{"projectId" => "p2", "state" => "open", "filters" => filters})
+
+      [%{"args" => args}] = calls(dir, "/merge_requests?")
+      [_, query] = args |> Enum.find(&(&1 =~ "/merge_requests?")) |> String.split("?")
+      {length(entries), Map.take(URI.decode_query(query), ~w(labels author_username wip))}
+    end
+
+    assert list.(%{"labels" => [["bug"]], "author" => "octo", "draft" => "hide"}) ==
+             {1, %{"labels" => "bug", "author_username" => "octo", "wip" => "no"}}
+
+    # A choice between labels, and names GitLab reads as something else, are filtered here.
+    assert list.(%{"labels" => [["bug", "chore"], ["None"]]}) == {0, %{}}
+  end
+
   describe "POST /api/pull-requests/diff" do
     setup %{dir: dir} do
       Application.put_env(:hal_c2, :port, 0)
@@ -1285,6 +1469,33 @@ defmodule HalC2.PullRequestsTest do
       fields
     )
   end
+
+  defp clock(ms), do: Application.put_env(:hal_c2, :pull_requests_clock, fn -> ms end)
+
+  # Every request to GitHub fails as when it cannot be reached.
+  defp down!(dir),
+    do:
+      rules!(dir, [%{"args" => ["api"], "exit" => 1, "stderr" => "gh: Bad Gateway (HTTP 502)\n"}])
+
+  defp gh_token!(token) do
+    previous = System.get_env("GH_TOKEN")
+    System.put_env("GH_TOKEN", token)
+
+    on_exit(fn ->
+      if previous, do: System.put_env("GH_TOKEN", previous), else: System.delete_env("GH_TOKEN")
+    end)
+  end
+
+  defp detail_rule(title, fields \\ %{}) do
+    update_in(
+      core_rule("WRITE"),
+      ["stdout", "data", "repository", "pullRequest"],
+      &Map.merge(&1, Map.put(fields, "title", title))
+    )
+  end
+
+  defp detail_reads(dir),
+    do: Enum.count(calls(dir, "api graphql"), &(&1["stdin"] =~ "viewerCanUpdateBranch"))
 
   defp permissions_rule(permission),
     do: %{

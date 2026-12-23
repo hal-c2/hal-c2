@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-#MISE description="Render the phone shell on Ljós without a window to .hal-c2/mobile.png (--render FILE, --size WxH, --settle MS, --action NAME, --url LINK, --home-dir DIR)"
+#MISE description="Render the phone shell on Ljós without a window to .hal-c2/mobile.png (--render FILE, --size WxH, --settle MS, --action NAME, --url LINK, --home-dir DIR; --load for a phone paired with a busy MC)"
 #MISE dir="{{config_root}}/apps/mobile"
 set -euo pipefail
 root="$(cd ../.. && pwd)"
 args=("$@")
-# The pairing screen until this home pairs, then the thread list: what
-# the phone opens to. A --home-dir among the args replaces this one.
-[[ " $* " == *" --home-dir"* ]] || args=(--home-dir "$root/.hal-c2/mobile" "${args[@]}")
+if [[ " $* " != *" --home-dir"* ]]; then
+  if [[ " $* " == *" --load "* ]]; then
+    # Paired with an MC of the picture's own, so not the home that may be paired with the user's.
+    home="$(mktemp -d "${TMPDIR:-/tmp}/hal-c2-render.XXXXXX")"
+    trap 'rm -rf "$home"' EXIT
+  else
+    # The pairing screen until this home pairs, then the thread list: what
+    # the phone opens to.
+    home="$root/.hal-c2/mobile"
+  fi
+  args=(--home-dir "$home" ${args[@]+"${args[@]}"})
+fi
 [[ " $* " == *" --render"* ]] || args=(--render "$root/.hal-c2/mobile.png" "${args[@]}")
-exec mise exec -- cargo run --release -q -p hal_c2_mobile -- "${args[@]}"
+mise exec -- cargo run --release -q -p hal_c2_mobile -- "${args[@]}"

@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
-#MISE description="Render the desktop shell on Ljós without a window to .hal-c2/desktop.png (--render FILE, --size WxH, --settle MS, --action NAME)"
+#MISE description="Render the desktop shell on Ljós without a window to .hal-c2/desktop.png (--render FILE, --size WxH, --settle MS, --action NAME, --config-dir DIR; --load for a busy app, --load=new for one nobody has used yet)"
 #MISE dir="{{config_root}}/apps/desktop"
 set -euo pipefail
 root="$(cd ../.. && pwd)"
 args=("$@")
-# The usage page by default: home is empty until the shell has an MC.
 [[ " $* " == *" --render"* ]] || args=(--render "$root/.hal-c2/desktop.png" "${args[@]+"${args[@]}"}")
-[[ " $* " == *" --action"* ]] || args+=(--action usage.open)
-exec mise exec -- cargo run --release -q -p hal_c2_shell -- "${args[@]}"
+if [[ " $* " == *" --load "* || " $* " == *" --load=new "* ]]; then
+  # The busy app's threads are no MC's of the user's: a home of their own, past the first-run wizard
+  # but for --load=new, which is there to show it.
+  if [[ " $* " != *" --home-dir"* ]]; then
+    home="$(mktemp -d "${TMPDIR:-/tmp}/hal-c2-render.XXXXXX")"
+    trap 'rm -rf "$home"' EXIT
+    mkdir -p "$home/config/shell"
+    [[ " $* " == *" --load=new "* ]] ||
+      echo '{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}' >"$home/config/shell/preferences.json"
+    args+=(--home-dir "$home")
+  fi
+  unset HAL_C2_MC_ORIGIN HAL_C2_MC_TOKEN
+elif [[ " $* " != *" --action"* ]]; then
+  # The usage page by default: home is empty until the shell has an MC.
+  args+=(--action usage.open)
+fi
+mise exec -- cargo run --release -q -p hal_c2_shell -- "${args[@]}"

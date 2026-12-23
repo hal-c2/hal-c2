@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29910
 #   https://github.com/pingdotgg/t3code/pull/32154
 #   https://github.com/hal-c2/hal-c2/issues/3469 (a failed turn dropped the steers Muse Code never read)
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 #
 # Steering, the hidden plan/build toggle and the missing rewind are in capabilities.feature.
 #   https://github.com/pingdotgg/t3code/pull/34927
@@ -100,6 +101,19 @@ Feature: Muse Code
     Given a Muse Code thread with history
     When the MC restarts and the user sends another message
     Then Muse Code continues the same session
+
+  # hal-c2#3706: every such turn said only that Muse Code exited unexpectedly.
+  Scenario Outline: A Muse Code process that dies mid-turn says how it ended
+    Given Muse Code is in the middle of a turn
+    When the Muse Code process <ends>
+    Then the turn's failure is "Muse Code <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   Scenario: A Muse Code thread keeps its conversation when Muse Code exits between turns
     Given a Muse Code thread with history

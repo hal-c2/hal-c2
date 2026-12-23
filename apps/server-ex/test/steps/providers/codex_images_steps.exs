@@ -71,6 +71,28 @@ defmodule HalC2.Steps.Providers.CodexImages do
     context
   end
 
+  step "Codex emits an image generation item carrying a fileId without an inline data payload",
+       context do
+    context |> codex_home() |> World.launch_on(@thread, "codex", "draw to a file")
+  end
+
+  step "the MC processes the completed item", context do
+    World.await_runs(context, @thread, ["completed"])
+    World.await_idle(context, @thread)
+    context
+  end
+
+  step "the generated image is kept and shown in the thread instead of being dropped", context do
+    path = saved_image(context, "image-*-stored.png")
+    assert @png_magic <> _ = File.read!(path)
+
+    assert World.replies(context, @thread) == [
+             "Here is the stored fox.\n\n" <> GeneratedImages.embed(path)
+           ]
+
+    context
+  end
+
   step "Codex is still generating an image when it sends its final reply", context do
     context = codex_home(context)
     gate = Mc.tmp_dir(context.mc, "codex-image-gate")

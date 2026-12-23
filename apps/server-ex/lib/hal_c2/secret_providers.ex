@@ -9,7 +9,9 @@ defmodule HalC2.SecretProviders do
       `"value"` (always sensitive);
     * a credential field of an instance's `config` or a driver's `providers` entry,
       such as Antigravity's `apiKey` or OpenCode's `serverPassword`, in place of the
-      value.
+      value;
+    * a credential a plugin keeps through `HalC2.Plugins.Host.secret_references/3`, by
+      the plugin's own name for it, in its entry's `secretReferences`.
 
   `HalC2.SecretResolver` reads the references; this module only checks and shapes the
   settings document. Only kinds this MC knows can be saved, and a kind it does not know
@@ -35,9 +37,11 @@ defmodule HalC2.SecretProviders do
   @doc """
   Every secret reference `settings` holds, as `{instance id, reference}`: an
   instance's variables and config fields, and a driver's `providers` fields for its
-  built-in instance (whose id is the driver's).
+  built-in instance (whose id is the driver's). One a plugin keeps is
+  `{{:plugin, plugin id}, reference}`, left out while the plugin is turned off, so
+  nothing asks a vault for what nobody reads.
   """
-  @spec references(map) :: [{String.t(), secret_reference}]
+  @spec references(map) :: [{String.t() | {:plugin, String.t()}, secret_reference}]
   def references(settings) do
     instances =
       for {id, %{} = instance} <- map(settings["providerInstances"]),
@@ -50,7 +54,14 @@ defmodule HalC2.SecretProviders do
           reference?(value),
           do: {driver, value}
 
-    Enum.uniq(instances ++ drivers)
+    plugins =
+      for {id, %{} = config} <- map(settings["plugins"]),
+          config["enabled"] != false,
+          {_name, value} <- map(config["secretReferences"]),
+          reference?(value),
+          do: {{:plugin, id}, value}
+
+    Enum.uniq(instances ++ drivers ++ plugins)
   end
 
   @doc """
@@ -136,7 +147,8 @@ defmodule HalC2.SecretProviders do
   The settings to store for a write of `next` over the stored `current`: a provider of
   an unknown kind that came back without its config (`client_view/1` kept it) gets it
   back, a reference variable is made sensitive, and the fields that read from a provider
-  the write removes are cleared: a variable is dropped, a config field unset.
+  the write removes are cleared: a variable is dropped, a config field unset, a plugin's
+  reference forgotten.
   """
   def store(next, current) do
     next
@@ -217,6 +229,12 @@ defmodule HalC2.SecretProviders do
         Map.new(providers, fn
           {driver, %{} = entry} -> {driver, Map.reject(entry, fn {_k, v} -> gone?.(v) end)}
           pair -> pair
+        end)
+      end)
+      |> update_map("plugins", fn plugins ->
+        Map.new(plugins, fn {id, config} ->
+          {id,
+           update_map(config, "secretReferences", &Map.reject(&1, fn {_k, v} -> gone?.(v) end))}
         end)
       end)
     end

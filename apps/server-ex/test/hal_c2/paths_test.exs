@@ -160,6 +160,7 @@ defmodule HalC2.PathsTest do
         ["--home-dir", "/"],
         ["--base-dir", "/"],
         ["--home-dir", dir <> "/"],
+        ["--home-dir", dir <> "/a home "],
         ["--base-dir", dir <> "//a/./b/../c"],
         ["--home-dir", "--base-dir", dir],
         ["--home-dir", Path.join(home, "x/../.t3")],

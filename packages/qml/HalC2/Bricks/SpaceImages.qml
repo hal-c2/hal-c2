@@ -117,6 +117,9 @@ Rectangle {
                         Image {
                             id: thumbnail
 
+                            // The name under it says what it is.
+                            Accessible.ignored: true
+
                             anchors.fill: parent
                             source: card.url
                             // A thumbnail, whatever the size of the file.

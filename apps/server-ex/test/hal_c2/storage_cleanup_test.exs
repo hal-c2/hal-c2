@@ -984,4 +984,101 @@ defmodule HalC2.StorageCleanupTest do
     assert %{"outcome" => "kept", "reason" => reason} = entry
     reason
   end
+
+  describe "a terminal in a worktree whose folder is gone" do
+    setup do
+      previous = System.get_env("SHELL")
+      System.put_env("SHELL", "/bin/sh")
+      on_exit(fn -> if previous, do: System.put_env("SHELL", previous) end)
+
+      start_supervised!(HalC2.WorkspaceLease)
+      start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry}, id: :terminals)
+
+      start_supervised!(
+        {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one}
+      )
+
+      start_supervised!(HalC2.Terminal.Hub)
+      :ok
+    end
+
+    defp terminal(thread, id, cwd),
+      do: %{"threadId" => thread, "terminalId" => id, "cwd" => cwd}
+
+    test "two terminals in it and a turn starting together make it once", %{repo: repo} do
+      path = thread(repo, "t1")
+
+      for sub <- ["one", "two"] do
+        File.mkdir_p!(Path.join(path, sub))
+        File.write!(Path.join([path, sub, "f"]), sub)
+      end
+
+      git(path, ~w(add .))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m folders))
+      File.rm_rf!(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          [
+            fn -> HalC2.Terminal.open(terminal("t1", "a", Path.join(path, "one"))) end,
+            fn -> HalC2.Terminal.open(terminal("t1", "b", Path.join(path, "two"))) end,
+            fn -> HalC2.Orchestration.restore_worktree("t1") end
+          ]
+          |> Enum.map(&Task.async/1)
+          |> Task.await_many(20_000)
+          |> then(fn [a, b, turn] ->
+            assert {:ok, %{"status" => "running"}} = a
+            assert {:ok, %{"status" => "running"}} = b
+            assert :ok = turn
+          end)
+        end)
+
+      assert [_, _] = String.split(log, "recreating the missing worktree")
+      refute log =~ "could not recreate"
+      assert File.regular?(Path.join(path, ".git"))
+    end
+
+    test "says why it cannot be made again, and starts no shell", %{repo: repo} do
+      path = thread(repo, "t1")
+      File.rm_rf!(path)
+      # git checks a branch out in one worktree only, and the project now has it.
+      git(repo, ~w(worktree prune))
+      git(repo, ~w(checkout -q hal-c2/t1))
+
+      why = ~s(Could not make the worktree of "hal-c2/t1" again at #{path}.)
+      input = terminal("t1", "a", path)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        for start <- [
+              fn -> HalC2.Terminal.open(input) end,
+              fn -> HalC2.Terminal.attach(input, self()) end,
+              fn -> HalC2.Terminal.restart(input) end
+            ] do
+          assert {:error,
+                  %{
+                    "_tag" => "TerminalCwdNotFoundError",
+                    "cwd" => ^path,
+                    "reason" => ^why,
+                    "message" => ^why
+                  }} = start.()
+        end
+      end)
+
+      assert [] = Registry.lookup(HalC2.Terminal.Registry, {"t1", "a"})
+    end
+
+    test "makes nothing for a folder that is not the thread's worktree", %{repo: repo} do
+      path = thread(repo, "t1")
+      File.rm_rf!(path)
+
+      for cwd <- [path <> "-other", Path.dirname(path) <> "/nope"] do
+        assert {:error, %{"_tag" => "TerminalCwdNotFoundError"} = error} =
+                 HalC2.Terminal.open(terminal("t1", "a", cwd))
+
+        refute Map.has_key?(error, "reason")
+      end
+
+      refute File.exists?(path)
+    end
+  end
 end

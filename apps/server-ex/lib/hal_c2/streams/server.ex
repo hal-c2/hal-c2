@@ -321,10 +321,19 @@ defmodule HalC2.Streams.Server do
   @spec flush_shell(GenServer.server()) :: :ok
   def flush_shell(server), do: GenServer.call(server, :flush_shell, :infinity)
 
+  @doc """
+  Puts the stream's sidebar row from its state, whether or not a write is due: the stored
+  row is missing or behind the log (`HalC2.Store.stale_shell/1`). The stream writes it, so
+  it never lands over a newer one.
+  """
+  @spec remake_shell(GenServer.server()) :: :ok
+  def remake_shell(server), do: GenServer.call(server, :remake_shell, :infinity)
+
   @impl true
   def init(stream_id) do
     # An MC stopping still writes the pending sidebar row (`terminate/2`), which is
-    # what boot recovery reads to find the turns it cut off.
+    # what boot recovery reads to find the turns it cut off. One killed cannot, and its
+    # next boot makes the row first (`remake_shell/1`).
     Process.flag(:trap_exit, true)
     path = Store.path()
     state = StreamState.load(path, stream_id, store: Store)
@@ -469,9 +478,17 @@ defmodule HalC2.Streams.Server do
     {:reply, StreamState.fetch(state.stream, kind, id), state, timeout(state)}
   end
 
-  def handle_call(:flush_shell, _from, state) do
-    {:noreply, state, _} =
-      if state.shell_scheduled, do: handle_info(:shell, state), else: {:noreply, state, nil}
+  def handle_call(:flush_shell, from, %{shell_scheduled: scheduled} = state) do
+    if scheduled do
+      handle_call(:remake_shell, from, state)
+    else
+      HalC2.Shell.sync()
+      {:reply, :ok, state, timeout(state)}
+    end
+  end
+
+  def handle_call(:remake_shell, _from, state) do
+    {:noreply, state, _} = handle_info(:shell, state)
 
     # The row went to the shell from this process, so this call is handled after it:
     # the caller can read the row back.
@@ -660,15 +677,14 @@ defmodule HalC2.Streams.Server do
   # Writes the row now. A timer set before its ref was sent this.
   def handle_info(:shell, state) do
     with {_kind, _row} = kind_row <- HalC2.Projection.row(state.path, state.id, state.stream) do
-      case Store.put_shell(state.id, state.stream.seq, kind_row) do
-        :ok ->
-          HalC2.Shell.put_row(state.id, kind_row)
-
-        {:error, reason} ->
-          Logger.warning(
-            "HalC2.Streams.Server skipped shell row for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
-          )
+      with {:error, reason} <- Store.put_shell(state.id, state.stream.seq, kind_row) do
+        Logger.warning(
+          "HalC2.Streams.Server skipped shell row for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
+        )
       end
+
+      # A refused write costs the stored copy only, which the next boot makes again.
+      HalC2.Shell.put_row(state.id, kind_row)
     end
 
     state = %{state | shell_scheduled: false}

@@ -37,11 +37,11 @@ defmodule Mix.Tasks.HalC2.Server do
     end
   end
 
-  # The flag's home goes over the one config/runtime.exs read from the environment,
-  # before anything resolves a path.
+  # config/runtime.exs takes the flag's home over the environment's. Persistent, since
+  # compiling the app may load it anew.
   defp serve(home) do
+    if home, do: Application.put_env(:hal_c2, :flag_home, home, persistent: true)
     Mix.Task.run("app.config")
-    if home, do: Application.put_env(:hal_c2, :home, home)
     Mix.Task.run("app.start")
     announce()
   end
@@ -56,7 +56,7 @@ defmodule Mix.Tasks.HalC2.Server do
     )
 
     Mix.shell().info(
-      "To pair a client, run `mise run mc:pair` (`--tailscale` to reach it from other devices); the token above is not a pairing code."
+      "To pair a client, run `#{HalC2.Pair.command_line(Application.get_env(:hal_c2, :home))}` (add `--tailscale` to reach it from other devices); the token above is not a pairing code."
     )
   end
 end

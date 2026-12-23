@@ -57,7 +57,7 @@ defmodule HalC2.StepsShellQuotingTest do
 
   # Helpers that put the shebang on a body their callers pass in, so the body holds no
   # `#!/` for the scanners above to find.
-  @script_helpers ["npm_update(", "npm_on_path(", "dying_codex("]
+  @script_helpers ["npm_update(", "npm_on_path(", "dying_codex(", "stand_in("]
 
   # The numbered lines of every call to a `@script_helpers` helper (not its `defp`), and
   # of the lines after one left open on `(` up to its closing `)`.

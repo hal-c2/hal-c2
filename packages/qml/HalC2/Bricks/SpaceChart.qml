@@ -2,14 +2,12 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Shapes
 import HalC2.Shell
 import "js/spaceChart.js" as SpaceChartMath
-import "js/usageChart.js" as UsageChartMath
 
 // A chart block drawn from its description (SpaceChart in packages/contracts):
-// bars or a line, where its numbers came from, and the numbers themselves on
-// request. The description is untrusted data: every string in it is shown as
+// bars or lines (ChartPlot), where its numbers came from, and the numbers
+// themselves on request. The description is untrusted data: every string in it is shown as
 // plain text. One whose numbers do not match its labels is not drawn at all, so
 // no number is shown against the wrong label. It draws once and again only when
 // the data or its size changes.
@@ -25,7 +23,6 @@ Item {
     // What the marks and the table read: nothing when the numbers do not match.
     readonly property var drawn: matched ? chart : ({})
     readonly property var seriesList: drawn.series ?? []
-    readonly property var scale: UsageChartMath.niceScale(SpaceChartMath.peak(drawn), 4)
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property real fontSize: Theme.type.meta.size
@@ -65,139 +62,15 @@ Item {
             wrapMode: Text.Wrap
         }
 
-        Item {
-            id: plot
-
-            readonly property real axis: Math.round(36 * Theme.fontScale)
-            readonly property real under: Math.round(20 * Theme.fontScale)
-            readonly property real marksWidth: Math.max(0, width - axis)
-            readonly property real marksHeight: Math.max(0, height - under - 6)
-
+        ChartPlot {
+            objectName: "spaceChartPlot"
             Layout.fillWidth: true
-            implicitHeight: Math.round(170 * Theme.fontScale)
             visible: view.matched
-
-            Repeater {
-                model: view.scale.ticks
-
-                delegate: Item {
-                    id: tick
-
-                    required property var modelData
-
-                    readonly property real rowY: 6 + plot.marksHeight - (view.scale.max > 0 ? tick.modelData / view.scale.max : 0) * plot.marksHeight
-
-                    Rectangle {
-                        x: plot.axis
-                        y: tick.rowY
-                        width: plot.marksWidth
-                        height: 1
-                        color: Theme.palette.color("border", "#27272a")
-                    }
-
-                    Text {
-                        x: 0
-                        y: tick.rowY - height / 2
-                        width: plot.axis - 6
-                        horizontalAlignment: Text.AlignRight
-                        text: SpaceChartMath.compact(tick.modelData)
-                        textFormat: Text.PlainText
-                        color: view.muted
-                        font.pixelSize: view.fontSize
-                        font.features: ({
-                            "tnum": 1
-                        })
-                    }
-                }
-            }
-
-            Item {
-                x: plot.axis
-                y: 6
-                width: plot.marksWidth
-                height: plot.marksHeight
-
-                Repeater {
-                    model: view.drawn.type === "bar" ? SpaceChartMath.bars(view.drawn, view.scale.max, plot.marksWidth, plot.marksHeight) : []
-
-                    delegate: Rectangle {
-                        required property var modelData
-
-                        objectName: "spaceChartBar"
-                        x: modelData.x
-                        y: modelData.y
-                        width: modelData.width
-                        height: modelData.height
-                        topLeftRadius: Math.min(4, width / 2)
-                        topRightRadius: Math.min(4, width / 2)
-                        color: view.hues[modelData.series]
-                    }
-                }
-
-                Repeater {
-                    model: view.drawn.type === "line" ? SpaceChartMath.lines(view.drawn, view.scale.max, plot.marksWidth, plot.marksHeight) : []
-
-                    delegate: Item {
-                        id: line
-
-                        required property var modelData
-
-                        anchors.fill: parent
-
-                        Shape {
-                            objectName: "spaceChartLine"
-                            anchors.fill: parent
-                            preferredRendererType: Shape.CurveRenderer
-
-                            ShapePath {
-                                fillColor: "transparent"
-                                strokeColor: view.hues[line.modelData.series]
-                                strokeWidth: 2
-                                joinStyle: ShapePath.RoundJoin
-                                capStyle: ShapePath.RoundCap
-
-                                PathSvg {
-                                    path: line.modelData.path
-                                }
-                            }
-                        }
-
-                        Repeater {
-                            model: line.modelData.points
-
-                            delegate: Rectangle {
-                                required property var modelData
-
-                                x: modelData.x - 4
-                                y: modelData.y - 4
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: view.hues[modelData.series]
-                            }
-                        }
-                    }
-                }
-            }
-
-            Repeater {
-                model: SpaceChartMath.ticks(view.drawn, plot.marksWidth, Math.round(64 * Theme.fontScale))
-
-                delegate: Text {
-                    required property var modelData
-
-                    objectName: "spaceChartLabel:" + modelData.text
-                    x: plot.axis + modelData.x
-                    y: plot.height - plot.under + 4
-                    width: modelData.width
-                    horizontalAlignment: modelData.align === "left" ? Text.AlignLeft : modelData.align === "right" ? Text.AlignRight : Text.AlignHCenter
-                    elide: Text.ElideRight
-                    text: modelData.text
-                    textFormat: Text.PlainText
-                    color: view.muted
-                    font.pixelSize: view.fontSize
-                }
-            }
+            type: view.drawn.type ?? "bar"
+            labels: view.drawn.labels ?? []
+            series: view.seriesList
+            hues: view.hues
+            description: view.chart.title ?? ""
         }
 
         Flow {
@@ -261,6 +134,7 @@ Item {
                 implicitHeight: 26
                 visible: view.matched
                 text: view.numbersShown ? qsTr("Hide numbers") : qsTr("Numbers")
+                Accessible.name: (view.numbersShown ? qsTr("Hide the numbers of %1") : qsTr("Numbers of %1")).arg(view.chart.title ?? "")
                 onClicked: view.numbersShown = !view.numbersShown
             }
         }

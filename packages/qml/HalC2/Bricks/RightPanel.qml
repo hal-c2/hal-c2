@@ -148,12 +148,8 @@ Rectangle {
                     // The view guesses the size of tabs it has not built yet,
                     // so settle on the built tab's real edges.
                     const item = itemAtIndex(index);
-                    if (!item)
-                        return;
-                    if (item.x < contentX)
-                        contentX = item.x;
-                    else if (item.x + item.width > contentX + width)
-                        contentX = item.x + item.width - width;
+                    if (item)
+                        edges.reveal(item);
                 }
 
                 anchors.left: parent.left
@@ -179,11 +175,11 @@ Rectangle {
                 interactive: false
                 model: panel.docked
 
-                WheelHandler {
-                    onWheel: event => {
-                        const delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
-                        tabs.contentX = Math.max(tabs.originX, Math.min(tabs.originX + tabs.contentWidth - tabs.width, tabs.contentX - delta / 2));
-                    }
+                ShellTabEdges {
+                    id: edges
+
+                    target: tabs
+                    surface: panel.color
                 }
 
                 delegate: AbstractButton {

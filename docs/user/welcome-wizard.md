@@ -19,7 +19,8 @@ You can add more computers before continuing:
   `pair http://<address>:<port>` the same way.
 
 Saved computers and computers in your cluster are selected by default. Uncheck any you do not want to set up; this does not disconnect them.
-Continue when your selected computers are connected. Setup checks
+Continue when your selected computers are connected: the wizard names the ones it is
+waiting for, and you can uncheck them to go on without them. Setup checks
 agents across the selected computers, then offers project import grouped by computer.
 
 If HAL-C2 cannot confirm the workspace during startup, the setup flow shows
@@ -73,6 +74,14 @@ Each import attempt reads up to 100 conversation files per project. Run import
 again to continue a large batch.
 Completed conversations are not imported again. You can continue without the
 remaining history.
+
+## Make it yours
+
+On desktop, the last step chooses light or dark, a theme and a layout. Each choice shows at once,
+and **Start using HAL-C2** keeps them. Continue without choosing anything to start with the defaults.
+
+All of it stays in **Settings › Appearance**. The [Theme editor](theme-editor.md) makes themes of
+your own, and a shell file of your own can replace the [layout](appearance.md#layout) entirely.
 
 You can continue without configuring agents or importing projects, or return to an earlier step
 using the setup progress bar. Navigation pauses while an import is running.

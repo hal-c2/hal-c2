@@ -1,6 +1,9 @@
 defmodule HalC2.UsageTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.FakePriceHosts
+  alias HalC2.Usage.Pricing
+
   @moduletag :tmp_dir
 
   @window %{"sinceDay" => "2026-07-31", "untilDay" => "2026-08-02", "timeZone" => "UTC"}
@@ -295,12 +298,10 @@ defmodule HalC2.UsageTest do
 
     # This release saved its own cache and left the older one's as it was.
     assert File.read!(older) == saved
-    assert %{version: 4} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    assert %{version: 5} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
   end
 
   test "a fast or ultrafast request is priced at its tier's rate" do
-    alias HalC2.Usage.Pricing
-
     table =
       Pricing.parse(%{
         # Claude's fast mode bills a multiple of every rate.
@@ -349,6 +350,216 @@ defmodule HalC2.UsageTest do
     assert_in_delta elem(Pricing.price(table, overrides, "gpt-5.5", totals, nil, "fast"), 0),
                     2200 * 1.0e-6,
                     1.0e-12
+  end
+
+  @priced %{"openai/gpt-x" => %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}}
+
+  # Two price hosts of the test's own, neither answering.
+  defp price_hosts do
+    for key <- [:usage_rates_url, :usage_rates_fallback_url, :usage_rates_head_start_ms] do
+      previous = Application.fetch_env(:hal_c2, key)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
+      end)
+    end
+
+    FakePriceHosts.start(&Application.put_env(:hal_c2, &1, &2))
+  end
+
+  test "prices come from GitHub's API when the usual address gives no usable table" do
+    price_hosts()
+    FakePriceHosts.answer("/api", 200, @priced)
+
+    # An error, a page that is not JSON, a table with no prices, and a redirect.
+    for {status, body} <- [{503, "down"}, {200, "<html>"}, {200, %{}}, {302, ""}] do
+      FakePriceHosts.answer("/raw", status, body)
+      File.rm(Pricing.snapshot_path())
+      before = length(FakePriceHosts.asked())
+
+      assert %{status: "fresh", failed_at_ms: nil, table: table} =
+               Pricing.load(Pricing.empty(), true)
+
+      assert %{"gpt-x" => %{standard: {1.0, 2.0, 1.0, 1.0}}} = table
+      assert [{"/raw", raw}, {"/api", api}] = Enum.drop(FakePriceHosts.asked(), before)
+
+      # Nothing of the user's goes with either request.
+      for headers <- [raw, api] do
+        assert headers["accept"] =~ "application/vnd.github.raw+json"
+        assert headers["user-agent"] == "hal-c2"
+        assert headers |> Map.keys() |> Enum.sort() == ~w(accept connection host user-agent)
+      end
+
+      # And they price the next start, which asks no one.
+      asked = length(FakePriceHosts.asked())
+      assert %{status: "cached", table: ^table} = Pricing.load(Pricing.empty(), false)
+      assert length(FakePriceHosts.asked()) == asked
+    end
+  end
+
+  test "a price host that takes the request and stays silent leaves GitHub its turn" do
+    price_hosts()
+    Application.put_env(:hal_c2, :usage_rates_head_start_ms, 1)
+    FakePriceHosts.hold("/raw", self())
+    FakePriceHosts.answer("/api", 200, @priced)
+    load = Task.async(fn -> Pricing.load(Pricing.empty(), false) end)
+    assert_receive {:held, "/raw", _}, 5_000
+    assert {:ok, %{status: "fresh"}} = Task.yield(load, 5_000) || Task.shutdown(load)
+    assert Enum.map(FakePriceHosts.asked(), &elem(&1, 0)) == ["/raw", "/api"]
+  end
+
+  test "the first price host's head start leaves half of a scan's wait" do
+    # A scan is what waits for prices; with less the fallback would not get its turn.
+    assert Pricing.head_start_ms() * 2 <= HalC2.Usage.rates_timeout_ms()
+  end
+
+  test "a slow price host still gives the prices when the other does not" do
+    price_hosts()
+    Application.put_env(:hal_c2, :usage_rates_head_start_ms, 1)
+    FakePriceHosts.hold("/raw", self())
+    FakePriceHosts.hold("/api", self())
+
+    load = fn answers ->
+      task = Task.async(fn -> Pricing.load(Pricing.empty(), true) end)
+      assert_receive {:held, "/raw", raw}, 5_000
+      assert_receive {:held, "/api", api}, 5_000
+
+      held = %{raw: raw, api: api}
+      for {path, status, body} <- answers, do: send(held[path], {:answer, status, body})
+      rates = Task.await(task)
+      # One still held lets go of its connection, which the next request may be sent on.
+      for {_, pid} <- Map.drop(held, Enum.map(answers, &elem(&1, 0))),
+          do: send(pid, {:answer, 503, "late"})
+
+      File.rm(Pricing.snapshot_path())
+      rates
+    end
+
+    assert %{status: "fresh", table: table} = load.([{:raw, 200, @priced}])
+    assert %{status: "fresh", table: ^table} = load.([{:api, 503, "down"}, {:raw, 200, @priced}])
+    assert %{status: "fresh", table: ^table} = load.([{:raw, 503, "down"}, {:api, 200, @priced}])
+    assert %{status: "unavailable"} = load.([{:raw, 503, "down"}, {:api, 200, %{}}])
+  end
+
+  test "a price table of one's own is not looked for at GitHub" do
+    price_hosts()
+    Application.delete_env(:hal_c2, :usage_rates_fallback_url)
+    FakePriceHosts.answer("/api", 200, @priced)
+    assert %{status: "unavailable", table: table} = Pricing.load(Pricing.empty(), true)
+    assert table == %{}
+    assert [{"/raw", _}] = FakePriceHosts.asked()
+  end
+
+  test "failed prices keep the saved ones and are not asked for again for a minute" do
+    price_hosts()
+    FakePriceHosts.answer("/raw", 200, @priced)
+    assert %{status: "fresh"} = saved = Pricing.load(Pricing.empty(), true)
+
+    FakePriceHosts.answer("/raw", 503, "")
+    FakePriceHosts.answer("/api", 503, "")
+    stale = %{saved | fetched_at_ms: saved.fetched_at_ms - 25 * 60 * 60 * 1000}
+    failed = Pricing.load(stale, false)
+    assert %{status: "cached", table: table} = failed
+    assert table == saved.table
+    assert failed.fetched_at_ms == stale.fetched_at_ms
+    assert length(FakePriceHosts.asked()) == 3
+
+    FakePriceHosts.answer("/api", 200, @priced)
+    assert Pricing.load(failed, false) == failed
+    assert Pricing.load(failed, true) == failed
+    assert length(FakePriceHosts.asked()) == 3
+
+    later = %{failed | failed_at_ms: failed.failed_at_ms - 60_000}
+    assert %{status: "fresh", failed_at_ms: nil} = Pricing.load(later, true)
+  end
+
+  test "a scan that gives up on the price fetch uses the saved prices and waits a minute", ctx do
+    price_hosts()
+    FakePriceHosts.answer("/raw", 200, @priced)
+    Pricing.load(Pricing.empty(), true)
+    snapshot = Pricing.snapshot_path() |> File.read!() |> JSON.decode!()
+    old = %{snapshot | "fetchedAtMs" => snapshot["fetchedAtMs"] - 25 * 60 * 60 * 1000}
+    File.write!(Pricing.snapshot_path(), JSON.encode!(old))
+    test = self()
+
+    Application.put_env(:hal_c2, :usage_rates_timeout_ms, 0)
+
+    Application.put_env(:hal_c2, :usage_rates_fetch, fn ->
+      send(test, :fetching)
+      receive do: (:never -> :error)
+    end)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :usage_rates_timeout_ms)
+      Application.delete_env(:hal_c2, :usage_rates_fetch)
+    end)
+
+    start(ctx.home, ctx.settings)
+    assert %{"status" => "cached", "knownModels" => 2} = summary()["pricing"]
+
+    # The next scan and a refresh both leave the address alone.
+    drain_fetches()
+    assert %{"status" => "cached"} = summary()["pricing"]
+    assert {:ok, %{"status" => "cached"}} = HalC2.Usage.refresh_rates(%{})
+    refute_received :fetching
+  end
+
+  defp drain_fetches do
+    receive do
+      :fetching -> drain_fetches()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "a model some list without a faster tier takes that tier from the ones that have it" do
+    base = %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}
+
+    fast =
+      Map.merge(base, %{
+        "input_cost_per_token_priority" => 3.0,
+        "output_cost_per_token_priority" => 6.0
+      })
+
+    ultrafast =
+      Map.merge(base, %{
+        "input_cost_per_token_ultrafast" => 5.0,
+        "output_cost_per_token_ultrafast" => 10.0
+      })
+
+    table = Pricing.parse(%{"a/m" => base, "b/m" => fast, "c/m" => ultrafast})
+    assert %{standard: {1.0, 2.0, _, _}, fast: {3.0, 6.0, _, _}} = table["m"]
+    assert {5.0, 10.0, _, _} = table["m"].ultrafast
+
+    # A real difference in any tier leaves the bare name without a price.
+    dearer = Map.put(fast, "input_cost_per_token_priority", 4.0)
+    refute Map.has_key?(Pricing.parse(%{"a/m" => fast, "b/m" => dearer, "c/m" => base}), "m")
+    dearer = Map.put(base, "input_cost_per_token", 1.5)
+    refute Map.has_key?(Pricing.parse(%{"a/m" => fast, "b/m" => dearer}), "m")
+  end
+
+  test "a Gemini model named with its thinking level is priced as its model" do
+    base = %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}
+    own = %{"input_cost_per_token" => 7.0, "output_cost_per_token" => 8.0}
+
+    table =
+      Pricing.parse(%{
+        "gemini/gemini-4-argon" => base,
+        "gemini/gemini-5-high" => own,
+        "gemini/gemini-5" => base,
+        "mistral/mistral" => base
+      })
+
+    for level <- ~w(low medium high),
+        do: assert(Pricing.lookup(table, "gemini-4-argon-#{level}") == table["gemini-4-argon"])
+
+    # A level listed at its own price keeps it, and another maker's `-medium` is a model.
+    assert Pricing.lookup(table, "gemini-5-high") == table["gemini-5-high"]
+    assert Pricing.lookup(table, "gemini-4-argon-flash") == nil
+    assert Pricing.lookup(table, "mistral-medium") == nil
   end
 
   test "a Codex request carries the tier its rollout recorded, else the turn's" do
@@ -712,6 +923,170 @@ defmodule HalC2.UsageTest do
     start(ctx.home, ctx.settings)
 
     assert output_tokens(summary()) == 36
+  end
+
+  # Each `{input, cached, output}`: the request a count reports, and the running total.
+  defp codex_count(second, last, total) do
+    usage = fn {input, cached, output} ->
+      %{"input_tokens" => input, "cached_input_tokens" => cached, "output_tokens" => output}
+    end
+
+    %{
+      "type" => "event_msg",
+      "timestamp" => "2026-08-01T10:00:#{String.pad_leading("#{second}", 2, "0")}Z",
+      "payload" => %{
+        "type" => "token_count",
+        "info" => %{
+          "last_token_usage" => usage.(last),
+          "total_token_usage" => usage.(total)
+        }
+      }
+    }
+  end
+
+  defp codex_rollout(events) do
+    meta = %{"type" => "session_meta", "payload" => %{"id" => "counters"}}
+    context = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    Enum.map_join([meta, context | events], &(JSON.encode!(&1) <> "\n"))
+  end
+
+  # The output tokens of each request read, in order.
+  defp codex_requests(ctx, events) do
+    path = Path.join(ctx.codex, "counters.jsonl")
+    File.write!(path, codex_rollout(events))
+    read = HalC2.Usage.Transcripts.read(path, "codex")
+    assert read.malformed == 0
+    for record <- read.records ++ read.tail, do: record |> elem(3) |> elem(3)
+  end
+
+  # A request of an interrupted turn, written only as its own record.
+  defp codex_record(second, {input, cached, output}) do
+    %{
+      "type" => "token_usage_record",
+      "timestamp" => "2026-08-01T10:00:#{String.pad_leading("#{second}", 2, "0")}Z",
+      "payload" => %{
+        "usage" => %{
+          "input_tokens" => input,
+          "cached_input_tokens" => cached,
+          "output_tokens" => output
+        }
+      }
+    }
+  end
+
+  test "a Codex total written again takes in no request, even one as large as the total", ctx do
+    first = codex_count(0, {0, 0, 10}, {0, 0, 10})
+    waiting = codex_record(1, {0, 0, 10})
+    marker = &codex_count(&1, {0, 0, 0}, {0, 0, &2})
+
+    # The context's size, reported with the total still at the first request.
+    assert codex_requests(ctx, [first, waiting, marker.(2, 10)]) == [10]
+    # Said again later, it still took in nothing, and the request waits for a total.
+    again = [first, waiting, marker.(2, 10), marker.(3, 10)]
+    assert codex_requests(ctx, again) == [10]
+    assert codex_requests(ctx, again ++ [marker.(4, 20)]) == [10, 10]
+    assert codex_requests(ctx, again ++ [marker.(4, 20), marker.(5, 20)]) == [10, 10]
+    # So does the first total written whole again.
+    whole = codex_count(2, {0, 0, 10}, {0, 0, 10})
+    assert codex_requests(ctx, [first, waiting, whole, marker.(3, 20)]) == [10, 10]
+  end
+
+  # Upstream #22558: the new process's totals start again from zero.
+  test "a Codex session resumed in a new process counts its first request", ctx do
+    first = codex_count(0, {100, 40, 10}, {100, 40, 10})
+
+    before = [first, codex_count(1, {200, 50, 20}, {300, 90, 30})]
+    # Larger than all before it, so its total is no lower than the last one.
+    resumed = codex_count(2, {900, 400, 50}, {900, 400, 50})
+    assert codex_requests(ctx, before ++ [resumed]) == [10, 20, 50]
+
+    smaller = codex_count(2, {50, 0, 5}, {50, 0, 5})
+    next = codex_count(3, {60, 0, 6}, {110, 0, 11})
+    assert codex_requests(ctx, before ++ [smaller, next]) == [10, 20, 5, 6]
+    # Events from before the resume written again are not requests.
+    assert codex_requests(ctx, before ++ [smaller, first, next, smaller]) == [10, 20, 5, 6]
+  end
+
+  # Upstream #29366: the totals go on from an earlier snapshot, below the last one but
+  # above the request itself.
+  test "a Codex request whose totals rewound to an earlier snapshot counts as made", ctx do
+    before = [
+      codex_count(0, {100, 0, 10}, {100, 0, 10}),
+      codex_count(1, {200, 0, 20}, {300, 0, 30}),
+      codex_count(2, {400, 0, 40}, {700, 0, 70})
+    ]
+
+    rewound = codex_count(3, {50, 0, 5}, {350, 0, 35})
+    next = codex_count(4, {60, 0, 6}, {410, 0, 41})
+    assert codex_requests(ctx, before ++ [rewound, next]) == [10, 20, 40, 5, 6]
+
+    # So large that its total passes the last one: how far the total moved is not it.
+    large = codex_count(3, {900, 0, 90}, {1200, 0, 120})
+    assert codex_requests(ctx, before ++ [large]) == [10, 20, 40, 90]
+
+    # After a process that counted from zero, the earlier snapshot is above the last total.
+    resumed = codex_count(3, {50, 0, 5}, {50, 0, 5})
+    rewound = codex_count(4, {60, 0, 6}, {360, 0, 36})
+    assert codex_requests(ctx, before ++ [resumed, rewound]) == [10, 20, 40, 5, 6]
+  end
+
+  # An interrupted turn writes its request only as a record of its own.
+  test "an interrupted Codex request is counted when a total takes it in", ctx do
+    record = %{
+      "type" => "token_usage_record",
+      "timestamp" => "2026-08-01T10:00:01Z",
+      "payload" => %{"usage" => %{"input_tokens" => 50, "output_tokens" => 5}}
+    }
+
+    first = codex_count(0, {100, 0, 10}, {100, 0, 10})
+    # The context's size, at a total the record's request moved, or a new process's.
+    for total <- [{150, 0, 15}, {50, 0, 5}] do
+      assert codex_requests(ctx, [first, record, codex_count(2, {0, 0, 0}, total)]) == [10, 5]
+    end
+  end
+
+  # Upstream #22558: compacting reports the context's new size with no input or output.
+  test "a Codex compaction is neither a request nor a bad record", ctx do
+    request = codex_count(0, {100, 40, 10}, {100, 40, 10})
+    marker = &codex_count(&1, {0, 0, 0}, &2)
+
+    for total <- [{100, 40, 10}, {0, 0, 0}] do
+      {input, cached, output} = total
+      next = codex_count(2, {30, 0, 3}, {input + 30, cached, output + 3})
+      assert codex_requests(ctx, [request, marker.(1, total), next]) == [10, 3]
+    end
+  end
+
+  test "a cache from before Codex counters that went back reads its rollouts again", ctx do
+    path = Path.join(ctx.codex, "r.jsonl")
+
+    File.write!(
+      path,
+      codex_rollout([
+        codex_count(0, {200, 0, 20}, {200, 0, 20}),
+        codex_count(1, {50, 0, 5}, {50, 0, 5})
+      ])
+    )
+
+    gone = Path.join(ctx.codex, "gone.jsonl")
+    File.write!(gone, codex_lines("gone", [100]))
+    File.write!(Path.join(ctx.claude, "a.jsonl"), claude_line(1, 1000))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 1125
+
+    # As the release before saved it: without the request after the counter went back.
+    :ok = stop_supervised(HalC2.Usage)
+    cache = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    short = &%{&1 | records: Enum.take(&1.records, 1)}
+    files = Map.new(cache.files, fn {path, entry} -> {path, short.(entry)} end)
+    older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.v4.bin")
+    File.write!(older, :erlang.term_to_binary(%{cache | version: 4, files: files}))
+    File.rm!(HalC2.Usage.cache_path())
+
+    # A rollout Codex deleted since keeps what the old cache counted.
+    File.rm!(gone)
+    start_supervised!(HalC2.Usage)
+    assert output_tokens(summary()) == 1125
   end
 
   test "a compressed rollout and one with an over-long line count like plain ones", ctx do
