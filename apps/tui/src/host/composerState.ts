@@ -18,9 +18,9 @@ import {
   type ThreadEnvMode,
   type VcsRef,
 } from "@hal-c2/contracts";
-import { selectionStaleRefusal } from "@hal-c2/client-runtime/operations";
+import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
-import { createModelSelection } from "@hal-c2/shared/model";
+import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
 import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
   collectLimitAccounts,
@@ -85,6 +85,7 @@ import {
   reasoningChoicesForSelection,
   resolveModelSelection,
   standingBase,
+  standAt,
   steppedEffort,
   withModelSelectionOption,
   withoutUltrathinkPrefix,
@@ -744,6 +745,27 @@ export function createComposer(options: ComposerOptions): Composer {
     savePick(detail.id);
   };
   /**
+   * Whether a stale refusal says the thread runs the pick held by now, whichever command
+   * was refused (another client chose it too, or an earlier send carried it). The pick
+   * then stays, from the revision the refusal names, as does a waiting send's; one made
+   * on a later row stands on its own. Call it before the refused change is answered
+   * (`ownModeAnswered`), which reads the row and would count the changes made elsewhere
+   * against the pick.
+   */
+  const standOnRefusal = (threadId: ThreadKey, stale: SelectionStale): boolean => {
+    const runs = stale.modelSelection;
+    const at = stale.selectionRevision;
+    const isRun = (pick: ThreadPick) => runs !== null && modelSelectionsEqual(pick.selection, runs);
+    const stood = (pick: ThreadPick) =>
+      at !== null && pick.base !== null && at >= pick.base ? standAt(pick, at) : pick;
+    if (sending?.threadId === threadId && sending.pick && isRun(sending.pick))
+      sending.pick = stood(sending.pick);
+    const pick = modelOverrides.get(threadId);
+    if (!pick || !isRun(pick)) return false;
+    modelOverrides.set(threadId, stood(pick));
+    return true;
+  };
+  /**
    * Saves the thread's latest pick once none of this client's own changes is on its
    * way, against the revision their replies moved the thread to (`standingBase`):
    * picks made in quick succession (an effort key held down) are coalesced into one
@@ -768,9 +790,11 @@ export function createComposer(options: ComposerOptions): Composer {
           const stale = selectionStaleRefusal(error);
           // A newer pick waiting to be saved speaks for itself once it is.
           const current = modelOverrides.get(threadId)?.selection === pick.selection;
+          // A thread already on the pick held by now refused nothing the user still wants.
+          const stands = stale !== null && standOnRefusal(threadId, stale);
           // Any other failure keeps the pick: the send still carries it.
-          if (stale && current) modelOverrides.delete(threadId);
-          if (stale && current) {
+          if (stale && current && !stands) {
+            modelOverrides.delete(threadId);
             const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
             store.setStatus(
               now
@@ -3022,12 +3046,14 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
           },
           (error) => {
+            const stale = selectionStaleRefusal(error);
+            const stands = stale !== null && standOnRefusal(detail.id, stale);
             sendAnswered(null);
             replyPending = false;
-            // The thread changed elsewhere first: the pick goes, and the words stay to check.
-            const stale = selectionStaleRefusal(error);
+            // The thread changed elsewhere first: the words stay to check, and the sent pick
+            // goes unless the thread runs what the user holds by now.
             if (stale) {
-              if (modelOverrides.get(detail.id)?.selection === sent?.selection)
+              if (!stands && modelOverrides.get(detail.id)?.selection === sent?.selection)
                 modelOverrides.delete(detail.id);
               const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
               const moved = now
