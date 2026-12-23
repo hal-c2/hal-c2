@@ -10,8 +10,12 @@ defmodule HalC2.Checkpoint do
 
   Captures stage the whole worktree into a private index next to the repository's
   own, so the user's staging area is never touched.
+
+  A turn's diff leaves out what git brought into the checkout during it
+  (`HalC2.Checkpoint.TurnStart`); the checkpoint itself is always the whole workspace.
   """
 
+  alias HalC2.Checkpoint.TurnStart
   alias HalC2.Orchestration.Entities
 
   @refs_prefix "refs/hal-c2/orchestration-v2/checkpoints"
@@ -44,6 +48,14 @@ defmodule HalC2.Checkpoint do
   # A restore's private index: like the capture's, a split index stays the
   # repository's, and long paths work on Windows whatever the user's setting.
   @private_index ~w(-c core.fsmonitor=false -c core.splitIndex=false -c core.longpaths=true)
+
+  # A turn's list of files and its patch are the same diff, whatever the user's git
+  # config says. `diff.suppressBlankEmpty` would write blank context lines empty, which
+  # readers of the patch drop, misnumbering what follows; `diff.relative` leaves out what
+  # is outside the project's folder; `core.quotePath` writes `é` as two octal numbers.
+  @diff ~w(-c diff.suppressBlankEmpty=false -c diff.relative=false -c diff.renames=true
+           -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --submodule=short
+           --ignore-submodules=none)
 
   @doc "The id of a thread's root checkpoint scope."
   def scope_id(thread_id), do: "checkpoint-scope:thread:#{uri(thread_id)}:name:root"
@@ -87,7 +99,7 @@ defmodule HalC2.Checkpoint do
       HalC2.Git.within(baseline_timeout_ms(), fn ->
         with :repo <- workspace(cwd),
              nil <- existing(cwd, ref),
-             do: capture(cwd, ref),
+             do: capture_turn(cwd, ref, nil),
              else: (_ -> :ok)
       end)
 
@@ -148,8 +160,10 @@ defmodule HalC2.Checkpoint do
         capture_failed(cwd, ref, reason)
 
       :repo ->
-        case capture(cwd, ref) do
-          :ok -> {"ready", changed_files(cwd, scope_id, ordinal, ref), nil}
+        previous = existing(cwd, ref(scope_id, max(ordinal - 1, 0)))
+
+        case capture_turn(cwd, ref, previous) do
+          :ok -> {"ready", changed_files(cwd, previous, ref), nil}
           # A workspace its repository ignores, holding nothing tracked, has
           # nothing to capture: missing, not an error.
           {:error, :ignored_workspace} -> {"missing", [], nil}
@@ -169,20 +183,24 @@ defmodule HalC2.Checkpoint do
   # The files changed since the previous checkpoint. A summary that cannot be
   # worked out leaves the checkpoint ready with none listed: the capture itself
   # is what a rewind needs.
-  defp changed_files(cwd, scope_id, ordinal, ref) do
-    with previous when is_binary(previous) <-
-           existing(cwd, ref(scope_id, max(ordinal - 1, 0))),
-         {:ok, numstat} <-
+  defp changed_files(_cwd, nil, _ref), do: []
+
+  defp changed_files(cwd, previous, ref) do
+    with {:ok, numstat} <-
            git(
              cwd,
-             ~w(diff --numstat -z --no-color --no-ext-diff --no-textconv) ++
-               ["#{previous}^{commit}", "#{ref}^{commit}"]
+             @diff ++ ~w(--numstat -z) ++ [turn_start(cwd, previous, ref), "#{ref}^{tree}"]
            ) do
       numstat_files(numstat)
     else
       _ -> []
     end
   end
+
+  # What the diff of the turn that ended at `ref` starts from, its list of files and its
+  # patch alike: the checkpoint before it, less what git brought in.
+  defp turn_start(cwd, previous, ref),
+    do: TurnStart.tree(cwd, ref) || "#{previous}^{tree}"
 
   defp capture_failed(cwd, ref, reason) do
     require Logger
@@ -300,21 +318,24 @@ defmodule HalC2.Checkpoint do
 
     with {:to, %{} = to_checkpoint} <- {:to, ready[to]},
          {:scope, %{"cwd" => cwd}} <- {:scope, scopes[to_checkpoint["scopeId"]]},
+         to_ref = resolved(cwd, to_checkpoint["ref"]),
+         previous = if(to - from == 1, do: previous_ref(state, cwd, to_checkpoint)),
          {:from, from_ref} when is_binary(from_ref) <-
            {:from,
-            (to - from == 1 && previous_ref(state, cwd, to_checkpoint)) ||
+            previous ||
               if(from == 0,
                 do: start_ref(state, cwd),
                 else: ready[from] && resolved(cwd, ready[from]["ref"])
               )},
+         # A diff over several turns is everything between them, as a restore sees it.
+         start = if(previous, do: turn_start(cwd, previous, to_ref), else: "#{from_ref}^{tree}"),
          {:ok, diff} <-
            diff_git(
              cwd,
-             # `diff.suppressBlankEmpty` would write blank context lines empty,
-             # which readers of the patch drop, misnumbering what follows.
-             ~w(-c diff.suppressBlankEmpty=false diff --patch --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/) ++
+             @diff ++
+               ~w(--patch --src-prefix=a/ --dst-prefix=b/) ++
                if(ignore_whitespace, do: ["--ignore-all-space"], else: []) ++
-               ["#{from_ref}^{commit}", "#{resolved(cwd, to_checkpoint["ref"])}^{commit}"],
+               [start, "#{to_ref}^{tree}"],
              max_bytes: @diff_max_bytes
            ) do
       {:ok, diff_result(thread_id, from, to, diff)}
@@ -389,14 +410,30 @@ defmodule HalC2.Checkpoint do
     with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref) end), do: restored
   end
 
+  @doc """
+  Whether `restore/2` would start on the checkpoint at `ref`, or the error it would give
+  before touching a file: no repository, no such checkpoint, or another git process
+  holding the index.
+  """
+  def restorable(cwd, ref) do
+    with {:ok, found} <- bounded(:worktree, fn -> start(cwd, resolved(cwd, ref)) end),
+         {:ok, _commit, _index} <- found,
+         do: :ok
+  end
+
+  # The commit of a checkpoint about to be restored, and the user's index.
+  defp start(cwd, ref) do
+    with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
+         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
+         real = String.trim(real),
+         :ok <- index_unlocked(real),
+         do: {:ok, String.trim(commit), real}
+  end
+
   defp restore_ref(cwd, ref) do
     ref = resolved(cwd, ref)
 
-    with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
-         commit = String.trim(commit),
-         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
-         real = String.trim(real),
-         :ok <- index_unlocked(real) do
+    with {:ok, commit, real} <- start(cwd, ref) do
       index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
 
       # A turn starting in this checkout waits while the files change, and while the
@@ -412,9 +449,6 @@ defmodule HalC2.Checkpoint do
           guard
         )
       end)
-    else
-      {:error, _} = error -> error
-      _ -> {:error, "checkpoint #{ref} is missing"}
     end
   end
 
@@ -683,11 +717,15 @@ defmodule HalC2.Checkpoint do
   end
 
   defp delete_refs(cwd, ref) do
-    # The submodules the checkpoint recorded, read before it goes. One that cannot
-    # be read keeps its refs until storage cleanup prunes them (`prune/2`).
+    # The submodules the checkpoint recorded, read before it goes; for a capture that
+    # failed after its submodules' own (`capture_submodules/2`), those it would have
+    # recorded. One that cannot be read keeps its refs until storage cleanup prunes them
+    # (`prune/2`).
+    found = existing(cwd, ref)
+
     subs =
-      with found when found != nil <- existing(cwd, ref),
-           {:ok, subs} <- recorded_submodules(cwd, [found]),
+      with {:ok, subs} <-
+             if(found, do: recorded_submodules(cwd, [found]), else: captured_submodules(cwd)),
            do: subs,
            else: (_ -> [])
 
@@ -843,25 +881,72 @@ defmodule HalC2.Checkpoint do
   again when git reports a lock or a file that vanished meanwhile. A git past a
   checkout's limit fails it, naming the git.
   """
-  def capture(cwd, ref, attempt \\ 1) do
+  def capture(cwd, ref), do: capture_with(cwd, ref, &commit(cwd, ref, nil, &1, &2, &3))
+
+  # A capture that also keeps what the diff of the turn it ends (since the checkpoint
+  # `previous`) and of the next one start from.
+  defp capture_turn(cwd, ref, previous) do
+    # Read before the files are: a move of HEAD meanwhile is then the next turn's.
+    now = TurnStart.read(cwd)
+
+    capture_with(cwd, ref, fn tree, opts, durable ->
+      parent = TurnStart.parent(cwd, now, previous, tree, opts, durable)
+      commit(cwd, ref, parent, tree, opts, durable)
+    end)
+  end
+
+  defp commit(cwd, ref, parent, tree, opts, durable) do
+    args =
+      ["commit-tree", tree, "-m", "hal-c2 checkpoint ref=#{ref}"] ++
+        if(parent, do: ["-p", parent], else: [])
+
+    git(cwd, durable ++ args, opts)
+  end
+
+  # A submodule's files are the same commit in every checkpoint they are the same in, so
+  # a turn that left them alone lists no change of it: the commit it has checked out, or
+  # with edits in it one that names that commit and not when or for what it was made.
+  defp commit_submodule(cwd, tree, opts, durable) do
+    head = named(cwd, "HEAD^{commit}")
+
+    if head && named(cwd, "#{head}^{tree}") == tree do
+      {:ok, head}
+    else
+      dates = for name <- ~w(GIT_AUTHOR_DATE GIT_COMMITTER_DATE), do: {name, "@0 +0000"}
+      opts = Keyword.update!(opts, :env, &(dates ++ &1))
+      message = "hal-c2 checkpoint of #{head || "no commit"}"
+      git(cwd, durable ++ ["commit-tree", tree, "-m", message], opts)
+    end
+  end
+
+  # The object a revision names, nil when it names none.
+  defp named(cwd, revision) do
+    case git(cwd, ["rev-parse", "--verify", "--quiet", revision]) do
+      {:ok, object} -> String.trim(object)
+      _ -> nil
+    end
+  end
+
+  # `commit` makes the checkpoint's commit from its tree.
+  defp capture_with(cwd, ref, commit) do
     with {:ok, captured} <-
            bounded(:worktree, fn ->
              with {:ok, links} <- capture_submodules(cwd, ref),
-                  do: capture(cwd, ref, attempt, @durable, links)
+                  do: capture(cwd, ref, 1, @durable, links, commit)
            end),
          do: captured
   end
 
-  defp capture(cwd, ref, attempt, durable, links) do
-    case capture_once(cwd, ref, durable, links) do
+  defp capture(cwd, ref, attempt, durable, links, commit) do
+    case capture_once(cwd, ref, durable, links, commit) do
       {:error, {_status, err}} = error when is_binary(err) ->
         cond do
           durable != [] and flush_refused?(err) ->
-            capture(cwd, ref, attempt, [], links)
+            capture(cwd, ref, attempt, [], links, commit)
 
           attempt < @capture_attempts and transient?(err) ->
             Process.sleep(Application.get_env(:hal_c2, :checkpoint_retry_ms, 100))
-            capture(cwd, ref, attempt + 1, durable, links)
+            capture(cwd, ref, attempt + 1, durable, links, commit)
 
           true ->
             error
@@ -889,7 +974,7 @@ defmodule HalC2.Checkpoint do
 
   defp capture_each(subs, ref) do
     Enum.reduce_while(subs, {:ok, []}, fn {name, sub}, {:ok, links} ->
-      with :ok <- capture(sub, ref),
+      with :ok <- capture_with(sub, ref, &commit_submodule(sub, &1, &2, &3)),
            {:ok, commit} <- git(sub, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
         {:cont, {:ok, [{name, String.trim(commit)} | links]}}
       else
@@ -978,7 +1063,7 @@ defmodule HalC2.Checkpoint do
     git(cwd, @index_config ++ ~w(update-index -z --index-info), [input: input] ++ opts) |> ok()
   end
 
-  defp capture_once(cwd, ref, durable, links) do
+  defp capture_once(cwd, ref, durable, links, commit) do
     with {:ok, paths} <-
            git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
          [common, shared] <- String.split(paths, "\n", trim: true) do
@@ -1004,13 +1089,7 @@ defmodule HalC2.Checkpoint do
              :ok <- stage(cwd, opts, sparse, durable),
              :ok <- link_submodules(cwd, links, opts),
              {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], opts),
-             {:ok, commit} <-
-               git(
-                 cwd,
-                 durable ++
-                   ["commit-tree", String.trim(tree), "-m", "hal-c2 checkpoint ref=#{ref}"],
-                 opts
-               ),
+             {:ok, commit} <- commit.(String.trim(tree), opts, durable),
              :ok <- publish(objects, shared),
              # No reflog even where the user logs every ref (`always`): a log
              # would keep the commit listed as theirs (`git rev-list --reflog`).

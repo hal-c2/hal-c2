@@ -51,6 +51,9 @@ defmodule HalC2.OpenShell.Review do
   @ready_ms 300_000
   # How often a setup call is tried while the gateway is too busy to answer it.
   @setup_tries 3
+  # How often a deletion off the server is asked for, the wait between two doubling from
+  # `:openshell_setup_backoff`: a minute in all.
+  @delete_tries 6
   @transient [:deadline_exceeded, :unavailable]
   # How long a thread's end and owner are kept once it ended: its plugin asks why it
   # ended as its turn finishes, and a run stopped before its sandbox was made is
@@ -690,7 +693,7 @@ defmodule HalC2.OpenShell.Review do
           end
 
         later(fn ->
-          Enum.each(sandboxes, &remove(conn, &1))
+          Enum.each(sandboxes, &remove_for_good(conn, &1))
           Enum.each(providers -- sandboxes, &Client.delete_provider(conn, &1))
         end)
 
@@ -747,7 +750,7 @@ defmodule HalC2.OpenShell.Review do
           {:noreply, state}
 
         conn ->
-          later(fn -> remove(conn, name(thread_id)) end)
+          later(fn -> remove_for_good(conn, name(thread_id)) end)
           {:noreply, %{state | conn: conn}}
       end
     end
@@ -763,7 +766,8 @@ defmodule HalC2.OpenShell.Review do
   # sandbox, if it was made, goes. One that ends with none, its review's on this
   # machine, costs no call.
   # Deleting runs off the server, since a deletion the gateway only accepted is
-  # waited on (`Client.delete_sandbox/3`); one that fails is left to the reaper.
+  # waited on (`Client.delete_sandbox/3`); one the gateway keeps refusing is left to
+  # the reaper.
   defp end_sandbox(state, thread_id, reason) do
     Broker.revoke(thread_id)
     binding = binding(thread_id)
@@ -772,7 +776,7 @@ defmodule HalC2.OpenShell.Review do
     Process.send_after(self(), {:forget, thread_id}, @forget_ms)
     {timer, timers} = Map.pop(state.timers, thread_id)
     if timer, do: Process.cancel_timer(timer)
-    if binding, do: later(fn -> remove(binding.conn, binding.sandbox) end)
+    if binding, do: later(fn -> remove_for_good(binding.conn, binding.sandbox) end)
     %{state | timers: timers, spent: Map.delete(state.spent, thread_id)}
   end
 
@@ -1261,6 +1265,21 @@ defmodule HalC2.OpenShell.Review do
         do: Logger.warning("openshell: deleting #{what} #{name} failed: #{inspect(reason)}")
 
     Enum.find(Keyword.values(results), :ok, &(&1 != :ok))
+  end
+
+  # `remove/2`, asked again a while later while the gateway refuses it: it does so while
+  # an earlier operation on the sandbox is still under way, the agent's own included,
+  # and the reaper deletes nothing before its lease ends.
+  defp remove_for_good(conn, name, tried \\ 1) do
+    case remove(conn, name) do
+      {:error, %{status: _}} when tried < @delete_tries ->
+        backoff = Application.get_env(:hal_c2, :openshell_setup_backoff, 2_000)
+        Process.sleep(backoff * 2 ** (tried - 1))
+        remove_for_good(conn, name, tried + 1)
+
+      result ->
+        result
+    end
   end
 
   # One deletion's result, an exit or raise of its call included, so the next is tried.

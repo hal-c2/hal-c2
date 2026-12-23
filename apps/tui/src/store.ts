@@ -1,11 +1,14 @@
-import type {
-  GitActionFailureCta,
-  GitStackedAction,
-  OrchestrationThread,
-  VcsStatusResult,
+import {
+  DEFAULT_SNOOZE_OPTIONS,
+  type GitActionFailureCta,
+  type GitStackedAction,
+  type OrchestrationThread,
+  type SnoozeOption,
+  type VcsStatusResult,
 } from "@hal-c2/contracts";
 
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
+import { plainLines } from "./format.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
   buildRows,
@@ -19,6 +22,7 @@ import {
   type Selection,
   selectionEquals,
 } from "./sidebar.logic.ts";
+import { sigil } from "./linkNames.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -40,6 +44,8 @@ export interface StoreState {
   readonly settledShown: number;
   /** Whether Settled lists threads a plugin started (`sidebarShowSettledPluginThreads`). */
   readonly showSettledPluginThreads: boolean;
+  /** The snooze choices the user keeps (`snoozeOptions`), read when a snooze menu opens. */
+  readonly snoozeOptions: ReadonlyArray<SnoozeOption>;
   /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
   readonly selection: Selection | null;
@@ -112,6 +118,8 @@ export interface Store {
   readonly setFilter: (filter: string) => void;
   /** Follow the MC's `sidebarShowSettledPluginThreads`. */
   readonly setShowSettledPluginThreads: (show: boolean) => void;
+  /** Follow the MC's `snoozeOptions` (the defaults when it holds none). */
+  readonly setSnoozeOptions: (options: ReadonlyArray<SnoozeOption>) => void;
   /** Run a git stacked action on the selected thread's worktree (commitMessage for commit-bearing actions). */
   readonly runGitAction: (
     action: GitStackedAction,
@@ -121,6 +129,8 @@ export interface Store {
       readonly generateMessage?: boolean;
       /** Move the work onto a new branch first. */
       readonly featureBranch?: boolean;
+      /** Commit only these paths, as the status lists them; absent commits every change. */
+      readonly filePaths?: ReadonlyArray<string>;
     },
   ) => void;
   /** Pull the selected thread's worktree from upstream. */
@@ -145,6 +155,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     expanded: new Set<string>([SIDEBAR_SETTLED_SECTION_ID]),
     settledShown: SIDEBAR_SETTLED_INITIAL_COUNT,
     showSettledPluginThreads: false,
+    snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
     selection: null,
     detail: null,
@@ -185,7 +196,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     for (const listener of listeners) listener();
   };
   const set = (patch: Partial<StoreState>) => {
-    state = { ...state, ...patch };
+    // Every status passes here, and many carry an MC's or a provider's words.
+    const safe =
+      patch.status === undefined ? patch : { ...patch, status: plainLines(patch.status) };
+    state = { ...state, ...safe };
     emit();
   };
 
@@ -378,6 +392,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
     },
+    // Nothing on screen shows them until a snooze menu opens, so no emit.
+    setSnoozeOptions: (snoozeOptions) => {
+      state = { ...state, snoozeOptions };
+    },
     runGitAction: (action, commitMessage, runOptions = {}) => {
       if (state.gitBusy) return;
       const message = commitMessage?.trim();
@@ -418,6 +436,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
             action,
             ...(message ? { commitMessage: message } : {}),
             ...(runOptions.featureBranch ? { featureBranch: true } : {}),
+            ...(runOptions.filePaths ? { filePaths: runOptions.filePaths } : {}),
           },
           (event) => {
             if (event.kind === "phase_started") {
@@ -443,7 +462,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
                       ? [
                           {
                             kind: "output" as const,
-                            text: `PR${result.pr.number ? ` #${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
+                            text: `PR${result.pr.number ? ` ${sigil(result.pr.url ?? result.toast.cta.url)}${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
                           },
                         ]
                       : []),

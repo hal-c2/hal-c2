@@ -337,6 +337,59 @@ fn a_query_ranks_titles_first_and_a_leading_angle_keeps_to_actions() {
     );
 }
 
+/// GitLab writes a merge request `!12`; `#12` still finds it. Another host's
+/// pull request is found by `#` only.
+#[test]
+fn a_merge_request_is_found_by_either_mark() {
+    let (hub, _dir) = hub(&[]);
+    let rows: Vec<Json> = [
+        (
+            "p1",
+            "project",
+            json!({"id": "p1", "title": PROJECT, "workspaceRoot": "/work/shop",
+            "createdAt": AT, "updatedAt": AT}),
+        ),
+        (
+            "t1",
+            "thread",
+            json!({"id": "t1", "projectId": "p1", "title": "Merge", "createdAt": AT,
+            "updatedAt": AT, "pullRequests": [{"repository": "acme/app", "number": 12,
+                "url": "https://gitlab.example.com/acme/app/-/merge_requests/12"}]}),
+        ),
+        (
+            "t2",
+            "thread",
+            json!({"id": "t2", "projectId": "p1", "title": "Pull", "createdAt": AT,
+            "updatedAt": AT, "pullRequests": [{"repository": "acme/web", "number": 34,
+                "url": "https://github.com/acme/web/pull/34"}]}),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, kind, value)| json!(["a", id, kind, value]))
+    .collect();
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 2,
+            "environment": {"environmentId": "env-1", "label": "Laptop"}}],
+            "rows": rows}),
+    );
+    invoke(&hub, "show", &[]);
+    for query in ["!12", "acme/app!12", "#12", "acme/app#12"] {
+        type_query(&hub, query);
+        assert!(index_of(&hub, "thread", &key("t1")).is_some(), "{query}");
+    }
+    for (query, found) in [("#34", true), ("!34", false), ("acme/web!34", false)] {
+        type_query(&hub, query);
+        assert_eq!(
+            index_of(&hub, "thread", &key("t2")).is_some(),
+            found,
+            "{query}"
+        );
+    }
+}
+
 #[test]
 fn running_a_thread_opens_it_and_marks_it_current() {
     let (hub, _dir) = hub(&[("t1", "Login"), ("t2", "Cart")]);

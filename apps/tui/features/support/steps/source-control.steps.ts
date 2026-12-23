@@ -167,9 +167,16 @@ step("the user commits from the terminal client with an empty message", async (c
   await settle(ctx);
 });
 
-step("nothing is committed", async (ctx: World) => {
+step("nothing is committed", async (ctx: World & { indexLocked?: boolean }) => {
   await settle(ctx);
-  expect(ctx.fake!.gitCalls).toEqual([]);
+  if (!ctx.indexLocked) {
+    expect(ctx.fake!.gitCalls).toEqual([]);
+    return;
+  }
+  // The MC was asked and refused at the reset, before committing.
+  expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/cart.ts"] }]);
+  expect(gitState(ctx).changesLine).toBe("2 files · +6 -2");
+  expect(statusText(ctx)).not.toContain("Committed");
 });
 
 step("the user starts a commit and then cancels it", async (ctx: World) => {

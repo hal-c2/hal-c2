@@ -234,11 +234,13 @@ defmodule HalC2.Vcs do
   # tree leaves the working tree clean, and committing still concludes it (upstream
   # #35778). Only a merge in progress sets `mergeInProgress`, so a status without one
   # is unchanged on the wire.
+  # The git directory is asked for absolute: a relative path is from the physical
+  # folder, and expands wrongly from a subfolder opened through a symlink.
   # sobelow_skip ["Traversal.FileModule"]
   defp top_and_merge(cwd) do
-    with {:ok, out} <- Git.ok(cwd, ~w(rev-parse --show-toplevel --git-path MERGE_HEAD)),
-         [top, merge_head] <- String.split(out, "\n", trim: true) do
-      {top, File.regular?(Path.expand(merge_head, cwd))}
+    with {:ok, out} <- Git.ok(cwd, ~w(rev-parse --show-toplevel --absolute-git-dir)),
+         [top, git_dir] <- String.split(out, "\n", trim: true) do
+      {top, File.regular?(Path.join(git_dir, "MERGE_HEAD"))}
     else
       _ -> {nil, false}
     end

@@ -121,6 +121,50 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  # The most a list or read answers at once. An agent asking for more gets this much, not
+  # a refusal (upstream #22901, #30976), and the tool's description names the number. A
+  # maximum that is not a size of an answer stays in the tool's schema, as a refusal.
+  @sizes %{
+    "hal_c2_thread_list" => %{"limit" => 100},
+    "hal_c2_thread_read" => %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000},
+    "hal_c2_thread_search" => %{"limit" => 50},
+    "hal_c2_project_list" => %{"limit" => 100},
+    "hal_c2_queue_list" => %{"limit" => 100},
+    "hal_c2_preview_list" => %{"limit" => 50},
+    "hal_c2_worktree_list" => %{"limit" => 200},
+    "hal_c2_page_search" => %{"limit" => 50}
+  }
+
+  # A page of threads is compact unless asked for more (upstream #27814, #29268).
+  @list_page 10
+
+  @doc "The sizes a tool's answers are capped at, by argument, for the tools that have any."
+  @spec sizes() :: %{String.t() => %{String.t() => pos_integer}}
+  def sizes, do: @sizes
+
+  @doc """
+  The arguments of a call to `name` as its tool takes them: a size (`sizes/0`) over its
+  maximum becomes the maximum, and a model selection whose `options` is null is one
+  without options (upstream #29149). `{:error, message}` for a size that is not a whole
+  number of at least 1.
+  """
+  @spec arguments(String.t(), map) :: {:ok, map} | {:error, String.t()}
+  def arguments(name, args) do
+    args =
+      for key <- ~w(modelSelection defaultModelSelection),
+          match?(%{^key => %{"options" => nil}}, args),
+          reduce: args,
+          do: (args -> Map.update!(args, key, &Map.delete(&1, "options")))
+
+    Enum.reduce_while(@sizes[name] || %{}, {:ok, args}, fn {key, maximum}, {:ok, args} ->
+      case args[key] do
+        nil -> {:cont, {:ok, args}}
+        n when is_integer(n) and n >= 1 -> {:cont, {:ok, Map.put(args, key, min(n, maximum))}}
+        _ -> {:halt, {:error, "#{key} must be a whole number of at least 1."}}
+      end
+    end)
+  end
+
   @doc false
   def begin_call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id) do
     case caller_row(caller) do
@@ -149,6 +193,16 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  def begin_call("hal_c2_project_clone", args, %{thread_id: id} = caller) when is_binary(id) do
+    case caller_row(caller) do
+      {:ok, me} ->
+        clone_wait(HalC2.Mcp.Tools.Projects.begin_clone(args, Map.put(caller, :row, me)))
+
+      error ->
+        {:done, error}
+    end
+  end
+
   def begin_call(name, args, caller), do: {:done, call(name, args, caller)}
 
   # `HalC2.Pump` matches messages by tag, so a local wait consumes `:hal_c2_stream`
@@ -168,6 +222,9 @@ defmodule HalC2.Mcp.Tools do
       {:receive, tags, timeout, next} -> {:receive, tags, timeout, {:delegate_wait, next}}
     end
   end
+
+  def step({:clone_wait, clone}, event),
+    do: clone_wait(HalC2.Mcp.Tools.Projects.step_clone(clone, event))
 
   def step({:thread_wait, tw_state}, _event) do
     try do
@@ -201,6 +258,11 @@ defmodule HalC2.Mcp.Tools do
   def step({:remote_thread_wait, rw}, :timeout) do
     timeout_remote_thread_wait(rw)
   end
+
+  defp clone_wait({:receive, tags, timeout, clone}),
+    do: {:receive, tags, timeout, {:clone_wait, clone}}
+
+  defp clone_wait({:done, _answer} = done), do: done
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
   # An agent outside any thread acts as no thread: it reaches the tools that name what
@@ -238,6 +300,9 @@ defmodule HalC2.Mcp.Tools do
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
   def call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id),
     do: HalC2.Pump.run(__MODULE__, {:call, "delegate_task", args, caller})
+
+  def call("hal_c2_project_clone", args, %{thread_id: id} = caller) when is_binary(id),
+    do: HalC2.Pump.run(__MODULE__, {:call, "hal_c2_project_clone", args, caller})
 
   def call("task_status", %{"taskId" => id}, caller),
     do:
@@ -363,7 +428,7 @@ defmodule HalC2.Mcp.Tools do
         |> Enum.filter(&(not is_boolean(args["snoozed"]) or snoozed?(&1) == args["snoozed"]))
 
       cursor = args["cursor"] || 0
-      limit = page_limit(args["limit"])
+      limit = args["limit"] || @list_page
       page = Enum.slice(threads, cursor, limit)
 
       {:ok,
@@ -379,8 +444,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
-    with {:ok, args} <- clamp_read(args),
-         {:ok, row} <- mc_thread(me, args["threadId"]),
+    with {:ok, row} <- mc_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
       view = args["view"] || "messages"
       limit = args["limit"] || @read_page
@@ -770,8 +834,10 @@ defmodule HalC2.Mcp.Tools do
   def run("delete_scheduled_task", %{"scheduledTaskId" => id}, %{row: me} = caller) do
     with :ok <- live(caller),
          :ok <- own_task(me, id) do
-      {:ok, _} = HalC2.ScheduledTasks.delete(%{"id" => id})
-      {:ok, %{"taskId" => id, "deleted" => true}}
+      case HalC2.ScheduledTasks.delete(%{"id" => id}) do
+        {:ok, _} -> {:ok, %{"taskId" => id, "deleted" => true}}
+        {:error, %{"message" => message}} -> {:error, "orchestration_error", message}
+      end
     end
   end
 
@@ -860,7 +926,8 @@ defmodule HalC2.Mcp.Tools do
 
       _ ->
         {:error, "thread_not_found",
-         "The thread was not found in the calling project." <> did_you_mean(id)}
+         "The thread was not found in the calling project." <>
+           did_you_mean(id, &(&1["projectId"] == project))}
     end
   end
 
@@ -897,23 +964,30 @@ defmodule HalC2.Mcp.Tools do
 
   def mc_thread(_me, id) do
     case HalC2.Shell.row(node(), id) do
-      {"thread", %{"deletedAt" => nil} = row} -> {:ok, row}
-      {"thread", _} -> {:error, "thread_not_found", "Thread #{id} is no longer available."}
-      _ -> {:error, "thread_not_found", "The thread was not found." <> did_you_mean(id)}
+      {"thread", %{"deletedAt" => nil} = row} ->
+        {:ok, row}
+
+      {"thread", _} ->
+        {:error, "thread_not_found", "Thread #{id} is no longer available."}
+
+      _ ->
+        {:error, "thread_not_found",
+         "The thread was not found." <> did_you_mean(id, fn _ -> true end)}
     end
   end
 
   # An agent that names a thread by the bare part of its `mcp:` id, or a delegated
   # thread's id with its command id's colons unescaped, is pointed at the stored id,
-  # but only when that thread exists (upstream #31908).
-  defp did_you_mean(id) when is_binary(id) do
-    case Enum.find(suggestions(id), &live_thread?/1) do
-      nil -> ""
-      match -> " Did you mean `#{match}`?"
+  # but only when that thread exists (upstream #31908), the caller reaches it (`reaches?`
+  # on its row) and no other thread matches as well.
+  defp did_you_mean(id, reaches?) when is_binary(id) do
+    case Enum.filter(suggestions(id), &live_thread?(&1, reaches?)) do
+      [match] -> " Did you mean `#{match}`?"
+      _ -> ""
     end
   end
 
-  defp did_you_mean(_id), do: ""
+  defp did_you_mean(_id, _reaches?), do: ""
 
   defp suggestions("thread:delegated-task:" <> rest = id) do
     escaped = "thread:delegated-task:" <> URI.encode(rest, &URI.char_unreserved?/1)
@@ -922,8 +996,12 @@ defmodule HalC2.Mcp.Tools do
 
   defp suggestions(id), do: ["mcp:" <> id]
 
-  defp live_thread?(id),
-    do: match?({"thread", %{"deletedAt" => nil}}, HalC2.Shell.row(node(), id))
+  defp live_thread?(id, reaches?) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"deletedAt" => nil} = row} -> reaches?.(row)
+      _ -> false
+    end
+  end
 
   @doc """
   A thread the caller may change: of its project, with the caller running and the
@@ -1104,14 +1182,6 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
-  # A list page: compact unless asked for more, and an oversized limit reads the largest
-  # page rather than failing (upstream #27814, #29268).
-  @list_page 10
-  @list_maximum 100
-
-  defp page_limit(nil), do: @list_page
-  defp page_limit(limit), do: min(limit, @list_maximum)
-
   # The project a list reads: the caller's, one named by `projectId` (an unknown one is
   # refused, upstream #29187), or every project.
   defp list_scope(%{"allProjects" => true}, _me), do: {:ok, :all}
@@ -1213,20 +1283,6 @@ defmodule HalC2.Mcp.Tools do
     else
       counts
     end
-  end
-
-  @read_maximums %{"limit" => 100, "runLimit" => 50, "maxCharsPerItem" => 50_000}
-
-  # A read's size arguments are capped at their maximum rather than failing the read
-  # (upstream #22901); one under 1 is refused.
-  defp clamp_read(args) do
-    Enum.reduce_while(@read_maximums, {:ok, args}, fn {key, maximum}, {:ok, args} ->
-      case args[key] do
-        nil -> {:cont, {:ok, args}}
-        n when is_integer(n) and n >= 1 -> {:cont, {:ok, Map.put(args, key, min(n, maximum))}}
-        _ -> {:halt, {:error, "invalid_request", "#{key} must be a whole number of at least 1."}}
-      end
-    end)
   end
 
   @doc "Every thread on this MC that is not deleted, most recently updated first."

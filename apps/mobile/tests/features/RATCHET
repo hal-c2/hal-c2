@@ -17,14 +17,21 @@ composer/prompt-links.feature: A prompt link cannot change how the thread runs [
 composer/prompt-links.feature: A prompt link opens a draft and never sends it
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A question already being answered cannot be submitted twice
+composer/question-answers.feature: A question answered elsewhere while its thread is not open lets go of its half-written answer
 composer/question-answers.feature: A question can be dismissed without an answer
 composer/question-answers.feature: A question that can no longer be answered disables its controls
 composer/question-answers.feature: A question that does not allow a typed answer ignores typed text
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the user stops the turn]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the user stops the turn]
 composer/question-answers.feature: Answer history distinguishes review context from typed text
 composer/question-answers.feature: Enter does not move past an unanswered question
 composer/question-answers.feature: Picking an option again takes it back when a question allows several answers
 composer/question-answers.feature: Questions in one request are sent only when each has an answer
 composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the turn ends without an answer]
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the user stops the turn]
 composer/question-answers.feature: The question panel can be folded away to read the conversation
 composer/question-answers.feature: Undo restores an answer without leaving a second copy
 composer/queue-and-steer.feature: A queued message can be removed on the phone
@@ -112,6 +119,7 @@ files/adding-projects.feature: A clone on another machine of the cluster shows i
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
+files/adding-projects.feature: A phone user with no projects is invited to add one
 files/adding-projects.feature: Adding a folder from the desktop and mobile apps registers it and starts a thread
 files/adding-projects.feature: Adding an existing project from the desktop and mobile apps opens its latest thread
 files/adding-projects.feature: Clone progress is shown while the user keeps working
@@ -143,6 +151,7 @@ files/file-viewer-and-editing.feature: The open file's text is copied whole [fro
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
 files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
 flows/capabilities.feature: The user accepts a node's grant from the flow editor
+flows/editor.feature: A Flows page still waiting for its list says so
 flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
@@ -194,6 +203,7 @@ flows/mobile.feature: Back from an open flow goes to the list of flows, and back
 flows/mobile.feature: Each node says what feeds it and what it feeds
 flows/mobile.feature: The outline lists the nodes in the order a run reaches them
 flows/mobile.feature: The phone's home screen leads to the flows
+flows/mobile.feature: The phone's list of flows says when it is still loading
 flows/mobile.feature: The tablet's node editor takes touch
 flows/mobile.feature: The user approves a proposal a run waits on
 flows/mobile.feature: The user rejects a proposal a run waits on
@@ -711,6 +721,8 @@ providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
 providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
@@ -1122,6 +1134,7 @@ threads/creating.feature: A new thread started while the last one sets up its wo
 threads/creating.feature: A new thread uses the project default model when the project has one
 threads/creating.feature: A thread whose start fails gets its prompt back without touching a newer draft
 threads/creating.feature: Starting a thread from another thread's branch
+threads/limited-threads.feature: A stopped limited thread's scheduled resume can be cancelled
 threads/settle.feature: A thread whose pull request merges leaves the phone's active list on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on
 threads/settle.feature: An offline environment keeps its auto-settle rules
@@ -1136,6 +1149,12 @@ threads/settle.feature: Settling dismisses questions the agent is waiting on
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+threads/snooze.feature: No more than eight snooze options can be added
+threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
+threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
+threads/snooze.feature: The last snooze option cannot be removed
+threads/snooze.feature: The user chooses their own snooze options
 threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to

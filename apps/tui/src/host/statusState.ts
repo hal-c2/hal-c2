@@ -1,4 +1,4 @@
-import { clip } from "../format.ts";
+import { clip, oneLine } from "../format.ts";
 import type { StatusKind } from "../store.ts";
 import { statusGlyphColor } from "../theme.ts";
 
@@ -74,11 +74,13 @@ export function buildStatusRow(input: TuiStatusRowInput): TuiStatusRowState {
         : input.terminalOpen
           ? "^P prompt · ^E close term · ^↑/^↓ size term · keys → shell"
           : composeHint;
-  const statusLabel = `${statusGlyphColor(input.status.kind).glyph} ${input.status.text}`;
+  const statusLabel = `${statusGlyphColor(input.status.kind).glyph} ${oneLine(input.status.text)}`;
   const beside =
     input.pinnedError !== null &&
     !(input.status.kind === "error" && input.status.text === input.pinnedError);
-  const pinnedLabel = beside ? `${statusGlyphColor("error").glyph} ${input.pinnedError}` : "";
+  const pinnedLabel = beside
+    ? `${statusGlyphColor("error").glyph} ${oneLine(input.pinnedError!)}`
+    : "";
   // A pinned error announces how to dismiss it at the head of the hints, which
   // `clip` keeps, instead of widening the status budget the layout promises.
   // The key half is only promised where the compose hint is in effect: the

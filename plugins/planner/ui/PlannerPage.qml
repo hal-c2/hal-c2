@@ -111,6 +111,10 @@ Item {
     // Why the last call from this page failed, until the next one.
     property string refusal: ""
     property int busy: 0
+    // Whether this page asked to look at GitHub, and the task an issue is being made
+    // for, until they answer.
+    property bool looking: false
+    property string creating: ""
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
@@ -161,6 +165,11 @@ Item {
             if (done)
                 done(result, error);
         }, environment);
+    }
+
+    // GitLab writes a merge request `!12`, known by its link, as the MC does.
+    function sigil(url) {
+        return /\/-\/merge_requests\/\d+(?:[\/?#]|$)/.test(url ?? "") ? "!" : "#";
     }
 
     // The pull request the Link PR field names, as `owner/name#12` or by its web address,
@@ -428,7 +437,7 @@ Item {
                 if (item.issue)
                     parts.push("#" + item.issue.number);
                 for (const pull of item.pullRequests ?? [])
-                    parts.push("PR #" + pull.number);
+                    parts.push("PR " + page.sigil(pull.url) + pull.number);
                 if ((item.threads ?? []).length > 0)
                     parts.push(item.threads.length === 1 ? qsTr("1 thread") : qsTr("%1 threads").arg(item.threads.length));
                 return parts.join(" · ");
@@ -661,7 +670,7 @@ Item {
         case "link":
             {
                 const ref = fields.pullRequest ?? fields.issue ?? {};
-                return qsTr("Link %1 to %2#%3").arg(title).arg(ref.repository ?? "").arg(ref.number ?? "");
+                return qsTr("Link %1 to %2").arg(title).arg((ref.repository ?? "") + page.sigil(ref.url) + (ref.number ?? ""));
             }
         default:
             {
@@ -698,7 +707,7 @@ Item {
     component Chip: ShellBadge {
         horizontalPadding: 6
         verticalPadding: 2
-        font.pixelSize: Theme.type.caption.size
+        font: Qt.font({ pixelSize: Theme.type.caption.size, weight: Font.Medium })
     }
 
     component Caption: Text {
@@ -751,8 +760,10 @@ Item {
             ColumnLayout {
                 id: bar
 
-                anchors.fill: parent
-                anchors.margins: 8
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 8
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 spacing: 8
@@ -868,14 +879,25 @@ Item {
                         }
                     }
 
+                    StatusIcon {
+                        visible: page.looking
+                        name: "circle-dashed"
+                        motion: "spin"
+                        size: Theme.icon.sm
+                        color: page.muted
+                    }
+
                     ShellButton {
                         objectName: "plannerSync"
                         subtle: true
                         visible: (page.plan?.sync?.repositories ?? []).length > 0 || (page.plan?.sync?.board ?? "").length > 0
                         enabled: page.busy === 0
-                        text: qsTr("Look now")
+                        text: page.looking ? qsTr("Looking…") : qsTr("Look now")
                         toolTip: qsTr("Look at GitHub now")
-                        onClicked: page.ask("sync", {}, page.environment)
+                        onClicked: {
+                            page.looking = true;
+                            page.ask("sync", {}, page.environment, () => page.looking = false);
+                        }
                     }
 
                     ShellButton {
@@ -1379,7 +1401,20 @@ Item {
                     sourceComponent: page.working?.layout === "board" ? boardView : page.working?.layout === "list" ? listView : ganttView
                 }
 
+                StatusIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: nothingShown.top
+                    anchors.bottomMargin: Theme.space.sm
+                    visible: page.plan === null && page.environment.length > 0
+                    name: "circle-dashed"
+                    motion: "pulse"
+                    size: Theme.icon.md
+                    color: page.muted
+                }
+
                 Text {
+                    id: nothingShown
+
                     anchors.centerIn: parent
                     width: parent.width - 48
                     visible: page.working === null || page.rows.length === 0
@@ -1432,7 +1467,7 @@ Item {
                         ItemField {
                             objectName: "plannerItemTitle"
                             current: itemColumn.item?.title ?? ""
-                            font.pixelSize: Math.round(15 * Theme.fontScale)
+                            fontPixelSize: Math.round(15 * Theme.fontScale)
                             Accessible.name: qsTr("Title")
                             onCommit: text => {
                                 if (text.length > 0)
@@ -1633,51 +1668,59 @@ Item {
                             font.pixelSize: Theme.type.meta.size
                         }
 
-                        ColumnLayout {
+                        Item {
                             Layout.fillWidth: true
-                            spacing: 4
+                            implicitWidth: dependencies.implicitWidth
+                            implicitHeight: dependencies.implicitHeight
 
-                            Repeater {
-                                model: itemColumn.item?.after ?? []
+                            ColumnLayout {
+                                id: dependencies
 
-                                delegate: RowLayout {
-                                    id: dependency
+                                width: parent.width
+                                spacing: 4
 
-                                    required property string modelData
+                                Repeater {
+                                    model: itemColumn.item?.after ?? []
 
-                                    Layout.fillWidth: true
-                                    spacing: 4
+                                    delegate: RowLayout {
+                                        id: dependency
 
-                                    Text {
+                                        required property string modelData
+
                                         Layout.fillWidth: true
-                                        text: page.byId[dependency.modelData]?.title ?? dependency.modelData
-                                        color: (itemColumn.item?.early ?? []).includes(dependency.modelData) ? page.errorColor : page.foreground
-                                        elide: Text.ElideRight
-                                        font.pixelSize: Theme.type.meta.size
-                                    }
+                                        spacing: 4
 
-                                    ShellButton {
-                                        subtle: true
-                                        iconName: "x"
-                                        Accessible.name: qsTr("Stop waiting for %1").arg(page.byId[dependency.modelData]?.title ?? "")
-                                        onClicked: page.update(itemColumn.item, { after: itemColumn.item.after.filter(id => id !== dependency.modelData) })
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: page.byId[dependency.modelData]?.title ?? dependency.modelData
+                                            color: (itemColumn.item?.early ?? []).includes(dependency.modelData) ? page.errorColor : page.foreground
+                                            elide: Text.ElideRight
+                                            font.pixelSize: Theme.type.meta.size
+                                        }
+
+                                        ShellButton {
+                                            subtle: true
+                                            iconName: "x"
+                                            Accessible.name: qsTr("Stop waiting for %1").arg(page.byId[dependency.modelData]?.title ?? "")
+                                            onClicked: page.update(itemColumn.item, { after: itemColumn.item.after.filter(id => id !== dependency.modelData) })
+                                        }
                                     }
                                 }
-                            }
 
-                            ShellComboBox {
-                                readonly property var choices: itemColumn.others.filter(each => !(itemColumn.item?.after ?? []).includes(each.id))
+                                ShellComboBox {
+                                    readonly property var choices: itemColumn.others.filter(each => !(itemColumn.item?.after ?? []).includes(each.id))
 
-                                objectName: "plannerItemAfter"
-                                Layout.fillWidth: true
-                                outline: true
-                                markCurrent: false
-                                visible: choices.length > 0
-                                model: choices.map(each => each.title)
-                                currentIndex: -1
-                                displayText: qsTr("Add a task to wait for")
-                                Accessible.name: qsTr("Add a task to wait for")
-                                onActivated: index => page.update(itemColumn.item, { after: (itemColumn.item.after ?? []).concat([choices[index].id]) })
+                                    objectName: "plannerItemAfter"
+                                    Layout.fillWidth: true
+                                    outline: true
+                                    markCurrent: false
+                                    visible: choices.length > 0
+                                    model: choices.map(each => each.title)
+                                    currentIndex: -1
+                                    displayText: qsTr("Add a task to wait for")
+                                    Accessible.name: qsTr("Add a task to wait for")
+                                    onActivated: index => page.update(itemColumn.item, { after: (itemColumn.item.after ?? []).concat([choices[index].id]) })
+                                }
                             }
                         }
                     }
@@ -1755,7 +1798,7 @@ Item {
                             spacing: 6
 
                             Line {
-                                text: qsTr("PR %1#%2 %3 · %4").arg(pull.modelData.repository).arg(pull.modelData.number).arg(pull.modelData.title ?? "").arg(pull.modelData.state ?? "")
+                                text: qsTr("PR %1 %2 · %3").arg(pull.modelData.repository + page.sigil(pull.modelData.url) + pull.modelData.number).arg(pull.modelData.title ?? "").arg(pull.modelData.state ?? "")
                                 elide: Text.ElideRight
                                 wrapMode: Text.NoWrap
                             }
@@ -1889,15 +1932,35 @@ Item {
                             }
                         }
 
+                        Item {
+                            width: Theme.icon.sm
+                            height: createIssue.height
+                            visible: createIssue.creating
+
+                            StatusIcon {
+                                anchors.centerIn: parent
+                                name: "circle-dashed"
+                                motion: "spin"
+                                size: Theme.icon.sm
+                                color: page.muted
+                            }
+                        }
+
                         ShellButton {
+                            id: createIssue
+
+                            readonly property bool creating: page.creating.length > 0 && page.creating === itemColumn.item?.key
                             readonly property string repository: page.projects.find(project => project.id === itemColumn.item?.projectId)?.repository ?? (page.plan?.sync?.repositories ?? [])[0] ?? ""
 
                             objectName: "plannerCreateIssue"
                             visible: !itemColumn.item?.issue
                             enabled: repository.length > 0 && page.busy === 0
-                            text: qsTr("Create issue")
+                            text: creating ? qsTr("Creating…") : qsTr("Create issue")
                             toolTip: repository.length > 0 ? qsTr("In %1").arg(repository) : qsTr("Give the task a project with a GitHub remote")
-                            onClicked: page.ask("createIssue", { itemId: itemColumn.item.id, repository: repository }, itemColumn.item.environment)
+                            onClicked: {
+                                page.creating = itemColumn.item.key;
+                                page.ask("createIssue", { itemId: itemColumn.item.id, repository: repository }, itemColumn.item.environment, () => page.creating = "");
+                            }
                         }
 
                         ShellButton {
@@ -2011,6 +2074,14 @@ Item {
                                     font.pixelSize: Theme.type.meta.size
                                 }
 
+                                // Turns while the run's agent works, and breathes while
+                                // the run waits for a free one.
+                                StatusIcon {
+                                    visible: entry.modelData.status === "running" || entry.modelData.status === "queued"
+                                    agentState: entry.modelData.status === "running" ? "working" : "queued"
+                                    size: Theme.icon.sm
+                                }
+
                                 Text {
                                     objectName: "plannerRunState"
                                     text: page.runLabel(entry.modelData)
@@ -2099,7 +2170,9 @@ Item {
                                 ColumnLayout {
                                     id: changeColumn
 
-                                    anchors.fill: parent
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
                                     anchors.margins: 8
                                     spacing: 4
 
@@ -2309,13 +2382,14 @@ Item {
 
             function tickLabel(day) {
                 const date = new Date(day * 86400000);
-                const locale = Qt.locale();
+                // The month's short name, of a day of it that no time zone moves out of it.
+                const month = new Date(date.getUTCFullYear(), date.getUTCMonth(), 15).toLocaleDateString(Qt.locale(), "MMM");
                 if (zoom === "day")
-                    return date.getUTCDate() === 1 ? locale.monthName(date.getUTCMonth(), Locale.ShortFormat) + " 1" : String(date.getUTCDate());
+                    return date.getUTCDate() === 1 ? month + " 1" : String(date.getUTCDate());
                 if (zoom === "week")
-                    return locale.monthName(date.getUTCMonth(), Locale.ShortFormat) + " " + date.getUTCDate();
+                    return month + " " + date.getUTCDate();
                 if (zoom === "month")
-                    return locale.monthName(date.getUTCMonth(), Locale.ShortFormat) + (date.getUTCMonth() === 0 ? " " + date.getUTCFullYear() : "");
+                    return month + (date.getUTCMonth() === 0 ? " " + date.getUTCFullYear() : "");
                 return "Q" + (Math.floor(date.getUTCMonth() / 3) + 1) + " " + date.getUTCFullYear();
             }
 
@@ -2725,7 +2799,6 @@ Item {
 
                         x: 8 + lane.modelData.depth * 14
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 12
                         visible: lane.modelData.children
                         text: page.collapsed[lane.modelData.key] ? "▸" : "▾"
                         color: page.muted
@@ -3047,14 +3120,36 @@ Item {
 
                             required property string modelData
                             readonly property string sorts: modelData === "owner" || modelData === "labels" || modelData === "project" || modelData === "links" ? "" : modelData
+                            readonly property bool sorted: page.working?.sortBy === sorts
+
+                            function sort() {
+                                page.edit({ sortBy: sorted ? "manual" : sorts });
+                            }
 
                             objectName: "plannerColumn:" + modelData
                             width: modelData === "title" ? list.titleWidth : list.cellWidth
                             height: parent.height
+                            activeFocusOnTab: sorts.length > 0
+                            Accessible.role: sorts.length > 0 ? Accessible.Button : Accessible.ColumnHeader
+                            Accessible.name: sorts.length === 0 ? page.fieldLabel(modelData) : sorted ? qsTr("%1, sorted by it").arg(page.fieldLabel(modelData)) : qsTr("Sort by %1").arg(page.fieldLabel(modelData))
+                            Accessible.onPressAction: if (sorts.length > 0)
+                                sort()
+                            Keys.onReturnPressed: sort()
+                            Keys.onEnterPressed: sort()
+                            Keys.onSpacePressed: sort()
+
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: -4
+                                visible: heading.activeFocus
+                                color: "transparent"
+                                radius: Theme.radiusSm
+                                border.color: Theme.palette.color("focus", "#3b82f6")
+                            }
 
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: page.fieldLabel(heading.modelData) + (page.working?.sortBy === heading.sorts ? " ↓" : "")
+                                text: page.fieldLabel(heading.modelData) + (heading.sorted ? " ↓" : "")
                                 color: page.muted
                                 font.pixelSize: Theme.type.caption.size
                                 font.weight: Font.Medium
@@ -3064,7 +3159,7 @@ Item {
                                 anchors.fill: parent
                                 enabled: heading.sorts.length > 0
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: page.edit({ sortBy: page.working.sortBy === heading.sorts ? "manual" : heading.sorts })
+                                onClicked: heading.sort()
                             }
                         }
                     }
@@ -3119,7 +3214,8 @@ Item {
                         id: rowTitle
 
                         width: list.titleWidth
-                        anchors.verticalCenter: parent.verticalCenter
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
                         leftPadding: row.modelData.depth * 14
                         text: row.item ? (row.item.kind === "milestone" ? "◆ " : "") + row.item.title : (row.modelData.label ?? "") + "  " + (row.modelData.count ?? "")
                         color: row.item ? page.foreground : page.muted
@@ -3137,7 +3233,8 @@ Item {
 
                             objectName: "plannerCell:" + modelData
                             width: list.cellWidth
-                            anchors.verticalCenter: cells.verticalCenter
+                            height: cells.height
+                            verticalAlignment: Text.AlignVCenter
                             rightPadding: 8
                             text: page.fieldText(row.item, modelData)
                             color: modelData === "status" ? page.statusColor(row.item.status) : modelData === "due" && row.item.late ? page.warningColor : page.foreground
@@ -3171,7 +3268,8 @@ Item {
         Overlay.modal: ShellScrim {}
 
         ColumnLayout {
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
             spacing: Theme.space.sm
 
             Text {

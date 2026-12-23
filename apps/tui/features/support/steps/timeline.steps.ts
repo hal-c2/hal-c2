@@ -5,6 +5,7 @@ import { TextAttributes } from "@opentui/core";
 
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
+import { shell } from "../fakeClient.ts";
 import {
   block,
   cellAt,
@@ -356,6 +357,35 @@ step("the header shows {string}", async (ctx: ThreadWorld, text: string) => {
   const headerRow = (await snapshot(ctx)).split("\n").find((line) => line.includes(title))!;
   expect(headerRow).toContain(`· ${text}`);
 });
+
+async function expectHeaderWord(ctx: ThreadWorld, word: string) {
+  const header = hostState(ctx, "timeline").header;
+  expect(plain(header.right.text).split(" · ")[0]).toBe(word);
+  const title = plain(header.text);
+  const headerRow = (await snapshot(ctx)).split("\n").find((line) => line.includes(title))!;
+  expect(headerRow).toContain(word);
+}
+step("the thread's header reads {string}", expectHeaderWord);
+
+/** The open thread's row in the list changes; the thread itself does not. */
+async function setWaitingOnBackground(ctx: ThreadWorld, waitingOnBackground: boolean) {
+  ctx.fake!.emitShell(shell([{ ...ctx.thread!, waitingOnBackground }] as never));
+  await settle();
+}
+step("the agent is working in the open thread", async (ctx: ThreadWorld) => {
+  await updateThread(ctx, () => ({ session: { status: "running" } as never }));
+  await expectHeaderWord(ctx, "Working");
+});
+step("only background work the agent waits on is left", (ctx: ThreadWorld) =>
+  setWaitingOnBackground(ctx, true),
+);
+step(
+  "it reads {string} again when the agent carries on",
+  async (ctx: ThreadWorld, word: string) => {
+    await setWaitingOnBackground(ctx, false);
+    await expectHeaderWord(ctx, word);
+  },
+);
 
 step("it shows a meter with the tokens used and the percentage", async (ctx: ThreadWorld) => {
   expect(await snapshot(ctx)).toContain("context  ▓▓░░░░░░ 25% · 50k/200k");

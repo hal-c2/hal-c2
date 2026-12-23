@@ -709,6 +709,13 @@ Feature: Browsing pull requests
     When the user refreshes the pull request list by hand
     Then the MC reads the pull requests afresh
 
+  # hal-c2 #3476: GitLab writes a merge request `!12`, not `#12`.
+  @desktop
+  Scenario: The pull requests page names a GitLab merge request as GitLab writes it
+    Given the listed pull request 12 is a GitLab merge request
+    When the user opens the pull requests page
+    Then the page draws the row's number as "!12"
+
   @desktop @mobile @backlog-mobile
   Scenario: The pull requests page with its filters
     When the user opens the pull requests page

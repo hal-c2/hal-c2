@@ -55,7 +55,7 @@ import {
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
 import { formatAssistantCitationLink } from "../citation.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import {
   projectLabel,
   type TuiQueuedMessage,
@@ -383,6 +383,10 @@ export interface TuiSelectState {
     readonly name: StyledText;
     readonly description: StyledText | null;
   }>;
+  /** The lines in view of the highlighted option's detail, wrapped to the picker. */
+  readonly detail: ReadonlyArray<string>;
+  /** Which of the detail's lines those are, and the keys for the rest; "" when all show. */
+  readonly detailMore: string;
 }
 
 /** A quoted part of a reply, held on the draft until the message is sent. */
@@ -439,11 +443,15 @@ interface SelectOption {
   readonly description: string;
   readonly value: string;
   readonly disabled?: boolean;
+  /** The whole text, shown wrapped under the list while this option is highlighted. */
+  readonly detail?: string;
   /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
   readonly href?: string;
 }
 
 interface Picker {
+  /** The first line of the highlighted option's detail in view. */
+  readonly detailFrom?: number;
   /** A "choice" picker's asker, which gets the chosen option's value. */
   readonly request?: PickRequest;
   readonly query?: string;
@@ -462,6 +470,8 @@ export interface PickRequest {
   readonly options: ReadonlyArray<
     Omit<SelectOption, "description"> & { readonly description?: string }
   >;
+  /** What Enter and Esc do, for the hint ("apply" and "cancel" unless given). */
+  readonly verbs?: { readonly enter: string; readonly escape: string };
   /** The option the cursor starts on (the first that can be chosen unless given). */
   readonly index?: number;
   /** Runs with the chosen option's value after the picker closed. */
@@ -484,7 +494,9 @@ export interface PickRequest {
 }
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
-export type PickUpdate = (next: Pick<PickRequest, "status" | "options">) => void;
+export type PickUpdate = (
+  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+) => void;
 
 let citationSeq = 0;
 
@@ -1524,11 +1536,11 @@ export function createComposer(options: ComposerOptions): Composer {
     return fitHint(
       [
         { text: "↑/↓ or click", rank: 0 },
-        { text: "Enter apply", rank: 2 },
+        { text: `Enter ${shown.request?.verbs?.enter ?? "apply"}`, rank: 2 },
         ...(shown.kind === "model"
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
-        { text: "Esc cancel", rank: 1 },
+        { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
     );
@@ -1538,14 +1550,41 @@ export function createComposer(options: ComposerOptions): Composer {
     current.options.some((option) => option.description && option.description !== option.label)
       ? 2
       : 1;
+  const viewport = () => options.popover?.() ?? { width: 80, maxRows: 10 };
+  // The last detail wrapped: every publish asks again while its picker is open.
+  let wrapped = { text: "", width: 0, lines: [] as ReadonlyArray<string> };
+  const detailLines = (current: Picker): ReadonlyArray<string> => {
+    const text = current.status === "ready" ? current.options[current.index]?.detail : undefined;
+    if (!text) return [];
+    const width = Math.max(8, viewport().width);
+    if (wrapped.text !== text || wrapped.width !== width) {
+      wrapped = { text, width, lines: wrapCells(text, width) };
+    }
+    return wrapped.lines;
+  };
+  /**
+   * How the popover's rows are shared: the list keeps at least a third (and one
+   * option) when a long detail wants them all, and a detail that does not fit
+   * gives a row to saying so.
+   */
+  const pickerWindow = (current: Picker) => {
+    // A searchable list's field takes a row of the budget too.
+    const room = viewport().maxRows - (isSearchable(current) ? 1 : 0);
+    const each = rowsPerOption(current);
+    const lines = detailLines(current);
+    const listRoom =
+      lines.length === 0 ? room : Math.max(room - lines.length, Math.floor(room / 3));
+    const list = Math.max(1, Math.floor(listRoom / each));
+    const left = Math.max(1, room - Math.min(list, current.options.length) * each);
+    const size = lines.length > left ? Math.max(1, left - 1) : lines.length;
+    const last = Math.max(0, lines.length - size);
+    return { list, lines, size, from: Math.min(current.detailFrom ?? 0, last), last };
+  };
   /** SelectOverlay's window: as many options as the popover holds, around the highlighted one. */
   const selectRows = (current: Picker): TuiSelectState["rows"] => {
     if (current.status !== "ready") return [];
-    const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
-    const labelRoom = Math.max(8, viewport.width - 6);
-    // A searchable list's field takes a row of the budget too.
-    const searchRow = isSearchable(current) ? 1 : 0;
-    const window = Math.max(1, Math.floor((viewport.maxRows - searchRow) / rowsPerOption(current)));
+    const labelRoom = Math.max(8, viewport().width - 6);
+    const window = pickerWindow(current).list;
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
       Math.max(0, current.options.length - window),
@@ -1576,6 +1615,23 @@ export function createComposer(options: ComposerOptions): Composer {
     });
   };
 
+  const detailState = (current: Picker) => {
+    const { lines, size, from } = pickerWindow(current);
+    return {
+      detail: lines.slice(from, from + size),
+      detailMore:
+        lines.length > size ? `${from + 1}–${from + size} of ${lines.length} · PgUp/PgDn` : "",
+    };
+  };
+  const scrollDetail = (pages: number) => {
+    if (!picker) return false;
+    const { size, from, last } = pickerWindow(picker);
+    if (last === 0) return false;
+    picker = { ...picker, detailFrom: Math.min(last, Math.max(0, from + pages * size)) };
+    publish();
+    return true;
+  };
+
   const selectState = (): TuiSelectState =>
     picker
       ? {
@@ -1599,6 +1655,7 @@ export function createComposer(options: ComposerOptions): Composer {
                 ? picker.request.noMatchText
                 : "nothing to choose",
           rows: selectRows(picker),
+          ...detailState(picker),
         }
       : {
           open: false,
@@ -1612,6 +1669,8 @@ export function createComposer(options: ComposerOptions): Composer {
           query: "",
           emptyText: "nothing to choose",
           rows: [],
+          detail: [],
+          detailMore: "",
         };
   /**
    * The model picker is searchable once it has models to search (and while a search
@@ -1624,6 +1683,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const pickerRows = () =>
     picker
       ? Math.max(picker.options.length, 1) * rowsPerOption(picker) +
+        detailLines(picker).length +
         3 +
         (isSearchable(picker) ? 1 : 0)
       : 0;
@@ -1769,6 +1829,7 @@ export function createComposer(options: ComposerOptions): Composer {
       picker = {
         ...picker,
         request: asked,
+        title: next.title ?? picker.title,
         status: next.status ?? (listed.length > 0 ? "ready" : "empty"),
         options: listed,
         index: kept >= 0 ? kept : firstChoosable(listed),
@@ -3787,7 +3848,7 @@ export function createComposer(options: ComposerOptions): Composer {
       index = (index + delta + count) % count;
       if (!picker.options[index]?.disabled) break;
     }
-    picker = { ...picker, index };
+    picker = { ...picker, index, detailFrom: 0 };
     publish();
   };
 
@@ -4065,6 +4126,11 @@ export function createComposer(options: ComposerOptions): Composer {
       case "select.previous":
         move(-1);
         return true;
+      // Declined when the detail fits, or there is none.
+      case "select.detail.pageUp":
+        return scrollDetail(-1);
+      case "select.detail.pageDown":
+        return scrollDetail(1);
       case "select.confirm":
         choose(picker?.index ?? 0);
         return true;

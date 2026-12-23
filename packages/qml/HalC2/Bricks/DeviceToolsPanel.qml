@@ -193,6 +193,8 @@ Rectangle {
 
         property string field: ""
         property string placeholder: ""
+        // What the field is called to a screen reader, which its example may not say.
+        property string name: placeholder
         property string action: ""
         property bool canSubmit: true
 
@@ -205,6 +207,7 @@ Rectangle {
             objectName: "toolsField-" + submitRow.field
             width: parent.width
             placeholderText: submitRow.placeholder
+            Accessible.name: submitRow.name
             enabled: !root.disabled && submitRow.canSubmit
             onAccepted: submitButton.clicked()
         }
@@ -364,6 +367,7 @@ Rectangle {
                 SubmitRow {
                     field: "url"
                     placeholder: "https://… or myapp://"
+                    name: qsTr("Address to open")
                     action: qsTr("Open")
                 }
                 SubmitRow {
@@ -488,6 +492,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: (parent.width - 6) / 2
                         placeholderText: qsTr("Latitude")
+                        Accessible.name: placeholderText
                         enabled: !root.disabled
                         onTextChanged: {
                             if (activeFocus)
@@ -509,6 +514,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: (parent.width - 6) / 2
                         placeholderText: qsTr("Longitude")
+                        Accessible.name: placeholderText
                         enabled: !root.disabled
                         onTextChanged: {
                             if (activeFocus)
@@ -582,6 +588,7 @@ Rectangle {
                     objectName: "toolsPermissionApp"
                     width: parent.width - 24
                     placeholderText: root.view && root.view.hasForeground ? root.view.foreground : qsTr("App ID")
+                    Accessible.name: qsTr("App ID")
                     enabled: !root.disabled
                 }
                 Item {

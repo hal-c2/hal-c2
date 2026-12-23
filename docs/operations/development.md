@@ -18,7 +18,7 @@ toolchain. Without mise: `vp i` at the root, `mix deps.get` in `apps/server-ex`.
 
 ```sh
 mise run mc              # MC in the foreground, ready to cluster (--host, --port, --home)
-mise run mc:cluster      # that MC's cluster: no args lists it; invite, join LINK, remove MEMBER
+mise run mc:cluster      # that MC's cluster: no args lists it; invite, join 'LINK', remove MEMBER
 mise run mc:update-cluster olafura@ai-beast   # other machines' checkouts and dev MCs to this commit, over SSH
 mise run mc:pair         # one-time pairing URL for that MC (--tailscale to publish it)
 mise run mc:pair --release     # the same for the installed MC, when both run

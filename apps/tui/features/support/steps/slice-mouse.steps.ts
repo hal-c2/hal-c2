@@ -70,6 +70,11 @@ const KEY: Record<string, string> = {
   "project.add.action": "project.add.action",
   "sidebar.filter.focus": "sidebar.filter.focus",
   "section.activate": "section.activate",
+  // Dragging a Gantt bar: Enter on it opens its week earlier, week later and Due rows
+  // (plannerDrag.test.ts drives them from the keyboard).
+  "section.press": "section.activate",
+  "section.drag": "section.activate",
+  "section.release": "section.activate",
   // The click's keyboard twin.
   "contextMenu.select": "contextMenu.run",
   "contextMenu.hover": "contextMenu.next",
@@ -78,6 +83,8 @@ const KEY: Record<string, string> = {
   "project.add.focusInput": "project.add.toggleFocus",
   "project.add.select": "project.add.activate",
   "select.choose": "select.confirm",
+  "select.detail.pageUp": "select.detail.pageUp",
+  "select.detail.pageDown": "select.detail.pageDown",
   "sidebar.scroll": "thread.next",
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",

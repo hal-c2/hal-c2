@@ -160,6 +160,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Commit message: let the writer model write it",
         chords: ["tab"],
       },
+      { keys: "^F", description: "Commit message: choose its files", chords: ["ctrl+f"] },
     ],
   },
   {
@@ -205,7 +206,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "PgUp/PgDn",
-        description: "Scroll a file, diff, settings or Spaces",
+        description: "Scroll a file, diff, settings, Spaces or a long error in the status history",
         chords: ["pageup", "pagedown"],
       },
       { keys: "Esc", description: "Back / close", chords: ["escape"] },
@@ -464,6 +465,8 @@ export const KEYMAP_LAYERS = {
     down: "select.next",
     return: "select.confirm",
     escape: "select.close",
+    pageup: "select.detail.pageUp",
+    pagedown: "select.detail.pageDown",
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",
@@ -606,7 +609,12 @@ export const KEYMAP_LAYERS = {
     u: "agents.parent",
     "escape, ctrl+p": "rightPanel.blur",
   },
-  commit: { escape: "git.commit.cancel", "ctrl+p": "rightPanel.blur", tab: "git.commit.generate" },
+  commit: {
+    escape: "git.commit.cancel",
+    "ctrl+p": "rightPanel.blur",
+    tab: "git.commit.generate",
+    "ctrl+f": "git.commit.files",
+  },
   project: {
     up: "project.add.previous",
     down: "project.add.next",

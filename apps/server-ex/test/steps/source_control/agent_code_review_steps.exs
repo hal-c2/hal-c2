@@ -497,6 +497,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the approval of \#{int} at its head commit stands", %{args: [number]} = context do
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    assert review(snapshot, number)["approved"]["headSha"] == context.heads[number]
+    context
+  end
+
   step "\#{int}, whose commits were supplied by {string}, is opened on {string}",
        %{args: [number, supplier, _repo]} = context do
     context
@@ -658,6 +664,25 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "\#{int} is pushed again before {string} lists it", %{args: [number, @id]} = context do
     push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
     context
+  end
+
+  # The new head is on the pull request's branch, which is what GitHub lists, while
+  # `refs/pull/<n>/head` is still at the one before (#3714).
+  step "\#{int} has a new head commit, which its head ref on the host is left behind",
+       %{args: [number]} = context do
+    context = if context.heads[number], do: context, else: open(context, number)
+    before = context.heads[number]
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+    head = push_head(context, number, files)
+    ref = "refs/pull/#{number}/head"
+    refs = ["#{head}:refs/heads/feature/#{number}", "#{before}:#{ref}"]
+    World.git!(context.source, ["push", "-q", "--force", "origin"] ++ refs)
+    assert World.git!(context.source, ["ls-remote", "origin", ref]) == "#{before}\t#{ref}"
+
+    context
+    |> put_in([:heads, number], head)
+    |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
+    |> refresh()
   end
 
   # The base branch on the host is rewritten under the pull request's approved head
@@ -2618,20 +2643,37 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     save(context, %{"pollMinutes" => 15})
   end
 
-  step "the review of \#{int} is failed saying the plugin stopped while it ran",
-       %{args: [number]} = context do
-    {review, context} = await_review(context, number, &(&1["status"] == "failed"))
-    assert review["error"] =~ "code-review restarted"
-    assert review["threadId"] == context.review["threadId"]
-    context
-  end
-
   step "its agent can still report what it found", context do
     context
     |> report(findings("approve", 1))
     |> await_review!(
       context.review["number"],
       &(&1["status"] == "waiting" and &1["verdict"] == "approve")
+    )
+  end
+
+  step "what the first review's agent reports of \#{int} is refused",
+       %{args: [number]} = context do
+    result = call_report(context, findings("request-changes", 1))
+    assert result["isError"], inspect(result)
+    assert inspect(result) =~ "replaced by a newer run"
+
+    {review, context} = shown(context, number)
+    assert %{"status" => "running", "threadId" => thread} = review
+    assert thread not in [nil, context.thread]
+    assert review["verdict"] == nil
+    Map.put(context, :review, review)
+  end
+
+  step "the new review of \#{int} takes what its own agent found",
+       %{args: [number]} = context do
+    new = context.review["threadId"]
+
+    %{context | thread: new}
+    |> report(findings("approve", 1))
+    |> await_review!(
+      number,
+      &(&1["status"] == "waiting" and &1["verdict"] == "approve" and &1["threadId"] == new)
     )
   end
 
@@ -4093,6 +4135,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # `{review, context}` once `fun` holds for the review of `number` on the `reviews`
   # topic; the last value seen is kept, as the topic only moves forward.
   defp await_review(context, number, fun) do
+    # A restart of the MC dropped the subscription with its client.
+    context = if context.clients["reviews"], do: context, else: watch(context)
+
     found = fn value ->
       with %{} <- value,
            %{} = review <- review(value, number),

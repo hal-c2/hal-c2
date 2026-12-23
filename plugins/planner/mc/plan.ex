@@ -918,7 +918,7 @@ defmodule HalC2Plugins.Planner.Plan do
         Enum.map_join(
           item["pullRequests"] || [],
           "\n",
-          &"#{&1["repository"]}##{&1["number"]} #{&1["state"]}"
+          &"#{HalC2.Projection.PullRequests.name(&1)} #{&1["state"]}"
         ),
       "item.subtasks" =>
         derived
@@ -960,7 +960,7 @@ defmodule HalC2Plugins.Planner.Plan do
       item["labels"] != [] && "labels #{Enum.join(item["labels"], ", ")}",
       item["issue"] && "issue #{issue(item["issue"])} #{item["issue"]["state"]}",
       item["pullRequests"] != [] &&
-        "pull requests #{Enum.map_join(item["pullRequests"], ", ", &"#{&1["repository"]}##{&1["number"]} #{&1["state"]}")}",
+        "pull requests #{Enum.map_join(item["pullRequests"], ", ", &"#{HalC2.Projection.PullRequests.name(&1)} #{&1["state"]}")}",
       item["late"] && "LATE",
       item["early"] not in [nil, []] &&
         "starts before #{Enum.map_join(item["early"], ", ", &by_id[&1]["title"])} ends",

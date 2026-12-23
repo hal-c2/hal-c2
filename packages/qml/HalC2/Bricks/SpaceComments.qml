@@ -174,6 +174,7 @@ Rectangle {
                         Text {
                             Layout.fillWidth: true
                             text: (comment.byAgent ? qsTr("An agent") : qsTr("You")) + (comment.resolved ? qsTr(" · resolved") : "")
+                            elide: Text.ElideRight
                             color: column.muted
                             font.pixelSize: Theme.type.caption.size
                         }

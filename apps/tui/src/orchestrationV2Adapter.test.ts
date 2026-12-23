@@ -715,6 +715,20 @@ describe("compactsRun", () => {
   });
 });
 
+describe("a run that has not started working", () => {
+  it.each(["preparing", "queued", "starting"] as const)("says it is %s", (status) => {
+    const presented = presentTuiShell({
+      schemaVersion: 2,
+      snapshotSequence: 1,
+      projects: [project],
+      threads: [shell({ latestRunId: RunId.make("run-1"), status })],
+      archivedThreads: [],
+    } as never).threads[0];
+    expect(presented?.session?.status).toBe("starting");
+    expect(presented?.startingAs).toBe(status);
+  });
+});
+
 describe("waitsOnBackground", () => {
   const task = (taskId: string, awaited = true) => ({
     taskId,

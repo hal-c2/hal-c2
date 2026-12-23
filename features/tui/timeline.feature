@@ -104,6 +104,15 @@ Feature: Reading a thread in the terminal
     Then the header shows "plan"
     And it shows a meter with the tokens used and the percentage
 
+  # Sources: #3705
+  # The thread's list row says so without the thread itself changing.
+  @tui
+  Scenario: The header says when only background work is left
+    Given the agent is working in the open thread
+    When only background work the agent waits on is left
+    Then the thread's header reads "Waiting"
+    And it reads "Working" again when the agent carries on
+
   @tui
   Scenario: A context window with no known maximum still shows usage
     Given the provider reports tokens used but no maximum

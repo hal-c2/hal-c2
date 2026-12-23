@@ -86,6 +86,16 @@ Row {
         }
     }
 
+    // Recording already shows as the microphone's solid error fill.
+    StatusIcon {
+        Layout.alignment: Align.VCenter
+        visible: root.running && root.status === "transcribing"
+        name: "circle-dashed"
+        motion: "spin"
+        size: Theme.icon.sm
+        color: Theme.palette.color("textMuted", "#a1a1aa")
+    }
+
     ShellButton {
         objectName: "dictationCancel"
         visible: root.running
