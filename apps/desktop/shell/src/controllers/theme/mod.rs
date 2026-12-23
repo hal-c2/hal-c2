@@ -622,6 +622,16 @@ fn system_accent(engine: &Engine, appearance: &str) -> Option<String> {
 
 // --- The view -----------------------------------------------------------------
 
+/// All that the themes on offer and their pictures are made from, besides
+/// the built-in ones.
+#[derive(Default, PartialEq)]
+struct Offered {
+    custom: Option<Json>,
+    published: Vec<Json>,
+    /// The standard look's palettes, light and dark.
+    standard: [Map<String, Json>; 2],
+}
+
 /// One window's themes: what its `Themes` shows and its commands reach.
 struct View {
     bridge: Bridge,
@@ -632,8 +642,8 @@ struct View {
     follows_accent: Cell<bool>,
     appearance: RefCell<&'static str>,
     resolved_id: RefCell<String>,
-    /// The themes and the standard look's pictures, as `Themes` shows them.
-    offered: RefCell<(Json, Json)>,
+    /// What the themes `Themes` shows, and their pictures, were made from.
+    offered: RefCell<Offered>,
     /// The cycle's toast, replaced however fast the shortcut is pressed.
     cycle_toast: RefCell<String>,
     editor_open: Cell<bool>,
@@ -754,17 +764,6 @@ impl View {
         colors
     }
 
-    fn standard_pictures(&self, engine: &Engine) -> Json {
-        [LIGHT, DARK]
-            .iter()
-            .map(|a| {
-                let colors = self.standard_colors(engine, a);
-                ((*a).to_owned(), picture_of(colors, a))
-            })
-            .collect::<Map<_, _>>()
-            .into()
-    }
-
     /// What is drawn when `target` is asked for: the theme's id, the
     /// appearance it is drawn in and its palette.
     fn look(
@@ -834,15 +833,24 @@ impl View {
         let _ = cx.set(ThemesObject::APPEARANCE, Atom::from(appearance));
         let _ = cx.set(ThemesObject::RESOLVED_ID, Atom::from(resolved.as_str()));
         let _ = cx.set(ThemesObject::CHOSEN, self.chosen(engine).to_value());
-        // The page draws pictures of each: set only when they changed, or
-        // choosing one would draw them all anew.
-        let offered = (
-            Json::Array(self.available()),
-            self.standard_pictures(engine),
-        );
+        // The page draws pictures of each: made and set only when what they
+        // are made from changed, or choosing one would draw them all anew.
+        let offered = Offered {
+            custom: self.settings.device_value(CUSTOM_THEMES),
+            published: self.settings.themes(),
+            standard: [LIGHT, DARK].map(|a| self.standard_colors(engine, a)),
+        };
         if *self.offered.borrow() != offered {
-            let _ = cx.set(ThemesObject::AVAILABLE, offered.0.to_value());
-            let _ = cx.set(ThemesObject::STANDARD_PICTURES, offered.1.to_value());
+            let [light, dark] = offered.standard.clone();
+            let standard = json!({
+                "light": picture_of(light, LIGHT),
+                "dark": picture_of(dark, DARK),
+            });
+            let _ = cx.set(
+                ThemesObject::AVAILABLE,
+                Json::Array(self.available()).to_value(),
+            );
+            let _ = cx.set(ThemesObject::STANDARD_PICTURES, standard.to_value());
             *self.offered.borrow_mut() = offered;
         }
     }

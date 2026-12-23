@@ -18,6 +18,7 @@ use serde_json::{Map, json};
 use tempfile::TempDir;
 
 use crate::Hub;
+use crate::theme::shown;
 
 const COLORS: [&str; 4] = ["#102030", "#203040", "#304050", "#405060"];
 /// "Grove" is a built-in's name: saved, it is `grove-2`. "HAL-C2" makes the
@@ -578,6 +579,17 @@ impl World {
         assert_eq!(of("builtIn"), self.builtins);
         assert_eq!(of("custom"), saved);
         assert_eq!(of("environment"), published);
+        // The page draws them as they are now, and the standard look in the
+        // accent it takes.
+        assert_eq!(shown(hub, "available"), Json::Array(offered));
+        let standard = shown(hub, "standardPictures");
+        for (dark, own) in [(false, &self.own_accent.0), (true, &self.own_accent.1)] {
+            let system = m
+                .accent
+                .map(|i| if dark { ACCENTS[i].1 } else { ACCENTS[i].0 });
+            let accent = standard[side(dark)]["accent"].as_str().unwrap_or_default();
+            assert_eq!(accent, system.unwrap_or(own), "the standard look's picture");
+        }
 
         // The editor.
         assert_eq!(themes(hub, |t, _| t.editor_open()), m.editor_open);
