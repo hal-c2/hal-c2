@@ -1283,10 +1283,17 @@ pub fn register(steps: &mut Steps) {
             let brick = window(world)?;
             let list = brick.item(world, "onboardingScroll")?;
             let (x, y) = brick.at(world, list, 0.5, 0.5)?;
+            // Each turn glides, so time passes between them.
             for _ in 0..40 {
                 world.wheel(x, y, -3.0)?;
+                world.advance(50)?;
             }
-            world.sync()?;
+            world.wait_for("the list to stop scrolling", |w| {
+                !matches!(
+                    brick.read(w, list, "moving"),
+                    ljos::prelude::Value::Bool(true)
+                )
+            })?;
             let Some(last) = brick.find_holding(world, "onboardingScroll", "acme/project-11")?
             else {
                 fail!("the last project is not listed");
