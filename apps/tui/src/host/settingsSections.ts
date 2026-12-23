@@ -1,6 +1,7 @@
 import { TextAttributes, type RGBA } from "@opentui/core";
 
 import type { TuiClient } from "../connection.ts";
+import { printable } from "../controlCharacters.ts";
 import { clip, clipCells } from "../format.ts";
 import type { StatusKind, Store } from "../store.ts";
 import { THEME } from "../theme.ts";
@@ -222,7 +223,7 @@ const withoutLink = (part: StyledText["chunks"][number], fg: RGBA) => {
 export function wrapWords(text: string, width: number): string[] {
   const size = Math.max(8, width);
   const lines: string[] = [];
-  for (const paragraph of text.split("\n")) {
+  for (const paragraph of printable(text).split("\n")) {
     let line = "";
     for (const word of paragraph.split(/\s+/).filter(Boolean)) {
       let rest = word;
