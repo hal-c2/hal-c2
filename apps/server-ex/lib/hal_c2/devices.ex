@@ -15,9 +15,15 @@ defmodule HalC2.Devices do
   are reported unavailable, since in a cluster a remote machine runs its own MC.
   Long work (installs, boots, hub requests) runs in the caller; the server only
   keeps the state and starts the helper processes.
+
+  An agent that drives a device holds it in an agent-device session, and agent-device
+  refuses the device to every other session until that one ends. Closing a device, or
+  ending its thread (`release_thread/2`), ends the session first: only then does the
+  device leave the thread, so a device that could not be released can be closed again.
   """
 
-  use GenServer
+  # Long enough to stop agent-device, whose command may take ten seconds.
+  use GenServer, shutdown: 15_000
 
   require Logger
 
@@ -32,6 +38,10 @@ defmodule HalC2.Devices do
   @hub_ready_timeout 30_000
   @off_while_starting "Device support was turned off while it was starting."
   @daemon_ready_timeout 30_000
+  @daemon_stop_timeout 10_000
+  @release_timeout 15_000
+  # How much of a failed boot's output is passed on, in characters.
+  @boot_output 2_000
   @screenshot_timeout 20_000
   @install_timeout 600_000
   @agent_unavailable "Agent device access requires enabled device support, agent access, and an available simulator platform on this host."
@@ -127,7 +137,9 @@ defmodule HalC2.Devices do
         "openedAt" => now()
       }
 
-      GenServer.call(__MODULE__, {:open, session})
+      HalC2.WorkspaceLease.with_lease(session_lease(session), fn ->
+        GenServer.call(__MODULE__, {:open, session})
+      end)
     end
   end
 
@@ -141,21 +153,149 @@ defmodule HalC2.Devices do
 
   defp opening(result), do: result
 
-  @doc "`device.close`: closes the thread's sessions (one device, or all), optionally powering off."
-  def close(%{"threadId" => _} = input) do
-    closing = GenServer.call(__MODULE__, {:close, input})
+  @doc """
+  `device.close`: closes the thread's sessions (one device, or all), optionally powering
+  off. A device whose agent session could not be released stays open in the thread and the
+  close fails; the others close.
+  """
+  def close(%{"threadId" => thread} = input) do
+    sessions =
+      for session <- state()["sessions"],
+          session["threadId"] == thread,
+          input["hostId"] in [nil, session["hostId"]],
+          input["deviceId"] in [nil, session["deviceId"]],
+          do: session
 
-    if input["shutdown"] == true do
-      Enum.reduce_while(closing, {:ok, nil}, fn session, _ ->
-        case shutdown_device(session["deviceId"], session["platform"]) do
-          :ok -> {:cont, {:ok, nil}}
-          error -> {:halt, error}
-        end
-      end)
+    results = close_sessions(sessions)
+
+    shutdowns =
+      if input["shutdown"] == true,
+        do:
+          for(
+            {session, :ok} <- results,
+            do: shutdown_device(session["deviceId"], session["platform"])
+          ),
+        else: []
+
+    first_error(Enum.map(results, &elem(&1, 1)) ++ shutdowns)
+  end
+
+  @doc """
+  Closes the devices of a thread that ended, leaving them booted. With `opened_by` (an
+  ISO 8601 time) only those opened no later, so the clean-up of an archive that was undone
+  leaves what the thread opened since. One that fails does not keep the others.
+  """
+  def release_thread(thread, opened_by \\ nil) do
+    # Sessions live in the server: without it there are none.
+    if GenServer.whereis(__MODULE__) do
+      state()["sessions"]
+      |> Enum.filter(
+        &(&1["threadId"] == thread and (opened_by == nil or &1["openedAt"] <= opened_by))
+      )
+      |> close_sessions()
+      |> Enum.map(&elem(&1, 1))
+      |> first_error()
     else
       {:ok, nil}
     end
   end
+
+  defp close_sessions(sessions),
+    do: each_session(sessions, &GenServer.call(__MODULE__, {:closed, &1}))
+
+  # Releases each session's hold on its device at once, so one that hangs keeps no other,
+  # and calls `released` for those that let go: `[{session, :ok | {:error, error}}]`.
+  defp each_session(sessions, released) do
+    sessions
+    |> Task.async_stream(&release(&1, released),
+      timeout: :infinity,
+      max_concurrency: max(length(sessions), 1)
+    )
+    |> Enum.zip_with(sessions, fn {:ok, result}, session -> {session, result} end)
+  end
+
+  # Opening the device again waits for this, so an old close never ends the session of a
+  # device its thread has opened since.
+  defp release(session, released) do
+    HalC2.WorkspaceLease.with_lease(session_lease(session), fn ->
+      case GenServer.call(__MODULE__, {:holder, session}) do
+        :gone -> :ok
+        {:ok, agent} -> with :ok <- end_agent_session(agent, session), do: released.(session)
+      end
+    end)
+  end
+
+  defp session_lease(session),
+    do: {:device, session["threadId"], session["hostId"], session["deviceId"]}
+
+  # With no daemon there is no agent session: it keeps them in memory, so one that no
+  # longer listens has none either. A thread whose agent never drove the device has none.
+  # A connection that closes unanswered is most often the daemon exiting, so it is asked
+  # once more a moment later, on a connection of its own: ending a session twice is
+  # ending it.
+  defp end_agent_session(agent, session, tries \\ 2)
+  defp end_agent_session(nil, _session, _tries), do: :ok
+
+  defp end_agent_session(agent, session, tries) do
+    name = session_name(session["threadId"], session["hostId"], session["deviceId"])
+
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => name,
+        "method" => "agent_device.command",
+        "params" => %{
+          "command" => "close",
+          "session" => name,
+          "positionals" => [],
+          "flags" => %{}
+        }
+      })
+
+    headers = [
+      {~c"authorization", String.to_charlist("Bearer " <> agent["token"])},
+      {~c"connection", ~c"close"}
+    ]
+
+    case http(:post, agent["baseUrl"] <> "/rpc", body, @release_timeout, headers) do
+      {:ok, status, text} ->
+        case JSON.decode(text) do
+          {:ok, %{"result" => %{"ok" => true}}} when status == 200 -> :ok
+          {:ok, %{"error" => %{"data" => %{"code" => "SESSION_NOT_FOUND"}}}} -> :ok
+          {:ok, %{"error" => %{"message" => message}}} -> not_released(session, message)
+          _ -> not_released(session, "agent-device answered HTTP #{status}.")
+        end
+
+      {:error, {:failed_connect, details}} ->
+        if List.keyfind(details, :inet, 0) in [{:inet, [:inet], :econnrefused}],
+          do: :ok,
+          else: not_released(session, "agent-device could not be reached.")
+
+      {:error, :timeout} ->
+        not_released(session, "agent-device did not answer in time.")
+
+      {:error, _} when tries > 1 ->
+        Process.sleep(100)
+        end_agent_session(agent, session, tries - 1)
+
+      {:error, _} ->
+        not_released(session, "agent-device closed the connection.")
+    end
+  end
+
+  defp not_released(session, cause) do
+    error = operation_error("close", "request_failed", String.slice(cause, 0, 2000))
+
+    {:error,
+     %{
+       error
+       | "message" =>
+           "Device #{session["deviceId"]} could not be released, so it is still open in the thread. " <>
+             "Close it again; if that keeps failing, turn agent device access off and on."
+     }}
+  end
+
+  defp first_error(results), do: Enum.find(results, {:ok, nil}, &match?({:error, _}, &1))
 
   @doc "`device.shutdown`: powers a device off, closing it in every thread."
   def shutdown(%{"deviceId" => id, "platform" => platform} = input) do
@@ -183,8 +323,19 @@ defmodule HalC2.Devices do
         "#{vendor(device["platform"])}/api/screenshot?device=#{URI.encode_www_form(device["id"])}"
 
       case http(:post, hub["origin"] <> path, nil, @screenshot_timeout) do
-        {:ok, 200, png} -> {:ok, device, png}
-        other -> {:error, operation_error("screenshot", "request_failed", other)}
+        {:ok, 200, png} ->
+          {:ok, device, png}
+
+        {:ok, status, _body} ->
+          {:error,
+           operation_error(
+             "screenshot",
+             "hub_rejected",
+             "The device hub answered HTTP #{status}."
+           )}
+
+        {:error, reason} ->
+          {:error, operation_error("screenshot", "request_failed", reason)}
       end
     end
   end
@@ -223,10 +374,11 @@ defmodule HalC2.Devices do
 
   defp inspect_hosts, do: {:ok, GenServer.call(__MODULE__, :refresh_hosts)}
 
-  # The hub normalizes both platforms; AVDs that are not running come from the SDK.
+  # The hub normalizes both platforms; AVDs that are not running come from the SDK. A
+  # failure to list those is a warning beside the devices the hub found.
   defp refresh(hub) do
-    with {:ok, list} <- hub_json(hub, :get, "/api/devices", nil, "list"),
-         {:ok, avds} <- avds() do
+    with {:ok, list} <- hub_json(hub, :get, "/api/devices", nil, "list") do
+      {avds, warning} = avds()
       devices = Enum.map((list["simulators"] || []) ++ (list["emulators"] || []), &summary/1)
 
       devices =
@@ -235,11 +387,8 @@ defmodule HalC2.Devices do
               not Enum.any?(devices, &(&1["platform"] == "android" and &1["name"] == name)),
               do: summary(%{"id" => name, "name" => name, "platform" => "android"})
 
-      detail =
-        case list["errors"] do
-          [_ | _] = errors -> Enum.map_join(errors, "\n", & &1["message"])
-          _ -> nil
-        end
+      warnings = Enum.map(list["errors"] || [], & &1["message"]) ++ List.wrap(warning)
+      detail = if warnings != [], do: Enum.join(warnings, "\n")
 
       {:ok, GenServer.call(__MODULE__, {:devices, devices, detail})}
     end
@@ -256,17 +405,20 @@ defmodule HalC2.Devices do
       "physical" => device["physical"] == true
     }
 
+  # The names of the SDK's virtual devices, and why they could not be listed.
   defp avds do
     if platform_reason("android") do
-      {:ok, []}
+      {[], nil}
     else
       case run("emulator", ["-list-avds"]) do
         %{code: 0, stdout: out} ->
-          {:ok,
-           out |> String.split(~r/\r?\n/) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))}
+          {out |> String.split(~r/\r?\n/) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")),
+           nil}
 
-        result ->
-          {:error, operation_error("list", "command_failed", result, result.code)}
+        %{code: code} ->
+          {[],
+           "Could not list the Android virtual devices (emulator -list-avds, exit code #{code}). " <>
+             "The other devices can still be opened; check the Android emulator install, then refresh."}
       end
     end
   end
@@ -336,8 +488,14 @@ defmodule HalC2.Devices do
     end
   end
 
+  # Every thread's agent lets go of the device while it still runs: nothing could release
+  # it once it is off and its sessions are gone.
   defp shutdown_device(id, platform) do
+    sessions = Enum.filter(state()["sessions"], &(&1["deviceId"] == id))
+
     with {:ok, hub} <- ready(),
+         {:ok, nil} <-
+           sessions |> each_session(fn _ -> :ok end) |> Enum.map(&elem(&1, 1)) |> first_error(),
          :ok <- post_shutdown(hub, id, platform) do
       GenServer.call(__MODULE__, {:powered_off, id})
       # Discovery can stall while an emulator saves its snapshot; the shutdown stands.
@@ -681,11 +839,11 @@ defmodule HalC2.Devices do
     end
   end
 
-  defp http(method, url, body, timeout) do
+  defp http(method, url, body, timeout, headers \\ []) do
     request =
       if method == :get,
-        do: {String.to_charlist(url), []},
-        else: {String.to_charlist(url), [], ~c"application/json", body || ""}
+        do: {String.to_charlist(url), headers},
+        else: {String.to_charlist(url), headers, ~c"application/json", body || ""}
 
     case :httpc.request(method, request, [timeout: timeout, connect_timeout: 5_000],
            body_format: :binary
@@ -888,7 +1046,19 @@ defmodule HalC2.Devices do
     end
   end
 
-  defp agent_job(node) do
+  # A running daemon is handed out again, also one too busy to answer in time: starting
+  # another would end the hold of every thread's agent. One that exited is started anew, once
+  # the stop of the one before it (`stopping`) is over: both go by the same state directory.
+  defp agent_job(node, running, stopping) do
+    if running && health(running["baseUrl"]) in [:ok, :busy] do
+      {:ok, running}
+    else
+      await_stop(stopping, :infinity)
+      start_agent(node)
+    end
+  end
+
+  defp start_agent(node) do
     phase = fn status, detail -> GenServer.cast(__MODULE__, {:status, status, detail}) end
 
     with {:ok, tool} <- tool_result(ensure_tool("agent", phase), "installing agent tools") do
@@ -915,36 +1085,42 @@ defmodule HalC2.Devices do
   end
 
   # agent-device has no `daemon start`: the first command in a state directory
-  # starts the daemon, whose endpoint lands in daemon.json.
+  # starts the daemon, whose endpoint lands in daemon.json. A daemon this server did not
+  # start, left by an MC that crashed, is stopped first: it holds devices for sessions
+  # no thread lists any more, which nothing could release.
   defp start_daemon(node, entry) do
     file = Path.join(agent_state_dir(), "daemon.json")
     File.mkdir_p!(agent_state_dir())
 
-    with {:ok, text} <- File.read(file),
-         {:ok, %{"httpPort" => port, "token" => token}} <- JSON.decode(text),
-         {:ok, 200, _} <- http(:get, "http://127.0.0.1:#{port}/health", nil, 2_000) do
-      {:ok, %{"baseUrl" => "http://127.0.0.1:#{port}", "token" => token}}
-    else
-      _ ->
-        File.rm(file)
+    if File.exists?(file), do: run_daemon_stop(node, entry)
+    File.rm(file)
 
-        Exile.stream([node, entry, "devices", "--json"],
-          env: daemon_env(),
-          stderr: :consume,
-          ignore_epipe: true
-        )
-        |> Stream.run()
+    Exile.stream([node, entry, "devices", "--json"],
+      env: daemon_env(),
+      stderr: :consume,
+      ignore_epipe: true
+    )
+    |> Stream.run()
 
-        await_daemon(file, System.monotonic_time(:millisecond) + @daemon_ready_timeout)
-    end
+    await_daemon(file, System.monotonic_time(:millisecond) + @daemon_ready_timeout)
   rescue
     _ -> :timeout
   end
 
+  defp health(base) do
+    case http(:get, base <> "/health", nil, 2_000) do
+      {:ok, 200, _} -> :ok
+      {:error, :timeout} -> :busy
+      _ -> :gone
+    end
+  end
+
   defp await_daemon(file, deadline) do
     with {:ok, text} <- File.read(file),
-         {:ok, %{"httpPort" => port, "token" => token}} <- JSON.decode(text) do
-      {:ok, %{"baseUrl" => "http://127.0.0.1:#{port}", "token" => token}}
+         {:ok, %{"httpPort" => port, "token" => token}} <- JSON.decode(text),
+         base = "http://127.0.0.1:#{port}",
+         :ok <- health(base) do
+      {:ok, %{"baseUrl" => base, "token" => token}}
     else
       _ ->
         if System.monotonic_time(:millisecond) > deadline do
@@ -969,10 +1145,28 @@ defmodule HalC2.Devices do
       ]
   end
 
+  # Stops the daemon in a process of its own, which `await_stop/2` waits for.
   defp stop_daemon(%{"node" => node, "entry" => entry}) do
-    Task.start(fn ->
-      run(node, [entry, "daemon", "stop", "--state-dir", agent_state_dir()], timeout: 10_000)
-    end)
+    {:ok, pid} = Task.start(fn -> run_daemon_stop(node, entry) end)
+    pid
+  end
+
+  defp run_daemon_stop(node, entry),
+    do:
+      run(node, [entry, "daemon", "stop", "--state-dir", agent_state_dir()],
+        timeout: @daemon_stop_timeout
+      )
+
+  defp await_stop(nil, _timeout), do: :ok
+
+  defp await_stop(pid, timeout) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+    after
+      timeout -> :ok
+    end
   end
 
   @doc false
@@ -1160,8 +1354,16 @@ defmodule HalC2.Devices do
   defp cause_text(text) when is_binary(text), do: text
   defp cause_text(other), do: inspect(other)
 
+  # What the hub and the emulator said goes to whoever opened the device, to act on.
   defp boot_error(id, result) do
-    error = result["error"] || ""
+    nested = for error <- result["errors"] || [], key <- ["message", "error"], do: error[key]
+
+    error =
+      [result["error"] | nested]
+      |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
+      |> Enum.join("\n\n")
+
+    output = error |> HalC2.Redact.text() |> cut(@boot_output)
 
     reason =
       cond do
@@ -1188,9 +1390,15 @@ defmodule HalC2.Devices do
       "hostId" => @local,
       "deviceId" => id,
       "reason" => reason,
-      "cause" => result,
-      "message" => "Device #{id} failed to boot: #{explanation}"
+      "cause" => output,
+      "message" =>
+        "Device #{id} failed to boot: #{explanation}" <>
+          if(output == "", do: "", else: "\n\n" <> output)
     }
+  end
+
+  defp cut(text, limit) do
+    if String.length(text) > limit, do: String.slice(text, 0, limit - 1) <> "…", else: text
   end
 
   defp reason(%{"reason" => reason, "_tag" => "DeviceHostUnavailableError"}), do: reason
@@ -1278,15 +1486,12 @@ defmodule HalC2.Devices do
   end
 
   def handle_call(:ensure_agent, from, state) do
-    cond do
-      state.agent ->
-        {:reply, {:ok, state.agent}, state}
-
-      state.hub == nil ->
-        {:reply, host_unavailable(@local, "The device hub is not running."), state}
-
-      true ->
-        {:noreply, await_job(state, :agent, from, fn -> agent_job(state.hub["node"]) end)}
+    if state.hub do
+      %{hub: %{"node" => node}, agent: agent} = state
+      stopping = state[:agent_stop]
+      {:noreply, await_job(state, :agent, from, fn -> agent_job(node, agent, stopping) end)}
+    else
+      {:reply, host_unavailable(@local, "The device hub is not running."), state}
     end
   end
 
@@ -1363,15 +1568,16 @@ defmodule HalC2.Devices do
     end
   end
 
-  def handle_call({:close, input}, _from, state) do
-    {closing, kept} =
-      Enum.split_with(state.view["sessions"], fn session ->
-        session["threadId"] == input["threadId"] and input["hostId"] in [nil, session["hostId"]] and
-          input["deviceId"] in [nil, session["deviceId"]]
-      end)
+  # The daemon a session still open is held in; a session closed or opened again since it
+  # was read is no longer that one.
+  def handle_call({:holder, session}, _from, state) do
+    reply = if session in state.view["sessions"], do: {:ok, state.agent}, else: :gone
+    {:reply, reply, state}
+  end
 
-    state = if closing == [], do: state, else: publish(state, &%{&1 | "sessions" => kept})
-    {:reply, closing, state}
+  def handle_call({:closed, session}, _from, state) do
+    state = publish(state, &%{&1 | "sessions" => List.delete(&1["sessions"], session)})
+    {:reply, :ok, state}
   end
 
   # Sessions on a powered-off device are stale in every thread.
@@ -1471,10 +1677,12 @@ defmodule HalC2.Devices do
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
+  # The daemon stops while the hub does: a hub slow to stop must not leave the daemon, a
+  # process of its own, running after the MC.
   def terminate(_reason, state) do
+    state = stop_agent(state)
     stop_hub(state)
-    if state.agent, do: stop_daemon(state.agent)
-    :ok
+    await_stop(state[:agent_stop], @daemon_stop_timeout + 1_000)
   end
 
   defp await_job(state, kind, from, fun) do
@@ -1516,6 +1724,9 @@ defmodule HalC2.Devices do
               state = %{state | hub: hub}
               {publish(state, &put_status(&1, "ready", nil)), result}
 
+            {:agent, {:ok, agent}, _} when agent == state.agent ->
+              {state, result}
+
             {:agent, {:ok, agent}, _} ->
               state = %{state | agent: agent}
               {publish(state, &(&1 |> with_hosts(state) |> put_status("ready", nil))), result}
@@ -1526,6 +1737,7 @@ defmodule HalC2.Devices do
               {publish(state, &put_status(&1, "failed", reason(error))), result}
 
             {:agent, {:error, error}, _} ->
+              state = %{state | agent: nil}
               {publish(state, &put_status(&1, "failed", reason(error))), result}
           end
 
@@ -1574,9 +1786,10 @@ defmodule HalC2.Devices do
   end
 
   defp shut_down(state) do
+    state = stop_agent(state)
     stop_hub(state)
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
-    %{stop_agent(state) | hub: nil, hub_process: nil, restart_timer: nil}
+    %{state | hub: nil, hub_process: nil, restart_timer: nil}
   end
 
   # A hub that exited while its job ran: the job's waiters hear when it restarts.
@@ -1604,10 +1817,10 @@ defmodule HalC2.Devices do
   defp seconds(1_000), do: "1 second"
   defp seconds(ms), do: "#{div(ms, 1_000)} seconds"
 
-  defp stop_agent(state) do
-    if state.agent, do: stop_daemon(state.agent)
-    %{state | agent: nil}
-  end
+  defp stop_agent(%{agent: nil} = state), do: state
+  # `agent_stop` is the process that stops the last daemon.
+  defp stop_agent(state),
+    do: state |> Map.put(:agent_stop, stop_daemon(state.agent)) |> Map.put(:agent, nil)
 
   defp stop_hub(%{hub_process: nil}), do: :ok
   defp stop_hub(%{hub_process: sub}), do: HalC2.Subprocess.stop(sub)

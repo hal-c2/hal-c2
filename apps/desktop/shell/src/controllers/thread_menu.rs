@@ -49,7 +49,7 @@ use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::controllers::workspace;
 use crate::json::Json;
 use crate::keybindings::command_label;
-use crate::sidebar_model::{self as model, Thread};
+use crate::sidebar_model::{self as model, SnoozePreset, Thread};
 use crate::store;
 
 pub const COPY_REFERENCE: &str = "thread.copyReference";
@@ -262,11 +262,12 @@ fn command_each(
     }
 }
 
-fn snooze_item(engine: &Engine, label: String, enabled: bool) -> Item {
+/// The Snooze submenu of `presets`, the ones a choice is read from.
+fn snooze_item(presets: &[SnoozePreset], label: String, enabled: bool) -> Item {
     let mut snooze = Item::new("snooze", label);
     snooze.icon = "clock".into();
     snooze.enabled = enabled;
-    snooze.children = sidebar::snooze_items(&sidebar::snooze_presets(engine));
+    snooze.children = sidebar::snooze_items(presets);
     snooze
 }
 
@@ -688,6 +689,8 @@ pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
         )
     });
     let now = sidebar::now_ms(engine);
+    // A choice is read from what the menu shows, whatever changes while it is open.
+    let presets = sidebar::snooze_presets(engine);
     let mut items: Vec<Item> = Vec::new();
     // Actions the environment runs are off while it is offline.
     let mut add = |mut item: Item, needs_environment: bool| {
@@ -761,7 +764,7 @@ pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
             add(item("unsnooze", "Wake thread", "clock"), true);
         } else {
             add(
-                snooze_item(engine, "Snooze".into(), model::can_snooze(&thread, now)),
+                snooze_item(&presets, "Snooze".into(), model::can_snooze(&thread, now)),
                 true,
             );
         }
@@ -871,13 +874,15 @@ pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
     add(remove, true);
     let key = key.to_owned();
     open_menu(engine, x, y, items, move |engine, id| {
-        choose(engine, &key, id, x, y);
+        choose(engine, &key, &presets, id, x, y);
     });
     true
 }
 
 fn open_selection(engine: &Engine, keys: Vec<String>, x: f64, y: f64) {
     let now = sidebar::now_ms(engine);
+    // A choice is read from what the menu shows, whatever changes while it is open.
+    let presets = sidebar::snooze_presets(engine);
     let count = keys.len();
     let (mut pinned, mut regenerable, mut regenerating_count) = (0, 0, 0);
     let (mut snoozable, mut settleable, mut any_running, mut online) = (true, true, false, true);
@@ -919,7 +924,7 @@ fn open_selection(engine: &Engine, keys: Vec<String>, x: f64, y: f64) {
         add(item("settle", counted("Settle", count), "circle-check"));
     }
     if snoozable {
-        add(snooze_item(engine, counted("Snooze", count), true));
+        add(snooze_item(&presets, counted("Snooze", count), true));
     }
     if regenerable > 0 {
         add(item(
@@ -949,7 +954,7 @@ fn open_selection(engine: &Engine, keys: Vec<String>, x: f64, y: f64) {
     remove.destructive = true;
     add(remove);
     open_menu(engine, x, y, items, move |engine, id| {
-        choose_for_selection(engine, &keys, id);
+        choose_for_selection(engine, &keys, &presets, id);
     });
 }
 
@@ -961,17 +966,15 @@ fn typed(kind: &'static str) -> impl Fn(&str) -> Json {
     move |thread_id| json!({"type": kind, "threadId": thread_id})
 }
 
-fn choose_for_selection(engine: &Engine, keys: &[String], id: &str) {
+/// What `id` of the selection's menu does to `keys`; `presets` are the
+/// snooze times the menu showed.
+fn choose_for_selection(engine: &Engine, keys: &[String], presets: &[SnoozePreset], id: &str) {
     let clear = |engine: &Engine| with_sidebar(engine, |s, e| s.clear_selection(e));
     if id == sidebar::CUSTOM_SNOOZE {
         let keys = keys.to_vec();
         with_sidebar(engine, |s, e| s.ask_custom_snooze(e, keys));
-    } else if let Some(preset) = id.strip_prefix("snooze:") {
-        let Some(until) = sidebar::snooze_presets(engine)
-            .into_iter()
-            .find(|p| p.id == preset)
-            .map(|p| p.snoozed_until)
-        else {
+    } else if id.starts_with("snooze:") {
+        let Some(until) = sidebar::chosen_snooze(engine, presets, id) else {
             return;
         };
         clear(engine);
@@ -1086,7 +1089,9 @@ fn choose_for_selection(engine: &Engine, keys: &[String], id: &str) {
     }
 }
 
-fn choose(engine: &Engine, key: &str, id: &str, x: f64, y: f64) {
+/// What `id` of the thread menu does to `key`; `presets` are the snooze
+/// times the menu showed.
+fn choose(engine: &Engine, key: &str, presets: &[SnoozePreset], id: &str, x: f64, y: f64) {
     let Some(thread) = thread(engine, key) else {
         return;
     };
@@ -1217,12 +1222,7 @@ fn choose(engine: &Engine, key: &str, id: &str, x: f64, y: f64) {
             }
         }
         _ => {
-            if let Some(preset) = id.strip_prefix("snooze:")
-                && let Some(until) = sidebar::snooze_presets(engine)
-                    .into_iter()
-                    .find(|p| p.id == preset)
-                    .map(|p| p.snoozed_until)
-            {
+            if let Some(until) = sidebar::chosen_snooze(engine, presets, id) {
                 with_sidebar(engine, |s, e| s.snooze(e, key, &until));
             }
         }

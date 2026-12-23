@@ -434,13 +434,7 @@ defmodule HalC2Plugins.CodeReview do
         %{"type" => "turn.finished", "threadId" => thread_id, "status" => status} = event,
         _context
       ) do
-    failure = %{
-      "class" => event["errorClass"],
-      "message" => event["error"],
-      "resetAt" => event["resetAt"]
-    }
-
-    GenServer.cast(__MODULE__, {:turn_finished, thread_id, status, failure})
+    GenServer.cast(__MODULE__, {:turn_finished, thread_id, status, failure(event)})
   end
 
   # Another account signed in to a provider instance has a usage limit of its own.
@@ -677,6 +671,9 @@ defmodule HalC2Plugins.CodeReview do
       # The runs not yet begun (`begun/3`), by pid: their review and their deadline's
       # timer (`@start_ms`).
       runs: %{},
+      # The threads of the reviews that ran when the plugin last stopped, while they
+      # run: the end of such a one's turn may never be heard here (`resume/1`).
+      resumed: for({_, %{"status" => "running"} = r} <- loaded.reviews, do: r["threadId"]),
       # The asks another machine withdrew before their take reached this one
       # (`untake/1`), by ask, with when: a take of one comes too late and is refused.
       withdrawn: %{},
@@ -706,11 +703,116 @@ defmodule HalC2Plugins.CodeReview do
 
   @impl GenServer
   def handle_continue(:announce, state) do
+    # First, so the peers told below read what this machine still holds.
+    state = resume(state)
     # The peers that stepped back while this plugin restarted look again, and offer
     # what failed there for want of a sandbox again (`started/0`, #2583).
     if Node.list() != [], do: tell_peers(:started)
     state = untake_withdrawn(state, Node.list())
-    {:noreply, state |> list_threads() |> announce() |> sweep()}
+    {:noreply, state |> list_threads() |> changed() |> sweep()}
+  end
+
+  # A review's agent works on while the plugin, or with a program that outlives it the
+  # MC, restarts: its review goes on, and its report or its turn's end settles it. One
+  # whose turn ended, with no plugin to hear it or before the plugin heard, is settled
+  # by that end as the event would (`turn_ended/4`), which then finds it settled. One
+  # whose agent works no more for another reason (its run never got to it, or the MC took
+  # it along) is queued again. Asked again at each look: a turn can end before the plugin
+  # hears turns, and a program that outlived the MC may turn out lost only later. The
+  # caller starts what it queued (`pump/1`).
+  defp resume(state) do
+    Enum.reduce(state.resumed, %{state | resumed: []}, fn thread_id, state ->
+      review = by_thread(state, thread_id)
+
+      case review["status"] == "running" && Host.thread_run(@id, thread_id) do
+        false ->
+          state
+
+        :running ->
+          update_in(state.resumed, &[thread_id | &1])
+
+        {:ended, ended} when not is_map_key(ended, "cutOffBy") ->
+          turn_ended(state, review, ended["status"], failure(ended))
+
+        _ ->
+          cut_short(state, review)
+      end
+    end)
+  end
+
+  # Why a turn ended, from its `turn.finished` event or `Host.thread_run/2`.
+  defp failure(ended) do
+    %{
+      "class" => ended["errorClass"],
+      "message" => ended["error"],
+      "resetAt" => ended["resetAt"],
+      "endedAt" => ended["endedAt"]
+    }
+  end
+
+  # Settles a running review whose agent's turn ended with no report. The caller starts
+  # what waits in the queue (`pump/1`).
+  defp turn_ended(state, review, status, failure) do
+    thread_id = review["threadId"]
+    limited = limited?(failure)
+    sandbox_ended = (not limited and review["sandboxed"]) && Host.sandbox_ended(@id, thread_id)
+    retries = review["turnRetries"] || 0
+    close_sandbox(review)
+    settle(thread_id)
+
+    cond do
+      # The reviews behind this one would only hit the same limit: this one
+      # waits in the queue and nothing starts until the limit resets.
+      limited ->
+        limited(state, review, failure)
+
+      # The provider's hiccup is not the pull request's: the review runs
+      # again, a few times (`@turn_retries`), then fails with this one's error.
+      !sandbox_ended and status == "failed" and transient?(failure) and retries < @turn_retries ->
+        state |> requeue(Map.put(review, "turnRetries", retries + 1)) |> failed_run()
+
+      true ->
+        error =
+          cond do
+            sandbox_ended ->
+              sandbox_ended
+
+            status == "completed" ->
+              "The agent finished without reporting its findings. If it could not reach the #{@tool} tool, check that the project lets agents use HAL-C2's tools."
+
+            true ->
+              ended_early(status, failure)
+          end
+
+        state
+        |> put(
+          Map.merge(review, %{"status" => "failed", "error" => error, "finishedAt" => now()})
+        )
+        |> failed_run()
+    end
+  end
+
+  # Counted with the retries of a dropped connection, so a review that brings the plugin
+  # down itself is not run for ever. Settled, its thread is not continued by the MC
+  # (`HalC2.Orchestration.Recovery`) beside the new run, which stops it (`retire/1`).
+  defp cut_short(state, review) do
+    retries = review["turnRetries"] || 0
+    close_sandbox(review)
+    settle(review["threadId"])
+
+    if retries < @turn_retries do
+      requeue(state, Map.put(review, "turnRetries", retries + 1))
+    else
+      put(
+        state,
+        Map.merge(review, %{
+          "status" => "failed",
+          "error" =>
+            "This review was cut short #{retries + 1} times, the last when code-review restarted while it ran, so it is not run again on its own. Retry it to run it again.",
+          "finishedAt" => now()
+        })
+      )
+    end
   end
 
   # The display setting reaches the review threads there already are: each known
@@ -761,13 +863,15 @@ defmodule HalC2Plugins.CodeReview do
 
   # A run its agent's usage limit stopped waits in the queue. The limit pauses the
   # queue only when it is the agent and model reviews start with now: one the user
-  # has since moved off says nothing of the next run's.
+  # has since moved off says nothing of the next run's. Nor does one that has reset
+  # since it stopped the run, which a restart can find much later (`resume/1`). The
+  # caller starts what may start (`pump/1`).
   defp limited(state, review, failure) do
     state = requeue(state, review)
 
-    if review["selection"] in [nil, selection(state.settings)],
+    if review["selection"] in [nil, selection(state.settings)] and not reset_since?(failure),
       do: pause(state, failure),
-      else: pump(state)
+      else: state
   end
 
   # A run stopped for a reason that is not the pull request's waits in the queue
@@ -927,7 +1031,7 @@ defmodule HalC2Plugins.CodeReview do
     was = {state.poll_backoff, state.poll_until}
     state = state |> unpause() |> apply_look(found)
     state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
-    {:reply, :ok, state |> pump() |> republish() |> changed()}
+    {:reply, :ok, state |> resume() |> pump() |> republish() |> changed()}
   end
 
   def handle_call({:start, key, trigger}, _from, state) when is_binary(key) do
@@ -1211,11 +1315,17 @@ defmodule HalC2Plugins.CodeReview do
   #
   # A withdrawn ask (`{:untake, key, ask}`): the machine handing the review over gave up
   # waiting for this one's answer and went on. The review is stopped only if that take
-  # queued it; a take not here yet is refused when it comes.
+  # queued it; a take not here yet is refused when it comes. One whose run stood down
+  # for another machine (`left_to/4`) is stopped too, or it would be queued here again
+  # once that machine has it no more: answered, the withdrawal is not told twice.
   def handle_call({:untake, key, ask}, from, state) when is_binary(ask) do
     case state.reviews[key] do
       %{"ask" => ^ask, "status" => status} when status in ~w(queued running) ->
         handle_call({:untake, key}, from, state)
+
+      %{"ask" => ^ask, "status" => "ready"} = review ->
+        review = stopped(review)
+        {:reply, {:ok, review}, state |> put(review) |> changed()}
 
       _ ->
         cutoff = System.monotonic_time(:millisecond) - @withdrawn_ms
@@ -1247,14 +1357,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:untake, key}, from, state) do
     case state.reviews[key] do
       %{"status" => "queued"} = review ->
-        review =
-          Map.merge(review, %{
-            "status" => "failed",
-            "error" => "Stopped.",
-            "stopped" => true,
-            "finishedAt" => now()
-          })
-
+        review = stopped(review)
         {:reply, {:ok, review}, state |> put(review) |> changed()}
 
       %{"status" => "running"} ->
@@ -1605,15 +1708,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:stop, key}, _from, state) do
     case state.reviews[key] do
       %{"status" => "running", "threadId" => thread_id} = review ->
-        review =
-          review
-          |> Map.merge(%{
-            "status" => "failed",
-            "error" => "Stopped.",
-            "stopped" => true,
-            "finishedAt" => now()
-          })
-          |> withdrawing(state, thread_id)
+        review = review |> stopped() |> withdrawing(state, thread_id)
 
         # By its thread, as the run may not have said yet whether it is sandboxed,
         # and before Stop returns: a sandbox closed before it is made is never made.
@@ -1832,52 +1927,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_cast({:turn_finished, thread_id, status, failure}, state) do
     case by_thread(state, thread_id) do
       %{"status" => "running"} = review ->
-        if limited?(failure) do
-          # The reviews behind this one would only hit the same limit: this one
-          # waits in the queue and nothing starts until the limit resets.
-          state = limited(state, review, failure)
-          close_sandbox(review)
-          settle(thread_id)
-          {:noreply, state |> changed()}
-        else
-          sandbox_ended = review["sandboxed"] && Host.sandbox_ended(@id, thread_id)
-          retries = review["turnRetries"] || 0
-
-          error =
-            cond do
-              sandbox_ended ->
-                sandbox_ended
-
-              status == "completed" ->
-                "The agent finished without reporting its findings. If it could not reach the #{@tool} tool, check that the project lets agents use HAL-C2's tools."
-
-              # The provider's hiccup is not the pull request's: the review runs
-              # again, a few times (`@turn_retries`), then fails with this one's error.
-              status == "failed" and transient?(failure) and retries < @turn_retries ->
-                nil
-
-              true ->
-                ended_early(status, failure)
-            end
-
-          close_sandbox(review)
-          settle(thread_id)
-
-          state =
-            if error,
-              do:
-                put(
-                  state,
-                  Map.merge(review, %{
-                    "status" => "failed",
-                    "error" => error,
-                    "finishedAt" => now()
-                  })
-                ),
-              else: requeue(state, Map.put(review, "turnRetries", retries + 1))
-
-          {:noreply, state |> failed_run() |> pump() |> changed()}
-        end
+        {:noreply, state |> turn_ended(review, status, failure) |> pump() |> changed()}
 
       _ ->
         {:noreply, state}
@@ -1980,9 +2030,7 @@ defmodule HalC2Plugins.CodeReview do
         # What a fetch refused says nothing of the provider's limits, whatever numbers
         # its pull request or commit has.
         if approval in [:approved, :unboxed] and limited?(%{"message" => message}) do
-          state = limited(state, review, %{"message" => message})
-
-          state |> changed()
+          state |> limited(review, %{"message" => message}) |> pump() |> changed()
         else
           review =
             Map.merge(review, %{"status" => "failed", "error" => message, "finishedAt" => now()})
@@ -2050,6 +2098,16 @@ defmodule HalC2Plugins.CodeReview do
         |> pump()
         |> changed()
     end
+  end
+
+  # `review` as the user's Stop leaves it.
+  defp stopped(review) do
+    Map.merge(review, %{
+      "status" => "failed",
+      "error" => "Stopped.",
+      "stopped" => true,
+      "finishedAt" => now()
+    })
   end
 
   # A review offered again (`reoffer/1`) failed again as it was, without its claim.
@@ -2121,7 +2179,7 @@ defmodule HalC2Plugins.CodeReview do
     was = {state.poll_backoff, state.poll_until}
     state = apply_look(state, found)
     state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
-    {:noreply, state |> pump() |> republish() |> changed()}
+    {:noreply, state |> resume() |> pump() |> republish() |> changed()}
   end
 
   # A wake is named for the pause it was armed under; one left over from a pause
@@ -3201,6 +3259,19 @@ defmodule HalC2Plugins.CodeReview do
 
   defp reset_at(_at), do: nil
 
+  # Whether the limit of a turn that ended at `endedAt` reset after that, and by now.
+  defp reset_since?(%{"resetAt" => reset, "endedAt" => ended})
+       when is_binary(reset) and is_binary(ended) do
+    with {:ok, reset_at, _} <- DateTime.from_iso8601(reset),
+         {:ok, ended_at, _} <- DateTime.from_iso8601(ended) do
+      DateTime.compare(reset_at, ended_at) == :gt and reset_at(reset) == nil
+    else
+      _ -> false
+    end
+  end
+
+  defp reset_since?(_failure), do: false
+
   defp minutes_from_now(minutes),
     do: DateTime.utc_now() |> DateTime.add(trunc((minutes || 5) * 60), :second)
 
@@ -3212,11 +3283,14 @@ defmodule HalC2Plugins.CodeReview do
     do: "The agent's turn ended (#{status}) before it reported its findings."
 
   # The structured class where the provider gives one, and the words of the
-  # failure where it does not.
+  # failure where it does not. What a program that exited had printed is no such word: a
+  # limit pauses every review and queues this one again, with no end to it.
   defp limited?(%{"class" => "usage_limit"}), do: true
 
   defp limited?(%{"message" => message}) when is_binary(message),
-    do: message =~ ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
+    do:
+      HalC2.ProviderEnding.own_words(message) =~
+        ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
 
   defp limited?(_failure), do: false
 
@@ -3901,11 +3975,14 @@ defmodule HalC2Plugins.CodeReview do
         do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
         else: approval(review)
 
+    # The head its suppliers were read at, which the list may not show yet.
+    head = (trusted? && get_in(review, ["trust", "headSha"])) || review["headSha"]
+
     fetch =
       &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1)
 
     fetched =
-      with {:error, {:head, sha}} <- fetch.(review["headSha"]),
+      with {:error, {:head, sha}} <- fetch.(head),
            do: current(review, only, clone, sha, fetch)
 
     case fetched do
@@ -3937,6 +4014,9 @@ defmodule HalC2Plugins.CodeReview do
   # fetched by its id, and `only` binds that fetch as it did the first, so a push
   # meanwhile is reviewed at no commit that was not read or approved. Otherwise the head
   # moved, and the refusal stands; the history tells a push the forge does not list yet.
+  # It cannot tell a force push from a ref left behind one, as neither commit is in the
+  # other's history: the forge's list decides, so until it shows the new head only the
+  # commit read or approved is tried, and then an approval goes (`moved_on/2`).
   # What could not be told or fetched is `{:behind, why}`, tried again at a later look
   # (`behind_due?/2`). With nothing `only` allows there is nothing to ask for.
   defp current(_review, nil, _clone, sha, _fetch), do: {:error, {:head, sha}}
@@ -5698,9 +5778,8 @@ defmodule HalC2Plugins.CodeReview do
   defp load do
     with {:ok, text} <- File.read(file()),
          {:ok, %{"reviews" => reviews} = saved} when is_map(reviews) <- JSON.decode(text) do
-      # A publish the MC stopped in the middle of is the user's to try again. So is a
-      # run: the end of its turn may have come while the plugin was not there to hear
-      # it. Its agent can still report, as to any failed review.
+      # A publish the MC stopped in the middle of is the user's to try again. A run goes
+      # on, or is queued again (`resume/1`).
       # Where another machine had a review is read afresh at the first look.
       reviews =
         Map.new(reviews, fn {key, review} ->
@@ -5713,10 +5792,7 @@ defmodule HalC2Plugins.CodeReview do
       reviews = Map.new(reviews, fn {key, review} -> {key, unbound(review)} end)
 
       # A review offered again (`reoffer/1`) is failed as it was, so it is offered
-      # again once a machine that can open its sandbox is connected. A run cut short
-      # before it claimed its commit started no agent: it is queued again, as it was
-      # asked for, so a review taken from a machine without a sandbox is not failed
-      # here at its head, refusing that machine's next take (#2661).
+      # again once a machine that can open its sandbox is connected.
       reviews =
         Map.new(reviews, fn
           {key, %{"status" => "publishing"} = review} ->
@@ -5724,24 +5800,6 @@ defmodule HalC2Plugins.CodeReview do
 
           {key, %{"status" => "running", "reoffer" => %{}} = review} ->
             {key, unoffered(review)}
-
-          {key, %{"status" => "running", "claimed" => false} = review} ->
-            {key,
-             Map.merge(review, %{
-               "status" => "queued",
-               "threadId" => nil,
-               "startedAt" => nil,
-               "queuedAt" => now()
-             })}
-
-          {key, %{"status" => "running"} = review} ->
-            {key,
-             Map.merge(review, %{
-               "status" => "failed",
-               "error" =>
-                 "code-review restarted while this review ran; its agent can still report, or retry it.",
-               "finishedAt" => now()
-             })}
 
           entry ->
             entry

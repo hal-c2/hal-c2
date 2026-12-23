@@ -6,12 +6,19 @@ defmodule HalC2.SourceControl do
   (`fj` or `tea`, see `HalC2.SourceControl.Forgejo`), Azure DevOps (`az`) and
   Bitbucket (its REST API) are discovered and looked up only.
 
+  A rescan first reads the login shell's `PATH` again (`HalC2.LoginShell.Refresh`, 5
+  seconds at most), then asks every tool at once, each command bounded by
+  `HalC2.SourceControl.Probe`: the slowest tool takes three (GitLab, or Forgejo falling
+  back to `tea`), so a scan of hung tools takes about 35 seconds. A Forgejo server that
+  stops answering after `fj` confirmed the login can add the account lookup's two
+  30-second limits.
+
   `Option` fields travel in their JSON encoding: `%{"_tag" => "Some", "value" => v}`
   or `%{"_tag" => "None"}`.
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Http}
+  alias HalC2.SourceControl.{BitbucketGate, Http, Probe}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -35,35 +42,42 @@ defmodule HalC2.SourceControl do
 
   @doc "`server.discoverSourceControl`."
   def discover(_input \\ %{}) do
+    HalC2.LoginShell.Refresh.refresh()
+
     vcs =
-      Task.async_stream(@vcs, fn {kind, label, exe, implemented, hint} ->
-        tool(label, exe, hint) |> Map.merge(%{"kind" => kind, "implemented" => implemented})
+      Enum.map(@vcs, fn {kind, label, exe, implemented, hint} ->
+        Task.async(fn ->
+          tool(label, exe, hint) |> Map.merge(%{"kind" => kind, "implemented" => implemented})
+        end)
       end)
 
     providers =
-      Task.async_stream(@providers, fn {kind, label, exe, auth_args, hint} ->
-        item = tool(label, exe, hint)
+      Enum.map(@providers, fn {kind, label, exe, auth_args, hint} ->
+        Task.async(fn ->
+          item = tool(label, exe, hint)
 
-        auth =
-          if item["status"] == "available",
-            do: auth(kind, cmd(exe, auth_args)),
-            else: auth_json("unknown", nil, nil, nil)
+          auth =
+            if item["status"] == "available",
+              do: auth(kind, Probe.run(exe, auth_args)),
+              else: auth_json("unknown", nil, nil, nil)
 
-        Map.merge(item, %{"kind" => kind, "auth" => auth})
+          Map.merge(item, %{"kind" => kind, "auth" => auth})
+        end)
       end)
 
     # Forgejo reads the MC's own checkout for its remote. Bitbucket's account check runs
     # beside the CLI probes, so the scan waits on the slower of them, not their sum.
     forgejo = Task.async(fn -> HalC2.SourceControl.Forgejo.discover(File.cwd!()) end)
     bitbucket = Task.async(&bitbucket/0)
-    {github_gitlab, azure} = Enum.split(for({:ok, item} <- providers, do: item), 2)
+    # Each command a probe runs is bounded, so these end on their own.
+    {github_gitlab, azure} = providers |> Task.await_many(:infinity) |> Enum.split(2)
 
     {:ok,
      %{
-       "versionControlSystems" => for({:ok, item} <- vcs, do: item),
+       "versionControlSystems" => Task.await_many(vcs, :infinity),
        "sourceControlProviders" =>
          github_gitlab ++
-           [Task.await(forgejo, 60_000)] ++ azure ++ [bitbucket_result(bitbucket)]
+           [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
      }}
   end
 
@@ -252,7 +266,7 @@ defmodule HalC2.SourceControl do
   defp tool(label, exe, hint) do
     base = %{"label" => label, "executable" => exe, "installHint" => hint}
 
-    case cmd(exe, ["--version"]) do
+    case Probe.run(exe, ["--version"]) do
       {:ok, out, _} ->
         Map.merge(base, %{
           "status" => "available",
@@ -260,22 +274,32 @@ defmodule HalC2.SourceControl do
           "detail" => option(nil)
         })
 
-      {:error, reason} ->
-        missing =
-          Map.merge(base, %{
-            "status" => "missing",
-            "version" => option(nil),
-            "detail" => option(reason)
-          })
+      :absent ->
+        unusable(base, "#{exe} is not installed")
 
-        # Upstream #21606: a tool the machine cannot run (an Intel-only `gh` on an Apple
-        # Silicon Mac without Rosetta) is there, so installing it is the wrong advice.
-        case other_processor(exe) do
-          nil -> missing
-          path -> Map.put(missing, "installHint", other_processor_hint(label, path))
-        end
+      # The tool is there, so installing it is the wrong advice (upstream #23410, #35638,
+      # and #21606 for one built for another processor).
+      {:failed, failure} ->
+        advice =
+          case other_processor(exe) do
+            nil -> broken_hint(failure)
+            path -> other_processor_hint(label, path)
+          end
+
+        unusable(%{base | "installHint" => advice}, failure.said || Probe.describe(failure))
     end
   end
+
+  defp unusable(base, detail),
+    do:
+      Map.merge(base, %{
+        "status" => "missing",
+        "version" => option(nil),
+        "detail" => option(detail)
+      })
+
+  defp broken_hint(failure),
+    do: "#{Probe.describe(failure)}. Run it on the server to see why, then rescan."
 
   # The path of `exe` when it was found but is built for another processor, else nil.
   defp other_processor(exe) do
@@ -355,31 +379,32 @@ defmodule HalC2.SourceControl do
       "#{path} is built for another processor and cannot run on this machine. " <>
         "Remove it, or replace it with a #{label} build for this machine."
 
+  # With nobody signed in `gh` still names its hosts, as an empty object.
   defp auth("github", {:ok, out, _}) do
-    accounts =
-      case JSON.decode(out) do
-        {:ok, %{"hosts" => hosts}} -> hosts |> Map.values() |> List.flatten()
-        _ -> []
-      end
-
-    # The active signed-in account, else any signed-in one.
-    signed_in = Enum.filter(accounts, &(&1["state"] == "success"))
-
-    case Enum.find(signed_in, &(&1["active"] == true)) || List.first(signed_in) do
-      %{} = account ->
-        auth_json("authenticated", account["login"], account["host"], nil)
-
-      nil ->
-        auth_json("unauthenticated", nil, nil, "Run `gh auth login` to sign in to GitHub.")
+    with {:ok, %{"hosts" => %{} = hosts}} <- JSON.decode(out),
+         accounts = hosts |> Map.values() |> List.flatten(),
+         true <- Enum.all?(accounts, &is_map/1) do
+      github_login(accounts)
+    else
+      _ -> auth_json("unknown", nil, nil, "GitHub CLI auth status could not be parsed.")
     end
   end
 
-  # glab reports on stderr.
-  defp auth("gitlab", {:ok, out, err}) do
-    case Regex.run(~r/Logged in to (\S+) as ([^\s(]+)/, out <> "\n" <> err) do
-      [_, host, account] -> auth_json("authenticated", account, host, nil)
-      nil -> auth_json("unknown", nil, nil, "GitLab CLI auth status could not be parsed.")
-    end
+  # glab checks its default host alone since 1.79, so an answer naming no account is asked
+  # again for every host it knows (upstream #27840). An older glab rejects `--all`, and
+  # then the first answer stands.
+  defp auth("gitlab", result) do
+    answered? = match?({:ok, _, _}, result) or match?({:failed, %{why: {:exit, _}}}, result)
+
+    gitlab_login(result) ||
+      (answered? && gitlab_login(Probe.run("glab", ~w(auth status --all)))) ||
+      case result do
+        {:ok, _, _} ->
+          auth_json("unknown", nil, nil, "GitLab CLI auth status could not be parsed.")
+
+        _ ->
+          unchecked(result)
+      end
   end
 
   defp auth("azure-devops", {:ok, out, _}) do
@@ -397,9 +422,49 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  defp auth(_kind, {:ok, out, _}), do: auth_json("authenticated", first_line(out), nil, nil)
+  defp auth(_kind, result), do: unchecked(result)
 
-  defp auth(_kind, {:error, reason}), do: auth_json("unauthenticated", nil, nil, reason)
+  # The active signed-in account, else any signed-in one.
+  defp github_login(accounts) do
+    signed_in = Enum.filter(accounts, &(&1["state"] == "success"))
+
+    case Enum.find(signed_in, &(&1["active"] == true)) || List.first(signed_in) do
+      %{} = account ->
+        auth_json("authenticated", account["login"], account["host"], nil)
+
+      nil ->
+        # `gh` exits 0 and reports a host it could not ask on the account.
+        if Enum.any?(accounts, &(&1["state"] == "timeout" or Probe.unreachable?(&1["error"]))),
+          do: auth_json("unknown", nil, nil, "GitHub did not answer the sign-in check."),
+          else:
+            auth_json("unauthenticated", nil, nil, "Run `gh auth login` to sign in to GitHub.")
+    end
+  end
+
+  # The account `glab auth status` names, whatever it exited with: with several hosts, one
+  # that fails makes it exit non-zero beside another that is signed in. glab reports on
+  # stderr.
+  defp gitlab_login(result) do
+    text =
+      case result do
+        {:ok, out, err} -> out <> "\n" <> err
+        {:failed, failure} -> failure.output
+        :absent -> ""
+      end
+
+    with [_, host, account] <- Regex.run(~r/Logged in to (\S+) as ([^\s(]+)/, text),
+         do: auth_json("authenticated", account, host, nil)
+  end
+
+  # A check that did not succeed: signed out only when the tool said so.
+  defp unchecked({:failed, failure}) do
+    if Probe.signed_out?(failure),
+      do: auth_json("unauthenticated", nil, nil, failure.said),
+      else: auth_json("unknown", nil, nil, Probe.describe(failure))
+  end
+
+  # Gone since its version was read.
+  defp unchecked(_result), do: auth_json("unknown", nil, nil, nil)
 
   defp auth_json(status, account, host, detail),
     do: %{
@@ -613,14 +678,17 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  # A clone that waits for its answer gives up after this; a tracked clone
+  # A clone a client waits on gives up after this; a tracked clone
   # (`HalC2.ProjectClones`) has no deadline, as a user cancels it instead.
   @clone_timeout 120_000
 
-  @doc "`sourceControl.cloneRepository`: clones and waits for it."
-  def clone(%{"destinationPath" => dest} = input) do
+  @doc """
+  `sourceControl.cloneRepository`: clones and waits for it, for at most `timeout` ms
+  (two minutes by default, as long as a client waits).
+  """
+  def clone(%{"destinationPath" => dest} = input, timeout \\ nil) do
     dest = Path.expand(dest)
-    timeout = Application.get_env(:hal_c2, :clone_timeout, @clone_timeout)
+    timeout = timeout || Application.get_env(:hal_c2, :clone_timeout, @clone_timeout)
 
     existed? = File.exists?(dest)
 

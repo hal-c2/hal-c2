@@ -6,8 +6,9 @@ import HalC2.Shell
 
 // The first-run gate and the welcome wizard, drawn from `onboarding` (OnboardingController): nothing once
 // the app opens, a blank window until the MC confirms the workspace, the
-// recovery page when it cannot, and otherwise the three steps (Connect,
-// Agents, Projects) over the whole window.
+// recovery page when it cannot, and otherwise the steps (Connect, Agents,
+// Projects, and Make it yours where there are layouts to choose from) over
+// the whole window.
 Item {
     id: wizard
 
@@ -17,12 +18,36 @@ Item {
     readonly property bool showWizard: active && recovery.length === 0 && onboarding.gate === "wizard"
     readonly property var importState: onboarding && onboarding.import ? onboarding.import : ({})
     readonly property bool importing: !!(onboarding && onboarding.importing)
+    readonly property bool pairing: !!(onboarding && onboarding.pairing)
+    readonly property string step: onboarding ? onboarding.step : ""
+    readonly property int stage: onboarding ? onboarding.stage : 0
+    readonly property var layouts: Shell.state.shellLayouts ?? null
+    readonly property bool canContinue: step === "agents" || step === "customise" || !!(onboarding && onboarding.canContinue)
+    readonly property int importCount: importState.selectedCount ?? 0
+    // Why the step's main button is off, said beside it; empty while it is on.
+    readonly property string holdUp: {
+        if (step === "import")
+            return importing || importState.loading || importCount > 0 ? "" : qsTr("Choose at least one project to import.");
+        if (canContinue || !onboarding)
+            return "";
+        if (pairing)
+            return qsTr("Pairing with the new computer.");
+        const chosen = onboarding.computers.filter(computer => computer.selected);
+        if (chosen.length === 0)
+            return onboarding.computers.length === 0 ? qsTr("Add a computer to go on.") : qsTr("Choose at least one computer.");
+        const waiting = chosen.filter(computer => !computer.connected);
+        return waiting.length === 1
+            ? qsTr("Waiting for %1 to connect. Uncheck it to go on without it.").arg(waiting[0].label)
+            : qsTr("Waiting for %1 computers to connect. Uncheck them to go on without them.").arg(waiting.length);
+    }
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
     readonly property color field: Theme.palette.color("canvas", "#09090b")
     // Whether it draws a frameless window's buttons (ShellWindow.framesWindow).
     property bool framesWindow: true
+    // Its window's top corner holds buttons: its own, or the ones macOS draws.
+    readonly property bool ownsFrame: framesWindow && Theme.frameless
     property bool pairingOpen: false
     property bool pairingHelpOpen: false
 
@@ -32,7 +57,6 @@ Item {
 
     objectName: "welcomeWizard"
     visible: active
-
 
     Rectangle {
         anchors.fill: parent
@@ -51,9 +75,9 @@ Item {
     ColumnLayout {
         objectName: "onboardingRecovery"
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 384)
+        width: Math.min(parent.width - 2 * Theme.space.xl, 384 * Theme.fontScale)
         visible: wizard.recovery.length > 0
-        spacing: 8
+        spacing: Theme.space.sm
 
         Label {
             objectName: "onboardingRecoveryTitle"
@@ -77,7 +101,7 @@ Item {
         ShellButton {
             objectName: "onboardingRecoveryAction"
             Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: 12
+            Layout.topMargin: Theme.space.md
             iconName: "refresh-cw"
             text: wizard.recovery === "settings" ? qsTr("Retry") : qsTr("Reload")
             onClicked: wizard.dispatch(wizard.recovery === "settings" ? "onboarding.retry" : "onboarding.reload")
@@ -87,110 +111,249 @@ Item {
     ShellCard {
         id: card
 
+        // Clear of the window's buttons, whose corner a small window's card
+        // would reach.
+        readonly property real clearTop: wizard.ownsFrame ? windowButtons.y + windowButtons.height + Theme.space.xs : Theme.space.lg
+
         objectName: "onboardingWizard"
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 576)
-        height: Math.min(parent.height - 32, body.implicitHeight + 48)
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(clearTop, Math.round((parent.height - height) / 2))
+        width: Math.min(parent.width - 2 * Theme.space.lg, 576)
+        height: Math.min(parent.height - clearTop - Theme.space.lg, frame.implicitHeight + 2 * (Theme.space.xl + border.width))
         visible: wizard.showWizard
         color: Theme.palette.color("surfaceOverlay", "#18181b")
 
-        Flickable {
+        // The step scrolls between the header and its actions, which stay in
+        // reach however short the window is.
+        ColumnLayout {
+            id: frame
+
             anchors.fill: parent
-            anchors.margins: 24
-            contentHeight: body.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
+            anchors.margins: Theme.space.xl
+            spacing: 0
 
-            ColumnLayout {
-                id: body
+            // WizardHeader.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.md
 
-                width: parent.width
-                spacing: 0
-
-                // WizardHeader.
-                RowLayout {
+                Label {
+                    objectName: "onboardingTitle"
                     Layout.fillWidth: true
-                    spacing: 12
-
-                    Label {
-                        objectName: "onboardingTitle"
-                        text: qsTr("Set up HAL-C2")
-                        font.pixelSize: Theme.type.body.size
-                        color: wizard.muted
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
-                    HalC2Wordmark {
-                        size: 14
-                        dev: Shell.state.stage?.artwork === "dev"
-                        Accessible.name: "HAL-C2"
-                    }
+                    elide: Text.ElideRight
+                    text: qsTr("Set up HAL-C2")
+                    font.pixelSize: Theme.type.body.size
+                    color: wizard.muted
                 }
+                HalC2Wordmark {
+                    size: Theme.type.body.size
+                    dev: Shell.state.stage?.artwork === "dev"
+                    Accessible.name: "HAL-C2"
+                }
+            }
 
-                // WizardSteps: back only, and not while an import runs.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 12
-                    spacing: Theme.space.sm
+            // WizardSteps: back only, and not while an import runs.
+            Row {
+                id: stages
 
-                    Repeater {
-                        model: [qsTr("Connect"), qsTr("Agents"), qsTr("Projects")]
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.md
+                spacing: Theme.space.sm
 
-                        delegate: AbstractButton {
-                            id: stageButton
+                Repeater {
+                    id: stageButtons
 
-                            required property int index
-                            required property string modelData
+                    model: [qsTr("Connect"), qsTr("Agents"), qsTr("Projects")].concat(wizard.layouts !== null ? [qsTr("Look")] : [])
 
-                            objectName: "onboardingStage" + index
-                            Layout.fillWidth: true
-                            implicitHeight: 28
-                            enabled: !wizard.importing && index < (wizard.onboarding ? wizard.onboarding.stage : 0)
-                            text: modelData
-                            Accessible.name: modelData
-                            onClicked: wizard.dispatch("onboarding.stage", { index: index })
+                    delegate: AbstractButton {
+                        id: stageButton
 
-                            contentItem: Item {
-                                implicitWidth: stageCol.implicitWidth
-                                implicitHeight: stageCol.implicitHeight
+                        required property int index
+                        required property string modelData
 
-                                ColumnLayout {
-                                    id: stageCol
+                        objectName: "onboardingStage" + index
+                        width: (stages.width - (stageButtons.count - 1) * stages.spacing) / stageButtons.count
+                        implicitHeight: contentItem.implicitHeight
+                        leftInset: -Theme.space.xs
+                        rightInset: -Theme.space.xs
+                        topInset: -Theme.space.xs
+                        bottomInset: -Theme.space.xs
+                        enabled: !wizard.importing && index < wizard.stage
+                        hoverEnabled: true
+                        text: modelData
+                        Accessible.name: modelData
+                        Accessible.description: index > wizard.stage ? qsTr("Comes after this step.")
+                            : index === wizard.stage ? qsTr("The step you are on.")
+                            : wizard.importing ? qsTr("Opens again once the import is done.")
+                            : qsTr("Goes back to this step.")
+                        onClicked: wizard.dispatch("onboarding.stage", { index: index })
 
-                                    width: parent.width
-                                    spacing: 4
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: 3
-                                        radius: 2
-                                        color: stageButton.index <= (wizard.onboarding ? wizard.onboarding.stage : 0)
-                                            ? Theme.palette.color("accent", "#2563eb") : wizard.border
-                                    }
-                                    Label {
-                                        text: stageButton.modelData
-                                        font.pixelSize: Theme.type.caption.size
-                                        color: stageButton.index === (wizard.onboarding ? wizard.onboarding.stage : 0) ? wizard.foreground : wizard.muted
-                                    }
-                                }
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: "transparent"
+                            border.color: Theme.palette.color("focus", "#3b82f6")
+                            border.width: stageButton.visualFocus ? 2 : 0
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: Theme.space.xs
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: Theme.space.xs
+                                radius: height / 2
+                                color: stageButton.index <= wizard.stage ? Theme.palette.color("accent", "#2563eb") : Theme.palette.color("borderStrong", "#52525b")
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                elide: Text.ElideRight
+                                text: stageButton.modelData
+                                font.pixelSize: Theme.type.caption.size
+                                font.weight: stageButton.index === wizard.stage ? Font.DemiBold : Font.Normal
+                                color: stageButton.index === wizard.stage || stageButton.hovered ? wizard.foreground : wizard.muted
                             }
                         }
                     }
                 }
+            }
+
+            Flickable {
+                id: scroller
+
+                // Tab can focus a control below the fold; it is scrolled into
+                // view so it is never used unseen.
+                readonly property Item focusedItem: Window.activeFocusItem
+                readonly property real barRoom: Theme.space.md
+
+                function revealFocus() {
+                    let inside = focusedItem;
+                    while (inside && inside !== stepLoader)
+                        inside = inside.parent;
+                    if (!inside)
+                        return;
+                    const top = focusedItem.mapToItem(contentItem, 0, 0).y - Theme.space.sm;
+                    const bottom = top + focusedItem.height + 2 * Theme.space.sm;
+                    const y = top < contentY || bottom - top > height ? top : Math.max(contentY, bottom - height);
+                    contentY = Math.max(0, Math.min(y, contentHeight - height));
+                }
+
+                objectName: "onboardingScroll"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.topMargin: Theme.space.lg
+                Layout.preferredHeight: contentHeight
+                // The bar stands in the card's margin, clear of the rows.
+                Layout.rightMargin: -barRoom
+                contentWidth: width
+                contentHeight: stepLoader.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                onFocusedItemChanged: Qt.callLater(revealFocus)
+                ScrollBar.vertical: ScrollBar {
+                    policy: scroller.contentHeight > scroller.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    Accessible.name: qsTr("Scroll this step")
+                }
 
                 Loader {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 20
+                    id: stepLoader
+
+                    width: scroller.width - scroller.barRoom
                     sourceComponent: !wizard.onboarding ? null
-                        : wizard.onboarding.step === "agents" ? agentsStep
-                        : wizard.onboarding.step === "import" ? importStep
+                        : wizard.step === "agents" ? agentsStep
+                        : wizard.step === "import" ? importStep
+                        : wizard.step === "customise" ? customiseStep
                         : connectStep
+                    // Every step starts at its top.
+                    onSourceComponentChanged: scroller.contentY = 0
+                }
+            }
+
+            // The edge the step scrolls under.
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: scroller.contentHeight > scroller.height ? wizard.border : "transparent"
+            }
+
+            // The step's actions, with why the main one is off.
+            Item {
+                id: footer
+
+                // Whether the reason has room beside the buttons; above them otherwise.
+                readonly property bool beside: actions.implicitWidth + 160 * Theme.fontScale <= width
+                readonly property real reasonHeight: reason.text.length > 0 ? reason.implicitHeight : 0
+
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.lg
+                implicitHeight: beside ? Math.max(reasonHeight, actions.implicitHeight)
+                    : actions.implicitHeight + (reasonHeight > 0 ? reasonHeight + Theme.space.sm : 0)
+
+                Label {
+                    id: reason
+
+                    objectName: "onboardingHoldUp"
+                    y: footer.beside ? Math.round((footer.height - height) / 2) : 0
+                    width: footer.beside ? footer.width - actions.implicitWidth - Theme.space.md : footer.width
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    text: wizard.holdUp
+                    font.pixelSize: Theme.type.caption.size
+                    color: wizard.muted
+                }
+
+                GridLayout {
+                    id: actions
+
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    columns: skipButton.implicitWidth + importButton.implicitWidth + columnSpacing <= frame.width ? 2 : 1
+                    columnSpacing: Theme.space.sm
+                    rowSpacing: Theme.space.sm
+
+                    ShellButton {
+                        objectName: "onboardingContinue"
+                        Layout.alignment: Qt.AlignRight
+                        visible: wizard.step !== "import"
+                        primary: true
+                        text: wizard.step === "customise" ? qsTr("Start using HAL-C2") : qsTr("Continue")
+                        enabled: wizard.canContinue
+                        Accessible.description: wizard.holdUp
+                        onClicked: wizard.dispatch("onboarding.continue")
+                    }
+                    ShellButton {
+                        id: skipButton
+
+                        objectName: "onboardingSkip"
+                        Layout.alignment: Qt.AlignRight
+                        visible: wizard.step === "import"
+                        subtle: true
+                        enabled: !wizard.importing
+                        text: (wizard.importState.error ?? "").length > 0 ? qsTr("Continue without the rest") : qsTr("Do not import projects")
+                        Accessible.description: wizard.importing ? qsTr("The import is running.") : ""
+                        onClicked: wizard.dispatch("onboarding.skip")
+                    }
+                    ShellButton {
+                        id: importButton
+
+                        objectName: "onboardingImport"
+                        Layout.alignment: Qt.AlignRight
+                        visible: wizard.step === "import" && !wizard.importState.loading
+                        primary: true
+                        enabled: !wizard.importing && wizard.importCount > 0
+                        text: wizard.importing ? qsTr("Importing…")
+                            : wizard.importCount === 0 ? qsTr("Import projects")
+                            : wizard.importCount === 1 ? qsTr("Import 1 project") : qsTr("Import %1 projects").arg(wizard.importCount)
+                        Accessible.description: wizard.importing ? qsTr("The import is running.") : wizard.holdUp
+                        onClicked: wizard.dispatch("onboarding.import")
+                    }
                 }
             }
         }
     }
 
     component Title: Label {
+        objectName: "onboardingStepTitle"
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.pixelSize: Theme.type.display.size
@@ -219,9 +382,8 @@ Item {
         Item {
             id: connect
 
-            readonly property bool pairing: !!(wizard.onboarding && wizard.onboarding.pairing)
+            readonly property bool pairing: wizard.pairing
 
-            implicitWidth: connectCol.implicitWidth
             implicitHeight: connectCol.implicitHeight
             // A pairing that worked closes the form.
             onPairingChanged: {
@@ -255,15 +417,15 @@ Item {
                         required property int index
 
                         objectName: "onboardingComputer_" + modelData.label
-                        Layout.topMargin: index === 0 ? 20 : 8
-                        implicitHeight: computerRow.implicitHeight + 24
+                        Layout.topMargin: index === 0 ? Theme.space.lg : Theme.space.sm
+                        implicitHeight: computerRow.implicitHeight + 2 * Theme.space.md
 
                         RowLayout {
                             id: computerRow
 
                             anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
+                            anchors.margins: Theme.space.md
+                            spacing: Theme.space.md
 
                             ShellCheckBox {
                                 objectName: "onboardingComputerCheck"
@@ -276,29 +438,22 @@ Item {
                             }
                             ShellIcon {
                                 name: "monitor"
-                                size: 16
+                                size: Theme.icon.md
                                 color: wizard.muted
                             }
-                            ColumnLayout {
+                            Label {
                                 Layout.fillWidth: true
-                                spacing: 2
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: computer.modelData.label
-                                        wrapMode: Text.Wrap
-                                        font.pixelSize: Theme.type.body.size
-                                        font.weight: Font.Medium
-                                        color: wizard.foreground
-                                    }
-                                    Label {
-                                        text: computer.modelData.connected ? qsTr("Connected") : qsTr("Connecting…")
-                                        font.pixelSize: Theme.type.caption.size
-                                        color: wizard.muted
-                                    }
-                                }
+                                text: computer.modelData.label
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.type.body.size
+                                font.weight: Font.Medium
+                                color: wizard.foreground
+                            }
+                            Label {
+                                objectName: "onboardingComputerStatus"
+                                text: computer.modelData.connected ? qsTr("Connected") : qsTr("Connecting…")
+                                font.pixelSize: Theme.type.caption.size
+                                color: wizard.muted
                             }
                         }
                     }
@@ -306,7 +461,7 @@ Item {
 
                 // Add a computer.
                 CardRow {
-                    Layout.topMargin: 16
+                    Layout.topMargin: Theme.space.lg
                     implicitHeight: pairing.implicitHeight
 
                     ColumnLayout {
@@ -319,20 +474,25 @@ Item {
                         ShellButton {
                             objectName: "onboardingAddComputer"
                             Layout.fillWidth: true
-                            implicitHeight: 52
+                            implicitHeight: Theme.control.xl + Theme.space.md
                             subtle: true
                             iconName: "link"
                             text: qsTr("Add a computer")
-                            enabled: !(wizard.onboarding && wizard.onboarding.pairing)
-                            onClicked: wizard.pairingOpen = !wizard.pairingOpen
+                            enabled: !wizard.pairing
+                            Accessible.description: wizard.pairing ? qsTr("Pairing with the new computer.") : ""
+                            onClicked: {
+                                wizard.pairingOpen = !wizard.pairingOpen;
+                                if (wizard.pairingOpen)
+                                    pairingUrl.forceActiveFocus();
+                            }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            Layout.margins: 12
+                            Layout.margins: Theme.space.md
                             Layout.topMargin: 0
                             visible: wizard.pairingOpen
-                            spacing: 8
+                            spacing: Theme.space.sm
 
                             Label {
                                 text: qsTr("Invite link")
@@ -347,9 +507,9 @@ Item {
                                 Layout.fillWidth: true
                                 placeholderText: "https://your-server:5230/pair#token=…"
                                 Accessible.name: qsTr("Invite link")
-                                readOnly: !!(wizard.onboarding && wizard.onboarding.pairing)
+                                readOnly: wizard.pairing
                                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly
-                                onAccepted: pairButton.clicked()
+                                onAccepted: if (pairButton.enabled) pairButton.clicked()
                             }
                             Label {
                                 objectName: "onboardingPairingError"
@@ -378,8 +538,9 @@ Item {
 
                                     objectName: "onboardingPair"
                                     primary: true
-                                    enabled: !(wizard.onboarding && wizard.onboarding.pairing) && pairingUrl.text.trim().length > 0
-                                    text: wizard.onboarding && wizard.onboarding.pairing ? qsTr("Pairing...") : qsTr("Pair")
+                                    enabled: !wizard.pairing && pairingUrl.text.trim().length > 0
+                                    text: wizard.pairing ? qsTr("Pairing…") : qsTr("Pair")
+                                    Accessible.description: wizard.pairing || enabled ? "" : qsTr("Paste an invite link first.")
                                     onClicked: wizard.dispatch("onboarding.pair", { pairingUrl: pairingUrl.text.trim() })
                                 }
                             }
@@ -409,16 +570,6 @@ Item {
                         }
                     }
                 }
-
-                ShellButton {
-                    objectName: "onboardingContinue"
-                    Layout.alignment: Qt.AlignRight
-                    Layout.topMargin: 24
-                    primary: true
-                    text: qsTr("Continue")
-                    enabled: !!(wizard.onboarding && wizard.onboarding.canContinue)
-                    onClicked: wizard.dispatch("onboarding.continue")
-                }
             }
         }
     }
@@ -428,7 +579,6 @@ Item {
         id: agentsStep
 
         Item {
-            implicitWidth: agentsCol.implicitWidth
             implicitHeight: agentsCol.implicitHeight
 
             ColumnLayout {
@@ -461,8 +611,7 @@ Item {
                         required property var modelData
 
                         Layout.fillWidth: true
-                        Layout.topMargin: 20
-                        implicitWidth: sectionCol.implicitWidth
+                        Layout.topMargin: Theme.space.lg
                         implicitHeight: sectionCol.implicitHeight
 
                         ColumnLayout {
@@ -487,22 +636,22 @@ Item {
                                     required property var modelData
 
                                     objectName: "onboardingAgent_" + section.modelData.label + "_" + modelData.name
-                                    implicitHeight: agentRow.implicitHeight + 20
+                                    implicitHeight: agentRow.implicitHeight + 2 * Theme.space.md
 
                                     RowLayout {
                                         id: agentRow
 
                                         anchors.fill: parent
-                                        anchors.margins: Theme.space.sm
-                                        spacing: 12
+                                        anchors.margins: Theme.space.md
+                                        spacing: Theme.space.md
 
                                         ProviderIcon {
                                             driverKind: agent.modelData.driver
-                                            size: 20
+                                            size: Theme.icon.lg
                                         }
                                         ColumnLayout {
                                             Layout.fillWidth: true
-                                            spacing: 2
+                                            spacing: Theme.space.xxs
                                             Label {
                                                 text: agent.modelData.name
                                                 font.pixelSize: Theme.type.body.size
@@ -521,7 +670,7 @@ Item {
                                             objectName: "onboardingAgentStatus"
                                             visible: agent.modelData.state !== "install" && agent.modelData.state !== "signIn"
                                             text: agent.modelData.state === "ready" ? qsTr("Ready")
-                                                : agent.modelData.state === "checking" ? qsTr("Checking...")
+                                                : agent.modelData.state === "checking" ? qsTr("Checking…")
                                                 : agent.modelData.state === "disabled" ? qsTr("Disabled")
                                                 : agent.modelData.headline
                                             font.pixelSize: Theme.type.caption.size
@@ -535,6 +684,8 @@ Item {
                                             iconName: "terminal"
                                             text: agent.modelData.state === "signIn" ? qsTr("Sign in") : qsTr("Install")
                                             enabled: !agent.modelData.terminalOpen && agent.modelData.terminalAvailable
+                                            Accessible.description: agent.modelData.terminalOpen ? qsTr("Its terminal is open below.")
+                                                : !agent.modelData.terminalAvailable ? qsTr("Needs a terminal on that computer.") : ""
                                             onClicked: wizard.dispatch("onboarding.agent", {
                                                 environmentId: section.modelData.environmentId,
                                                 driver: agent.modelData.driver
@@ -566,10 +717,10 @@ Item {
 
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Layout.leftMargin: 12
+                                        Layout.leftMargin: Theme.space.md
                                         Layout.rightMargin: Theme.space.sm
-                                        Layout.topMargin: 4
-                                        Layout.bottomMargin: 4
+                                        Layout.topMargin: Theme.space.xs
+                                        Layout.bottomMargin: Theme.space.xs
 
                                         Label {
                                             objectName: "onboardingSetupStatus"
@@ -579,7 +730,7 @@ Item {
                                             wrapMode: Text.Wrap
                                             text: status === "ready" ? qsTr("Review the command, then press Enter to run it.")
                                                 : status === "openFailed" ? qsTr("Could not open the setup terminal.")
-                                                : qsTr("Preparing command...")
+                                                : qsTr("Preparing command…")
                                             font.pixelSize: Theme.type.caption.size
                                             font.weight: Font.Medium
                                             color: wizard.muted
@@ -588,14 +739,14 @@ Item {
                                             objectName: "onboardingSetupRetry"
                                             visible: setupRow.status === "openFailed"
                                             subtle: true
-                                            implicitHeight: 22
+                                            implicitHeight: Theme.control.sm
                                             text: qsTr("Retry")
                                             onClicked: wizard.dispatch("onboarding.terminal.retry")
                                         }
                                         ShellButton {
                                             objectName: "onboardingSetupClose"
                                             subtle: true
-                                            implicitHeight: 22
+                                            implicitHeight: Theme.control.sm
                                             text: qsTr("Close")
                                             onClicked: wizard.dispatch("onboarding.terminal.close")
                                         }
@@ -611,15 +762,6 @@ Item {
                         }
                     }
                 }
-
-                ShellButton {
-                    objectName: "onboardingContinue"
-                    Layout.alignment: Qt.AlignRight
-                    Layout.topMargin: 24
-                    primary: true
-                    text: qsTr("Continue")
-                    onClicked: wizard.dispatch("onboarding.continue")
-                }
             }
         }
     }
@@ -631,6 +773,9 @@ Item {
         property var item: ({})
         property bool icons: true
 
+        // Columns that line up down the list.
+        readonly property real columnWidth: Math.ceil(2.5 * Theme.type.caption.size)
+
         implicitWidth: metaRow.implicitWidth
         implicitHeight: metaRow.implicitHeight
 
@@ -638,21 +783,21 @@ Item {
             id: metaRow
 
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            spacing: Theme.space.sm
             ProviderIcon {
                 visible: metaRoot.icons
                 opacity: metaRoot.item.claude ? 1 : 0
                 driverKind: "claudeAgent"
-                size: 12
+                size: Theme.icon.sm
             }
             ProviderIcon {
                 visible: metaRoot.icons
                 opacity: metaRoot.item.codex ? 1 : 0
                 driverKind: "codex"
-                size: 12
+                size: Theme.icon.sm
             }
             Label {
-                Layout.preferredWidth: 28
+                Layout.preferredWidth: metaRoot.columnWidth
                 horizontalAlignment: Text.AlignRight
                 text: metaRoot.item.threadCount ?? 0
                 elide: Text.ElideRight
@@ -660,7 +805,7 @@ Item {
                 color: wizard.muted
             }
             Label {
-                Layout.preferredWidth: 28
+                Layout.preferredWidth: metaRoot.columnWidth
                 horizontalAlignment: Text.AlignRight
                 text: metaRoot.item.age ?? ""
                 elide: Text.ElideRight
@@ -679,8 +824,7 @@ Item {
         property bool nested: false
 
         Layout.fillWidth: true
-        Layout.leftMargin: nested ? 24 : 0
-        implicitWidth: candRow.implicitWidth
+        Layout.leftMargin: nested ? Theme.space.xl : 0
         implicitHeight: candRow.implicitHeight
 
         RowLayout {
@@ -693,6 +837,7 @@ Item {
                 objectName: "onboardingProjectCheck"
                 checked: !!candidateRow.item.checked
                 enabled: !wizard.importing
+                Accessible.description: wizard.importing ? qsTr("The import is running.") : ""
                 Accessible.name: candidateRow.item.path ?? ""
                 onToggled: wizard.dispatch("onboarding.project", { keys: [candidateRow.item.key], selected: checked })
             }
@@ -713,7 +858,7 @@ Item {
             }
             Label {
                 visible: candidateRow.secondary.length > 0
-                Layout.maximumWidth: 160
+                Layout.maximumWidth: candidateRow.width * 0.3
                 elide: Text.ElideMiddle
                 text: candidateRow.secondary
                 font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
@@ -727,11 +872,34 @@ Item {
         }
     }
 
+    // A scan under way: its sign turns while it works.
+    component Looking: Item {
+        id: looking
+
+        property string text: ""
+
+        Layout.fillWidth: true
+        implicitHeight: lookingRow.implicitHeight
+
+        RowLayout {
+            id: lookingRow
+
+            width: parent.width
+            spacing: Theme.space.sm
+
+            StatusIcon {
+                agentState: "working"
+            }
+            Detail {
+                text: looking.text
+            }
+        }
+    }
+
     Component {
         id: importStep
 
         Item {
-            implicitWidth: importCol.implicitWidth
             implicitHeight: importCol.implicitHeight
 
             ColumnLayout {
@@ -744,33 +912,19 @@ Item {
                 Item {
                     Layout.fillWidth: true
                     visible: !!wizard.importState.loading
-                    implicitWidth: importLoadingCol.implicitWidth
                     implicitHeight: importLoadingCol.implicitHeight
 
                     ColumnLayout {
                         id: importLoadingCol
 
                         width: parent.width
-                        spacing: 12
+                        spacing: Theme.space.lg
 
                         Title {
                             text: qsTr("Your projects")
                         }
-                        BusyIndicator {
-                            Layout.alignment: Qt.AlignHCenter
-                            Layout.topMargin: 24
-                            running: parent.visible
-                        }
-                        Detail {
-                            Layout.bottomMargin: 24
-                            horizontalAlignment: Text.AlignHCenter
+                        Looking {
                             text: qsTr("Looking for projects from Claude Code and Codex…")
-                        }
-                        ShellButton {
-                            Layout.alignment: Qt.AlignRight
-                            subtle: true
-                            text: qsTr("Do not import projects")
-                            onClicked: wizard.dispatch("onboarding.skip")
                         }
                     }
                 }
@@ -778,7 +932,6 @@ Item {
                 Item {
                     Layout.fillWidth: true
                     visible: !wizard.importState.loading
-                    implicitWidth: importBodyCol.implicitWidth
                     implicitHeight: importBodyCol.implicitHeight
 
                     ColumnLayout {
@@ -788,22 +941,22 @@ Item {
                         spacing: 0
 
                         Title {
-                            text: qsTr("Choose your projects")
+                            text: qsTr("Import your projects")
                         }
                         Detail {
                             Layout.topMargin: Theme.space.sm
-                            text: qsTr("Import projects and conversations from your selected computers.")
+                            text: qsTr("Import projects and conversations from Claude Code and Codex on your selected computers.")
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 20
+                            Layout.topMargin: Theme.space.lg
                             visible: (wizard.importState.total ?? 0) > 0
 
                             Label {
                                 objectName: "onboardingSelectedCount"
                                 Layout.fillWidth: true
-                                text: qsTr("%1 of %2 selected").arg(wizard.importState.selectedCount ?? 0).arg(wizard.importState.total ?? 0)
+                                text: qsTr("%1 of %2 selected").arg(wizard.importCount).arg(wizard.importState.total ?? 0)
                                 wrapMode: Text.Wrap
                                 font.pixelSize: Theme.type.caption.size
                                 color: wizard.muted
@@ -811,17 +964,19 @@ Item {
                             ShellButton {
                                 objectName: "onboardingSelectAll"
                                 subtle: true
-                                implicitHeight: 22
+                                implicitHeight: Theme.control.sm
                                 text: qsTr("Select all")
-                                enabled: !wizard.importing && wizard.importState.selectedCount !== wizard.importState.total
+                                enabled: !wizard.importing && wizard.importCount !== wizard.importState.total
+                                Accessible.description: wizard.importing ? qsTr("The import is running.") : enabled ? "" : qsTr("Every project is selected.")
                                 onClicked: wizard.dispatch("onboarding.selectAll")
                             }
                             ShellButton {
                                 objectName: "onboardingSelectNone"
                                 subtle: true
-                                implicitHeight: 22
+                                implicitHeight: Theme.control.sm
                                 text: qsTr("Select none")
-                                enabled: !wizard.importing && (wizard.importState.selectedCount ?? 0) > 0
+                                enabled: !wizard.importing && wizard.importCount > 0
+                                Accessible.description: wizard.importing ? qsTr("The import is running.") : enabled ? "" : qsTr("No project is selected.")
                                 onClicked: wizard.dispatch("onboarding.selectNone")
                             }
                         }
@@ -835,15 +990,14 @@ Item {
                                 required property var modelData
 
                                 Layout.fillWidth: true
-                                Layout.topMargin: 12
-                                implicitWidth: scanCol.implicitWidth
+                                Layout.topMargin: Theme.space.md
                                 implicitHeight: scanCol.implicitHeight
 
                                 ColumnLayout {
                                     id: scanCol
 
                                     width: parent.width
-                                    spacing: 4
+                                    spacing: Theme.space.xs
 
                                     Label {
                                         visible: !!wizard.importState.multiple
@@ -852,17 +1006,9 @@ Item {
                                         font.weight: Font.Medium
                                         color: wizard.foreground
                                     }
-                                    RowLayout {
+                                    Looking {
                                         visible: scan.modelData.pending
-                                        spacing: 8
-                                        BusyIndicator {
-                                            implicitWidth: 16
-                                            implicitHeight: 16
-                                            running: parent.visible
-                                        }
-                                        Detail {
-                                            text: qsTr("Looking for projects…")
-                                        }
+                                        text: qsTr("Looking for projects…")
                                     }
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -898,14 +1044,13 @@ Item {
                                             property bool open: true
 
                                             Layout.fillWidth: true
-                                            implicitWidth: groupCol.implicitWidth
                                             implicitHeight: groupCol.implicitHeight
 
                                             ColumnLayout {
                                                 id: groupCol
 
                                                 width: parent.width
-                                                spacing: 2
+                                                spacing: Theme.space.xxs
 
                                                 CandidateRow {
                                                     visible: group.modelData.single
@@ -930,12 +1075,19 @@ Item {
                                                             selected: !group.modelData.checked
                                                         })
                                                     }
-                                                    ShellButton {
+                                                    Item {
                                                         Layout.fillWidth: true
-                                                        subtle: true
-                                                        iconName: group.open ? "chevron-down" : "chevron-right"
-                                                        text: group.modelData.label
-                                                        onClicked: group.open = !group.open
+                                                        implicitHeight: groupFold.implicitHeight
+
+                                                        ShellButton {
+                                                            id: groupFold
+
+                                                            width: Math.min(implicitWidth, parent.width)
+                                                            subtle: true
+                                                            iconName: group.open ? "chevron-down" : "chevron-right"
+                                                            text: group.modelData.label
+                                                            onClicked: group.open = !group.open
+                                                        }
                                                     }
                                                     Meta {
                                                         item: group.modelData
@@ -964,14 +1116,13 @@ Item {
 
                                         Layout.fillWidth: true
                                         visible: scan.modelData.other.count > 0
-                                        implicitWidth: otherCol.implicitWidth
                                         implicitHeight: otherCol.implicitHeight
 
                                         ColumnLayout {
                                             id: otherCol
 
                                             width: parent.width
-                                            spacing: 2
+                                            spacing: Theme.space.xxs
 
                                             RowLayout {
                                                 Layout.fillWidth: true
@@ -989,13 +1140,20 @@ Item {
                                                         selected: !scan.modelData.other.checked
                                                     })
                                                 }
-                                                ShellButton {
+                                                Item {
                                                     Layout.fillWidth: true
-                                                    subtle: true
-                                                    iconName: other.open ? "chevron-down" : "chevron-right"
-                                                    text: qsTr("Other folders")
-                                                    tint: wizard.muted
-                                                    onClicked: other.open = !other.open
+                                                    implicitHeight: otherFold.implicitHeight
+
+                                                    ShellButton {
+                                                        id: otherFold
+
+                                                        width: Math.min(implicitWidth, parent.width)
+                                                        subtle: true
+                                                        iconName: other.open ? "chevron-down" : "chevron-right"
+                                                        text: qsTr("Other folders")
+                                                        tint: wizard.muted
+                                                        onClicked: other.open = !other.open
+                                                    }
                                                 }
                                                 Label {
                                                     text: scan.modelData.other.count === 1 ? qsTr("1 folder") : qsTr("%1 folders").arg(scan.modelData.other.count)
@@ -1023,34 +1181,12 @@ Item {
                         Label {
                             objectName: "onboardingImportError"
                             Layout.fillWidth: true
-                            Layout.topMargin: 12
+                            Layout.topMargin: Theme.space.md
                             visible: text.length > 0
                             wrapMode: Text.Wrap
                             text: wizard.importState.error ?? ""
                             font.pixelSize: Theme.type.body.size
                             color: Theme.palette.color("errorForeground", "#ef4444")
-                        }
-
-                        RowLayout {
-                            Layout.alignment: Qt.AlignRight
-                            Layout.topMargin: 24
-                            spacing: 12
-
-                            ShellButton {
-                                objectName: "onboardingSkip"
-                                subtle: true
-                                enabled: !wizard.importing
-                                text: (wizard.importState.error ?? "").length > 0 ? qsTr("Continue without the rest") : qsTr("Do not import projects")
-                                onClicked: wizard.dispatch("onboarding.skip")
-                            }
-                            ShellButton {
-                                objectName: "onboardingImport"
-                                primary: true
-                                enabled: !wizard.importing && (wizard.importState.selectedCount ?? 0) > 0
-                                text: wizard.importing ? qsTr("Importing…")
-                                    : (wizard.importState.selectedCount === 1 ? qsTr("Import 1 project") : qsTr("Import %1 projects").arg(wizard.importState.selectedCount ?? 0))
-                                onClicked: wizard.dispatch("onboarding.import")
-                            }
                         }
                     }
                 }
@@ -1063,13 +1199,215 @@ Item {
     // in the same corner, over its cover; macOS draws its own, and so does a
     // system that frames the window (`framesWindow`, Android).
     WindowControls {
+        id: windowButtons
+
         objectName: "windowButtons"
-        visible: wizard.framesWindow && Theme.frameless && Qt.platform.os !== "osx"
+        visible: wizard.ownsFrame && Qt.platform.os !== "osx"
         window: wizard.Window.window
         buttonWidth: 32
         buttonHeight: 28
         anchors.right: parent.right
-        anchors.rightMargin: 4
-        y: 4
+        anchors.rightMargin: Theme.space.xs
+        y: Theme.space.xs
+    }
+
+    // ── Make it yours ────────────────────────────────────────
+    // One of a sheet of pictures to choose from: its picture, and its name.
+    component Pick: AbstractButton {
+        id: pick
+
+        // What `contentItem` draws over the name.
+        required property Component picture
+
+        implicitHeight: topPadding + drawn.height + Theme.space.xs + name.implicitHeight + bottomPadding
+        padding: Theme.space.xs
+        hoverEnabled: true
+        ToolTip.visible: hovered && Accessible.description.length > 0
+        ToolTip.text: Accessible.description
+
+        background: Rectangle {
+            readonly property color hover: Theme.palette.color("accentSurface", "#27272a")
+
+            radius: Theme.radiusMd
+            color: pick.hovered || pick.down ? hover : pick.checked ? Theme.palette.color("surfaceRaised", "#1f1f24") : Qt.alpha(hover, 0)
+            border.width: pick.visualFocus ? 2 : 0
+            border.color: Theme.palette.color("focus", "#3b82f6")
+        }
+
+        contentItem: Item {
+            Loader {
+                id: drawn
+
+                width: pick.availableWidth
+                height: Math.round(width * 0.625)
+                sourceComponent: pick.picture
+            }
+            // Never by the fill and the ink alone.
+            ShellIcon {
+                id: mark
+
+                anchors.verticalCenter: name.verticalCenter
+                visible: pick.checked
+                name: "check"
+                size: Theme.icon.sm
+                color: name.color
+            }
+            Label {
+                id: name
+
+                x: mark.visible ? mark.width + Theme.space.xxs : 0
+                width: pick.availableWidth - x
+                anchors.bottom: parent.bottom
+                text: pick.text
+                elide: Text.ElideRight
+                font.pixelSize: Theme.type.caption.size
+                font.weight: pick.checked ? Font.DemiBold : Font.Normal
+                color: pick.checked ? Theme.palette.color("accentText", "#60a5fa") : wizard.foreground
+            }
+        }
+    }
+
+    component SheetTitle: Label {
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.md
+        font.pixelSize: Theme.type.meta.size
+        font.weight: Font.DemiBold
+        color: wizard.foreground
+    }
+
+    Component {
+        id: customiseStep
+
+        Item {
+            id: customise
+
+            readonly property var shown: (wizard.layouts?.layouts ?? []).find(layout => layout.current) ?? null
+            // As many to a row as keep their names readable, all of them as wide.
+            readonly property int abreast: Math.max(2, Math.min(6, Math.floor((width + Theme.space.xs) / (80 * Theme.fontScale + Theme.space.xs))))
+            readonly property real pickWidth: Math.floor((width - (abreast - 1) * Theme.space.xs) / abreast)
+
+            implicitHeight: customiseCol.implicitHeight
+
+            ColumnLayout {
+                id: customiseCol
+
+                width: parent.width
+                spacing: Theme.space.xs
+
+                Title {
+                    text: qsTr("Make it yours")
+                }
+
+                SheetTitle {
+                    text: qsTr("Color scheme")
+                }
+                Row {
+                    id: schemes
+
+                    readonly property var modes: [
+                        { mode: "system", label: qsTr("System") },
+                        { mode: "light", label: qsTr("Light") },
+                        { mode: "dark", label: qsTr("Dark") }
+                    ]
+
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Repeater {
+                        model: schemes.modes
+
+                        delegate: ShellButton {
+                            required property var modelData
+
+                            objectName: "onboardingScheme_" + modelData.mode
+                            width: Math.floor((schemes.width - 2 * schemes.spacing) / 3)
+                            checked: Themes.mode === modelData.mode
+                            iconName: checked ? "check" : ""
+                            tint: checked ? Theme.palette.color("accentText", "#60a5fa") : wizard.foreground
+                            text: modelData.label
+                            Accessible.name: qsTr("%1 appearance").arg(modelData.label)
+                            onClicked: Themes.setMode(modelData.mode)
+                        }
+                    }
+                }
+
+                SheetTitle {
+                    text: qsTr("Theme")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.xs
+
+                    Repeater {
+                        // The themes there are for how the app looks now.
+                        model: [{ id: "hal-c2", label: "HAL-C2", pictures: Themes.standardPictures }].concat(Themes.available).filter(theme => theme.pictures[Theme.appearance] !== undefined)
+
+                        delegate: Pick {
+                            id: theme
+
+                            required property var modelData
+
+                            objectName: "onboardingTheme_" + modelData.id
+                            width: customise.pickWidth
+                            checked: Themes.resolvedId === modelData.id
+                            text: modelData.label
+                            Accessible.name: qsTr("Use %1").arg(modelData.label)
+                            picture: ThemePicture {
+                                colors: theme.modelData.pictures[Theme.appearance]
+                            }
+                            onClicked: Themes.choose(modelData.id === "hal-c2" ? "" : modelData.id)
+                        }
+                    }
+                }
+
+                SheetTitle {
+                    text: qsTr("Layout")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.xs
+
+                    Repeater {
+                        model: wizard.layouts?.layouts ?? []
+
+                        delegate: Pick {
+                            id: layout
+
+                            required property var modelData
+
+                            objectName: "onboardingLayout_" + modelData.id
+                            width: customise.pickWidth
+                            checked: modelData.current
+                            text: modelData.title
+                            Accessible.name: qsTr("Use the %1 layout").arg(modelData.title)
+                            Accessible.description: modelData.description
+                            picture: LayoutPicture {
+                                layout: layout.modelData.id
+                            }
+                            // What is chosen here is kept when the wizard is done.
+                            onClicked: wizard.dispatch("shellLayout.try", { id: modelData.id })
+                        }
+                    }
+                }
+                Label {
+                    objectName: "onboardingLayoutNote"
+                    readonly property var failure: wizard.layouts?.error ?? null
+
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.xs
+                    wrapMode: Text.Wrap
+                    text: failure !== null ? failure.title + ". " + failure.text : customise.shown?.description ?? ""
+                    font.pixelSize: Theme.type.caption.size
+                    color: failure !== null ? Theme.palette.color("errorForeground", "#ef4444") : wizard.muted
+                }
+
+                Detail {
+                    objectName: "onboardingCustomiseLater"
+                    Layout.topMargin: Theme.space.md
+                    font.pixelSize: Theme.type.meta.size
+                    text: qsTr("All of this is in Settings › Appearance later. The theme editor and a shell file of your own go further.")
+                }
+            }
+        }
     }
 }

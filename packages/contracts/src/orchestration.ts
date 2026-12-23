@@ -339,6 +339,11 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   noChecks: Schema.optional(Schema.NullOr(Schema.String)),
   // GitHub only: the head a read saw checks on, which never counts as having none.
   checksSeenHead: Schema.optional(Schema.NullOr(Schema.String)),
+  // Whether a check still runs, where checksState misses it: true beside a failed one,
+  // false when all that is pending waits for a person's approval.
+  checksRunning: Schema.optional(Schema.Boolean),
+  // GitHub only: its head lists no check yet, and the one before had some.
+  checksDue: Schema.optional(Schema.Boolean),
 });
 export type ThreadPullRequestSnapshot = typeof ThreadPullRequestSnapshot.Type;
 
@@ -416,6 +421,9 @@ export const ThreadPullRequestLink = Schema.Struct({
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every
   // kind, empty none.
   notify: Schema.optional(Schema.Array(ThreadPullRequestNotifyEvent)),
+  // When the agent last pushed, until a read of the host that began after it lands: the
+  // snapshot may show the commit before.
+  pushedAt: Schema.optional(IsoDateTime),
 });
 export type ThreadPullRequestLink = typeof ThreadPullRequestLink.Type;
 
@@ -1223,6 +1231,8 @@ const ThreadPullRequestLinkSyncCommand = Schema.Struct({
   stack: Schema.NullOr(ThreadPullRequestStack),
   // The link's accessRefused; absent clears it.
   accessRefused: Schema.optional(IsoDateTime),
+  // When the read of the host this carries began; absent when it carries none.
+  readAt: Schema.optional(IsoDateTime),
 });
 
 const ThreadPullRequestLinkNotifyCommand = Schema.Struct({

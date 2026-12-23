@@ -7,7 +7,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
   A message's model that is not refused becomes the thread's.
 
   A model the session will not switch to fails the turn before the agent hears it, and
-  leaves the model the session had for the next turn.
+  leaves the model the session had for the next turn. So does one the agent took and
+  then answered with an error: the next turn still runs on the model it picks.
 
   A reasoning level a turn picks is the one it runs at, and a turn that picks none runs
   at the level its model starts at, whatever level an earlier turn set (Grok keeps it).
@@ -46,8 +47,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
   @broken "acme/broken"
   # The level each model starts at, on an agent that can switch them.
   @levels %{"acme/fast" => "medium", "acme/smart" => "high"}
-  @unswitched "Could not switch to the model acme/broken (model not available), " <>
-                "so the turn was not sent. Try again, or pick another."
+  # The agent switches to it and answers with an error.
+  @taken "acme/taken"
 
   property "a session that cannot switch models refuses every model change, and a lost one is handed the thread",
     numtests: HalC2.Prop.numtests(20),
@@ -86,6 +87,21 @@ defmodule HalC2.AcpModelSwitchPropTest do
       assert run_case(switchable, reopen, cmds),
              inspect(%{switchable: switchable, reopen: reopen})
     end
+  end
+
+  # The same for a switch the agent took and then failed: only a next turn at the level
+  # the last one ran at shows it, since another level selects the model again anyway.
+  test "a turn runs on its model after a switch away that the agent took and then failed" do
+    cmds =
+      [
+        {:call, __MODULE__, :turn, [0, "acme/fast", nil]},
+        {:call, __MODULE__, :broken_turn, [1, @taken]},
+        {:call, __MODULE__, :turn, [2, "acme/fast", nil]}
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {call, n} -> {:set, {:var, n}, call} end)
+
+    assert run_case(true, true, [{:init, initial_state(true, true)} | cmds])
   end
 
   defp run_case(switchable, reopen, cmds) do
@@ -134,7 +150,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
       {2, {:call, __MODULE__, :stop_turn, [state.sends, state.model]}},
       {1, {:call, __MODULE__, :restart, [boolean()]}},
       {3, {:call, __MODULE__, :move, [1 - state.dir]}},
-      {1, {:call, __MODULE__, :broken_turn, [state.sends]}}
+      {2, {:call, __MODULE__, :broken_turn, [state.sends, oneof([@broken, @taken])]}}
     ])
   end
 
@@ -144,7 +160,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   def precondition(state, {:call, _, :turn, [n, _, _]}), do: n == state.sends
   # An agent that cannot switch refuses every change up front (`refused?/2`).
-  def precondition(state, {:call, _, :broken_turn, [n]}),
+  def precondition(state, {:call, _, :broken_turn, [n, _]}),
     do: state.switchable and n == state.sends
 
   # The stop lands while the thread's session reopens. A session the agent lost would
@@ -185,7 +201,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   # The refused turn's session is open, in an agent started in the thread's folder; what
   # it was to be handed waits for the next turn.
-  defp advance(state, _result, {:call, _, :broken_turn, [_]}),
+  defp advance(state, _result, {:call, _, :broken_turn, [_, _]}),
     do: %{moved(state) | sends: state.sends + 1, opened: true, served: state.dir}
 
   defp advance(state, _result, {:call, _, :set_model, [model]}),
@@ -231,8 +247,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
     result == {reply, expected}
   end
 
-  def postcondition(_state, {:call, _, :broken_turn, [_]}, result),
-    do: result == {"failed", "", @unswitched}
+  def postcondition(_state, {:call, _, :broken_turn, [_, model]}, result),
+    do: result == {"failed", "", unswitched(model)}
 
   def postcondition(_state, {:call, _, :stop_turn, [_, _]}, result),
     do: result == {"interrupted", [], []}
@@ -242,6 +258,13 @@ defmodule HalC2.AcpModelSwitchPropTest do
   def postcondition(_state, {:call, _, :settle, []}, result), do: result == :ok
   def postcondition(_state, {:call, _, :restart, [_]}, result), do: result == :ok
   def postcondition(_state, {:call, _, :move, [_]}, result), do: result == :ok
+
+  defp unswitched(model) do
+    why = if model == @taken, do: "switch timed out", else: "model not available"
+
+    "Could not switch to the model #{model} (#{why}), " <>
+      "so the turn was not sent. Try again, or pick another."
+  end
 
   defp served?(state, model, level, handed, {status, text, where}) do
     replied =
@@ -500,7 +523,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   # A turn on a model the session will not switch to (its text is not "which model", so
   # no later turn counts it among the turns it was handed).
-  def broken_turn(n) do
+  def broken_turn(n, model) do
     id = "m#{n}"
 
     {:ok, _} =
@@ -509,7 +532,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
         "threadId" => @tid,
         "messageId" => id,
         "text" => "try the broken model",
-        "modelSelection" => %{"instanceId" => "grok", "model" => @broken}
+        "modelSelection" => %{"instanceId" => "grok", "model" => model}
       })
 
     {status, text} = await_turn(id)
@@ -579,7 +602,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
     control =
       if switchable,
-        do: %{"refuseModels" => [@broken], "reasoning" => @levels},
+        do: %{"refuseModels" => [@broken], "takeThenFail" => [@taken], "reasoning" => @levels},
         else: %{"models" => []}
 
     # A session opening waits on `session.hold` while it exists (`stop_turn/2`).

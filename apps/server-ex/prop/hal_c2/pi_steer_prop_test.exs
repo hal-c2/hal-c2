@@ -435,7 +435,8 @@ defmodule HalC2.PiSteerPropTest do
       compactions: [],
       images: [],
       subagents: [],
-      unread: []
+      unread: [],
+      died: []
     }
 
   # With an abandoned compaction still out (its task has not answered),
@@ -719,7 +720,7 @@ defmodule HalC2.PiSteerPropTest do
   # new Pi woke after `c` meanwhile, whose wake runs as a turn of its own.
   def next_state(state, _result, {:call, _, :send_wake_cut, [a, c]}) do
     runs = [{a, "completed"}, {:woken, "failed"}, {c, "completed"}, {:woken, "completed"}]
-    %{state | next: state.next + 2, runs: state.runs ++ runs}
+    %{state | next: state.next + 2, runs: state.runs ++ runs, died: state.died ++ [:woken]}
   end
 
   # The wake after `a` settled before its run came, and its delivery was refused while
@@ -740,7 +741,7 @@ defmodule HalC2.PiSteerPropTest do
     rest = if which == :earlier, do: [{:woken, "completed"}], else: []
     woke = [{a, "completed"}, {:woken, "failed"}, {c, "completed"}] ++ rest
     runs = state.runs ++ woke ++ [{d, "completed"}, {:woken, "completed"}]
-    %{state | next: state.next + 3, runs: runs}
+    %{state | next: state.next + 3, runs: runs, died: state.died ++ [:woken]}
   end
 
   # Once its tool returned the image, a "shows" turn works as a "joins" turn.
@@ -938,7 +939,8 @@ defmodule HalC2.PiSteerPropTest do
   # Pi exits with the steer unanswered: the turn fails, and the message runs on its own.
   # The dead Pi also takes any abandoned compaction with it: its events never land.
   def next_state(state, _result, {:call, _, :steer, [msg, :vanishes]}) do
-    state = end_turn(%{state | abandoned: :none}, "failed")
+    died = state.died ++ [state.turn]
+    state = end_turn(%{state | abandoned: :none, died: died}, "failed")
 
     %{
       state
@@ -1009,7 +1011,8 @@ defmodule HalC2.PiSteerPropTest do
       projection.compactions == model.compactions and
       Enum.sort(projection.unread) == Enum.sort(model.unread) and
       Enum.sort(projection.images) == Enum.sort(model.images) and
-      Enum.sort(projection.subagents) == Enum.sort(subagents(model))
+      Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
+      Enum.sort(projection.died) == Enum.sort(model.died)
   end
 
   defp subagents(model) do
@@ -2775,6 +2778,12 @@ defmodule HalC2.PiSteerPropTest do
           run <- runs(state),
           run["id"] == item["runId"],
           do: {run["userMessageId"], item["status"]}
+        ),
+      # The runs that say how the Pi they ran on ended.
+      died:
+        for(
+          %{"failure" => "Pi exited with code 1. " <> _} = run <- runs(state),
+          do: woken_id(run["userMessageId"])
         ),
       # The steers a stopped turn's notice says Pi never read.
       unread:

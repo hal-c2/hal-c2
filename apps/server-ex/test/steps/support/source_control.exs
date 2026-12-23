@@ -204,14 +204,15 @@ defmodule HalC2.Steps.SourceControl.Shared do
   def pr_sha, do: @pr_sha
 
   @doc """
-  Pull request `number` of the scenario's only (GitHub) project, open and by
+  Pull request `number` of the scenario's only (GitHub) project, or of the repository
+  `context.pr_repository` already names, open and by
   "octocat" unless `fields` (GitHub's GraphQL names) say otherwise, with the user
   holding write access. Sets `pr_number`, `pr_repository`, `pr_fields`, `permission`
   and `acted` (false until an action runs); `gh pr merge|ready|close|reopen|update-branch`
   and the node id read answer.
   """
   def open_pull_request(context, number, fields \\ %{}) do
-    [repository] = Map.keys(context.projects)
+    repository = context[:pr_repository] || context.projects |> Map.keys() |> only!()
 
     context
     |> Map.merge(%{
@@ -235,6 +236,8 @@ defmodule HalC2.Steps.SourceControl.Shared do
     ])
     |> answer_pr()
   end
+
+  defp only!([repository]), do: repository
 
   @doc """
   The `pullRequests.*` reference of the scenario's pull request, in the project titled
@@ -539,6 +542,44 @@ defmodule HalC2.Steps.SourceControl.Shared do
     ExUnit.Callbacks.on_exit(fn ->
       if previous, do: System.put_env(name, previous), else: System.delete_env(name)
     end)
+  end
+
+  @doc "Sets the MC's pull request clock `offset` milliseconds after the scenario's start, until it ends."
+  def clock_at(context, offset) do
+    start = context[:clock_start] || System.system_time(:millisecond)
+    World.put_app_env(:pull_requests_clock, fn -> start + offset end)
+    Map.put(context, :clock_start, start)
+  end
+
+  @doc """
+  How many requests the fake GitHub was sent. `gh auth token` is not one: it reads the
+  machine's own sign-in.
+  """
+  def host_calls(context),
+    do: Enum.count(World.cli_calls(context), &(Enum.take(&1["args"], 2) != ["auth", "token"]))
+
+  @doc """
+  Holds the fake GitHub's answer to the first rule whose stdin has `fragment`: it writes
+  to the fifo `started` once asked and answers once `release/1` lets it go.
+  """
+  def gate(context, fragment) do
+    dir = Mc.tmp_dir(context.mc, "gate-#{System.unique_integer([:positive])}")
+    [started, release] = for name <- ~w(started release), do: Path.join(dir, name)
+    for fifo <- [started, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
+
+    rules = context.cli.rules |> File.read!() |> JSON.decode!()
+    index = Enum.find_index(rules, &(fragment in (&1["stdin"] || [])))
+    assert index, "no rule answers #{fragment}"
+    run = "echo > #{started}; cat #{release} > /dev/null"
+    rules = List.update_at(rules, index, &Map.put(&1, "run", run))
+    File.write!(context.cli.rules, JSON.encode!(rules))
+    %{started: started, release: release}
+  end
+
+  @doc "Lets the answer `gate/2` holds go."
+  def release(%{release: release}) do
+    {_, 0} = System.cmd("sh", ["-c", ~s(echo > "$1"), "sh", release])
+    :ok
   end
 end
 

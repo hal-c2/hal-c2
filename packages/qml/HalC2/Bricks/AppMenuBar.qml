@@ -276,6 +276,10 @@ MenuBar {
             command: "theme.select"
         }
         CommandItem {
+            text: qsTr("Layout…")
+            command: "shellLayout.select"
+        }
+        CommandItem {
             text: qsTr("Next Appearance")
             command: "appearance.cycle"
         }

@@ -366,6 +366,99 @@ defmodule HalC2.Steps.Providers.CodexGoals do
     context
   end
 
+  # --- a goal that waits for a delegated task (upstream #34898) ---------------------------
+
+  # The task's agent runs until it is told what to say ("wait for it").
+  step "a Codex thread is working toward a goal and has a pending delegated task wake", context do
+    context = step_working_toward_goal(context)
+
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(context, @thread, "delegate_task", %{"task" => "wait for it"})
+
+    %{"childThreadId" => child} =
+      context |> World.stream(@thread) |> StreamState.get("subagent") |> Map.fetch!(task)
+
+    context =
+      Map.merge(context, %{
+        task_id: task,
+        threads: Map.put(context.threads, "delegated", child)
+      })
+
+    World.await_runs(context, "delegated", ["running"])
+    context
+  end
+
+  # Codex starts its next turn for the goal with the end of this one.
+  step "the current turn finishes", context do
+    World.open_gate(context, "goal-turn-1")
+    World.open_gate(context, "goal-first-turn")
+    Map.put(context, :goal_state, World.await_runs(context, @thread, ["completed"]))
+  end
+
+  step "the goal pauses and any immediate continuation turn is stopped instead of re-prompting",
+       context do
+    World.await_provider_log(
+      context,
+      "codex",
+      &match?(
+        %{"in" => %{"method" => "turn/interrupt", "params" => %{"turnId" => "goal-turn-1"}}},
+        &1
+      )
+    )
+
+    assert %{"status" => "paused", "objective" => @objective} = goal(context.goal_state)
+    assert {"thread/goal/set", %{"status" => "paused"}} = context |> goal_calls() |> List.last()
+
+    # The run was one turn, the task still works, and Codex was asked nothing more.
+    state = World.stream(context, @thread)
+    assert ["completed"] == state |> StreamState.list("run") |> statuses()
+    assert [_first_turn] = StreamState.list(state, "provider-turn")
+    assert %{"status" => "running"} = StreamState.get(state, "subagent")[context.task_id]
+    context
+  end
+
+  step ~r/^the user checks "\/goal" while waiting$/, context do
+    World.send_turn(context, @thread, "/goal")
+    state = World.await_runs(context, @thread, ["completed", "completed"])
+    assert "Goal paused: #{@objective}" in assistant_texts(state)
+    assert %{"status" => "paused"} = goal(state)
+    context
+  end
+
+  step "the delegated task wake later arrives", context do
+    World.send_turn(context, "delegated", "say Delegated work done", %{
+      "dispatchMode" => %{"type" => "steer_active"}
+    })
+
+    context
+  end
+
+  step "the goal resumes on the wake turn", context do
+    state =
+      World.await_state(context, @thread, &match?(%{"status" => "active"}, goal(&1)), 10_000)
+
+    assert [_goal, _look, wake] =
+             state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    assert wake["status"] == "running"
+    message = StreamState.get(state, "message")[wake["userMessageId"]]
+    assert message["delegatedCompletion"]["taskIds"] == [context.task_id]
+
+    # Codex took the result in a turn, and the goal was made active in it, not before.
+    assert [{"turn/start", %{"input" => [%{"text" => text} | _]}}, {"thread/goal/set", set}] =
+             for(
+               %{"in" => %{"method" => method, "params" => params}} <-
+                 World.provider_log(context, "codex"),
+               method in ["turn/start", "thread/goal/set"],
+               do: {method, params}
+             )
+             |> Enum.take(-2)
+
+    assert text =~ "Delegated work done"
+    assert %{"status" => "active"} = set
+    context
+  end
+
   # --- helpers ------------------------------------------------------------------------
 
   defp step_working_toward_goal(context) do

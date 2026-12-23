@@ -2,8 +2,8 @@ defmodule HalC2.Steps.Providers.UsageLimits.Hub do
   @moduledoc false
   # A CLIProxyAPI hub: its management API, and the upstream answers to its `api-call`
   # relays. It tells the scenario (`test`) about every request, and keeps whether a
-  # credit was redeemed and whether it answers with a usage payload the MC chokes on
-  # in `state`.
+  # credit was redeemed, whether it answers with a usage payload the MC chokes on, and
+  # the `keys` of the hubs served under a path of their own, by that path, in `state`.
   @behaviour Plug
 
   import Plug.Conn
@@ -11,18 +11,21 @@ defmodule HalC2.Steps.Providers.UsageLimits.Hub do
   def init(opts), do: opts
 
   def call(conn, %{test: test, state: state}) do
-    if get_req_header(conn, "authorization") != ["Bearer hub-key"] do
+    [under, path] = String.split(conn.request_path, ~r"(?=/v0/)", parts: 2)
+    key = Agent.get(state, &get_in(&1, [:keys, under])) || "hub-key"
+
+    if get_req_header(conn, "authorization") != ["Bearer " <> key] do
       send_resp(conn, 401, "")
     else
       {:ok, body, conn} = read_body(conn)
       request = if body == "", do: nil, else: JSON.decode!(body)
       send(test, {:hub, conn.request_path, request})
-      route(conn, conn.request_path, request, Agent.get(state, & &1), state)
+      route(conn, path, request, Agent.get(state, & &1), state)
     end
   end
 
   defp route(conn, "/v0/management/auth-files", _, %{unlisted: true}, _),
-    do: send_resp(conn, 500, "")
+    do: json(conn, %{"files" => nil})
 
   defp route(conn, "/v0/management/auth-files", _, %{files: files}, _),
     do: json(conn, %{"files" => files})
@@ -684,6 +687,49 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
+  # The scenario's host stands for the fake hub, which answers under every path.
+  step "the user adds a hub at {string} with its management key", %{args: [address]} = context do
+    context = context |> serve_hub() |> Map.put(:hub_address, address)
+    {_id, context} = HubSetup.add_hub(context, at_hub(context, address), "hub-key")
+    context
+  end
+
+  step "the hub's accounts are read from {string}", %{args: [api]} = context do
+    drain_hub()
+    assert [%{"accounts" => [_, _]} = source] = read_hubs()
+    refute Map.has_key?(source, "error")
+    # The scheme, host and port are those of the address the hub was added at.
+    assert origin(api) == origin(context.hub_address)
+    path = URI.parse(api).path
+    asked = asked_paths()
+    assert (path <> "/auth-files") in asked
+    assert Enum.all?(asked, &String.starts_with?(&1, path <> "/"))
+    context
+  end
+
+  step "a hub at {string} with its own management key", %{args: [address]} = context do
+    context = serve_hub(context)
+    add_hub_at(context, address, "key-of-a", "Hub A")
+  end
+
+  step "the user adds a hub at {string}", %{args: [address]} = context do
+    add_hub_at(context, address, "key-of-b", "Hub B")
+  end
+
+  step "both hubs are listed, each with its own address, label and key", context do
+    assert [%{id: a}, %{id: b}] = context.hubs_added
+    assert a != b
+    assert_hubs(context, context.hubs_added)
+  end
+
+  step "adding {string} again updates that hub", %{args: [address]} = context do
+    assert [%{address: ^address} = first, second] = context.hubs_added
+    context = add_hub_at(context, address, "next-key-of-a", "Hub A again")
+    assert %{id: id} = updated = List.last(context.hubs_added)
+    assert id == first.id
+    assert_hubs(context, [updated, second])
+  end
+
   step "the user removes the hub", context do
     {_, context} = HubSetup.call!(context, "removeHub", %{"id" => context.hub.id})
     context
@@ -695,8 +741,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   end
 
   step "its key is removed from the secret store", context do
-    assert HubSetup.hub_key(context.hub.id) == ""
-    refute File.exists?(key_path(context))
+    assert File.ls!(Path.join(HubSetup.dir(), "hub-keys")) == []
     context
   end
 
@@ -1423,6 +1468,49 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     Map.put(context, :hub, %{url: "http://127.0.0.1:#{port}", state: state})
   end
 
+  # `address` on the fake hub.
+  defp at_hub(context, address),
+    do: context.hub.url <> String.replace_prefix(address, origin(address), "")
+
+  defp origin(address), do: Regex.run(~r"^https?://[^/]+", address) |> hd()
+
+  defp add_hub_at(context, address, key, label) do
+    url = at_hub(context, address)
+    {id, context} = HubSetup.add_hub(context, url, key, %{"label" => label})
+    added = %{id: id, address: address, url: url, key: key, label: label}
+    Map.update(context, :hubs_added, [added], &(&1 ++ [added]))
+  end
+
+  # The plugin's page lists exactly `hubs`, and Limits reads each at its own address
+  # with its own key.
+  defp assert_hubs(context, hubs) do
+    {view, context} = HubSetup.call!(context, "status")
+
+    assert Enum.sort(Enum.map(view["hubs"], &{&1["id"], &1["url"], &1["label"]})) ==
+             Enum.sort(Enum.map(hubs, &{&1.id, &1.url, &1.label}))
+
+    put_hub(context, :keys, Map.new(hubs, &{URI.parse(&1.url).path, &1.key}))
+    sources = read_hubs()
+
+    assert Enum.sort(Enum.map(sources, &{&1["id"], &1["label"]})) ==
+             Enum.sort(Enum.map(hubs, &{&1.id, &1.label}))
+
+    for source <- sources do
+      refute Map.has_key?(source, "error")
+      assert [_, _] = source["accounts"]
+    end
+
+    context
+  end
+
+  defp asked_paths do
+    receive do
+      {:hub, path, _} -> [path | asked_paths()]
+    after
+      0 -> []
+    end
+  end
+
   defp hub_claude_window([%{"accounts" => accounts}], id) do
     limits = Enum.find(accounts, &(&1["id"] == "claude-b"))["usageLimits"]
     Enum.find(limits["windows"], &(&1["id"] == id))
@@ -1444,13 +1532,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
-  defp key_path(context),
-    do:
-      Path.join([
-        HubSetup.dir(),
-        "hub-keys",
-        Base.url_encode64(context.hub.id, padding: false) <> ".key"
-      ])
+  defp key_path(context), do: HubSetup.hub_key_path(context.hub.id)
 
   defp drain_hub do
     receive do

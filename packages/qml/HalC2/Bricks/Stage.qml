@@ -72,11 +72,9 @@ Rectangle {
                 interactive: false
                 model: stage.tabs
 
-                WheelHandler {
-                    onWheel: event => {
-                        const delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
-                        stripTabs.contentX = Math.max(stripTabs.originX, Math.min(stripTabs.originX + stripTabs.contentWidth - stripTabs.width, stripTabs.contentX - delta / 2));
-                    }
+                ShellTabEdges {
+                    target: stripTabs
+                    surface: stage.color
                 }
 
                 delegate: AbstractButton {

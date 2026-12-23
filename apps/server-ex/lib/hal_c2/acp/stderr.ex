@@ -1,10 +1,10 @@
 defmodule HalC2.Acp.Stderr do
   @moduledoc """
-  What an ACP agent wrote to its error output, fit to show in a failure and the MC's
-  log: its last 4,096 characters, with the user's home directory shortened to `~`
-  and pairing links, authorization values, API key headers and provider-looking
-  keys replaced. Upstream's `AcpStderr.ts`, with #24015's fix: a key's body may hold
-  `_` (`sk-ant-api03-AbC_dEf`), and is redacted whole.
+  What an ACP agent wrote to its error output, fit to show in a failure and the MC's log:
+  its last 4,096 characters, without escape sequences or control characters, with the
+  user's home directory shortened to `~` and pairing links, authorization values, API key
+  headers and provider-looking keys replaced. Upstream's `AcpStderr.ts`, with #24015's
+  fix: a key's body may hold `_` (`sk-ant-api03-AbC_dEf`), and is redacted whole.
   """
 
   @max 4_096
@@ -17,8 +17,21 @@ defmodule HalC2.Acp.Stderr do
     {~r"\bBearer\s+[A-Za-z0-9._\-+=/]+"i, "Bearer [redacted]"},
     {~r"\bAuthorization:\s*Basic\s+\S+"i, "Authorization: Basic [redacted]"},
     {~r"\bx-api-key:\s*\S+"i, "x-api-key: [redacted]"},
-    {~r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|ghp_[A-Za-z0-9]+|xox[a-zA-Z]-[A-Za-z0-9-]+)",
+    {~r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|gh[pousr]_[A-Za-z0-9]+|github_pat_\w+|glpat-[\w.\-]+|xox[a-zA-Z]-[A-Za-z0-9-]+)",
      "[redacted]"}
+  ]
+
+  # What a terminal would act on and a reader never sees: escape sequences (CSI, then OSC,
+  # DCS and their like with their text, then the short ones), control characters but for
+  # the newline and the tab, and the marks that reorder text. Gone before the secrets are
+  # looked for, as a colour inside a key would hide it. The text of a sequence that never
+  # ends stays, as it may be the start of a key.
+  @controls [
+    {~r/\r\n?/, "\n"},
+    {~r/(?:\e\[|\x{9b})[0-?]*[ -\/]*[@-~]/u, ""},
+    {~r/\e[\]PX^_][^\a\e\n]*(?:\a|\e\\)/u, ""},
+    {~r/\e[ -\/]*[0-~]/u, ""},
+    {~r/[^\P{Cc}\n\t]|[\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u, ""}
   ]
 
   @doc "The shown form of `text`, its last `max` characters; `\"\"` when nothing is left."
@@ -43,19 +56,20 @@ defmodule HalC2.Acp.Stderr do
   def last_words(failure, _reason), do: failure
 
   @doc """
-  `text` with the home directory shortened and secrets replaced, none of it cut.
+  `text` without control characters, with the home directory shortened and secrets
+  replaced, none of it cut.
   Redaction can lengthen the text, so a caller keeping its start cuts after this.
   """
   @spec redact(String.t() | nil) :: String.t()
   def redact(nil), do: ""
 
   def redact(text) do
-    text = text |> String.replace_invalid() |> String.replace("\0", "")
-    text = Enum.reduce(homes(), text, &String.replace(&2, &1, "~"))
+    text = text |> String.replace_invalid() |> replace(@controls)
+    homes() |> Enum.reduce(text, &String.replace(&2, &1, "~")) |> replace(@patterns)
+  end
 
-    Enum.reduce(@patterns, text, fn {pattern, with}, text ->
-      Regex.replace(pattern, text, with)
-    end)
+  defp replace(text, patterns) do
+    Enum.reduce(patterns, text, fn {pattern, with}, text -> Regex.replace(pattern, text, with) end)
   end
 
   defp last(text, count) do
