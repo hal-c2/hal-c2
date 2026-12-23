@@ -673,10 +673,11 @@ defmodule HalC2.Orchestration.Delegation do
        do: Orchestration.release_session(child_id, "Task finished.")
   end
 
-  # Whether anything the agent started still runs, monitors that run for good included.
+  # Whether anything the agent started still runs, monitors that run for good included,
+  # also one of a run long settled, whose items memory no longer holds.
   defp running_work?(child) do
     Enum.any?(
-      StreamState.list(child, "turn-item"),
+      StreamState.all(child, "turn-item"),
       &(&1["status"] in ~w(pending running waiting))
     ) or
       Enum.any?(

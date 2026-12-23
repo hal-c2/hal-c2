@@ -95,7 +95,8 @@ defmodule HalC2.Mcp.Tools do
   @doc """
   The advertised tools (MCP `tools/list`). Claude in plan mode asks the user about every
   call to a tool that does not declare itself read-only (`annotations`, upstream #34343),
-  so a tool that writes must never declare it.
+  so a tool that changes anything must never declare it. `hal_c2_background_wait` does:
+  all it changes is whether the caller's own work, already running, counts as awaited.
   """
   def list do
     names =

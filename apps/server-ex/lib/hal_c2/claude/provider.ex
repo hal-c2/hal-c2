@@ -515,7 +515,10 @@ defmodule HalC2.Claude.Provider do
     where =
       case own || inherited do
         nil -> ""
-        dir -> ", with CLAUDE_CONFIG_DIR set to #{dir},"
+        # A shell expands it to the same place.
+        "~/" <> _ = dir -> ", with CLAUDE_CONFIG_DIR set to #{dir},"
+        # A relative one is under the MC's folder, not the one the user signs in from.
+        dir -> ", with CLAUDE_CONFIG_DIR set to #{expand_home(dir)},"
       end
 
     "Claude is not signed in. Run `claude auth login` on this machine#{where} to sign in."

@@ -834,6 +834,73 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a finished task's Claude process" do
+    # The monitor belongs to an old run, whose items a long child keeps out of memory.
+    test "stays while a monitor of a run long over still runs in it" do
+      finish_with_old_monitor("running")
+      refute_received :released
+    end
+
+    test "goes once that monitor is over too" do
+      finish_with_old_monitor("completed")
+      assert_received :released
+    end
+
+    defp finish_with_old_monitor(status) do
+      HalC2.Test.Env.put_app(:stream_hot_items, 1)
+      start_supervised!(HalC2.Mcp)
+      :ok = delegate("completed")
+
+      item = fn id, run, ordinal, fields ->
+        {"turn-item", id,
+         %{"s" => Map.merge(%{"id" => id, "runId" => run, "ordinal" => ordinal}, fields)}}
+      end
+
+      monitor = %{
+        "type" => "dynamic_tool",
+        "toolName" => "Monitor",
+        "title" => "Monitor",
+        "status" => status
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          item.("monitor", "cr", 1, monitor),
+          run("cr2", 2, "completed", completed("completed"))
+          | for(n <- 2..5, do: item.("i#{n}", "cr2", n, %{"status" => "completed"}))
+        ])
+
+      state = HalC2.Streams.Server.state(HalC2.Streams.ensure("c"))
+      refute Map.has_key?(StreamState.get(state, "turn-item"), "monitor")
+      assert %{"status" => ^status} = StreamState.fetch(state, "turn-item", "monitor")
+
+      runtime_stand_in("c")
+      assert :ok = Delegation.finished("c", "cr2", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+
+    # In the registry as the child's Claude runtime; says when it is told to stop.
+    defp runtime_stand_in(thread_id) do
+      test = self()
+
+      start_supervised!(
+        {Task,
+         fn ->
+           {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+           send(test, :registered)
+
+           receive do
+             {:"$gen_call", from, :release} ->
+               send(test, :released)
+               GenServer.reply(from, :ok)
+           end
+         end}
+      )
+
+      assert_receive :registered, HalC2.Test.Wait.ms()
+    end
+  end
+
   describe "a task whose child failed with a plain-text failure" do
     # An adapter that ends a run with a string failure leaves no error item, only the
     # failure on the run itself (`TurnWriter`): the result still says why.

@@ -3169,8 +3169,10 @@ Feature: Claude
     Then MCP tool registration gets its own deadline after CLI initialization rather than timing out during boot
 
   # Upstream #34505: closing a Claude session left behind background jobs the CLI had moved out of its process group.
+  # macOS shows no other process's mark to find them by: "Ending a session on macOS ends the background jobs its
+  # agent started" in mc/platform/agent-containment.feature.
   @mc @plugin-claude
-  Scenario: Closing a Claude session stops background jobs moved out of its process group
+  Scenario: Closing a Claude session on Linux stops background jobs moved out of its process group
     Given a Claude turn spawned a background job that moved into its own process group
     When the Claude session closes
     Then the MC also terminates that descendant background job

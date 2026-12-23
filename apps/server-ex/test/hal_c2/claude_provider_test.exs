@@ -347,6 +347,79 @@ defmodule HalC2.ClaudeProviderTest do
     assert ttl.(cwd) == nil
   end
 
+  # A checkout's links could otherwise have the MC read any file of the user's.
+  test "a project's settings count only from inside the project", %{tmp_dir: dir} do
+    home = Path.join(dir, "claude-config")
+    outside = Path.join(dir, "outside")
+    shop = Path.join(dir, "shop")
+    for path <- [home, outside, shop, Path.join(shop, ".git")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["", "SUBAGENT_"], do: with_env("CLAUDE_CODE_#{name}PROMPT_CACHE_TTL", nil)
+
+    ttl = &Provider.subagent_cache_ttl("claudeAgent", &1)
+    settings = JSON.encode!(%{"subagentPromptCacheTtl" => "1h"})
+    File.write!(Path.join(outside, "settings.json"), settings)
+
+    # The folder is a link out of the project, then only the file is.
+    File.ln_s!(outside, Path.join(shop, ".claude"))
+    assert ttl.(shop) == nil
+    File.rm!(Path.join(shop, ".claude"))
+    File.mkdir_p!(Path.join(shop, ".claude"))
+    link = Path.join(shop, ".claude/settings.json")
+    File.ln_s!(Path.join(outside, "settings.json"), link)
+    assert ttl.(shop) == nil
+
+    # A package may share the repository's.
+    File.rm!(link)
+    File.write!(link, settings)
+    package = Path.join(shop, "packages/cart")
+    File.mkdir_p!(package)
+    File.ln_s!("../../.claude", Path.join(package, ".claude"))
+    assert ttl.(package) == "1h"
+
+    # The user's own may be anywhere.
+    File.rm!(link)
+    File.ln_s!(Path.join(outside, "settings.json"), Path.join(home, "settings.json"))
+    assert ttl.(shop) == "1h"
+  end
+
+  # Upstream #32951: where the MC looks, which a relative folder alone does not say.
+  test "the sign-in hint of an instance names its folder in full" do
+    for name <- ["API_KEY", "AUTH_TOKEN"], do: with_env("ANTHROPIC_#{name}", nil)
+    with_env("CLAUDE_CONFIG_DIR", nil)
+    with_env("FAKE_CLAUDE_AUTH_STATUS", ~s({"loggedIn":false,"authMethod":"none"}))
+    on_exit(fn -> HalC2.Settings.update(&Map.delete(&1, "providerInstances")) end)
+
+    instance = &%{"driver" => "claudeAgent", "enabled" => true, "config" => %{"homePath" => &1}}
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "claude-near" => instance.("work/claude"),
+          "claude-home" => instance.("~/claude-work")
+        })
+      )
+
+    HalC2.Settings.watch(self())
+
+    assert sign_in_hint("claude-near") =~
+             "CLAUDE_CONFIG_DIR set to #{Path.expand("work/claude")},"
+
+    assert sign_in_hint("claude-home") =~ "CLAUDE_CONFIG_DIR set to ~/claude-work,"
+  end
+
+  # The sign-in is read beside the list, which changes once it is known.
+  defp sign_in_hint(id) do
+    case Provider.entry(id) do
+      %{"auth" => %{"status" => "unauthenticated"}, "message" => message} ->
+        message
+
+      _ ->
+        assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+        sign_in_hint(id)
+    end
+  end
+
   test "a custom endpoint is named by its host, Anthropic's own is none" do
     for {url, host} <- [
           {"https://gateway.test:8443/v1", "gateway.test"},
