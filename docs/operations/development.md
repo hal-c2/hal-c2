@@ -18,7 +18,7 @@ toolchain. Without mise: `vp i` at the root, `mix deps.get` in `apps/server-ex`.
 
 ```sh
 mise run mc              # MC in the foreground, ready to cluster (--host, --port, --home)
-mise run mc:cluster      # that MC's cluster: no args lists it; invite, join LINK, remove MEMBER
+mise run mc:cluster      # that MC's cluster: no args lists it; invite, join 'LINK', remove MEMBER
 mise run mc:update-cluster olafura@ai-beast   # other machines' checkouts and dev MCs to this commit, over SSH
 mise run mc:pair         # one-time pairing URL for that MC (--tailscale to publish it)
 mise run mc:pair --release     # the same for the installed MC, when both run
@@ -64,9 +64,9 @@ Prefer a container? See [Dev container](../internals/devcontainer.md) for VS Cod
 
 ### Driving the desktop
 
-The Qt desktop's cua-driver sandbox retired with it
-([#1841](https://github.com/hal-c2/hal-c2/issues/1841) tracks rebuilding the audit on the
-Ljós desktop's inspector: `mise run desktop:inspect`, `:observe` and `:audit`).
+`mise run desktop:inspect` and `:observe` show the running desktop's objects and what changes in them.
+`mise run desktop:audit` and `mise run mobile:audit` judge the shells without a window, at each place and look in
+their `audit/places`; an error `audit/allow` does not name fails them.
 
 ## State
 

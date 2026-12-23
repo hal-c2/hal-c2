@@ -24,6 +24,8 @@ Item {
     readonly property var repositories: maintenance?.repositories ?? []
     readonly property var runs: (maintenance?.runs ?? []).slice().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
     property string refusal: ""
+    // Without room for a line in full, it wraps.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
@@ -162,6 +164,7 @@ Item {
                     text: page.maintenance === null ? qsTr("Waiting for the maintenance plugin…") : qsTr("%n repository(ies) maintained", "", page.repositories.length)
                     color: page.muted
                     elide: Text.ElideRight
+                    wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                     font.pixelSize: Theme.type.meta.size
                 }
 
@@ -216,6 +219,7 @@ Item {
                             text: repository.modelData.repository
                             color: page.foreground
                             elide: Text.ElideRight
+                            wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                             font.pixelSize: Theme.type.body.size
                             font.weight: Font.Medium
                         }
@@ -237,6 +241,7 @@ Item {
                             }
                             color: page.muted
                             elide: Text.ElideRight
+                            wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                             font.pixelSize: Theme.type.caption.size
                         }
                     }
@@ -274,81 +279,104 @@ Item {
                     Layout.fillWidth: true
                     spacing: 4
 
-                    RowLayout {
+                    GridLayout {
+                        id: head
+
+                        // The buttons go below the run's name once it has too little room beside them.
+                        readonly property bool stacked: width < controls.wanted + 200 * Math.max(1, Theme.fontScale)
+
                         width: parent.width
-                        spacing: 8
+                        columns: stacked ? 1 : 2
+                        columnSpacing: 8
+                        rowSpacing: 4
 
-                        StatusIcon {
-                            visible: run.status === "running" || run.status === "publishing"
-                            agentState: "working"
-                            size: Theme.icon.sm
-                        }
-
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: qsTr("%1, %2").arg(run.modelData.repository).arg(run.modelData.date)
-                            color: page.foreground
-                            elide: Text.ElideRight
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
+                            spacing: 8
+
+                            StatusIcon {
+                                visible: run.status === "running" || run.status === "publishing"
+                                agentState: "working"
+                                size: Theme.icon.sm
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("%1, %2").arg(run.modelData.repository).arg(run.modelData.date)
+                                color: page.foreground
+                                elide: head.stacked ? Text.ElideNone : Text.ElideRight
+                                wrapMode: head.stacked ? Text.Wrap : Text.NoWrap
+                                font.pixelSize: Theme.type.body.size
+                                font.weight: Font.Medium
+                            }
                         }
 
-                        ShellButton {
-                            objectName: "maintenancePublish:" + run.modelData.id
-                            visible: run.status === "waiting" || run.status === "kept" || run.status === "publishing"
-                            primary: true
-                            enabled: run.status !== "publishing"
-                            text: enabled ? qsTr("Open pull request") : qsTr("Opening…")
-                            onClicked: page.start("publish", {
-                                runId: run.modelData.id
-                            })
-                        }
+                        Flow {
+                            id: controls
 
-                        ShellButton {
-                            objectName: "maintenanceOpenPullRequest:" + run.modelData.id
-                            subtle: true
-                            visible: (run.modelData.prUrl ?? "").length > 0
-                            text: qsTr("Open on GitHub")
-                            onClicked: Shell.openWebLink(run.modelData.prUrl)
-                        }
+                            readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
-                        ShellButton {
-                            objectName: "maintenanceThread:" + run.modelData.id
-                            subtle: true
-                            visible: (run.modelData.threadId ?? "").length > 0 && run.status !== "skipped"
-                            text: qsTr("Open thread")
-                            onClicked: page.plugin.openThread(run.modelData.threadId, page.environment)
-                        }
+                            Layout.fillWidth: head.stacked
+                            Layout.preferredWidth: wanted
+                            spacing: 8
 
-                        ShellButton {
-                            objectName: "maintenanceCancel:" + run.modelData.id
-                            subtle: true
-                            visible: run.status === "running"
-                            text: qsTr("Cancel")
-                            onClicked: page.start("cancel", {
-                                runId: run.modelData.id
-                            })
-                        }
+                            ShellButton {
+                                objectName: "maintenancePublish:" + run.modelData.id
+                                visible: run.status === "waiting" || run.status === "kept" || run.status === "publishing"
+                                primary: true
+                                enabled: run.status !== "publishing"
+                                text: enabled ? qsTr("Open pull request") : qsTr("Opening…")
+                                onClicked: page.start("publish", {
+                                    runId: run.modelData.id
+                                })
+                            }
 
-                        ShellButton {
-                            objectName: "maintenanceRerun:" + run.modelData.id
-                            subtle: true
-                            visible: run.status !== "running" && run.status !== "publishing"
-                            enabled: !page.held(run.modelData.repository)
-                            text: qsTr("Run again")
-                            onClicked: page.start("run", {
-                                repository: run.modelData.repository
-                            })
-                        }
+                            ShellButton {
+                                objectName: "maintenanceOpenPullRequest:" + run.modelData.id
+                                subtle: true
+                                visible: (run.modelData.prUrl ?? "").length > 0
+                                text: qsTr("Open on GitHub")
+                                onClicked: Shell.openWebLink(run.modelData.prUrl)
+                            }
 
-                        ShellButton {
-                            objectName: "maintenanceDismiss:" + run.modelData.id
-                            subtle: true
-                            visible: run.status !== "running" && run.status !== "publishing"
-                            text: qsTr("Dismiss")
-                            onClicked: page.start("dismiss", {
-                                runId: run.modelData.id
-                            })
+                            ShellButton {
+                                objectName: "maintenanceThread:" + run.modelData.id
+                                subtle: true
+                                visible: (run.modelData.threadId ?? "").length > 0 && run.status !== "skipped"
+                                text: qsTr("Open thread")
+                                onClicked: page.plugin.openThread(run.modelData.threadId, page.environment)
+                            }
+
+                            ShellButton {
+                                objectName: "maintenanceCancel:" + run.modelData.id
+                                subtle: true
+                                visible: run.status === "running"
+                                text: qsTr("Cancel")
+                                onClicked: page.start("cancel", {
+                                    runId: run.modelData.id
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "maintenanceRerun:" + run.modelData.id
+                                subtle: true
+                                visible: run.status !== "running" && run.status !== "publishing"
+                                enabled: !page.held(run.modelData.repository)
+                                text: qsTr("Run again")
+                                onClicked: page.start("run", {
+                                    repository: run.modelData.repository
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "maintenanceDismiss:" + run.modelData.id
+                                subtle: true
+                                visible: run.status !== "running" && run.status !== "publishing"
+                                text: qsTr("Dismiss")
+                                onClicked: page.start("dismiss", {
+                                    runId: run.modelData.id
+                                })
+                            }
                         }
                     }
 
@@ -363,6 +391,7 @@ Item {
                         }
                         color: page.muted
                         elide: Text.ElideRight
+                        wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                         font.pixelSize: Theme.type.meta.size
                     }
 

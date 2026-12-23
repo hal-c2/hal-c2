@@ -34,6 +34,17 @@ function decodes<S extends Schema.Top>(schema: S, input: unknown): boolean {
   }
 }
 
+describe("TerminalCwdNotFoundError", () => {
+  it("says why a removed worktree could not be made again, or that the folder is missing", () => {
+    const cwd = "/work/feature";
+    const message = (error: object) =>
+      decodeTerminalError({ _tag: "TerminalCwdNotFoundError", cwd, ...error }).message;
+
+    expect(message({})).toBe("Terminal cwd does not exist: /work/feature");
+    expect(message({ reason: "The branch is gone." })).toBe("The branch is gone.");
+  });
+});
+
 describe("TerminalProviderEnvironmentError", () => {
   it("round-trips its required cause without exposing it in the message", () => {
     const cause = { operation: "read-secret", detail: "secret backend unavailable" };
@@ -183,6 +194,15 @@ describe("TerminalAttachInput", () => {
     });
 
     expect(parsed.restartIfNotRunning).toBe(true);
+  });
+
+  it("takes a history limit of at least one byte", () => {
+    const attach = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+
+    expect(decodes(TerminalAttachInput, { ...attach, maxHistoryBytes: 524_288 })).toBe(true);
+    for (const maxHistoryBytes of [0, -1, 1.5, "512"]) {
+      expect(decodes(TerminalAttachInput, { ...attach, maxHistoryBytes })).toBe(false);
+    }
   });
 });
 

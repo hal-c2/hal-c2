@@ -22,7 +22,10 @@ defmodule HalC2.Orchestration.Recovery do
   that ended its turn to wait on background work the restart ended did not finish
   its task: one nothing continues reports it interrupted (`cut_off?/1`).
 
-  Only threads whose sidebar row shows an active run or background work are opened.
+  Only threads whose sidebar row shows an active run or background work are opened. An MC
+  killed outright leaves rows behind its log, so those are made again first
+  (`catch_up/0`): what is settled here, and what a client is first sent, is what the log
+  says. A live upgrade does not run this; its streams go on and write their own rows.
 
   A clean stop settles the same way as it goes (`shut_down/0`, from
   `HalC2.Orchestration.Recovery.Shutdown`), once the runtimes have stopped, so no thread
@@ -46,8 +49,11 @@ defmodule HalC2.Orchestration.Recovery do
   # Background work whose provider process went away without ending it (`end_orphaned_work/1`).
   @orphaned "Cancelled because the provider's process stopped before the work completed."
   @running ~w(preparing starting running)
-  # What a clean stop settled and would continue, for the next boot.
+  # What a clean stop, or a boot, settled and `continue/0` has still to act on: a stop
+  # before it leaves it to the next boot.
   @shut_down_key "recovery:shutdown"
+  # Threads and projects made in the moment before a crash, whose first row was still due.
+  @crash_missing 100
 
   # What a turn a restart cut short is continued with. A command it started may have
   # finished or still be running, and an agent told only to continue ran a deploy
@@ -70,28 +76,42 @@ defmodule HalC2.Orchestration.Recovery do
   """
   def run do
     leaving(false)
+    unreadable = catch_up()
+    HalC2.PersistentTerm.put({__MODULE__, :unreadable}, unreadable)
     survivors = reattachable()
     HalC2.PersistentTerm.put({__MODULE__, :survivors}, survivors)
     rows = own_rows()
 
     threads = active_threads(rows, Map.keys(survivors))
+    left = for {thread_id, _} = entry <- kept(), thread_id not in unreadable, do: entry
+
+    # Each may have cut short a task of its caller, whose own row need not show it: its
+    # program outlived the stop, or the turn that delegated was rolled back.
+    cut = Enum.uniq(threads ++ Enum.map(left, &elem(&1, 0)))
+    delegating = Enum.uniq(cut ++ Enum.flat_map(cut, &delegator/1)) |> Enum.filter(&readable?/1)
+    HalC2.PersistentTerm.put({__MODULE__, :delegating}, delegating)
 
     # Before any run is interrupted: a child still running when the MC stopped is not
-    # one that ended, and `continue/0` may resume it to report as it should.
-    reconciled = Map.new(threads, &{&1, HalC2.Orchestration.Delegation.reconcile(&1)})
-    {shut_down, shut_down_threads} = take_shut_down()
-    HalC2.PersistentTerm.put({__MODULE__, :delegating}, Enum.uniq(threads ++ shut_down_threads))
+    # one that ended, and `continue/0` may resume it to report as it should. A caller
+    # whose program goes on still works, and hears of all its tasks from `continue/0`.
+    reconciled = reconcile_ended(delegating -- Map.keys(survivors))
+    # Should the MC stop while it settles them.
+    keep(for thread_id <- cut, do: {thread_id, nil})
 
     settled =
       for thread_id <- threads,
-          {count, continuable} = settle(thread_id),
-          count = count + reconciled[thread_id],
+          {count, what} = settle(thread_id),
+          count = count + Map.get(reconciled, thread_id, 0),
           count > 0,
-          do: {thread_id, continuable}
+          do: {thread_id, what}
 
     # A thread settled again here (its program survived the stop but not the boot)
     # goes by what this boot found.
-    settled = settled ++ Enum.reject(shut_down, &List.keymember?(settled, elem(&1, 0), 0))
+    settled =
+      for {thread_id, what} = entry <- keep(settled),
+          thread_id not in unreadable,
+          what != nil or entry in settled,
+          do: entry
 
     # Their sidebar rows too, or a client connecting right away would see "running".
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)
@@ -139,11 +159,51 @@ defmodule HalC2.Orchestration.Recovery do
       do: Logger.info("closed questions answered by a later message in #{length(closed)} threads")
   end
 
-  # This MC's sidebar rows of threads, by thread id.
+  # The streams this boot could not read (`catch_up/0`): nothing in them can be settled,
+  # and they are left out rather than stop the boot.
+  defp unreadable, do: :persistent_term.get({__MODULE__, :unreadable}, [])
+
+  # Whether a caller's tasks can be settled, which reads the threads they run in too.
+  defp readable?(caller) do
+    unreadable() == [] or
+      (caller not in unreadable() and
+         not Enum.any?(
+           StreamState.list(HalC2.Streams.state(caller), "subagent"),
+           &(&1["childThreadId"] in unreadable())
+         ))
+  end
+
+  # Makes the sidebar rows an MC killed outright left behind its log, before they are read
+  # or served. Returns the streams that could not make theirs. A thread it had only just
+  # made has no row at all; the shell makes missing ones too, but in the background, and
+  # logs those it cannot. More of them than a crash can leave are a store from before rows
+  # were kept, which boot does not wait for.
+  defp catch_up do
+    path = HalC2.Store.path()
+    {behind, missing} = HalC2.Store.stale_shell(path)
+    missing = if length(missing) > @crash_missing, do: [], else: missing
+
+    if behind ++ missing == [] do
+      []
+    else
+      unfinished = HalC2.Import.PreviousInstall.unfinished(path)
+      stale = for id <- behind ++ missing, id not in unfinished, do: id
+      failed = HalC2.Shell.remake(stale)
+      for {id, reason} <- failed, id in behind, do: HalC2.Shell.log_unmade(id, reason)
+
+      if stale != [],
+        do: Logger.info("made #{length(stale) - length(failed)} sidebar rows a crash left behind")
+
+      Enum.map(failed, &elem(&1, 0))
+    end
+  end
+
+  # This MC's sidebar rows of the threads that can be read, by thread id.
   defp own_rows,
     do:
       for(
         {{_mc, thread_id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
+        thread_id not in unreadable(),
         do: {thread_id, row}
       )
 
@@ -182,7 +242,7 @@ defmodule HalC2.Orchestration.Recovery do
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)
 
     if settled != [] do
-      :ok = HalC2.Store.put_meta(@shut_down_key, JSON.encode!(Enum.map(settled, &encode/1)))
+      keep(settled)
       Logger.info("settled turns in #{length(settled)} threads before stopping")
     end
 
@@ -222,21 +282,36 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
-  # What the last clean stop settled: `{[{thread, what}], threads}`, read once.
-  defp take_shut_down do
-    case HalC2.Store.meta(HalC2.Store.home_path(), @shut_down_key) do
-      nil ->
-        {[], []}
+  # Adds what was settled (`{thread, what}`) to what `continue/0` has still to act on,
+  # and returns it all. What an earlier stop would have done for a thread stands unless
+  # this one found something else to do: `continue/0` checks it is still wanted.
+  defp keep([]), do: kept()
 
-      text ->
-        :ok = HalC2.Store.delete_meta(@shut_down_key)
-        entries = text |> JSON.decode!() |> Enum.map(&decode/1)
-        {Enum.reject(entries, &is_nil(elem(&1, 1))), Enum.map(entries, &elem(&1, 0))}
+  defp keep(settled) do
+    before = Map.new(kept())
+    all = Map.merge(before, Map.new(settled), fn _, before, now -> now || before end)
+    :ok = HalC2.Store.put_meta(@shut_down_key, JSON.encode!(Enum.map(all, &encode/1)))
+    Map.to_list(all)
+  end
+
+  defp kept do
+    case HalC2.Store.meta(HalC2.Store.home_path(), @shut_down_key) do
+      nil -> []
+      text -> text |> JSON.decode!() |> Enum.map(&decode/1)
     end
   rescue
     e ->
       Logger.warning("could not read what the last stop settled: #{Exception.message(e)}")
-      {[], []}
+      []
+  end
+
+  # Settles, waking nobody, the tasks of `callers` whose child had ended by itself.
+  defp reconcile_ended(callers) do
+    for thread_id <- callers, into: %{} do
+      count = HalC2.Orchestration.Delegation.reconcile(thread_id)
+      if count > 0, do: HalC2.Streams.flush_shell(thread_id)
+      {thread_id, count}
+    end
   end
 
   # The programs that can go on: alive, and last saved on the very run the thread is on.
@@ -245,7 +320,10 @@ defmodule HalC2.Orchestration.Recovery do
   defp reattachable do
     Durable.survivors()
     |> Enum.filter(fn {thread_id, survivor} ->
-      keep = Durable.attachable?(survivor.dir) and current?(thread_id, survivor.snapshot)
+      keep =
+        thread_id not in unreadable() and Durable.attachable?(survivor.dir) and
+          current?(thread_id, survivor.snapshot)
+
       unless keep, do: Durable.kill_dir(survivor.dir)
       keep
     end)
@@ -290,15 +368,29 @@ defmodule HalC2.Orchestration.Recovery do
     survivors = :persistent_term.get({__MODULE__, :survivors}, %{})
     :persistent_term.erase({__MODULE__, :survivors})
 
-    for {thread_id, survivor} <- survivors,
-        result = adopt(thread_id, survivor),
-        result != :ok do
-      Logger.warning("could not reattach to the program of #{thread_id}: #{inspect(result)}")
-      Durable.kill_dir(survivor.dir)
-      {_count, what} = settle(thread_id)
-      HalC2.Streams.flush_shell(thread_id)
-      {thread_id, what}
-    end
+    failed =
+      for {thread_id, survivor} <- survivors,
+          result = adopt(thread_id, survivor),
+          result != :ok do
+        Logger.warning("could not reattach to the program of #{thread_id}: #{inspect(result)}")
+        Durable.kill_dir(survivor.dir)
+        thread_id
+      end
+
+    # As `run/0` does for the threads it settles.
+    callers = Enum.uniq(failed ++ Enum.flat_map(failed, &delegator/1))
+    reconcile_ended(callers -- (Map.keys(survivors) -- failed))
+    if failed != [], do: keep(for thread_id <- failed, do: {thread_id, nil})
+
+    settled =
+      for thread_id <- failed do
+        {_count, what} = settle(thread_id)
+        HalC2.Streams.flush_shell(thread_id)
+        {thread_id, what}
+      end
+
+    if settled != [], do: keep(settled)
+    settled
   end
 
   # A stop the earlier MC was watching when it went is watched again, for every provider:
@@ -348,6 +440,7 @@ defmodule HalC2.Orchestration.Recovery do
           for %{"origin" => "provider_native", "childThreadId" => child} = subagent <-
                 StreamState.list(state, "subagent"),
               subagent["status"] in @active and is_binary(child),
+              child not in unreadable(),
               do: child
 
         {changes, {length(changes), what, children}}
@@ -629,7 +722,7 @@ defmodule HalC2.Orchestration.Recovery do
     # A page's agent that is not going on says so on its page, whatever the crash lost.
     HalC2.Space.PageAgent.reconcile(continued)
 
-    :ok
+    :ok = HalC2.Store.delete_meta(@shut_down_key)
   end
 
   # Whether the user stopped the thread that delegated `thread_id`'s task, and the

@@ -63,7 +63,9 @@ A machine without Elixir or Erlang runs the single-file MC published beside each
 directory; every run then starts `bin/hal-c2-service` there with the file's arguments, so
 `hal-c2-mc-… install` registers the unpacked release as the service. Upgrades install into
 that same release, and running the file again starts whatever version the MC last moved to.
-A file of a version not yet installed moves the MC to it.
+A file of a version not yet installed moves the MC to it when it starts the MC, or when its
+`install` goes ahead: a refused one changes nothing, and `status` and the like run the version
+installed.
 
 ## Upgrades
 
@@ -108,7 +110,7 @@ callback.
 
 ```sh
 bin/hal-c2-service cluster invite            # on a member: prints a link, good once for 5 minutes
-bin/hal-c2-service cluster join LINK         # on the new machine
+bin/hal-c2-service cluster join 'LINK'       # on the new machine
 bin/hal-c2-service cluster                   # this machine and the members it is connected to
 bin/hal-c2-service cluster remove LABEL      # no member admits that machine any more
 ```

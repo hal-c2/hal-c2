@@ -48,9 +48,12 @@ To link a pull request by hand, enter `owner/name#12`, or paste its web address
 when it lives on a GitHub Enterprise host.
 
 In the terminal client, **Planner…** in the command palette opens the views of a
-machine that runs the planner. It shows the board and the list; a Gantt view lists
-its tasks instead of drawing the chart. Enter opens a task, and on the board its
-**Move to** rows do what dragging the card does. Enter or Space folds a group.
+machine that runs the planner. It shows the board, the list and the Gantt chart.
+Drag a bar with the mouse to move a task, or its last cell to change its due date;
+a bar one cell long only moves. Escape cancels a drag. A drag moves by whole cells,
+so set the view's zoom to days to move by single days. From the keyboard, a task's
+panel moves its bar a week earlier or later. Enter opens a task, and on the board
+its **Move to** rows do what dragging the card does. Enter or Space folds a group.
 
 ## Actions and their prompts
 

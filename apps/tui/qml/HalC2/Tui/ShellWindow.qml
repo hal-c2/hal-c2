@@ -135,6 +135,8 @@ Window {
                 height: win.layout.panesRows
                 flexShrink: 0
                 flexDirection: "column"
+                // A popover over the prompt leaves the panel fewer rows than it has to say.
+                overflow: "hidden"
                 Loader { id: rightPanelLoader; active: win.layout.rightPanel.visible }
             }
         }

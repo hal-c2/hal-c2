@@ -175,6 +175,8 @@ pub fn shell(world: &mut World) -> Outcome<Brick> {
         )?;
         if gate(world) == "wizard" {
             world.dispatch("onboarding.skip", json!(null))?;
+            // Its last step, where there is one.
+            world.dispatch("onboarding.skip", json!(null))?;
             world.wait_for_with(
                 move |w| gate(w) == "app",
                 move |w| format!("setup to finish (the gate is {:?})", gate(w)),

@@ -131,6 +131,10 @@ timeline/runs-and-queue.feature
 threads/sidebar-list.feature:Very long settled*
 threads/sidebar-list.feature:*plugin*
 threads/settle.feature
+threads/snooze.feature:The user chooses their own snooze options
+threads/snooze.feature:The last snooze option cannot be removed
+threads/snooze.feature:No more than eight snooze options can be added
+threads/snooze.feature:Snooze options are named for when they wake*
 threads/creating.feature:A new thread keeps the current model and mode
 threads/creating.feature:A new thread from another thread takes that thread's model and mode
 threads/creating.feature:A new thread uses the project default model*
@@ -178,6 +182,8 @@ providers/claude.feature:A Claude approval in Full access says why Claude asked*
 providers/claude.feature:A Claude approval that may not be remembered*
 providers/claude.feature:A Claude approval in Supervised mode*
 providers/claude.feature:Claude reports its refusal to bypass permissions as root
+providers/claude.feature:The Claude context meter names where Claude compacts for the size the user set
+providers/claude.feature:Claude's context meter follows its environment window
 providers/claude.feature:A reply to a Claude subagent's approval goes to the subagent
 providers/claude.feature:An approval reply that cannot be sent keeps the draft
 timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
@@ -199,3 +205,4 @@ navigation/layout.feature:Shrinking the window under 1400 pixels*
 composer/prompt-links.feature:A prompt link opens a draft and never sends it
 composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
+threads/limited-threads.feature:A stopped limited thread's scheduled resume*

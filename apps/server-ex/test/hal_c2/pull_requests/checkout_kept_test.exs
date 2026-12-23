@@ -23,7 +23,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     File.ln_s!(@fake, Path.join(bin, "az"))
 
     previous =
-      for key <- [:home, :gh_command, :az_command],
+      for key <- [:home, :gh_command, :az_command, :glab_command],
           into: %{},
           do: {key, Application.get_env(:hal_c2, key)}
 
@@ -138,6 +138,30 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
              prepare(work, "42", "local")
 
     assert rev!(work, "HEAD") == head
+  end
+
+  # --- what a refusal names ----------------------------------------------------------------
+
+  test "a refused checkout of a GitLab merge request names it with !", %{dir: dir, work: work} do
+    glab = Path.join([dir, "bin", "glab"])
+    File.ln_s!(@fake, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    git!(work, ~w(remote set-url origin https://gitlab.com/acme/shop.git))
+
+    mr = %{
+      "iid" => 12,
+      "title" => "Feature",
+      "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/12",
+      "source_branch" => "feature",
+      "target_branch" => "main",
+      "state" => "opened"
+    }
+
+    rules!(dir, [%{"cmd" => "glab", "args" => ["mr view 12"], "stdout" => mr}])
+    File.write!(Path.join(work, "a.txt"), "edited\n")
+
+    assert {:error, %{"detail" => detail}} = prepare(work, "12", "local")
+    assert detail =~ "before checking out pull request !12 here"
   end
 
   # --- which repository ------------------------------------------------------------------

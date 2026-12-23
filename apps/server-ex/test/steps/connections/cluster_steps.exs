@@ -149,19 +149,21 @@ defmodule HalC2.Steps.Connections.Cluster do
       JSON.encode!(%{"self" => %{"DNSName" => @tailnet_name <> "."}, "serve" => serve})
     )
 
+    probe = HalC2.Test.TailnetFront.start(state, @tailnet_name)
+    setting = [:hal_c2, :tailscale_probe, probe]
+    :ok = :peer.call(context.machines.a.peer, Application, :put_env, setting)
     Map.put(context, :tailscale_state, state)
   end
 
   step "the first makes a cluster invite over Tailscale", context do
     assert {:ok, text} = command(context.machines.a, ["invite", "--tailscale"])
-    [_, link] = Regex.run(~r/cluster join (\S+)/, text)
-    Map.put(context, :invite, link)
+    Map.put(context, :invite, printed_link(text))
   end
 
   step "the invite points at the tailnet name on the first's own port", context do
     port = URI.parse(origin(context.machines.a)).port
-    assert String.starts_with?(context.invite, "https://#{@tailnet_name}:#{port}/?token=")
-    assert served(context)["#{@tailnet_name}:#{port}"] == "http://127.0.0.1:#{port}"
+    assert String.starts_with?(context.invite, "https://#{@tailnet_name}:#{port}/#token=")
+    assert served(context)["#{@tailnet_name}:#{port}"] == origin(context.machines.a)
     context
   end
 
@@ -172,6 +174,70 @@ defmodule HalC2.Steps.Connections.Cluster do
 
   step "the invite carries the fingerprint of the first's certificate", context do
     assert pin(context.invite) == fingerprint(context.machines.a)
+    context
+  end
+
+  step "nothing of the invite is in the part of its link a browser sends", context do
+    a = context.machines.a
+    {token, invite, pin} = invite_parts(context.invite)
+    assert auth(a, :cluster_invite?, [invite])
+    assert is_binary(token) and pin == fingerprint(a)
+
+    [sent, _fragment] = String.split(context.invite, "#")
+    assert sent == origin(a) <> "/"
+    context
+  end
+
+  step "the user runs the command an invite from the first prints on a computer", context do
+    {:ok, text} = command(context.machines.a, ["invite"])
+    [_, line] = Regex.run(~r/^  (hal-c2-service cluster join .+)$/m, text)
+
+    # Stands in for the service and prints what a shell hands it, a word to a line.
+    bin = Mc.tmp_dir(context.mc, "invite-bin")
+    service = Path.join(bin, "hal-c2-service")
+    File.write!(service, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    File.chmod!(service, 0o755)
+
+    path = bin <> ":" <> System.get_env("PATH")
+    {output, status} = System.cmd("sh", ["-c", line], env: [{"PATH", path}])
+    Map.merge(context, %{invite: printed_link(text), ran: {status, output}})
+  end
+
+  step "the service is given the whole link", context do
+    assert context.ran == {0, "cluster\njoin\n#{context.invite}\n"}
+    assert {token, invite, pin} = invite_parts(context.invite)
+    assert is_binary(token) and is_binary(invite) and is_binary(pin)
+    context
+  end
+
+  step "the user joins the second with an invite from the first that has its token in the query",
+       context do
+    %{a: a, b: b} = context.machines
+    {token, invite, pin} = invite_parts(invite(a))
+    link = "#{origin(a)}/?token=#{token}&invite=#{invite}#fingerprint=#{pin}"
+    Map.put(context, :joined, command(b, ["join", link]))
+  end
+
+  step "the user joins the second with an invite from the first that has another token in the query",
+       context do
+    %{a: a, b: b} = context.machines
+    invite = invite(a)
+    link = String.replace(invite, "/#", "/?token=another#")
+    assert link != invite
+    context |> Map.put(:invite, invite) |> Map.put(:joined, command(b, ["join", link]))
+  end
+
+  step "the join is refused because the link holds two different invites", context do
+    assert {:error, message} = context.joined
+    assert message =~ "two different invites"
+    {token, _invite, _pin} = invite_parts(context.invite)
+    refute message =~ token
+    context
+  end
+
+  step "the invite itself is not spent", context do
+    {_token, invite, _pin} = invite_parts(context.invite)
+    assert auth(context.machines.a, :cluster_invite?, [invite])
     context
   end
 
@@ -220,7 +286,7 @@ defmodule HalC2.Steps.Connections.Cluster do
         "/api/cluster/join/admit" => {200, answer}
       })
 
-    link = "#{base}/?token=invite&invite=public#fingerprint=#{fingerprint(a)}"
+    link = "#{base}/#token=invite&invite=public&fingerprint=#{fingerprint(a)}"
     Map.put(context, :joined, command(b, ["join", link]))
   end
 
@@ -342,7 +408,7 @@ defmodule HalC2.Steps.Connections.Cluster do
   step "a client of the first asks it for a cluster invite", context do
     a = context.machines.a
     assert {:ok, invite} = client_call(a, :admin, "cluster.invite", %{})
-    assert invite["link"] =~ "#{origin(a)}/?token="
+    assert invite["link"] =~ "#{origin(a)}/#token="
     Map.put(context, :invite, invite)
   end
 
@@ -413,7 +479,7 @@ defmodule HalC2.Steps.Connections.Cluster do
        context do
     a = context.machines.a
     assert {200, invite} = http_client_call(a, :admin, "/api/cluster/invite", %{})
-    assert invite["link"] =~ "#{origin(a)}/?token="
+    assert invite["link"] =~ "#{origin(a)}/#token="
     Map.put(context, :invite, invite)
   end
 
@@ -1215,8 +1281,10 @@ defmodule HalC2.Steps.Connections.Cluster do
       Path.expand("test/support/fake_tailscale.py")
     ]
 
-    :ok =
-      :erpc.call(context.second.mc, Application, :put_env, [:hal_c2, :tailscale_command, command])
+    probe = HalC2.Test.TailnetFront.start(state, name)
+
+    for {key, value} <- [tailscale_command: command, tailscale_probe: probe],
+        do: :ok = :erpc.call(context.second.mc, Application, :put_env, [:hal_c2, key, value])
 
     Map.put(context, :tailscale_state, state)
   end
@@ -1780,7 +1848,12 @@ defmodule HalC2.Steps.Connections.Cluster do
   # A link from `hal_c2.cluster invite` on the machine.
   defp invite(machine) do
     {:ok, text} = command(machine, ["invite"])
-    [_, link] = Regex.run(~r/cluster join (\S+)/, text)
+    printed_link(text)
+  end
+
+  # The link in the command an invite prints, which quotes it for a shell.
+  defp printed_link(text) do
+    [_, link] = Regex.run(~r/cluster join '?([^'\s]+)/, text)
     link
   end
 
@@ -1865,9 +1938,8 @@ defmodule HalC2.Steps.Connections.Cluster do
   end
 
   defp invite_parts(link) do
-    uri = URI.parse(link)
-    query = URI.decode_query(uri.query)
-    {query["token"], query["invite"], pin(link)}
+    parts = URI.decode_query(URI.parse(link).fragment)
+    {parts["token"], parts["invite"], parts["fingerprint"]}
   end
 
   defp machine_identity(machine) do

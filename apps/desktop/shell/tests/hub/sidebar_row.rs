@@ -551,8 +551,8 @@ fn sidebar_icons_use_accent_unless_project_sets_its_own_tint() {
     );
 }
 
-/// Sidebar section headers use sentence-case `Theme.type.caption`, sidebar icons
-/// are accent-tinted, the list keeps Finder's 8px horizontal inset, and
+/// Sidebar section headers use sentence-case `Theme.type.caption`, its frame's
+/// icons are muted, the list keeps Finder's 8px horizontal inset, and
 /// the footer keeps settings and the app's pages unless the shell puts
 /// them elsewhere (`showScope: false`), leaving the `sidebar.footer` slot.
 #[test]
@@ -566,10 +566,15 @@ fn sidebar_headers_are_caption_and_footer_buttons() {
         Value::Object(o) => o,
         other => panic!("sidebar: {other:?}"),
     };
-    assert_eq!(
-        color_rgba8(&hub, sidebar, "iconColor"),
-        color_rgba8(&hub, root, "accentColor")
-    );
+    // The accent is for the rows' marks: the frame's icons are quiet.
+    for name in ["newThread", "addProject", "footerSettingsButton"] {
+        let button = named(&hub, sidebar, name).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!(
+            color_rgba8(&hub, button, "iconTint"),
+            color_rgba8(&hub, sidebar, "muted"),
+            "{name}"
+        );
+    }
 
     let list = named(&hub, sidebar, "list").expect("sidebar list");
     assert_eq!(hub.engine.read_by_name(list, "x").to_number(), 8.0);

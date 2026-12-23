@@ -23,6 +23,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Muse
   alias HalC2.Orchestration
@@ -193,7 +194,9 @@ defmodule HalC2.Muse.ThreadRuntime do
              adopt: %{dir: dir, offset: snapshot.offset, channel: snapshot.channel},
              handler: self(),
              dialect: :v2,
-             log: snapshot.state.thread_id
+             log: snapshot.state.thread_id,
+             program: "Muse Code",
+             stderr_tail: true
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # A stop Muse answered keeps its bound across the move.
@@ -424,6 +427,8 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    ProviderEnding.log("muse", state.thread_id, state.turn != nil, reason)
+
     # The MC ending Muse on the way down leaves the run for the next boot's recovery
     # (`HalC2.Orchestration.Recovery.stopping?/0`).
     state =
@@ -432,7 +437,7 @@ defmodule HalC2.Muse.ThreadRuntime do
           end_turn(
             state,
             "failed",
-            Connection.oom_failure(reason) || "Muse Code exited unexpectedly"
+            ProviderEnding.exited("Muse Code", reason) || "Muse Code exited unexpectedly"
           ),
         else: state
 

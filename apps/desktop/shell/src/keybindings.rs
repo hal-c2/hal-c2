@@ -338,6 +338,7 @@ static COMMANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
         "theme.select",
         "appearance.cycle",
         "themeEditor.toggle",
+        "shellLayout.back",
         "composer.stash",
         "composer.sendAlternate",
         "composer.sendBackground",
@@ -461,6 +462,7 @@ static DEFAULTS: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ("mod+alt+a", "theme.select", not_terminal),
         ("mod+alt+shift+a", "appearance.cycle", not_terminal),
         ("mod+alt+shift+t", "themeEditor.toggle", ""),
+        ("mod+alt+shift+b", "shellLayout.back", ""),
         ("mod+s", "composer.stash", not_terminal),
         ("mod+shift+enter", "thread.steerQueuedMessage", not_terminal),
         ("alt+arrowup", "thread.editQueuedMessage", "composerFocus"),
@@ -1359,6 +1361,7 @@ mod tests {
             ("composer.branch", "mod+shift+g"),
             ("theme.select", "mod+alt+a"),
             ("themeEditor.toggle", "mod+alt+shift+t"),
+            ("shellLayout.back", "mod+alt+shift+b"),
             ("appearance.cycle", "mod+alt+shift+a"),
         ];
         for (command, key) in expected {

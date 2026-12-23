@@ -6,63 +6,147 @@ defmodule HalC2.Terminal.History do
   Output is stored without the escape sequences that only query the terminal (cursor
   position, device attributes, colour queries and the like, and their replies).
   Replaying a stored query makes the client's terminal answer it again, and the
-  shell then echoes the answer as junk at the prompt. A sequence split across two
-  chunks is held back until it is complete.
+  shell then echoes the answer as junk at the prompt.
+
+  One scanner (`step/2`) says where a sequence starts and ends, for storing output and
+  for cutting it. `pending` is its state after everything appended so far:
+
+    * `:ground`: text, until an ESC.
+    * `{:escape, held}` and `{:csi, held}`: a sequence that has not ended, held back.
+      Its final byte ends it. A control character inside takes effect at once, as in a
+      terminal, so it is stored in front of the sequence. CAN, SUB, another ESC or a
+      character outside ASCII abandon it, and then nothing of it is stored.
+    * `{:string, kind, head}`: an OSC, DCS, SOS, PM or APC (`kind` is the byte after its
+      ESC) too short to say whether it is a query.
+    * `{:kept, kind}` and `{:dropped, kind, query}`: the rest of such a string, stored as
+      it comes or left out. ESC, CAN and SUB end any string, and BEL an OSC. The ESC is
+      the first half of the terminator `ESC \\`, or starts the next sequence: either way
+      the string is stored with a terminator of its own, so what follows cannot run into it.
+
+  Output is UTF-8, where the C1 controls are ordinary characters: they start and end
+  nothing.
   """
 
+  @esc 0x1B
+  @can 0x18
+  @sub 0x1A
+  # OSC, DCS, SOS, PM, APC.
+  @strings [?], ?P, ?X, ?^, ?_]
+
+  # How much of a string says whether it is a query (`query/2`), however it arrives.
+  @head 32
+  # A CSI or escape sequence is held up to this size, far over what any terminal takes;
+  # one that reaches it is left out.
+  @max_held 1_024
+
+  # A chunk is text that starts in `:ground`, or `{state, text}` when it starts inside a
+  # kept string.
   defstruct chunks: :queue.new(),
             bytes: 0,
             lines: 0,
-            pending: "",
+            pending: :ground,
             max_lines: 5_000,
             max_bytes: 8 * 1024 * 1024
 
   @type t :: %__MODULE__{}
 
-  # An unterminated sequence longer than this is kept as text rather than held forever.
-  @max_pending 64 * 1024
+  @doc "An empty history; `opts` set its limits."
+  def new(opts \\ []), do: struct!(__MODULE__, opts)
 
-  @doc "A history holding `text` (already sanitized, e.g. read back from disk)."
-  def new(text \\ "", opts \\ []) do
-    history = struct!(__MODULE__, opts)
-    if text == "", do: history, else: push(history, text)
+  @doc """
+  The history a new shell starts with, from the saved `text` of one that is gone: the
+  newest `max` bytes, with what that shell left on in the terminal switched off again,
+  for the client's keys and mouse to reach the new one as ordinary input. A full-screen
+  program it was still showing is left out, as when such a program ends.
+  """
+  def reopen(text, max) do
+    history = new(max_bytes: max) |> append(leave_alternate_screen(text)) |> close()
+    history = append(history, resets(value(history)))
+    %{history | max_bytes: %__MODULE__{}.max_bytes}
   end
 
   @doc "Appends raw terminal output."
+  # Before the scanner had states, `pending` was the text of the unfinished sequence.
+  def append(%__MODULE__{pending: held} = history, data) when is_binary(held),
+    do: append(%{history | pending: :ground}, held <> data)
+
   def append(%__MODULE__{} = history, data) do
-    {visible, pending} = sanitize(history.pending, data)
+    {text, pending} = scan(history.pending, data, [])
 
-    {visible, pending} =
-      if byte_size(pending) > @max_pending, do: {visible <> pending, ""}, else: {visible, pending}
+    chunk =
+      case history.pending do
+        {:kept, _} = inside -> {inside, text}
+        _ -> text
+      end
 
-    push(%{history | pending: pending}, visible)
+    push(%{history | pending: pending}, chunk, text)
   end
 
   @doc "Empties the history."
   def clear(%__MODULE__{} = history),
-    do: %{history | chunks: :queue.new(), bytes: 0, lines: 0, pending: ""}
+    do: %{history | chunks: :queue.new(), bytes: 0, lines: 0, pending: :ground}
 
-  @doc "The history as one string."
-  def value(%__MODULE__{chunks: chunks}), do: IO.iodata_to_binary(:queue.to_list(chunks))
+  @doc "The history as one string, without a sequence that has not ended."
+  def value(%__MODULE__{chunks: chunks}),
+    do: chunks |> :queue.to_list() |> Enum.map(&text/1) |> IO.iodata_to_binary()
 
-  defp push(history, ""), do: history
+  @doc """
+  What a client that attaches now is sent: the newest `limit` bytes (all of it for nil),
+  from a point outside any sequence, and the start of a sequence that has not ended,
+  which the output sent after this completes, whole even over the limit. Costs what it
+  returns, and the chunk of output the limit falls in.
+  """
+  def replay(history, limit \\ nil)
 
-  defp push(history, text) do
-    %{
+  def replay(history, nil), do: value(history) <> held(history.pending)
+
+  def replay(history, limit) do
+    tail = tail(history, limit - byte_size(held(history.pending)))
+    value(tail) <> held(tail.pending)
+  end
+
+  defp tail(%{bytes: bytes} = history, max) when bytes <= max, do: history
+
+  defp tail(history, max) do
+    {chunks, bytes} = newest(history.chunks, max, :queue.new(), 0)
+    drop(%{history | chunks: chunks, bytes: bytes}, bytes - max)
+  end
+
+  # The newest chunks, up to the one that reaches `max` bytes.
+  defp newest(_chunks, max, taken, bytes) when bytes >= max, do: {taken, bytes}
+
+  defp newest(chunks, max, taken, bytes) do
+    {{:value, chunk}, chunks} = :queue.out_r(chunks)
+    newest(chunks, max, :queue.in_r(chunk, taken), bytes + byte_size(text(chunk)))
+  end
+
+  defp text({_state, text}), do: text
+  defp text(text), do: text
+
+  # --- limits ---------------------------------------------------------------------
+
+  defp push(history, _chunk, ""), do: history
+
+  defp push(history, chunk, text) do
+    history = %{
       history
-      | chunks: :queue.in(text, history.chunks),
+      | chunks: :queue.in(chunk, history.chunks),
         bytes: history.bytes + byte_size(text),
         lines: history.lines + count_newlines(text)
     }
-    |> trim_lines()
-    |> trim_bytes()
+
+    history = trim_lines(history)
+
+    if history.bytes > history.max_bytes,
+      do: drop(history, history.bytes - history.max_bytes),
+      else: history
   end
 
   # A trailing partial line counts as a line.
   defp excess_lines(history) do
     partial =
       case :queue.peek_r(history.chunks) do
-        {:value, last} -> if :binary.last(last) == ?\n, do: 0, else: 1
+        {:value, last} -> if :binary.last(text(last)) == ?\n, do: 0, else: 1
         :empty -> 0
       end
 
@@ -71,28 +155,13 @@ defmodule HalC2.Terminal.History do
 
   defp trim_lines(history) do
     case excess_lines(history) do
-      drop when drop > 0 ->
-        {{:value, first}, rest} = :queue.out(history.chunks)
-        in_first = count_newlines(first)
+      excess when excess > 0 ->
+        {:value, first} = :queue.peek(history.chunks)
+        first = text(first)
 
-        # Dropped whole only if that ends on a line break, so no line is left torn.
-        if in_first < drop or (in_first == drop and :binary.last(first) == ?\n) do
-          trim_lines(%{
-            history
-            | chunks: rest,
-              bytes: history.bytes - byte_size(first),
-              lines: history.lines - in_first
-          })
-        else
-          offset = nth_newline_end(first, drop)
-          kept = binary_part(first, offset, byte_size(first) - offset)
-
-          %{
-            history
-            | chunks: :queue.in_r(kept, rest),
-              bytes: history.bytes - offset,
-              lines: history.lines - drop
-          }
+        case nth_newline_end(first, excess, 0) do
+          nil -> history |> drop(byte_size(first)) |> trim_lines()
+          cut -> drop(history, cut)
         end
 
       _ ->
@@ -100,32 +169,59 @@ defmodule HalC2.Terminal.History do
     end
   end
 
-  defp trim_bytes(%{bytes: bytes, max_bytes: max} = history) when bytes <= max, do: history
+  # Drops at least the oldest `cut` bytes, up to where a character starts outside any
+  # sequence. Reads no more than it drops, and the sequence the cut falls in.
+  defp drop(history, cut) do
+    case :queue.out(history.chunks) do
+      {:empty, _} ->
+        %{history | pending: without_opener(history.pending)}
 
-  defp trim_bytes(history) do
-    {{:value, first}, rest} = :queue.out(history.chunks)
-    excess = history.bytes - history.max_bytes
+      {{:value, chunk}, rest} ->
+        text = text(chunk)
+        size = byte_size(text)
+        at = if cut > size, do: nil, else: boundary(state(chunk), text, 0, cut)
 
-    if byte_size(first) <= excess do
-      trim_bytes(%{
-        history
-        | chunks: rest,
-          bytes: history.bytes - byte_size(first),
-          lines: history.lines - count_newlines(first)
-      })
-    else
-      # Cut at a character boundary: skip UTF-8 continuation bytes after the cut.
-      offset = char_boundary(first, excess)
-      cut = binary_part(first, 0, offset)
-      kept = binary_part(first, offset, byte_size(first) - offset)
+        cond do
+          at == 0 ->
+            history
 
-      %{
-        history
-        | chunks: :queue.in_r(kept, rest),
-          bytes: history.bytes - offset,
-          lines: history.lines - count_newlines(cut)
-      }
+          at == nil or at == size ->
+            %{history | chunks: rest} |> dropped(text) |> drop(max(cut - size, 0))
+
+          true ->
+            kept = binary_part(text, at, size - at)
+            dropped(%{history | chunks: :queue.in_r(kept, rest)}, binary_part(text, 0, at))
+        end
     end
+  end
+
+  defp dropped(history, text),
+    do: %{
+      history
+      | bytes: history.bytes - byte_size(text),
+        lines: history.lines - count_newlines(text)
+    }
+
+  defp state({state, _text}), do: state
+  defp state(_text), do: :ground
+
+  # The first place from `cut` on where a character starts outside any sequence, or nil
+  # when `text` ends inside one. `at` is how far `state` has read.
+  defp boundary(:ground, text, at, cut) do
+    escape =
+      if at < cut, do: :binary.match(text, <<@esc>>, scope: {at, cut - at}), else: :nomatch
+
+    case escape do
+      :nomatch -> char_boundary(text, max(at, cut))
+      {pos, 1} -> boundary({:escape, <<@esc>>}, text, pos + 1, cut)
+    end
+  end
+
+  defp boundary(_state, text, at, _cut) when at == byte_size(text), do: nil
+
+  defp boundary(state, text, at, cut) do
+    {_out, state, rest} = step(state, binary_part(text, at, byte_size(text) - at))
+    boundary(state, text, byte_size(text) - byte_size(rest), cut)
   end
 
   defp char_boundary(binary, offset) when offset >= byte_size(binary), do: byte_size(binary)
@@ -137,113 +233,290 @@ defmodule HalC2.Terminal.History do
     end
   end
 
+  # A kept string whose start was dropped: the rest of it is no text, and no longer a
+  # whole command either.
+  defp without_opener({:kept, ?]}), do: {:dropped, ?], "9999;"}
+  defp without_opener({:kept, _kind}), do: {:dropped, ?X, ""}
+  defp without_opener(pending), do: pending
+
   defp count_newlines(text), do: length(:binary.matches(text, "\n"))
 
-  defp nth_newline_end(text, n) do
-    {pos, 1} = :binary.matches(text, "\n") |> Enum.at(n - 1)
-    pos + 1
-  end
+  defp nth_newline_end(_text, 0, from), do: from
 
-  @doc """
-  Splits `pending <> data` into the text to keep and an incomplete trailing escape
-  sequence to hold for the next chunk, dropping terminal queries and replies.
-  """
-  def sanitize(pending, data), do: scan(pending <> data, [])
-
-  defp scan(<<>>, acc), do: {IO.iodata_to_binary(acc), ""}
-
-  defp scan(<<0x1B, ?[, rest::binary>> = all, acc) do
-    case final_byte(rest, 0) do
-      nil ->
-        {IO.iodata_to_binary(acc), all}
-
-      n ->
-        <<body::binary-size(^n), final, tail::binary>> = rest
-        seq = binary_part(all, 0, n + 3)
-        scan(tail, if(strip_csi?(body, final), do: acc, else: [acc, seq]))
+  defp nth_newline_end(text, n, from) do
+    case :binary.match(text, "\n", scope: {from, byte_size(text) - from}) do
+      {pos, 1} -> nth_newline_end(text, n - 1, pos + 1)
+      :nomatch -> nil
     end
   end
 
-  # OSC, DCS, PM and APC run to a string terminator (BEL or ESC \).
-  defp scan(<<0x1B, kind, rest::binary>> = all, acc) when kind in [?], ?P, ?^, ?_] do
-    case terminator(rest, 0) do
-      nil ->
-        {IO.iodata_to_binary(acc), all}
+  # --- scanner --------------------------------------------------------------------
 
-      {content_len, total} ->
-        content = binary_part(rest, 0, content_len)
-        seq = binary_part(all, 0, total + 2)
-        tail = binary_part(rest, total, byte_size(rest) - total)
+  defp scan(state, "", acc), do: {IO.iodata_to_binary(acc), state}
 
-        strip =
-          (kind == ?] and Regex.match?(~r/^(10|11|12);(\?|rgb:)/, content)) or
-            (kind == ?P and Regex.match?(~r/^[01]?[$+][qr]/, content))
-
-        scan(tail, if(strip, do: acc, else: [acc, seq]))
-    end
+  defp scan(state, input, acc) do
+    {out, state, rest} = step(state, input)
+    scan(state, rest, [acc | out])
   end
 
-  defp scan(<<0x1B>> = all, acc), do: {IO.iodata_to_binary(acc), all}
-
-  # Other escape sequences: intermediates (0x20-0x2F) then a final byte.
-  defp scan(<<0x1B, rest::binary>> = all, acc) do
-    case escape_end(rest, 0) do
-      nil -> {IO.iodata_to_binary(acc), all}
-      n -> scan(binary_part(rest, n, byte_size(rest) - n), [acc, binary_part(all, 0, n + 1)])
-    end
-  end
-
-  defp scan(input, acc) do
-    case :binary.match(input, <<0x1B>>) do
+  # One move of the scanner over non-empty input: what to store of what it read, the
+  # state it is in then, and the input it has not read.
+  defp step(:ground, input) do
+    case :binary.match(input, <<@esc>>) do
       :nomatch ->
-        {IO.iodata_to_binary([acc, input]), ""}
+        {input, :ground, ""}
 
       {pos, 1} ->
-        <<text::binary-size(^pos), rest::binary>> = input
-        scan(rest, [acc, text])
+        <<text::binary-size(^pos), @esc, rest::binary>> = input
+        {text, {:escape, <<@esc>>}, rest}
     end
   end
 
-  defp final_byte(bin, i) when i >= byte_size(bin), do: nil
+  defp step({:escape, <<@esc>>}, <<?[, rest::binary>>), do: {"", {:csi, <<@esc, ?[>>}, rest}
 
-  defp final_byte(bin, i) do
-    if :binary.at(bin, i) in 0x40..0x7E, do: i, else: final_byte(bin, i + 1)
-  end
+  defp step({:escape, <<@esc>>}, <<kind, rest::binary>>) when kind in @strings,
+    do: {"", {:string, kind, ""}, rest}
 
-  # Returns {content length, length including the terminator}.
-  defp terminator(bin, i) when i >= byte_size(bin), do: nil
+  # DECID, a query, and the second half of a terminator (see `:kept`).
+  defp step({:escape, <<@esc>>}, <<final, rest::binary>>) when final in [?Z, ?\\],
+    do: {"", :ground, rest}
 
-  defp terminator(bin, i) do
-    case bin do
-      <<_::binary-size(^i), 0x07, _::binary>> -> {i, i + 1}
-      <<_::binary-size(^i), 0x1B, ?\\, _::binary>> -> {i, i + 2}
-      <<_::binary-size(^i), 0x1B>> -> nil
-      _ -> terminator(bin, i + 1)
+  defp step({:escape, held}, input) do
+    {held, rest} = hold(held, input, 0x20..0x2F)
+
+    case rest do
+      <<final, rest::binary>> when final in 0x30..0x7E -> finish(held, final, false, rest)
+      _ -> interrupt({:escape, held}, rest)
     end
   end
 
-  # Length of the sequence after ESC, or nil while incomplete. A byte that cannot
-  # end the sequence leaves ESC on its own.
-  defp escape_end(bin, i) when i >= byte_size(bin), do: nil
+  defp step({:csi, held}, input) do
+    {held, rest} = hold(held, input, 0x20..0x3F)
 
-  defp escape_end(bin, i) do
-    case :binary.at(bin, i) do
-      b when b in 0x20..0x2F -> escape_end(bin, i + 1)
-      b when b in 0x30..0x7E -> i + 1
-      _ -> 0
+    case rest do
+      <<final, rest::binary>> when final in 0x40..0x7E ->
+        <<@esc, ?[, body::binary>> = held
+        finish(held, final, csi_query?(body, final), rest)
+
+      _ ->
+        interrupt({:csi, held}, rest)
     end
   end
 
-  defp strip_csi?(_body, ?n), do: true
-  defp strip_csi?(body, ?R), do: Regex.match?(~r/^[0-9;?]*$/, body)
-  defp strip_csi?(body, ?c), do: Regex.match?(~r/^[>0-9;?]*$/, body)
+  defp step({:string, kind, head}, input) do
+    {payload, ender, rest} = payload(kind, input)
+    head = head <> payload
+
+    cond do
+      ender == nil and byte_size(head) < @head -> {"", {:string, kind, head}, rest}
+      query = query(kind, head) -> string({:dropped, kind, query}, "", ender, rest)
+      true -> string({:kept, kind}, [@esc, kind, head], ender, rest)
+    end
+  end
+
+  defp step({:kept, kind} = state, input) do
+    {payload, ender, rest} = payload(kind, input)
+    string(state, payload, ender, rest)
+  end
+
+  defp step({:dropped, kind, _query} = state, input) do
+    {_payload, ender, rest} = payload(kind, input)
+    string(state, "", ender, rest)
+  end
+
+  # After a string's `payload`, of which `out` is stored, and what ended it.
+  defp string(state, out, nil, rest), do: {out, state, rest}
+
+  defp string({:kept, _}, out, @esc, rest),
+    do: {[out, @esc, ?\\], {:escape, <<@esc>>}, rest}
+
+  defp string({:kept, _}, out, ender, rest), do: {[out, ender], :ground, rest}
+  defp string(_dropped, out, @esc, rest), do: {out, {:escape, <<@esc>>}, rest}
+  defp string(_dropped, out, _ender, rest), do: {out, :ground, rest}
+
+  # Moves the bytes of `range` at the start of the input to what is held.
+  defp hold(held, input, range) do
+    n = leading(input, range, 0)
+    <<more::binary-size(^n), rest::binary>> = input
+    held = held <> more
+    {binary_part(held, 0, min(byte_size(held), @max_held)), rest}
+  end
+
+  defp leading(<<byte, rest::binary>>, first..last//1 = range, n) when byte in first..last//1,
+    do: leading(rest, range, n + 1)
+
+  defp leading(_input, _range, n), do: n
+
+  defp finish(held, final, query?, rest) do
+    if query? or byte_size(held) == @max_held,
+      do: {"", :ground, rest},
+      else: {[held, final], :ground, rest}
+  end
+
+  # What comes inside an escape or CSI sequence and is no part of it.
+  defp interrupt(state, ""), do: {"", state, ""}
+  defp interrupt(_state, <<@esc, rest::binary>>), do: {"", {:escape, <<@esc>>}, rest}
+  defp interrupt(_state, <<c, rest::binary>>) when c in [@can, @sub], do: {"", :ground, rest}
+  defp interrupt(state, <<c, rest::binary>>) when c < 0x20, do: {<<c>>, state, rest}
+  defp interrupt(state, <<0x7F, rest::binary>>), do: {"", state, rest}
+  defp interrupt(_state, input), do: {"", :ground, input}
+
+  # The string's payload up to what ends it, that byte (nil for none), and the rest.
+  defp payload(kind, input) do
+    enders = if kind == ?], do: ["\e", <<@can>>, <<@sub>>, "\a"], else: ["\e", <<@can>>, <<@sub>>]
+
+    case :binary.match(input, enders) do
+      :nomatch ->
+        {printable(kind, input), nil, ""}
+
+      {pos, 1} ->
+        <<payload::binary-size(^pos), ender, rest::binary>> = input
+        {printable(kind, payload), ender, rest}
+    end
+  end
+
+  # Only an OSC carries text. In the others terminals disagree on what is not ASCII:
+  # libghostty takes some of its bytes for C1 controls, which end the string.
+  defp printable(?], payload), do: payload
+  defp printable(_kind, payload), do: for(<<c <- payload>>, c < 0x80, into: "", do: <<c>>)
+
+  # The start of an unfinished sequence, for output sent later to complete.
+  defp held(:ground), do: ""
+  defp held({:kept, _kind}), do: ""
+  defp held({state, held}) when state in [:escape, :csi], do: held
+
+  defp held({state, kind, head}) when state in [:string, :dropped],
+    do: <<@esc, kind, head::binary>>
+
+  defp held(held) when is_binary(held), do: held
+
+  # The start of `head` that makes the string a query, or a reply to one; nil when it
+  # is neither.
+  defp query(kind, head) do
+    with asks when asks != nil <- asks(kind),
+         [query | _] <- Regex.run(asks, binary_part(head, 0, min(byte_size(head), @head))),
+         do: query
+  end
+
+  # Colours (10-19 and 4) and the clipboard (52).
+  defp asks(?]), do: ~r/^(1\d;(\?|rgb:)|(4;\d+|52;\w*);\?)/
+  # DECRQSS and XTGETTCAP.
+  defp asks(?P), do: ~r/^[01]?[$+][qr]/
+  defp asks(_kind), do: nil
+
+  # DSR and CPR; `>n` (switches a key modifier option off) stays.
+  defp csi_query?(body, ?n), do: not String.starts_with?(body, ">")
+  defp csi_query?(body, ?R), do: body =~ ~r/^[0-9;?]*$/
+  # Primary, secondary and tertiary device attributes.
+  defp csi_query?(body, ?c), do: body =~ ~r/^[>=0-9;?]*$/
   # DECRQM queries ($p) and DECRPM replies ($y); DECSTR (!p) and DECSCL ("p) stay.
-  defp strip_csi?(body, final) when final in [?p, ?y], do: Regex.match?(~r/^[0-9;?]*\$$/, body)
+  defp csi_query?(body, final) when final in [?p, ?y], do: body =~ ~r/^[0-9;?]*\$$/
   # XTVERSION (>q); DECSCUSR (space q) stays.
-  defp strip_csi?(body, ?q), do: Regex.match?(~r/^>[0-9;]*$/, body)
+  defp csi_query?(body, ?q), do: body =~ ~r/^>[0-9;]*$/
   # Kitty keyboard queries (?u); restore-cursor (bare u) stays.
-  defp strip_csi?(body, ?u), do: String.starts_with?(body, "?")
-  defp strip_csi?(_body, _final), do: false
+  defp csi_query?(body, ?u), do: String.starts_with?(body, "?")
+  # The window's state, position and size, and its title; what changes them stays.
+  defp csi_query?(body, ?t), do: body =~ ~r/^(1[13-689]|2[01])(;|$)/
+  defp csi_query?(_body, _final), do: false
+
+  # --- what a shell that is gone left on -------------------------------------------
+
+  # What never ended would take in what comes after it.
+  defp close(%{pending: {:kept, _}} = history), do: append(history, "\e\\")
+  defp close(history), do: %{history | pending: :ground}
+
+  # Up to where the program still on the alternate screen switched to it: the shell's
+  # own screen, its cursor where it was.
+  defp leave_alternate_screen(text) do
+    entered =
+      ~r/\ec|\e\[\?([0-9;]*)([hl])/
+      |> Regex.scan(text, return: :index)
+      |> Enum.reduce(nil, fn
+        [_ris], _entered ->
+          nil
+
+        [{at, _}, params, {final, 1}], entered ->
+          cond do
+            not alternate_screen?(part(text, params)) -> entered
+            :binary.at(text, final) == ?l -> nil
+            true -> entered || at
+          end
+      end)
+
+    if entered, do: binary_part(text, 0, entered), else: text
+  end
+
+  defp part(text, {at, size}), do: binary_part(text, at, size)
+
+  defp alternate_screen?(params),
+    do: params |> String.split(";") |> Enum.any?(&(&1 in ~w(47 1047 1049)))
+
+  # What switches off each thing `text` switched on and left on, and nothing else.
+  defp resets(text) do
+    {pushed, on} =
+      ~r/\e\[([<=>?]?)([0-9;:]*)( ?[hlmnqru])|\e([=>c]|\([0-~])|\e\]8;[^;\a\e]*;([^\a\e]?)|[\x0E\x0F]/
+      |> Regex.scan(text)
+      |> Enum.reduce(%{pushed: 0}, &left_on/2)
+      |> Map.pop(:pushed)
+
+    pop = if pushed > 0, do: "\e[<#{pushed}u", else: ""
+    pop <> Enum.join(Map.values(on))
+  end
+
+  # Application cursor keys, reverse video and wrap, the mouse and focus, application
+  # keypad, margins, bracketed paste, synchronized output, colour and size reports.
+  @modes ~w(1 5 9 45 66 69 1000 1001 1002 1003 1004 1005 1006 1015 1016 2004 2026 2031 2048)
+  # Wrapping and the cursor are on unless switched off.
+  @default_modes ~w(7 25)
+
+  defp left_on([_, "?", params, final], on) when final in ["h", "l"] do
+    params
+    |> String.split(";")
+    |> Enum.reduce(on, fn
+      mode, on when mode in @modes -> mark(on, mode, final == "h", "\e[?#{mode}l")
+      mode, on when mode in @default_modes -> mark(on, mode, final == "l", "\e[?#{mode}h")
+      _mode, on -> on
+    end)
+  end
+
+  # Insert mode.
+  defp left_on([_, "", "4", final], on) when final in ["h", "l"],
+    do: mark(on, :insert, final == "h", "\e[4l")
+
+  # Colours and styles, the cursor's shape, and the lines that scroll.
+  defp left_on([_, "", params, "m"], on), do: mark(on, :style, params not in ["", "0"], "\e[0m")
+  defp left_on([_, "", n, " q"], on), do: mark(on, :shape, n not in ["", "0"], "\e[0 q")
+  defp left_on([_, "", params, "r"], on), do: mark(on, :region, params != "", "\e7\e[r\e8")
+
+  # modifyOtherKeys, and Kitty's keyboard flags: pushed, popped or set.
+  defp left_on([_, ">", params, "m"], on),
+    do: mark(on, :modifiers, params not in ["", "4", "4;", "4;0"], "\e[>4m")
+
+  defp left_on([_, ">", _params, "n"], on), do: Map.delete(on, :modifiers)
+  defp left_on([_, ">", _flags, "u"], on), do: %{on | pushed: on.pushed + 1}
+
+  defp left_on([_, "<", count, "u"], on) do
+    count = if count =~ ~r/^\d+$/, do: String.to_integer(count), else: 1
+    %{on | pushed: max(on.pushed - max(count, 1), 0)}
+  end
+
+  defp left_on([_, "=", flags, "u"], on),
+    do: mark(on, :flags, not String.match?(flags, ~r/^0*(;|$)/), "\e[=0u")
+
+  # RIS; the application keypad; line-drawing characters.
+  defp left_on([_, "", "", "", "c"], _on), do: %{pushed: 0}
+  defp left_on([_, "", "", "", "(" <> set], on), do: mark(on, :charset, set != "B", "\e(B")
+  defp left_on([_, "", "", "", key], on), do: mark(on, :keypad, key == "=", "\e>")
+  # A link.
+  defp left_on([_, "", "", "", "", url], on), do: mark(on, :link, url != "", "\e]8;;\e\\")
+  defp left_on(["\x0E"], on), do: Map.put(on, :shift, "\x0F")
+  defp left_on(["\x0F"], on), do: Map.delete(on, :shift)
+  defp left_on(_sequence, on), do: on
+
+  defp mark(on, what, true, reset), do: Map.put(on, what, reset)
+  defp mark(on, what, false, _reset), do: Map.delete(on, what)
+
+  # --- characters -----------------------------------------------------------------
 
   @doc """
   Splits PTY bytes into complete UTF-8 text and an incomplete trailing character

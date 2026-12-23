@@ -252,6 +252,21 @@ export function standingBase(pick: ThreadPick): number | null {
 }
 
 /**
+ * A pick the MC said the thread runs at `revision`, which its row may not show yet:
+ * it stands from there, held past the older row by a change that names that revision.
+ */
+export function standAt(pick: ThreadPick, revision: number): ThreadPick {
+  return {
+    ...pick,
+    base: revision,
+    own: [
+      ...pick.own.filter((change) => ownChangeAhead(change, revision)),
+      { sentAt: revision, outcome: revision },
+    ],
+  };
+}
+
+/**
  * What becomes of a pick once the thread changes. Its base moves only across
  * revisions this client's own replies account for, so it stands past them; any
  * other change drops it, its own send being taken included. While an own change is
@@ -271,7 +286,9 @@ export function nextPick(
   if (revision === undefined || base === null) {
     return pickMatchesThread(options, pick.selection, thread.modelSelection) ? null : pick;
   }
-  if (revision < base) return null;
+  // Behind what the MC answered (`standAt`): the row is still to come. Any other row
+  // before the base is not one the pick was made on.
+  if (revision < base) return pick.own.some((change) => change.outcome === base) ? pick : null;
   if (revision === base) return pick;
   const named = new Set(
     pick.own.flatMap((change) => (typeof change.outcome === "number" ? [change.outcome] : [])),

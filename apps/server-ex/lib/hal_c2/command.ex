@@ -31,7 +31,8 @@ defmodule HalC2.Command do
   A program stopped for its time or its output is sent SIGTERM, then SIGKILL within
   half a second, and has exited by the time this returns, so a caller can retry or
   free what it held straight away. So have the children it started, unless one left
-  its process group.
+  its process group. One whose caller dies is stopped the same way, but nothing waits
+  for it. An MC that stops or dies leaves the program running.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, result} | {:error, {reason, String.t()}}
@@ -128,8 +129,10 @@ defmodule HalC2.Command do
 
   # Reads in one task and writes the input in another, so this one is free to stop the
   # program at the deadline. A program that closed its streams still has until the
-  # deadline to exit.
+  # deadline to exit. The end of the caller waits for the program to have its guard.
   defp own(argv, exile, mark, input, deadline, max, mode) do
+    Process.flag(:trap_exit, true)
+
     case Exile.Process.start_link(argv, exile) do
       {:ok, process} -> run_owned(process, mark, input, deadline, max, mode)
       {:error, reason} -> {:error, inspect(reason)}
@@ -140,6 +143,15 @@ defmodule HalC2.Command do
 
   defp run_owned(process, mark, input, deadline, max, mode) do
     group = HalC2.Subprocess.program_group(os_pid(process), mark)
+    guard = HalC2.Pump.spawn(__MODULE__, {:guard, self(), group})
+    Process.flag(:trap_exit, false)
+
+    receive do
+      {:EXIT, _, reason} when reason != :normal -> Process.exit(self(), reason)
+    after
+      0 -> :ok
+    end
+
     reader = Task.async(fn -> read(process, max, mode) end)
     writer = if input, do: Task.async(fn -> write(process, input) end)
     left = fn -> max(0, deadline - System.monotonic_time(:millisecond)) end
@@ -166,7 +178,23 @@ defmodule HalC2.Command do
     # A program's own child can hold its streams open after it exits.
     Task.shutdown(reader, :brutal_kill)
     if writer, do: Task.shutdown(writer, :brutal_kill)
+    send(guard, :command_ended)
     outcome
+  end
+
+  # The guard of a run, in a process of its own (`HalC2.Pump`): Exile ends the program
+  # whose owner is killed, but not the children it started.
+  @doc false
+  def step({:guard, owner, _group} = state, :start) do
+    Process.monitor(owner)
+    {:receive, %{:command_ended => true, :DOWN => true}, :infinity, state}
+  end
+
+  def step({:guard, _owner, _group}, {:message, :command_ended}), do: {:done, :ok}
+
+  def step({:guard, _owner, group}, {:message, _down}) do
+    HalC2.Subprocess.end_group(HalC2.Subprocess.confirm_group(group))
+    {:done, :ok}
   end
 
   defp os_pid(process) do

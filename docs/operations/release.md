@@ -58,7 +58,7 @@ The TUI and the phone app have no install yet ([#1631](https://github.com/hal-c2
 [#1632](https://github.com/hal-c2/hal-c2/issues/1632)).
 
 The installed MC's cluster is managed through
-`~/.local/share/hal-c2/elixir/release/bin/hal-c2-service cluster` (`invite`, `join LINK`,
+`~/.local/share/hal-c2/elixir/release/bin/hal-c2-service cluster` (`invite`, `join 'LINK'`,
 `remove MEMBER`), as `mise run mc:cluster` does for the dev MC.
 
 Once the service runs, `mise run mc:reload --release` builds this checkout and moves the service to

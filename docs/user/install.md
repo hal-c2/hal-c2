@@ -101,8 +101,9 @@ Agents' temporary files go in `tmp` inside the MC's cache directory, not your
 machine's `/tmp`. Each thread has its own folder, removed once the thread is
 deleted or has been idle for a week. To keep them on another disk or change how
 long they stay, use Settings › Storage. The folder there is per machine; setting
-`HAL_C2_TMPDIR` in the MC's environment gives the default when it is blank. An agent
-that writes to a literal `/tmp` path still reaches the machine's `/tmp`.
+`HAL_C2_TMPDIR` in the environment of an MC you start yourself gives the default
+when it is blank. An agent that writes to a literal `/tmp` path still reaches the
+machine's `/tmp`.
 
 ### Coming from T3 Code
 
@@ -186,8 +187,9 @@ When a provider CLI is behind its latest release, its provider card shows the
 available version. **Update now** appears only when HAL-C2 can tell which
 installer owns the CLI (its own update command, Homebrew, or a global npm, pnpm,
 bun, or Vite+ install) and runs that installer. Otherwise update the CLI the same
-way you installed it. Homebrew installs compare against the version Homebrew
-offers, which can trail the npm release by a few hours.
+way you installed it: a CLI from Nix through Nix, and one from MacPorts with the
+`sudo port upgrade` command HAL-C2 shows. Homebrew installs compare against the
+version Homebrew offers, which can trail the npm release by a few hours.
 
 Add another provider instance for a separate account or configuration. Each
 instance can have its own environment variables, such as API keys or a custom

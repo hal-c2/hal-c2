@@ -1717,6 +1717,10 @@ defmodule HalC2.OrchestrationTest do
     test "a rename while a title is generating keeps the user's title", %{tmp_dir: dir} do
       thread_id = launch("list the files")
       _ = await_run(thread_id, "completed")
+      # Put back, not deleted: config/test.exs names a missing CLI, and without it every
+      # later title in this run is written by the machine's real `codex`.
+      previous = Application.fetch_env!(:hal_c2, :text_codex_command)
+      on_exit(fn -> Application.put_env(:hal_c2, :text_codex_command, previous) end)
       Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Generated"))
       hold_titles()
 
@@ -3993,6 +3997,69 @@ defmodule HalC2.OrchestrationTest do
       %{log: log}
     end
 
+    # A signal to a command's process (`Diagnostics.signal/1`) that Codex then reports as its
+    # exit. Only the runtime whose command it is keeps the stop, and only for its end.
+    for {what, stops, runs} <- [
+          {"the user stopped does not wake Codex", [{"cmd-bg", :sent}], 1},
+          {"the user's stop did not reach wakes Codex", [{"cmd-bg", :sent}, {"cmd-bg", :failed}],
+           2},
+          {"that ended as the user stopped another wakes Codex", [{"cmd-other", :sent}], 2}
+        ] do
+      test "a background command #{what}" do
+        thread_id = launch("start the dev server in the background")
+        _ = await_run(thread_id, "completed")
+
+        for {command, stop} <- unquote(stops),
+            do: :ok = HalC2.Codex.ThreadRuntime.command_stop(command, stop)
+
+        assert end_background_command(thread_id) == unquote(runs)
+      end
+    end
+
+    # The signal may have reached one process of a command that went on.
+    test "a background command that ends long after the user's signal wakes Codex" do
+      thread_id = launch("start the dev server in the background")
+      _ = await_run(thread_id, "completed")
+      :ok = HalC2.Codex.ThreadRuntime.command_stop("cmd-bg", :sent)
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      :sys.replace_state(pid, &update_in(&1.stopped_commands["cmd-bg"], fn at -> at - 60_000 end))
+      assert end_background_command(thread_id) == 2
+    end
+
+    # A live upgrade brings a runtime that has no stops yet.
+    test "a runtime from before stops were kept takes one" do
+      thread_id = launch("start the dev server in the background")
+      _ = await_run(thread_id, "completed")
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      :sys.replace_state(pid, &Map.delete(&1, :stopped_commands))
+      :ok = HalC2.Codex.ThreadRuntime.command_stop("cmd-bg", :sent)
+      assert end_background_command(thread_id) == 1
+    end
+
+    # Codex reports the background command ended by SIGINT: how many runs the thread has
+    # once that is dealt with.
+    defp end_background_command(thread_id) do
+      start_supervised!(HalC2.Orchestration.Wake)
+
+      codex_says(thread_id, "item/completed", %{
+        "threadId" => "native-thread-1",
+        "turnId" => "native-turn-1",
+        "item" => %{
+          "type" => "commandExecution",
+          "id" => "cmd-bg",
+          "command" => "npm run dev",
+          "status" => "failed",
+          "aggregatedOutput" => "",
+          "exitCode" => 130
+        }
+      })
+
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      assert :sys.get_state(pid).background == %{}
+      :ok = HalC2.Orchestration.Wake.drain()
+      length(runs(HalC2.Streams.state(thread_id)))
+    end
+
     test "a command left running keeps its session until Codex reports it ended" do
       Application.put_env(:hal_c2, :idle_session_check_ms, nil)
       Application.put_env(:hal_c2, :session_idle_ms, 0)
@@ -5508,6 +5575,26 @@ defmodule HalC2.OrchestrationTest do
       assert HalC2.Attachments.path(upload)
     end
 
+    test "an answer whose second question cannot be claimed gives the first one's copies back" do
+      thread_id = launch("ask two")
+      request = await_request(thread_id)
+      upload = pending_upload()
+      before = attachment_files()
+      never = %{upload | "id" => "pending-00000000-0000-0000-0000-000000000000"}
+
+      assert {:error, "Attachment 'a.png' was not uploaded." <> _} =
+               Orchestration.dispatch(%{
+                 "type" => "runtime-request.respond",
+                 "threadId" => thread_id,
+                 "requestId" => request["id"],
+                 "answers" => %{"color" => "Red", "trim" => "Red"},
+                 "attachmentsByQuestionId" => %{"color" => [upload], "trim" => [never]}
+               })
+
+      assert attachment_files() == before
+      assert [%{"status" => "pending"}] = StreamState.list(current(thread_id), "runtime-request")
+    end
+
     test "dismissing a question tells Claude no and cancels the request" do
       thread_id = launch("ask me", "claudeAgent")
       request = await_request(thread_id)
@@ -5974,6 +6061,162 @@ defmodule HalC2.OrchestrationTest do
       assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
       assert ["completed", "rolled_back"] = Enum.map(runs(current(thread_id)), & &1["status"])
       assert File.exists?("b.txt")
+    end
+
+    # More untracked repositories with no commit than a capture looks through: git
+    # cannot stage the folder, for root too.
+    defp unsaveable(work) do
+      for i <- 1..65 do
+        nested = Path.join(work, "nested-#{i}")
+        for dir <- ~w(objects refs), do: File.mkdir_p!(Path.join([nested, ".git", dir]))
+        File.write!(Path.join(nested, ".git/HEAD"), "ref: refs/heads/main\n")
+        File.write!(Path.join(nested, "lib.txt"), "lib\n")
+      end
+    end
+
+    # A populated submodule at `lib` in the worktree.
+    defp submodule(work) do
+      source = work <> "-lib"
+      File.mkdir_p!(source)
+      File.write!(Path.join(source, "lib.txt"), "lib\n")
+
+      for {args, cwd} <- [
+            {~w(init -q -b main), source},
+            {~w(add lib.txt), source},
+            {~w(-c user.name=t -c user.email=t@t commit -q -m init), source},
+            {~w(-c protocol.file.allow=always submodule add -q) ++ [source, "lib"], work}
+          ],
+          do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+
+      Path.join(work, "lib")
+    end
+
+    # Every file of the worktree with its contents, git's own apart.
+    defp files(work) do
+      for path <- Path.wildcard(Path.join(work, "**"), match_dot: true),
+          File.regular?(path),
+          relative = Path.relative_to(path, work),
+          not String.starts_with?(relative, ".git/"),
+          into: %{},
+          do: {relative, File.read!(path)}
+    end
+
+    defp undo_refs(work) do
+      {refs, 0} =
+        System.cmd("git", ~w(for-each-ref refs/hal-c2/orchestration-v2/rewind-undo), cd: work)
+
+      refs
+    end
+
+    # #3181: the files were restored anyway, and the user's uncommitted work was gone.
+    test "files that cannot be saved first are not restored, and nothing else changes",
+         %{work: work} do
+      # Saved before the worktree around it is, so its snapshot is there to clear away.
+      lib = submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", "held",
+           %{
+             "s" => %{
+               "id" => "held",
+               "threadId" => thread_id,
+               "ordinal" => 3,
+               "status" => "queued",
+               "queuePosition" => 1,
+               "queueHeld" => true
+             }
+           }}
+        ])
+
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      File.write!(Path.join(work, "notes.txt"), "the user's notes\n")
+      unsaveable(work)
+      files = files(work)
+      state = current(thread_id)
+
+      assert {:error, message} = rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert current(thread_id) == state
+      assert undo_refs(work) == ""
+      assert undo_refs(lib) == ""
+      assert message =~ "The files were not restored"
+      assert message =~ "Nothing was changed."
+      assert message =~ "Rewind the conversation without restoring files instead."
+      assert message =~ "does not have a commit checked out"
+
+      # The conversation alone still rewinds, as the message says.
+      assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
+      assert ["completed", "rolled_back" | _] = Enum.map(runs(current(thread_id)), & &1["status"])
+      assert files(work) == files
+    end
+
+    # The snapshot was deleted whether or not the files came back from it.
+    test "a rewind that can put back neither keeps the user's files in git", %{work: work} do
+      submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      # The submodule's files go back after the worktree's, and cannot.
+      File.write!(Path.join(work, ".git/modules/lib/index.lock"), "")
+
+      assert {:error, message} = rollback(thread_id, 1)
+      assert message =~ "Your files may not all be back as they were."
+
+      [_, ref] =
+        Regex.run(~r/`git restore --source=(\S+) -- \.` in #{Regex.escape(work)}/, message)
+
+      File.write!(Path.join(work, "a.txt"), "lost\n")
+      {_, 0} = System.cmd("git", ["restore", "--source=#{ref}", "--", "."], cd: work)
+      assert File.read!(Path.join(work, "a.txt")) == "the user's edit\n"
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind in a folder that is no longer a repository says so", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.rm_rf!(Path.join(work, ".git"))
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: fatal: not a git repository" <> _} =
+               rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind to a checkpoint git no longer has changes nothing", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      HalC2.Checkpoint.delete_ref(
+        work,
+        HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(thread_id), 1)
+      )
+
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert undo_refs(work) == ""
+
+      # Nor when the files cannot be saved either.
+      unsaveable(work)
+      files = files(work)
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
     end
 
     test "Claude resumes the next turn at the last message of the kept turn", %{work: work} do
@@ -6933,10 +7176,7 @@ defmodule HalC2.OrchestrationTest do
   defp hold_titles do
     Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
 
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :effects_hook)
-      Application.delete_env(:hal_c2, :text_codex_command)
-    end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
   end
 
   # Holds a title effect before it runs until it is sent `:release`, or a minute passes.

@@ -3,6 +3,7 @@
 //     -input <this plugin>/test/tst_MaintenancePage.qml
 import QtQuick
 import QtTest
+import HalC2.Shell
 import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
@@ -286,6 +287,79 @@ Item {
             plugin.refusal = "acme/web has a maintenance run going already.";
             mouseClick(find("maintenanceRunNow:acme/web"));
             compare(find("maintenanceProblem").text, plugin.refusal);
+        }
+
+        // What of the page lies outside it, has its words cut, or is written over what
+        // is beside it.
+        function cut() {
+            const found = [];
+            const walk = (item, control) => {
+                if (!item.visible)
+                    return;
+                const name = item.objectName || control;
+                const left = item.mapToItem(loader.item, 0, 0).x;
+                if (item.width > 0 && (left < -0.5 || left + item.width > loader.item.width + 0.5))
+                    found.push(name + " from " + Math.round(left) + " to " + Math.round(left + item.width));
+                else if (item.truncated !== undefined && item.text.length > 0 && (item.truncated || item.contentWidth > item.width + 1))
+                    found.push(name + " has " + Math.round(item.width) + " px for \"" + item.text + "\"");
+                const inside = item.clicked !== undefined || item.activated !== undefined ? name || "a control" : control;
+                for (const child of item.children)
+                    walk(child, inside);
+            };
+            walk(loader.item, "");
+            return found;
+        }
+
+        function widths() {
+            const rows = [];
+            for (const scale of [1, 2])
+                for (const width of [360, 420, 480, 640])
+                    rows.push({
+                        tag: width + " px, text x" + scale,
+                        width: width,
+                        scale: scale
+                    });
+            return rows;
+        }
+
+        function cleanup() {
+            Theme.fontScale = 1;
+            loader.width = test.width;
+            plugin.environments = ["local"];
+        }
+
+        // hal-c2/hal-c2#3906: at the width of a phone or a side panel, at the normal and
+        // at twice the text size, nothing of the page is cut at an edge.
+        function test_nothing_is_cut_in_a_narrow_window_data() {
+            return widths();
+        }
+
+        function test_nothing_is_cut_in_a_narrow_window(data) {
+            loader.width = data.width;
+            Theme.fontScale = data.scale;
+            const runs = {
+                runs: [test.run("waiting", "waiting", {
+                        prUrl: "https://example.com/1"
+                    }), test.run("running", "running"), test.run("failed", "failed", {
+                        error: "The agent ended without a report."
+                    })]
+            };
+            for (const environments of [["local"], ["local", "a-machine-elsewhere"]]) {
+                plugin.environments = environments;
+                for (const value of [test.maintenance, Object.assign({}, test.maintenance, runs)]) {
+                    plugin.publish(value);
+                    waitForRendering(loader.item);
+                    tryVerify(() => cut().length === 0, 1000, cut().join("; "));
+                }
+            }
+        }
+
+        // With room beside it, a run's buttons stay on the line of its name.
+        function test_a_wide_page_keeps_a_runs_buttons_beside_its_name() {
+            const button = find("maintenanceDismiss:new");
+            compare(Math.round(button.mapToItem(loader.item, button.width, 0).x), loader.item.width - 16);
+            verify(button.mapToItem(loader.item, 0, button.height).y <= find("maintenanceStatus:new").mapToItem(loader.item, 0, 0).y);
+            compare(button.mapToItem(loader.item, 0, 0).y, find("maintenancePublish:new").mapToItem(loader.item, 0, 0).y);
         }
     }
 }

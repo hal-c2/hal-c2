@@ -278,7 +278,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
   defp pair_lines(output), do: Enum.flat_map(output, &String.split(&1, "\n"))
 
   step "it prints a pairing link for that server", context do
-    [link, _expires] = pair_lines(context.pair_output)
+    [link] = pair_lines(context.pair_output)
     base = "http://127.0.0.1:#{context.mc.port}/pair#token="
     assert String.starts_with?(link, base), link
     # The token is in the running server's store: it pairs a client with that server.
@@ -332,17 +332,9 @@ defmodule HalC2.Steps.Platform.StorageLayout do
   # 127.0.0.1 address the pair command would publish: reusing it must be decided
   # by that server's identity, not the checkout profile's.
   step "Tailscale already serves that server at another loopback address", context do
-    state = Path.join(Mc.tmp_dir(context.mc, "tailscale"), "state.json")
-
-    File.write!(
-      state,
-      JSON.encode!(%{
-        "self" => %{"DNSName" => "box.tail5e3a.ts.net."},
-        "serve" => %{"box.tail5e3a.ts.net:443" => "http://localhost:#{context.mc.port}"}
-      })
-    )
-
-    World.put_app_env(:tailscale_command, HalC2.Test.FakeTailscale.command(state))
+    HalC2.Test.TailnetFront.join(Mc.tmp_dir(context.mc, "tailscale"), "box.tail5e3a.ts.net", %{
+      "serve" => %{"box.tail5e3a.ts.net:443" => "http://localhost:#{context.mc.port}"}
+    })
 
     context
   end
@@ -353,7 +345,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
   end
 
   step "it prints a Tailscale pairing link for that server", context do
-    [link, _expires, _note] = pair_lines(context.pair_output)
+    [link] = pair_lines(context.pair_output)
     base = "https://box.tail5e3a.ts.net/pair#token="
     assert String.starts_with?(link, base), link
     token = String.replace_prefix(link, base, "")

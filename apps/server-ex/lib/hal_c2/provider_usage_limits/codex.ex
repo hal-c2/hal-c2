@@ -272,7 +272,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
           message =
             if(managed?,
               do: HalC2.Codex.ChatGpt.seen(instance, nil),
-              else: "Codex CLI is not authenticated. Run `codex login` and try again."
+              else: "Codex CLI is not authenticated. #{sign_in_hint(instance)} and try again."
             )
 
           Limits.remember_account(instance, %{
@@ -298,6 +298,14 @@ defmodule HalC2.ProviderUsageLimits.Codex do
       end
     end) ||
       Limits.unavailable(checked_at, "probeFailed", "Codex could not be started to read usage.")
+  end
+
+  # Signing in without the instance's own home would sign in the default one.
+  defp sign_in_hint(instance) do
+    case HalC2.Codex.Home.own_home(instance) do
+      nil -> "Run `codex login`"
+      home -> ~s(Run `codex login` with CODEX_HOME set to "#{home}")
+    end
   end
 
   # The plan in Codex's cached login can lag a downgrade: a plan its usage read

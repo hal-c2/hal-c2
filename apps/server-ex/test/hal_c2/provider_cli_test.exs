@@ -10,7 +10,8 @@ defmodule HalC2.ProviderCliTest do
     dirs = for name <- ["one", "two"], do: Path.join(dir, name)
     Env.put_system("PATH", Dispatcher.path(dirs))
     ProviderCli.forget()
-    :ok
+    # What mise answers here is not where the tests after these find grok.
+    on_exit(fn -> :persistent_term.erase({ProviderCli, :mise, "grok"}) end)
   end
 
   test "a copy replaced by a file of the same size and time is checked again", %{tmp_dir: dir} do

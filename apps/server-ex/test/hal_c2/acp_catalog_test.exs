@@ -145,7 +145,7 @@ defmodule HalC2.Acp.CatalogTest do
 
     assert_receive {:hal_c2_providers_changed, _}, 5_000
 
-    assert %{"version" => "9.9", "models" => [%{"slug" => "fake/one"}, _]} =
+    assert %{"version" => "1.18.0", "models" => [%{"slug" => "fake/one"}, _]} =
              HalC2.Acp.entry("acpRegistry_fake")
 
     assert {:ok, %{"removed" => false}} =

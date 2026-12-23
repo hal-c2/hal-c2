@@ -64,6 +64,35 @@ Feature: Clustering one person's machines
     When the first makes a cluster invite
     Then the invite carries the fingerprint of the first's certificate
 
+  # Opening a link sends the server, and any proxy before it, all of it up to the `#`,
+  # and they log it.
+  @mc
+  Scenario: A cluster invite keeps its secret out of the address a server sees
+    Given two MCs that are not clustered
+    When the first makes a cluster invite
+    Then nothing of the invite is in the part of its link a browser sends
+
+  @mc
+  Scenario: The command an invite prints can be pasted into a shell
+    Given two MCs that are not clustered
+    When the user runs the command an invite from the first prints on a computer
+    Then the service is given the whole link
+
+  # An MC from before the token moved to the fragment still hands these out.
+  @mc
+  Scenario: A cluster invite with its token in the query still joins
+    Given two MCs that are not clustered
+    When the user joins the second with an invite from the first that has its token in the query
+    Then each lists the other as a member
+
+  @mc
+  Scenario: A link that holds two different invites is refused
+    Given two MCs that are not clustered
+    When the user joins the second with an invite from the first that has another token in the query
+    Then the join is refused because the link holds two different invites
+    And neither lists the other
+    And the invite itself is not spent
+
   # Two MCs on one machine, such as an installed one and a development one, share its
   # tailnet name, and only one of them can have the default HTTPS port.
   @mc
