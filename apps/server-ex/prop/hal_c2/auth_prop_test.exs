@@ -1744,17 +1744,22 @@ defmodule HalC2.AuthOlderMemberPropTest do
   # Beside the home, whose files no save reaches.
   defp project, do: Path.join(home() <> "-work", "project")
 
-  # The peer's environment, once this case's shell has heard of it.
+  # The peer's environment, once this case's shell lists it, which is when calls to it are
+  # routed. Every case runs in one process, so a notice may be one an earlier case's shell
+  # sent: it says to look again, never that this shell knows the member.
   defp member(peer) do
     :ok = HalC2.Shell.subscribe(self())
+    listed(peer)
+  end
 
+  defp listed(peer) do
     case List.keyfind(HalC2.Shell.environments(), peer, 0) do
       {^peer, %{"environmentId" => id}} ->
         id
 
       nil ->
         receive do
-          {:hal_c2_shell, {:environment, ^peer, %{"environmentId" => id}}} -> id
+          {:hal_c2_shell, {:environment, ^peer, _descriptor}} -> listed(peer)
         after
           30_000 -> raise "the member never said who it is"
         end
