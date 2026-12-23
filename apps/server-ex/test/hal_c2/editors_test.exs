@@ -165,7 +165,10 @@ defmodule HalC2.EditorsTest do
   describe "on a Linux desktop, with only this test's programs on the PATH" do
     setup %{tmp_dir: dir} do
       before =
-        Map.new(~w(PATH HOME DISPLAY WAYLAND_DISPLAY XAUTHORITY), &{&1, System.get_env(&1)})
+        Map.new(
+          ~w(PATH HOME DISPLAY WAYLAND_DISPLAY XAUTHORITY VSCODE_IPC_HOOK_CLI),
+          &{&1, System.get_env(&1)}
+        )
 
       apps = [:editor_system_dirs, :editor_systemctl, :editor_lookup_ms]
       kept = Enum.map(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
@@ -181,6 +184,7 @@ defmodule HalC2.EditorsTest do
       System.put_env("DISPLAY", ":0")
       System.delete_env("WAYLAND_DISPLAY")
       System.delete_env("XAUTHORITY")
+      System.delete_env("VSCODE_IPC_HOOK_CLI")
       Application.put_env(:hal_c2, :os_type, {:unix, :linux})
       Application.put_env(:hal_c2, :editor_system_dirs, [])
 
@@ -321,6 +325,16 @@ defmodule HalC2.EditorsTest do
               }} = HalC2.Editors.open(%{"cwd" => dir, "editor" => "vscode"})
 
       assert message =~ "nobody is logged in"
+    end
+
+    test "an MC started in VS Code's remote terminal still opens the window that terminal is in",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/code", socket)
+      System.delete_env("DISPLAY")
+      systemd(dir, "echo HOME=/home/sam")
+      System.put_env("VSCODE_IPC_HOOK_CLI", "/run/user/1000/vscode-ipc.sock")
+
+      assert launch("vscode", dir, socket) == ["code", "--new-window", dir]
     end
 
     test "a systemd that does not answer in time leaves the launch as it was",

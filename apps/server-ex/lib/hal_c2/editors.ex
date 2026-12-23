@@ -911,18 +911,24 @@ defmodule HalC2.Editors do
   defp unquoted(value), do: value
 
   # What a launch adds to the MC's environment: the desktop session's variables the MC
-  # does not have. An error when systemd answers and nobody is logged in to a desktop.
+  # does not have. An error when systemd answers and nobody is logged in to a desktop,
+  # unless the MC was started in a terminal of VS Code's remote window: `code` there
+  # opens in the window on the user's own computer and needs no display here.
   defp desktop_env do
-    case session_display() do
-      nil ->
+    session = session_display()
+
+    cond do
+      session == nil ->
         {:ok, []}
 
-      session ->
-        if desktop?(session),
-          do:
-            {:ok,
-             for({name, value} <- session, System.get_env(name, "") == "", do: {name, value})},
-          else: :no_desktop
+      desktop?(session) ->
+        {:ok, for({name, value} <- session, System.get_env(name, "") == "", do: {name, value})}
+
+      System.get_env("VSCODE_IPC_HOOK_CLI", "") != "" ->
+        {:ok, []}
+
+      true ->
+        :no_desktop
     end
   end
 
@@ -1137,7 +1143,7 @@ defmodule HalC2.Editors do
   # failure. The close is isolated from that rescue: a program that exits before the
   # close runs still counts as started, never as failed.
   # Accepted divergences from Explorer, unverified on a real Windows host (tracked in
-  # #397): these apply to every Windows launch through `launch/2`, not just the
+  # #397): these apply to every Windows launch through `launch/3`, not just the
   # default editor — named editors and the file manager go through here too.
   # Whether `.cmd`/`.bat` shims run is unverified: `:spawn_executable` is
   # CreateProcess-backed, but Elixir's `System.cmd` docs warn batch files run
