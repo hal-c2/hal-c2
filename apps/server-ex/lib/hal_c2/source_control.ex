@@ -379,26 +379,14 @@ defmodule HalC2.SourceControl do
       "#{path} is built for another processor and cannot run on this machine. " <>
         "Remove it, or replace it with a #{label} build for this machine."
 
+  # With nobody signed in `gh` still names its hosts, as an empty object.
   defp auth("github", {:ok, out, _}) do
-    accounts =
-      case JSON.decode(out) do
-        {:ok, %{"hosts" => hosts}} -> hosts |> Map.values() |> List.flatten()
-        _ -> []
-      end
-
-    # The active signed-in account, else any signed-in one.
-    signed_in = Enum.filter(accounts, &(&1["state"] == "success"))
-
-    case Enum.find(signed_in, &(&1["active"] == true)) || List.first(signed_in) do
-      %{} = account ->
-        auth_json("authenticated", account["login"], account["host"], nil)
-
-      nil ->
-        # `gh` exits 0 and reports a host it could not ask on the account.
-        if Enum.any?(accounts, &(&1["state"] == "timeout" or Probe.unreachable?(&1["error"]))),
-          do: auth_json("unknown", nil, nil, "GitHub did not answer the sign-in check."),
-          else:
-            auth_json("unauthenticated", nil, nil, "Run `gh auth login` to sign in to GitHub.")
+    with {:ok, %{"hosts" => %{} = hosts}} <- JSON.decode(out),
+         accounts = hosts |> Map.values() |> List.flatten(),
+         true <- Enum.all?(accounts, &is_map/1) do
+      github_login(accounts)
+    else
+      _ -> auth_json("unknown", nil, nil, "GitHub CLI auth status could not be parsed.")
     end
   end
 
@@ -435,6 +423,23 @@ defmodule HalC2.SourceControl do
   end
 
   defp auth(_kind, result), do: unchecked(result)
+
+  # The active signed-in account, else any signed-in one.
+  defp github_login(accounts) do
+    signed_in = Enum.filter(accounts, &(&1["state"] == "success"))
+
+    case Enum.find(signed_in, &(&1["active"] == true)) || List.first(signed_in) do
+      %{} = account ->
+        auth_json("authenticated", account["login"], account["host"], nil)
+
+      nil ->
+        # `gh` exits 0 and reports a host it could not ask on the account.
+        if Enum.any?(accounts, &(&1["state"] == "timeout" or Probe.unreachable?(&1["error"]))),
+          do: auth_json("unknown", nil, nil, "GitHub did not answer the sign-in check."),
+          else:
+            auth_json("unauthenticated", nil, nil, "Run `gh auth login` to sign in to GitHub.")
+    end
+  end
 
   # The account `glab auth status` names, whatever it exited with: with several hosts, one
   # that fails makes it exit non-zero beside another that is signed in. glab reports on

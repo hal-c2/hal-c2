@@ -55,6 +55,27 @@ defmodule HalC2.SourceControl.ProbeFailureTest do
     assert auth("GitHub") == "unknown"
   end
 
+  test "a gh answer that cannot be read is unknown, and the other tools are still listed", %{
+    tmp_dir: dir
+  } do
+    tool(dir, "az", "*) echo 'ada@example.com' ;;")
+
+    for reply <- [
+          ~s({"hosts":["github.com"]}),
+          ~s({"hosts":{"github.com":["octocat"]}}),
+          "hosts:"
+        ] do
+      tool(dir, "gh", "*) echo '#{reply}' ;;")
+      assert {reply, auth("GitHub")} == {reply, "unknown"}
+      assert auth("Azure DevOps") == "authenticated"
+    end
+  end
+
+  test "a gh that names no host is signed out", %{tmp_dir: dir} do
+    tool(dir, "gh", ~S|*) echo '{"hosts":{}}' ;;|)
+    assert auth("GitHub") == "unauthenticated"
+  end
+
   test "a check that fails without saying signed out is unknown", %{tmp_dir: dir} do
     tool(dir, "gh", "*) echo 'unknown flag: --json' >&2; exit 1 ;;")
     tool(dir, "az", "*) echo 'ERROR: dial tcp: no such host' >&2; exit 1 ;;")
