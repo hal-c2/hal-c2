@@ -4354,6 +4354,7 @@ defmodule HalC2.Orchestration do
 
   # A stop that reached the thread: stopped, or with no turn left to stop.
   defp stop_reached?(:ok), do: true
+  defp stop_reached?({:error, @not_interruptible}), do: true
   defp stop_reached?({:error, message} = refusal) when is_binary(message), do: no_turn?(refusal)
   defp stop_reached?(_refusal), do: false
 
@@ -4974,8 +4975,17 @@ defmodule HalC2.Orchestration do
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
   # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
+  # `TurnWatch` keeps the time, for as long as the MC runs and no longer: the VM's own
+  # timer (`:timer`) outlives the MC (hal-c2#3636), and the streams can restart without it.
   defp watch_stop(thread_id, run_id, after_ms \\ stop_unanswered_ms()) do
-    {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    if HalC2.Orchestration.TurnWatch.watch_stop(thread_id, run_id, after_ms) == :stopped do
+      require Logger
+
+      Logger.warning(
+        "the stop of run #{run_id} is not watched: Force stop is not offered if it goes unanswered"
+      )
+    end
+
     :ok
   end
 
@@ -5008,7 +5018,7 @@ defmodule HalC2.Orchestration do
   end
 
   @doc false
-  # `watch_stop/2`'s deadline: marks the stop of run `run_id` unanswered if the run is
+  # `watch_stop/3`'s deadline: marks the stop of run `run_id` unanswered if the run is
   # still active.
   def stop_unanswered(thread_id, run_id) do
     item_id = "turn-item:run:#{run_id}:signal:interrupt-request"

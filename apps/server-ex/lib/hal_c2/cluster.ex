@@ -59,6 +59,8 @@ defmodule HalC2.Cluster do
   @join_timeout 15_000
   @gossip_every 30_000
   @fingerprint ~r/^[0-9a-f]{64}$/
+  # What an invite's link carries besides the address.
+  @invite_parts ~w(token invite fingerprint)
   # What a machine says of itself in its entry.
   @says ~w(fingerprint label addresses version)
   # Files of the CA-based cluster this replaced.
@@ -189,11 +191,12 @@ defmodule HalC2.Cluster do
   @doc """
   Joins the cluster of the machine an invite (`invite/1`) is from. A pairing link that
   names no fingerprint is refused whatever it grants: nothing in it says whose
-  certificate to trust. Waits up to 15 s to connect and returns `status/0`.
+  certificate to trust. The link itself goes nowhere: only its address is asked, and
+  the token stays here. Waits up to 15 s to connect and returns `status/0`.
   """
   def join(link) do
     with {:ok, entry} <- GenServer.call(__MODULE__, :entry),
-         {:ok, base, invite, token, pin} <- parse_link(link),
+         {:ok, base, invite, token, pin} <- read_invite(link),
          {:ok, challenge, private} <- Join.challenge(invite),
          {:ok, answer} <- ask_challenge(base, challenge),
          {:ok, {cert, key}} <- GenServer.call(__MODULE__, :identity),
@@ -216,10 +219,11 @@ defmodule HalC2.Cluster do
   end
 
   @doc """
-  A cluster-only one-time invite that names this MC's fingerprint in the fragment, good
-  for another machine to `join/1` with within five minutes. Its address comes from
-  `HalC2.Web.address/1`, so LAN, Tailscale and explicit `baseUrl` invites all use the
-  same authenticated, encrypted join protocol.
+  A cluster-only one-time invite, good for another machine to `join/1` with within five
+  minutes. Its token, its id and this MC's fingerprint are in the fragment, which a
+  browser never sends, so opening the link leaves them in no server's or proxy's log.
+  Its address comes from `HalC2.Web.address/1`, so LAN, Tailscale and explicit `baseUrl`
+  invites all use the same authenticated, encrypted join protocol.
   """
   def invite(input \\ %{}) do
     with {:ok, %{"address" => base, "localOnly" => local_only}} <- HalC2.Web.address(input),
@@ -229,10 +233,43 @@ defmodule HalC2.Cluster do
 
       {:ok,
        %{
-         "link" => "#{base}/?token=#{token}&invite=#{id}#fingerprint=#{fingerprint}",
+         "link" => "#{base}/#token=#{token}&invite=#{id}&fingerprint=#{fingerprint}",
          "expiresAt" => expires,
          "localOnly" => local_only
        }}
+    end
+  end
+
+  @doc """
+  The parts of an invite's link: `{:ok, base, invite, token, fingerprint}`. An MC from
+  before the token and id moved to the fragment puts those two in the query, which is
+  read as well. A link that gives one of the three two values is refused: nothing says
+  which of them the inviting machine wrote. The quotes the printed command has around
+  the link may be pasted with it.
+  """
+  def read_invite(link) do
+    uri = link |> String.trim() |> String.trim("'") |> URI.parse()
+    pairs = Enum.flat_map([uri.query, uri.fragment], &Enum.to_list(URI.query_decoder(&1 || "")))
+    params = Map.new(pairs)
+
+    with false <- Enum.any?(pairs, fn {k, v} -> k in @invite_parts and params[k] != v end),
+         %{"token" => token, "fingerprint" => pin} <- params,
+         true <- uri.scheme in ["http", "https"] and is_binary(uri.host),
+         true <- Regex.match?(@fingerprint, pin) do
+      case params["invite"] do
+        nil -> {:error, :link_lacks_access}
+        "" -> {:error, :invalid_link}
+        invite -> {:ok, "#{uri.scheme}://#{uri.authority}", invite, token, pin}
+      end
+    else
+      true ->
+        {:error, :conflicting_link}
+
+      params when is_map(params) and not is_map_key(params, "fingerprint") ->
+        {:error, :not_an_invite}
+
+      _ ->
+        {:error, :invalid_link}
     end
   end
 
@@ -245,6 +282,9 @@ defmodule HalC2.Cluster do
 
   def describe(:link_invalid), do: "The pairing link was used already or has expired."
   def describe(:invalid_link), do: "That is not a pairing link."
+
+  def describe(:conflicting_link),
+    do: "That link holds two different invites; copy it again from the other machine."
 
   def describe(:not_an_invite),
     do: "That pairing link is not a cluster invite; make a cluster invite on the other machine."
@@ -980,29 +1020,6 @@ defmodule HalC2.Cluster do
   end
 
   # --- joining -----------------------------------------------------------------
-
-  defp parse_link(link) do
-    uri = URI.parse(String.trim(link))
-    params = Map.merge(URI.decode_query(uri.fragment || ""), URI.decode_query(uri.query || ""))
-
-    with %{"token" => token, "fingerprint" => pin} <- params,
-         true <- uri.scheme in ["http", "https"] and is_binary(uri.host),
-         true <- Regex.match?(@fingerprint, pin) do
-      case params["invite"] do
-        nil ->
-          {:error, :link_lacks_access}
-
-        invite when is_binary(invite) and invite != "" ->
-          {:ok, "#{uri.scheme}://#{uri.authority}", invite, token, pin}
-
-        _ ->
-          {:error, :invalid_link}
-      end
-    else
-      params when not is_map_key(params, "fingerprint") -> {:error, :not_an_invite}
-      _ -> {:error, :invalid_link}
-    end
-  end
 
   # What a joining machine takes from the inviter's answer. An invite names the
   # inviter's fingerprint, so only the inviter is pinned, with that fingerprint, and

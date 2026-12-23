@@ -15,7 +15,7 @@ An MC listens on its own loopback address only, so no other device reaches it un
 tell it which address to listen on. Start the MC with `HAL_C2_MC_HOST` set to the host's LAN or
 tailnet address (`<private-ip>` below); `HAL_C2_MC_PORT` changes the port.
 
-Then create a pairing link. In the desktop app, open **Settings → Connections**, choose
+Then create a pairing link. In the desktop app, open **Settings › Connections**, choose
 which machine the device pairs with, give the device a label, and choose **Create pairing
 link**. From the command line, run, with the address a device can reach:
 
@@ -31,7 +31,7 @@ the link, so Settings shows no QR code for one.
 An MC listening on every interface (`HAL_C2_MC_HOST=0.0.0.0`) puts this machine's network
 address in a link made in Settings, passing over bridges for local containers and VMs.
 
-When your machines are [clustered](#cluster-your-machines), **Settings →
+When your machines are [clustered](#cluster-your-machines), **Settings ›
 Connections** asks which machine the link is for. A phone reaches the whole
 cluster through the machine it paired with, and loses it when that machine
 sleeps, so pair it with one that stays on rather than the laptop you are sitting
@@ -41,7 +41,7 @@ opens a page on that machine that hands the link to the HAL-C2 app.
 
 A phone can pair with several machines that are not clustered. Pairing a phone
 that is already paired adds the new machine beside the first, and the phone
-lists their threads together. Remove one under **Settings → Pairing**.
+lists their threads together. Remove one under **Settings › Pairing**.
 
 Pairing authorizes that device for future connections. Use a fresh one-time link
 for each new device; you do not need the original token to reconnect. Links
@@ -52,7 +52,7 @@ another link to share.
 ### Pair the desktop with a machine outside your cluster
 
 To reach a machine you cannot or would rather not cluster with, paste a pairing link
-from it under **Settings → Connections → Paired environments** in the desktop app and
+from it under **Settings › Connections › Paired environments** in the desktop app and
 choose **Pair**. That machine's projects and threads join the sidebar beside this
 machine's, on a connection of their own, so a refused or offline machine does not
 disconnect the others. Its credential goes into the system's keychain or keyring;
@@ -66,7 +66,7 @@ Machines that run HAL-C2 can join one cluster. A client connected to any of them
 shows every machine's projects and threads in one sidebar, and threads can move between
 them.
 
-On a machine already in the cluster (or the first one), open **Settings → Cluster** in
+On a machine already in the cluster (or the first one), open **Settings › Cluster** in
 the desktop app and make an invite. On the machine that joins, open the same page and
 paste the link. In the terminal client the command palette has **Invite a machine to this
 cluster** and **Join another machine's cluster…**. The link works once, for five minutes,
@@ -76,8 +76,8 @@ inviter before sending its encrypted description. Older MCs that use bearer admi
 join an MC with this protocol; update the joining machine first. From a command line:
 
 ```bash
-hal-c2-service cluster invite      # prints the link
-hal-c2-service cluster join LINK   # on the machine that joins
+hal-c2-service cluster invite        # prints the command to run on the machine that joins
+hal-c2-service cluster join 'LINK'   # on that machine; keep the quotes, the link has an & in it
 ```
 
 Machines of a cluster connect whatever HAL-C2 versions they run, but keep them on one
@@ -105,7 +105,7 @@ every other member, so treat their keys and credentials as exposed too.
 
 On each remaining machine:
 
-1. Revoke its client sessions and unused pairing links under **Settings → Connections**,
+1. Revoke its client sessions and unused pairing links under **Settings › Connections**,
    and pair your devices again.
 2. Replace the provider keys and other secrets it holds, at each provider.
 3. Give it a new cluster key: stop HAL-C2, delete `mc.pem` and `mc.key` from the
@@ -181,7 +181,7 @@ files here.
 ### Balance new threads across machines
 
 Load balancing is off by default. Once the cluster has two or more machines, turn it on
-in **Settings → Connections → Load balancing** in the desktop app, or with **Turn on load
+in **Settings › Connections › Load balancing** in the desktop app, or with **Turn on load
 balancing** in the terminal client's command palette.
 Each machine starts at **Normal**. Choose **Prefer** to favor it when it has CPU and
 memory available, **Less often** to reduce its share, or **Manual only** to exclude
@@ -200,7 +200,7 @@ Mobile keeps its manual environment selection.
 ### Tailscale HTTPS
 
 Join both devices to the same tailnet. In the desktop app, choose **Create over
-Tailscale** next to **Create pairing link** in **Settings → Connections**. From the command
+Tailscale** next to **Create pairing link** in **Settings › Connections**. From the command
 line:
 
 ```bash
@@ -225,7 +225,7 @@ If that port is already in use, choose another with
 
 ## Manage or revoke access
 
-On the host, **Settings → Connections** lets authorized administrators create
+On the host, **Settings › Connections** lets authorized administrators create
 pairing links and revoke client sessions. Revoking an unused link prevents new
 pairings; revoke a device's session to remove its existing access. From the
 command line:

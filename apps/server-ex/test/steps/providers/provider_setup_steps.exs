@@ -750,8 +750,15 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "the MC cannot refresh them", context do
     Acp.control(context, "grok", %{"initializeError" => "agent is broken"})
 
-    {_, ctx} =
-      World.call!(context, "server.refreshProviders", %{"instanceId" => "grok"})
+    # The sign-in's news may come before the reply, so frames ahead of it are kept.
+    {{:ok, _}, ctx} =
+      World.call_keeping(
+        context,
+        "server.refreshProviders",
+        %{"instanceId" => "grok"},
+        "default",
+        30_000
+      )
 
     {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["message"] != nil))
     Map.put(ctx, :refreshed, state)
@@ -762,8 +769,15 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     said = "panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n"
     Acp.control(context, "grok", %{"die" => ["initialize"], "stderr" => said, "exitCode" => 3})
 
-    {_, ctx} =
-      World.call!(context, "server.refreshProviders", %{"instanceId" => "grok"})
+    # The sign-in's news may come before the reply, so frames ahead of it are kept.
+    {{:ok, _}, ctx} =
+      World.call_keeping(
+        context,
+        "server.refreshProviders",
+        %{"instanceId" => "grok"},
+        "default",
+        30_000
+      )
 
     {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["message"] != nil))
     Map.put(ctx, :refreshed, state)

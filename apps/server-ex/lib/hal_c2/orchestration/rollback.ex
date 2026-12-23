@@ -7,7 +7,8 @@ defmodule HalC2.Orchestration.Rollback do
   conversation and thread never disagree about where the thread stands.
 
   Restoring files resets the whole checkout, so it needs a worktree only this
-  thread uses.
+  thread uses, and a snapshot of the files as they are to go back to: without one
+  nothing is restored (#3181).
   """
 
   alias HalC2.Checkpoint.Restores
@@ -73,27 +74,30 @@ defmodule HalC2.Orchestration.Rollback do
 
   defp reported(error, _plan), do: error
 
-  defp or_undo({:ok, _} = ok, _plan, _undo), do: ok
+  defp or_undo({:error, message}, plan, undo), do: {:error, message <> undo(plan, undo)}
+  defp or_undo(ok, _plan, _undo), do: ok
 
-  defp or_undo(error, plan, undo) do
-    undo(plan, undo)
-    error
-  end
-
-  # Puts the worktree back as `restore/1` found it (best effort) and drops the snapshot.
-  defp undo(_plan, nil), do: :ok
+  # Puts the worktree back as `restore/1` found it and drops the snapshot. One that
+  # cannot be put back keeps its snapshot, the only copy of the user's work, and says
+  # where it is: what to add to the rewind's error.
+  defp undo(_plan, nil), do: ""
 
   defp undo(plan, ref) do
-    with {:error, reason} <- HalC2.Checkpoint.restore(plan.cwd, ref) do
-      require Logger
+    case HalC2.Checkpoint.restore(plan.cwd, ref) do
+      :ok ->
+        HalC2.Checkpoint.delete_ref(plan.cwd, ref)
+        ""
 
-      Logger.warning(
-        "rewind of #{plan.thread_id} could not put its files back: #{inspect(reason)}"
-      )
+      {:error, reason} ->
+        require Logger
+
+        Logger.warning(
+          "rewind of #{plan.thread_id} could not put its files back from #{ref}: #{inspect(reason)}"
+        )
+
+        "\n\nYour files may not all be back as they were. They are saved in git: run " <>
+          "`git restore --source=#{ref} -- .` in #{plan.cwd} to get them back."
     end
-
-    HalC2.Checkpoint.delete_ref(plan.cwd, ref)
-    :ok
   end
 
   defp plan(state, command) do
@@ -299,37 +303,49 @@ defmodule HalC2.Orchestration.Rollback do
   end
 
   # Restores the files when asked: `{:ok, ref}` names a snapshot of the worktree as it
-  # was (nil when nothing was restored), for `undo/2`.
+  # was (nil when nothing was restored), for `undo/2`. A checkpoint that cannot be
+  # restored says so before the snapshot is taken.
   defp restore(%{restore: false}), do: {:ok, nil}
 
   defp restore(plan) do
     ref = "refs/hal-c2/orchestration-v2/rewind-undo/#{HalC2.Environment.uuid4()}"
-    # A worktree that cannot be snapshotted is still restored, just without a way back.
-    undo = if HalC2.Checkpoint.capture(plan.cwd, ref) == :ok, do: ref
 
-    case HalC2.Checkpoint.restore(plan.cwd, plan.checkpoint["ref"]) do
-      :ok ->
-        {:ok, undo}
+    with :ok <- HalC2.Checkpoint.restorable(plan.cwd, plan.checkpoint["ref"]) |> restored(),
+         :ok <- snapshot(plan, ref),
+         :ok <-
+           HalC2.Checkpoint.restore(plan.cwd, plan.checkpoint["ref"])
+           |> restored()
+           |> or_undo(plan, ref),
+         do: {:ok, ref}
+  end
 
-      error ->
-        undo(plan, undo)
+  # The user's files as they are, kept at `ref`. A capture that fails may already have
+  # kept a submodule's.
+  defp snapshot(plan, ref) do
+    with {:error, reason} <- HalC2.Checkpoint.capture(plan.cwd, ref) do
+      HalC2.Checkpoint.delete_ref(plan.cwd, ref)
 
-        case error do
-          {:error, {_status, detail}} ->
-            {:error, "Could not restore the checkpoint: #{restore_detail(detail)}"}
-
-          {:error, reason} when is_binary(reason) ->
-            {:error, "Could not restore the checkpoint: #{reason}"}
-
-          {:error, reason} ->
-            {:error, "Could not restore the checkpoint: #{inspect(reason)}"}
-        end
+      {:error,
+       "The files were not restored: your current files could not be saved first, so the " <>
+         "rewind could not have been undone. Nothing was changed. Rewind the conversation " <>
+         "without restoring files instead. To restore them too, fix this and try again: " <>
+         detail(reason)}
     end
   end
 
-  # A restore another git process blocks says so, instead of leaving the user
-  # to read git's lock complaint.
-  defp restore_detail(detail) do
+  defp restored(:ok), do: :ok
+
+  defp restored({:error, reason}),
+    do: {:error, "Could not restore the checkpoint: #{detail(reason)}"}
+
+  # Why a capture or restore failed. One another git process blocks says so, instead of
+  # leaving the user to read git's lock complaint.
+  defp detail(:ignored_workspace), do: "the repository ignores this folder."
+  defp detail({_status, detail}), do: detail(detail)
+  defp detail(reason) when is_atom(reason), do: to_string(:file.format_error(reason))
+  defp detail(reason) when not is_binary(reason), do: inspect(reason)
+
+  defp detail(detail) do
     if detail =~ "index.lock",
       do:
         "git's index lock (index.lock) is held by another git process; try again once it is free.",

@@ -21,11 +21,13 @@ history. Checkpoints are refs in the project's repository, so they need no copyi
 
 ## First continuation
 
-A migrated thread has no active provider thread. Until one of its runs completes, a run that
-starts a provider thread sends that conversation as imported history: the newest part of the
-transcript that fits in 32,000 characters
-([`HalC2.Orchestration.Handoff`](../../apps/server-ex/lib/hal_c2/orchestration/handoff.ex)).
-This budget is separate from portable provider handoffs.
+A migrated thread has no active provider thread, and its messages belong to no run, so a transcript
+of its runs lacks them. Whether a run hands them over is decided per provider conversation, not per
+thread: each one that holds none of the thread gets them once, ahead of the runs it missed, however
+many runs other providers have completed
+([`HalC2.Orchestration.Handoff`](../../apps/server-ex/lib/hal_c2/orchestration/handoff.ex)). They
+share the budget of a portable handoff and, being the oldest part of the thread, give way first: the
+newest of them that fit in what the runs leave, at most 32,000 characters.
 
 ## Client and MC cutover
 

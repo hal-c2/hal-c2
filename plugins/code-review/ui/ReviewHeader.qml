@@ -168,6 +168,14 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
 
+            // Turns while the agent reviews or the review is being published, and
+            // breathes while it waits for a free reviewer.
+            StatusIcon {
+                visible: header.status === "queued" || header.status === "running" || header.status === "publishing" || header.publishing
+                agentState: header.status === "queued" ? "queued" : "working"
+                size: Theme.icon.sm
+            }
+
             Text {
                 objectName: "codeReviewPullRequest"
                 Layout.fillWidth: true
@@ -258,7 +266,7 @@ Rectangle {
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 10
+            spacing: 0
 
             Text {
                 Layout.fillWidth: true
@@ -270,21 +278,37 @@ Rectangle {
                 font.weight: Font.DemiBold
             }
 
-            Text {
-                objectName: "codeReviewConfirmVerdict"
+            RowLayout {
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: header.preview ? qsTr("Posted as: %1").arg(header.verdictText(header.preview.verdict)) : qsTr("Reading what will be posted…")
-                color: header.muted
-                font.pixelSize: Theme.type.meta.size
+                Layout.topMargin: 10
+                spacing: Theme.space.xs
+
+                StatusIcon {
+                    visible: header.preview === null
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: header.muted
+                }
+
+                Text {
+                    objectName: "codeReviewConfirmVerdict"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: header.preview ? qsTr("Posted as: %1").arg(header.verdictText(header.preview.verdict)) : qsTr("Reading what will be posted…")
+                    color: header.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
             }
 
+            // Always there, so that something takes the spare height; it takes no room
+            // until the post has been read.
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredHeight: Math.min(posted.implicitHeight, 420)
+                Layout.topMargin: header.preview !== null ? 10 : 0
+                Layout.preferredHeight: header.preview !== null ? Math.min(posted.implicitHeight, 420) : 0
                 contentWidth: availableWidth
-                visible: header.preview !== null
 
                 ColumnLayout {
                     id: posted
@@ -305,7 +329,7 @@ Rectangle {
                     Repeater {
                         model: header.preview?.comments ?? []
 
-                        delegate: ColumnLayout {
+                        delegate: Column {
                             required property var modelData
                             required property int index
 
@@ -314,7 +338,7 @@ Rectangle {
                             spacing: 2
 
                             Text {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 textFormat: Text.PlainText
                                 text: modelData.line ? "%1:%2".arg(modelData.path).arg(modelData.line) : modelData.path
                                 color: header.muted
@@ -323,7 +347,7 @@ Rectangle {
                             }
 
                             Text {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 textFormat: Text.PlainText
                                 text: modelData.body
                                 color: header.foreground
@@ -337,6 +361,7 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: 10
 
                 Item {
                     Layout.fillWidth: true

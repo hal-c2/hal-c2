@@ -1,11 +1,11 @@
 # Keybindings
 
-Customize shortcuts in **Settings → Keybindings** on desktop. That page
+Customize shortcuts in **Settings › Keybindings** on desktop. That page
 also lists the command IDs and defaults available in your version.
 
 ## Composer controls
 
-In **Settings → General → Send shortcut**, choose whether Enter sends, requires
+In **Settings › General › Send shortcut**, choose whether Enter sends, requires
 `mod+Enter` for multiline prompts, or always requires `mod+Enter`. `Shift+Enter`
 inserts a new line. This applies to the desktop composer at desktop widths.
 
@@ -13,7 +13,7 @@ inserts a new line. This applies to the desktop composer at desktop widths.
 `mod+Enter` to do the opposite for one message, even when the send shortcut
 requires a modifier. In a new thread, `mod+Alt+Enter` starts the thread in the
 background and opens a fresh composer. Change either shortcut in
-**Settings → Keybindings** under **Composer: Opposite Queue or Steer Action** or
+**Settings › Keybindings** under **Composer: Opposite Queue or Steer Action** or
 **Composer: Start in Background**. These bindings take priority over the send
 shortcut. Click the send button to use the configured follow-up behavior.
 
@@ -54,7 +54,7 @@ to show only actions.
 
 In the composer, Return sends and `Shift+Return` inserts a new line. `Cmd+Return`
 also sends. To make Return insert a new line instead, change the Return key
-behavior in Settings → Keyboard.
+behavior in Settings › Keyboard.
 
 ## Edit the configuration file
 
@@ -114,7 +114,7 @@ a shortcut.
 ## Commands with special behavior
 
 `thread.stop` interrupts the running turn in the focused thread. It has no default
-shortcut; assign one in **Settings → Keybindings**.
+shortcut; assign one in **Settings › Keybindings**.
 
 `thread.forceStop` kills the focused thread's agent and its processes once the
 agent has not answered a Stop, as the thread's **Force stop** does. Until then it
@@ -150,6 +150,6 @@ Use `Cmd+Q` on macOS or `Ctrl+Q` on Windows and Linux. In the default **Hold** m
 hold for 1.2 seconds or press twice within 500 milliseconds. Holding requires
 keyboard repeat; if repeat is disabled, use two presses or the application menu.
 
-Change **Settings → General → Confirmations → Quit shortcut** to **Direct** for a
+Change **Settings › General › Confirmations › Quit shortcut** to **Direct** for a
 single press or **Double press** for two presses only. Choosing **Quit** from the
 application menu always quits immediately.

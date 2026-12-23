@@ -10,7 +10,7 @@ it.
 ## Start
 
 Put the `maintenance` folder from this repository's `plugins/` into your MC's
-`plugins` folder and turn it on from **Settings → Plugins**. In its settings,
+`plugins` folder and turn it on from **Settings › Plugins**. In its settings,
 pick the repositories to maintain from the MC's projects whose remote is on
 GitHub; to add another, add its checkout as a project first. Pick when it runs
 (every day, every week, or only when you ask), the agent and model, and what
@@ -73,6 +73,13 @@ page and becomes the pull request's description.
   request opened as soon as the agent reports.
 - **Keep in HAL-C2**: the branch stays in its worktree. You can still open a
   pull request for it from the page.
+
+A pull request is not opened while the run's worktree has a merge waiting on its
+commit, or changed or untracked files (ignored files do not count). The run
+keeps waiting and says which. Commit or remove them, then open it again. The
+pull request's description is the run's report: for it to cover what you
+commit, ask the agent in the run's thread to report again first. If your
+project's setup script writes files into a worktree, have git ignore them.
 
 While a run waits for you, no new run of that repository starts. **Dismiss**
 removes an ended run from the page and frees its repository; **Cancel** stops

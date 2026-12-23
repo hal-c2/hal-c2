@@ -11,7 +11,7 @@ in between, and the distributor cannot read what it carries.
 ## Turn on alerts
 
 1. Install a UnifiedPush distributor on the phone (ntfy works) if you have none.
-2. In the HAL-C2 app, open **Settings → Notifications** and turn on **Alerts on
+2. In the HAL-C2 app, open **Settings › Notifications** and turn on **Alerts on
    this device**. Allow notifications when Android asks.
 3. If more than one distributor is installed, pick the one to use.
 
@@ -46,6 +46,6 @@ lock screen, neither shows a thread's title or text there.
 
 Tap the bell at the top of a thread to mute its alerts, and again to unmute it.
 
-**Quiet hours** in **Settings → Notifications** hold alerts between two times
+**Quiet hours** in **Settings › Notifications** hold alerts between two times
 of day (by the phone's clock) and deliver them when the quiet hours end. Turn
 on **Let approval requests through** to be alerted about approvals anyway.

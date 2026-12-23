@@ -97,8 +97,10 @@ defmodule HalC2.Command do
     # The program is owned by a task, so its link and messages never reach the caller;
     # the task returns only once the program has exited, however the run ends.
     task = Task.async(fn -> own(argv, exile, mark, opts[:input], deadline, max, mode) end)
+    outcome = Task.await(task, :infinity)
+    forget_exit(task.pid)
 
-    case Task.await(task, :infinity) do
+    case outcome do
       {:limit, stream} ->
         {:error, {:output_limit, "#{name} wrote more than #{max} bytes to #{stream}"}}
 
@@ -110,6 +112,17 @@ defmodule HalC2.Command do
 
       :timed_out ->
         {:error, {:timed_out, "#{name} timed out after #{timeout} ms"}}
+    end
+  end
+
+  # A caller that traps exits would take the task's for the end of a process of its own.
+  defp forget_exit(pid) do
+    Process.unlink(pid)
+
+    receive do
+      {:EXIT, ^pid, _reason} -> :ok
+    after
+      0 -> :ok
     end
   end
 

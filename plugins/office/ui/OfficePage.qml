@@ -141,27 +141,27 @@ Item {
     // 8×6 screen. A frame lasts a second (see updateScreens()).
     readonly property var slackArt: ({
             solitaire: {
-                color: "#1f7a3a",
+                background: "#1f7a3a",
                 frames: [[[0, 1, 2, 2, "#ffffff"], [3, 1, 2, 3, "#ffffff"], [6, 1, 2, 4, "#ffffff"], [0, 1, 1, 1, "#e53935"], [3, 1, 1, 1, "#212121"], [6, 1, 1, 1, "#e53935"]], [[0, 1, 2, 3, "#ffffff"], [3, 1, 2, 2, "#ffffff"], [6, 1, 2, 4, "#ffffff"], [0, 3, 1, 1, "#212121"], [3, 1, 1, 1, "#e53935"], [6, 1, 1, 1, "#e53935"]], [[1, 0, 2, 2, "#ffffff"], [4, 2, 2, 2, "#ffffff"], [6, 4, 2, 2, "#ffffff"], [1, 0, 1, 1, "#e53935"], [4, 2, 1, 1, "#212121"], [6, 4, 1, 1, "#e53935"]]]
             },
             snake: {
-                color: "#0d1210",
+                background: "#0d1210",
                 frames: [[[1, 4, 3, 1, "#5fd38a"], [3, 2, 1, 2, "#5fd38a"], [6, 1, 1, 1, "#ff5252"]], [[2, 4, 2, 1, "#5fd38a"], [3, 1, 1, 3, "#5fd38a"], [6, 1, 1, 1, "#ff5252"]], [[3, 2, 1, 3, "#5fd38a"], [3, 1, 3, 1, "#5fd38a"], [6, 1, 1, 1, "#ff5252"]], [[3, 2, 1, 2, "#5fd38a"], [3, 1, 4, 1, "#5fd38a"], [1, 4, 1, 1, "#ff5252"]]]
             },
             blocks: {
-                color: "#151a33",
+                background: "#151a33",
                 frames: [[[0, 5, 3, 1, "#ffb74d"], [4, 5, 4, 1, "#4dd0e1"], [0, 4, 2, 1, "#ba68c8"], [6, 4, 2, 1, "#81c784"], [3, 0, 1, 2, "#ffd54f"]], [[0, 5, 3, 1, "#ffb74d"], [4, 5, 4, 1, "#4dd0e1"], [0, 4, 2, 1, "#ba68c8"], [6, 4, 2, 1, "#81c784"], [3, 2, 1, 2, "#ffd54f"]], [[0, 5, 3, 1, "#ffb74d"], [4, 5, 4, 1, "#4dd0e1"], [0, 4, 2, 1, "#ba68c8"], [6, 4, 2, 1, "#81c784"], [3, 3, 1, 3, "#ffd54f"]], [[0, 5, 2, 1, "#ba68c8"], [6, 5, 2, 1, "#81c784"], [3, 0, 3, 1, "#e57373"], [4, 1, 1, 1, "#e57373"]]]
             },
             cat: {
-                color: "#202020",
+                background: "#202020",
                 frames: [[[2, 2, 4, 2, "#f4a24c"], [2, 1, 1, 1, "#f4a24c"], [5, 1, 1, 1, "#f4a24c"], [6, 3, 1, 1, "#f4a24c"], [0, 5, 8, 1, "#555555"], [0, 5, 2, 1, "#ff3b3b"]], [[2, 2, 4, 2, "#f4a24c"], [2, 1, 1, 1, "#f4a24c"], [5, 1, 1, 1, "#f4a24c"], [6, 1, 1, 2, "#f4a24c"], [0, 5, 8, 1, "#555555"], [0, 5, 4, 1, "#ff3b3b"]], [[2, 1, 4, 2, "#f4a24c"], [2, 0, 1, 1, "#f4a24c"], [5, 0, 1, 1, "#f4a24c"], [6, 2, 1, 1, "#f4a24c"], [0, 5, 8, 1, "#555555"], [0, 5, 6, 1, "#ff3b3b"]]]
             },
             meme: {
-                color: "#3a3a3a",
+                background: "#3a3a3a",
                 frames: [[[1, 0, 6, 1, "#ffffff"], [3, 2, 2, 2, "#ffd54f"], [3, 3, 2, 1, "#5d4037"], [1, 5, 6, 1, "#ffffff"]], [[2, 0, 4, 1, "#ffffff"], [2, 2, 4, 2, "#7cb342"], [2, 1, 1, 1, "#7cb342"], [5, 1, 1, 1, "#7cb342"], [0, 5, 8, 1, "#ffffff"]]]
             },
             shopping: {
-                color: "#f2f4f8",
+                background: "#f2f4f8",
                 frames: [[[0, 0, 8, 1, "#ff9900"], [1, 2, 2, 2, "#4a90d9"], [5, 2, 2, 2, "#e57373"], [1, 4, 2, 1, "#9aa5b0"], [5, 4, 2, 1, "#9aa5b0"]], [[0, 0, 8, 1, "#ff9900"], [1, 2, 2, 2, "#4a90d9"], [5, 2, 2, 2, "#e57373"], [1, 4, 2, 1, "#9aa5b0"], [5, 4, 2, 1, "#ff9900"], [7, 0, 1, 1, "#e53935"]], [[0, 0, 8, 1, "#ff9900"], [1, 2, 2, 2, "#81c784"], [5, 2, 2, 2, "#ba68c8"], [1, 4, 2, 1, "#9aa5b0"], [5, 4, 2, 1, "#9aa5b0"], [7, 0, 1, 1, "#e53935"]]]
             }
         })
@@ -1892,6 +1892,14 @@ Item {
             Layout.fillWidth: true
             spacing: 8
 
+            StatusIcon {
+                visible: page.office === null ? page.environment.length > 0 : page.people.length > 0 && !page.settled
+                name: "circle-dashed"
+                motion: page.office === null ? "pulse" : "spin"
+                size: Theme.icon.sm
+                color: page.muted
+            }
+
             Text {
                 objectName: "officeSummary"
                 Layout.fillWidth: true
@@ -2337,7 +2345,8 @@ Item {
                     z: modelData.z
                     width: 8
                     height: 6
-                    color: art ? art.color : mode === "off" ? "#141a24" : mode === "dead" ? "#07090d" : mode === "blink" ? "#2b55d6" : mode === "burning" ? "#f08a3c" : mode === "browsing" ? "#f2f4f8" : terminal ? "#0d1210" : mode === "idle" ? "#24406a" : "#1d2a44"
+                    // ljos-allow(color-scheme-ignored): a screen in the office's picture, with nothing written on it
+                    color: art ? art.background : mode === "off" ? "#141a24" : mode === "dead" ? "#07090d" : mode === "blink" ? "#2b55d6" : mode === "burning" ? "#f08a3c" : mode === "browsing" ? "#f2f4f8" : terminal ? "#0d1210" : mode === "idle" ? "#24406a" : "#1d2a44"
                     visible: page.deskIn(modelData.seat)
 
                     Repeater {
@@ -2865,6 +2874,7 @@ Item {
                 y: actor ? Math.max(viewY, Math.min(viewY + game.height - height, (actor.y + actor.headY) * game.pixelScale - 4 * game.pixelScale)) : 0
                 width: Math.min(280, Math.max(160, cardColumn.implicitWidth + 20))
                 height: cardColumn.implicitHeight + 16
+                // ljos-allow(color-scheme-ignored): part of the office's picture, which looks the same in every scheme; its texts have their own colours
                 color: "#211d2a"
                 border.color: "#fbf8f1"
                 border.width: 2
@@ -2888,14 +2898,14 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    Row {
+                    RowLayout {
                         width: parent.width
                         spacing: 5
                         visible: projectText.text.length > 0
 
                         ProjectIcon {
                             objectName: "officeCardProjectIcon"
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             size: Math.round(12 * Theme.fontScale)
                             icon: card.person ? page.projectIcons?.[page.environment + ":" + card.person.projectId] ?? null : null
                             name: card.person?.project ?? ""
@@ -2905,7 +2915,7 @@ Item {
                             id: projectText
 
                             objectName: "officeCardProject"
-                            width: parent.width - parent.spacing - Math.round(12 * Theme.fontScale)
+                            Layout.fillWidth: true
                             text: [card.person?.project ?? "", card.person?.kind === "reviewer" ? qsTr("reviewing") : "", card.actor?.look.pet ? card.actor.look.breed : ""].filter(s => s).join(" · ")
                             textFormat: Text.PlainText
                             color: "#bdb6c9"

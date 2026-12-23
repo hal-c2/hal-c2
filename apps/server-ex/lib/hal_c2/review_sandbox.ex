@@ -473,7 +473,7 @@ defmodule HalC2.ReviewSandbox do
       nil ->
         {:error,
          "Sandboxed code review requires CLIProxyAPI to be running. " <>
-           "Enable and start the CLIProxyAPI plugin in Settings → Plugins (or connect it to a remote CLIProxyAPI server) " <>
+           "Enable and start the CLIProxyAPI plugin in Settings › Plugins (or connect it to a remote CLIProxyAPI server) " <>
            "so review agents route through it without host credentials."}
     end
   end

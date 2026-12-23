@@ -3,7 +3,7 @@
   "name": "Pi",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs the Pi coding agent you install yourself (`pi --mode rpc`): sign-in and API keys stay with Pi. Pi is off until you enable it in Settings → Providers, and turning this plugin off takes Pi out without touching any other provider.",
+  "description": "Runs the Pi coding agent you install yourself (`pi --mode rpc`): sign-in and API keys stay with Pi. Pi is off until you enable it in Settings › Providers, and turning this plugin off takes Pi out without touching any other provider.",
   "author": {
     "name": "HAL-C2",
     "url": "https://github.com/hal-c2/hal-c2"

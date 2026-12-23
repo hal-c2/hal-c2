@@ -14,7 +14,7 @@ defmodule HalC2.Pair do
   the LAN or tailnet address it was bound to.
 
   The link lasts five minutes unless `--ttl` gives another life (`90s`, `30m`, `1h`, `2d`);
-  `--label` names it in Settings → Connections. The readable output is the link, then
+  `--label` names it in Settings › Connections. The readable output is the link, then
   when it expires as an ISO 8601 time; `--json` prints only a JSON document with the
   link's `id`, `label`, `token`, `scopes` and `expiresAt`.
 
@@ -371,11 +371,13 @@ defmodule HalC2.Pair do
     do:
       "The installed MC is not running at the home HAL_C2_HOME or HAL_C2_MC_HOME names. Start it, then run `#{command_name()}` again."
 
-  # A path as one shell word that names the same bytes: quoted as it is while it prints
-  # as it is, else `$'...'` with every other byte escaped, so a control or format
-  # character in a home neither reaches the terminal nor names another directory (as
-  # `printable/1`'s `?` would).
-  defp shell_word(text) do
+  @doc """
+  A path or link as one shell word that names the same bytes, for a command the user is
+  shown: quoted as it is while it prints as it is, else `$'...'` with every other byte
+  escaped, so a control or format character in a home neither reaches the terminal nor
+  names another directory (as `printable/1`'s `?` would).
+  """
+  def shell_word(text) do
     cond do
       text =~ ~r{\A[A-Za-z0-9_@%+=:,./-]+\z} ->
         text

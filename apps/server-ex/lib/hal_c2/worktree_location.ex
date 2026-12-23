@@ -39,7 +39,7 @@ defmodule HalC2.WorktreeLocation do
   defp invalid(setting),
     do:
       "The worktree location \"#{setting}\" must be an absolute folder on this machine, " <>
-        "not a drive root. Change it in Settings → Storage."
+        "not a drive root. Change it in Settings › Storage."
 
   @doc "Whether `dir` is a filesystem root. Callers check again after resolving links."
   def filesystem_root?(dir), do: Path.dirname(dir) == dir

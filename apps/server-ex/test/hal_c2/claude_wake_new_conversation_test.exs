@@ -99,6 +99,27 @@ defmodule HalC2.ClaudeWakeNewConversationTest do
     assert work == %{}
   end
 
+  # A wake cut short by the CLI's exit says how the CLI ended (hal-c2/hal-c2#3631).
+  test "a wake whose CLI exits before its run says how it ended", %{context: context} do
+    pid = runtime(context)
+    session = :sys.get_state(pid).session
+    :ok = :sys.suspend(pid)
+
+    says(pid, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-wake", "content" => [%{"type" => "text", "text" => "Checking"}]}
+    })
+
+    ref = Process.monitor(session)
+    ended = {:shutdown, {:exited, 3, ""}}
+    Process.exit(session, ended)
+    assert_receive {:DOWN, ^ref, :process, ^session, ^ended}, 5_000
+    :ok = :sys.resume(pid)
+
+    World.await_runs(context, @thread, ~w(completed failed))
+    assert List.last(World.runs(context, @thread))["failure"] =~ "Claude exited with code 3."
+  end
+
   # Claude ends a wake on a gateway's limit while the runtime is held, and the user's
   # message ("wait", which the fake holds open) goes on the stream first: the wake's
   # run queues behind the user's turn, and replays the limit once that turn ends.

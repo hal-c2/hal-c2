@@ -191,6 +191,8 @@ defmodule HalC2.Orchestration.IdleSessions do
                ),
                do: HalC2.Orchestration.Recovery.end_orphaned_work(child_id)
 
+            # A result it would not take when it came is owed to it still.
+            HalC2.Orchestration.Delegation.flush_pending(child_id)
             HalC2.Orchestration.Delegation.settle_if_quiet(child_id)
           end)
 

@@ -497,6 +497,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the approval of \#{int} at its head commit stands", %{args: [number]} = context do
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    assert review(snapshot, number)["approved"]["headSha"] == context.heads[number]
+    context
+  end
+
   step "\#{int}, whose commits were supplied by {string}, is opened on {string}",
        %{args: [number, supplier, _repo]} = context do
     context
@@ -658,6 +664,25 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "\#{int} is pushed again before {string} lists it", %{args: [number, @id]} = context do
     push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
     context
+  end
+
+  # The new head is on the pull request's branch, which is what GitHub lists, while
+  # `refs/pull/<n>/head` is still at the one before (#3714).
+  step "\#{int} has a new head commit, which its head ref on the host is left behind",
+       %{args: [number]} = context do
+    context = if context.heads[number], do: context, else: open(context, number)
+    before = context.heads[number]
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+    head = push_head(context, number, files)
+    ref = "refs/pull/#{number}/head"
+    refs = ["#{head}:refs/heads/feature/#{number}", "#{before}:#{ref}"]
+    World.git!(context.source, ["push", "-q", "--force", "origin"] ++ refs)
+    assert World.git!(context.source, ["ls-remote", "origin", ref]) == "#{before}\t#{ref}"
+
+    context
+    |> put_in([:heads, number], head)
+    |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
+    |> refresh()
   end
 
   # The base branch on the host is rewritten under the pull request's approved head

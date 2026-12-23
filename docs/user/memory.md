@@ -9,7 +9,7 @@ decision, and you can see who wrote each fact and correct it.
 
 Put the `memory` folder from this repository's `plugins/` into your MC's
 `plugins` folder. With the MC running, select **Look for plugins** beside the
-machine's name in **Settings → Plugins**, then turn Memory on there. From the
+machine's name in **Settings › Plugins**, then turn Memory on there. From the
 next turn on, agents have the memory tools (`memory_search`, `memory_open`,
 `memory_read`, `memory_create`, `memory_add_observations`, `memory_delete`) in
 HAL-C2's MCP server. Agents use them when they see a reason to. To make one

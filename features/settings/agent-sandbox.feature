@@ -12,6 +12,7 @@
 #   hal-c2/hal-c2#1999 (the sandbox a session started in outlives an MC restart with it)
 #   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
+#   hal-c2/hal-c2#3631 (a sandboxed review starts without the user's session in its environment)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
 #   Decisions:
@@ -62,6 +63,16 @@ Feature: Running agents in a sandbox
     And the MC was started on its own, with the project's agents in a sandbox
     When the user sends Claude a message
     Then the turn fails saying Claude could not start and where its binary path is set
+
+  # A review's environment hides the user's session, which the MC needs to start the
+  # review's scope (hal-c2/hal-c2#3631).
+  @mc
+  Scenario: A review in the built-in sandbox starts, without the user's session
+    Given the MC runs on Linux under a systemd user manager
+    And Claude reviews "shop" in the built-in sandbox
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And it cannot reach the user's session
 
   @mc
   Scenario: A sandboxed agent does not see the user's home folder

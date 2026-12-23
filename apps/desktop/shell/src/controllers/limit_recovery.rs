@@ -8,10 +8,14 @@
 //! `{threadKey, title, description ("Resets <when>", or "Reset time
 //! unavailable; retry manually"), canSchedule (the agent said when the limit
 //! resets), scheduled (it resumes at the reset), snoozed (it is snoozed until
-//! the reset), canSnooze (the reset is still ahead), error}`.
+//! the reset), canSnooze (the reset is still ahead), resume (what the resume
+//! control sends: `{threadKey, runId, resetAt, autoResume}`), snooze (what
+//! the snooze control sends: `{threadKey, runId, resetAt, snooze,
+//! autoResume}`, with the resume choice as shown, so a snooze never carries
+//! out one the MC declined), error}`.
 //!
-//! Actions: `limitRecovery.resume` and `limitRecovery.snooze` turn each on,
-//! or off again.
+//! Actions: `limitRecovery.resume` and `limitRecovery.snooze`, each with the
+//! payload its control showed, save that choice, for that run and reset only.
 
 use chrono::DateTime;
 use ljos::prelude::Engine;
@@ -56,11 +60,17 @@ fn later(
     Bridge::of(engine).defer(engine, move |engine| me.run(engine, f));
 }
 
+/// The open thread's [`read_thread`].
 fn read(engine: &Engine) -> Reading {
     let key = match navigation::shown(engine) {
         navigation::Route::Thread(key) => key,
         _ => String::new(),
     };
+    read_thread(engine, key)
+}
+
+/// What thread `key`'s limit allows now.
+fn read_thread(engine: &Engine, key: String) -> Reading {
     let now = sidebar::now_ms(engine);
     store::with(engine, |s| {
         let mut reading = Reading {
@@ -90,7 +100,18 @@ fn read(engine: &Engine) -> Reading {
         let same = text(recovery.get("runId")) == reading.run_id
             && text(recovery.get("resetAt")) == reading.reset_at;
         let flag = |name: &str| recovery.get(name).and_then(Json::as_bool).unwrap_or(false);
-        reading.scheduled = same && flag("autoResume");
+        // The MC carries a choice out only for the agent it was made for
+        // (`switched_agent?/2`): after a switch the thread offers a fresh one.
+        let switched = recovery
+            .get("instanceId")
+            .and_then(Json::as_str)
+            .is_some_and(|made_for| {
+                row.get("modelSelection")
+                    .and_then(|selection| selection.get("instanceId"))
+                    .and_then(Json::as_str)
+                    != Some(made_for)
+            });
+        reading.scheduled = same && flag("autoResume") && !switched;
         let snoozed_until = parse_iso(thread.snoozed_until.as_deref());
         reading.snoozed = same && flag("snooze") && reset.is_some() && snoozed_until == reset;
         reading.can_snooze = reset.is_some_and(|r| r > now);
@@ -127,6 +148,19 @@ impl LimitRecovery {
                 "scheduled": now.scheduled,
                 "snoozed": now.snoozed,
                 "canSnooze": now.can_snooze,
+                "resume": {
+                    "threadKey": now.key,
+                    "runId": now.run_id,
+                    "resetAt": now.reset_at,
+                    "autoResume": !now.scheduled,
+                },
+                "snooze": {
+                    "threadKey": now.key,
+                    "runId": now.run_id,
+                    "resetAt": now.reset_at,
+                    "snooze": !now.snoozed,
+                    "autoResume": now.scheduled,
+                },
                 "error": self.error,
             }),
         );
@@ -164,27 +198,45 @@ impl Controller for LimitRecovery {
         self.publish(engine);
     }
 
-    fn handle(&mut self, engine: &Engine, action: &str, _payload: &Json) -> bool {
+    fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
         if !self.active || !action.starts_with("limitRecovery.") {
             return false;
         }
-        let now = read(engine);
-        if !now.limited || !now.can_schedule {
+        // The choice the control showed, for the run and reset it showed:
+        // never worked out again here, so a change another client made since
+        // cannot turn it into its opposite. A snooze sends the resume choice
+        // it showed too, as the MC would otherwise keep the stored one and
+        // stamp it with the thread's agent now.
+        let flag = |name: &str| payload.get(name).and_then(Json::as_bool);
+        let chosen = match action {
+            "limitRecovery.resume" => flag("autoResume").map(|a| json!({"autoResume": a})),
+            "limitRecovery.snooze" => flag("snooze")
+                .zip(flag("autoResume"))
+                .map(|(s, a)| json!({"snooze": s, "autoResume": a})),
+            _ => None,
+        };
+        let field = |name: &str| payload.get(name).and_then(Json::as_str);
+        let (Some(mut update), Some(key), Some(run_id), Some(reset_at)) =
+            (chosen, field("threadKey"), field("runId"), field("resetAt"))
+        else {
+            return true;
+        };
+        let now = read_thread(engine, key.to_owned());
+        if !now.limited || now.run_id != run_id || now.reset_at != reset_at {
+            self.error = "Not set: the thread has moved past that usage limit.".into();
+            self.publish(engine);
             return true;
         }
-        let mut update = json!({"runId": now.run_id, "resetAt": now.reset_at});
-        match action {
-            "limitRecovery.resume" => update["autoResume"] = json!(!now.scheduled),
-            "limitRecovery.snooze" => {
-                if !now.snoozed && !now.can_snooze {
-                    self.error = "The reset time has passed. Retry the thread manually.".into();
-                    self.publish(engine);
-                    return true;
-                }
-                update["snooze"] = json!(!now.snoozed);
-            }
-            _ => return true,
+        if !now.can_schedule {
+            return true;
         }
+        if update["snooze"] == json!(true) && !now.can_snooze {
+            self.error = "The reset time has passed. Retry the thread manually.".into();
+            self.publish(engine);
+            return true;
+        }
+        update["runId"] = json!(run_id);
+        update["resetAt"] = json!(reset_at);
         // The last refusal no longer stands while the MC is asked again.
         if !self.error.is_empty() {
             self.error.clear();
