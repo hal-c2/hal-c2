@@ -1133,7 +1133,7 @@ Feature: Claude
 
   # Upstream #18332: the context meter says Claude compacts at about the configured threshold.
   # Upstream #22654: Claude compacts 33,000 tokens before the size set, so the meter says that.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: The Claude context meter names where Claude compacts for the size the user set
     Given Claude is set to compact the conversation at 650,000 tokens on a model with a larger window
     When the user looks at the context meter
@@ -3291,7 +3291,7 @@ Feature: Claude
     Then the next Claude process resumes the cleared session at that turn's message
 
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Claude's context meter follows its environment window
     Given Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user checks Claude's context meter
@@ -3304,7 +3304,7 @@ Feature: Claude
     Then the user sees how long it has been running
 
   # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: An explicit Claude compaction window overrides the environment
     Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user sets Auto-compact after to 180000 and starts Claude

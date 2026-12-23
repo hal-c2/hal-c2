@@ -476,6 +476,107 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  # --- uncommitted work ------------------------------------------------------------------
+
+  step "its worktree has an uncommitted change to {string}", %{args: [file]} = context do
+    path = await_worktree(context.thread)
+    File.write!(Path.join(path, file), "{}\n", [:append])
+    context
+  end
+
+  step "its worktree has {int} untracked files", %{args: [count]} = context do
+    path = await_worktree(context.thread)
+    for n <- 1..count, do: File.write!(Path.join(path, "note-#{n}.txt"), "note\n")
+    context
+  end
+
+  step "its worktree has a changed submodule {string} that git is set to ignore",
+       %{args: [name]} = context do
+    path = await_worktree(context.thread)
+    submodule = Path.join(path, name)
+    File.mkdir_p!(submodule)
+    World.git!(submodule, ~w(init -q))
+    World.commit!(submodule, %{"a.txt" => "one\n"}, "one")
+    World.git!(path, ["-c", "advice.addEmbeddedRepo=false", "add", name])
+    World.git!(path, ["commit", "-q", "-m", "chore(deps): add #{name}"])
+    World.commit!(submodule, %{"a.txt" => "two\n"}, "two")
+    assert World.git!(path, ~w(status --porcelain)) =~ name
+    World.git!(path, ~w(config diff.ignoreSubmodules all))
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    context
+  end
+
+  step "its worktree has a folder {string} that git may not read", %{args: [name]} = context do
+    folder = Path.join(await_worktree(context.thread), name)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "output.txt"), "left here\n")
+    File.chmod!(folder, 0o000)
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(folder, 0o700) end)
+    assert {:error, :eacces} = File.ls(folder)
+    context
+  end
+
+  step "its worktree has a file git ignores", context do
+    path = await_worktree(context.thread)
+    exclude = World.git!(path, ~w(rev-parse --path-format=absolute --git-path info/exclude))
+    File.mkdir_p!(Path.dirname(exclude))
+    File.write!(exclude, "gate.log\n", [:append])
+    File.write!(Path.join(path, "gate.log"), "ok\n")
+    context
+  end
+
+  # A merge whose tree is HEAD's, so only the merge itself says there is something
+  # to commit.
+  step "a merge with no changes against HEAD waits in its worktree", context do
+    path = await_worktree(context.thread)
+    branch = World.git!(path, ~w(branch --show-current))
+    World.git!(path, ~w(checkout -q -b theirs))
+    World.commit!(path, %{"theirs.txt" => "theirs\n"}, "theirs")
+    World.git!(path, ["checkout", "-q", branch])
+    World.git!(path, ~w(merge -q --no-commit --no-ff -s ours theirs))
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    assert World.git!(path, ~w(rev-parse -q --verify MERGE_HEAD)) != ""
+    context
+  end
+
+  step "git cannot read its worktree's index", context do
+    path = await_worktree(context.thread)
+
+    File.write!(
+      World.git!(path, ~w(rev-parse --path-format=absolute --git-path index)),
+      "not an index"
+    )
+
+    context
+  end
+
+  step "its agent commits what is uncommitted", context do
+    path = await_worktree(context.thread)
+    World.git!(path, ~w(add -A))
+    World.git!(path, ["commit", "-q", "-m", "chore(deps): keep what was left"])
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    context
+  end
+
+  step "the run waits again, told {string}", %{args: [message]} = context do
+    assert {:error, _, _} = context.reply
+    assert inspect(context.reply) =~ message
+    {run, context} = await_run(context, &(&1["status"] == "waiting" and &1["publishError"]))
+    assert run["publishError"] =~ message
+    context
+  end
+
+  step "the maintenance agent is told to commit and report again", context do
+    assert context.tool_result["status"] == "waiting"
+
+    assert context.tool_result["next"] =~
+             "The worktree has uncommitted changes (package.json)."
+
+    assert context.tool_result["next"] =~ "then call maintenance_report again"
+    refute context.tool_result["next"] =~ "retry from the Maintenance page"
+    context
+  end
+
   # --- cancelling, dismissing, rerunning -------------------------------------------------
 
   step "the user cancels the run", context do
