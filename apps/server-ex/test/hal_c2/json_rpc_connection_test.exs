@@ -74,6 +74,25 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert said == "noise\nERROR config is not trusted"
   end
 
+  # hal-c2/hal-c2#3706: the tail started inside the key, which then read as no key.
+  test "a long stderr's kept end starts at a line, never inside one" do
+    key = "sk-ant-api03-" <> String.duplicate("SECRET", 40)
+    rest = String.duplicate("x", 4_000)
+
+    conn =
+      start_supervised!(
+        {Connection,
+         cmd: ["sh", "-c", "read -r _; printf '%s\\n%s' '#{key}' '#{rest}' >&2; exit 1"],
+         handler: self(),
+         program: "Peer",
+         stderr_tail: true},
+        id: :long_tail,
+        restart: :temporary
+      )
+
+    assert {:error, %{"stderr" => ^rest}} = Connection.call(conn, "start", %{})
+  end
+
   test "stopping a connection whose program already exited is not an error" do
     conn =
       start_supervised!({Connection, cmd: @dies, handler: self(), program: "Peer"},

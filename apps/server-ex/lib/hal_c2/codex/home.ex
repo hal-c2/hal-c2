@@ -110,6 +110,23 @@ defmodule HalC2.Codex.Home do
   end
 
   @doc """
+  The home the user set `instance` to sign in in (its shadow home, else its own), or
+  nil for Codex's default one. A managed instance's (`HalC2.Codex.ChatGpt`) is its own affair.
+  """
+  @spec own_home(String.t()) :: String.t() | nil
+  def own_home(instance) do
+    case HalC2.Settings.instance_setting(instance, "shadowHomePath") do
+      nil -> shared(instance)
+      shadow -> expand(shadow)
+    end
+  end
+
+  @doc "The file Codex keeps `instance`'s login in, unless told to use the system's keyring."
+  @spec auth_file(String.t()) :: String.t()
+  def auth_file(instance),
+    do: Path.join(own_home(instance) || default_home(), "auth.json")
+
+  @doc """
   The home `instance`'s Codex keeps its sessions in, as `env/1` runs it: a shadow
   home links its sessions into the home it is made over, so this is that one.
   `user_home` is whose `~/.codex` is the default (a test's fixture home).

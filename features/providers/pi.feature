@@ -69,6 +69,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28798
 #   https://github.com/pingdotgg/t3code/pull/24110
 #   https://github.com/pingdotgg/t3code/pull/23506
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-pi @mc @priority-low
 # Pi has no built-in subagents, so the subagents setting (features/settings/subagents.feature) has nothing to turn off here.
@@ -316,7 +317,20 @@ Feature: Pi
   Scenario: Pi exiting mid-turn is reported
     Given a Pi turn is running
     When the Pi process exits unexpectedly
-    Then the turn fails saying Pi exited unexpectedly
+    Then the turn fails saying Pi was terminated by SIGKILL
+
+  # hal-c2#3706: every such turn said only "Pi process exited unexpectedly."
+  Scenario Outline: A Pi process that dies mid-turn says how it ended
+    Given Pi is in the middle of a turn
+    When the Pi process <ends>
+    Then the turn's failure is "Pi <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # Upstream #18639: Pi turn-start prompts are queued while native extension work is running
   Scenario: A message sent while Pi resumes extension work on its own is queued
@@ -798,12 +812,12 @@ Feature: Pi
     Then the user is told "<message>"
 
     Examples:
-      | fails                                | message                         |
-      | reports a model error                | Pi reported a model error.      |
-      | rejects the user's message           | Pi rejected the prompt.         |
-      | cannot compact when asked by a steer | Pi compact failed.              |
-      | is stopped while a turn runs         | Pi process was stopped.         |
-      | exits while a turn runs              | Pi process exited unexpectedly. |
+      | fails                                | message                                                                                                |
+      | reports a model error                | Pi reported a model error.                                                                             |
+      | rejects the user's message           | Pi rejected the prompt.                                                                                |
+      | cannot compact when asked by a steer | Pi compact failed.                                                                                     |
+      | is stopped while a turn runs         | Pi process was stopped.                                                                                |
+      | exits while a turn runs              | Pi was terminated by SIGKILL. Retry the turn; if it keeps failing, check the provider and server logs. |
 
   Scenario: A model at capacity is reported in the thread's error banner
     When the model Pi uses answers that it is at capacity due to high demand

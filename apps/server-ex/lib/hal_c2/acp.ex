@@ -376,13 +376,19 @@ defmodule HalC2.Acp do
   @doc """
   Whether the copy `started` of instance `id`'s agent died with `reason` before it opened,
   and another installed one now runs in its place: `:next`, so the caller starts it again,
-  else `:none` (`HalC2.ProviderCli.failover/2`).
+  else `:none` (`HalC2.ProviderCli.failover/2`). An OpenCode that may have died of being
+  asked for a server is started again itself, without one, before its copy is given up
+  (`HalC2.Acp.OpenCode.refused?/1`).
   """
   @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term) :: :next | :none
   def failover(id, started, reason) do
-    if driver(id) == "antigravity",
-      do: HalC2.Acp.Antigravity.failover(started, reason),
-      else: HalC2.ProviderCli.failover(started, reason)
+    driver = driver(id)
+
+    cond do
+      driver == "antigravity" -> HalC2.Acp.Antigravity.failover(started, reason)
+      driver == "opencode" and HalC2.Acp.OpenCode.refused?(reason) -> :next
+      true -> HalC2.ProviderCli.failover(started, reason)
+    end
   end
 
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
@@ -2368,6 +2374,10 @@ defmodule HalC2.Acp do
 
           with {:ok, init} <- initialize(conn, last_words, timeout) do
             HalC2.ProviderCli.worked(started)
+
+            if driver(id) == "opencode",
+              do: HalC2.Acp.OpenCode.learn(command, get_in(init, ["agentInfo", "version"]))
+
             {:opened, fun.(conn, init)}
           end
         after

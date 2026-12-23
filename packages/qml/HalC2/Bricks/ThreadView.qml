@@ -23,6 +23,9 @@ Item {
     property string emptyHint: ""
     // Whether messages show their time and actions without hover (touch layouts).
     property alias alwaysShowMeta: timeline.alwaysShowMeta
+    // For a layout that says itself how many subagents work, and one with no Agents tab to open.
+    property bool agentsCounted: false
+    property bool hasAgentsTab: true
     readonly property var route: Shell.state.route ?? null
     readonly property bool draft: route !== null && route.kind === "draft"
     // The user scrolled a thread's conversation away from its latest output (the composer rests then).
@@ -258,7 +261,7 @@ Item {
     Rectangle {
         id: agentsBanner
 
-        readonly property int live: Panel.agents.liveAgentCount
+        readonly property int live: view.agentsCounted ? 0 : Panel.agents.liveAgentCount
         readonly property bool agentsShown: (Shell.state.panel?.shownTabs ?? []).some(id => (Shell.state.panel?.tabs ?? []).concat(Shell.state.panel?.stage?.tabs ?? []).some(tab => tab.id === id && tab.kind === "agents"))
 
         objectName: "agentsBanner"
@@ -291,7 +294,7 @@ Item {
             }
             ShellButton {
                 objectName: "agentsBannerView"
-                visible: !agentsBanner.agentsShown
+                visible: view.hasAgentsTab && !agentsBanner.agentsShown
                 text: qsTr("View")
                 subtle: true
                 Accessible.name: qsTr("View agents")

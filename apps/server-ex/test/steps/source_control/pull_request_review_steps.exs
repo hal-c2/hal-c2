@@ -365,11 +365,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "the thread is resolved", context do
-    assert_resolution(context, "resolveReviewThread")
+    assert_resolution(context, "resolveReviewThread", true)
   end
 
   step "the thread is open again", context do
-    assert_resolution(context, "unresolveReviewThread")
+    assert_resolution(context, "unresolveReviewThread", false)
   end
 
   step "the user reacted with a heart to the description of pull request {int}",
@@ -452,7 +452,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   # GitHub itself dismisses a viewed mark when the file changes after it; on GitLab the
   # head moves on to a new version of the file.
+  # The marks are next read once the last read of them is too old to answer.
   step "the author pushes a change to {string}", %{args: [path]} = context do
+    context = Shared.clock_at(context, 16_000)
+
     if context[:gitlab],
       do: gl_push(context, path),
       else: context |> put_in([:viewed, path], "DISMISSED") |> answer_review()
@@ -1298,13 +1301,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
-  # The user retitles it on GitLab, as no change to it is made through the MC yet, then
-  # refreshes it.
+  # The user retitles it on GitLab, as no change to it is made through the MC yet, and it
+  # shows once the last read is too old to answer; then they refresh it.
   step "a change the user makes to it, or a refresh, reads it afresh", context do
     context =
       context
       |> put_in([:gitlab_mr, "title"], "Cart totals, rounded")
       |> answer_ci()
+      |> Shared.clock_at(16_000)
       |> open_gitlab()
 
     assert context.detail["title"] == "Cart totals, rounded"
@@ -2581,7 +2585,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "the user submits the review with the verdict {string}", %{args: [verdict]} = context do
     call(context, "pullRequests.submitReview", %{
-      "verdict" => verdict,
+      "verdict" => String.replace(verdict, " ", "-"),
       "body" => context.summary,
       "comments" => context.line_comments
     })
@@ -3380,14 +3384,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "a GitHub host that does not support conditional reads of check results", context do
     # No call the MC makes to `gh` carries a conditional header; this read
-    # primes nothing a later one could reuse.
-    context = read_checks(context)
+    # primes nothing a later one could reuse once the MC's own memory of it is past.
+    context = context |> Shared.clock_at(0) |> read_checks()
 
     refute Enum.any?(World.cli_calls(context), fn call ->
              Enum.join(call["args"], " ") =~ ~r/if-none-match|etag/i
            end)
 
-    Map.put(context, :detail_reads, detail_read_count(context))
+    context
+    |> Map.put(:detail_reads, detail_read_count(context))
+    |> Shared.clock_at(20_000)
   end
 
   step "the checks are read in full each time", context do
@@ -3432,7 +3438,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     JSON.decode!(call["stdin"])["variables"]
   end
 
-  defp assert_resolution(context, name) do
+  # GitLab (`HalC2.Steps.SourceControl.PullRequestReviewGitLab`) is sent the new state, last.
+  defp assert_resolution(%{gitlab_tools: _} = context, _name, resolved) do
+    assert {:ok, _} = context.reply
+    call = context |> World.cli_calls("/discussions/#{context.thread_id} ") |> List.last()
+    assert Enum.join(call["args"], " ") =~ "--method PUT"
+    assert JSON.decode!(call["stdin"]) == %{"resolved" => resolved}
+    context
+  end
+
+  defp assert_resolution(context, name, _resolved) do
     assert {:ok, _} = context.reply
     assert mutation(context, name) == %{"threadId" => context.thread_id}
     context

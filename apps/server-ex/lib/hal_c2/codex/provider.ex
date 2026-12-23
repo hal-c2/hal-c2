@@ -699,22 +699,27 @@ defmodule HalC2.Codex.Provider do
 
   @doc """
   The launch arguments `codex exec` takes: config overrides and feature switches
-  (`--strict-config`, `-c`/`--config`, `--enable`, `--disable`). The rest belong to
-  `app-server` alone.
+  (`--strict-config`, `-c`/`--config`, `--enable`, `--disable`), the local model
+  provider (`--oss`, `--local-provider`) and the profile (`-p`/`--profile`). The rest
+  belong to `app-server` alone.
   """
   @spec exec_args([String.t()]) :: [String.t()]
-  def exec_args(["--strict-config" = arg | rest]), do: [arg | exec_args(rest)]
+  def exec_args([arg | rest]) when arg in ~w(--strict-config --oss), do: [arg | exec_args(rest)]
 
-  def exec_args([arg, value | rest]) when arg in ~w(--config -c --enable --disable) do
+  def exec_args([arg, value | rest])
+      when arg in ~w(--config -c --enable --disable --local-provider --profile -p) do
     if String.starts_with?(value, "-"),
       do: exec_args([value | rest]),
       else: [arg, value | exec_args(rest)]
   end
 
   def exec_args([arg | rest]) do
-    if String.starts_with?(arg, ["--config=", "-c=", "--enable=", "--disable="]),
-      do: [arg | exec_args(rest)],
-      else: exec_args(rest)
+    if String.starts_with?(
+         arg,
+         ~w(--config= -c= --enable= --disable= --local-provider= --profile= -p=)
+       ),
+       do: [arg | exec_args(rest)],
+       else: exec_args(rest)
   end
 
   def exec_args([]), do: []

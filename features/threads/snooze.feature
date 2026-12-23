@@ -110,7 +110,7 @@ Feature: Snoozing threads
 
   # Upstream #26208: the snooze choices are the user's own, a setting of up to 8 options shared
   # by every client of the environment; the defaults are the five fixed choices.
-  @backlog @mc @shared
+  @mc @shared
   Scenario: The user chooses their own snooze options
     When the user sets the snooze options to "In 2 hours", "Tomorrow at 21:00" and "Monday at 18:00"
     And the user opens the snooze choices for "Refactor cart" on any device
@@ -118,8 +118,18 @@ Feature: Snoozing threads
     When the user resets the snooze options
     Then the five default choices are offered again
 
+  # Review of hal-c2#3641: removing every option would leave the snooze menu with no choices, so
+  # the last one stays, and every client reads a held empty list as the defaults. A reset is the
+  # way back to the defaults.
+  @mc @shared
+  Scenario: The last snooze option cannot be removed
+    Given the only snooze option is "In 2 hours"
+    When the user removes the snooze option "In 2 hours"
+    Then the user is told at least one snooze option must be kept
+    And "In 2 hours" is still the only snooze option
+
   # Upstream #26208
-  @backlog @shared @priority-low
+  @shared @priority-low
   Scenario: No more than eight snooze options can be added
     Given the user has 8 snooze options
     When the user tries to add another snooze option
@@ -127,7 +137,7 @@ Feature: Snoozing threads
 
   # Upstream #26208: labels follow the real day gap; a choice for later today is hidden once its time
   # has passed, and choices that wake at the same minute are offered once.
-  @backlog @shared
+  @shared
   Scenario Outline: Snooze options are named for when they wake
     Given the local time is <now>
     And the snooze options include "<option>"

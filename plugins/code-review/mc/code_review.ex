@@ -1257,11 +1257,17 @@ defmodule HalC2Plugins.CodeReview do
   #
   # A withdrawn ask (`{:untake, key, ask}`): the machine handing the review over gave up
   # waiting for this one's answer and went on. The review is stopped only if that take
-  # queued it; a take not here yet is refused when it comes.
+  # queued it; a take not here yet is refused when it comes. One whose run stood down
+  # for another machine (`left_to/4`) is stopped too, or it would be queued here again
+  # once that machine has it no more: answered, the withdrawal is not told twice.
   def handle_call({:untake, key, ask}, from, state) when is_binary(ask) do
     case state.reviews[key] do
       %{"ask" => ^ask, "status" => status} when status in ~w(queued running) ->
         handle_call({:untake, key}, from, state)
+
+      %{"ask" => ^ask, "status" => "ready"} = review ->
+        review = stopped(review)
+        {:reply, {:ok, review}, state |> put(review) |> changed()}
 
       _ ->
         cutoff = System.monotonic_time(:millisecond) - @withdrawn_ms
@@ -1293,14 +1299,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:untake, key}, from, state) do
     case state.reviews[key] do
       %{"status" => "queued"} = review ->
-        review =
-          Map.merge(review, %{
-            "status" => "failed",
-            "error" => "Stopped.",
-            "stopped" => true,
-            "finishedAt" => now()
-          })
-
+        review = stopped(review)
         {:reply, {:ok, review}, state |> put(review) |> changed()}
 
       %{"status" => "running"} ->
@@ -1651,15 +1650,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:stop, key}, _from, state) do
     case state.reviews[key] do
       %{"status" => "running", "threadId" => thread_id} = review ->
-        review =
-          review
-          |> Map.merge(%{
-            "status" => "failed",
-            "error" => "Stopped.",
-            "stopped" => true,
-            "finishedAt" => now()
-          })
-          |> withdrawing(state, thread_id)
+        review = review |> stopped() |> withdrawing(state, thread_id)
 
         # By its thread, as the run may not have said yet whether it is sandboxed,
         # and before Stop returns: a sandbox closed before it is made is never made.
@@ -2096,6 +2087,16 @@ defmodule HalC2Plugins.CodeReview do
         |> pump()
         |> changed()
     end
+  end
+
+  # `review` as the user's Stop leaves it.
+  defp stopped(review) do
+    Map.merge(review, %{
+      "status" => "failed",
+      "error" => "Stopped.",
+      "stopped" => true,
+      "finishedAt" => now()
+    })
   end
 
   # A review offered again (`reoffer/1`) failed again as it was, without its claim.
@@ -3258,11 +3259,14 @@ defmodule HalC2Plugins.CodeReview do
     do: "The agent's turn ended (#{status}) before it reported its findings."
 
   # The structured class where the provider gives one, and the words of the
-  # failure where it does not.
+  # failure where it does not. What a program that exited had printed is no such word: a
+  # limit pauses every review and queues this one again, with no end to it.
   defp limited?(%{"class" => "usage_limit"}), do: true
 
   defp limited?(%{"message" => message}) when is_binary(message),
-    do: message =~ ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
+    do:
+      HalC2.ProviderEnding.own_words(message) =~
+        ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
 
   defp limited?(_failure), do: false
 

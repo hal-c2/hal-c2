@@ -40,6 +40,7 @@ defmodule HalC2.Proof do
 
   @models Path.expand("../models", __DIR__)
   @fair Path.expand("fair.maude", __DIR__)
+  @maude_sh Path.expand("maude.sh", __DIR__)
   @features Path.expand("../../../../features", __DIR__)
 
   defmacro __using__(opts) do
@@ -72,8 +73,7 @@ defmodule HalC2.Proof do
   @doc "Starts a Maude of the test's own and loads its model."
   def load(test, opts) do
     pool = Module.concat(test, Maude)
-    pool_spec = ExMaude.Pool.child_spec(name: pool, pool_size: 1, pool_max_overflow: 0)
-    ExUnit.Callbacks.start_supervised!(Map.put(pool_spec, :id, pool))
+    ExUnit.Callbacks.start_supervised!(pool_spec(pool))
 
     proof =
       %{check: opts[:module], state: "Sys", code: [], covers: %{}, abstracts: %{}}
@@ -110,6 +110,34 @@ defmodule HalC2.Proof do
 
     loaded!(ExMaude.load_module(meta, pool: pool), meta)
     proof
+  end
+
+  @doc """
+  The child spec of a pool of one Maude, registered as `name`. Where `setpriv` can ask
+  for it (Linux), that Maude dies with this VM, however the VM ends: one that is
+  searching does not read its closed input, and `ex_maude` only stops it from a VM
+  that is still running. Elsewhere it is started as `ex_maude` starts it.
+
+  The kernel sends the signal when the thread that started Maude ends. That is the one
+  thread of the VM's `erl_child_setup`, which lives as long as the VM, so no scheduler
+  or port of the VM ending takes Maude with it.
+  """
+  def pool_spec(name) do
+    opts = [name: name, pool_size: 1, pool_max_overflow: 0] ++ dies_with_vm()
+    Map.put(ExMaude.Pool.child_spec(opts), :id, name)
+  end
+
+  # A Maude that is not there is left to ex_maude, which says so.
+  defp dies_with_vm do
+    with path = Application.fetch_env!(:ex_maude, :maude_path),
+         maude when is_binary(maude) <- System.find_executable(path),
+         setpriv when is_binary(setpriv) <- System.find_executable("setpriv"),
+         {_, 0} <- System.cmd(setpriv, ~w(--pdeathsig KILL true), stderr_to_stdout: true) do
+      System.put_env("HAL_C2_PROOF_MAUDE", maude)
+      [maude_path: @maude_sh]
+    else
+      _ -> []
+    end
   end
 
   defp loaded!(:ok, _what), do: :ok

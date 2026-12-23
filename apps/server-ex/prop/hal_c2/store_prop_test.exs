@@ -55,7 +55,7 @@ defmodule HalC2.StorePropTest do
   # --- model ------------------------------------------------------------------
 
   # streams: id => %{kind: "thread" | "project", events: [event] oldest first}
-  # shell: id => {kind, row}
+  # shell: id => {kind, row, the seq it was made at}
   # messages: stream id => %{message id => {role, text, created_at, typed?}}, typed? nil
   # on one only an older MC wrote.
   # imported: stream id => %{message id => row}, the messages `storing_thread/2` stored.
@@ -113,6 +113,7 @@ defmodule HalC2.StorePropTest do
          {:call, __MODULE__, :put_shell,
           [stream_id(), integer(0, max(state.seq, 1)), oneof(["thread", "project"]), entity()]}},
         {1, {:call, __MODULE__, :list_shell, []}},
+        {2, {:call, __MODULE__, :stale_shell, []}},
         {3, {:call, __MODULE__, :search_messages, [needle(), integer(1, 6)]}},
         {2, {:call, __MODULE__, :typed_messages_since, []}},
         {1, {:call, __MODULE__, :untyped_messages?, []}}
@@ -299,8 +300,8 @@ defmodule HalC2.StorePropTest do
   def next_state(state, _result, {:call, _, :put_snapshot, [id, seq, value]}),
     do: if(known?(state, id), do: put_in(state.snapshots[id], {seq, value}), else: state)
 
-  def next_state(state, _result, {:call, _, :put_shell, [id, _seq, kind, row]}),
-    do: if(known?(state, id), do: put_in(state.shell[id], {kind, row}), else: state)
+  def next_state(state, _result, {:call, _, :put_shell, [id, seq, kind, row]}),
+    do: if(known?(state, id), do: put_in(state.shell[id], {kind, row, seq}), else: state)
 
   def next_state(state, _result, {:call, _, :index_messages, [id, messages, clock]}) do
     if known?(state, id) do
@@ -518,9 +519,19 @@ defmodule HalC2.StorePropTest do
 
   def postcondition(state, {:call, _, :list_shell, []}, result) do
     expected =
-      for {id, {kind, row}} <- state.shell, do: {id, kind, json_roundtrip(row)}
+      for {id, {kind, row, _seq}} <- state.shell, do: {id, kind, json_roundtrip(row)}
 
     Enum.sort(result) == Enum.sort(expected)
+  end
+
+  # The rows a boot after a crash makes again: those older than their stream's last event,
+  # and those of streams that have events and no row.
+  def postcondition(state, {:call, _, :stale_shell, []}, {behind, missing}) do
+    last = for {id, %{events: [_ | _] = events}} <- state.streams, do: {id, List.last(events).seq}
+
+    Enum.sort(missing) == for({id, _} <- Enum.sort(last), state.shell[id] == nil, do: id) and
+      Enum.sort(behind) ==
+        for({id, seq} <- Enum.sort(last), {_, _, at} <- [state.shell[id]], at < seq, do: id)
   end
 
   # Search finds exactly the indexed texts that contain the needle, newest first, whatever
@@ -845,6 +856,7 @@ defmodule HalC2.StorePropTest do
   def get_snapshot(id), do: Store.get_snapshot(Store.home_path(), id)
   def put_shell(id, seq, kind, row), do: Store.put_shell(id, seq, {kind, row})
   def list_shell, do: Store.list_shell(Store.home_path())
+  def stale_shell, do: Store.stale_shell(Store.home_path())
 
   # Indexing is a cast; a call to the store from the same process returns after it.
   def index_messages(id, messages, clock) do

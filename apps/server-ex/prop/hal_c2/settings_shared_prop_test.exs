@@ -5,7 +5,10 @@ defmodule HalC2.SettingsSharedPropTest do
   each other. Then the protocol over it: members with skewed clocks write and hear of
   each other's records in any order, and once every member has heard every other they
   all hold, per unit, the last write by `{at, by}`, and none holds anything it would
-  have to take back.
+  have to take back. A snooze options list no client can read (empty, or with no option
+  this version knows) is never stamped, so no member ever holds or takes one up; one
+  that holds an option only a newer version knows, or more than eight, is stamped,
+  shared and taken up whole.
   """
 
   use ExUnit.Case, async: true
@@ -13,7 +16,21 @@ defmodule HalC2.SettingsSharedPropTest do
 
   alias HalC2.Settings.Shared
 
-  @units ["keybindings", "defaultRuntimeMode", "worktreeSubmodules"]
+  @units ["keybindings", "defaultRuntimeMode", "worktreeSubmodules", "snoozeOptions"]
+
+  # What a write puts in `snoozeOptions`: lists clients read ("x" and "y"; "v" with an
+  # option a newer version knows beside one this one does; "w", over the eight shown),
+  # and lists they cannot ("z", empty; "u", only options this version doesn't know).
+  @unknown %{"kind" => "every", "weekday" => "friday", "time" => "17:00"}
+  @snooze %{
+    "x" => [%{"kind" => "after", "minutes" => 60}],
+    "y" => [%{"kind" => "at", "day" => "tomorrow", "time" => "09:00"}],
+    "v" => [@unknown, %{"kind" => "after", "minutes" => 120}],
+    "w" => List.duplicate(%{"kind" => "after", "minutes" => 30}, 9),
+    "z" => [],
+    "u" => [@unknown]
+  }
+  @unreadable ["z", "u"]
   @members ["mc-a", "mc-b", "mc-c"]
 
   # Times from a small range, so records tie on `at` and the writer decides.
@@ -59,7 +76,7 @@ defmodule HalC2.SettingsSharedPropTest do
   # (`proof/models/settings_shared.maude`) has them.
   defp event do
     frequency([
-      {3, {:write, oneof(@members), oneof(@units), oneof([:unset, "x", "y", "z"])}},
+      {3, {:write, oneof(@members), oneof(@units), oneof([:unset | Map.keys(@snooze)])}},
       {3, {:deliver, oneof(@members), oneof(@members)}},
       {1, {:tick, range(1, 5)}}
     ])
@@ -87,13 +104,15 @@ defmodule HalC2.SettingsSharedPropTest do
         end
 
       held = Enum.uniq(Map.values(final.members))
+      readable = Enum.all?(Map.values(final.members), &(Shared.sanitize(&1) == &1))
 
-      (final.ok and length(held) == 1 and hd(held) == last)
+      (final.ok and readable and length(held) == 1 and hd(held) == last)
       |> when_fail(
         IO.puts("""
         members: #{inspect(final.members, pretty: true)}
         last writes: #{inspect(last, pretty: true)}
-        stamped after what it had seen: #{final.ok}
+        stamped after what it had seen, and only what clients read: #{final.ok}
+        every member holds only records it would take up: #{readable}
         """)
       )
       |> aggregate(Enum.map(events, &elem(&1, 0)))
@@ -110,25 +129,32 @@ defmodule HalC2.SettingsSharedPropTest do
       cond do
         value == :unset -> %{}
         unit == "keybindings" -> %{unit => [%{"key" => "mod+" <> value, "command" => "c"}]}
+        unit == "snoozeOptions" -> %{unit => @snooze[value]}
         true -> %{unit => value}
       end
 
     records = Shared.local(before, values, [unit], at, member)
+    held = Map.fetch(before[unit] || %{}, "value")
 
-    # Writing the value it already holds stamps nothing.
-    if records == before do
-      state
-    else
-      record = records[unit]
+    cond do
+      # Writing the value it already holds stamps nothing, nor does a list no client reads.
+      held == Map.fetch(values, unit) or (unit == "snoozeOptions" and value in @unreadable) ->
+        %{state | ok: state.ok and records == before}
 
-      %{
-        state
-        | members: Map.put(state.members, member, records),
-          writes: [{unit, record} | state.writes],
-          # Stamped after everything its writer had seen, so it wins there.
-          ok: state.ok and record["at"] > Shared.newest(before),
-          now: state.now + 1
-      }
+      # Any other write is stamped after everything its writer had seen, so it wins there.
+      records == before ->
+        %{state | ok: false}
+
+      true ->
+        record = records[unit]
+
+        %{
+          state
+          | members: Map.put(state.members, member, records),
+            writes: [{unit, record} | state.writes],
+            ok: state.ok and record["at"] > Shared.newest(before),
+            now: state.now + 1
+        }
     end
   end
 

@@ -873,6 +873,7 @@ defmodule HalC2.FlowsPropTest do
       steps = at_most(steps, :restart, 3)
 
       trap_exit do
+        poller_off()
         start()
         HalC2.Prop.put_env(:flow_node_types, [Probe])
         HalC2.Prop.put_env(:flow_test_probe, self())
@@ -1165,7 +1166,8 @@ defmodule HalC2.FlowsPropTest do
   defp proposal_step(:wait_lock, decision, _flow, _run_id), do: {decision, []}
 
   defp proposal_step(:reload, nil, flow, run_id) do
-    {nil, elem(still_waits(nil, flow, run_id), 1) ++ reload_and_purge()}
+    parked = parked(flow.id)
+    {nil, parked ++ elem(still_waits(nil, flow, run_id), 1) ++ reload_and_purge()}
   end
 
   defp proposal_step(:reload, decision, _flow, _run_id), do: {decision, []}
@@ -1245,6 +1247,24 @@ defmodule HalC2.FlowsPropTest do
 
     receive_within({:holding, pid})
     pid
+  end
+
+  # The GitHub poller starts the Live of every flow that is on and has none: a second
+  # after it started, then once a minute. A case whose steps leave a flow without one
+  # says itself when it is back (`Live.ensure/1`), or that clock would, in the middle
+  # of a step. Called before `start/0`; `stop_services/0` puts the setting back.
+  defp poller_off, do: HalC2.Prop.put_env(:flow_github_poll_ms, 3_600_000)
+
+  # The flow's Live taken up again if it went, and its one waiting run parked. The
+  # receipt cannot tell: it says the run waits from before the Live went, through the
+  # resumed run restoring its values on the flows' code, to its parking.
+  defp parked(flow_id) do
+    %{running: running, parked: parked} = :sys.get_state(Live.ensure(flow_id))
+
+    case [running | Map.values(parked)] |> Enum.filter(& &1) do
+      [%{pid: pid}] -> if await_hibernated(pid), do: [], else: [:not_parked]
+      runs -> [{:not_one_run, length(runs)}]
+    end
   end
 
   defp decide(:decide, input), do: Flows.decide_run(input)
@@ -1399,6 +1419,7 @@ defmodule HalC2.FlowsPropTest do
       steps = at_most(steps, :restart, 2)
 
       trap_exit do
+        poller_off()
         start()
         HalC2.Prop.put_env(:flow_node_types, [Probe, Said])
         HalC2.Prop.put_env(:flow_test_probe, self())
@@ -1563,10 +1584,10 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  # A run resumed after a restart shows waiting from its receipt before its process
-  # parks again, so the reload waits until no process is in the flows' code.
-  defp keep_step(:reload, :waits, keep, flow, run_id),
-    do: keep_waits(:waits, keep, flow, run_id, holds_nothing() ++ reload_and_purge())
+  defp keep_step(:reload, :waits, keep, flow, run_id) do
+    parked = parked(flow.id)
+    keep_waits(:waits, keep, flow, run_id, parked ++ holds_nothing() ++ reload_and_purge())
+  end
 
   defp keep_step(:restart, state, keep, flow, run_id) do
     :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
@@ -1586,6 +1607,7 @@ defmodule HalC2.FlowsPropTest do
           else: Process.exit(live, :kill)
 
         downs = Enum.flat_map(refs, &await_down/1)
+        Live.ensure(flow.id)
         {state, more} = keep_waits(lose(state, keep), keep, flow, run_id, [])
         {state, downs ++ more}
     end
@@ -3040,19 +3062,34 @@ defmodule HalC2.FlowsPropTest do
       holds_nothing()
   end
 
-  defp await_hibernated(pid, deadline \\ System.monotonic_time(:millisecond) + @wait) do
-    case Process.info(pid, :current_function) do
-      {:current_function, {:erlang, :hibernate, 3}} ->
-        true
+  # Whether `pid` gets to sleep in `:erlang.hibernate/3`, parked with an empty stack, as
+  # its scheduler reports it going out there. A task of its own hears the trace, so
+  # none of it is left for a later wait on the same process.
+  defp await_hibernated(pid) do
+    hibernate = {:erlang, :hibernate, 3}
 
-      _ ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          false
-        else
-          Process.sleep(5)
-          await_hibernated(pid, deadline)
-        end
-    end
+    parked? =
+      Task.async(fn ->
+        session = :trace.session_create(__MODULE__, self(), [])
+        :trace.process(session, pid, true, [:running])
+
+        # Traced first and looked at after, so going to sleep either side of the trace
+        # is seen.
+        parked? =
+          Process.info(pid, :current_function) == {:current_function, hibernate} or
+            receive do
+              {:trace, ^pid, :out, ^hibernate} -> true
+            after
+              @wait -> false
+            end
+
+        :trace.session_destroy(session)
+        parked?
+      end)
+      |> Task.await(:infinity)
+
+    if not parked?, do: ran_out({:hibernated, pid})
+    parked?
   end
 
   # --- turn and page triggers ----------------------------------------------------------

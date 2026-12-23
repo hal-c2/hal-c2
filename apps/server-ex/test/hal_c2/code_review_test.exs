@@ -3898,6 +3898,26 @@ defmodule HalC2.CodeReviewTest do
       settle()
       assert %{"status" => "failed", "stopped" => true} = review()
     end
+
+    # The machine that handed the review over is back but its plugin is not yet, so this
+    # machine's run could not read whether it has the commit and stood down for it. Its
+    # plugin then withdraws the take, once, and has no review of its own: read as nothing
+    # to stop, the review was queued here again by the next look, stopped by no one.
+    @tag :laptop
+    test "is stopped when its run stood down for that machine restarting", %{laptop: laptop} do
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+      assert take(%{@ask | "trigger" => "user"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
+
+      assert untake(@ask) == {:ok, nil}
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+      peer_claims()
+      refresh()
+
+      assert %{"status" => "failed", "stopped" => true, "error" => "Stopped.", "elsewhere" => nil} =
+               review()
+    end
   end
 
   # #1836: the machine a review was handed to still runs an earlier head, its row naming
@@ -5179,6 +5199,32 @@ defmodule HalC2.CodeReviewTest do
     dropped.(thread_id, words)
     # Queued again, and running unless that made three failed runs in a row.
     assert review()["status"] in ~w(queued running)
+  end
+
+  # hal-c2#3706: a program's last words are in its turn's failure. Read as a usage limit,
+  # they paused every review and queued this one again, each time it exited.
+  test "a review whose provider exited fails, whatever limit its last words name" do
+    for exit <- [
+          "Codex exited with code 1: 429 Too Many Requests: rate limit reached",
+          "ACP process exited with code 1\nquota exceeded"
+        ] do
+      {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+      settle()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+
+      event = %{
+        "type" => "turn.finished",
+        "threadId" => thread_id,
+        "status" => "failed",
+        "error" => exit
+      }
+
+      :ok = apply(@server, :handle_event, [event, %{}])
+      settle()
+      assert %{"status" => "failed", "error" => error} = review()
+      assert error =~ exit
+      refute GenServer.call(@server, :snapshot)["problem"]
+    end
   end
 
   @tag sandbox: [hang: true]
