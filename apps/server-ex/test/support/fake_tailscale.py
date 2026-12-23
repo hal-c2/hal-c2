@@ -5,7 +5,10 @@ named by FAKE_TAILSCALE_STATE:
 
     {"self": {"DNSName": "box.tail.ts.net.", "TailscaleIPs": [...]},
      "peers": {"key": {"Online": true, "TailscaleIPs": [...]}},
-     "serve": {"box.tail.ts.net:443": "http://127.0.0.1:3780"}}
+     "serve": {"box.tail.ts.net:443": "http://127.0.0.1:3780"},
+     "summary_bytes": 0}
+
+`summary_bytes` more are written to standard output by a `serve` that worked.
 """
 import json, os, sys
 
@@ -29,6 +32,7 @@ elif args[:1] == ["serve"]:
     else:
         serve[f"{name}:{port}"] = rest[0]
         print(f"Available within your tailnet:\n\nhttps://{name}:{port}/\n|-- proxy {rest[0]}")
+        print("." * state.get("summary_bytes", 0))
     with open(path, "w") as f:
         json.dump(state, f)
 else:

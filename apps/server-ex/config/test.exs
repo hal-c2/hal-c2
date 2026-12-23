@@ -20,6 +20,9 @@ config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
   text_codex_command: "hal-c2-test-no-codex"
 
+# A pairing link printed in a test never depends on the terminal the tests run in.
+config :hal_c2, pair_columns: nil
+
 # No test runs this machine's `claude` (its health check reads and rewrites
 # `~/.claude.json`); tests that need one set `:claude_command` to a fake.
 config :hal_c2, claude_default_command: ["hal-c2-test-no-claude"]
@@ -37,6 +40,10 @@ config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
 
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
+
+# A name published over Tailscale is never asked for on the machine's own tailnet; tests
+# that publish one front it themselves (`HalC2.Test.TailnetFront`).
+config :hal_c2, tailscale_probe: [connect: {"127.0.0.1", 1}, ms: 100]
 
 # Usage pricing never fetches the LiteLLM table; tests that price point this at a file.
 config :hal_c2, usage_rates_url: "hal-c2-test-no-usage-rates.json"

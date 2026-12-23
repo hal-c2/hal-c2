@@ -202,6 +202,110 @@ defmodule HalC2.PairTest do
     refute File.exists?(Path.join(installed.data, "hal-c2.sqlite"))
   end
 
+  describe "an MC that speaks another protocol" do
+    test "is refused with its own pairing command, and nothing is written", %{tmp_dir: dir} do
+      {installed, _port} = cross_profile(dir, fn _ -> nil end)
+      command = "/opt/hal c2/bin/hal-c2-service pair"
+      speaks(installed, 2, %{"pairCommand" => command})
+      before = written(dir)
+
+      for args <- [[], ["--json"], ["--tailscale"]] do
+        assert {:error, message} = HalC2.Pair.command(["--release" | args])
+        assert message =~ "speaks protocol 2, and this command protocol 3"
+        assert message =~ "`#{command}`"
+      end
+
+      assert written(dir) == before
+    end
+
+    test "that does not say how it was started is named by its home", %{tmp_dir: dir} do
+      {_installed, _port} = cross_profile(dir, fn _ -> nil end)
+      home = Path.join(dir, "Ana's MC")
+      Application.put_env(:hal_c2, :home, {:mc, home})
+      dirs = HalC2.Paths.mc_dirs({:mc, home}, System.get_env(), HalC2.Paths.user_home())
+      File.mkdir_p!(dirs.state)
+
+      # A command that would write to the terminal is no command to show.
+      for extra <- [%{}, %{"pairCommand" => "\e[31mrm"}] do
+        speaks(dirs, 4, extra)
+        assert {:error, message} = HalC2.Pair.command([])
+        assert message =~ "`hal-c2-service pair --home-dir '#{dir}/Ana'\\''s MC'`"
+        refute message =~ "\e"
+      end
+    end
+  end
+
+  describe "what the command prints" do
+    @link "https://box.tail.ts.net/pair#token=K7QX2MRP9TWC"
+
+    test "is the link alone where standard output is captured" do
+      assert [{:stdio, @link} | notes] = HalC2.Pair.show([@link, "Expires soon"], nil)
+      assert notes == [{:stderr, "Expires soon"}]
+    end
+
+    test "is the link, its code and a QR code on a terminal wide enough for it" do
+      {:ok, width, drawn} = HalC2.QrCode.draw(@link)
+
+      assert HalC2.Pair.show([@link, "Expires soon"], width) ==
+               for(
+                 text <- [@link, "Expires soon", "Pairing code K7QX2MRP9TWC", drawn],
+                 do: {:stdio, text}
+               )
+
+      printed = HalC2.Pair.show([@link], width - 1)
+      assert {:stdio, message} = List.last(printed)
+      assert message =~ "QR code is #{width} columns wide and this window #{width - 1}"
+      refute inspect(printed) =~ "█"
+    end
+
+    test "is JSON as it is, wherever it goes" do
+      for columns <- [nil, 200],
+          do:
+            assert(HalC2.Pair.show([~s({"token":"x"})], columns) == [{:stdio, ~s({"token":"x"})}])
+    end
+
+    test "shares standard output with no log line, and the log gets its output back" do
+      {:ok, %{config: %{type: :standard_io}}} = :logger.get_handler_config(:default)
+
+      {during, 7} =
+        HalC2.Pair.logging_to_stderr(fn ->
+          {:ok, handler} = :logger.get_handler_config(:default)
+          {handler.config.type, 7}
+        end)
+
+      assert during == :standard_error
+      assert {:ok, %{config: %{type: :standard_io}}} = :logger.get_handler_config(:default)
+    end
+  end
+
+  # The MC `dirs` belongs to, answering with `protocol`; its record gains `extra`.
+  defp speaks(dirs, protocol, extra) do
+    {origin, _log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/.well-known/hal-c2/environment" =>
+          {200, %{"environmentId" => "installed-id", "orchestrationProtocolVersion" => protocol}}
+      })
+
+    record = %{
+      "version" => 1,
+      "pid" => String.to_integer(System.pid()),
+      "port" => URI.parse(origin).port,
+      "origin" => origin,
+      "startedAt" => DateTime.utc_now() |> DateTime.to_iso8601()
+    }
+
+    File.write!(
+      Path.join(dirs.state, "server-runtime.json"),
+      JSON.encode!(Map.merge(record, extra))
+    )
+  end
+
+  defp written(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true), File.regular?(path) do
+      {path, File.read!(path)}
+    end
+  end
+
   # A caller in the dev profile (`HalC2.Environment.id/0` answers "caller-id")
   # and an installed MC under a fake user home: its runtime record, its
   # "installed-id" identity file, and a fake answering as it at its recorded
@@ -213,7 +317,6 @@ defmodule HalC2.PairTest do
 
     saved = for name <- vars, do: {name, System.get_env(name)}
     caller_id = :persistent_term.get({HalC2.Environment, :id}, nil)
-    tailscale = Application.get_env(:hal_c2, :tailscale_command)
 
     on_exit(fn ->
       for {name, value} <- saved do
@@ -223,10 +326,6 @@ defmodule HalC2.PairTest do
       if caller_id,
         do: :persistent_term.put({HalC2.Environment, :id}, caller_id),
         else: :persistent_term.erase({HalC2.Environment, :id})
-
-      if tailscale,
-        do: Application.put_env(:hal_c2, :tailscale_command, tailscale),
-        else: Application.delete_env(:hal_c2, :tailscale_command)
     end)
 
     for name <- vars -- ["HOME"], do: System.delete_env(name)
@@ -250,17 +349,9 @@ defmodule HalC2.PairTest do
 
     File.write!(Path.join(dirs.state, "server-runtime.json"), JSON.encode!(record))
 
-    state = Path.join(dir, "tailscale.json")
-
-    File.write!(
-      state,
-      JSON.encode!(%{
-        "self" => %{"DNSName" => "box.tail.ts.net."},
-        "serve" => %{"box.tail.ts.net:443" => mapping_target.(installed_port)}
-      })
-    )
-
-    Application.put_env(:hal_c2, :tailscale_command, HalC2.Test.FakeTailscale.command(state))
+    HalC2.Test.TailnetFront.join(dir, "box.tail.ts.net", %{
+      "serve" => %{"box.tail.ts.net:443" => mapping_target.(installed_port)}
+    })
 
     {dirs, installed_port}
   end

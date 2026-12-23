@@ -24,6 +24,9 @@ mix hal_c2.pair http://<private-ip>:<port>
 hal-c2-service pair http://<private-ip>:<port>   # the installed MC file
 ```
 
+In a terminal the command prints the link and a QR code of it. A script that captures its
+output, as in `link=$(mix hal_c2.pair)`, gets the link alone.
+
 Scan the QR code on your phone or paste the pairing URL into the receiving app's
 pairing field. A loopback address such as `127.0.0.1` reaches only the device opening
 the link, so Settings shows no QR code for one.
@@ -208,7 +211,12 @@ mix hal_c2.pair --tailscale
 hal-c2-service pair --tailscale   # the installed MC file
 ```
 
-The pairing link uses an address such as `https://machine.tailnet.ts.net/`.
+The pairing link uses an address such as `https://machine.tailnet.ts.net/`. You get it once
+your MC has answered at that address, so the MC must be running and the tailnet must have
+[HTTPS certificates](https://login.tailscale.com/admin/dns) turned on. The first time can take
+up to half a minute, while Tailscale fetches the machine's certificate; if it takes longer,
+try again.
+
 The mapping created for it persists across restarts, and publishing a page
 [over Tailscale](sites.md#who-can-open-the-link) creates the same one. Remove its
 default-port mapping with:

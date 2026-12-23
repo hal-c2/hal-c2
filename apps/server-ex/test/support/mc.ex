@@ -467,9 +467,15 @@ defmodule HalC2.Test.Mc do
 
   @doc """
   Runs a Mix task (`Mix.Tasks.HalC2.Pair`, say) in the MC's home as an operator
-  would and returns the lines it printed. A `Mix.raise` comes back as `{:error, message}`.
+  would and returns the lines it printed on standard output, dropping what it said on
+  standard error. A `Mix.raise` comes back as `{:error, message}`.
   """
   def run_task(task, args) do
+    {lines, _said} = ExUnit.CaptureIO.with_io(:stderr, fn -> task_lines(task, args) end)
+    lines
+  end
+
+  defp task_lines(task, args) do
     previous = Mix.shell()
     Mix.shell(Mix.Shell.Process)
 
