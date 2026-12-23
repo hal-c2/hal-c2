@@ -6,10 +6,10 @@ import HalC2.Shell
 import HalC2.Bricks
 
 // The Resource monitor page, for one MC at a time: live CPU and memory for
-// everything it runs, grouped by what it is for (server, providers, terminals),
-// its resource history for the chosen period, and where this plugin exports
-// traces. While the page is open it asks for a fresh sample every two seconds
-// (`live`); nothing is sampled on its account while it is closed.
+// everything it runs, over the chosen period and by process, grouped by what it
+// is for (server, providers, terminals), and where this plugin exports traces.
+// While the page is open it asks for a fresh sample every two seconds (`live`);
+// nothing is sampled on its account while it is closed.
 Item {
     id: page
 
@@ -30,8 +30,38 @@ Item {
     readonly property color accent: Theme.palette.color("accent", "#0d9488")
     readonly property color warningColor: Theme.palette.color("warning", "#f59e0b")
     readonly property color errorColor: Theme.palette.color("error", "#ef4444")
-    // The busiest bucket's average CPU: bars are scaled to the averages, not to brief peaks.
-    readonly property real peakAverage: Math.max(1, ...buckets.map(bucket => bucket.avgCpuPercent ?? 0))
+    // The window as equal slots, oldest first, each with the bucket sampled in it
+    // or null: time in which nothing was sampled stays on the axis as a gap.
+    readonly property var slots: {
+        const size = history?.bucketMs ?? 0;
+        if (buckets.length === 0 || size <= 0)
+            return [];
+        const byStart = new Map(buckets.map(bucket => [Date.parse(bucket.startedAt), bucket]));
+        const newest = Date.parse(buckets[buckets.length - 1].startedAt);
+        const last = Math.max(newest, Math.floor(Date.parse(history.readAt) / size) * size);
+        const out = [];
+        for (let at = last - history.windowMs + size; at <= last; at += size)
+            out.push({
+                at: at,
+                bucket: byStart.get(at) ?? null
+            });
+        return out;
+    }
+    readonly property var slotLabels: slots.map(slot => Format.time(slot.at))
+    // Memory is drawn in the unit its peak reads in, so the axis has round steps.
+    readonly property real peakMemory: Math.max(0, ...buckets.map(bucket => bucket.maxRssBytes ?? 0))
+    readonly property var memoryUnit: peakMemory >= 1024 * 1024 * 1024 ? ({
+        size: 1024 * 1024 * 1024,
+        name: "GB"
+    }) : ({
+        size: 1024 * 1024,
+        name: "MB"
+    })
+    readonly property real cpuNow: groups.reduce((sum, group) => sum + (group.cpuPercent ?? 0), 0)
+    readonly property real memoryNow: groups.reduce((sum, group) => sum + (group.residentBytes ?? 0), 0)
+    readonly property int cpuWidth: Math.round(56 * Theme.fontScale)
+    readonly property int memoryWidth: Math.round(76 * Theme.fontScale)
+    readonly property int writeWidth: Math.round(84 * Theme.fontScale)
 
     function follow() {
         if (!page.plugin.environments.includes(page.environment))
@@ -83,6 +113,21 @@ Item {
         return "%1%".arg((n ?? 0).toFixed(1));
     }
 
+    // What a slot's readout says; one with no sample says so instead of reading zero.
+    function readSlot(index, rows) {
+        const slot = page.slots[index];
+        return {
+            heading: page.slotLabels[index],
+            rows: slot?.bucket ? rows(slot.bucket) : [
+                {
+                    hue: "",
+                    name: qsTr("Not sampled"),
+                    value: "–"
+                }
+            ]
+        };
+    }
+
     function count(n, one, many) {
         return n === 1 ? one : many.arg(n);
     }
@@ -107,6 +152,67 @@ Item {
     function environmentLabel(environment) {
         const known = (Shell.state.mcPlugins?.environments ?? []).find(each => each.id === environment);
         return known?.label ?? environment;
+    }
+
+    component Figure: Label {
+        font.pixelSize: Theme.type.meta.size
+        horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
+        color: page.muted
+        font.features: ({
+            "tnum": 1
+        })
+    }
+
+    // One measure over the window: its name, what it is now and its peak, and a
+    // bar for each slot.
+    component Timeline: Column {
+        id: timeline
+
+        required property string title
+        required property string summary
+        required property string plotName
+        required property var values
+        required property var format
+        required property var read
+
+        spacing: Theme.space.xs
+
+        RowLayout {
+            width: parent.width
+            spacing: Theme.space.sm
+
+            Label {
+                font.pixelSize: Theme.type.meta.size
+                text: timeline.title
+                color: page.foreground
+            }
+
+            Figure {
+                Layout.fillWidth: true
+                text: timeline.summary
+                wrapMode: Text.Wrap
+            }
+        }
+
+        ChartPlot {
+            objectName: timeline.plotName
+            width: parent.width
+            height: Math.round(132 * Theme.fontScale)
+            axisWidth: Math.round(56 * Theme.fontScale)
+            labelEvery: Math.max(1, Math.round(60000 / (page.history?.bucketMs ?? 60000)))
+            labels: page.slotLabels
+            series: [
+                {
+                    name: timeline.title,
+                    values: timeline.values
+                }
+            ]
+            hues: [page.accent]
+            format: timeline.format
+            read: timeline.read
+            description: qsTr("%1 over the last %2. %3").arg(timeline.title).arg(page.window).arg(timeline.summary)
+        }
     }
 
     onEnvironmentChanged: load()
@@ -153,6 +259,7 @@ Item {
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             Layout.fillWidth: true
             visible: page.refusal.length > 0
             text: page.refusal
@@ -161,12 +268,15 @@ Item {
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             Layout.fillWidth: true
-            text: page.live === null ? qsTr("Waiting for sample") : qsTr("Sampling every 2 seconds · last sample %1").arg((page.live.readAt ?? "").slice(11, 19))
+            text: page.live === null ? qsTr("Waiting for sample") : qsTr("Sampling every 2 seconds · last sample %1").arg(Format.time(page.live.readAt))
             color: page.muted
+            wrapMode: Text.Wrap
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             objectName: "resourceExport"
             Layout.fillWidth: true
             text: page.exportLine()
@@ -178,15 +288,114 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            contentWidth: availableWidth
 
             ColumnLayout {
                 width: parent.width
                 spacing: Theme.space.md
 
+                Column {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.md
+
+                    RowLayout {
+                        width: parent.width
+                        spacing: Theme.space.xs
+
+                        Label {
+                            font.pixelSize: Theme.type.meta.size
+                            Layout.fillWidth: true
+                            text: qsTr("Resource timeline")
+                            color: page.foreground
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+
+                        Repeater {
+                            model: ["5m", "15m", "30m", "1h"]
+
+                            ShellButton {
+                                required property string modelData
+                                readonly property bool selected: page.window === modelData
+
+                                objectName: "resourceWindow:" + modelData
+                                text: modelData
+                                subtle: true
+                                checked: selected
+                                hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
+                                tint: selected ? Theme.palette.color("accentText", "#60a5fa") : page.foreground
+                                onClicked: {
+                                    page.window = modelData;
+                                    page.refresh();
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        font.pixelSize: Theme.type.meta.size
+                        objectName: "resourceNoHistory"
+                        width: parent.width
+                        visible: page.slots.length === 0
+                        text: qsTr("CPU and memory show here from the first sample. One is taken every 2 seconds while this page is open.")
+                        color: page.muted
+                        wrapMode: Text.Wrap
+                    }
+
+                    Timeline {
+                        width: parent.width
+                        visible: page.slots.length > 0
+                        title: qsTr("Average CPU (100% is one core)")
+                        summary: qsTr("%1 now · highest sample %2").arg(page.percent(page.cpuNow)).arg(page.percent(Math.max(0, ...page.buckets.map(bucket => bucket.maxCpuPercent ?? 0))))
+                        plotName: "resourceCpu"
+                        values: page.slots.map(slot => slot.bucket?.avgCpuPercent ?? 0)
+                        format: value => qsTr("%1%").arg(Math.round(value * 10) / 10)
+                        read: index => page.readSlot(index, bucket => [
+                                {
+                                    hue: page.accent,
+                                    name: qsTr("average"),
+                                    value: page.percent(bucket.avgCpuPercent)
+                                },
+                                {
+                                    hue: "",
+                                    name: qsTr("peak"),
+                                    value: page.percent(bucket.maxCpuPercent)
+                                }
+                            ])
+                    }
+
+                    Timeline {
+                        width: parent.width
+                        visible: page.slots.length > 0
+                        title: qsTr("Memory")
+                        summary: qsTr("%1 now · peak %2").arg(page.bytes(page.memoryNow)).arg(page.bytes(page.peakMemory))
+                        plotName: "resourceMemory"
+                        values: page.slots.map(slot => (slot.bucket?.maxRssBytes ?? 0) / page.memoryUnit.size)
+                        format: value => "%1 %2".arg(Math.round(value * 100) / 100).arg(page.memoryUnit.name)
+                        read: index => page.readSlot(index, bucket => [
+                                {
+                                    hue: page.accent,
+                                    name: qsTr("in memory"),
+                                    value: page.bytes(bucket.maxRssBytes)
+                                },
+                                {
+                                    hue: "",
+                                    name: qsTr("read from disk"),
+                                    value: page.bytes(bucket.ioReadBytes)
+                                },
+                                {
+                                    hue: "",
+                                    name: qsTr("written to disk"),
+                                    value: page.bytes(bucket.ioWriteBytes)
+                                }
+                            ])
+                    }
+                }
+
                 Repeater {
                     model: page.groups
 
-                    ColumnLayout {
+                    Column {
                         id: group
 
                         required property var modelData
@@ -196,10 +405,12 @@ Item {
                         spacing: Theme.space.xs
 
                         RowLayout {
-                            Layout.fillWidth: true
+                            width: parent.width
 
                             ShellButton {
-                                text: (group.folded ? "▸ " : "▾ ") + group.modelData.title
+                                objectName: "resourceFold:" + group.modelData.id
+                                iconName: group.folded ? "chevron-right" : "chevron-down"
+                                text: group.modelData.title
                                 subtle: true
                                 onClicked: {
                                     const next = Object.assign({}, page.collapsed);
@@ -209,11 +420,13 @@ Item {
                             }
 
                             Label {
+                                font.pixelSize: Theme.type.meta.size
                                 objectName: "resourceGroup:" + group.modelData.id
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignRight
                                 text: "%1 · CPU %2 · memory %3".arg(page.count(group.modelData.count, qsTr("1 process"), qsTr("%1 processes"))).arg(page.percent(group.modelData.cpuPercent)).arg(page.bytes(group.modelData.residentBytes))
                                 color: page.muted
+                                wrapMode: Text.Wrap
                             }
                         }
 
@@ -225,15 +438,17 @@ Item {
 
                                 required property var modelData
 
-                                Layout.fillWidth: true
-                                Layout.leftMargin: Theme.space.md
+                                width: parent.width
 
                                 Label {
+                                    font.pixelSize: Theme.type.meta.size
+                                    Layout.leftMargin: Theme.space.md
                                     text: String(row.modelData.identity?.pid ?? "")
                                     color: page.muted
                                 }
 
                                 Label {
+                                    font.pixelSize: Theme.type.meta.size
                                     objectName: "resourceProcess:" + (row.modelData.identity?.pid ?? "")
                                     Layout.fillWidth: true
                                     text: row.modelData.command || row.modelData.name || ""
@@ -241,87 +456,20 @@ Item {
                                     elide: Text.ElideMiddle
                                 }
 
-                                Label {
+                                Figure {
+                                    Layout.preferredWidth: page.cpuWidth
                                     text: page.percent(row.modelData.cpuPercent)
-                                    color: page.muted
                                 }
 
-                                Label {
+                                Figure {
+                                    Layout.preferredWidth: page.memoryWidth
                                     text: page.bytes(row.modelData.residentBytes)
-                                    color: page.muted
                                 }
 
-                                Label {
+                                Figure {
+                                    Layout.preferredWidth: page.writeWidth
                                     text: "%1/s".arg(page.bytes(row.modelData.ioWriteBytesPerSecond))
                                     color: page.ioTone(row.modelData)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space.xs
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Resource timeline")
-                            color: page.foreground
-                            font.weight: Font.DemiBold
-                        }
-
-                        Repeater {
-                            model: ["5m", "15m", "30m", "1h"]
-
-                            ShellButton {
-                                required property string modelData
-
-                                text: modelData
-                                primary: page.window === modelData
-                                onClicked: {
-                                    page.window = modelData;
-                                    page.refresh();
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        visible: page.buckets.length === 0
-                        text: qsTr("No retained process samples in this window.")
-                        color: page.muted
-                    }
-
-                    Row {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 64
-                        spacing: 1
-                        visible: page.buckets.length > 0
-
-                        Repeater {
-                            model: page.buckets
-
-                            Rectangle {
-                                id: bar
-
-                                required property var modelData
-                                // No activity shows no bar; a small one stays visible.
-                                readonly property real share: (modelData.avgCpuPercent ?? 0) / page.peakAverage
-
-                                width: Math.max(2, (parent.width - (page.buckets.length - 1)) / Math.max(1, page.buckets.length))
-                                height: share <= 0 ? 0 : Math.max(2, share * parent.height)
-                                y: parent.height - height
-                                color: page.accent
-
-                                ToolTip.visible: hover.hovered
-                                ToolTip.text: qsTr("Average CPU %1 · peak %2 · read %3 · wrote %4").arg(page.percent(modelData.avgCpuPercent)).arg(page.percent(modelData.maxCpuPercent)).arg(page.bytes(modelData.ioReadBytes)).arg(page.bytes(modelData.ioWriteBytes))
-
-                                HoverHandler {
-                                    id: hover
                                 }
                             }
                         }

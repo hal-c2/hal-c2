@@ -76,8 +76,8 @@ inviter before sending its encrypted description. Older MCs that use bearer admi
 join an MC with this protocol; update the joining machine first. From a command line:
 
 ```bash
-hal-c2-service cluster invite      # prints the link
-hal-c2-service cluster join LINK   # on the machine that joins
+hal-c2-service cluster invite        # prints the command to run on the machine that joins
+hal-c2-service cluster join 'LINK'   # on that machine; keep the quotes, the link has an & in it
 ```
 
 Machines of a cluster connect whatever HAL-C2 versions they run, but keep them on one

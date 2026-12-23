@@ -7,7 +7,8 @@ import HalC2.Shell
 
 // How full the open thread's context window is, as the web's composer showed
 // it: a ring in the composer's toolbar, red past nine tenths, whose details
-// (a click) read the usage, what the thread has processed and what it cost.
+// (a click) read the usage, what the thread has processed, what it cost and
+// where the provider compacts by itself.
 // Behind the "Context window indicator" setting, and only once the provider
 // has reported (Threads.timeline.contextWindow).
 AbstractButton {
@@ -159,6 +160,18 @@ AbstractButton {
             Fact {
                 label: qsTr("Cost")
                 value: meter.usage.cost ?? ""
+            }
+
+            // Where the provider compacts by itself, when it said.
+            Label {
+                objectName: "contextWindowCompactsAt"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                text: meter.usage.compactsAt ?? ""
+                wrapMode: Text.Wrap
+                color: Theme.palette.color("textMuted", "#8b8b93")
+                font.pixelSize: Theme.type.caption.size
+                font.weight: Font.Medium
             }
         }
     }

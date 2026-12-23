@@ -395,7 +395,9 @@ impl Composer {
             added.push(attachment.id.clone());
             attached.push(attachment);
         }
+        let thread = self.thread.clone();
         kept::write(engine, |d| {
+            d.answering(request_id, &thread);
             d.answer_files
                 .entry(request_id.to_owned())
                 .or_default()
@@ -726,7 +728,9 @@ impl Composer {
             && let Some(question_id) = typed_question(request, "")
         {
             let request_id = string(request, "requestId");
+            let thread = self.thread.clone();
             kept::write(engine, |d| {
+                d.answering(&request_id, &thread);
                 d.answer_excerpts
                     .entry(request_id)
                     .or_default()

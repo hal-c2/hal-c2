@@ -2741,6 +2741,70 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     context
   end
 
+  # A second MC checking what it is routed as the last release before the split did.
+  step ~r/^a member of the MC's cluster from before "(?<scope>[^"]+)" was split from orchestration$/,
+       %{args: [scope]} = context do
+    assert HalC2.Auth.Scopes.legacy(scope) == "orchestration:operate"
+    peer = Mc.start_peer(context.mc)
+    HalC2.Test.UnsplitMc.install(peer)
+
+    Map.merge(context, %{
+      peer: peer,
+      member: Mc.peer_environment(peer),
+      program: codex_program(peer)
+    })
+  end
+
+  step "it points a provider at another program on that member", context do
+    {reply, client} =
+      point_codex(World.client(context, "device"), context, "/elsewhere/codex")
+
+    context |> World.put_client("device", client) |> Map.put(:refusal, reply)
+  end
+
+  step "the call is refused, naming that member as the one to update", context do
+    label = :erpc.call(context.peer, HalC2.Environment, :descriptor, [])["label"]
+    assert {:error, message, _} = context.refusal
+    assert message =~ ~s(Update HAL-C2 on "#{label}")
+    context
+  end
+
+  step "the member's provider still runs the program it did", context do
+    assert codex_program(context.peer) == context.program
+    context
+  end
+
+  # One naming the scope, and one paired before there was such a scope.
+  step "a client that may manage providers can still change it there", context do
+    for {scopes, program} <- [
+          {HalC2.Auth.Scopes.all(), "/opt/named/codex"},
+          {@standard, "/opt/paired-before/codex"}
+        ] do
+      client = socket!(context, Mc.pair(scopes, "May"))
+      assert {{:ok, _}, _} = point_codex(client, context, program)
+      assert codex_program(context.peer) == program
+    end
+
+    context
+  end
+
+  defp codex_program(peer) do
+    get_in(:erpc.call(peer, HalC2.Settings, :settings, []), ~w(providers codex binaryPath))
+  end
+
+  # A save of the member's settings as they are, but for the program Codex runs.
+  defp point_codex(client, context, program) do
+    {settings, version} = :erpc.call(context.peer, HalC2.Settings, :get, [])
+    providers = settings["providers"] || %{}
+    codex = Map.put(providers["codex"] || %{}, "binaryPath", program)
+    settings = Map.put(settings, "providers", Map.put(providers, "codex", codex))
+
+    Mc.call(client, context.member, "hal-c2.writeSettings", %{
+      "settings" => settings,
+      "version" => version
+    })
+  end
+
   # An older client knows the scopes of `@legacy_scopes` alone; its link was minted with
   # the newer ones, leaving one out.
   step "a client that does not know a newly added scope", context do

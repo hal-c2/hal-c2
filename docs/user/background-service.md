@@ -24,13 +24,18 @@ all that keeps them out. `<mc> status` says which one the service does, and an
 `install` without `--lan` takes it off the network again. `--no-start` leaves a
 running service on the version it runs, which `status` reports as `restart-pending`.
 
+`install` leaves the service alone while an update from a client is still restarting it,
+and when the service last ran a newer version than the file you are running, since an
+older version may not read what a newer one saved. To move back anyway, run
+`<mc> install --allow-downgrade`.
+
 Uninstalling the service leaves your projects, threads, and settings intact.
 Running `<mc> install` again repairs a service that `<mc> status` reports as
 broken.
 
 A service installed by T3 Code or an earlier HAL-C2 release still shows up in
-`<mc> status` and can be removed with `<mc> uninstall`. On its
-next start it copies your data once, as described in
+`<mc> status` and can be removed with `<mc> uninstall`. `status` cannot tell whether
+other devices reach it. On its next start it copies your data once, as described in
 [Coming from T3 Code](./install.md#coming-from-t3-code), and then runs from the new
 directories. Run `<mc> install` to rewrite it for the current release.
 A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-files)
@@ -50,6 +55,27 @@ the MC picks them up again when it is back; an agent it cannot reconnect to has 
 turn interrupted. A restart does interrupt terminals and remote clients, and
 `<mc> uninstall` stops the agents too. Follow [Updating HAL-C2](./updating.md) to
 match a remote client's version.
+
+### Environment variables for the service
+
+The service takes little more than its `PATH` from your login shell. Give it other
+variables, such as a proxy, in a file named `service.env` in HAL-C2's config folder:
+`~/.config/hal-c2/elixir/service.env`, or `<dir>/config/service.env` with
+`--home-dir <dir>`. Installing and updating leave the file alone, and a change takes
+effect at the next `<mc> restart`.
+
+```sh
+HTTPS_PROXY=http://proxy.example:3128
+HAL_C2_MC_PORT=3800
+CA_CERT="-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----"
+```
+
+A quoted value may span lines. The service's own `PATH`, its home and the address it
+answers on cannot be set there; use `--home-dir` and `--lan` for the last two. Nor can
+variables that choose a folder, such as `HOME`, `XDG_DATA_HOME` or `HAL_C2_TMPDIR`; the
+folder for temporary files is in Settings › Storage.
 
 ## Drive threads from a script
 

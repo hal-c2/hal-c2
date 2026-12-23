@@ -1302,6 +1302,248 @@ defmodule HalC2.Orchestration.HandoffTest do
     end
   end
 
+  # A thread migrated from version 1 (`HalC2.Import.V1Thread`): its earlier messages are
+  # turn items outside any run (#3184).
+  describe "a migrated thread's imported history" do
+    defp migrated(messages) do
+      items =
+        for {{type, text}, n} <- Enum.with_index(messages, 1),
+            do:
+              {"turn-item",
+               %{"id" => "item-#{n}", "ordinal" => n, "type" => type, "text" => text}}
+
+      [{"thread", %{"id" => "t", "historyOrigin" => "v1_import"}} | items]
+    end
+
+    defp cart,
+      do: migrated([{"user_message", "Fix the cart"}, {"assistant_message", "Fixed the total"}])
+
+    # How often each of `texts` is in what the run was handed.
+    defp times(plan, texts),
+      do: for(text <- texts, do: length(String.split(plan.context || "", text)) - 1)
+
+    test "goes to the provider the thread switches to after a completed run" do
+      state = state(cart() ++ runs([{1, "po", "completed", "one", %{}}]))
+
+      plan = plan_run(state, 2)
+      assert times(plan, ["Fix the cart", "Fixed the total", "User: one"]) == [1, 1, 1]
+
+      assert plan.context =~
+               ~r/<imported_history>.*Fix the cart.*Fixed the total.*<\/imported_history>.*User: one/s
+    end
+
+    @began %{"startedAt" => "2026-10-01T10:00:00Z"}
+
+    # How often the imported messages are in what run `ordinal` was handed, with "pt" as
+    # `fields` say.
+    defp handed(specs, fields, ordinal) do
+      own = provider_thread(Map.merge(%{"firstRunOrdinal" => 1}, fields))
+      times(plan_run(state(cart() ++ runs(specs) ++ [own]), ordinal), ["Fix the cart", "Fixed"])
+    end
+
+    test "goes on to a third provider, and to one another account or model ran first" do
+      specs = [
+        {1, "po", "completed", "one", %{"providerInstanceId" => "claudeAgent"}},
+        {2, "px", "completed", "two", %{"providerInstanceId" => "codex"}}
+      ]
+
+      assert times(plan_run(state(cart() ++ runs(specs)), 3), ["Fix the cart", "User: two"]) ==
+               [1, 1]
+    end
+
+    test "is not sent again to a provider that ran, whatever its run came to" do
+      for status <- ["completed", "failed", "interrupted"] do
+        first = {1, "pt", status, "one", @began}
+        # The next message on the same provider, another model of it included.
+        assert handed([first], %{"lastRunOrdinal" => 1}, 2) == [0, 0]
+
+        # Back on it after another provider ran.
+        back = [first, {2, "po", "completed", "two", @began}]
+        assert handed(back, %{"lastRunOrdinal" => 1}, 3) == [0, 0]
+      end
+    end
+
+    # Its session opened, then refused the turn, so it holds none of the thread.
+    test "is sent again to a conversation whose only run never began" do
+      specs = [{1, "pt", "failed", "one", %{}}]
+      assert handed(specs, %{"lastRunOrdinal" => 1}, 2) == [1, 1]
+    end
+
+    test "is sent again when the run that carried it may not have reached the provider" do
+      specs = [{1, "pt", "failed", "one", @began}]
+      mark = %{"unconfirmedRunId" => "run-1", "unconfirmedSince" => 0, "lastRunOrdinal" => 1}
+      assert handed(specs, mark, 2) == [1, 1]
+    end
+
+    # Background work keeps the conversation, so what the unconfirmed run 3 was handed goes
+    # into it again: what came after run 1, or the whole thread when nothing is known held.
+    test "goes again into a busy conversation only when it may not hold it" do
+      specs = [
+        {1, "pt", "completed", "one", @began},
+        {2, "po", "completed", "two", @began},
+        {3, "pt", "failed", "three", @began}
+      ]
+
+      for {since, times} <- [{1, [0, 1]}, {0, [1, 1]}] do
+        own =
+          provider_thread(%{
+            "firstRunOrdinal" => 1,
+            "lastRunOrdinal" => 3,
+            "unconfirmedRunId" => "run-3",
+            "unconfirmedSince" => since,
+            "pendingBackgroundTasks" => [%{"taskId" => "task-1", "taskType" => "local_bash"}]
+          })
+
+        plan = plan_run(state(cart() ++ runs(specs) ++ [own]), 4)
+        refute plan.new_conversation
+        assert times(plan, ["Fix the cart", "User: two"]) == times
+      end
+    end
+
+    test "takes only the room left in a conversation that goes on without it" do
+      long = for n <- 1..400, do: {"user_message", "old #{n} " <> String.duplicate("x", 190)}
+
+      full =
+        {"provider-turn",
+         %{
+           "id" => "pturn-1",
+           "ordinal" => 1,
+           "providerThreadId" => "pt",
+           "tokenUsage" => %{"usedTokens" => 90_000, "maxTokens" => 128_000}
+         }}
+
+      own = provider_thread(%{"firstRunOrdinal" => 1, "lastRunOrdinal" => 0})
+      ran = runs([{1, "pt", "completed", "/compact", @began}])
+      plan = plan_run(state(migrated(long) ++ ran ++ [own, full]), 2)
+
+      refute plan.new_conversation
+      assert plan.refusal == nil
+      assert plan.context =~ "old 400 "
+      # 128,000 tokens less the 90,000 it holds and the 32,000 reserve, at 4 characters each.
+      assert String.length(plan.context) in 20_000..24_000
+    end
+
+    # `/compact` first opens a conversation that was handed nothing.
+    test "goes into a conversation a command opened" do
+      specs = [{1, "pt", "completed", "/compact", @began}]
+      assert handed(specs, %{"lastRunOrdinal" => 0}, 2) == [1, 1]
+    end
+
+    # Found by `prop/hal_c2/handoff_legacy_prop_test.exs`: another provider's rewind drops
+    # this one's run from the thread, not from its conversation.
+    test "is not sent again after another provider's rewind dropped the run it came with" do
+      specs = [{1, "pt", "rolled_back", "one", @began}, {2, "po", "rolled_back", "two", @began}]
+      assert handed(specs, %{"lastRunOrdinal" => 1}, 3) == [0, 0]
+    end
+
+    test "goes again to a provider rewound past every run it took" do
+      specs = [{1, "pt", "rolled_back", "one", @began}]
+      assert handed(specs, %{"lastRunOrdinal" => nil}, 2) == [1, 1]
+    end
+
+    test "is not sent to the agent's own session it was imported from" do
+      for fields <- [%{"importedTranscript" => "1:2:3:4"}, %{}] do
+        own = provider_thread(Map.merge(%{"firstRunOrdinal" => nil}, fields))
+        assert times(plan_run(state(cart() ++ [own]), 1), ["Fix the cart"]) == [0]
+
+        switched = state(cart() ++ runs([{1, "po", "completed", "one", @began}]) ++ [own])
+        assert times(plan_run(switched, 2), ["Fix the cart", "User: one"]) == [0, 1]
+      end
+    end
+
+    # Two Claude accounts on one home go on in one conversation.
+    test "is not sent again by another instance that shares the conversation" do
+      native = %{"nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "n"}}
+
+      other =
+        {"provider-thread",
+         Map.merge(native, %{"id" => "po", "firstRunOrdinal" => 1, "lastRunOrdinal" => 1})}
+
+      ran = cart() ++ runs([{1, "po", "completed", "one", @began}]) ++ [other]
+      ids = %{driver: "claudeAgent", run: "run-2", thread: "t", provider_thread: "pt"}
+      message = %{text: "next", attachments: []}
+
+      first = Handoff.plan(state(ran), native, ids, 2, "2026-10-01T10:09:00Z", message)
+      assert times(first, ["Fix the cart"]) == [0]
+
+      # Its first run was refused before the agent read it.
+      refused =
+        ran ++
+          [
+            {"run",
+             %{"id" => "run-2", "ordinal" => 2, "status" => "failed", "providerThreadId" => "pt"}},
+            provider_thread(%{"firstRunOrdinal" => 2, "lastRunOrdinal" => nil})
+          ]
+
+      assert times(plan_run(state(refused), 3), ["Fix the cart"]) == [0]
+    end
+
+    test "is not handed over once a Claude /clear dropped it" do
+      cleared = %{"providerInstanceId" => "claudeAgent"}
+      specs = [{1, "po", "completed", "/clear", cleared}, {2, "po", "completed", "two", cleared}]
+
+      assert times(plan_run(state(cart() ++ runs(specs)), 3), ["Fix the cart", "User: two"]) ==
+               [0, 1]
+
+      # Codex has no `/clear`: the words went to the model.
+      codex = [{1, "po", "completed", "/clear", %{"providerInstanceId" => "codex"}}]
+      assert times(plan_run(state(cart() ++ runs(codex)), 2), ["Fix the cart"]) == [1]
+    end
+
+    test "shares a new conversation's budget with the thread's own runs, and gives way first" do
+      long = for n <- 1..400, do: {"user_message", "old #{n} " <> String.duplicate("x", 190)}
+      imported = fn specs -> plan_run(state(migrated(long) ++ runs(specs)), length(specs) + 1) end
+
+      plan = imported.([{1, "po", "completed", "one", %{}}])
+
+      [_, legacy | _] =
+        Regex.run(~r/<imported_history>\n(.*)\n<\/imported_history>/s, plan.context)
+
+      assert String.length(legacy) in 31_000..32_000
+      assert legacy =~ "old 400 "
+      refute legacy =~ "old 1 "
+      assert plan.context =~ "User: one"
+
+      # Runs that take most of the 60,000 characters leave the imported history the rest.
+      plan = imported.([{1, "po", "completed", String.duplicate("y", 50_000), %{}}])
+      assert String.length(plan.context) in 58_000..61_000
+      assert plan.context =~ "old 400 "
+      refute plan.context =~ "old 300 "
+
+      # Runs that fill it leave none.
+      plan = imported.([{1, "po", "completed", String.duplicate("y", 70_000), %{}}])
+      refute plan.context =~ "<imported_history>"
+      assert String.length(plan.context) in 58_000..61_000
+    end
+
+    test "is kept for a carried session whose copy does not open" do
+      carried =
+        provider_thread(%{
+          "firstRunOrdinal" => 1,
+          "nativeThreadRef" => nil,
+          "lastRunOrdinal" => 1,
+          "carriedSession" => %{"driver" => "claudeAgent", "path" => "/s.jsonl"}
+        })
+
+      plan =
+        plan_run(state(cart() ++ runs([{1, "pt", "completed", "one", @began}]) ++ [carried]), 2)
+
+      assert %{carried: true, fallback: fallback} = plan.fork
+      assert fallback =~ ~r/Fix the cart.*Fixed the total.*User: one/s
+      assert times(plan, ["Fix the cart"]) == [0]
+    end
+
+    test "is nothing to a thread that was never migrated" do
+      items = for {kind, item} <- tl(cart()), do: {kind, item}
+
+      plain =
+        state([{"thread", %{"id" => "t"}} | items] ++ runs([{1, "po", "completed", "one", %{}}]))
+
+      plan = plan_run(plain, 2)
+      assert times(plan, ["Fix the cart", "<imported_history>", "User: one"]) == [0, 0, 1]
+    end
+  end
+
   describe "a message too big for a new conversation" do
     defp big_plan(entities, message) do
       state = state([{"provider-thread", %{"id" => "pt"}} | entities])
