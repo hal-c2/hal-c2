@@ -6,4 +6,4 @@
 set -euo pipefail
 # shellcheck source=../_lib/design-audit.sh
 source ../../mise-tasks/_lib/design-audit.sh
-design_audit hal_c2_shell "$@"
+design_audit hal_c2_shell hal-c2-ljos "$@"

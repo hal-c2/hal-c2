@@ -3,7 +3,7 @@
 # mobile:audit, from the app's directory: Ljós's design audit of a shell at
 # each place in audit/places, several at a time.
 #
-#   design_audit PACKAGE [--audit options]...
+#   design_audit PACKAGE BINARY [--audit options]...
 #
 # With an --action or a --shell among the options it is that one place;
 # otherwise every place, each with the options added. Each runs in a home of
@@ -11,6 +11,9 @@
 # with no MC but its own (--load) or one the options name. `--shell DIR`
 # (from the checkout's root) runs a copy of that directory's shell.qml as the
 # user's, so nothing is written beside the original.
+#
+# Among all of them a place passes only when its audit printed its summary: a
+# program that ends without one audited nothing, whatever it exits with.
 #
 # HAL_C2_AUDIT_JOBS is how many run at a time (half the processors, at most
 # 4); HAL_C2_AUDIT_TIMEOUT the seconds one may take (180).
@@ -48,8 +51,8 @@ audit_place() {
 }
 
 design_audit() {
-  local package="$1" cargo=(mise exec -- cargo)
-  shift
+  local package="$1" binary="$2" cargo=(mise exec -- cargo)
+  shift 2
   # CI has the toolchain on its path and no mise.
   [[ -z "${CI:-}" ]] || cargo=(cargo)
   audit_scratch="$(mktemp -d "${TMPDIR:-/tmp}/hal-c2-audit.XXXXXX")"
@@ -57,8 +60,12 @@ design_audit() {
   # HAL_C2_AUDIT_BINARY is a shell built already.
   audit_shell="${HAL_C2_AUDIT_BINARY:-}"
   if [[ -z "$audit_shell" ]]; then
-    audit_shell="$("${cargo[@]}" build --release -q -p "$package" --message-format=json-render-diagnostics |
+    audit_shell="$("${cargo[@]}" build --release -q -p "$package" --bin "$binary" --message-format=json-render-diagnostics |
       grep -o '"executable":"[^"]*"' | tail -n 1 | cut -d '"' -f 4)"
+  fi
+  if [[ ! -x "$audit_shell" ]]; then
+    echo "no $binary to audit with: '$audit_shell' is not a program" >&2
+    return 2
   fi
 
   if [[ " $* " == *" --action"* || " $* " == *" --shell "* ]]; then
@@ -66,7 +73,7 @@ design_audit() {
     return
   fi
 
-  local jobs="${HAL_C2_AUDIT_JOBS:-}" line places=() pids=() words i failed=()
+  local jobs="${HAL_C2_AUDIT_JOBS:-}" line places=() pids=() words i failed=() unrun=0
   if [[ -z "$jobs" ]]; then
     jobs=$(($(getconf _NPROCESSORS_ONLN) / 2))
     jobs=$((jobs > 4 ? 4 : jobs < 1 ? 1 : jobs))
@@ -82,11 +89,20 @@ design_audit() {
     audit_place "$audit_scratch/$i" "${words[@]}" "$@" >"$audit_scratch/$i.log" 2>&1 &
     pids[i]=$!
   done
+  local audited='^[0-9]+ error\(s\), .* at [0-9]+ point\(s\)'
+  [[ " $* " != *" --json "* ]] || audited='^[[{]'
   for i in "${!places[@]}"; do
     local code=0
     wait "${pids[i]}" || code=$?
     echo "== ${places[i]}"
     cat "$audit_scratch/$i.log"
+    if ((code < 2)) && ! grep -qE "$audited" "$audit_scratch/$i.log"; then
+      code="$code, and no audit"
+    fi
+    case "$code" in
+      0 | 1) ;;
+      *) unrun=$((unrun + 1)) ;;
+    esac
     case "$code" in
       0) ;;
       124) failed+=("${places[i]} (took over ${HAL_C2_AUDIT_TIMEOUT:-180} s)") ;;
@@ -95,8 +111,9 @@ design_audit() {
     esac
   done
   # A line of audit/allow that no place needed is done: say so, so the list
-  # gets shorter as the fixes land. Options can leave its rule or look out.
-  if (($# == 0)); then
+  # gets shorter as the fixes land. Options can leave its rule or look out,
+  # and so can a place that did not run.
+  if (($# == 0 && unrun == 0)); then
     while read -r line; do
       grep -qxE "allowed: [0-9]+ ${line//./\\.}" "$audit_scratch"/*.log ||
         echo "audit/allow no longer needs: $line"

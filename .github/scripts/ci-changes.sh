@@ -46,8 +46,8 @@ all_proofs='^(apps/server-ex/(mix\.exs|mix\.lock|config/proof\.exs|proof/support
 
 # What each Ljós shell builds from, or holds scenarios of in its RATCHET. Unlike the lists
 # above, these name what it does depend on, as its workflow's pull_request paths do.
-desktop_inputs='^(apps/desktop/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/(desktop|qml)/|\.github/(workflows/(ci|desktop)\.yml|scripts/ci-changes\.sh)$)'
-phone_inputs='^(apps/(mobile|desktop)/|packages/qml/|features/|\.github/(workflows/(ci|mobile)\.yml|scripts/ci-changes\.sh)$)'
+desktop_inputs='^(apps/desktop/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/((desktop|qml)/|_lib/design-audit\.sh$)|\.github/(workflows/(ci|desktop)\.yml|scripts/ci-changes\.sh)$)'
+phone_inputs='^(apps/(mobile|desktop)/|packages/qml/|features/|mise-tasks/(mobile/audit|_lib/design-audit\.sh)$|\.github/(workflows/(ci|mobile)\.yml|scripts/ci-changes\.sh)$)'
 
 proofs=$(git ls-tree --name-only HEAD apps/server-ex/proof/hal_c2/ | sed -nE 's|.*/(.*)_proof_test\.exs$|\1|p')
 
