@@ -173,6 +173,10 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| take(world, "busy.png", &["--load"]),
     );
     steps.step(
+        "a picture is drawn without a window of the desktop app",
+        |world, _, _| run(world, "--render", "drawn.png", &[]),
+    );
+    steps.step(
         "a picture is drawn without a window of a busy desktop app with a thread open",
         |world, _, _| {
             run(
@@ -295,6 +299,19 @@ pub fn register(steps: &mut Steps) {
                 start.exited && start.exit_code == Some(2),
                 "the desktop app quit with {:?}",
                 start.exit_code
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        r"the desktop app quits with exit code (\d+)",
+        |world, c, _| {
+            let run = world.part::<Shot>();
+            expect!(
+                run.exited && run.exit_code.map(|code| code.to_string()) == Some(c[0].clone()),
+                "the desktop app quit with {:?}; it said:\n{}",
+                run.exit_code,
+                run.log
             );
             Ok(())
         },

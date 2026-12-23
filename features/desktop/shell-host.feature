@@ -757,6 +757,14 @@ Feature: The desktop app runs its own MC
       Then the desktop app says the shell layout did not load
       And the desktop app quits with a failure code
 
+    # `--render` has a failure code of its own (1; a screenshot's is 2).
+    @desktop
+    Scenario: A picture drawn without a window of a shell layout that does not load fails
+      Given the user's shell layout does not load
+      When a picture is drawn without a window of the desktop app
+      Then the desktop app says the shell layout did not load
+      And the desktop app quits with exit code 1
+
     # main.rs's `--load`: how a design change is seen on an app at work.
     @desktop
     Scenario: A picture can be taken of a busy app that has no MC
