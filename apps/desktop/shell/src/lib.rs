@@ -19,6 +19,7 @@ pub mod commands;
 pub mod composer_model;
 pub mod controller;
 pub mod controllers;
+pub mod design_audit;
 pub mod desktop_host;
 pub mod desktop_update;
 pub mod device;

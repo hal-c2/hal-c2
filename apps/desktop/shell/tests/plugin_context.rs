@@ -31,6 +31,7 @@ Item {
     property int rows: -1
     property var contexts: []
     property string answeredBy: ""
+    property int filled: 0
 
     Component {
         id: factory
@@ -60,6 +61,50 @@ Item {
         root.contexts[index].call("refresh", {}, (result, error) => {
             root.answeredBy += String(index);
         });
+    }
+
+    // A list whose Loader is turned off, and which fills only then: Ljós
+    // destroys its rows without telling them, or the contexts in them.
+    ListModel {
+        id: rows
+    }
+
+    Loader {
+        id: layout
+
+        width: 200
+        height: 400
+
+        sourceComponent: ListView {
+            model: rows
+
+            delegate: Item {
+                id: row
+
+                width: 200
+                height: 40
+
+                Component.onCompleted: {
+                    const context = factory.createObject(row);
+                    const heard = () => root.heard += 1;
+                    context.watch("threads", heard);
+                    context.call("refresh", {}, heard);
+                    root.filled += 1;
+                }
+            }
+        }
+    }
+
+    function fillAsItGoes(count) {
+        const list = layout.item;
+        layout.active = false;
+        for (let i = 0; i < count; i++)
+            rows.append({ n: i });
+        list.forceLayout();
+    }
+
+    function watching() {
+        return Object.keys(PluginChannel.watches).length;
     }
 
     function drop(index) {
@@ -193,4 +238,25 @@ fn an_answer_reaches_only_the_part_that_asked_and_none_once_it_is_gone() {
     assert_eq!(call(&engine, root, "waiting", &[]), Value::from(0));
     mc.answer(&engine, "plugins.call", Ok(json!(null)));
     assert_eq!(text(&engine, root, "answeredBy"), "10");
+}
+
+#[test]
+fn a_part_destroyed_without_being_told_is_dropped_and_not_called() {
+    let (engine, root, mc) = shell();
+    call(&engine, root, "fillAsItGoes", &[Value::from(5)]);
+    assert_eq!(number(&engine, root, "filled"), 5.0);
+    engine.process_deferred_deletes();
+    for _ in 0..5 {
+        mc.answer(&engine, "plugins.call", Ok(json!(null)));
+    }
+    assert_eq!(call(&engine, root, "waiting", &[]), Value::from(0));
+    publish(&engine, &mc, "threads", 2);
+    assert_eq!(number(&engine, root, "heard"), 0.0);
+    assert_eq!(call(&engine, root, "watching", &[]), Value::from(0));
+    assert!(
+        mc.subscriptions()
+            .iter()
+            .all(|(_, shape)| shape["type"] != "plugin"),
+        "the MC is told that nothing watches any more"
+    );
 }
