@@ -4537,16 +4537,16 @@ defmodule HalC2.Orchestration do
           folded = command["attachments"] -- attachments
           kept? = match?({:ok, _}, decided) and decided != {:ok, :sent}
           drop_unnamed(thread_id, if(kept?, do: folded, else: copies ++ folded))
-          {:recorded, command, recorded, if(kept?, do: copies, else: [])}
+          {:recorded, command, recorded, if(kept?, do: copies ++ folded, else: [])}
         end
       end)
 
-    with {:recorded, claimed, recorded, copies} <- recorded do
+    with {:recorded, claimed, recorded, files} <- recorded do
       sent = send_recorded(thread_id, claimed, recorded)
 
       # Taken into the thread, then refused by the provider.
       if match?({:error, _}, sent),
-        do: one_send(command, fn -> drop_unnamed(thread_id, copies) end)
+        do: one_send(command, fn -> drop_unnamed(thread_id, files) end)
 
       sent
     end
