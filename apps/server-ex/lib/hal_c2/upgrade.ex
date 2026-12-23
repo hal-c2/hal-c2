@@ -846,6 +846,8 @@ defmodule HalC2.Upgrade do
     error -> {:error, Exception.message(error)}
   end
 
+  # A fixed file under the MC's own release root.
+  # sobelow_skip ["Traversal.FileModule"]
   defp starts?(root, version) do
     case File.read(start_data(root)) do
       {:ok, text} -> match?([_erts, ^version], String.split(text))
