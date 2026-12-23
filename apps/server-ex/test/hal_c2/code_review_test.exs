@@ -3898,6 +3898,26 @@ defmodule HalC2.CodeReviewTest do
       settle()
       assert %{"status" => "failed", "stopped" => true} = review()
     end
+
+    # The machine that handed the review over is back but its plugin is not yet, so this
+    # machine's run could not read whether it has the commit and stood down for it. Its
+    # plugin then withdraws the take, once, and has no review of its own: read as nothing
+    # to stop, the review was queued here again by the next look, stopped by no one.
+    @tag :laptop
+    test "is stopped when its run stood down for that machine restarting", %{laptop: laptop} do
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, :restarting])
+      assert take(%{@ask | "trigger" => "user"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
+
+      assert untake(@ask) == {:ok, nil}
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{}])
+      peer_claims()
+      refresh()
+
+      assert %{"status" => "failed", "stopped" => true, "error" => "Stopped.", "elsewhere" => nil} =
+               review()
+    end
   end
 
   # #1836: the machine a review was handed to still runs an earlier head, its row naming
