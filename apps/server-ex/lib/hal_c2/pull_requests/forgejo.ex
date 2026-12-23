@@ -107,7 +107,7 @@ defmodule HalC2.PullRequests.Forgejo do
           cwd,
           target,
           base,
-          get_in(pull, ["head", "sha"]),
+          pull,
           required(protections, base_branch)
         )
 
@@ -217,15 +217,11 @@ defmodule HalC2.PullRequests.Forgejo do
   # failed, named with their links, for a wake to name. When the base branch
   # requires checks (`required/2`), only the statuses they match count, and
   # one with no status yet keeps them pending (upstream #18775).
-  defp check_summary(cwd, target, base, sha, required) do
-    with {:ok, statuses} <- commit_statuses(cwd, target, base, sha) do
+  defp check_summary(cwd, target, base, pull, required) do
+    with {:ok, statuses} <- commit_statuses(cwd, target, base, get_in(pull, ["head", "sha"])) do
       counted = Enum.filter(statuses, &required?(required, &1["context"]))
 
-      states =
-        for status <- counted,
-            state = check_status(status),
-            is_binary(state),
-            do: state
+      states = Enum.map(counted, &check_status/1)
 
       # A name a wake can say: blank contexts are left out rather than named,
       # as `GitHub.checks/1` leaves them, since a snapshot's `failedChecks`
@@ -234,7 +230,7 @@ defmodule HalC2.PullRequests.Forgejo do
         for status <- counted,
             check_status(status) == "failure",
             name = trimmed(status["context"]),
-            do: %{"name" => name, "url" => trimmed(status["target_url"])}
+            do: %{"name" => name, "url" => check_url(status, pull)}
 
       failed = Enum.take(failing, 10)
 
@@ -259,14 +255,32 @@ defmodule HalC2.PullRequests.Forgejo do
 
   # A status's state as a `PullRequestCheckStatus`. A job that did not run is
   # `skipped` and a `warning` is `neutral`: neither is still running, so neither keeps
-  # the checks pending (upstream #16668). A state Forgejo may add later passes through.
+  # the checks pending (upstream #16668). Any other state, such as Gitea's `running` or
+  # one either may add later, has not passed: it is pending.
   defp check_status(status) do
     case status["status"] || status["state"] do
       state when state in ~w(failure error) -> "failure"
+      state when state in ~w(success skipped) -> state
       "warning" -> "neutral"
-      state -> state
+      _ -> "pending"
     end
   end
+
+  # The page a status links to. Forgejo Actions names its runs by path alone, which is
+  # read against the pull request's own address (upstream #18434).
+  defp check_url(status, pull) do
+    link = trimmed(status["target_url"])
+    page = pull["html_url"]
+
+    cond do
+      link == nil -> nil
+      link =~ ~r{^https?://}i -> link
+      is_binary(page) and match?({:ok, %URI{scheme: nil}}, URI.new(link)) -> merged(page, link)
+      true -> nil
+    end
+  end
+
+  defp merged(page, link), do: page |> URI.merge(link) |> URI.to_string()
 
   # Every status counts when nothing is required.
   defp required?([], _context), do: true
@@ -578,7 +592,7 @@ defmodule HalC2.PullRequests.Forgejo do
       "mergeMethods" => ~w(merge squash rebase fast-forward),
       "updateMethods" => ~w(merge rebase),
       "search" => false,
-      "reactions" => false,
+      "reactions" => true,
       "review" => %{
         "inlineComment" => true,
         "reply" => false,
@@ -645,13 +659,24 @@ defmodule HalC2.PullRequests.Forgejo do
          "mergedAt" => utc(pull["merged_at"]),
          "closedAt" => utc(pull["closed_at"]),
          "baseComparison" => base_comparison(pull),
-         "checks" => statuses(ctx.cwd, target, base, get_in(pull, ["head", "sha"])),
+         "checks" =>
+           case statuses(ctx.cwd, target, base, pull) do
+             {:ok, checks} -> checks
+             _ -> []
+           end,
          "reviewers" => for(u <- pull["requested_reviewers"] || [], a = actor(u), do: a),
          "viewerPermissions" => permissions(pull, repo, viewer),
          "mergeCapabilities" => merge_capabilities(repo)
        }
        |> then(&if(viewer, do: Map.put(&1, "viewer", viewer), else: &1))}
     end
+  end
+
+  @doc "`PullRequestChecks`: whether the pull request is open, and its head's statuses."
+  def checks(ctx) do
+    with {:ok, pull} <- pull(ctx),
+         {:ok, checks} <- statuses(ctx.cwd, target(ctx), base(ctx), pull),
+         do: {:ok, %{"state" => state(pull), "checks" => checks}}
   end
 
   @doc """
@@ -1042,6 +1067,279 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
+  # The conversation as the review page shows it is read up to this many entries.
+  @conversation 500
+
+  @doc """
+  The pull request's conversation as the review page reads it (`PullRequestActivity`):
+  its comments, published reviews and their line comments, oldest first, with their
+  reactions and the pull request's commits. The first #{@conversation} entries are read,
+  and `commentsTruncated` says when more follow. A review's id is `review:<id>`, as
+  Forgejo numbers reviews and comments apart. Each line comment is a thread of its own:
+  Forgejo's API does not say which one another answers.
+  """
+  def conversation(ctx) do
+    target = target(ctx)
+    base = base(ctx)
+    pull_path = "#{base}/pulls/#{ctx.number}"
+
+    [pull, reviews, comments, commits, reactions, viewer] =
+      [
+        fn -> pull(ctx) end,
+        fn -> first_pages(ctx.cwd, target, "#{pull_path}/reviews") end,
+        fn -> issue_comments(ctx.cwd, target, base, ctx.number) end,
+        fn -> first_pages(ctx.cwd, target, "#{pull_path}/commits") end,
+        fn -> first_pages(ctx.cwd, target, "#{base}/issues/#{ctx.number}/reactions") end,
+        fn -> viewer(ctx.cwd, target) end
+      ]
+      |> Enum.map(&Task.async/1)
+      |> Task.await_many(:infinity)
+
+    with {:ok, pull} <- pull,
+         {:ok, reviews, more_reviews?} <- reviews,
+         {:ok, comments} <- comments,
+         {:ok, commits, _} <- commits,
+         {:ok, reactions, _} <- reactions,
+         # A review asked for or not yet submitted has said nothing.
+         reviews = Enum.reject(reviews, &(&1["state"] in ~w(PENDING REQUEST_REVIEW))),
+         {:ok, lines, more_lines?} <- line_comments(ctx.cwd, target, pull_path, reviews) do
+      opened = utc(pull["created_at"])
+
+      # A review of line comments alone is told by those, as on GitHub.
+      worded = Enum.reject(reviews, &(&1["state"] == "COMMENT" and trimmed(&1["body"]) == nil))
+
+      said =
+        (Enum.map(comments, &{&1["id"], entry("issue-comment", &1, opened)}) ++
+           Enum.map(worded, &{review_comment_id(&1), review_entry(&1, opened)}) ++
+           Enum.map(lines, &{&1["id"], entry("review-comment", &1, opened)}))
+        |> Enum.sort_by(fn {_, entry} -> entry["createdAt"] end)
+
+      shown = said |> Enum.take(@conversation) |> with_reactions(ctx.cwd, target, base, viewer)
+      by_id = Map.new(shown, &{&1["id"], &1})
+      counted = reviews |> Enum.map(&line_count/1) |> Enum.sum()
+
+      {:ok,
+       %{
+         "author" => actor(pull["user"]),
+         "reactions" => reactions(reactions, viewer),
+         "comments" => shown,
+         "commentCount" => max(length(said), length(comments) + length(worded) + counted),
+         "commentsTruncated" => more_reviews? or more_lines? or length(said) > @conversation,
+         "reviewThreads" =>
+           for(line <- lines, said = by_id[to_string(line["id"])], do: thread(line, said)),
+         "commits" => commits(commits)
+       }}
+    end
+  end
+
+  # The line comments of `reviews`, oldest review first, until they alone fill the
+  # conversation; and whether any review was left unread for that.
+  defp line_comments(cwd, target, pull_path, reviews) do
+    reviews = Enum.filter(reviews, &(line_count(&1) > 0 and is_integer(&1["id"])))
+
+    {read, _} =
+      Enum.reduce_while(reviews, {[], 0}, fn review, {read, count} ->
+        if count >= @conversation,
+          do: {:halt, {read, count}},
+          else: {:cont, {[review | read], count + line_count(review)}}
+      end)
+
+    read
+    |> Enum.reverse()
+    |> each(&list(cwd, target, "#{pull_path}/reviews/#{&1["id"]}/comments"))
+    |> Enum.reduce_while({:ok, [], length(read) < length(reviews)}, fn
+      {:ok, rows}, {:ok, acc, more?} -> {:cont, {:ok, acc ++ rows, more?}}
+      error, _ -> {:halt, error}
+    end)
+  end
+
+  defp line_count(%{"comments_count" => count}) when is_integer(count), do: count
+  defp line_count(_), do: 0
+
+  # `fun` over `rows` in order, a few requests at a time.
+  defp each(rows, fun) do
+    rows
+    |> Task.async_stream(fun, max_concurrency: 4, timeout: :infinity)
+    |> Enum.map(fn {:ok, result} -> result end)
+  end
+
+  defp entry(kind, comment, opened),
+    do: %{
+      "id" => to_string(comment["id"]),
+      "kind" => kind,
+      "author" => actor(comment["user"]),
+      "body" => comment["body"] || "",
+      "createdAt" => utc(comment["created_at"]) || opened,
+      "url" => trimmed(comment["html_url"]),
+      "path" => trimmed(comment["path"]),
+      "reviewState" => nil
+    }
+
+  # A dismissed review reads as dismissed, whatever its verdict was (upstream #29567).
+  defp review_entry(review, opened) do
+    state =
+      cond do
+        review["dismissed"] == true -> "DISMISSED"
+        review["state"] == "REQUEST_CHANGES" -> "CHANGES_REQUESTED"
+        review["state"] == "COMMENT" -> "COMMENTED"
+        true -> trimmed(review["state"])
+      end
+
+    "review"
+    |> entry(review, opened)
+    |> Map.merge(%{
+      "id" => "review:#{review["id"]}",
+      "createdAt" => utc(review["submitted_at"]) || opened,
+      "reviewState" => state
+    })
+  end
+
+  # A comment on a removed line has its place in `original_position` alone.
+  defp thread(line, said) do
+    {side, at} =
+      case {line["position"], line["original_position"]} do
+        {new, old} when new in [0, nil] and is_integer(old) and old > 0 -> {"left", old}
+        {new, _} when is_integer(new) and new > 0 -> {"right", new}
+        _ -> {"right", nil}
+      end
+
+    %{
+      "id" => said["id"],
+      "path" => said["path"] || "(unknown file)",
+      "line" => at,
+      "side" => side,
+      "isResolved" => line["resolver"] != nil,
+      "isOutdated" => false,
+      "comments" => [Map.take(said, ~w(id author body createdAt url reactions))]
+    }
+  end
+
+  # Oldest first; git's own order, which a server may answer in, starts at the head.
+  defp commits(commits) do
+    commits =
+      case commits do
+        [%{"parents" => [_ | _] = parents}, %{"sha" => second} | _] ->
+          if Enum.any?(parents, &(&1["sha"] == second)), do: Enum.reverse(commits), else: commits
+
+        _ ->
+          commits
+      end
+
+    for commit <- commits, sha = trimmed(commit["sha"]) do
+      %{
+        "oid" => sha,
+        "messageHeadline" =>
+          (get_in(commit, ["commit", "message"]) || "") |> String.split("\n") |> hd(),
+        "committedDate" =>
+          utc(get_in(commit, ["commit", "committer", "date"])) || utc(commit["created"]),
+        "authors" => for(a <- [actor(commit["author"])], a, do: a)
+      }
+    end
+  end
+
+  # --- reactions ----------------------------------------------------------------------
+
+  @reactions [
+    {"thumbs-up", "+1"},
+    {"thumbs-down", "-1"},
+    {"laugh", "laugh"},
+    {"hooray", "hooray"},
+    {"confused", "confused"},
+    {"heart", "heart"},
+    {"rocket", "rocket"},
+    {"eyes", "eyes"}
+  ]
+
+  # No list of comments carries their reactions, so each entry's are asked for by the
+  # comment it is on the host; a review that made none has none.
+  defp with_reactions(said, cwd, target, base, viewer) do
+    each(said, fn {id, entry} ->
+      rows =
+        with id when id != nil <- id,
+             {:ok, rows} <- list(cwd, target, "#{base}/issues/comments/#{id}/reactions") do
+          rows
+        else
+          nil ->
+            []
+
+          {:error, reason} ->
+            Logger.debug("Forgejo reactions of comment #{id}: #{inspect(reason)}")
+            []
+        end
+
+      Map.put(entry, "reactions", reactions(rows, viewer))
+    end)
+  end
+
+  defp reactions(rows, viewer) do
+    by_content = Enum.group_by(rows, & &1["content"], &login(&1["user"]))
+
+    for {content, name} <- @reactions, logins = by_content[name] do
+      {own, others} =
+        Enum.split_with(logins, &(&1 != nil and viewer != nil and down(&1) == down(viewer)))
+
+      %{
+        "content" => content,
+        "count" => length(logins),
+        "actors" => Enum.reject(others, &is_nil/1),
+        "viewerHasReacted" => own != []
+      }
+    end
+  end
+
+  # Forgejo keeps a review's reactions on the comment its words made, which only the
+  # review's address names.
+  defp review_comment_id(review) do
+    case Regex.run(~r/#issuecomment-([1-9]\d*)$/, review["html_url"] || "") do
+      [_, id] -> id
+      nil -> nil
+    end
+  end
+
+  @doc """
+  Gives the signed-in account's reaction `content` to an entry of `conversation/1` by its
+  id, or to the pull request itself without one, or takes it back.
+  """
+  def react(ctx, subject, content, reacted?) do
+    with {:ok, path} <- reacted_to(ctx, subject),
+         {:ok, name} <- reaction_name(content),
+         {:ok, _, _} <-
+           Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/issues/#{path}/reactions",
+             method: if(reacted?, do: "POST", else: "DELETE"),
+             body: %{"content" => name}
+           ),
+         do: :ok
+  end
+
+  defp reaction_name(content) do
+    case List.keyfind(@reactions, content, 0) do
+      {_, name} -> {:ok, name}
+      nil -> {:error, {:failed, "Forgejo has no such reaction."}}
+    end
+  end
+
+  defp reacted_to(ctx, nil), do: {:ok, ctx.number}
+
+  defp reacted_to(ctx, "review:" <> id) do
+    with true <- id =~ ~r/\A[1-9]\d*\z/ || {:error, {:failed, "Invalid Forgejo review ID."}},
+         {:ok, review} <-
+           get(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}/reviews/#{id}") do
+      case is_map(review) && review_comment_id(review) do
+        id when is_binary(id) ->
+          {:ok, "comments/#{id}"}
+
+        _ ->
+          {:error, {:failed, "Forgejo did not return a comment ID for this review."}}
+      end
+    end
+  end
+
+  defp reacted_to(_ctx, id) do
+    if id =~ ~r/\A[1-9]\d*\z/,
+      do: {:ok, "comments/#{id}"},
+      else: {:error, {:failed, "Invalid Forgejo comment ID."}}
+  end
+
   @doc "Who is signed in to the pull request's server, as `{:ok, login}`."
   def signed_in(ctx) do
     case get(ctx.cwd, target(ctx), "user") do
@@ -1394,19 +1692,18 @@ defmodule HalC2.PullRequests.Forgejo do
 
   # The head's statuses, as checks. One without a context still counts, under a
   # name of its own, as a check needs one.
-  defp statuses(cwd, target, base, sha) do
-    case commit_statuses(cwd, target, base, sha) do
-      {:ok, statuses} ->
-        for s <- statuses,
-            do: %{
-              "name" => trimmed(s["context"]) || "Commit status",
-              "status" => check_status(s),
-              "description" => s["description"],
-              "url" => trimmed(s["target_url"])
-            }
-
-      _ ->
-        []
+  defp statuses(cwd, target, base, pull) do
+    with {:ok, statuses} <- commit_statuses(cwd, target, base, get_in(pull, ["head", "sha"])) do
+      {:ok,
+       for(
+         s <- statuses,
+         do: %{
+           "name" => trimmed(s["context"]) || "Commit status",
+           "status" => check_status(s),
+           "description" => s["description"],
+           "url" => check_url(s, pull)
+         }
+       )}
     end
   end
 
@@ -1429,6 +1726,8 @@ defmodule HalC2.PullRequests.Forgejo do
     with {:ok, body, meta} <- Forgejo.api(cwd, target, path) do
       case JSON.decode(body) do
         {:ok, rows} when is_list(rows) -> {:ok, Enum.filter(rows, &is_map/1), meta}
+        # Go writes a list with nothing in it as null.
+        {:ok, nil} -> {:ok, [], meta}
         _ -> {:error, {:failed, "Forgejo answered in an unexpected shape."}}
       end
     end

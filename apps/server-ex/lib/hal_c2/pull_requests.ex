@@ -275,9 +275,9 @@ defmodule HalC2.PullRequests do
   `handle/2` as a plugin asks it (`HalC2.Plugins.Host.pull_requests/3`). A plugin also
   reads and reviews a Forgejo pull request: `detail`, `activity`, `routing` and
   `submitReview` answer it in the fields of GitHub's answers a reviewer uses
-  (`HalC2.PullRequests.Forgejo`). The review page does not ask them for Forgejo yet,
-  as they leave out most of what it shows. A plugin acts on what it reads, so `:fresh`
-  has the host asked each time (`remembered/6`).
+  (`HalC2.PullRequests.Forgejo`), whose `activity` has authors' standing in the
+  repository where the review page's (`Forgejo.conversation/1`) has reactions. A plugin
+  acts on what it reads, so `:fresh` has the host asked each time (`remembered/6`).
   """
   def plugin_handle(method, input) when is_map(input) do
     if method in ~w(detail activity routing submitReview) and ref_kind(input) == "forgejo",
@@ -1338,11 +1338,14 @@ defmodule HalC2.PullRequests do
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
 
+        %{kind: "forgejo"}, ctx ->
+          Forgejo.checks(ctx)
+
         project, ctx ->
           with {:ok, detail, _at} <- read_detail(project, ctx, ref),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "forgejo"]
     )
   end
 
@@ -1354,9 +1357,10 @@ defmodule HalC2.PullRequests do
         fn
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
           %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
+          %{kind: "forgejo"}, ctx -> Forgejo.conversation(ctx)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab", "azure-devops"]
+        ["github", "gitlab", "azure-devops", "forgejo"]
       )
 
   @doc """
@@ -2070,9 +2074,15 @@ defmodule HalC2.PullRequests do
   # Anyone who can read a pull request may react to it.
   def set_reaction(input) do
     host_refusal(input, "setReaction", :reactions) ||
-      change(input, "setReaction", fn _project, ctx ->
-        GitHub.react(ctx, input["subjectId"], input["content"], input["reacted"])
-      end)
+      change(
+        input,
+        "setReaction",
+        fn project, ctx ->
+          host = if project.kind == "forgejo", do: Forgejo, else: GitHub
+          host.react(ctx, input["subjectId"], input["content"], input["reacted"])
+        end,
+        ["github", "forgejo"]
+      )
   end
 
   @doc """
