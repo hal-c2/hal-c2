@@ -51,6 +51,12 @@ current with its own releases. `device_open` returns the command that runs the p
 `--config` and `--session` flags pinned to the thread's device; a launcher refuses commands
 without them, so an agent never drives the user's other devices by accident.
 
+What keeps a second thread off a device is the `agent-device` session that drives it, which lives
+in the daemon's memory and not in the MC's list of open devices. Closing a device, or ending its
+thread, therefore ends that session before the device leaves the thread, and a device that could
+not be released stays listed so it can be closed again. A daemon left by an MC that crashed is
+stopped rather than reused: it holds devices for sessions no thread lists any more.
+
 The tools are offered only where the user allowed agent access (the Devices plugin's
 `agentAccessEnabled` setting, or a project's `enableAgentDeviceAccess` override of it, and never
 while that plugin is off), and the MC readies agent-device only when the plugin's hub and agent

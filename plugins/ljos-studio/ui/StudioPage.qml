@@ -31,6 +31,8 @@ Item {
     property string notice: ""
     property int entryIndex: 0
     property string deckFormat: "pdf"
+    // Without room for a row in full, it wraps.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
 
     readonly property bool installed: !!page.status?.studio
     readonly property string host: page.status?.host ?? ""
@@ -250,11 +252,20 @@ Item {
             width: page.width - 32
             spacing: 8
 
-            RowLayout {
+            GridLayout {
+                id: head
+
+                // The controls go below the title once it has too little room beside them.
+                readonly property bool stacked: width < controls.wanted + title.implicitWidth + columnSpacing
+
                 Layout.fillWidth: true
-                spacing: 8
+                columns: stacked ? 1 : 2
+                columnSpacing: 8
+                rowSpacing: 6
 
                 Text {
+                    id: title
+
                     Layout.fillWidth: true
                     text: qsTr("Ljós Studio")
                     color: page.foreground
@@ -264,41 +275,51 @@ Item {
                     textFormat: Text.PlainText
                 }
 
-                ShellComboBox {
-                    visible: page.plugin.environments.length > 1
-                    outline: true
-                    implicitWidth: 160
-                    model: page.plugin.environments.map(environment => page.environmentLabel(environment))
-                    currentIndex: page.plugin.environments.indexOf(page.environment)
-                    Accessible.name: qsTr("Machine")
-                    onActivated: index => page.environment = page.plugin.environments[index]
-                }
+                Flow {
+                    id: controls
 
-                ShellComboBox {
-                    objectName: "studioProject"
-                    visible: page.projects.length > 0
-                    outline: true
-                    implicitWidth: 200
-                    model: page.projects.map(project => project.title)
-                    currentIndex: page.projects.findIndex(project => project.id === page.projectId)
-                    Accessible.name: qsTr("Project")
-                    onActivated: index => page.projectId = page.projects[index].id
-                }
+                    readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
 
-                StatusIcon {
-                    visible: page.opening || page.loading || page.busy.length > 0
-                    name: "circle-dashed"
-                    motion: "spin"
-                    size: Theme.icon.sm
-                    color: page.muted
-                }
+                    Layout.fillWidth: head.stacked
+                    Layout.preferredWidth: wanted
+                    spacing: 8
 
-                ShellButton {
-                    objectName: "studioRefresh"
-                    subtle: true
-                    enabled: page.projectId.length > 0 && !page.loading
-                    text: page.loading ? qsTr("Reading…") : qsTr("Refresh")
-                    onClicked: page.refresh()
+                    ShellComboBox {
+                        visible: page.plugin.environments.length > 1
+                        outline: true
+                        implicitWidth: Math.min(160 * Math.max(1, Theme.fontScale), content.width)
+                        model: page.plugin.environments.map(environment => page.environmentLabel(environment))
+                        currentIndex: page.plugin.environments.indexOf(page.environment)
+                        Accessible.name: qsTr("Machine")
+                        onActivated: index => page.environment = page.plugin.environments[index]
+                    }
+
+                    ShellComboBox {
+                        objectName: "studioProject"
+                        visible: page.projects.length > 0
+                        outline: true
+                        implicitWidth: Math.min(200 * Math.max(1, Theme.fontScale), content.width)
+                        model: page.projects.map(project => project.title)
+                        currentIndex: page.projects.findIndex(project => project.id === page.projectId)
+                        Accessible.name: qsTr("Project")
+                        onActivated: index => page.projectId = page.projects[index].id
+                    }
+
+                    StatusIcon {
+                        visible: page.opening || page.loading || page.busy.length > 0
+                        name: "circle-dashed"
+                        motion: "spin"
+                        size: Theme.icon.sm
+                        color: page.muted
+                    }
+
+                    ShellButton {
+                        objectName: "studioRefresh"
+                        subtle: true
+                        enabled: page.projectId.length > 0 && !page.loading
+                        text: page.loading ? qsTr("Reading…") : qsTr("Refresh")
+                        onClicked: page.refresh()
+                    }
                 }
             }
 
@@ -349,30 +370,35 @@ Item {
 
                     ShellButton {
                         objectName: "studioHandPins"
+                        width: Math.min(implicitWidth, parent.width)
                         primary: true
                         enabled: page.openPins > 0 && page.busy.length === 0
-                        text: page.busy === "handPins" ? qsTr("Starting a thread…") : page.count(page.openPins, qsTr("Hand the open pin to an agent"), qsTr("Hand %1 open pins to an agent"))
+                        text: page.busy === "handPins" ? qsTr("Starting a thread…") : page.narrow ? page.count(page.openPins, qsTr("Hand over the open pin"), qsTr("Hand over %1 open pins")) : page.count(page.openPins, qsTr("Hand the open pin to an agent"), qsTr("Hand %1 open pins to an agent"))
                         onClicked: page.handPins()
                     }
 
                     ShellButton {
                         objectName: "studioOpen"
+                        width: Math.min(implicitWidth, parent.width)
                         enabled: page.busy.length === 0
                         text: qsTr("Open in Studio on %1").arg(page.host)
                         onClicked: page.openInStudio()
                     }
                 }
 
-                RowLayout {
+                GridLayout {
                     // Wide enough for a 320 px picker, and never wider than the page.
-                    width: Math.min(parent.width, 320 + formatPicker.implicitWidth + exportButton.implicitWidth + 2 * spacing)
+                    width: Math.min(parent.width, 320 + formatPicker.implicitWidth + exportButton.implicitWidth + 2 * columnSpacing)
                     visible: page.documents.length > 0
-                    spacing: 8
+                    columns: !page.narrow ? 3 : parent.width < formatPicker.implicitWidth + exportButton.implicitWidth + columnSpacing ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 8
 
                     ShellComboBox {
                         objectName: "studioDeckEntry"
                         outline: true
                         Layout.fillWidth: true
+                        Layout.columnSpan: parent.columns === 2 ? 2 : 1
                         model: page.documents
                         currentIndex: page.entryIndex
                         Accessible.name: qsTr("Deck from")
@@ -384,7 +410,7 @@ Item {
 
                         objectName: "studioDeckFormat"
                         outline: true
-                        implicitWidth: 100
+                        implicitWidth: 100 * Math.max(1, Theme.fontScale)
                         model: ["PDF", "PowerPoint"]
                         currentIndex: page.deckFormat === "pptx" ? 1 : 0
                         Accessible.name: qsTr("Deck format")
@@ -514,7 +540,9 @@ Item {
                             }
 
                             Text {
+                                Layout.maximumWidth: token.width * 0.6
                                 text: token.modelData.name
+                                wrapMode: Text.Wrap
                                 color: page.foreground
                                 font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
                                 font.pixelSize: Theme.type.meta.size
@@ -527,6 +555,7 @@ Item {
                                 text: (token.modelData.values ?? []).map(value => value.value).join(" · ")
                                 color: page.muted
                                 elide: Text.ElideRight
+                                wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                 font.pixelSize: Theme.type.meta.size
                                 textFormat: Text.PlainText
                             }
@@ -561,6 +590,7 @@ Item {
                         text: page.exportLine(item.modelData)
                         color: page.foreground
                         elide: Text.ElideRight
+                        wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                         font.pixelSize: Theme.type.body.size
                         textFormat: Text.PlainText
                     }

@@ -28,6 +28,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   alias HalC2.{Orchestration, Streams, StreamState}
   alias HalC2.Orchestration.Recovery
+  alias HalC2.Test.Mc.World
+  alias HalC2.Test.StateWait
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -583,30 +585,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     if refs != [] or waiting, do: quiesce(deadline), else: :ok
   end
 
-  # Until Claude started the turn's prompt, looked at again on each message the runtime
-  # takes: the start need not change the thread's stream.
   defp await_prompt do
-    pid = await(@child, &runtime_pid/0)
-
-    took = fn driver, _event, _state ->
-      send(driver, {:runtime_took, pid})
-      driver
-    end
-
-    :ok = :sys.install(pid, {took, self()})
-    await_prompt(pid, System.monotonic_time(:millisecond) + @wait_ms)
-    :sys.remove(pid, took)
-  end
-
-  defp await_prompt(pid, deadline) do
-    unless match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid)) do
-      receive do
-        {:runtime_took, ^pid} -> await_prompt(pid, deadline)
-      after
-        max(deadline - System.monotonic_time(:millisecond), 0) ->
-          raise "the prompt never started: #{inspect(whereabouts(@child))}"
-      end
-    end
+    @child |> await(&runtime_pid/0) |> StateWait.until(&World.prompt_started?/1, @wait_ms)
   end
 
   defp runtime, do: :sys.get_state(runtime_pid())

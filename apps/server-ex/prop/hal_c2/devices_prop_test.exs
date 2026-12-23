@@ -100,8 +100,9 @@ defmodule HalC2.DevicesPropTest do
 
     script(Path.join([sdk, "emulator", "emulator"]), """
     #!/bin/sh
-    [ "$1" = "-list-avds" ] && echo Hang
-    exit 0
+    [ "$1" = "-list-avds" ] || exit 0
+    [ -z "$FAKE_AVDS_FAIL" ] || exit 1
+    echo Hang
     """)
 
     env =
@@ -111,7 +112,8 @@ defmodule HalC2.DevicesPropTest do
             {"ANDROID_SDK_ROOT", nil},
             {"FAKE_HUB_SIMULATORS", nil},
             {"FAKE_HUB_EMULATORS", nil},
-            {"FAKE_HUB_EXIT_AT_START", nil}
+            {"FAKE_HUB_EXIT_AT_START", nil},
+            {"FAKE_AVDS_FAIL", nil}
           ] do
         previous = System.get_env(name)
         put_env(name, value)
@@ -161,7 +163,7 @@ defmodule HalC2.DevicesPropTest do
       [
         {2, {:call, __MODULE__, :enable, []}},
         {1, {:call, __MODULE__, :disable, []}},
-        {3, {:call, __MODULE__, :refresh, []}}
+        {3, {:call, __MODULE__, :refresh, [boolean()]}}
       ] ++
         if state.hub do
           [
@@ -215,11 +217,13 @@ defmodule HalC2.DevicesPropTest do
 
   def next_state(state, _result, _call), do: state
 
-  def postcondition(state, {:call, _, :refresh, _}, {reply, origin}) do
+  # A failed listing of the virtual devices is a warning for as long as it fails.
+  def postcondition(state, {:call, _, :refresh, [avds?]}, {reply, origin}) do
     if state.enabled,
       do:
         match?({:ok, %{"hostStatus" => "ready"}}, reply) and origin != nil and
-          state.hub in [nil, origin],
+          state.hub in [nil, origin] and
+          listed?(elem(reply, 1)) == avds? and warned?(elem(reply, 1)) != avds?,
       else: match?({:ok, %{"hostStatus" => "disabled", "devices" => []}}, reply) and origin == nil
   end
 
@@ -267,10 +271,17 @@ defmodule HalC2.DevicesPropTest do
     Devices.hub_origin()
   end
 
-  def refresh do
+  # `avds?` is whether the Android virtual devices can be listed this time.
+  def refresh(avds?) do
+    put_env("FAKE_AVDS_FAIL", if(avds?, do: nil, else: "1"))
     reply = Devices.list(%{})
     {reply, Devices.hub_origin()}
+  after
+    put_env("FAKE_AVDS_FAIL", nil)
   end
+
+  defp listed?(view), do: Enum.any?(view["devices"], &(&1["name"] == "Hang"))
+  defp warned?(view), do: (view["hostStatusDetail"] || "") =~ "Android virtual devices"
 
   # The hub exits; clients see it stopped with the wait, then a new hub ready.
   def crash do

@@ -58,6 +58,8 @@ Item {
     }
     // The call's answer has no top-level list; each project says whether it is held.
     readonly property var unreadable: toolPrune?.unreadable ?? [...new Set(prunes.filter(each => each.unreadable).map(each => each.provider))]
+    // Without room for a line in full, it wraps.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
@@ -392,7 +394,7 @@ Item {
                         visible: true
                         text: qsTr("%1 · %2 · %3").arg(Format.dateTime(recent.modelData.at)).arg(recent.modelData.action === "stop" ? qsTr("offered to stop") : qsTr("redirected")).arg(recent.modelData.reason ?? "")
                         elide: Text.ElideRight
-                        wrapMode: Text.NoWrap
+                        wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                     }
 
                     ShellButton {
@@ -634,9 +636,16 @@ Item {
                     Layout.topMargin: 4
                     spacing: 4
 
-                    RowLayout {
+                    GridLayout {
+                        id: head
+
+                        // The buttons go below the project's name once it has too little room beside them.
+                        readonly property bool stacked: width < controls.wanted + 200 * Math.max(1, Theme.fontScale)
+
                         width: parent.width
-                        spacing: 8
+                        columns: stacked ? 1 : 2
+                        columnSpacing: 8
+                        rowSpacing: 4
 
                         Column {
                             Layout.fillWidth: true
@@ -647,6 +656,7 @@ Item {
                                 text: qsTr("%1, %2").arg(page.projectName(prune.modelData.projectId)).arg(page.providerLabel(prune.modelData.provider))
                                 color: page.foreground
                                 elide: Text.ElideRight
+                                wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                 font.pixelSize: Theme.type.body.size
                                 font.weight: Font.Medium
                             }
@@ -657,26 +667,36 @@ Item {
                             }
                         }
 
-                        ShellButton {
-                            objectName: "tokenEconomizerApplyAll:" + prune.key
-                            visible: (prune.modelData.proposed ?? []).length > 0
-                            primary: true
-                            text: qsTr("Apply proposal")
-                            onClicked: page.start("toolPruneApply", {
-                                projectId: prune.modelData.projectId,
-                                provider: prune.modelData.provider
-                            })
-                        }
+                        Flow {
+                            id: controls
 
-                        ShellButton {
-                            objectName: "tokenEconomizerRestoreAll:" + prune.key
-                            visible: (prune.modelData.off ?? []).length > 0
-                            subtle: true
-                            text: qsTr("Give all back")
-                            onClicked: page.start("toolPruneRestore", {
-                                projectId: prune.modelData.projectId,
-                                provider: prune.modelData.provider
-                            })
+                            readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
+
+                            Layout.fillWidth: head.stacked
+                            Layout.preferredWidth: wanted
+                            spacing: 8
+
+                            ShellButton {
+                                objectName: "tokenEconomizerApplyAll:" + prune.key
+                                visible: (prune.modelData.proposed ?? []).length > 0
+                                primary: true
+                                text: qsTr("Apply proposal")
+                                onClicked: page.start("toolPruneApply", {
+                                    projectId: prune.modelData.projectId,
+                                    provider: prune.modelData.provider
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "tokenEconomizerRestoreAll:" + prune.key
+                                visible: (prune.modelData.off ?? []).length > 0
+                                subtle: true
+                                text: qsTr("Give all back")
+                                onClicked: page.start("toolPruneRestore", {
+                                    projectId: prune.modelData.projectId,
+                                    provider: prune.modelData.provider
+                                })
+                            }
                         }
                     }
 
@@ -709,7 +729,7 @@ Item {
                                 Layout.fillWidth: true
                                 visible: true
                                 elide: Text.ElideRight
-                                wrapMode: Text.NoWrap
+                                wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                 text: held.modelData.away ? qsTr("Away on another machine, holding nothing off until it comes back: %1").arg(held.modelData.thread) : qsTr("Holding pruning off: %1").arg(held.modelData.thread)
                             }
 
@@ -750,6 +770,7 @@ Item {
                                     text: qsTr("%1 · %2").arg(tool.modelData).arg(page.toolStateLabel(tool.evidence.state))
                                     color: page.foreground
                                     elide: Text.ElideRight
+                                    wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                     font.pixelSize: Theme.type.meta.size
                                 }
 

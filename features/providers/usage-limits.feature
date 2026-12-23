@@ -254,7 +254,7 @@ Feature: Subscription limits
 
   # Upstream #25579: a hub saved as the address of its web panel, where users copy the key from,
   # was asked for ".../management.html/v0/management/..." and lost every account to a 404.
-  @backlog @mc @priority-low @plugin-cliproxyapi
+  @mc @plugin-cliproxyapi
   Scenario Outline: A hub saved as its management panel's address still shows its accounts
     When the user adds a hub at "<address>" with its management key
     Then the hub's accounts are read from "<api>"
@@ -278,7 +278,7 @@ Feature: Subscription limits
     Then the hub still reads with its saved key
 
   # Upstream #23767: two hubs on one host and port got the same settings key, so the second replaced the first.
-  @backlog @shared @mc @priority-low @plugin-cliproxyapi
+  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-low @plugin-cliproxyapi
   Scenario: Two hubs on the same host are both kept
     Given a hub at "http://proxy.test:8318/hub-a" with its own management key
     When the user adds a hub at "http://proxy.test:8318/hub-b"

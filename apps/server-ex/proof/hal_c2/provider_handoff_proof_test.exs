@@ -82,6 +82,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
         "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.latest_run?/2" =>
+        "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.TurnWriter.started/1" =>
         "the provider turn a run starts; resume and restart write it with the run",
       "HalC2.Orchestration.TurnWriter.stop_requested?/1" =>

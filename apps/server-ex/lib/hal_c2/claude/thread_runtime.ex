@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{Budget, Ending}
+  alias HalC2.Claude.Budget
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -45,6 +45,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     UserFacingErrors
   }
 
+  alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
   @state_version 14
@@ -160,7 +161,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def driver, do: "claudeAgent"
 
-  @spec start_turn(String.t(), map) :: :ok
+  @spec start_turn(String.t(), map) :: :ok | :provider_updating
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
@@ -529,10 +530,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  def handle_call({:start_turn, turn}, _from, state) do
+  def handle_call({:start_turn, turn}, from, state) do
     turn = HalC2.OpenShell.Review.in_sandbox(turn)
-    # The user's run holds the thread working now.
-    state = release_notices(state)
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:claudeAgent:#{turn.ids.run}")
     # The CLI also takes its MCP server at launch: a credential renewed since (the old
     # one lapsed, or the project's agent access changed) needs a new process to reach it.
@@ -558,6 +557,16 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> Map.put(:resumed_at, Map.get(turn, :head))
       |> bypass_policy()
 
+    # A turn that needs a new process while an update replaces Claude Code is not taken;
+    # the caller waits and sends it again (`HalC2.ProviderUpdates.running?/1`).
+    if HalC2.ProviderUpdates.running?(driver()) and not keeps_session?(state, turn),
+      do: {:reply, :provider_updating, state},
+      else: handle_call({:take_turn, turn}, from, state)
+  end
+
+  def handle_call({:take_turn, %{ids: ids} = turn}, _from, state) do
+    # The user's run holds the thread working now.
+    state = release_notices(state)
     last_ids = state.last_ids
 
     state = %{
@@ -646,7 +655,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       {:error, reason} ->
         Logger.warning(
-          "claude #{state.thread_id}: the turn failed to start: #{Ending.summary(reason)}"
+          "claude #{state.thread_id}: the turn failed to start: #{ProviderEnding.summary(reason)}"
         )
 
         unsent(state, turn)
@@ -1265,8 +1274,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:EXIT, session, reason}, %{session: session} = state) do
     stopped? = state.turn != nil and state.interrupted
 
-    if not stopped? and not HalC2.Orchestration.Recovery.stopping?(),
-      do: log_ending(state, reason)
+    if not stopped?,
+      do: ProviderEnding.log("claude", state.thread_id, state.turn != nil, reason)
 
     state =
       cond do
@@ -1285,11 +1294,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", Ending.failure(reason))
+          finish(state, "failed", ProviderEnding.failure("Claude", reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", Ending.failure(reason))
+          end_turn(state, "failed", ProviderEnding.failure("Claude", reason))
 
         # Between turns the exit cut off the background work it ran, as a release does,
         # and the turn that would have answered a held notice.
@@ -1302,7 +1311,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short, and the work it started with it.
     wake =
       if match?(%{buffer: [_ | _]}, state.wake),
-        do: Map.merge(state.wake, %{open: false, cut: "failed", failure: Ending.failure(reason)})
+        do:
+          Map.merge(state.wake, %{
+            open: false,
+            cut: "failed",
+            failure: ProviderEnding.failure("Claude", reason)
+          })
 
     {:noreply, %{state | session: nil, wake: wake}}
   end
@@ -2437,6 +2451,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     GenServer.stop(state.session)
     ensure_session(%{state | session: nil}, turn)
   end
+
+  # Whether the running session takes `turn`, unless it refuses the change (`retune/2`).
+  defp keeps_session?(%{session: nil}, _turn), do: false
+
+  defp keeps_session?(state, turn),
+    do: LiveSettings.change(state.launch, turn.launch) != :restart
 
   # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
   # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
@@ -5609,22 +5629,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp prompt_unstarted?(_state), do: false
 
-  # The CLI went without being asked to: why, for the server log its turn's failure
-  # points at.
-  defp log_ending(state, reason) do
-    {level, during} = if state.turn, do: {:warning, "its turn"}, else: {:info, "no turn"}
-
-    Logger.log(
-      level,
-      "claude #{state.thread_id}: the session ended during #{during}: #{Ending.summary(reason)}"
-    )
-  end
-
   # The run's failure when its session could not start: how its program ended, or why
-  # none was started, without the terms such a reason may hold (`Ending.summary/1`).
-  defp start_refused({:shutdown, _} = reason), do: Ending.failure(reason)
+  # none was started, without the terms such a reason may hold (`ProviderEnding.summary/1`).
+  defp start_refused({:shutdown, _} = reason), do: ProviderEnding.failure("Claude", reason)
   defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
-  defp start_refused(reason), do: start_failure("Claude", Ending.summary(reason))
+  defp start_refused(reason), do: start_failure("Claude", ProviderEnding.summary(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")

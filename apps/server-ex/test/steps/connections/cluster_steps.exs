@@ -149,6 +149,9 @@ defmodule HalC2.Steps.Connections.Cluster do
       JSON.encode!(%{"self" => %{"DNSName" => @tailnet_name <> "."}, "serve" => serve})
     )
 
+    probe = HalC2.Test.TailnetFront.start(state, @tailnet_name)
+    setting = [:hal_c2, :tailscale_probe, probe]
+    :ok = :peer.call(context.machines.a.peer, Application, :put_env, setting)
     Map.put(context, :tailscale_state, state)
   end
 
@@ -160,7 +163,7 @@ defmodule HalC2.Steps.Connections.Cluster do
   step "the invite points at the tailnet name on the first's own port", context do
     port = URI.parse(origin(context.machines.a)).port
     assert String.starts_with?(context.invite, "https://#{@tailnet_name}:#{port}/#token=")
-    assert served(context)["#{@tailnet_name}:#{port}"] == "http://127.0.0.1:#{port}"
+    assert served(context)["#{@tailnet_name}:#{port}"] == origin(context.machines.a)
     context
   end
 
@@ -1278,8 +1281,10 @@ defmodule HalC2.Steps.Connections.Cluster do
       Path.expand("test/support/fake_tailscale.py")
     ]
 
-    :ok =
-      :erpc.call(context.second.mc, Application, :put_env, [:hal_c2, :tailscale_command, command])
+    probe = HalC2.Test.TailnetFront.start(state, name)
+
+    for {key, value} <- [tailscale_command: command, tailscale_probe: probe],
+        do: :ok = :erpc.call(context.second.mc, Application, :put_env, [:hal_c2, key, value])
 
     Map.put(context, :tailscale_state, state)
   end

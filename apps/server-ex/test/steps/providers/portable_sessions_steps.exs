@@ -179,6 +179,12 @@ defmodule HalC2.Steps.Providers.PortableSessions do
 
   # --- OpenCode: a session store of its own, with an export and an import -----------------
 
+  step ~r/^"(?<one>[^"]+)" has OpenCode (?<here>[12]) and "(?<other>[^"]+)" has OpenCode (?<there>[12])$/,
+       %{args: [one, here, other, there]} = context do
+    versions = %{"1" => "1.19.0", "2" => "2.4.5"}
+    Map.put(context, :opencode, %{one => versions[here], other => versions[there]})
+  end
+
   step ~r/^"(?<title>[^"]+)" runs on OpenCode with a native session on "(?<machine>[^"]+)"$/,
        %{args: [title, machine]} = context do
     assert Machines.machine(context, machine) == :local
@@ -192,7 +198,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
         "opencode",
         nil,
         "fake_acp.py",
-        ["FAKE_ACP_SESSIONS=" <> opencode_store(context, label)]
+        opencode_env(context, label)
       ])
     end
 
@@ -208,6 +214,7 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     Map.merge(context, %{
       moved_title: title,
       copies: %{machine => {path, original}},
+      handoff: %{instance: "opencode", selection: selection},
       session: %{
         driver: "opencode",
         native: native,
@@ -245,6 +252,30 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     assert id == session.native
     assert directory == root(context, machine)
     assert messages == JSON.decode!(session.original)
+    context
+  end
+
+  step "OpenCode on {string} still has the session in {string}",
+       %{args: [machine, path]} = context do
+    %{session: session} = context
+    assert Machines.machine(context, machine) == :local
+    assert File.read!(session.path) == session.original
+    assert {out, 0} = opencode_export(context, machine)
+    assert %{"info" => %{"id" => id} = info, "messages" => [_ | _]} = JSON.decode!(out)
+    assert id == session.native
+    # OpenCode 1 says the folder in one place, OpenCode 2 in another.
+    directory = info["directory"] || info["location"]["directory"]
+    assert directory == at(context, machine, path)
+    context
+  end
+
+  step "OpenCode on {string} has nothing of the session", %{args: [machine]} = context do
+    native = context.session.native
+    assert {said, 1} = opencode_export(context, machine)
+    assert said =~ "Session not found: #{native}"
+    store = opencode_store(context, machine)
+    kept = Machines.on(context, machine, File, :ls!, [store])
+    refute Enum.any?(kept, &String.starts_with?(&1, native))
     context
   end
 
@@ -830,6 +861,31 @@ defmodule HalC2.Steps.Providers.PortableSessions do
   # The fake OpenCode's session store on `machine` (`FAKE_ACP_SESSIONS`).
   defp opencode_store(context, machine),
     do: Path.join(acp_dir(context, machine), "opencode-store")
+
+  # Which store and which version of OpenCode `machine` has (`fake_opencode_cli.py`).
+  defp opencode_env(context, machine) do
+    version = get_in(context, [Access.key(:opencode, %{}), machine])
+
+    ["FAKE_ACP_SESSIONS=" <> opencode_store(context, machine)] ++
+      if(version, do: ["FAKE_ACP_VERSION=" <> version], else: [])
+  end
+
+  # What OpenCode on `machine` says when asked for the session: `{what it wrote, status}`,
+  # with stderr in it only where it fails, as an export writes a line there too.
+  defp opencode_export(context, machine) do
+    args =
+      opencode_env(context, machine) ++
+        ["python3", Path.expand("../../support/fake_acp.py", __DIR__)] ++
+        if(String.starts_with?(get_in(context, [:opencode, machine]), "2."),
+          do: ["session"],
+          else: []
+        ) ++ ["export", context.session.native]
+
+    case System.cmd("env", args, stderr_to_stdout: true) do
+      {_out, 0} -> System.cmd("env", args)
+      failed -> failed
+    end
+  end
 
   # What the user said in a stored OpenCode session, oldest first.
   defp opencode_said(text) do

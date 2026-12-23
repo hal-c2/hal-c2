@@ -253,7 +253,9 @@ defmodule HalC2.ProviderCli do
   defp ran(%{cli: cli} = started, name), do: if(name(cli) == name, do: started)
   defp ran(nil, _name), do: nil
 
-  defp ahead(path, cli, name) do
+  @doc "`path` with the folder of `cli` ahead of any other that has a `name`."
+  @spec ahead(String.t(), String.t(), String.t()) :: String.t()
+  def ahead(path, cli, name) do
     dir = Path.dirname(cli)
 
     {before, rest} =
@@ -470,7 +472,10 @@ defmodule HalC2.ProviderCli do
          do: existing(Path.join(HalC2.Paths.user_home(), ".local/bin/mise"))
   end
 
-  defp dispatcher?(path), do: dispatchers?(Path.dirname(path))
+  @doc "Whether `path` is one of Omarchy's dispatchers, which run the next CLI on the PATH."
+  @spec dispatcher?(String.t()) :: boolean
+  def dispatcher?(path), do: dispatchers?(Path.dirname(path))
+
   defp dispatchers?(dir), do: String.ends_with?(String.trim_trailing(dir, "/"), @dispatchers)
 
   # --- checking -----------------------------------------------------------------------
@@ -537,16 +542,19 @@ defmodule HalC2.ProviderCli do
     end
   end
 
-  # What a CLI said as it died, or nil for a failure that is not its end: an answer it
-  # gave, or a wait that ran out.
-  defp died(%{"ended" => true} = reason), do: reason["stderr"] || ""
-  defp died({:shutdown, {:exited, _status, said}}), do: to_string(said)
-  defp died({:shutdown, {:ended, reason}}), do: died(reason)
-  defp died({:shutdown, :cannot_start}), do: "could not be started"
-  defp died({:spawn, _}), do: "could not be started"
-  defp died({:exited, said}), do: said
-  defp died(reason) when reason in [:closed, :epipe, :enoent], do: ""
-  defp died(_reason), do: nil
+  @doc """
+  What a CLI said as it died, or nil for a failure that is not its end: an answer it
+  gave, or a wait that ran out.
+  """
+  @spec died(term) :: String.t() | nil
+  def died(%{"ended" => true} = reason), do: reason["stderr"] || ""
+  def died({:shutdown, {:exited, _status, said}}), do: to_string(said)
+  def died({:shutdown, {:ended, reason}}), do: died(reason)
+  def died({:shutdown, :cannot_start}), do: "could not be started"
+  def died({:spawn, _}), do: "could not be started"
+  def died({:exited, said}), do: said
+  def died(reason) when reason in [:closed, :epipe, :enoent], do: ""
+  def died(_reason), do: nil
 
   # One line of what a CLI printed: its error, else the last thing it said, to the end of
   # the sentence. Advice after it (how to reinstall) is for a copy the user need not mend.
