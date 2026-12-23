@@ -80,6 +80,8 @@
 # Without a match the reply names the conversation so far.
 import json, os, select, sys, threading, time, urllib.request, uuid
 
+import fake_death  # dies mid-turn when a step asks it to
+
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
 CONFIG = os.path.join(DIR, "config.json")

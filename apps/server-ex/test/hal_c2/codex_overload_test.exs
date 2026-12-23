@@ -162,7 +162,7 @@ defmodule HalC2.CodexOverloadTest do
     await(fn -> match?([_, %{"status" => "failed"}], runs()) end)
 
     refute Enum.any?(list("turn-item"), &(&1["title"] == "Queued provider could not start"))
-    assert [_, %{"failure" => "Codex exited unexpectedly"}] = runs()
+    assert [_, %{"failure" => "Codex was terminated by SIGKILL. " <> _}] = runs()
   end
 
   defp running_turn(work) do

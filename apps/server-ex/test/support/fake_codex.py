@@ -23,6 +23,7 @@ import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
+import fake_death  # dies mid-turn when a step asks it to
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
