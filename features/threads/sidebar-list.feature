@@ -1122,15 +1122,10 @@ Feature: The thread list
     Then releasing applies the action to every row swept in that section
     And Escape or losing focus cancels it, and a plain click keeps its single-row action
 
-  @desktop @mobile @backlog-mobile
+  @shared @backlog-mobile
   Scenario: A thread's status has a spoken name
     When a screen reader reaches a thread's status marker
     Then it announces Working, Needs answer or Needs approval
-
-  @tui
-  Scenario: A thread's status has a spoken name in the terminal
-    When a screen reader reaches a thread's status marker
-    Then it announces Working, Awaiting input or Pending approval
 
   # Upstream #22887: a reorder among keyless rows tried to write an order to an offline machine
   # and failed partway; offline rows now keep their order and are not written.

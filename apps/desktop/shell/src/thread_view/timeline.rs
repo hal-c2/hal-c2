@@ -32,7 +32,7 @@ use serde_json::json;
 
 use super::cache::{self, Cursor, ThreadCache};
 use super::command_label;
-use super::file_render::extension_of;
+use super::file_render::{extension_of, grouped};
 use super::summary::{self, Obj, as_object, flag, object, text};
 use super::time::{self, Clock};
 use crate::composer_model;
@@ -1333,8 +1333,10 @@ impl Timeline {
     /// How full the thread's context window is, from the latest report
     /// of its provider threads (desktop-qt's
     /// TimelineModel::contextWindow): {usedTokens, maxTokens, percent,
-    /// percentLabel, reading, nearlyFull, processed, cost}; empty while
-    /// no provider has reported.
+    /// percentLabel, reading, nearlyFull, processed, cost, compactsAt};
+    /// empty while no provider has reported. `compactsAt` says where the
+    /// provider compacts by itself (its report's autoCompactThreshold, as
+    /// the web's ContextWindowMeter does), empty when it did not say.
     pub fn context_window(&self) -> Obj {
         let mut usage: Option<&Obj> = None;
         let mut latest = String::new();
@@ -1422,6 +1424,18 @@ impl Timeline {
             }),
         );
         window.insert("cost".into(), Json::from(cost.as_str()));
+        let threshold = number(usage, "autoCompactThreshold");
+        window.insert(
+            "compactsAt".into(),
+            Json::from(if threshold > 0.0 {
+                format!(
+                    "Compacts automatically at {} tokens.",
+                    grouped(threshold.round() as i64)
+                )
+            } else {
+                String::new()
+            }),
+        );
         window
     }
 

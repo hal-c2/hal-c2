@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::brick::{self, Brick};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::flows_fake::{self as fake, spec_labelled};
+use crate::steps::stream::{FakeStreams, answer_waiting};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -235,6 +236,28 @@ fn open_page(world: &mut World) -> Outcome<Brick> {
             })
     })?;
     Ok(brick)
+}
+
+/// The page, open before the MC has sent which flows there are.
+pub fn open_unlisted(world: &mut World) -> Outcome {
+    connected(world)?;
+    world.mc.part::<FakeStreams>().slow = true;
+    world.dispatch("flows.open", json!({}))?;
+    page(world).map(drop)
+}
+
+/// The MC sends which flows there are.
+pub fn list_arrives(world: &mut World) -> Outcome {
+    world.mc.part::<FakeStreams>().slow = false;
+    answer_waiting(world)
+}
+
+pub fn says_loading(world: &mut World) -> Outcome {
+    let brick = page(world)?;
+    expect_shown(world, "the Flows page to say it is loading", move |w| {
+        let shown = |name: &str| matches!(brick.find_visible(w, name), Ok(Some(_)));
+        shown("flowsLoading") && !shown("flowsEmpty")
+    })
 }
 
 fn row(world: &mut World, brick: Brick, name: &str) -> Outcome<ObjectId> {
@@ -1230,6 +1253,17 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("the user opens the Flows page", |world, _, _| {
         open_page(world).map(drop)
+    });
+    steps.step(
+        "the user opens the Flows page before the environment has listed its flows",
+        |world, _, _| open_unlisted(world),
+    );
+    steps.step(
+        "the Flows page says it is loading the flows",
+        |world, _, _| says_loading(world),
+    );
+    steps.step("the environment lists its flows", |world, _, _| {
+        list_arrives(world)
     });
     steps.step(&format!("the Flows page lists {Q}"), |world, c, _| {
         page_lists(world, &c[0])

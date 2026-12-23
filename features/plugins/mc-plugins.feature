@@ -230,6 +230,15 @@ Feature: MC plugins
     Then "ntfy" runs the new version without an MC restart
     And plugins that did not change keep running untouched
 
+  # A version may keep its state in a shape of its own, which the other's code crashes on
+  # (hal-c2/hal-c2#3618).
+  @mc
+  Scenario: A plugin works on as its old version while its update compiles
+    Given a running plugin that has counted to 2, in a shape its next version does not know
+    When its next version is installed and is still compiling
+    Then the plugin counts to 3 as its old version, in the process it ran in
+    And once the update has compiled, that process is stopped and the new version counts from 1
+
   @mc
   Scenario: A plugin whose new version fails to load keeps running the old one
     Given the plugin "ntfy" is enabled

@@ -108,13 +108,16 @@ Feature: Unread and status in the thread list
 
     Examples:
       | state                                  | label            |
-      | is waiting for an approval             | Pending approval |
-      | is waiting for an answer to a question | Awaiting input   |
+      | is waiting for an approval             | Needs approval   |
+      | is waiting for an answer to a question | Needs answer     |
       | has a plan ready to review             | Plan ready       |
       | has an agent working                   | Working          |
-      | is starting its agent session          | Connecting       |
-      | had its last run fail                  | Error            |
-      | finished work the user has not seen    | Completed        |
+      | has a worktree being set up            | Setting up       |
+      | has a turn queued behind others        | Queued           |
+      | is starting its agent session          | Starting         |
+      | had its last run fail                  | Failed           |
+      | has hit a usage limit                  | Limited          |
+      | finished work the user has not seen    | Done             |
 
   @desktop @mobile @backlog-mobile @priority-high
   Scenario: The most urgent state wins

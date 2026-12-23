@@ -110,8 +110,6 @@ Rectangle {
     readonly property var rows: buildRows(model, collapsed)
     readonly property color foreground: Theme.palette.color("sidebarForeground", "#e4e4e7")
     readonly property color muted: Theme.palette.color("sidebarMutedForeground", "#8b8b93")
-    // HIG: sidebar icons use the theme accent colour.
-    readonly property color iconColor: Theme.palette.color("accent", "#346bf1")
     readonly property color hairline: Theme.palette.color("sidebarBorder", "#27272a")
 
     // Update rows in place so live publications keep hover, focus and scroll.
@@ -411,7 +409,7 @@ Rectangle {
                 implicitHeight: Theme.control.md
                 iconName: "panel-left-close"
                 iconSize: Theme.icon.md
-                iconTint: sidebar.iconColor
+                iconTint: sidebar.muted
                 Accessible.name: qsTr("Hide sidebar")
                 onClicked: Shell.dispatch("sidebar.toggle")
             }
@@ -458,6 +456,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: Theme.control.lg
                     subtle: true
+                    leading: true
                     iconName: "search"
                     iconSize: Theme.icon.md
                     iconTint: sidebar.muted
@@ -475,26 +474,18 @@ Rectangle {
                     }
                 }
 
-                ShellButton {
-                    subtle: true
-                    implicitHeight: Theme.control.lg
+                FrameButton {
                     iconName: "square-pen"
-                    iconSize: Theme.icon.md
-                    iconTint: sidebar.iconColor
                     objectName: "newThread"
                     Accessible.name: qsTr("New thread")
                     toolTip: sidebar.newThreadHint
                     onClicked: sidebar.newThread()
                 }
 
-                ShellButton {
+                FrameButton {
                     id: sidebarMenuButton
 
-                    subtle: true
-                    implicitHeight: Theme.control.lg
                     iconName: "ellipsis"
-                    iconSize: Theme.icon.md
-                    iconTint: sidebar.iconColor
                     objectName: "sidebarMenuButton"
                     Accessible.name: qsTr("More")
                     toolTip: qsTr("More")
@@ -571,13 +562,13 @@ Rectangle {
 
                     Layout.fillWidth: true
                     implicitHeight: Theme.control.lg
-                    leftPadding: Theme.space.sm
                     subtle: true
+                    leading: true
                     chevron: true
                     chevronSize: Theme.icon.md
                     iconName: "folder"
                     iconSize: Theme.icon.md
-                    iconTint: sidebar.iconColor
+                    iconTint: sidebar.muted
                     // Muted at full strength: dimmer, it falls below 4.5:1 on the sidebar.
                     tint: sidebar.muted
                     text: sidebar.scopeLabel
@@ -639,15 +630,11 @@ Rectangle {
                 }
 
                 // The tree's sort orders (SidebarController's options menu).
-                ShellButton {
+                FrameButton {
                     id: sidebarOptions
 
                     visible: sidebar.model?.mode === "tree"
-                    subtle: true
-                    implicitHeight: Theme.control.lg
                     iconName: "arrow-up-down"
-                    iconSize: Theme.icon.md
-                    iconTint: sidebar.iconColor
                     objectName: "sidebarOptions"
                     Accessible.name: qsTr("Sidebar options")
                     onClicked: {
@@ -659,12 +646,8 @@ Rectangle {
                     }
                 }
 
-                ShellButton {
-                    subtle: true
-                    implicitHeight: Theme.control.lg
+                FrameButton {
                     iconName: "folder-plus"
-                    iconSize: Theme.icon.md
-                    iconTint: sidebar.iconColor
                     objectName: "addProject"
                     Accessible.name: qsTr("Add project")
                     onClicked: sidebar.addProject()
@@ -1432,11 +1415,6 @@ Rectangle {
                 onClicked: Shell.dispatch("usage.open")
             }
 
-            SidebarUpdateButton {
-                id: updateButton
-                visible: parent.hasPendingUpdate
-            }
-
             FooterButton {
                 objectName: "spaceButton"
                 iconName: "book"
@@ -1451,6 +1429,11 @@ Rectangle {
                 toolTip: qsTr("Flows")
                 Accessible.name: qsTr("Flows")
                 onClicked: Shell.dispatch("flows.open")
+            }
+
+            SidebarUpdateButton {
+                id: updateButton
+                visible: parent.hasPendingUpdate
             }
 
             Item {
@@ -1468,20 +1451,21 @@ Rectangle {
         }
     }
 
-    component FooterButton: ShellButton {
-        visible: sidebar.showScope
+    // An icon button of the sidebar's frame. Quieter than the rows, whose
+    // project marks have the accent: it lights up under the pointer.
+    component FrameButton: ShellButton {
         subtle: true
         implicitHeight: Theme.control.lg
         iconSize: Theme.icon.md
-        iconTint: sidebar.iconColor
+        iconTint: hovered || visualFocus ? sidebar.foreground : sidebar.muted
     }
 
-    component RailButton: ShellButton {
+    component FooterButton: FrameButton {
+        visible: sidebar.showScope
+    }
+
+    component RailButton: FrameButton {
         Layout.alignment: Qt.AlignHCenter
-        subtle: true
         implicitWidth: Theme.control.lg
-        implicitHeight: Theme.control.lg
-        iconSize: Theme.icon.md
-        iconTint: sidebar.iconColor
     }
 }

@@ -149,14 +149,12 @@ defmodule HalC2.EditorsTest do
   test "an empty LOCALAPPDATA does not make Zed look installed on Windows",
        %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :os_type, {:win32, :nt})
-    Application.put_env(:hal_c2, :editor_scan_cache_ms, 0)
     local = System.get_env("LOCALAPPDATA")
     path = System.get_env("PATH")
     System.put_env("LOCALAPPDATA", "")
     System.put_env("PATH", Path.join(dir, "empty"))
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :editor_scan_cache_ms)
       if local, do: System.put_env("LOCALAPPDATA", local), else: System.delete_env("LOCALAPPDATA")
       System.put_env("PATH", path)
     end)

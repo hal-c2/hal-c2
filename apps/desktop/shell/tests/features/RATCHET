@@ -360,10 +360,15 @@ composer/qt-shell-backlog.feature: The global Snap Shot shortcut attaches a scre
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A number key picks the option in that place
 composer/question-answers.feature: A proposed plan is implemented from the composer
+composer/question-answers.feature: A question answered elsewhere while its thread is not open lets go of its half-written answer
 composer/question-answers.feature: A question asked during a turn still lets the user stop the turn
 composer/question-answers.feature: A question can be dismissed without an answer
 composer/question-answers.feature: A question that allows several answers waits for the user to move on
 composer/question-answers.feature: A question that could not be dismissed stays and says why
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the user stops the turn]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the user stops the turn]
 composer/question-answers.feature: A question with only fixed choices takes no attachments
 composer/question-answers.feature: An answer is not sent while its files are still uploading or failed
 composer/question-answers.feature: Answer history distinguishes review context from typed text
@@ -376,6 +381,8 @@ composer/question-answers.feature: Picking an option of a single-choice question
 composer/question-answers.feature: Questions asked while the composer is open are shown above its editor
 composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
 composer/question-answers.feature: Several questions are stepped through and answered together
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the turn ends without an answer]
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the user stops the turn]
 composer/question-answers.feature: The answer button moves on while a question still waits
 composer/question-answers.feature: The answer button on the last question goes back to one left unanswered
 composer/question-answers.feature: The first question still unanswered is the one shown
@@ -987,6 +994,7 @@ flows/cluster.feature: A new flow is made on the machine the user picks
 flows/cluster.feature: An offline machine's flows stay listed, unavailable, until it is back
 flows/cluster.feature: The Flows page lists every member's flows, each naming its machine
 flows/cluster.feature: What the user does with a flow goes to the machine that owns it
+flows/editor.feature: A Flows page still waiting for its list says so
 flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
@@ -2109,7 +2117,10 @@ providers/claude.feature: A reply to a Claude subagent's approval goes to the su
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
+providers/claude.feature: An explicit Claude compaction window overrides the environment
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
 providers/models.feature: A hidden model can be shown again
@@ -2957,8 +2968,10 @@ settings/usage.feature: An environment on a newer usage format is left out and t
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
 settings/usage.feature: An hour the clocks repeat says which of the two it is
+settings/usage.feature: Each model shows its share of the cost
 settings/usage.feature: Leaving usage stops following limits
 settings/usage.feature: Limits are pooled per provider with one share per account
+settings/usage.feature: Limits offer no window to pick
 settings/usage.feature: Opening limits checks them at most every five minutes
 settings/usage.feature: Refreshing limits checks them even within five minutes
 settings/usage.feature: Refreshing usage fetches prices and reads it again
@@ -2972,6 +2985,7 @@ settings/usage.feature: Usage of one environment leaves the others out
 settings/usage.feature: Usage remembers the view the user last chose
 settings/usage.feature: Usage that could not be read can be read again
 settings/usage.feature: Without limits to show the page says so
+settings/usage.feature: Without limits to show the page says what will show there, and when
 source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
 source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
 source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation
@@ -3831,6 +3845,8 @@ threads/fork-and-lineage.feature: Opening the parent of a fork
 threads/fork-and-lineage.feature: Seeing a thread's relatives
 threads/fork-and-lineage.feature: The conversation shows where a fork came from
 threads/limited-threads.feature: A limited thread says so in the thread list
+threads/limited-threads.feature: A stopped limited thread can be set to resume at the reset again
+threads/limited-threads.feature: A stopped limited thread's scheduled resume can be cancelled
 threads/limited-threads.feature: Agents without a reset time offer a manual retry
 threads/limited-threads.feature: Snoozing a limited thread until its reset
 threads/limited-threads.feature: Snoozing and auto-resume together wake and continue the thread

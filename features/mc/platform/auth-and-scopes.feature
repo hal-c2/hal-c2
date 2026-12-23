@@ -808,6 +808,17 @@ Feature: MC authentication and scopes
       | providers:manage     | points a provider at another program                       |
       | diagnostics:read     | watches the MC's processes                                 |
 
+  # Members are updated one at a time. A release from before a scope was split reads its
+  # parent as all of it, and only the member can tell which settings a write changes.
+  @mc @priority-high
+  Scenario: A cluster member not yet updated does not let a client past a narrower scope
+    Given a member of the MC's cluster from before "providers:manage" was split from orchestration
+    And a session with the orchestration scopes but without "providers:manage"
+    When it points a provider at another program on that member
+    Then the call is refused, naming that member as the one to update
+    And the member's provider still runs the program it did
+    And a client that may manage providers can still change it there
+
   @backlog @mc
   Scenario: Only the viewer controlling a preview answers its file picker
     Given two viewers watch a preview and one of them controls it

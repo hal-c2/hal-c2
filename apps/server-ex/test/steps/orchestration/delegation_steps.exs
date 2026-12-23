@@ -1171,6 +1171,68 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the agent in {string} delegated a task to Claude that is still working",
+       %{args: [caller]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> delegate(caller, %{
+        "task" => "start and wait",
+        "target" => %{"providerInstanceId" => "claudeAgent"}
+      })
+
+    World.await_value(context, "subagent", fn _ -> claude_prompt_started?(context) end)
+    context
+  end
+
+  # Claude holds the answer to the prompt that continues it for its gate, so the turn
+  # that says nothing is all it has run.
+  step "the MC restarts and Claude reports the work the restart cut off in a turn that says nothing",
+       context do
+    World.put_os_env("FAKE_CLAUDE_ORPHANED", "task-old-1")
+    World.put_os_env("FAKE_CLAUDE_ORPHANED_SILENT", "1")
+    context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+
+    # The continuation's turn started, or its run is over already.
+    World.await_value(context, "subagent", fn state ->
+      run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
+      run != nil and (run["completedAt"] != nil or claude_prompt_started?(context))
+    end)
+
+    context
+  end
+
+  step "the subagent's continued turn is still running", context do
+    assert [%{"status" => "interrupted"}, %{"status" => "running"}] =
+             World.runs(context, "subagent")
+
+    context
+  end
+
+  step "Claude answers the subagent's continued turn with {string}",
+       %{args: [answer]} = context do
+    World.open_gate(context, "orphan-reported")
+    World.await_runs(context, "subagent", ["interrupted", "completed"])
+    assert answer in World.replies(context, "subagent")
+    context
+  end
+
+  step "{string} is told once that the task is {string}", %{args: [caller, status]} = context do
+    await_result_message(context, caller)
+
+    assert [text] =
+             for(
+               %{"text" => "<delegated_task_result" <> _ = text} <- messages(context, caller),
+               do: text
+             )
+
+    assert text =~ ~s(taskId="#{context.task_id}")
+    assert text =~ ~s(status="#{status}")
+    # Acknowledged once the caller's turn about it has read it.
+    assert task(context)["completionDelivery"]["state"] in ~w(delivered acknowledged)
+    context
+  end
+
   step "the task ended when its child's turn did", context do
     task = task(context)
     child = World.await_stream(task["childThreadId"], & &1)
@@ -6516,6 +6578,13 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> World.state(thread)
     |> StreamState.list("message")
     |> Enum.sort_by(& &1["createdAt"])
+  end
+
+  defp claude_prompt_started?(context) do
+    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "subagent")) do
+      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
+      [] -> false
+    end
   end
 
   defp await_result_message(context, parent) do

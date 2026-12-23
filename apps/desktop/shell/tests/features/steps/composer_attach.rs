@@ -86,7 +86,7 @@ fn composer_state(world: &World) -> Value {
     world.state("composer")
 }
 
-fn carried(world: &World) -> Vec<String> {
+pub(crate) fn carried(world: &World) -> Vec<String> {
     composer_state(world)["attachments"]
         .as_array()
         .into_iter()
@@ -426,7 +426,7 @@ fn answer_field(world: &mut World) -> Outcome<ObjectId> {
     }
 }
 
-fn answer_files(world: &World) -> Vec<Value> {
+pub(crate) fn answer_files(world: &World) -> Vec<Value> {
     question(world)["questions"][0]["attachments"]
         .as_array()
         .cloned()
@@ -448,7 +448,7 @@ fn type_answer(world: &mut World, typed: &str) -> Outcome {
 }
 
 /// What the answer's file picker hands the question.
-fn attach_to_answer(world: &mut World, name: &str) -> Outcome {
+pub(crate) fn attach_to_answer(world: &mut World, name: &str) -> Outcome {
     let Some(requests) = composer_part(world, "turnRequests")? else {
         fail!("the composer shows no turnRequests");
     };

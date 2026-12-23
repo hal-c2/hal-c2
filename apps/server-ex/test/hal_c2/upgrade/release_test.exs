@@ -29,6 +29,19 @@ defmodule HalC2.Upgrade.ReleaseTest do
     assert config[:hal_c2][:from_runtime] == :yes
   end
 
+  # An update in place evaluates the new release's runtime.exs in the running MC, on the old
+  # version's modules. One from before `HalC2.Service.claim_launch/0` still has the unit's
+  # variables, and none before `service.env` has `HalC2.Service.Env`: this VM has no HAL-C2
+  # module at all.
+  test "runtime.exs evaluates in a service's MC that has none of the new modules" do
+    runtime = Path.join(Path.dirname(Mix.Project.project_file()), "config/runtime.exs")
+    code = "IO.inspect(Config.Reader.read!(hd(System.argv()), env: :prod)[:hal_c2][:port])"
+    env = [{"HAL_C2_WAIT_FOR_HOME", "1"}, {"HAL_C2_MC_PORT", "4001"}, {"ERL_LIBS", nil}]
+
+    assert System.cmd("elixir", ["-e", code, runtime], env: env, stderr_to_stdout: true) ==
+             {"4001\n", 0}
+  end
+
   test "a struct in the environment, as a release's config provider, goes in sys.config" do
     provider = struct(Config.Provider, providers: [{Provider, :yes}])
     config = [elixir: [config_provider_init: provider], hal_c2: [on_start: &is_atom/1]]

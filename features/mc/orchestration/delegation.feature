@@ -667,7 +667,22 @@ Feature: Delegating tasks to subagents
     Then the task, its node and its turn item end "completed"
     And the task ended when its child's turn did
 
+  # Hal-c2#3649: Claude Code, resumed, first reports the background work its last process
+  # left, in a turn that says nothing and ends before the one that continues the subagent.
+  @mc
+  Scenario: A task continued after a restart does not end while Claude reports the work the restart cut off
+    Given project "demo" continues threads after a server update
+    And the agent in "parent" delegated a task to Claude that is still working
+    When the MC restarts and Claude reports the work the restart cut off in a turn that says nothing
+    Then the subagent's continued turn is still running
+    And the task is still "running"
+    When Claude answers the subagent's continued turn with "Hello from claude"
+    Then the task, its node and its turn item end "completed"
+    And the task summary is "Hello from claude"
+    And "parent" is told once that the task is "completed"
+
   # Its turn is interrupted at boot and not continued, so nothing will ever report it.
+  # Hal-c2#3649: its caller may wait for it with its own turn over, so it is told.
   @mc
   Scenario: A task whose subagent is not continued after a restart is interrupted
     Given the project does not continue threads after an update
@@ -676,6 +691,7 @@ Feature: Delegating tasks to subagents
     Then the task, its node and its turn item are "interrupted"
     # Hal-c2#619: a subagent that stopped partway has no answer, only the last thing it said.
     And the task's status says its subagent stopped before it finished
+    And "parent" is told once that the task is "interrupted"
 
   # Upstream #19058: the task result is the subagent's last answer even when its messages share a timestamp.
   @mc

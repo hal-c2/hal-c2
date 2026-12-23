@@ -478,6 +478,13 @@ Feature: Plans and subagents
     Then the subagent is shown as "Needs approval"
     And the subagent's row has no spinner
 
+  # Sources: #3705
+  # The word of AgentState.qml for a subagent that has not started.
+  @tui @backlog-desktop @backlog-mobile
+  Scenario: A subagent that has not started is shown as queued
+    Given the agent has a subagent that is yet to start
+    Then the subagent is shown as "Queued"
+
   # Sources: #3039
   # The parent's item for a delegated task says what its subagent waits on (`waitingOn`), so no
   # client reads the subagent's own thread for it.

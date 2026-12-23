@@ -78,6 +78,8 @@ const KEY: Record<string, string> = {
   "project.add.focusInput": "project.add.toggleFocus",
   "project.add.select": "project.add.activate",
   "select.choose": "select.confirm",
+  "select.detail.pageUp": "select.detail.pageUp",
+  "select.detail.pageDown": "select.detail.pageDown",
   "sidebar.scroll": "thread.next",
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",

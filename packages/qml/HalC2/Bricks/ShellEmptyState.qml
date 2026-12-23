@@ -73,6 +73,7 @@ Item {
             lineHeight: Theme.type.title.lineHeight
             lineHeightMode: Text.FixedHeight
             horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             elide: Text.ElideRight
         }
 

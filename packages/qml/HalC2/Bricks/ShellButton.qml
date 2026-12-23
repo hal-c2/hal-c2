@@ -9,6 +9,8 @@ import HalC2.Shell
 // lucide id drawn before the text, `chevron` appends the menu chevron. A
 // button with only an icon or only the chevron names itself on hover from its
 // accessible name; `toolTip` says something else, or names a button that has text.
+// `leading` starts the contents at the button's leading edge, for one as wide as
+// a list whose rows it lines up with.
 Button {
     id: control
 
@@ -16,6 +18,7 @@ Button {
     property bool destructive: false
     property bool subtle: false
     property bool chevron: false
+    property bool leading: false
     property string iconName: ""
     property string toolTip: ""
     // The end of `text` that stays whole where the rest elides: a status, line numbers.
@@ -85,6 +88,7 @@ Button {
             objectName: "contents"
 
             anchors.centerIn: parent
+            anchors.horizontalCenterOffset: control.leading ? -Math.floor((parent.width - width) / 2) : 0
             width: Math.min(parent.width, implicitWidth)
             spacing: 0
 
