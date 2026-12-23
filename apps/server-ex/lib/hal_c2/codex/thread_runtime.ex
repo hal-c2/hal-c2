@@ -1692,13 +1692,21 @@ defmodule HalC2.Codex.ThreadRuntime do
         ok
 
       {:error, reason} ->
-        if revert_unavailable?(reason),
-          do:
+        cond do
+          not revert_unavailable?(reason) ->
+            {:error, reason}
+
+          # Asked before, perhaps with effect: the same count would drop earlier turns.
+          plan[:repeat] ->
+            {:error,
+             %{"message" => "this Codex only drops turns by count, which is not safe to repeat"}}
+
+          true ->
             Connection.call(state.conn, "thread/rollback", %{
               "threadId" => thread,
               "numTurns" => plan.drop
-            }),
-          else: {:error, reason}
+            })
+        end
     end
   end
 
