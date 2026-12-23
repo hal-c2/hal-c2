@@ -694,14 +694,16 @@ Feature: OpenCode
     Then OpenCode is reported as a known broken version for this HAL-C2 release
     And the user is told to use OpenCode 1.14.19 or newer
 
-  @backlog @priority-low
+  # #3914: threads run on OpenCode 2, so it is not reported as broken and nobody is told to downgrade.
+  @dropped @priority-low
   Scenario: An OpenCode 2 or later is flagged as known broken with 1.14.19 to downgrade to
     Given OpenCode 2.0.3 is installed
     When the MC checks its providers
     Then OpenCode is reported as a known broken version for this HAL-C2 release
     And the user is told to downgrade to OpenCode 1.14.19
 
-  @backlog @shared @priority-low
+  # #3914: OpenCode 2 is supported, so there is no downgrade notice to show before the error.
+  @dropped @shared @priority-low
   Scenario: A broken OpenCode version's notice is shown even when OpenCode also reports an error
     Given OpenCode 2.0.3 is installed and its inventory times out
     When the user opens the provider settings
