@@ -55,6 +55,8 @@ interface MachineState {
   truncated: boolean;
   readonly selected: Set<string>;
   run: Run | null;
+  /** What a retried run has left, kept until the scan it needs first gets through. */
+  unfinished: ReadonlyArray<string> | null;
 }
 
 /** The connection went while a call was out: the MC may or may not have done it. */
@@ -113,6 +115,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
         truncated: false,
         selected: new Set(),
         run: null,
+        unfinished: null,
       };
       states.set(id, state);
     }
@@ -221,29 +224,50 @@ export function agentImportSection(host: SectionHost): SettingsSection {
 
   // What did not finish is scanned again first: a project made before the failure
   // shows with its id, and a session that landed is not imported twice.
-  const retry = (on: Machine, run: Run) => {
+  const resume = (on: Machine) => {
     const state = stateOf(on.id);
-    const unfinished = new Set(run.failures.map((failure) => failure.path));
-    if (run.status === "lost") {
-      for (const path of run.paths.slice(run.done)) unfinished.add(path);
-    }
-    state.run = null;
     void host.track(
       scan(on).then((read) => {
-        if (!read) return;
+        const paths = state.unfinished;
+        if (!read || !paths) return;
+        state.unfinished = null;
         state.selected.clear();
-        for (const path of unfinished) state.selected.add(path);
-        return importAll(on, [...unfinished]);
+        for (const path of paths) state.selected.add(path);
+        return importAll(on, paths);
       }),
     );
   };
 
-  /** Look at the chosen machine: what it is doing already, else a fresh scan. */
+  const retry = (on: Machine, run: Run) => {
+    const state = stateOf(on.id);
+    const paths = new Set(run.failures.map((failure) => failure.path));
+    if (run.status === "lost") {
+      for (const path of run.paths.slice(run.done)) paths.add(path);
+    }
+    state.unfinished = [...paths];
+    state.run = null;
+    resume(on);
+  };
+
+  const scanAgain = (on: Machine) => {
+    const state = stateOf(on.id);
+    state.run = null;
+    state.unfinished = null;
+    void host.track(scan(on));
+  };
+
+  /**
+   * Show the chosen machine, scanning it only when there is nothing of it to show: a
+   * scan puts the default ticks back, and a retry waits for the user.
+   */
   const look = () => {
     const on = machine();
     if (!on || !on.online) return host.refresh();
     const state = stateOf(on.id);
-    if (state.scanning || state.run !== null) return host.refresh();
+    const shown = state.candidates !== null && state.scanError === null;
+    if (state.scanning || state.run !== null || state.unfinished !== null || shown) {
+      return host.refresh();
+    }
     void host.track(scan(on));
   };
 
@@ -317,23 +341,19 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     if (run.skipped > 0) {
       items.push(note("One run reads at most 100 transcripts; importing again may reach more."));
     }
-    for (const failure of run.status === "lost" ? [] : run.failures) {
+    // The failure that cut a lost run off is its last, and the warning above covers it.
+    for (const failure of run.failures.slice(0, run.status === "lost" ? -1 : undefined)) {
       items.push(note(`${failure.title}: ${failure.reason}`, "error"));
     }
     items.push({ kind: "blank" });
     if (run.failures.length > 0) items.push(row("retry", "Try again", () => retry(on, run)));
-    items.push(
-      row("rescan", "Scan again", () => {
-        stateOf(on.id).run = null;
-        look();
-      }),
-    );
+    items.push(row("rescan", "Scan again", () => scanAgain(on)));
     return items;
   };
 
   const listItems = (on: Machine, state: MachineState): SectionItem[] => {
     const candidates = state.candidates ?? [];
-    const rescan = row("rescan", "Scan again", () => void host.track(scan(on)));
+    const rescan = row("rescan", "Scan again", () => scanAgain(on));
     if (candidates.length === 0) {
       return [note(`No Claude Code or Codex projects found on ${on.label}.`), rescan];
     }
@@ -418,10 +438,16 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     } else if (state.scanning) {
       items.push(note(`Looking for Claude Code and Codex projects on ${on.label}…`));
     } else if (state.scanError !== null) {
-      items.push(
-        note(`Could not check ${on.label}: ${state.scanError}`, "error"),
-        row("retry", "Try again", () => void host.track(scan(on))),
-      );
+      items.push(note(`Could not check ${on.label}: ${state.scanError}`, "error"));
+      if (state.unfinished === null) {
+        items.push(row("retry", "Try again", () => scanAgain(on)));
+      } else {
+        items.push(
+          note(`${plural(state.unfinished.length, "project is", "projects are")} still to import.`),
+          row("retry", "Try again", () => resume(on)),
+          row("rescan", "Scan again", () => scanAgain(on)),
+        );
+      }
     } else {
       items.push(...listItems(on, state));
     }

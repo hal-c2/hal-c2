@@ -78,8 +78,14 @@ function setup(
     section.open(undefined);
     await settled();
   };
+  const machinesChanged = async () => {
+    section.machinesChanged!();
+    await settled();
+  };
   const count = (method: string) => calls.filter((call) => call.method === method).length;
-  return { open, run, text, calls, count };
+  const imported = () =>
+    calls.filter((call) => call.method === "agentSessions.import").map((c) => c.payload.projectId);
+  return { open, run, text, calls, count, imported, machinesChanged, answers };
 }
 
 const scanOf =
@@ -178,6 +184,128 @@ describe("agent session import page", () => {
     expect(page.count("agentSessions.scan")).toBe(1);
     expect(page.count("agentSessions.import")).toBe(1);
     finish({ importedCount: 1, createdCount: 1, skippedCount: 0 });
+  });
+
+  // Two projects ticked by default, of which the user unticks one.
+  const two = scanOf(project("/one", { projectId: "p1" }), project("/two", { projectId: "p2" }));
+  const imports: Answer = () => ({ importedCount: 1, createdCount: 1, skippedCount: 0 });
+
+  test("keeps the ticks when a machine comes, on reopening, and over a switch and back", async () => {
+    const machines = [machine("a", "desk", true)];
+    const page = setup(
+      { "agentSessions.scan": two, "agentSessions.import": imports },
+      { machines },
+    );
+    await page.open();
+    await page.run("[x] one");
+
+    machines.push(machine("b", "laptop", false));
+    await page.machinesChanged();
+    expect(page.text()).toContain("[ ] one");
+    expect(page.count("agentSessions.scan")).toBe(1);
+
+    await page.open();
+    expect(page.text()).toContain("[ ] one");
+
+    await page.run("Machine");
+    await page.run("Machine");
+    expect(page.text()).toContain("Projects on desk");
+    expect(page.text()).toContain("[ ] one");
+
+    await page.run("Scan again");
+    expect(page.text()).toContain("[x] one");
+  });
+
+  test("falls back to the local machine when the chosen one leaves", async () => {
+    const machines = [machine("a", "desk", true), machine("b", "laptop", false)];
+    const page = setup({ "agentSessions.scan": two }, { machines });
+    await page.open();
+    await page.run("Machine");
+    machines.pop();
+    await page.machinesChanged();
+    expect(page.text()).toContain("Projects on desk");
+  });
+
+  test("scans again when a machine change finds the last scan failed", async () => {
+    let fail = true;
+    const page = setup({
+      "agentSessions.scan": (payload, environmentId) => {
+        if (fail) throw new Error("not connected");
+        return two(payload, environmentId);
+      },
+    });
+    await page.open();
+    fail = false;
+    await page.machinesChanged();
+    expect(page.text()).toContain("Projects on desk");
+  });
+
+  /** An import of two of three projects that the connection cut at the first of them. */
+  const dropped = async () => {
+    const link = { down: false };
+    const page = setup({
+      "agentSessions.scan": scanOf(
+        project("/one", { projectId: "p1" }),
+        project("/two", { projectId: "p2" }),
+        project("/three", { projectId: "p3" }),
+      ),
+      "agentSessions.import": () => {
+        if (link.down) throw new Error("disconnected");
+        return { importedCount: 1, createdCount: 1, skippedCount: 0 };
+      },
+    });
+    const scan = page.answers["agentSessions.scan"]!;
+    page.answers["agentSessions.scan"] = (payload, environmentId) => {
+      if (link.down) throw new Error("not connected");
+      return scan(payload, environmentId);
+    };
+    await page.open();
+    await page.run("[x] one");
+    link.down = true;
+    await page.run("Import 2 projects");
+    return { page, link };
+  };
+
+  test("imports what was left once a retry gets through, however many failed", async () => {
+    const { page, link } = await dropped();
+    await page.run("Try again");
+    // Leaving and coming back, or a machine changing, neither drops nor runs it.
+    await page.open();
+    await page.machinesChanged();
+    await page.run("Try again");
+    expect(page.text()).toContain("Could not check desk: not connected");
+
+    link.down = false;
+    await page.open();
+    await page.machinesChanged();
+    expect(page.imported()).toEqual(["p2"]);
+    await page.run("Try again");
+    expect(page.imported()).toEqual(["p2", "p2", "p3"]);
+  });
+
+  test("Scan again drops what a failed retry had left", async () => {
+    const { page, link } = await dropped();
+    await page.run("Try again");
+    link.down = false;
+    await page.run("Scan again");
+    expect(page.text()).toContain("[x] one");
+    expect(page.imported()).toEqual(["p2"]);
+  });
+
+  test("names the projects refused before the connection dropped", async () => {
+    const page = setup({
+      "agentSessions.scan": scanOf(
+        project("/one", { projectId: "p1" }),
+        project("/two", { projectId: "p2" }),
+      ),
+      "agentSessions.import": ({ projectId }) => {
+        throw new Error(projectId === "p1" ? "folder moved" : "disconnected");
+      },
+    });
+    await page.open();
+    await page.run("Import 2 projects");
+    expect(page.text()).toContain("one: folder moved");
+    expect(page.text()).not.toContain("two: disconnected");
   });
 
   test("says up front that a read-only session cannot import", async () => {
