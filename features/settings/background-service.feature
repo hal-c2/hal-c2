@@ -456,6 +456,30 @@ Feature: Background activity and the background service
       Then the install is refused as a downgrade
       And it goes ahead only when the user explicitly allows a downgrade
 
+    # hal-c2#3734: the version was unpacked on the machine before, so the file ran the newer one.
+    @mc
+    Scenario: An allowed downgrade by a single file installs the version of that file
+      Given the single-file MC of 1.3.0 installed the background service before 1.4.0 did
+      When the user runs the single file of 1.3.0 with "install --allow-downgrade"
+      Then the install says the service was updated, and restarts it
+      And the service starts 1.3.0 next, with the launchers of 1.3.0
+
+    @mc
+    Scenario: A refused install by an older single file leaves the release as it was
+      Given the single-file MC of 1.4.0 installed the background service
+      When the user runs the single file of 1.3.0 with "install"
+      Then the install is refused as a downgrade
+      And the service starts 1.4.0 next, with the launchers of 1.4.0
+      And asking the single file of 1.3.0 for the status changes neither
+
+    @mc
+    Scenario: A single file stopped half way leaves no release behind the launchers of another
+      Given the single-file MC of 1.4.0 installed the background service
+      When the single file of 1.3.0 is stopped at each step of "install"
+      Then every time the service starts 1.4.0 next, with the launchers of 1.4.0
+      When the single file of 1.3.0 is stopped at each step of a start
+      Then every time the next run of either file leaves one version with its own launchers
+
     @mc
     Scenario: Installing the service is refused while a remote update is pending
       Given a remote update is waiting to be applied
@@ -595,6 +619,20 @@ Feature: Background activity and the background service
       When the user checks the service status
       Then the status shows the service's version and that the local network is on with a pairing code as its lock
       And it says anyone on the local network or tailnet can reach the port
+
+    # hal-c2#3733: the restart said that no service is installed.
+    @mc
+    Scenario Outline: Restarting where only T3 Code's service is installed names it, as the status does
+      Given T3 Code installed the background service on <system>
+      When the user restarts the background service
+      Then the restart fails naming T3 Code's service and the install that replaces it
+      And T3 Code's service is left as it was
+      And the service status names the same service
+
+      Examples:
+        | system |
+        | Linux  |
+        | macOS  |
 
     # T3 Code's unit does not say who reaches its server: that choice is in a file of T3 Code's.
     @mc

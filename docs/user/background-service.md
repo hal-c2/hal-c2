@@ -37,7 +37,8 @@ A service installed by T3 Code or an earlier HAL-C2 release still shows up in
 `<mc> status` and can be removed with `<mc> uninstall`. `status` cannot tell whether
 other devices reach it. On its next start it copies your data once, as described in
 [Coming from T3 Code](./install.md#coming-from-t3-code), and then runs from the new
-directories. Run `<mc> install` to rewrite it for the current release.
+directories. `<mc> restart` leaves it alone: run `<mc> install` to replace it with the
+current release.
 A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-files)
 and names `HAL_C2_MC_HOME` or `HAL_C2_HOME` only if one was set when you installed the service.
 To keep the service's files somewhere else, install it with
