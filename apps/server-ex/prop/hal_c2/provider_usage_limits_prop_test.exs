@@ -48,6 +48,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
 
+  # Only bounds a hang: longer than any redemption here takes.
+  @answer_wait 60_000
+
   @codex ~w(codex codex-work)
   @claude ~w(claudeAgent claude-work)
   @instances @codex ++ @claude
@@ -102,7 +105,7 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # A server cannot start inside a case, so one serves them all and `setup/0` banks anew.
   setup_all do
     dir = Path.expand("../../tmp/prop/claude-credits-#{System.pid()}", __DIR__)
-    :persistent_term.put(__MODULE__, FakeClaudeCredits.start(dir, []))
+    HalC2.PersistentTerm.put(__MODULE__, FakeClaudeCredits.start(dir, []))
     FakeClaudeCredits.stop()
 
     on_exit(fn ->
@@ -747,6 +750,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       receive do
         {:claim, handler} -> kill_during_claim(handler)
         {^first, _reply} = answered -> requeue(first, answered)
+      after
+        @answer_wait -> raise "no claim reached Anthropic, and no answer came"
       end
     end
 
@@ -758,13 +763,24 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   # Puts a task's answer back for `Task.await_many/2`, ahead of the task's end.
   defp requeue(ref, answered) do
-    receive do: ({:DOWN, ^ref, _, _, _} = down -> send(self(), answered) && send(self(), down))
+    receive do
+      {:DOWN, ^ref, _, _, _} = down ->
+        send(self(), answered)
+        send(self(), down)
+    after
+      @answer_wait -> raise "an answered request did not end"
+    end
   end
 
   defp kill_during_claim(handler) do
     HalC2.Prop.restart_service(Limits, fn ->
       send(handler, :go)
-      receive do: ({:claimed, ^handler} -> :ok)
+
+      receive do
+        {:claimed, ^handler} -> :ok
+      after
+        @answer_wait -> raise "the claim was not settled"
+      end
     end)
 
     Limits.refresh(nil)

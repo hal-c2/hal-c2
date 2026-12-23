@@ -666,6 +666,8 @@ defmodule HalC2.ProviderUsageLimits do
   # The attempts no provider has answered yet, as `[instance, credit, key]` rows.
   defp attempts_file, do: Path.join(Paths.data_dir(), "reset-credit-attempts.json")
 
+  # The MC's own data directory; nothing from a request is part of the path.
+  # sobelow_skip ["Traversal.FileModule"]
   defp save_attempts(attempts) do
     rows = for {{instance, credit}, key} <- attempts, do: [instance, credit, key]
 

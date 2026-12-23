@@ -118,7 +118,12 @@ defmodule HalC2.Test.FakeClaudeCredits do
 
     if pid do
       send(pid, {:claim, self()})
-      receive do: (:go -> :ok)
+
+      receive do
+        :go -> :ok
+      after
+        60_000 -> raise "a held claim was never let go"
+      end
     end
 
     answer = answer_claim(conn, state)
