@@ -102,10 +102,15 @@ defmodule HalC2.Pair do
   def show([first | notes], nil), do: [{:stdio, first} | Enum.map(notes, &{:stderr, &1})]
 
   def show([first | _] = lines, columns) do
+    # A JSON document may hold a link's text in its label, so it is told by how it starts.
     codes =
-      case String.split(first, "/pair#token=") do
-        [_base, token] -> ["Pairing code #{token}", scannable(first, columns)]
-        _json -> []
+      case first do
+        "{" <> _json ->
+          []
+
+        link ->
+          [_base, token] = String.split(link, "/pair#token=")
+          ["Pairing code #{token}", scannable(link, columns)]
       end
 
     Enum.map(lines ++ codes, &{:stdio, &1})

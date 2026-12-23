@@ -259,9 +259,11 @@ defmodule HalC2.PairTest do
     end
 
     test "is JSON as it is, wherever it goes" do
+      # A label is the user's own text, a link's included.
+      json = ~s({"label":"https://a.example/pair#token=x","token":"y"})
+
       for columns <- [nil, 200],
-          do:
-            assert(HalC2.Pair.show([~s({"token":"x"})], columns) == [{:stdio, ~s({"token":"x"})}])
+          do: assert(HalC2.Pair.show([json], columns) == [{:stdio, json}])
     end
 
     test "shares standard output with no log line, and the log gets its output back" do

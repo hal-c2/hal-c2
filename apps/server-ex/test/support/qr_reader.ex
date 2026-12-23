@@ -2,7 +2,8 @@ defmodule HalC2.Test.QrReader do
   @moduledoc """
   Reads back a QR code drawn in half blocks (`HalC2.QrCode.draw/1`), as a camera pointed at
   the terminal does: the text of a code of version 1 to 5 at level L, where one block holds
-  it all. It corrects no errors. `qr_code_test.exs` checks it on a code another encoder made.
+  it all. Like a camera it needs the three finder patterns to see a code at all, and it
+  corrects no errors. `qr_code_test.exs` checks it on a code another encoder made.
   """
   import Bitwise
 
@@ -46,6 +47,7 @@ defmodule HalC2.Test.QrReader do
 
   @doc "The text of a code given as a map of `{x, y}` to 1 (dark) or 0, `size` a side."
   def text(modules, size) do
+    finders!(modules, size)
     mask = bxor(modules[{2, 8}] <<< 2 ||| modules[{3, 8}] <<< 1 ||| modules[{4, 8}], 0b101)
 
     bits =
@@ -60,6 +62,16 @@ defmodule HalC2.Test.QrReader do
     # Byte mode, an eight-bit length, then the text.
     <<4::4, length, text::binary-size(length), _::bitstring>> = bits
     text
+  end
+
+  # A dark ring around a dark middle, with a light ring between and a light edge.
+  defp finders!(modules, size) do
+    for {cx, cy} <- [{3, 3}, {size - 4, 3}, {3, size - 4}], dx <- -4..4, dy <- -4..4 do
+      dark = if max(abs(dx), abs(dy)) in [2, 4], do: 0, else: 1
+
+      if Map.get(modules, {cx + dx, cy + dy}, 0) != dark,
+        do: raise("no finder pattern at #{cx}, #{cy}")
+    end
   end
 
   # The right-hand column of each pair, skipping the timing column.

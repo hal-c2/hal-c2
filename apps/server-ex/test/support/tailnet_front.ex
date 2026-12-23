@@ -26,7 +26,9 @@ defmodule HalC2.Test.TailnetFront do
 
   @doc """
   Fronts the Serve mappings of the fake's `state` file for the machine called `name`.
-  `answer` stands in for the target: `nil` passes on, a binary is the 200 body.
+  `answer` stands in for the target: `nil` passes on, a binary is the 200 body, and
+  `{:late, body}` leaves the first connection hanging, as one made while the name still
+  waits for its certificate, and gives `body` to those after it.
   """
   def start(state, name, answer \\ nil) do
     root = :public_key.pkix_test_root_cert(~c"fake tailnet CA", key: {:namedCurve, :secp256r1})
@@ -69,6 +71,11 @@ defmodule HalC2.Test.TailnetFront do
       {:ok, bytes} -> recv(socket, acc <> bytes)
       {:error, _} -> acc
     end
+  end
+
+  defp accept(listener, state, {:late, body}) do
+    {:ok, _hanging} = :ssl.transport_accept(listener)
+    accept(listener, state, body)
   end
 
   defp accept(listener, state, answer) do

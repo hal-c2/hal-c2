@@ -701,19 +701,6 @@ defmodule HalC2.Steps.Connections.Pairing do
     context
   end
 
-  # Upstream's command cleaned up as it started. The MC cleans up on an upload instead, so
-  # the command has nothing to say about this file; what follows is that it says nothing.
-  step "the MC's home holds an abandoned upload that is cleaned up when a command starts",
-       context do
-    context = own_home(context, "scripted MC")
-    uploads = HalC2.Attachments.dir()
-    File.mkdir_p!(uploads)
-    abandoned = Path.join(uploads, "pending-#{HalC2.Environment.uuid4()}.part")
-    File.write!(abandoned, "half a picture")
-    File.touch!(abandoned, System.os_time(:second) - 7 * 24 * 60 * 60)
-    context
-  end
-
   step "an operator captures the standard output of asking for a pairing link", context do
     line = HalC2.Pair.command_line(Application.fetch_env!(:hal_c2, :home))
     Map.put(context, :captured, paste(context, line, Mc.tmp_dir(context.mc, "user")))

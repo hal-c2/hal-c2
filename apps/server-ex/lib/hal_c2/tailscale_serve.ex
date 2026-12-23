@@ -6,7 +6,9 @@ defmodule HalC2.TailscaleServe do
 
   An address is only handed out once it has answered over HTTPS with the published MC's
   own descriptor (`probe/3`). Tailscale gets the name's certificate while the first
-  connection waits, so that may take a while: `probe_seconds/0` at most.
+  connection waits, so that may take a while: `probe_seconds/0` at most. Only where
+  tailscaled runs without a network interface of its own (userspace networking) is the
+  address handed out unasked: that machine has no route to it, though others do.
 
   A mapping already on the HTTPS port is reused only when it is the listener being
   published or a loopback alias of it (same port, another loopback host) answering with
@@ -26,6 +28,8 @@ defmodule HalC2.TailscaleServe do
   @serve_timeout_ms 10_000
   @probe_ms 30_000
   @probe_again_ms 500
+  @probe_last_ms 2_000
+  @alias_ms 2_000
   # A status document grows with the tailnet (a very large one is some MiB); the cap only
   # bounds memory against a runaway program, well past the runner's 8 MiB default.
   @max_status_bytes 64 * 1024 * 1024
@@ -73,13 +77,15 @@ defmodule HalC2.TailscaleServe do
     expected = expected_id || HalC2.Environment.id()
 
     with {:ok, claim} <- claim(machine.name, port, origin, expected, command_name) do
-      case probe(machine, port, expected) do
+      base = base_url(machine.name, port)
+
+      case if(machine.reaches_itself, do: probe(machine, port, expected), else: :ok) do
         :ok ->
-          {:ok, base_url(machine.name, port)}
+          {:ok, base}
 
         {:error, reason} ->
-          kept = if claim == :made, do: take_down(port), else: ""
-          {:error, unanswered(base_url(machine.name, port), reason) <> kept}
+          {:error,
+           "This MC cannot be reached over Tailscale at #{base}: #{reason}" <> left(claim, port)}
       end
     end
   end
@@ -89,14 +95,33 @@ defmodule HalC2.TailscaleServe do
   def base_url(name, port), do: "https://#{name}:#{port}"
 
   @doc "This machine's MagicDNS name, `{:ok, name}` or `{:error, message}`."
-  def magic_dns_name, do: with({:ok, self} <- self_status(), do: {:ok, dns_name(self)})
+  def magic_dns_name,
+    do: with({:ok, %{"Self" => self}} <- named_status(), do: {:ok, dns_name(self)})
+
+  @doc """
+  The longest `publish_free/1` takes, in milliseconds, for a caller that waits on it: the
+  first port's checks, then all of the second's.
+  """
+  def longest_ms do
+    checks = 2 * timeout() + @alias_ms
+    # `serve`, what it left behind when it hung, the probe, and taking the mapping down.
+    made = serve_timeout() + timeout() + probe_ms() + @probe_last_ms + serve_timeout()
+    2 * checks + made
+  end
 
   # The machine as a published address needs it: its name, and its own tailnet address,
-  # which reaches Serve even where the machine does not use MagicDNS itself.
+  # which reaches Serve even where the machine does not use MagicDNS itself. `TUN` is false
+  # under userspace networking; a daemon too old to say is asked to reach itself.
   defp machine do
-    with {:ok, self} <- self_status(),
-         :ok <- https_on(self),
-         do: {:ok, %{name: dns_name(self), ip: List.first(self["TailscaleIPs"] || [])}}
+    with {:ok, %{"Self" => self} = status} <- named_status(),
+         :ok <- https_on(self) do
+      {:ok,
+       %{
+         name: dns_name(self),
+         ip: List.first(self["TailscaleIPs"] || []),
+         reaches_itself: status["TUN"] != false
+       }}
+    end
   end
 
   # With HTTPS certificates off, `tailscale serve --https` waits for someone to turn them
@@ -111,11 +136,12 @@ defmodule HalC2.TailscaleServe do
 
   defp dns_name(self), do: String.trim_trailing(self["DNSName"], ".")
 
-  defp self_status do
+  # The daemon's status, once it has this machine's name.
+  defp named_status do
     case status() do
-      {:ok, %{"Self" => %{"DNSName" => dns} = self}}
+      {:ok, %{"Self" => %{"DNSName" => dns}} = status}
       when is_binary(dns) and dns not in ["", "."] ->
-        {:ok, self}
+        {:ok, status}
 
       {:ok, _} ->
         {:error, "This machine has no MagicDNS name. Run `tailscale up` and enable MagicDNS."}
@@ -152,7 +178,7 @@ defmodule HalC2.TailscaleServe do
   defp claim(name, port, target, expected, command_name) do
     case mapping(name, port) do
       {:error, _} = error -> error
-      nil -> serve(port, target)
+      nil -> serve(name, port, target)
       ^target -> {:ok, :found}
       other -> check_existing(other, target, port, expected, command_name)
     end
@@ -175,7 +201,7 @@ defmodule HalC2.TailscaleServe do
   @doc """
   What answers for an MC at `url`: `{:ok, descriptor}`, `{:error, :not_an_mc}` when
   something else does, or `{:error, {:unreachable, reason}}`. `headers` and `http` go to
-  `:httpc`, `http` with a `:timeout` of 2 s unless it names one.
+  `:httpc`, `http` with a `:timeout` of #{@alias_ms} ms unless it names one.
   """
   @spec descriptor_at(String.t() | nil, list, keyword) ::
           {:ok, map} | {:error, :not_an_mc | {:unreachable, term}}
@@ -183,7 +209,7 @@ defmodule HalC2.TailscaleServe do
 
   def descriptor_at(url, headers, http) when is_binary(url) do
     request = {String.to_charlist(url <> "/.well-known/hal-c2/environment"), headers}
-    http = Keyword.merge([timeout: 2_000, autoredirect: false], http)
+    http = Keyword.merge([timeout: @alias_ms, autoredirect: false], http)
 
     case :httpc.request(:get, request, http, [body_format: :binary], http_client()) do
       {:ok, {{_, 200, _}, _, body}} ->
@@ -221,7 +247,9 @@ defmodule HalC2.TailscaleServe do
 
   # Whether the published address answers as the MC, as a device on the tailnet asks it:
   # by the name's own certificate. Asked again until the time is up only while nothing
-  # answers, as Serve may still be starting or waiting for the certificate.
+  # answers, as Serve may still be starting or waiting for the certificate. The last word is
+  # a connection of its own: one that hung since before the certificate came says nothing
+  # of the address now, which someone else may have been given meanwhile.
   defp probe(machine, port, expected) do
     "https://" <> host = base_url(machine.name, port)
     {address, port} = stand_in()[:connect] || {machine.ip || machine.name, port}
@@ -236,25 +264,34 @@ defmodule HalC2.TailscaleServe do
     ]
 
     ask = &descriptor_at("https://#{address}:#{port}", headers, timeout: &1, ssl: ssl)
-    probe_until(ask, expected, now() + probe_ms())
+
+    with {:error, {:unreachable, _}} <- probe_until(ask, expected, now() + probe_ms()),
+         {:error, {:unreachable, reason}} <- ask_once(ask, expected, @probe_last_ms) do
+      {:error,
+       "nothing answered there within #{probe_seconds()} seconds (#{said(reason)}). A tailnet name's first certificate can take longer; try again in a minute."}
+    else
+      {:error, :not_this_mc} -> {:error, "what answers there is not this MC."}
+      :ok -> :ok
+    end
   end
 
   defp probe_until(ask, expected, deadline) do
-    case ask.(max(deadline - now(), 1)) do
-      {:ok, %{"environmentId" => ^expected}} when expected != "" ->
-        :ok
+    with {:error, {:unreachable, _}} = unreachable <-
+           ask_once(ask, expected, max(deadline - now(), 1)) do
+      if now() + @probe_again_ms < deadline do
+        Process.sleep(@probe_again_ms)
+        probe_until(ask, expected, deadline)
+      else
+        unreachable
+      end
+    end
+  end
 
-      {:error, {:unreachable, reason}} ->
-        if now() + @probe_again_ms < deadline do
-          Process.sleep(@probe_again_ms)
-          probe_until(ask, expected, deadline)
-        else
-          {:error,
-           "nothing answered there within #{probe_seconds()} seconds (#{said(reason)}). A tailnet name's first certificate can take longer; try again in a minute."}
-        end
-
-      _ ->
-        {:error, "what answers there is not this MC."}
+  defp ask_once(ask, expected, ms) do
+    case ask.(ms) do
+      {:ok, %{"environmentId" => ^expected}} when expected != "" -> :ok
+      {:error, {:unreachable, _}} = unreachable -> unreachable
+      _ -> {:error, :not_this_mc}
     end
   end
 
@@ -268,19 +305,24 @@ defmodule HalC2.TailscaleServe do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp unanswered(base, reason),
-    do: "This MC cannot be reached over Tailscale at #{base}: #{reason}"
+  # What becomes of a mapping that does not answer, for the end of the message: one made
+  # here is taken down, and one that was there is its owner's to remove.
+  defp left(:made, port) do
+    case cmd(off(port), timeout: serve_timeout(), output: :truncate) do
+      {:ok, %{code: 0}} -> ""
+      _ -> " It is still published; remove it with `#{shown(off(port))}`."
+    end
+  end
+
+  defp left(:found, port),
+    do:
+      " Tailscale Serve already had this mapping; remove it with `#{shown(off(port))}` if you do not want it."
 
   # `--set-path=/` takes down the MC's own handler alone: without it `off` drops every
   # path served on the port.
-  defp take_down(port) do
-    args = ["serve", "--https=#{port}", "--set-path=/", "off"]
+  defp off(port), do: ["serve", "--https=#{port}", "--set-path=/", "off"]
 
-    case cmd(args, timeout: serve_timeout(), output: :truncate) do
-      {:ok, %{code: 0}} -> ""
-      _ -> " It is still published; remove it with `tailscale #{Enum.join(args, " ")}`."
-    end
-  end
+  defp shown(args), do: "tailscale " <> Enum.join(args, " ")
 
   # Another target on the port: fine only if it is this very listener reached
   # under another loopback host, answering with the published environment's
@@ -379,16 +421,25 @@ defmodule HalC2.TailscaleServe do
   end
 
   # Its summary is read to the end but not kept past the limit: only a failure's is shown.
-  defp serve(port, target) do
+  # One stopped for taking too long may have made the mapping first, which then stands or
+  # is taken down as any other made here.
+  defp serve(name, port, target) do
     args = ["serve", "--bg", "--https=#{port}", target]
 
     failed =
-      "Tailscale could not publish this MC on HTTPS port #{port}. Run `tailscale #{Enum.join(args, " ")}` by hand to see why.\n"
+      "Tailscale could not publish this MC on HTTPS port #{port}. Run `#{shown(args)}` by hand to see why.\n"
 
     case cmd(args, timeout: serve_timeout(), output: :truncate) do
-      {:ok, %{code: 0}} -> {:ok, :made}
-      {:ok, %{stdout: out, stderr: err}} -> {:error, failed <> out <> err}
-      {:error, {_reason, message}} -> {:error, failed <> message}
+      {:ok, %{code: 0}} ->
+        {:ok, :made}
+
+      {:ok, %{stdout: out, stderr: err}} ->
+        {:error, failed <> out <> err}
+
+      {:error, {reason, message}} ->
+        if reason == :timed_out and mapping(name, port) == target,
+          do: {:ok, :made},
+          else: {:error, failed <> message}
     end
   end
 

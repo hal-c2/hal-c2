@@ -102,10 +102,11 @@ Feature: Pairing a client with an environment
     And running that command prints a pairing link for that MC, not another one on the machine
 
   # Upstream #27817: a startup clean-up logged a line to standard output before a token
-  # printed for a script, so `TOKEN=$(...)` captured both.
+  # printed for a script, so `TOKEN=$(...)` captured both. The MC's command cleans nothing
+  # up; when the link expires is what it says besides, and what it logs goes the same way.
   @mc @priority-low
   Scenario: A pairing link captured by a script is all the command prints to standard output
-    Given the MC's home holds an abandoned upload that is cleaned up when a command starts
+    Given an operator started an MC with its own HAL-C2 home and port
     When an operator captures the standard output of asking for a pairing link
     Then the captured text is only the pairing link
 

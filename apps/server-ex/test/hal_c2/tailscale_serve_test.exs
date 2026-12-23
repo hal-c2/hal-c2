@@ -60,8 +60,10 @@ defmodule HalC2.TailscaleServeTest do
       serve = %{"#{@name}:443" => "http://127.0.0.1:3780", "#{@name}:8443" => "http://10.0.0.9"}
       state = TailnetFront.join(dir, @name, %{"serve" => serve}, @other)
 
-      assert {:error, _} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+      assert {:error, message} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
       assert serving(state) == serve
+      assert message =~ "already had this mapping"
+      assert message =~ "`tailscale serve --https=443 --set-path=/ off`"
     end
 
     test "is said to not answer once the wait is over", %{tmp_dir: dir} do
@@ -85,6 +87,34 @@ defmodule HalC2.TailscaleServeTest do
     end
   end
 
+  # Under userspace networking the machine has no route to its own tailnet address, though
+  # other devices have one.
+  test "an address the machine itself cannot reach is handed out unasked", %{tmp_dir: dir} do
+    for {tun, reaches_itself} <- [{false, false}, {true, true}] do
+      state = TailnetFront.join(dir, @name, %{"tun" => tun})
+      World.put_app_env(:tailscale_probe, connect: {"127.0.0.1", 1}, ms: 100)
+      result = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+
+      if reaches_itself do
+        assert {:error, _} = result
+        assert serving(state) == %{}
+      else
+        assert {:ok, "https://#{@name}"} == result
+        assert serving(state) == %{"#{@name}:443" => "http://127.0.0.1:3780"}
+      end
+    end
+  end
+
+  test "an address that answers a new connection once one has hung is no failure",
+       %{tmp_dir: dir} do
+    state = TailnetFront.join(dir, @name, %{}, {:late, @own})
+    probe = Application.fetch_env!(:hal_c2, :tailscale_probe)
+    World.put_app_env(:tailscale_probe, Keyword.put(probe, :ms, 300))
+
+    assert {:ok, "https://#{@name}"} == TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+    assert serving(state) == %{"#{@name}:443" => "http://127.0.0.1:3780"}
+  end
+
   test "a tailnet with HTTPS off is refused before anything is served", %{tmp_dir: dir} do
     # A daemon that lists no capabilities says nothing either way.
     for {allowed, refused} <- [{%{"funnel" => nil}, true}, {%{"https" => nil}, false}] do
@@ -103,6 +133,21 @@ defmodule HalC2.TailscaleServeTest do
   test "a summary past the output limit is no failure", %{tmp_dir: dir} do
     TailnetFront.join(dir, @name, %{"summary_bytes" => 9 * 1024 * 1024}, @own)
     assert {:ok, _} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+  end
+
+  test "a mapping made by a serve that then hung stands if it answers, and is taken down if not",
+       %{tmp_dir: dir} do
+    # Long enough for the stand-in to have started and made the mapping.
+    World.put_app_env(:tailscale_serve_timeout_ms, round(2_000 * HalC2.Test.Wait.scale()))
+
+    state = TailnetFront.join(dir, @name, %{"serve_hangs" => true}, @own)
+    assert {:ok, "https://#{@name}"} == TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+    assert serving(state) == %{"#{@name}:443" => "http://127.0.0.1:3780"}
+
+    state = TailnetFront.join(dir, @name, %{"serve_hangs" => true}, @other)
+    assert {:error, message} = TailscaleServe.publish("http://127.0.0.1:3780", 443, @id)
+    assert message =~ "not this MC"
+    assert serving(state) == %{}
   end
 
   test "a serve that hangs is stopped and said so", %{tmp_dir: dir} do
