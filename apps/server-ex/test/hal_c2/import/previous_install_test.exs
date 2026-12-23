@@ -34,10 +34,11 @@ defmodule HalC2.Import.PreviousInstallTest do
     input = %{"source" => install, "threadIds" => [@id]}
     # A stream running while an attempt fails is not left with what it held before.
     _ = Streams.ensure(@id)
+    Mc.World.break_log(log, @id)
     assert {:ok, %{"failed" => [%{"id" => @id}]}} = PreviousInstall.import_threads(input)
     assert messages() in 1..(@messages - 1)
 
-    readable(log)
+    Mc.World.mend_log(log)
     assert {:ok, %{"imported" => [@id]}} = PreviousInstall.import_threads(input)
 
     assert messages() == @messages
@@ -81,14 +82,11 @@ defmodule HalC2.Import.PreviousInstallTest do
       "updatedAt" => "2026-09-01T10:00:00.000Z"
     }
 
-    # The last message's time cannot be read, so the first import stops there (a payload
-    # that cannot be read would be left out instead).
     at = "2026-09-01T10:00:00.000Z"
 
     events =
       [{"thread.created", JSON.encode!(thread), at}] ++
-        for(k <- 1..(@messages - 1), do: {"message.sent", JSON.encode!(message(k)), at}) ++
-        [{"message.sent", JSON.encode!(message(@messages)), "not a time"}]
+        for(k <- 1..@messages, do: {"message.sent", JSON.encode!(message(k)), at})
 
     :ok = Exqlite.Sqlite3.execute(db, "BEGIN")
 
@@ -130,7 +128,6 @@ defmodule HalC2.Import.PreviousInstallTest do
     :done = Exqlite.Sqlite3.step(db, stmt)
     :ok = Exqlite.Sqlite3.release(db, stmt)
     :ok = Exqlite.Sqlite3.close(db)
-    readable(log)
 
     assert {:ok, %{"imported" => [@id]}} =
              PreviousInstall.import_threads(%{"source" => install, "threadIds" => [@id]})
@@ -143,18 +140,77 @@ defmodule HalC2.Import.PreviousInstallTest do
     assert [%{"id" => "Build"}] = project["scripts"]
   end
 
-  defp readable(log) do
+  # What an unreadable record holds is the user's, so neither the answer, the log nor
+  # what is kept of it until the thread is whole may repeat it.
+  @private "my-secret"
+
+  test "unreadable records are told once, with the attempt that makes it whole",
+       %{install: install, log: log} do
+    input = %{"source" => install, "threadIds" => [@id]}
+    sub = @id <> "-sub"
+
+    change(log, """
+    INSERT INTO orchestration_v2_projection_threads VALUES
+      ('#{sub}', 'v2-project', 'Look', '2026-09-01T11:00:00.000Z',
+       '{"lineage":{"parentThreadId":"#{@id}"}}');
+    INSERT INTO orchestration_events (sequence, aggregate_kind, stream_id, event_type,
+      payload_json, occurred_at, application_event_version) VALUES
+      (9001, 'thread', '#{@id}', 'message.sent', '{"text":"#{@private}', '#{@private}', 2),
+      (9002, 'thread', '#{sub}', 'thread.created',
+       '{"id":"#{sub}","projectId":"v2-project","title":"Look"}', '#{@private}', 2),
+      (9003, 'thread', '#{sub}', 'message.sent', '"#{@private}"', NULL, 2);
+    """)
+
+    # The parent finishes in the first attempt, its subagent's thread does not.
+    terminal = "terminal_#{Base.url_encode64(sub, padding: false)}.log"
+    terminals = Path.join([install, "logs", "terminals"])
+    File.mkdir_p!(Path.join(terminals, terminal))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{"imported" => [], "failed" => [_]} = failed} =
+                 PreviousInstall.import_threads(input)
+
+        refute Map.has_key?(failed, "unreadable")
+        refute @id in PreviousInstall.unfinished(HalC2.Store.path())
+        assert sub in PreviousInstall.unfinished(HalC2.Store.path())
+      end)
+
+    assert log =~ "left out 2 events and kept 1 with another time"
+    refute log =~ @private
+    refute inspect(HalC2.Store.metas(HalC2.Store.path(), "import.")) =~ @private
+
+    File.rmdir!(Path.join(terminals, terminal))
+    assert {:ok, %{"imported" => [@id]} = answer} = PreviousInstall.import_threads(input)
+
+    assert [%{"id" => @id, "leftOut" => 2, "kept" => 1, "records" => records}] =
+             answer["unreadable"]
+
+    assert for(r <- records, do: {r["threadId"], r["title"], r["sequence"], r["kept"]}) == [
+             {@id, "Alpha", 9001, false},
+             {sub, "Look", 9003, false},
+             {sub, "Look", 9002, true}
+           ]
+
+    refute inspect(answer) =~ @private
+    assert HalC2.Store.metas(HalC2.Store.path(), "import.") == %{}
+  end
+
+  test "an import with every record readable says nothing of unreadable ones",
+       %{install: install} do
+    assert PreviousInstall.import_threads(%{"source" => install, "threadIds" => [@id]}) ==
+             {:ok, %{"imported" => [@id], "failed" => []}}
+  end
+
+  # The command may be newer than the MC it asks.
+  test "the picker reads an answer without unreadable records" do
+    thread = %{"id" => @id, "title" => "Alpha"}
+    assert HalC2.Import.Picker.unreadable(thread, %{"imported" => [@id], "failed" => []}) == []
+  end
+
+  defp change(log, sql) do
     {:ok, db} = Exqlite.Sqlite3.open(log)
-
-    {:ok, stmt} =
-      Exqlite.Sqlite3.prepare(
-        db,
-        "UPDATE orchestration_events SET occurred_at = '2026-09-01T10:00:00.000Z' WHERE sequence = (SELECT MAX(sequence) FROM orchestration_events)"
-      )
-
-    :ok = Exqlite.Sqlite3.bind(stmt, [])
-    :done = Exqlite.Sqlite3.step(db, stmt)
-    :ok = Exqlite.Sqlite3.release(db, stmt)
+    :ok = Exqlite.Sqlite3.execute(db, sql)
     :ok = Exqlite.Sqlite3.close(db)
   end
 

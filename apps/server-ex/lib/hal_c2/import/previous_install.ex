@@ -31,6 +31,13 @@ defmodule HalC2.Import.PreviousInstall do
   @mark_prefix "import.thread."
   @events "events:"
   @files "files:"
+
+  # The store's report on a thread whose events are in: how many could not be read, and
+  # the first of them. Kept from the files stage, which a retry may start at without
+  # reading an event, until the user is told, with the import that makes the thread whole.
+  @report_prefix "import.report."
+  # As many of a thread's unreadable events as are named; the rest are counted.
+  @named 20
   @project_gone {:error,
                  "It was partly imported into a project that is no longer here, so it cannot be continued."}
 
@@ -92,6 +99,12 @@ defmodule HalC2.Import.PreviousInstall do
   Imports the threads `input["threadIds"]` of the source at `input["source"]`:
   `%{"imported" => [id], "failed" => [%{"id", "message"}]}`. One thread failing
   leaves the others alone.
+
+  An imported thread that had events which could not be read (`HalC2.Import.V2`), its
+  subagents' threads included, is in `"unreadable"` too: `%{"id", "leftOut", "kept",
+  "records"}`, with how many were left out, how many were kept with another time, and
+  the first #{@named} of them as `%{"threadId", "title", "sequence", "type", "reason",
+  "kept"}`. Without any, the answer has no `"unreadable"`.
   """
   def import_threads(input, report \\ fn _progress -> :ok end)
 
@@ -104,11 +117,15 @@ defmodule HalC2.Import.PreviousInstall do
 
       results = Enum.map(ids, &{&1, import_thread(path, index, files, &1, report)})
 
-      {:ok,
-       %{
-         "imported" => for({id, :ok} <- results, do: id),
-         "failed" => for({id, {:error, m}} <- results, do: %{"id" => id, "message" => m})
-       }}
+      answer = %{
+        "imported" => for({id, {:ok, _}} <- results, do: id),
+        "failed" => for({id, {:error, m}} <- results, do: %{"id" => id, "message" => m})
+      }
+
+      case for {id, {:ok, %{} = unreadable}} <- results, do: Map.put(unreadable, "id", id) do
+        [] -> {:ok, answer}
+        unreadable -> {:ok, Map.put(answer, "unreadable", unreadable)}
+      end
     end
   end
 
@@ -162,43 +179,123 @@ defmodule HalC2.Import.PreviousInstall do
       Enum.each(reading, &(:ok = Store.put_meta(mark_key(&1), @events <> target["id"])))
 
       if reading != [] do
-        try do
-          {:ok, imported} =
+        {:ok, imported} =
+          try do
             HalC2.Import.V2.run(database(path), Store,
               only: reading,
               resume: Map.new(resumed, &{&1, Store.stream_tail(Store.path(), &1)}),
               rewrite: rewrite,
               progress: events
             )
+          after
+            # The import wrote these streams' events to the store, not through a stream,
+            # whether it got through or not: one started meanwhile (search's backfill
+            # reads every thread at boot, a partly imported one too) holds only what was
+            # there when it loaded.
+            Enum.each(reading, &HalC2.Streams.stop/1)
+          end
 
-          for left_out <- imported.unreadable,
-              do: Logger.warning("Import left out #{HalC2.Import.V2.describe(left_out)}")
-        after
-          # The import wrote these streams' events to the store, not through a stream,
-          # whether it got through or not: one started meanwhile (search's backfill
-          # reads every thread at boot, a partly imported one too) holds only what was
-          # there when it loaded.
-          Enum.each(reading, &HalC2.Streams.stop/1)
-        end
+        log_unreadable(imported)
+        reports = reports(imported)
 
-        Enum.each(reading, &(:ok = Store.put_meta(mark_key(&1), @files <> target["id"])))
+        :ok =
+          reading
+          |> Enum.flat_map(
+            &[{mark_key(&1), @files <> target["id"]}, {@report_prefix <> &1, reports[&1]}]
+          )
+          |> Store.change_metas()
       end
 
+      # The whole family's, as a thread of it may have been finished by an earlier attempt.
+      reported = Map.take(reported(), family)
       threads.(0)
 
       missing
       |> Enum.with_index(1)
       |> Enum.each(fn {id, n} ->
         finish(path, files, id)
-        :ok = Store.delete_meta(mark_key(id))
+        told = if n == length(missing), do: Map.keys(reported), else: []
+        keys = [mark_key(id) | Enum.map(told, &(@report_prefix <> &1))]
+        :ok = Store.change_metas(Enum.map(keys, &{&1, nil}))
         threads.(n)
       end)
+
+      {:ok, unreadable(for id <- family, report = reported[id], do: {index.threads[id], report})}
     else
       [] -> {:error, "It is already here."}
       {:error, message} -> {:error, message}
     end
   rescue
-    error -> {:error, "It could not be read: #{Exception.message(error)}"}
+    error -> {:error, "It could not be read: #{why(error)}"}
+  end
+
+  # Only messages known to be in words are told: the ones Elixir makes can quote what
+  # the thread holds.
+  defp why(%error{} = raised)
+       when error in [RuntimeError, HalC2.Import.V2.Refused, File.CopyError, File.Error],
+       do: Exception.message(raised)
+
+  defp why(%error{}), do: inspect(error)
+
+  # What each stream's `@report_prefix` entry says, for the streams with something to say.
+  # The events left out come first, as they are what the thread lacks.
+  defp reports(imported) do
+    records =
+      for {events, kept} <- [{imported.unreadable, false}, {imported.retimed, true}],
+          event <- events,
+          do: {event.stream, event, kept}
+
+    for {stream, records} <- Enum.group_by(records, &elem(&1, 0)), into: %{} do
+      kept = Enum.count(records, &elem(&1, 2))
+
+      named =
+        for {_, event, kept} <- Enum.take(records, @named) do
+          %{
+            "threadId" => stream,
+            "sequence" => event.sequence,
+            "type" => event.type,
+            "reason" => event.reason,
+            "kept" => kept
+          }
+        end
+
+      report = %{"leftOut" => length(records) - kept, "kept" => kept, "records" => named}
+      {stream, JSON.encode!(report)}
+    end
+  end
+
+  defp reported do
+    for {key, report} <- Store.metas(Store.path(), @report_prefix),
+        into: %{},
+        do: {String.replace_prefix(key, @report_prefix, ""), JSON.decode!(report)}
+  end
+
+  # What the user is told of a picked thread, from its family's reports, or nil.
+  defp unreadable([]), do: nil
+
+  defp unreadable(reports) do
+    records =
+      for {thread, report} <- reports,
+          record <- report["records"],
+          do: Map.put(record, "title", thread.title)
+
+    %{
+      "leftOut" => Enum.sum_by(reports, fn {_, report} -> report["leftOut"] end),
+      "kept" => Enum.sum_by(reports, fn {_, report} -> report["kept"] end),
+      "records" => records |> Enum.sort_by(& &1["kept"]) |> Enum.take(@named)
+    }
+  end
+
+  defp log_unreadable(%{unreadable: [], retimed: []}), do: :ok
+
+  defp log_unreadable(%{unreadable: left_out, retimed: kept}) do
+    named =
+      Enum.take(left_out ++ kept, @named) |> Enum.map_join("; ", &HalC2.Import.V2.describe/1)
+
+    Logger.warning(
+      "Import left out #{length(left_out)} events and kept #{length(kept)} with another time: " <>
+        named <> if(length(left_out ++ kept) > @named, do: "; and more", else: "")
+    )
   end
 
   # The events already stored were rewritten into the project they were imported into;

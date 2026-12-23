@@ -118,6 +118,195 @@ defmodule HalC2.Import.V2Test do
     end
   end
 
+  # An event's time only says when its thread last changed, never where the event goes,
+  # so one that cannot be read costs the event its time and nothing else. Left out, a
+  # message would be lost, and a session's detach would leave it bound for good.
+  @tag :tmp_dir
+  test "an event whose time cannot be read is kept with the time before it, and named",
+       %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
+    message = &%{"id" => "m#{&1}", "threadId" => "thread-1", "text" => "text #{&1}"}
+    next = %{"id" => "thread-2", "title" => "Next", "projectId" => "project-1"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread, at: "2026-09-01T12:00:00.000Z"},
+      {"thread", "thread-1", "provider-session.attached", %{"id" => "ps-1"},
+       at: "2026-09-01T12:00:01.000Z"},
+      {"thread", "thread-1", "message.sent", message.(1), at: "not a time"},
+      {"thread", "thread-1", "provider-session.detached", %{"providerSessionId" => "ps-1"},
+       at: nil},
+      # Neither can be read: left out, and named for that alone.
+      {"thread", "thread-1", "message.sent", {:raw, "{"}, at: "not a time"},
+      {"thread", "thread-1", "message.sent", message.(2), at: "2026-09-01T12:00:02.000Z"},
+      {"thread", "thread-2", "thread.created", next, at: "2026-09-01T12:00:03.000Z"}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, report} = HalC2.Import.V2.run(source, store)
+
+    assert [%{stream: "thread-1", sequence: 5, reason: "its payload is not JSON" <> _}] =
+             report.unreadable
+
+    assert for(e <- report.retimed, do: {e.stream, e.sequence, e.type}) == [
+             {"thread-1", 3, "message.sent"},
+             {"thread-1", 4, "provider-session.detached"}
+           ]
+
+    loaded = HalC2.StreamState.load(HalC2.Store.path(store), "thread-1")
+
+    assert HalC2.StreamState.get(loaded, "message") == %{
+             "m1" => message.(1),
+             "m2" => message.(2)
+           }
+
+    assert HalC2.StreamState.get(loaded, "provider-session") == %{}
+    assert HalC2.StreamState.load(HalC2.Store.path(store), "thread-2").entities != %{}
+
+    start = DateTime.to_unix(~U[2026-09-01 12:00:00Z], :millisecond)
+
+    assert for({_, _, _, at} <- changes(HalC2.Store.path(store), "thread-1"), do: at - start) ==
+             [0, 1_000, 1_000, 1_000, 2_000]
+  end
+
+  # With no time before it, an event has the one its payload gives.
+  @tag :tmp_dir
+  test "a stream whose first times cannot be read has the times its records give",
+       %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "projectId" => "p", "createdAt" => "2026-09-01T12:00:00.000Z"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread, at: "not a time"},
+      {"thread", "thread-2", "thread.created", %{"id" => "thread-2"}, at: "not a time"}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, %{unreadable: [], retimed: [_, _]}} = HalC2.Import.V2.run(source, store)
+    path = HalC2.Store.path(store)
+    created = DateTime.to_unix(~U[2026-09-01 12:00:00Z], :millisecond)
+    assert [{"thread", "thread-1", _, ^created}] = changes(path, "thread-1")
+    assert [{"thread", "thread-2", _, 0}] = changes(path, "thread-2")
+  end
+
+  # Every later event of a version 1 thread is ignored without its `thread.created`.
+  @tag :tmp_dir
+  test "a version 1 thread whose events' times cannot be read is imported whole",
+       %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    created = "2026-09-01T12:00:00.000Z"
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created",
+       %{
+         "threadId" => "thread-1",
+         "projectId" => "project-1",
+         "title" => "Old",
+         "createdAt" => created,
+         "updatedAt" => created
+       }, at: "not a time", version: 1},
+      {"thread", "thread-1", "thread.message-sent",
+       %{
+         "messageId" => "m1",
+         "threadId" => "thread-1",
+         "role" => "user",
+         "text" => "Hello",
+         "createdAt" => created,
+         "updatedAt" => created
+       }, version: 1},
+      {"thread", "thread-1", "thread.activity-appended", %{}, at: "not a time", version: 1}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, report} = HalC2.Import.V2.run(source, store)
+    assert for(e <- report.retimed, do: e.sequence) == [1, 3]
+
+    loaded = HalC2.StreamState.load(HalC2.Store.path(store), "thread-1")
+    assert [%{"text" => "Hello"}] = HalC2.StreamState.list(loaded, "message")
+    assert %{"title" => "Old", "updatedAt" => ^created} = loaded.entities["thread"]["thread-1"]
+  end
+
+  # The details a migrated thread lacks come from its version 1 events; one that cannot
+  # be read may have held some.
+  @tag :tmp_dir
+  test "a version 1 detail event that cannot be read is named once", %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "Moved", "projectId" => "project-1"}
+    created = %{"threadId" => "thread-1", "projectId" => "project-1", "title" => "Old"}
+    pinned = %{"threadId" => "thread-1", "pinnedAt" => "2026-09-01T12:00:00.000Z"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", created, version: 1},
+      {"thread", "thread-1", "thread.pinned", pinned, version: 1, at: "not a time"},
+      {"thread", "thread-1", "thread.snoozed", {:raw, ~s({"snoozedUntil": "hush)}, version: 1},
+      {"thread", "thread-1", "thread.settled", {:raw, "[]"}, version: 1},
+      {"thread", "thread-1", "thread.created", thread},
+      {"thread", "thread-1", "thread.visited", nil}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, report} = HalC2.Import.V2.run(source, store)
+
+    assert for(e <- report.unreadable, do: {e.stream, e.sequence, e.type}) == [
+             {"thread-1", 3, "thread.snoozed"},
+             {"thread-1", 4, "thread.settled"},
+             {"thread-1", 6, "thread.visited"}
+           ]
+
+    refute inspect(report) =~ "hush"
+    # A detail event's time is used for nothing, so nothing of that one is lost.
+    assert report.retimed == []
+
+    loaded = HalC2.StreamState.load(HalC2.Store.path(store), "thread-1")
+
+    assert %{"pinnedAt" => "2026-09-01T12:00:00.000Z", "title" => "Moved"} =
+             loaded.entities["thread"]["thread-1"]
+  end
+
+  @tag :tmp_dir
+  test "a resumed import reports what the stopped one had read, once", %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread},
+      {"thread", "thread-1", "thread.visited", {:raw, "{"}},
+      {"thread", "thread-1", "thread.visited", Map.put(thread, "title", "A"), at: "not a time"}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, _} = HalC2.Import.V2.run(source, store)
+    tail = HalC2.Store.stream_tail(HalC2.Store.path(store), "thread-1")
+    append_node_log(source, [{"thread", "thread-1", "thread.visited", nil}])
+
+    assert {:ok, report} =
+             HalC2.Import.V2.run(source, store, resume: %{"thread-1" => tail})
+
+    assert for(e <- report.unreadable, do: e.sequence) == [2, 4]
+    assert for(e <- report.retimed, do: e.sequence) == [3]
+  end
+
+  # What stops an import is told to the user and logged, so it names the error and
+  # never quotes the record it tripped on.
+  @tag :tmp_dir
+  test "an import that fails on an event does not quote it", %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    text = %{"threadId" => "thread-1", "messageId" => "m1", "role" => "user", "text" => "a"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", %{"threadId" => "thread-1"}, version: 1},
+      {"thread", "thread-1", "thread.message-sent", Map.put(text, "streaming", true), version: 1},
+      {"thread", "thread-1", "thread.message-sent",
+       Map.merge(text, %{"streaming" => true, "text" => %{"hush" => 1}}), version: 1}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+
+    error = assert_raise RuntimeError, fn -> HalC2.Import.V2.run(source, store) end
+    assert error.message =~ ~r/^thread-1, event 3 \(thread.message-sent\) could not be imported: /
+    refute error.message =~ "hush"
+  end
+
   @tag :tmp_dir
   test "a resumed import whose stream is written during the replay is refused", %{tmp_dir: dir} do
     source = Path.join(dir, "node.sqlite")
@@ -387,6 +576,8 @@ defmodule HalC2.Import.V2Test do
     Sqlite3.close(db)
   end
 
+  # `{aggregate, stream, type, payload}`, and options where it is not logged as usual:
+  # `:at`, its time as stored, and `:version`.
   # In one transaction: thousands of separate commits take minutes on a slow disk.
   defp insert_events(db, events) do
     :ok = Sqlite3.execute(db, "BEGIN")
@@ -397,15 +588,18 @@ defmodule HalC2.Import.V2Test do
         "INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json, occurred_at, application_event_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
       )
 
-    for {agg, stream, type, payload} <- events do
+    for event <- events do
+      {agg, stream, type, payload, opts} =
+        if tuple_size(event) == 4, do: Tuple.insert_at(event, 4, []), else: event
+
       :ok =
         Sqlite3.bind(stmt, [
           agg,
           stream,
           type,
           payload_json(payload),
-          "2026-09-01T12:00:00.000Z",
-          if(agg == "project", do: nil, else: 2)
+          Keyword.get(opts, :at, "2026-09-01T12:00:00.000Z"),
+          Keyword.get(opts, :version, if(agg == "project", do: nil, else: 2))
         ])
 
       :done = Sqlite3.step(db, stmt)
