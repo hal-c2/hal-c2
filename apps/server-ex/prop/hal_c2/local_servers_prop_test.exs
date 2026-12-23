@@ -288,6 +288,10 @@ defmodule HalC2.LocalServersPropTest do
     held = Map.get(machine.held, stop.port, [])
     asked = for {:TERM, pid, %{started: started}, _} <- machine.signals, do: {pid, started}
 
+    ended? = fn {_, pid, process, _} ->
+      machine.processes[pid][:started] != process.started
+    end
+
     (match?({:ok, nil}, reply) or machine.signals == []) and
       Enum.all?(machine.signals, fn {name, pid, process, processes} ->
         process != nil and match?({:server, ^thread, _}, process.is) and
@@ -296,7 +300,7 @@ defmodule HalC2.LocalServersPropTest do
           (pid != seen.pid or process.started == seen.started) and
           (name == :TERM or {pid, process.started} in asked or
              before.processes[pid][:started] != process.started)
-      end)
+      end) and Enum.all?(machine.signals, ended?)
   end
 
   # What a stop comes to when nothing happens in the middle of it.

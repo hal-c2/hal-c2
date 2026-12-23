@@ -84,7 +84,8 @@ defmodule HalC2.LocalServers.Stop do
         :ok
 
       left ->
-        targets = again(thread, left)
+        # What was the thread's at the first look still is, even if what told so has ended.
+        targets = Enum.uniq(left ++ again(thread, left))
         signal(targets, :KILL)
         if await(targets, @killed_ms) == [], do: :ok, else: {:error, :still_running}
     end

@@ -247,6 +247,18 @@ defmodule HalC2.LocalServersTest do
     assert [{:TERM, ^server, _, _}, {:TERM, ^worker, _, _}] = FakeHost.now().signals
   end
 
+  test "a stop ends what only its parent showed to be the thread's, though that ends first" do
+    FakeHost.start()
+    server = FakeHost.add(FakeHost.process({:server, "t1", nil}, ports: [5173]))
+    hidden = [parent: server, known_by: :parent, env: :hidden, term: :ignores]
+    worker = FakeHost.add(FakeHost.process({:server, "t1", nil}, hidden))
+
+    assert Stop.request(seen(server)) == {:ok, nil}
+    refute is_map_key(FakeHost.now().processes, worker)
+    signals = for {name, pid, _, _} <- FakeHost.now().signals, do: {name, pid}
+    assert signals == [{:TERM, server}, {:TERM, worker}, {:KILL, worker}]
+  end
+
   test "an agent that gets a process id of the server is never signalled, whenever it does" do
     Application.put_env(:hal_c2, :local_servers_stop_ms, 0)
 

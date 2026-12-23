@@ -70,19 +70,26 @@ defmodule HalC2.Test.FakeHost do
   @doc "Changes it just before the `count`th look at it from now, if there are that many."
   def later(count, fun), do: change(&%{&1 | later: {count, fun}})
 
-  @doc "The process `pid`, new, in place of any that had the id."
+  @doc """
+  The process `pid`, new, in place of any that had the id. As on a real machine the id is
+  not given again while a process group still has it: the one that had it then only ends.
+  """
   def put(machine, pid, process) do
     machine = drop(machine, pid)
 
-    process =
-      process |> Map.put(:started, "s#{machine.next}") |> Map.update!(:group, &(&1 || pid))
+    if Enum.any?(machine.processes, fn {_, %{group: group}} -> group == pid end) do
+      machine
+    else
+      process =
+        process |> Map.put(:started, "s#{machine.next}") |> Map.update!(:group, &(&1 || pid))
 
-    hold(%{put_in(machine.processes[pid], process) | next: machine.next + 1})
+      hold(%{put_in(machine.processes[pid], process) | next: machine.next + 1})
+    end
   end
 
   @doc """
-  Ends `pid`. What it started goes on, but for a server that only it or its scope tells the
-  thread of: a scope ends whole, and what is known of a process does not change.
+  Ends `pid`. What it started goes on, but for a server that only its scope tells the
+  thread of: a scope ends whole.
   """
   def drop(machine, pid) do
     {ended, left} = Map.pop(machine.processes, pid)
@@ -90,7 +97,7 @@ defmodule HalC2.Test.FakeHost do
     {ending, left} =
       Map.split_with(left, fn {_, process} ->
         match?({:server, _, _}, process.is) and process.env == {:ok, nil} and
-          (process.parent == pid or (process.scope != nil and process.scope == ended[:scope]))
+          process.scope != nil and process.scope == ended[:scope]
       end)
 
     left =
