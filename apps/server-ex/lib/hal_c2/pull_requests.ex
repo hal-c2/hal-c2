@@ -515,6 +515,9 @@ defmodule HalC2.PullRequests do
             nil
           else
             case viewers[host] do
+              {:error, {:unauthenticated, _detail}} when first.kind == "gitlab" ->
+                @gitlab_requirements.unauthenticated
+
               {:error, {reason, _detail}} when reason in [:missing, :unauthenticated] ->
                 "This host cannot be browsed here yet."
 

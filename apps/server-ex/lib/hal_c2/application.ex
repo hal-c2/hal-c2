@@ -152,6 +152,7 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
       HalC2.SourceControl.BitbucketGate,
+      HalC2.SourceControl.RecentTools,
       HalC2.PullRequests.Held,
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,

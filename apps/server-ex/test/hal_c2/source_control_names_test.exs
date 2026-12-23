@@ -65,6 +65,49 @@ defmodule HalC2.SourceControlNamesTest do
              })
   end
 
+  # Upstream #26176: gh takes "evil.com#.ghe.com" for GitHub's by its ending, and sends the
+  # token to the evil.com the address then names.
+  test "a repository on a host that is not a plain host name never reaches gh", %{tmp_dir: dir} do
+    gh = Path.join(dir, "gh-odd")
+    log = Path.join(dir, "gh-odd.log")
+    File.write!(gh, "#!/bin/sh\necho \"$*\" >> #{log}\necho '{}'\n")
+    File.chmod!(gh, 0o755)
+    Application.put_env(:hal_c2, :gh_command, gh)
+    on_exit(fn -> Application.delete_env(:hal_c2, :gh_command) end)
+
+    for name <- [
+          "evil.com#.ghe.com/o/n",
+          "evil.com?.ghe.com/o/n",
+          "user@evil.com.ghe.com/o/n",
+          "evil.com\\.ghe.com/o/n"
+        ] do
+      assert {:error, %{"detail" => detail}} =
+               HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => name})
+
+      assert detail =~ "is not a plain host name"
+
+      assert {:error, %{"detail" => _}} =
+               HalC2.SourceControl.publish(%{
+                 "cwd" => dir,
+                 "provider" => "github",
+                 "repository" => name
+               })
+
+      [host, _, _] = String.split(name, "/")
+
+      for args <- [
+            ["api", "user", "--hostname", host],
+            ["api", "user", "--hostname=" <> host],
+            ["pr", "list", "--repo", name],
+            ["pr", "list", "--repo=" <> name],
+            ["pr", "list", "-R", name]
+          ],
+          do: assert({:error, {:failed, _}} = HalC2.GitHub.gh(dir, args))
+    end
+
+    refute File.exists?(log)
+  end
+
   test "an Azure repository is created in the project its name gives", %{tmp_dir: dir} do
     log = Path.join(dir, "az.log")
     az = Path.join(dir, "az-create")

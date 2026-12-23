@@ -88,6 +88,8 @@ defmodule HalC2.SourceControl.Cli do
         "az devops login",
         "please run az login",
         "no oauth token",
+        # An OAuth login glab can no longer renew (upstream #27511).
+        "invalid_grant",
         "unauthorized"
       ]) ->
         :unauthenticated
@@ -129,11 +131,21 @@ defmodule HalC2.SourceControl.Cli do
 
   defp not_found?(_exe, _said), do: false
 
-  @doc "The first non-blank line of `text`, trimmed, or nil."
+  # "- Token: gho_…", "✓ Token found: …", "- Token scopes: …" of an auth status.
+  @token_line ~r/^\W*token\b[^:]*:/iu
+  # The hosts' own tokens, wherever else a tool prints one.
+  @token ~r/\b(?:gh[a-z]_|github_pat_|gl[a-z]+-)[A-Za-z0-9_-]{16,}/
+
+  @doc """
+  The first line of `text` that says something, trimmed, or nil: what clients are shown
+  of a tool's output, so a line with its token is passed over and any other token in it
+  replaced.
+  """
   def first_line(text) do
     text
     |> String.split(~r/\r?\n/)
     |> Enum.map(&String.trim/1)
-    |> Enum.find(&(&1 != ""))
+    |> Enum.find(&(&1 != "" and not Regex.match?(@token_line, &1)))
+    |> then(&(&1 && Regex.replace(@token, &1, "[REDACTED]")))
   end
 end

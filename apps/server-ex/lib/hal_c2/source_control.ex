@@ -11,11 +11,15 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Http}
+  alias HalC2.SourceControl.{BitbucketGate, Cli, Http, RecentTools}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
   @bitbucket_probe_timeout 3_000
+  @bitbucket_redirects 3
+  @probe_timeout 5_000
+  # `az` starts slowly.
+  @azure_probe_timeout 20_000
 
   @vcs [
     {"git", "Git", "git", true,
@@ -33,39 +37,72 @@ defmodule HalC2.SourceControl do
      "Install the Azure command-line tools (`az`), then enable Azure DevOps support with `az extension add --name azure-devops`."}
   ]
 
-  @doc "`server.discoverSourceControl`."
+  @doc """
+  `server.discoverSourceControl`. The tools are asked together, each within its own
+  `probe_timeout/1`, and one found working is not asked again for a few seconds
+  (`HalC2.SourceControl.RecentTools`).
+  """
   def discover(_input \\ %{}) do
     vcs =
-      Task.async_stream(@vcs, fn {kind, label, exe, implemented, hint} ->
-        tool(label, exe, hint) |> Map.merge(%{"kind" => kind, "implemented" => implemented})
-      end)
+      for {kind, label, exe, implemented, hint} <- @vcs do
+        Task.async(fn ->
+          RecentTools.fetch({kind, find(exe)}, fn ->
+            tool(kind, label, exe, hint)
+            |> Map.merge(%{"kind" => kind, "implemented" => implemented})
+          end)
+        end)
+      end
 
     providers =
-      Task.async_stream(@providers, fn {kind, label, exe, auth_args, hint} ->
-        item = tool(label, exe, hint)
+      for {kind, label, exe, auth_args, hint} <- @providers do
+        Task.async(fn ->
+          RecentTools.fetch({kind, find(exe)}, fn ->
+            item = tool(kind, label, exe, hint)
 
-        auth =
-          if item["status"] == "available",
-            do: auth(kind, cmd(exe, auth_args)),
-            else: auth_json("unknown", nil, nil, nil)
+            auth =
+              if item["status"] == "available",
+                do: auth(kind, probe(kind, exe, auth_args)),
+                else: auth_json("unknown", nil, nil, nil)
 
-        Map.merge(item, %{"kind" => kind, "auth" => auth})
-      end)
+            Map.merge(item, %{"kind" => kind, "auth" => auth})
+          end)
+        end)
+      end
 
     # Forgejo reads the MC's own checkout for its remote. Bitbucket's account check runs
-    # beside the CLI probes, so the scan waits on the slower of them, not their sum.
-    forgejo = Task.async(fn -> HalC2.SourceControl.Forgejo.discover(File.cwd!()) end)
+    # beside the CLI probes, so the scan waits on the slowest of them, not their sum.
+    forgejo =
+      Task.async(fn ->
+        RecentTools.fetch({"forgejo", find("fj"), find("tea")}, fn ->
+          HalC2.SourceControl.Forgejo.discover(File.cwd!())
+        end)
+      end)
+
     bitbucket = Task.async(&bitbucket/0)
-    {github_gitlab, azure} = Enum.split(for({:ok, item} <- providers, do: item), 2)
+    # Every probe ends by its own timeout.
+    {github_gitlab, azure} = providers |> Task.await_many(:infinity) |> Enum.split(2)
 
     {:ok,
      %{
-       "versionControlSystems" => for({:ok, item} <- vcs, do: item),
+       "versionControlSystems" => Task.await_many(vcs, :infinity),
        "sourceControlProviders" =>
          github_gitlab ++
-           [Task.await(forgejo, 60_000)] ++ azure ++ [bitbucket_result(bitbucket)]
+           [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
      }}
   end
+
+  @doc """
+  How long the source control scan waits on each answer of a tool (ms): 5 seconds, or 20
+  for `"azure-devops"`. `:source_control_probe_timeouts` (by kind) stands in in tests.
+  """
+  def probe_timeout(kind) do
+    default = if kind == "azure-devops", do: @azure_probe_timeout, else: @probe_timeout
+    Map.get(Application.get_env(:hal_c2, :source_control_probe_timeouts, %{}), kind, default)
+  end
+
+  defp probe(kind, exe, args), do: Cli.run(exe, args, timeout: probe_timeout(kind))
+
+  defp find(exe), do: System.find_executable(command(exe))
 
   # The probe's own timeout bounds the check; a task still running past it (waiting on
   # the Bitbucket gate behind another request, say) is stopped and the sign-in is left
@@ -158,7 +195,7 @@ defmodule HalC2.SourceControl do
   private repository this account may not read), `:not_found` or `:failed`. It waits
   its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
-  the rest.
+  the rest. A redirect is followed only on the same Bitbucket, a few times.
   """
   def bitbucket_request(path, opts \\ []) do
     %{base: base, authorization: authorization} = bitbucket_config()
@@ -169,7 +206,7 @@ defmodule HalC2.SourceControl do
 
     BitbucketGate.run(
       kind,
-      fn -> bitbucket_answer(Http.request(:get, url, headers, timeout: timeout), timeout) end,
+      fn -> url |> bitbucket_send(headers, timeout) |> bitbucket_answer(timeout) end,
       &bitbucket_now/0
     )
     |> case do
@@ -181,6 +218,38 @@ defmodule HalC2.SourceControl do
         other
     end
   end
+
+  # A pull request's diff is served as a redirect, and an address in an answer is the
+  # server's word, not the user's: it is followed, credential and all, only while it stays
+  # on the configured Bitbucket, and at most `@bitbucket_redirects` times. `timeout` covers
+  # the whole chain.
+  defp bitbucket_send(url, headers, timeout, redirects \\ @bitbucket_redirects) do
+    started = System.monotonic_time(:millisecond)
+
+    with {:ok, status, %{"location" => location}, _body}
+         when status in [301, 302, 303, 307, 308] <-
+           Http.request(:get, url, headers, timeout: timeout) do
+      next = URI.merge(url, location)
+      left = timeout - (System.monotonic_time(:millisecond) - started)
+
+      cond do
+        origin(next) != origin(URI.parse(url)) or next.userinfo != nil ->
+          {:error,
+           "The response pointed at #{next.host || "an unreadable address"}, outside the configured Bitbucket."}
+
+        redirects == 0 ->
+          {:error, "Bitbucket redirected too many times."}
+
+        left <= 0 ->
+          {:error, :timeout}
+
+        true ->
+          bitbucket_send(URI.to_string(next), headers, left, redirects - 1)
+      end
+    end
+  end
+
+  defp origin(%URI{} = uri), do: {uri.scheme, String.downcase(uri.host || ""), uri.port}
 
   @doc "How long a Bitbucket request may take for its whole answer (ms): 30 seconds."
   def bitbucket_timeout, do: Application.get_env(:hal_c2, :bitbucket_timeout, @bitbucket_timeout)
@@ -231,6 +300,9 @@ defmodule HalC2.SourceControl do
     {:failed, {:error, {:timeout, "Bitbucket did not answer within #{seconds} seconds."}}}
   end
 
+  defp bitbucket_answer({:error, :too_large}, _timeout),
+    do: {:failed, {:error, {:failed, "Bitbucket answered with more than 8 MB."}}}
+
   defp bitbucket_answer({:error, detail}, _timeout), do: {:failed, {:error, {:failed, detail}}}
 
   # Retry-After in seconds, as Bitbucket gives it; a date or nothing leaves the backoff.
@@ -249,10 +321,10 @@ defmodule HalC2.SourceControl do
       (Application.get_env(:hal_c2, :bitbucket_clock) ||
          fn -> System.monotonic_time(:millisecond) end).()
 
-  defp tool(label, exe, hint) do
+  defp tool(kind, label, exe, hint) do
     base = %{"label" => label, "executable" => exe, "installHint" => hint}
 
-    case cmd(exe, ["--version"]) do
+    case probe(kind, exe, ["--version"]) do
       {:ok, out, _} ->
         Map.merge(base, %{
           "status" => "available",
@@ -260,7 +332,7 @@ defmodule HalC2.SourceControl do
           "detail" => option(nil)
         })
 
-      {:error, reason} ->
+      {:error, {_, reason}} ->
         missing =
           Map.merge(base, %{
             "status" => "missing",
@@ -399,7 +471,21 @@ defmodule HalC2.SourceControl do
 
   defp auth(_kind, {:ok, out, _}), do: auth_json("authenticated", first_line(out), nil, nil)
 
-  defp auth(_kind, {:error, reason}), do: auth_json("unauthenticated", nil, nil, reason)
+  # Whether it is signed in was never said.
+  defp auth(_kind, {:error, {:timeout, detail}}), do: auth_json("unknown", nil, nil, detail)
+
+  # gh lists its accounts (`auth status --json`) from 2.81.0 on.
+  defp auth("github", {:error, {_, "unknown flag: --json" <> _}}),
+    do:
+      auth_json(
+        "unknown",
+        nil,
+        nil,
+        "GitHub CLI is too old to list its accounts. Update `gh` to 2.81.0 or newer " <>
+          "(for example `brew upgrade gh`) and rescan."
+      )
+
+  defp auth(_kind, {:error, {_, detail}}), do: auth_json("unauthenticated", nil, nil, detail)
 
   defp auth_json(status, account, host, detail),
     do: %{
@@ -461,7 +547,7 @@ defmodule HalC2.SourceControl do
       |> String.split(["?", "#"], parts: 2)
       |> hd()
       |> String.trim_trailing("/")
-      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}, "")
+      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}i, "")
 
     case String.split(path, "/", trim: true) do
       [host, owner, repo | _] when is_binary(host) ->
@@ -846,13 +932,7 @@ defmodule HalC2.SourceControl do
 
   # A tool's output can be bytes that are not text (a binary for another processor that
   # `/bin/sh` reads back), and what it said goes over the socket as a string.
-  defp first_line(text) do
-    text
-    |> String.replace_invalid()
-    |> String.split(~r/\r?\n/)
-    |> Enum.map(&String.trim/1)
-    |> Enum.find(&(&1 != ""))
-  end
+  defp first_line(text), do: text |> String.replace_invalid() |> Cli.first_line()
 
   defp option(nil), do: %{"_tag" => "None"}
   defp option(value), do: %{"_tag" => "Some", "value" => value}
