@@ -1284,13 +1284,19 @@ defmodule HalC2.Orchestration.Handoff do
     found ++ (reported |> Enum.uniq() |> Enum.reject(&found?(&1["path"], paths)))
   end
 
-  # Whether `name`, or what follows one of its slashes, is among `paths`.
+  # Whether `name` is among `paths`, or for an absolute one, what follows one of its
+  # slashes: the folder a past run worked in is not recorded with it.
   defp found?(name, paths) do
-    MapSet.member?(paths, name) or
-      case String.split(name, "/", parts: 2) do
-        [_, rest] -> found?(rest, paths)
-        [_] -> false
-      end
+    if Path.type(name) == :absolute,
+      do: ends_in?(name, paths),
+      else: MapSet.member?(paths, String.trim_leading(name, "./"))
+  end
+
+  defp ends_in?(name, paths) do
+    case String.split(name, "/", parts: 2) do
+      [_, rest] -> MapSet.member?(paths, rest) or ends_in?(rest, paths)
+      [_] -> false
+    end
   end
 
   defp maintenance?(%{"role" => "user", "text" => text} = message) when is_binary(text),

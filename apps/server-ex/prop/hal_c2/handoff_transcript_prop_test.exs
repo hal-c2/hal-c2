@@ -213,11 +213,13 @@ defmodule HalC2.HandoffTranscriptPropTest do
            "completedAt" => at(59)
          }}
 
-      # A name is the checkpoint's when it is one of its paths or ends in one.
+      # A name is the checkpoint's when it is one of its paths, or absolute and ends in one.
       only_named =
         for {_, %{"status" => "completed", "changes" => none, "fileName" => name}} <- changes,
             none in [nil, []],
-            not Enum.any?(found, &(name == &1 or String.ends_with?(name, "/" <> &1))),
+            name not in found,
+            not (String.starts_with?(name, "/") and
+                   Enum.any?(found, &String.ends_with?(name, "/" <> &1))),
             uniq: true,
             do: name
 

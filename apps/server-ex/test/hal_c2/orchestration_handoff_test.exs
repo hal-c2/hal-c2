@@ -771,6 +771,9 @@ defmodule HalC2.Orchestration.HandoffTest do
       # The checkpoint found these, whichever way the agent named them.
       change.("f3", "/work/app/lib/a.ex", %{"changes" => []}),
       change.("f4", "lib/a.ex", %{}),
+      change.("f7", "./lib/a.ex", %{}),
+      # Another file, whose path only ends like one of them.
+      change.("f8", "docs/lib/a.ex", %{}),
       # Not one that failed, nor one whose list the checkpoint answers for.
       change.("f5", "failed.md", %{"changes" => [], "status" => "failed"}),
       change.("f6", "undone.md", %{"changes" => [%{"path" => "undone.md"}]})
@@ -783,7 +786,9 @@ defmodule HalC2.Orchestration.HandoffTest do
       |> List.last()
     end
 
-    assert files.(reported ++ [checkpoint]) == "Files changed: lib/a.ex +2 -1, report.md"
+    assert files.(reported ++ [checkpoint]) ==
+             "Files changed: lib/a.ex +2 -1, report.md, docs/lib/a.ex"
+
     assert files.([hd(reported)]) == "Files changed: report.md"
   end
 
