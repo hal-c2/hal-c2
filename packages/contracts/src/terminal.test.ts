@@ -184,6 +184,15 @@ describe("TerminalAttachInput", () => {
 
     expect(parsed.restartIfNotRunning).toBe(true);
   });
+
+  it("takes a history limit of at least one byte", () => {
+    const attach = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+
+    expect(decodes(TerminalAttachInput, { ...attach, maxHistoryBytes: 524_288 })).toBe(true);
+    for (const maxHistoryBytes of [0, -1, 1.5, "512"]) {
+      expect(decodes(TerminalAttachInput, { ...attach, maxHistoryBytes })).toBe(false);
+    }
+  });
 });
 
 describe("TerminalWriteInput", () => {

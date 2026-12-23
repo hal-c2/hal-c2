@@ -751,7 +751,7 @@ defmodule HalC2.Rpc do
   end
 
   # What a terminal's subscription names to watch it, without changing it.
-  @terminal_watch ~w(threadId terminalId resume)
+  @terminal_watch ~w(threadId terminalId resume maxHistoryBytes)
 
   @doc """
   What a session holding `scopes` (`:all` for the MC's own token) attaches with when it

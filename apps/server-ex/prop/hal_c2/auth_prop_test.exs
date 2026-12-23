@@ -1099,12 +1099,15 @@ defmodule HalC2.AuthPropTest do
       "cols" => 80,
       "rows" => 24,
       "command" => "ls",
-      "restartIfNotRunning" => true
+      "restartIfNotRunning" => true,
+      "maxHistoryBytes" => 1_000
     }
+
+    watch = Map.take(attach, ["threadId", "terminalId", "maxHistoryBytes"])
 
     case HalC2.Rpc.terminal_watch(attach, scopes) do
       {:ok, ^attach} -> :controls
-      {:ok, watch} when watch == %{"threadId" => "th", "terminalId" => "default"} -> :watch
+      {:ok, ^watch} -> :watch
       {:ok, other} -> {:attached, other}
       {:error, scope} -> {:refused, scope}
     end

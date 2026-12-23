@@ -148,6 +148,221 @@ defmodule HalC2.TerminalPropTest.Client do
   def count(text, str), do: length(String.split(text, str)) - 1
 end
 
+defmodule HalC2.TerminalPropTest.Reference do
+  @moduledoc false
+  # A terminal that has the whole stream before it, one character or sequence at a time:
+  # what `HalC2.Terminal.History`, which reads it in pieces, is held against. Written from
+  # how xterm and libghostty read a UTF-8 stream, not from the scanner.
+
+  # A control inside a sequence takes effect at once; DEL does nothing.
+  @inside "[\\x00-\\x17\\x19\\x1c-\\x1f\\x7f]"
+
+  @osc ~r/\A\]([^\a\x18\x1a\e]*)(\a|\x18|\x1a|\e\\|(?=\e)|\z)/
+  @other_string ~r/\A([PX^_])([^\x18\x1a\e]*)(\x18|\x1a|\e\\|(?=\e)|\z)/
+  @csi Regex.compile!("\\A\\[((?:[ -?]|#{@inside})*)([@-~]|[\\x18\\x1a]|\\z)?")
+  @escape Regex.compile!("\\A((?:[ -/]|#{@inside})*)([0-~]|[\\x18\\x1a]|\\z)?")
+  @leading Regex.compile!("\\A#{@inside}*")
+
+  @doc "What the terminal does with `text`, in order. `:query` is one it answers."
+  def effects(text), do: text |> read() |> Enum.flat_map(fn {_at, effects} -> effects end)
+
+  @doc "The places in `text` where a character starts outside any sequence."
+  def boundaries(text) do
+    tokens = read(text)
+    ends = if Enum.any?(effects(text), &open?/1), do: [], else: [byte_size(text)]
+    Enum.map(tokens, &elem(&1, 0)) ++ ends
+  end
+
+  @doc "The characters `text` prints, control characters included."
+  def printed(text), do: for(<<_, _::binary>> = char <- effects(text), into: "", do: char)
+
+  @doc "`text` up to the full-screen program it leaves on the alternate screen, if any."
+  def shell_screen(text) do
+    entered =
+      for {at, effects} <- read(text), effect <- effects, reduce: byte_size(text) do
+        entered ->
+          case screen(effect) do
+            :alternate -> min(entered, at)
+            :shell -> byte_size(text)
+            nil -> entered
+          end
+      end
+
+    binary_part(text, 0, entered)
+  end
+
+  defp screen({:escape, "c"}), do: :shell
+
+  defp screen({:csi, "?" <> modes, final}) when final in ["h", "l"] do
+    cond do
+      modes |> String.split(";") |> Enum.all?(&(&1 not in ["47", "1047", "1049"])) -> nil
+      final == "h" -> :alternate
+      true -> :shell
+    end
+  end
+
+  defp screen(_effect), do: nil
+
+  @doc "What `text` leaves on that a new shell does not expect."
+  def modes(text) do
+    on = text |> effects() |> Enum.reduce(%{}, &mode/2)
+    Enum.sort(for {mode, true} <- on, do: mode)
+  end
+
+  defp mode({:escape, "c"}, _on), do: %{}
+  defp mode({:escape, <<"(", set::binary-size(1)>>}, on), do: Map.put(on, :charset, set != "B")
+  defp mode({:escape, "="}, on), do: Map.put(on, :keypad, true)
+  defp mode({:escape, ">"}, on), do: Map.put(on, :keypad, false)
+
+  defp mode({:csi, "?" <> modes, final}, on) when final in ["h", "l"] do
+    for mode <- String.split(modes, ";"), mode != "", into: on do
+      # Wrapping and a visible cursor are what a shell expects.
+      {mode, final == if(mode in ["7", "25"], do: "l", else: "h")}
+    end
+  end
+
+  defp mode({:csi, ">4;" <> level, "m"}, on), do: Map.put(on, :modifiers, level not in ["", "0"])
+  defp mode({:csi, ">4", "m"}, on), do: Map.put(on, :modifiers, false)
+
+  defp mode({:csi, style, "m"}, on),
+    do: if(style =~ ~r/^[\d;]*$/, do: Map.put(on, :style, style =~ ~r/[1-9]/), else: on)
+
+  defp mode({:csi, shape, "q"}, on),
+    do: if(shape =~ ~r/^\d* $/, do: Map.put(on, :shape, shape =~ ~r/[1-9]/), else: on)
+
+  defp mode({:string, "]", "8;" <> link, _ended}, on),
+    do: Map.put(on, :link, not String.ends_with?(link, ";"))
+
+  defp mode(_effect, on), do: on
+
+  defp open?({:open, _}), do: true
+  defp open?({:string, _, _, :open}), do: true
+  defp open?(effect), do: effect == :open_query
+
+  # [{offset, effects}], one per character or sequence.
+  defp read(text), do: read(text, 0, [])
+
+  defp read("", _at, read), do: Enum.reverse(read)
+
+  defp read(text, at, read) do
+    {size, effects} = token(text)
+    <<_::binary-size(^size), rest::binary>> = text
+    read(rest, at + size, [{at, effects} | read])
+  end
+
+  defp token("\e" <> rest) do
+    [leading] = Regex.run(@leading, rest)
+    skipped = byte_size(leading)
+    <<_::binary-size(^skipped), rest::binary>> = rest
+
+    {size, effects} =
+      case rest do
+        "]" <> _ -> string(Regex.run(@osc, rest), "]", rest)
+        <<kind::binary-size(1), _::binary>> when kind in ~w(P X ^ _) -> other_string(rest)
+        "[" <> _ -> sequence(:csi, Regex.run(@csi, rest))
+        _ -> sequence(:escape, Regex.run(@escape, rest))
+      end
+
+    {1 + skipped + size, controls(leading) ++ effects}
+  end
+
+  defp token(<<char::utf8, _::binary>>), do: {byte_size(<<char::utf8>>), print(<<char::utf8>>)}
+
+  # CAN and SUB draw nothing, as DEL.
+  defp print(char) when char in ["\x18", "\x1A", "\x7F"], do: []
+  defp print(char), do: [char]
+
+  defp controls(text), do: for(<<c <- text>>, c < 0x20, do: <<c>>)
+
+  defp other_string(rest) do
+    [whole, kind, payload, ender] = Regex.run(@other_string, rest)
+    # What is not ASCII is no part of these, and terminals differ on what it does there.
+    string([whole, String.replace(payload, ~r/[^\x00-\x7f]/u, ""), ender], kind, rest)
+  end
+
+  defp string([whole, payload, ender], kind, rest) do
+    ended =
+      cond do
+        ender in ["\x18", "\x1A"] -> :cancelled
+        ender == "" and whole == rest -> :open
+        true -> :whole
+      end
+
+    {byte_size(whole), [string_effect(kind, payload, ended)] |> Enum.reject(&is_nil/1)}
+  end
+
+  # The terminal does nothing with these, whatever is in them.
+  defp string_effect("X", _payload, :open), do: {:open, "X"}
+  defp string_effect("X", _payload, _ended), do: nil
+  defp string_effect("]", "9999;" <> _, :open), do: {:open, "]9999"}
+  defp string_effect("]", "9999;" <> _, _ended), do: nil
+
+  defp string_effect(kind, payload, ended) do
+    cond do
+      not asks?(kind, payload) -> {:string, kind, payload, ended}
+      ended == :open -> :open_query
+      true -> :query
+    end
+  end
+
+  defp asks?("]", payload) do
+    case String.split(payload, ";") do
+      ["4", colour, "?" <> _ | _] -> colour =~ ~r/^\d+$/
+      ["52", _clipboard, "?" <> _ | _] -> true
+      ["1" <> <<_::binary-size(1)>>, "?" <> _ | _] -> true
+      ["1" <> <<_::binary-size(1)>>, "rgb:" <> _ | _] -> true
+      _ -> false
+    end
+  end
+
+  defp asks?("P", payload),
+    do: String.starts_with?(String.trim_leading(payload, "0"), ["$q", "+q"])
+
+  defp asks?(_kind, _payload), do: false
+
+  defp sequence(kind, [whole, inside | final]) do
+    body = String.replace(inside, ~r/[\x00-\x1f\x7f]/, "")
+
+    effect =
+      case final do
+        # Something else than a final byte ended it, and is read next.
+        [] -> []
+        [ender] when ender in ["\x18", "\x1A"] -> []
+        [""] -> [{:open, if(byte_size(body) > 1_000, do: :long, else: {kind, body})}]
+        # Longer than any terminal takes.
+        [_final] when byte_size(body) > 1_000 -> []
+        [final] -> whole(kind, body, final)
+      end
+
+    {byte_size(whole), controls(inside) ++ effect}
+  end
+
+  defp whole(:escape, "", "\\"), do: []
+  defp whole(:escape, "", "Z"), do: [:query]
+  defp whole(:escape, body, final), do: [{:escape, body <> final}]
+
+  defp whole(:csi, body, final),
+    do: if(answered?(final, body), do: [:query], else: [{:csi, body, final}])
+
+  # What xterm answers, or answers with.
+  defp answered?("n", body), do: String.first(body) != ">"
+  defp answered?("c", body), do: only?(body, "0123456789;?>=")
+  defp answered?("R", body), do: only?(body, "0123456789;?")
+  defp answered?("u", body), do: String.first(body) == "?"
+  defp answered?("q", body), do: String.first(body) == ">" and only?(body, ">0123456789;")
+
+  defp answered?(final, body) when final in ["p", "y"],
+    do: String.last(body) == "$" and only?(String.trim_trailing(body, "$"), "0123456789;?")
+
+  defp answered?("t", body),
+    do: hd(String.split(body, ";")) in ~w(11 13 14 15 16 18 19 20 21)
+
+  defp answered?(_final, _body), do: false
+
+  defp only?(body, chars),
+    do: body |> String.graphemes() |> Enum.all?(&String.contains?(chars, &1))
+end
+
 defmodule HalC2.TerminalPropTest do
   import HalC2.Test.Shell, only: [sh: 1]
 
@@ -173,7 +388,7 @@ defmodule HalC2.TerminalPropTest do
 
   alias HalC2.Terminal
   alias HalC2.Terminal.{History, Hub}
-  alias HalC2.TerminalPropTest.Client
+  alias HalC2.TerminalPropTest.{Client, Reference}
 
   @moduletag timeout: :infinity
 
@@ -189,6 +404,8 @@ defmodule HalC2.TerminalPropTest do
   @scrollback_ids [
     "a",
     "*",
+    String.duplicate("d", 48),
+    String.duplicate("e", 49),
     String.duplicate("b", 128),
     String.duplicate("c", 200),
     String.duplicate("🦀", 128)
@@ -288,8 +505,7 @@ defmodule HalC2.TerminalPropTest do
     forall {chunks, max_lines, max_bytes} <-
              {list(resize(40, text_chunk())), integer(1, 8), integer(8, 120)} do
       history =
-        Enum.reduce(chunks, History.new("", max_lines: max_lines, max_bytes: max_bytes), fn c,
-                                                                                            h ->
+        Enum.reduce(chunks, History.new(max_lines: max_lines, max_bytes: max_bytes), fn c, h ->
           History.append(h, c)
         end)
 
@@ -326,7 +542,7 @@ defmodule HalC2.TerminalPropTest do
     max_size: 60 do
     forall {chunks, cuts, max_lines} <-
              {list(resize(40, text_chunk())), list(integer(1, 7)), integer(1, 8)} do
-      fresh = History.new("", max_lines: max_lines)
+      fresh = History.new(max_lines: max_lines)
       whole = History.value(History.append(fresh, Enum.join(chunks)))
 
       split =
@@ -336,6 +552,167 @@ defmodule HalC2.TerminalPropTest do
         |> History.value()
 
       (split == whole) |> when_fail(IO.inspect({split, whole}, label: "split, whole"))
+    end
+  end
+
+  # `HalC2.Terminal.History` reads output in pieces and stores what a client may be sent
+  # again. `HalC2.TerminalPropTest.Reference` is a terminal that reads a whole stream and says
+  # what it did: a replay is right when a terminal does the same with it.
+  property "a replay followed by the live output does what all of the output did",
+    numtests: HalC2.Prop.numtests(400),
+    max_size: 60 do
+    forall {tokens, cuts, at} <- {list(stream_token()), list(integer(1, 9)), integer(0, 200)} do
+      output = Enum.join(tokens)
+      {before, live} = split_at_character(output, at)
+      history = feed(History.new(), before, cuts)
+      stored = Reference.effects(History.value(history))
+
+      asked = Enum.filter(stored, &(&1 in [:query, :open_query]))
+      replayed = drawn(History.replay(history) <> live)
+
+      (asked == [] and replayed == drawn(output))
+      |> when_fail(
+        IO.inspect({output, before, history, replayed, drawn(output)},
+          label: "replay",
+          limit: 500
+        )
+      )
+    end
+  end
+
+  property "a limited replay starts at the first place it can, and joins the live output",
+    numtests: HalC2.Prop.numtests(400),
+    max_size: 60 do
+    forall {tokens, cuts, at, limit} <-
+             {list(stream_token()), list(integer(1, 9)), integer(0, 200), integer(1, 80)} do
+      output = Enum.join(tokens)
+      {before, live} = split_at_character(output, at)
+      history = feed(History.new(), before, cuts)
+      whole = History.replay(history)
+      replay = History.replay(history, limit)
+      value = History.value(history)
+      held = byte_size(whole) - byte_size(value)
+      cut = max(byte_size(value) - max(limit - held, 0), 0)
+
+      starts = Enum.find(Reference.boundaries(value), &(&1 >= cut))
+      expected = starts && binary_part(whole, starts, byte_size(whole) - starts)
+
+      # Without such a place the cut is in a string still being printed: all of it goes.
+      ((expected == nil or replay == expected) and
+         ends_with?(drawn(output), drawn(replay <> live)))
+      |> when_fail(
+        IO.inspect({before, live, limit, replay, expected, drawn(output)},
+          label: "limited replay",
+          limit: 500
+        )
+      )
+    end
+  end
+
+  property "a history of any output within its limits does not depend on how it is chunked",
+    numtests: HalC2.Prop.numtests(400),
+    max_size: 60 do
+    forall {tokens, cuts, max_lines, max_bytes} <-
+             {list(stream_token()), list(integer(1, 9)), integer(1, 8), integer(1, 120)} do
+      output = Enum.join(tokens)
+      fresh = History.new(max_lines: max_lines, max_bytes: max_bytes)
+      whole = History.append(fresh, output)
+      split = feed(fresh, output, cuts)
+      value = History.value(split)
+
+      (value == History.value(whole) and split.pending == whole.pending and
+         byte_size(value) <= max_bytes and split.bytes == byte_size(value) and
+         split.lines == count(value, "\n") and
+         ends_with?(drawn(output <> "\e\\"), drawn(History.replay(split) <> "\e\\")))
+      |> when_fail(IO.inspect({output, split, whole}, label: "split, whole", limit: 500))
+    end
+  end
+
+  property "a history opened again keeps what it shows and leaves no mode on",
+    numtests: HalC2.Prop.numtests(400),
+    max_size: 60 do
+    forall {tokens, max} <- {list(frequency([{1, stream_token()}, {2, mode()}])), integer(1, 400)} do
+      saved = History.value(History.append(History.new(), Enum.join(tokens)))
+      reopened = History.value(History.reopen(saved, max))
+      again = History.value(History.reopen(reopened, 1_000_000))
+      printed = Reference.printed(reopened)
+      shell = Reference.printed(Reference.shell_screen(saved))
+
+      (Reference.modes(reopened) == [] and again == reopened and
+         String.ends_with?(shell, printed) and
+         (max < byte_size(saved) + 100 or printed == shell))
+      |> when_fail(
+        IO.inspect({saved, max, reopened, again, Reference.modes(reopened)},
+          label: "reopened",
+          limit: 500
+        )
+      )
+    end
+  end
+
+  # As a terminal's reads arrive: cut at any byte, a character's too.
+  defp feed(history, output, cuts) do
+    {history, ""} =
+      Enum.reduce(cut(output, cuts), {history, ""}, fn piece, {history, carry} ->
+        {text, carry} = History.utf8(carry, piece)
+        {History.append(history, text), carry}
+      end)
+
+    history
+  end
+
+  # Without what a terminal only answers, and the strings it does nothing with.
+  defp drawn(output),
+    do:
+      output
+      |> Reference.effects()
+      |> Enum.reject(&(&1 in [:query, {:open, "X"}, {:open, "]9999"}]))
+
+  defp ends_with?(list, tail), do: Enum.take(list, -length(tail)) == tail
+
+  defp split_at_character(output, at) do
+    at = min(at, byte_size(output))
+    at = Enum.find(at..byte_size(output), &String.valid?(binary_part(output, 0, &1)))
+    {binary_part(output, 0, at), binary_part(output, at, byte_size(output) - at)}
+  end
+
+  defp stream_token do
+    frequency([
+      {4, text_chunk()},
+      # Whole sequences: ones that ask, and ones that draw.
+      {3,
+       elements(
+         ~w([6n [?6n [12;5R [c [>0;276;0c [=c [=0c [?25$p [>q [?u Z ]11;?\\ ]4;1;?\\ ]52;c;?\\ P$qm\\ P+q544e\\)
+         |> Enum.map(&("\e" <> String.replace(&1, "\\", "\e\\")))
+       )},
+      {3,
+       elements([
+         "\e[1;31m",
+         "\e[>4;2m",
+         "\e[2;1H",
+         "\e[2 q",
+         "\e[!p",
+         "\e[u",
+         "\e7",
+         "\e(B",
+         "\e]0;a tëtle\u009c\a",
+         "\e]8;;https://a.b/c?d\e\\",
+         "\ePq#0;2;0\a0\e\\",
+         "\e^né\u009cte\e\\",
+         "\e[" <> String.duplicate("1;", 600) <> "m"
+       ])},
+      # Starts and ends of them, and what cancels one.
+      {3,
+       elements(["\e[", "\e[?", "\e[3", "\e]", "\e]0;t", "\e]11;", "\eP", "\eP1$t", "\e_", "\e("])},
+      {2, elements(["6n", "$q", "?", ";", "0", "m", "\\", "c", " "])},
+      {3, elements(["\e", "\x18", "\x1A", "\a", "\b", "\0", "\n", "\x7F"])},
+      {1, elements(["\u0090", "\u009b", "\u009c", "\u009d", "🦀"])}
+    ])
+  end
+
+  defp mode do
+    let {number, on} <- {elements(~w(1 7 25 1000 1002 1006 1049 1049 2004)), elements(~w(h l))} do
+      "\e[?#{number}#{on}"
     end
   end
 

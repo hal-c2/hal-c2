@@ -48,7 +48,10 @@ defmodule HalC2.Terminal do
   @excluded_env_prefixes ~w(HAL_C2_ VITE_ RELEASE_)
   @appimage_env ~w(APPIMAGE APPDIR ARGV0 OWD)
   @appimage_search_paths ~w(PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR)
-  @max_file_name 255
+  # An encrypted home (eCryptfs) allows file names of at most 143 bytes, other
+  # filesystems 255, up to which older MCs named a history after its ids.
+  @max_file_name 143
+  @max_older_file_name 255
   @hashed_prefix "terminal-hashed_"
   # A terminal opened again from its saved scrollback starts with at most what a
   # client replays; a running one keeps up to `History`'s `max_bytes`.
@@ -410,7 +413,7 @@ defmodule HalC2.Terminal do
        os_pid: nil,
        exit_code: nil,
        exit_signal: nil,
-       history: History.new(read_history(thread_id, terminal_id, @replay_bytes)),
+       history: History.reopen(read_history(thread_id, terminal_id), @replay_bytes),
        carry: "",
        output: [],
        output_timer: nil,
@@ -478,7 +481,8 @@ defmodule HalC2.Terminal do
     if open? and state.status == "error",
       do: send(subscriber, {:hal_c2_terminal, {state.thread_id, state.terminal_id}, state.error})
 
-    {:reply, {:ok, snapshot(state)}, %{state | subscribers: subscribers}}
+    limit = history_limit(input)
+    {:reply, {:ok, snapshot(state, limit)}, %{state | subscribers: subscribers}}
   end
 
   def handle_call({:attach_running, _input, _subscriber, refused}, _from, %{os_pid: nil} = state),
@@ -991,12 +995,19 @@ defmodule HalC2.Terminal do
 
   defp advance(state), do: %{state | seq: state.seq + 1, updated_at: now()}
 
-  defp snapshot(state) do
+  @doc """
+  The most bytes of history the client of an attach `input` asked for
+  (`maxHistoryBytes`), or nil for all there is.
+  """
+  def history_limit(%{"maxHistoryBytes" => limit}) when is_integer(limit) and limit > 0, do: limit
+  def history_limit(_input), do: nil
+
+  defp snapshot(state, limit \\ nil) do
     state
     |> summary()
     |> Map.drop(["hasRunningSubprocess"])
     |> Map.merge(%{
-      "history" => History.value(state.history),
+      "history" => History.replay(state.history, limit),
       "sequence" => state.seq,
       "cols" => state.cols,
       "rows" => state.rows
@@ -1146,6 +1157,7 @@ defmodule HalC2.Terminal do
   # The newest `max` bytes, from the start of a character.
   defp read_history(thread_id, terminal_id, max \\ %History{}.max_bytes) do
     path = history_path(thread_id, terminal_id)
+    adopt_older_name(thread_id, terminal_id, path)
 
     case File.stat(path) do
       {:ok, %{size: size}} when size > max ->
@@ -1171,6 +1183,17 @@ defmodule HalC2.Terminal do
     do: drop_continuation(rest, left - 1)
 
   defp drop_continuation(data, _left), do: data
+
+  # A history an older MC saved under a longer name than this one uses. This MC keeps
+  # none there, so when there is one an older MC wrote it last.
+  # Both paths are built from encoded or hashed ids: `history_path/3`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp adopt_older_name(thread_id, terminal_id, path) do
+    older = older_path(thread_id, terminal_id)
+
+    if older != path and File.exists?(older),
+      do: with(:ok <- File.write(id_path(path), terminal_id), do: File.rename(older, path))
+  end
 
   # An older layout kept one log per thread, which is the default terminal's history.
   defp adopt_thread_log(thread_id, @default_terminal_id, path) do
@@ -1204,7 +1227,7 @@ defmodule HalC2.Terminal do
   defp legacy_log(thread_id) do
     name = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log"
 
-    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name,
+    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_older_file_name,
       do: terminals_path(name)
   end
 
@@ -1231,6 +1254,12 @@ defmodule HalC2.Terminal do
     File.mkdir_p!(Path.dirname(path))
     if hashed_history?(path), do: File.write!(id_path(path), terminal_id)
     File.write!(path, text)
+    remove_older_name(thread_id, terminal_id, path)
+  end
+
+  defp remove_older_name(thread_id, terminal_id, path) do
+    older = older_path(thread_id, terminal_id)
+    if older == path, do: :ok, else: remove(older)
   end
 
   # A file that is already gone is removed. The `.id` beside a hashed log goes only
@@ -1238,7 +1267,8 @@ defmodule HalC2.Terminal do
   defp delete_history(thread_id, terminal_id) do
     path = history_path(thread_id, terminal_id)
 
-    with :ok <- remove(path),
+    with :ok <- remove_older_name(thread_id, terminal_id, path),
+         :ok <- remove(path),
          :ok <- if(hashed_history?(path), do: remove(id_path(path)), else: :ok),
          :ok <- remove_legacy_log(thread_id, terminal_id) do
       {:ok, nil}
@@ -1251,7 +1281,7 @@ defmodule HalC2.Terminal do
 
   defp remove(path) do
     case File.rm(path) do
-      {:error, :enoent} -> :ok
+      {:error, reason} when reason in [:enoent, :enametoolong] -> :ok
       other -> other
     end
   end
@@ -1284,18 +1314,22 @@ defmodule HalC2.Terminal do
           {:ok, id} <- [File.read(path)],
           do: id
 
-    named ++ hashed
+    # Under both names, until it is read, when an older MC ran after this one.
+    Enum.uniq(named ++ hashed)
   end
 
   # The ids are in the file name so that the name alone says whose scrollback it is.
   # Ids too long for that are hashed, with the terminal's id in a file beside it.
-  defp history_path(thread_id, terminal_id) do
+  defp history_path(thread_id, terminal_id, max_name \\ @max_file_name) do
     name = "terminal_#{encode_id(thread_id)}_#{encode_id(terminal_id)}.log"
 
-    if byte_size(name) <= @max_file_name,
+    if byte_size(name) <= max_name,
       do: terminals_path(name),
       else: terminals_path("#{@hashed_prefix}#{hash_id(thread_id)}_#{hash_id(terminal_id)}.log")
   end
+
+  defp older_path(thread_id, terminal_id),
+    do: history_path(thread_id, terminal_id, @max_older_file_name)
 
   defp hashed_history?(path), do: String.starts_with?(Path.basename(path), @hashed_prefix)
   defp id_path(path), do: Path.rootname(path, ".log") <> ".id"
