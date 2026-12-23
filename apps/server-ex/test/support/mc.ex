@@ -761,18 +761,12 @@ defmodule HalC2.Test.Mc do
   """
   def put_back_on_exit do
     unless :persistent_term.get({__MODULE__, :release}, false) do
-      :persistent_term.put({__MODULE__, :release}, true)
+      HalC2.PersistentTerm.put({__MODULE__, :release}, true)
       paths = :code.get_path()
       boot = boot_script()
       specs = for {app, _, _} <- Application.loaded_applications(), do: spec(app)
 
       ExUnit.Callbacks.on_exit(fn ->
-        # A removal of old versions a boot started ends in this scenario's home.
-        with pid when is_pid(pid) <- Process.whereis(HalC2.Upgrade.Prune) do
-          ref = Process.monitor(pid)
-          receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
-        end
-
         System.delete_env("RELEASE_ROOT")
         System.delete_env("HAL_C2_SERVICE")
         Application.delete_env(:hal_c2, :restart_exit)
@@ -785,9 +779,24 @@ defmodule HalC2.Test.Mc do
         restore_modules()
         for {app, spec} <- specs, do: restore_spec(app, spec)
       end)
+
+      # Registered last so it runs first, and the restore above runs even if it fails.
+      ExUnit.Callbacks.on_exit(&await_prune/0)
     end
 
     :ok
+  end
+
+  # A removal of old versions a boot started ends in this scenario's home.
+  defp await_prune do
+    with pid when is_pid(pid) <- Process.whereis(HalC2.Upgrade.Prune) do
+      ref = Process.monitor(pid)
+      bound = HalC2.Test.Wait.ms()
+
+      assert_receive {:DOWN, ^ref, _, _, _},
+                     bound,
+                     "HalC2.Upgrade.Prune was still removing old versions #{bound} ms after the scenario ended"
+    end
   end
 
   defp boot_script do
@@ -942,7 +951,7 @@ defmodule HalC2.Test.Mc do
     # Modules compiled in the test itself have no beam file and are left alone.
     with false <- Map.has_key?(originals, mod),
          {^mod, bin, _} <- :code.get_object_code(mod),
-         do: :persistent_term.put({__MODULE__, :originals}, Map.put(originals, mod, bin))
+         do: HalC2.PersistentTerm.put({__MODULE__, :originals}, Map.put(originals, mod, bin))
 
     :ok
   end
@@ -2291,12 +2300,12 @@ defmodule HalC2.Test.Mc.World do
   end
 
   defp await_stream_next(id, fun, timeout, last, drained) do
-    receive do
-      {:hal_c2_stream, ^id, _} ->
+    case next_commit(id, timeout) do
+      :commit ->
         state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
         if fun.(state), do: state, else: await_stream_next(id, fun, timeout, state, drained)
-    after
-      timeout ->
+
+      :quiet ->
         case Enum.reject(effects_in_flight(), &MapSet.member?(drained, &1["id"])) do
           [] ->
             # Nothing recorded is in flight, but a commit can still be on its way: one the
@@ -2341,6 +2350,15 @@ defmodule HalC2.Test.Mc.World do
               do: state,
               else: await_stream_next(id, fun, timeout, state, drained)
         end
+    end
+  end
+
+  # Apart from the loop above, which so never waits inside its own `receive`.
+  defp next_commit(id, timeout) do
+    receive do
+      {:hal_c2_stream, ^id, _} -> :commit
+    after
+      timeout -> :quiet
     end
   end
 
@@ -4226,10 +4244,8 @@ defmodule HalC2.Test.Mc.World do
             flunk("the #{name} fake was never sent that: #{inspect(provider_log(context, name))}")
 
         # The fake writes its log from another OS process; there is no message to wait on.
-        receive do
-        after
-          20 -> await_log_loop(context, name, fun, deadline)
-        end
+        Process.sleep(20)
+        await_log_loop(context, name, fun, deadline)
 
       entry ->
         entry
@@ -4431,10 +4447,11 @@ defmodule HalC2.Test.Mc.World do
   """
   def usage_reads do
     ref = :erlang.trace_delivered(:all)
+    bound = HalC2.Test.Wait.ms()
 
-    receive do
-      {:trace_delivered, :all, ^ref} -> :ok
-    end
+    assert_receive {:trace_delivered, :all, ^ref},
+                   bound,
+                   "the VM did not confirm the usage trace was delivered within #{bound} ms"
 
     collect_usage_reads([])
   end
@@ -4710,27 +4727,49 @@ defmodule HalC2.Test.Mc.Terminal do
 
   # `deadline` is absolute, so a shell that keeps printing without drawing a prompt
   # still ends in the result below rather than renewing the wait with every message.
-  defp receive_prompt(output, deadline) do
+  defp receive_prompt(output, deadline),
+    do: HalC2.Pump.run(__MODULE__, {:prompt, output, deadline})
+
+  @doc false
+  # What `HalC2.Pump` runs for `receive_prompt/2` and `await_persisted/4`.
+  def step({:prompt, output, deadline}, :start), do: next_prompt(output, deadline)
+
+  def step({:prompt, output, deadline}, {:message, {:hal_c2_terminal, _key, event}}) do
+    case event do
+      %{"type" => "output", "data" => data} ->
+        next_prompt(output <> data, deadline)
+
+      %{"type" => type} when type in ["exited", "error"] ->
+        {:done, {:no_prompt, "#{inspect(event)}; output ends #{inspect(output_tail(output))}"}}
+
+      _ ->
+        next_prompt(output, deadline)
+    end
+  end
+
+  def step({:prompt, output, _deadline}, :timeout),
+    do: {:done, {:no_prompt, output_tail(output)}}
+
+  def step({:persist_tracer, _pid, _test, _ref} = state, :start), do: next_trace(state)
+
+  def step({:persist_tracer, pid, test, ref} = state, {:message, message}) do
+    with {:trace, ^pid, :receive, :persist} <- message, do: send(test, {ref, :persist})
+    next_trace(state)
+  end
+
+  defp next_prompt(output, deadline) do
     output = prompt_tail(output)
 
     if output =~ @prompt do
-      :prompt
+      {:done, :prompt}
     else
-      receive do
-        {:hal_c2_terminal, _key, %{"type" => "output", "data" => data}} ->
-          receive_prompt(output <> data, deadline)
-
-        {:hal_c2_terminal, _key, %{"type" => type} = event} when type in ["exited", "error"] ->
-          {:no_prompt, "#{inspect(event)}; output ends #{inspect(output_tail(output))}"}
-
-        {:hal_c2_terminal, _key, _event} ->
-          receive_prompt(output, deadline)
-      after
-        max(deadline - System.monotonic_time(:millisecond), 0) ->
-          {:no_prompt, output_tail(output)}
-      end
+      remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+      {:receive, %{hal_c2_terminal: true}, remaining, {:prompt, output, deadline}}
     end
   end
+
+  # No bound: the tracer is linked to the test, which also kills it.
+  defp next_trace(state), do: {:receive, %{trace: true}, :infinity, state}
 
   @doc """
   Attaches the named client to a terminal (`input`, default the scenario's) and
@@ -4965,23 +5004,8 @@ defmodule HalC2.Test.Mc.Terminal do
     test = self()
     ref = make_ref()
 
-    tracer =
-      spawn_link(fn ->
-        receive do
-          :go -> :ok
-        end
-
-        Stream.repeatedly(fn ->
-          receive do
-            {:trace, ^pid, :receive, :persist} -> send(test, {ref, :persist})
-            _ -> :ok
-          end
-        end)
-        |> Stream.run()
-      end)
-
+    tracer = HalC2.Pump.spawn_link(__MODULE__, {:persist_tracer, pid, test, ref})
     :erlang.trace(pid, true, [:receive, {:tracer, tracer}])
-    send(tracer, :go)
     file = history_file(context, input)
 
     try do
