@@ -395,7 +395,7 @@ defmodule HalC2.VcsTest do
     )
 
     :ok = :sys.suspend(pid)
-    :sys.replace_state(pid, &Map.delete(&1, :pr_read))
+    :sys.replace_state(pid, &Map.drop(&1, [:pr_read, :git_dir, :closed]))
     :ok = :sys.change_code(pid, HalC2.Vcs.Watch, nil, nil)
     :ok = :sys.resume(pid)
 
@@ -793,6 +793,33 @@ defmodule HalC2.VcsTest do
     assert {:ok, nil} = Vcs.remove_worktree(%{"cwd" => repo, "path" => path})
   end
 
+  # The pushed copy was looked for on `origin` alone, so a branch pushed to a remote of
+  # another name was remade from the checkout's branch, without its commits.
+  test "a deleted worktree's branch is remade from the primary remote's copy", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "again")
+    git!(repo, ~w(remote rename origin upstream))
+    git!(repo, ~w(switch -q -c fix/cart))
+    commit!(repo, "cart", ~w(--allow-empty))
+    pushed = git!(repo, ~w(rev-parse HEAD))
+    git!(repo, ~w(push -q upstream fix/cart))
+    git!(repo, ~w(switch -q main))
+    git!(repo, ~w(branch -D fix/cart))
+
+    assert {:ok, _} = Vcs.restore_worktree(repo, "fix/cart", path)
+    assert git!(path, ~w(rev-parse HEAD)) == pushed
+    assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "upstream/fix/cart\n"
+
+    # A branch that is still there keeps the commits nobody pushed.
+    commit!(path, "not pushed", ~w(--allow-empty))
+    local = git!(path, ~w(rev-parse HEAD))
+    File.rm_rf!(path)
+    assert {:ok, _} = Vcs.restore_worktree(repo, "fix/cart", path)
+    assert git!(path, ~w(rev-parse HEAD)) == local
+  end
+
   # Git resolves a relative path against the repository, and so do the MC's checks.
   test "a relative worktree path is the repository's", %{repo: repo, tmp_dir: dir} do
     assert {:ok, %{"worktree" => %{"path" => path}}} =
@@ -823,6 +850,37 @@ defmodule HalC2.VcsTest do
     emoji = Path.basename(elem(Vcs.worktree_path(repo, "a" <> String.duplicate("😀", 60)), 1))
     assert String.valid?(emoji) and String.length(emoji) == 40
     assert Path.basename(elem(Vcs.worktree_path(repo, "fix/cart"), 1)) == "fix-cart"
+  end
+
+  test "a folder another branch's or repository's worktree has gets a hash",
+       %{repo: repo, tmp_dir: dir} do
+    made = fn cwd, branch ->
+      {:ok, %{"worktree" => %{"path" => path}}} =
+        Vcs.create_worktree(%{"cwd" => cwd, "refName" => "main", "newRefName" => branch})
+
+      Path.basename(path)
+    end
+
+    assert made.(repo, "feat/a") == "feat-a"
+    assert made.(repo, "feat-a") =~ ~r/^feat-a-[0-9a-f]{8}$/
+    # One folder on macOS and Windows.
+    assert made.(repo, "Feat/A") =~ ~r/^Feat-A-[0-9a-f]{8}$/
+
+    # The branch's own worktree does not make its folder another one.
+    assert Path.basename(elem(Vcs.worktree_path(repo, "feat/a"), 1)) == "feat-a"
+
+    same_name = Path.join(dir, "elsewhere/repo")
+    git!(dir, ["clone", "-q", Path.join(dir, "origin.git"), same_name])
+    assert made.(same_name, "feat/a") =~ ~r/^feat-a-[0-9a-f]{8}$/
+  end
+
+  # Git takes an empty folder and refuses one with files; neither is another worktree.
+  test "a folder that is no checkout keeps the plain name", %{repo: repo} do
+    {:ok, path} = Vcs.worktree_path(repo, "fix/cart")
+    File.mkdir_p!(path)
+    assert {:ok, ^path} = Vcs.worktree_path(repo, "fix/cart")
+    File.write!(Path.join(path, "notes.txt"), "mine")
+    assert {:ok, ^path} = Vcs.worktree_path(repo, "fix/cart")
   end
 
   test "a rename under an existing branch's path is flattened", %{repo: repo} do
@@ -888,6 +946,30 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
     HalC2.Test.VcsWatch.settle_cwd(repo)
     refute_received {:hal_c2_vcs, _, _}
+  end
+
+  # Removed and made again with git, so only the watch's own looks find out.
+  test "the watch of a removed worktree closes, and opens with a new one at its path",
+       %{repo: repo, tmp_dir: dir} do
+    path = Path.join(dir, "watched")
+    git!(repo, ["worktree", "add", "-q", "-b", "one", path])
+    assert %{"local" => %{"refName" => "one"}} = HalC2.Vcs.Watch.subscribe(path, self())
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+
+    git!(repo, ["worktree", "remove", path])
+    send(watch, :fetch)
+    assert_receive {:hal_c2_vcs, ^path, %{"local" => %{"isRepo" => false}}}, 5_000
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+    send(watch, :fetch)
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+
+    git!(repo, ["worktree", "add", "-q", "-b", "two", path])
+
+    assert %{"local" => %{"isRepo" => true, "refName" => "two"}} =
+             HalC2.Vcs.Watch.subscribe(path, self(), "second")
+
+    assert %{closed: false, timer: {_, _}} = :sys.get_state(watch)
+    assert_receive {:hal_c2_vcs, ^path, %{"local" => %{"refName" => "two"}}}, 5_000
   end
 
   test "a new branch started from a remote ref has no upstream", %{repo: repo} do
@@ -1227,8 +1309,8 @@ defmodule HalC2.VcsTest do
   defp publish!(repo, branch),
     do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
-  defp commit!(repo, message),
-    do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
+  defp commit!(repo, message, opts \\ []),
+    do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message | opts])
 
   defp flush_vcs(repo) do
     receive do

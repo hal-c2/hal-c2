@@ -893,11 +893,7 @@ defmodule HalC2.Vcs do
   # elsewhere (`--separate-git-dir`) lists that folder as its main worktree: it is
   # no checkout, so it is left out.
   defp worktree_branches(cwd) do
-    git_dir =
-      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-        {:ok, out} -> String.trim(out)
-        _ -> nil
-      end
+    git_dir = common_dir(cwd)
 
     listed =
       case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
@@ -1268,6 +1264,8 @@ defmodule HalC2.Vcs do
       # `HalC2.WorktreeSetup` passes `"submodules" => false` and fills them as its own stage.
       if input["submodules"] != false, do: init_submodules(cwd, path)
       changed(cwd)
+      # A watch on a worktree that was at this path before starts afresh.
+      changed(path)
       {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
     end
   end
@@ -1363,6 +1361,7 @@ defmodule HalC2.Vcs do
     Git.run(cwd, ["worktree", "prune"])
     for name <- List.wrap(branch), do: Git.run(cwd, ["branch", "-D", "--", name])
     changed(cwd)
+    changed(path)
   end
 
   @doc "Whether `name` is a local branch of the checkout `cwd`."
@@ -1371,13 +1370,15 @@ defmodule HalC2.Vcs do
   @doc "How long a checkout's git may run, in ms: `git worktree add`, `git worktree remove` and `git pull`."
   def worktree_timeout, do: Application.get_env(:hal_c2, :worktree_timeout, @worktree_timeout)
 
-  # Git holds its progress back for a moment and words it for the locale; this asks for
-  # it at once, in English. Each write is one percent more, so at most a hundred calls.
+  # Git holds its progress back for a moment; this asks for it at once. Its words are
+  # English already (`Git.run/3`), and the locale is left to the user's: the checkout's
+  # hooks and filters run in it (upstream #27778). Each write is one percent more, so at
+  # most a hundred calls.
   defp checkout_progress(nil), do: []
 
   defp checkout_progress(on_progress) do
     [
-      env: [{"GIT_PROGRESS_DELAY", "0"}, {"LC_ALL", "C"}],
+      env: [{"GIT_PROGRESS_DELAY", "0"}],
       on_stderr: fn data ->
         case Regex.scan(~r/Updating files:\s+(\d+)%/, data) |> List.last() do
           [_, percent] -> on_progress.(String.to_integer(percent))
@@ -1436,11 +1437,7 @@ defmodule HalC2.Vcs do
   # not re-entrant: `fun` calling `in_turn` for the same repository waits on itself for
   # good, where `:global.trans` let it through. No caller does today.
   defp in_turn(cwd, fun) do
-    repo =
-      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-        {:ok, dir} -> String.trim(dir)
-        _ -> Path.expand(cwd)
-      end
+    repo = common_dir(cwd) || Path.expand(cwd)
 
     if GenServer.whereis(HalC2.WorkspaceLease),
       do: HalC2.WorkspaceLease.with_lease({:repository, repo}, fun),
@@ -1449,9 +1446,9 @@ defmodule HalC2.Vcs do
 
   @doc """
   Makes the worktree of `branch` at `path` again after its folder was deleted: on
-  `branch` when it is still there, else on a new `branch` started from its fetched
-  `origin/<branch>` (which it then tracks), the checkout's current branch, the remote's
-  default branch, or the checkout's commit, the first there is.
+  `branch` when it is still there, else on a new `branch` started from its fetched copy
+  on the primary remote (`Git.primary_remote/1`; it then tracks that), the checkout's
+  current branch, the remote's default branch, or the checkout's commit, the first there is.
   """
   def restore_worktree(cwd, branch, path) do
     Git.run(cwd, ~w(worktree prune))
@@ -1459,21 +1456,25 @@ defmodule HalC2.Vcs do
     if branch?(cwd, branch) do
       create_worktree(%{"cwd" => cwd, "refName" => branch, "path" => path})
     else
-      start = restore_start(cwd, branch)
+      pushed = pushed_copy(cwd, branch)
+      start = pushed || restore_start(cwd)
       input = %{"cwd" => cwd, "refName" => start, "newRefName" => branch, "path" => path}
 
       with {:ok, _} = created <- create_worktree(input) do
-        if start == "origin/#{branch}",
-          do: Git.run(cwd, ["branch", "--set-upstream-to=#{start}", branch])
-
+        if pushed, do: Git.run(cwd, ["branch", "--set-upstream-to=#{pushed}", branch])
         created
       end
     end
   end
 
-  defp restore_start(cwd, branch) do
+  # `<remote>/<branch>` when the primary remote's copy of `branch` was fetched or pushed.
+  defp pushed_copy(cwd, branch) do
+    remote = Git.primary_remote(cwd)
+    if remote && ref?(cwd, "refs/remotes/#{remote}/#{branch}"), do: "#{remote}/#{branch}"
+  end
+
+  defp restore_start(cwd) do
     cond do
-      ref?(cwd, "refs/remotes/origin/#{branch}") -> "origin/#{branch}"
       current = Git.current_branch(cwd) -> current
       default = remote_default(cwd) -> default
       true -> "HEAD"
@@ -1546,21 +1547,61 @@ defmodule HalC2.Vcs do
   named for the branch, slashes and all in one name, or `{:error, detail}` when the
   worktree location setting is unusable. A name past #{@folder_max} characters
   keeps its start and ends in a hash of the whole branch, so it stays short of the
-  filesystem's limit and two long branches alike at the start still differ.
+  filesystem's limit and two long branches alike at the start still differ. So does a
+  name another checkout already has there: another branch's (`feat/a` and `feat-a`, or
+  `Fix` and `fix`, one folder on macOS and Windows), or that of another repository in a
+  folder of the same name. That hash is of the checkout and the branch.
   """
   def worktree_path(cwd, branch) do
-    with {:ok, root} <- HalC2.WorktreeLocation.root(),
-         do: {:ok, Path.join([root, Path.basename(cwd), folder_name(branch)])}
+    with {:ok, root} <- HalC2.WorktreeLocation.root() do
+      parent = Path.join(root, Path.basename(cwd))
+      name = folder_name(branch)
+
+      if folder_taken?(parent, name, cwd, branch),
+        do: {:ok, Path.join(parent, hashed(name, "#{cwd}\n#{branch}"))},
+        else: {:ok, Path.join(parent, name)}
+    end
   end
 
   defp folder_name(branch) do
     name = String.replace(branch, "/", "-")
+    if String.length(name) > @folder_max, do: hashed(name, branch), else: name
+  end
 
-    if String.length(name) > @folder_max do
-      hash = :crypto.hash(:sha256, branch) |> Base.encode16(case: :lower) |> binary_part(0, 8)
-      String.slice(name, 0, @folder_max - 9) <> "-" <> hash
-    else
-      name
+  defp hashed(name, whole) do
+    hash = :crypto.hash(:sha256, whole) |> Base.encode16(case: :lower) |> binary_part(0, 8)
+    String.slice(name, 0, @folder_max - 9) <> "-" <> hash
+  end
+
+  # Whether a checkout other than `cwd`'s own worktree on `branch` is at `name` in
+  # `parent`, in any case. Anything else there is left for git to refuse.
+  defp folder_taken?(parent, name, cwd, branch) do
+    folded = String.downcase(name)
+
+    entries =
+      case File.ls(parent) do
+        {:ok, entries} -> entries
+        {:error, _} -> []
+      end
+
+    Enum.any?(entries, fn entry ->
+      path = Path.join(parent, entry)
+
+      String.downcase(entry) == folded and File.exists?(Path.join(path, ".git")) and
+        (Git.current_branch(path) != branch or not same_repository?(path, cwd))
+    end)
+  end
+
+  defp same_repository?(one, other) do
+    dir = common_dir(one)
+    dir != nil and dir == common_dir(other)
+  end
+
+  # The git directory every worktree of a repository shares.
+  defp common_dir(cwd) do
+    case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
+      {:ok, dir} -> String.trim(dir)
+      _ -> nil
     end
   end
 
@@ -1778,6 +1819,7 @@ defmodule HalC2.Vcs do
   defp removed(cwd, path) do
     HalC2.PullRequests.Branches.drop_checkout(path)
     changed(cwd)
+    changed(path)
   end
 
   defp ref?(cwd, ref), do: match?({:ok, _}, Git.ok(cwd, ["show-ref", "--verify", "--quiet", ref]))

@@ -41,6 +41,12 @@ defmodule HalC2.Vcs.Watch do
   the checkout again. The automatic pull, off this process, gets a checkout's limit
   (`Vcs.pull/1`, hal-c2#3394): one past it is stopped and logged as failed, and the read
   goes on with the counts from before it.
+
+  A checkout whose git directory is gone (its worktree was removed) closes the watch: it
+  shows no repository, its timer stops and no git runs for it any more (upstream #34774).
+  The process stays for the subscribers it has, who would otherwise hear nothing of a
+  worktree made at the same path again: the next subscription or refresh that finds a
+  repository there starts afresh, with a first read and a timer.
   """
 
   use GenServer, restart: :temporary
@@ -165,27 +171,18 @@ defmodule HalC2.Vcs.Watch do
        pr_read: read,
        lookup: nil,
        reading: nil,
-       followed: nil
+       followed: nil,
+       git_dir: nil,
+       closed: false
      }, {:continue, :read}}
   end
 
-  # One that runs past the limit shows the checkout as one whose status cannot be read
-  # (`Vcs.local_status/1`) until the next refresh or timed fetch reads it.
   @impl true
-  def handle_continue(:read, %{cwd: cwd} = state) do
-    {local, remote, branch} =
-      case bounded(fn ->
-             {Vcs.local_status(cwd), Vcs.remote_status(cwd, pr: true), Git.current_branch(cwd)}
-           end) do
-        {:ok, read} -> read
-        _ -> {Vcs.not_a_repo(), nil, nil}
-      end
-
-    {:noreply, follow(%{state | local: local, remote: remote, pr_branch: branch})}
-  end
+  def handle_continue(:read, state), do: {:noreply, first_read(state)}
 
   @impl true
   def handle_call({:subscribe, pid, ref}, _from, state) do
+    state = check_open(state)
     subscribers = HalC2.Watchers.add(state.subscribers, pid, ref)
 
     {:reply, %{"_tag" => "snapshot", "local" => state.local, "remote" => state.remote},
@@ -209,9 +206,17 @@ defmodule HalC2.Vcs.Watch do
   # process (`start_read/2`). Every read that began before this one loses to it. A HEAD
   # git does not give in time leaves what is held to the full read.
   def handle_cast(:refresh, state) do
-    case head(state.cwd) do
-      {:ok, branch} -> {:noreply, read(on_head(state, branch), :read)}
-      :error -> {:noreply, read(state, :read)}
+    case check_open(state) do
+      %{closed: true} = state ->
+        {:noreply, state}
+
+      state ->
+        state = if(state.git_dir, do: state, else: %{state | git_dir: git_dir(state.cwd)})
+
+        case head(state.cwd) do
+          {:ok, branch} -> {:noreply, read(on_head(state, branch), :read)}
+          :error -> {:noreply, read(state, :read)}
+        end
     end
   end
 
@@ -277,7 +282,11 @@ defmodule HalC2.Vcs.Watch do
   # counts, and one that began before the pull request held was read keeps that pull
   # request. An older read's pull request is taken only for the branch it is held for.
   # The newest read's pull request is its branch's, so a refresh there keeps it; a pull
-  # request held from a newer read stays only while the branch does.
+  # request held from a newer read stays only while the branch does. A closed watch takes
+  # none of it: it reads the checkout itself once that is back.
+  def handle_cast({:publish, _local, _remote, _read_at}, %{closed: true} = state),
+    do: {:noreply, check_open(state)}
+
   def handle_cast({:publish, local, remote, read_at}, state) do
     newer_pr? = read_at > state.pr_read
 
@@ -328,23 +337,19 @@ defmodule HalC2.Vcs.Watch do
      |> Map.put_new(:pr_read, stamp())
      |> Map.put_new(:read, stamp())
      |> Map.put_new(:followed, nil)
-     |> Map.put_new(:reading, nil)}
+     |> Map.put_new(:reading, nil)
+     |> Map.put_new(:git_dir, nil)
+     |> Map.put_new(:closed, false)}
   end
 
   # The fetch runs off this process like a refresh's full read (`start_read/2`), so a
   # refresh meanwhile still shows HEAD at once.
   @impl true
-  def handle_info(:fetch, state) do
-    scope = %{"type" => "vcs-status", "cwd" => state.cwd}
-    state = %{state | timer: schedule_fetch()}
-
-    if Application.get_env(:hal_c2, :auto_actions, true) and
-         HalC2.BackgroundPolicy.run_scope_work?(scope),
-       do: {:noreply, read(state, :fetch)},
-       else: {:noreply, state}
+  def handle_info(tick, state) when tick in [:fetch, :fetch_off] do
+    if state.closed or gone?(state),
+      do: {:noreply, check_open(state)},
+      else: {:noreply, tick(tick, %{state | timer: schedule_fetch()})}
   end
-
-  def handle_info(:fetch_off, state), do: {:noreply, %{state | timer: schedule_fetch()}}
 
   def handle_info({:DOWN, ref, :process, _pid, _}, %{lookup: {ref, again?, _}} = state) do
     state = %{state | lookup: nil}
@@ -369,6 +374,91 @@ defmodule HalC2.Vcs.Watch do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp tick(:fetch_off, state), do: state
+
+  defp tick(:fetch, state) do
+    scope = %{"type" => "vcs-status", "cwd" => state.cwd}
+
+    if Application.get_env(:hal_c2, :auto_actions, true) and
+         HalC2.BackgroundPolicy.run_scope_work?(scope),
+       do: read(state, :fetch),
+       else: state
+  end
+
+  # One that runs past the limit shows the checkout as one whose status cannot be read
+  # (`Vcs.local_status/1`) until the next refresh or timed fetch reads it.
+  defp first_read(%{cwd: cwd} = state) do
+    {git_dir, local, remote, branch} =
+      case bounded(fn ->
+             {git_dir(cwd), Vcs.local_status(cwd), Vcs.remote_status(cwd, pr: true),
+              Git.current_branch(cwd)}
+           end) do
+        {:ok, read} -> read
+        _ -> {nil, Vcs.not_a_repo(), nil, nil}
+      end
+
+    update(%{state | git_dir: git_dir || state.git_dir, pr_branch: branch}, local, remote)
+  end
+
+  # Closes the watch once the checkout's git directory is gone, and opens a closed one
+  # again when a repository is back at its path.
+  defp check_open(%{closed: false} = state),
+    do: if(gone?(state), do: state |> close() |> check_open(), else: state)
+
+  defp check_open(state) do
+    case File.dir?(state.cwd) && git_dir(state.cwd) do
+      dir when is_binary(dir) ->
+        read = stamp()
+
+        first_read(%{
+          state
+          | closed: false,
+            git_dir: dir,
+            timer: schedule_fetch(),
+            read: read,
+            pr_read: read
+        })
+
+      _ ->
+        state
+    end
+  end
+
+  # Every read under way began before this one, so none of them lands, and none follows.
+  defp close(state) do
+    cancel_fetch(state.timer)
+    read = stamp()
+
+    update(
+      %{
+        state
+        | closed: true,
+          git_dir: nil,
+          timer: nil,
+          pr_branch: nil,
+          followed: nil,
+          read: read,
+          pr_read: read,
+          reading: state.reading && put_elem(state.reading, 1, false),
+          lookup: state.lookup && put_elem(state.lookup, 1, false)
+      },
+      Vcs.not_a_repo(),
+      nil
+    )
+  end
+
+  # A checkout in no repository, or whose git never said, has only its folder to go by.
+  # Raw, so a folder that does not answer holds up this watch alone, not the file server.
+  defp gone?(state), do: not File.dir?(state.git_dir || state.cwd, [:raw])
+
+  # Nil for a folder in no repository, or a git that does not answer in time.
+  defp git_dir(cwd) do
+    case Git.ok(cwd, ~w(rev-parse --absolute-git-dir), timeout: head_limit()) do
+      {:ok, dir} -> String.trim(dir)
+      _ -> nil
+    end
+  end
 
   # A watched checkout that fell behind is fast-forwarded when its project says
   # `defaultAutoPull` and it is safe: on its default branch, clean, with nothing of its
@@ -473,15 +563,15 @@ defmodule HalC2.Vcs.Watch do
   # HEAD's branch, nil when detached; `:error` when git did not answer within the few
   # seconds the index lock check gets (`:vcs_status_limits` overrides them).
   defp head(cwd) do
-    limit = Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || 5_000
-
-    case Git.ok(cwd, ~w(symbolic-ref -q HEAD), timeout: limit) do
+    case Git.ok(cwd, ~w(symbolic-ref -q HEAD), timeout: head_limit()) do
       {:ok, "refs/heads/" <> branch} -> {:ok, String.trim(branch)}
       {:ok, _} -> {:ok, nil}
       {:error, {_status, _err}} -> {:ok, nil}
       {:error, _not_answered} -> :error
     end
   end
+
+  defp head_limit, do: Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || 5_000
 
   # Runs one of the watcher's reads within git status's time limit (`Git.within/2`).
   defp bounded(fun), do: Git.within(Vcs.status_timeout(), fun)
@@ -545,6 +635,17 @@ defmodule HalC2.Vcs.Watch do
     case HalC2.BackgroundPolicy.settings()["automaticGitFetchInterval"] do
       ms when is_integer(ms) and ms > 0 -> {:fetch, Process.send_after(self(), :fetch, ms)}
       _ -> {:fetch_off, Process.send_after(self(), :fetch_off, 30_000)}
+    end
+  end
+
+  # A tick already sent goes with its timer, so a watch opened again has only its own.
+  defp cancel_fetch({message, timer}) do
+    if Process.cancel_timer(timer) == false do
+      receive do
+        ^message -> :ok
+      after
+        0 -> :ok
+      end
     end
   end
 end
