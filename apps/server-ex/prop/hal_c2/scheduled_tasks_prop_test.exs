@@ -73,6 +73,15 @@ defmodule HalC2.ScheduledTasksPropTest do
   it again at once. A record the service cannot read, shown running, is kept
   as it was but no longer running, and the others run as before.
 
+  The file of saved tasks can stop being readable (`unreadable_file/4`): cut off, not a
+  list, or not a file at all, while the service runs or as it starts. It is never
+  written over: every task says why, a user's change is refused and changes nothing,
+  and due runs fire as before. Once it can be read again the file holds every task,
+  with what each held before and what it ran meanwhile.
+
+  A flow's own record that cannot be read (`garbled_record/2`) is replaced by the one
+  its flow arms, which keeps the run count and last run where those can still be read.
+
   A task's log keeps its last runs, its cap lowered here so it fills: a run held back
   while flows were down, or skipped while its last copy waits, never pushes the oldest
   run that did happen out of a full log.
@@ -91,6 +100,12 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   # The shapes a stored record's "flow" may be wrong in.
   @garbage_flows [%{"flowId" => 1}, "x", 7, true, [1], %{}]
+
+  # What the file of saved tasks may be instead of a list of them.
+  @unreadable_files [~s([{"id":"flow:t1), "{}", "null", <<0, 255>>, :directory]
+
+  # Run counts that are not one.
+  @garbage_counts ["many", -1, 1.5, [1], nil]
 
   alias HalC2.ScheduledTasks
 
@@ -359,6 +374,9 @@ defmodule HalC2.ScheduledTasksPropTest do
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {3, {:call, __MODULE__, :flows_bounce, [oneof([:before, :during, :live]), delta(state)]}},
         {1, {:call, __MODULE__, :corrupt_restart, [oneof(@garbage_flows)]}},
+        {2,
+         {:call, __MODULE__, :unreadable_file,
+          [oneof([:running, :starting]), oneof(@unreadable_files), ids, delta(state)]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
@@ -373,6 +391,9 @@ defmodule HalC2.ScheduledTasksPropTest do
           else: [
             {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
             {4, cut_short(state)},
+            {2,
+             {:call, __MODULE__, :garbled_record,
+              [oneof(known), oneof([:kept | @garbage_counts])]}},
             {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
@@ -553,6 +574,31 @@ defmodule HalC2.ScheduledTasksPropTest do
   # A record nobody can read changes nothing for the others.
   def next_state(state, _result, {:call, _, :corrupt_restart, [_]}),
     do: state |> tick() |> elem(0)
+
+  # A file nobody can read costs no task anything: the tick made meanwhile fires what
+  # is due, and the file read again changes nothing more.
+  def next_state(state, _result, {:call, _, :unreadable_file, [_when, _garbage, _id, delta]}),
+    do: %{state | now: state.now + delta} |> tick() |> elem(0)
+
+  # The task is armed afresh, from now, over a record nobody can read; its run count is
+  # lost only when that is what cannot be read, and its log goes with the record.
+  def next_state(state, _result, {:call, _, :garbled_record, [id, count]}) do
+    case state.tasks[id] do
+      %{enabled: true} = task ->
+        task = %{
+          task
+          | next: next_run(state, task.schedule, state.now),
+            count: if(count == :kept, do: task.count, else: 0),
+            runs: [],
+            skips: 0
+        }
+
+        put_in(state.tasks[id], task) |> tick() |> elem(0)
+
+      _ ->
+        state |> tick() |> elem(0)
+    end
+  end
 
   def next_state(state, _result, {:call, _, :set_auto, [auto]}), do: %{state | auto: auto}
 
@@ -806,6 +852,18 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp expected_fires(state, {:call, _, :corrupt_restart, [_]}),
     do: state |> tick() |> elem(1) |> Enum.sort()
 
+  defp expected_fires(state, {:call, _, :unreadable_file, [_when, _garbage, _id, delta]}),
+    do: expected_fires(state, {:call, __MODULE__, :advance, [delta]})
+
+  defp expected_fires(state, {:call, _, :garbled_record, [id, _count]}) do
+    others =
+      if match?(%{enabled: true}, state.tasks[id]),
+        do: Map.delete(state.tasks, id),
+        else: state.tasks
+
+    %{state | tasks: others} |> tick() |> elem(1) |> Enum.sort()
+  end
+
   defp expected_fires(state, {:call, _, :run_now, [id]}),
     do: if(state.tasks[id], do: [id], else: [])
 
@@ -933,6 +991,15 @@ defmodule HalC2.ScheduledTasksPropTest do
   # The unreadable record is kept, and no longer shows a run going.
   defp ok?(_state, {:call, _, :corrupt_restart, [_]}, result),
     do: result == {:garbage, ["failed"]}
+
+  # Everything was refused with the file named, nothing changed, every task said why, and
+  # the file was as it was found; read again, it holds every task that is on.
+  defp ok?(state, {:call, _, :unreadable_file, _}, result) do
+    on = for {id, %{enabled: true}} <- state.tasks, do: id
+
+    match?({:unreadable_file, true, true, true, true, _}, result) and
+      on -- elem(result, 5) == []
+  end
 
   defp ok?(_state, _call, result), do: result == :ok
 
@@ -1588,6 +1655,131 @@ defmodule HalC2.ScheduledTasksPropTest do
           do: record["lastRunStatus"]
 
     {{:garbage, kept}, tasks, fired}
+  end
+
+  # The saved tasks become `garbage`, while the service runs or as it starts. The user
+  # tries to change task `id`, the clock moves and the service ticks; then the file is
+  # what it was again, and the service ticks once more.
+  def unreadable_file(moment, garbage, id, delta) do
+    flush()
+    sup = Process.get({HalC2.Prop, :services})
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    if moment == :starting, do: :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+
+    saved = File.read(path)
+    File.rm(path)
+    if garbage == :directory, do: File.mkdir!(path), else: File.write!(path, garbage)
+
+    if moment == :starting do
+      {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+      {:ok, _} = ScheduledTasks.subscribe(self())
+      await_rejoined()
+    end
+
+    # A service already running finds out with the first change.
+    listed = fn ->
+      for task <- elem(ScheduledTasks.list(), 1)["tasks"], do: Map.delete(task, "triggerError")
+    end
+
+    before = listed.()
+    schedule = %{"type" => "interval", "everyMs" => 60_000}
+
+    refused =
+      for change <- [
+            fn ->
+              ScheduledTasks.upsert(%{
+                "id" => id,
+                "title" => "x",
+                "prompt" => "ok",
+                "projectId" => "p1",
+                "schedule" => schedule
+              })
+            end,
+            fn -> ScheduledTasks.set_enabled(%{"id" => id, "enabled" => false}) end,
+            fn -> ScheduledTasks.delete(%{"id" => id}) end
+          ],
+          do: change.()
+
+    known? = Enum.any?(before, &(&1["id"] == id))
+
+    refused? =
+      Enum.all?(refused, fn {:error, %{"message" => message}} ->
+        message =~ path or (not known? and message =~ "not found")
+      end)
+
+    unchanged? = listed.() == before
+    {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+    said? = Enum.all?(tasks, &(is_binary(&1["triggerError"]) and &1["triggerError"] =~ path))
+
+    :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+    {:ok, _, _} = held = tick_and_settle()
+
+    kept? =
+      if garbage == :directory,
+        do: File.ls(path) == {:ok, []},
+        else: File.read(path) == {:ok, garbage}
+
+    File.rm_rf!(path)
+    with {:ok, text} <- saved, do: File.write!(path, text)
+    # Taken in again, and only then compared: its flows arm in a process of their own.
+    send(ScheduledTasks, :tick)
+    await_rejoined()
+    {:ok, tasks_after, []} = tick_and_settle()
+
+    ids =
+      case File.read(path) do
+        {:ok, text} -> for %{"flow" => %{"flowId" => id}} <- JSON.decode!(text), do: id
+        _ -> []
+      end
+
+    {{:unreadable_file, refused?, unchanged?, said?, kept?, ids}, tasks_after, elem(held, 2)}
+  end
+
+  # Waits until the processes the service started to arm its flows again have ended.
+  defp await_rejoined do
+    :sys.get_state(ScheduledTasks)
+    scheduler = Process.whereis(ScheduledTasks)
+
+    for pid <- Process.list(), Process.info(pid, :parent) == {:parent, scheduler} do
+      ref = Process.monitor(pid)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      after
+        30_000 -> raise "the flows were not armed again"
+      end
+    end
+  end
+
+  # The service stops, task `id`'s record gets a next run that is not one, and `count`
+  # for its run count, and the service starts again; its flow arms the task.
+  def garbled_record(id, count) do
+    flush()
+    sup = Process.get({HalC2.Prop, :services})
+    :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+
+    garbled =
+      if count == :kept, do: %{"nextRunAt" => 42}, else: %{"nextRunAt" => 42, "runCount" => count}
+
+    on? = match?(%{"enabled" => true}, HalC2.Flows.get(id))
+
+    with true <- on?, {:ok, text} <- File.read(path) do
+      records =
+        for record <- JSON.decode!(text),
+            do:
+              if(match?(%{"flow" => %{"flowId" => ^id}}, record),
+                do: Map.merge(record, garbled),
+                else: record
+              )
+
+      File.write!(path, JSON.encode!(records))
+    end
+
+    {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    if on?, do: HalC2.Flows.Live.rearm(id)
+    tick_and_settle()
   end
 
   # The service stops, the clock moves while it is down, and it starts again.

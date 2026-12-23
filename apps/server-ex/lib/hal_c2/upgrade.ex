@@ -336,22 +336,31 @@ defmodule HalC2.Upgrade do
   end
 
   # Whether the update this boot comes from asked the turns it cut off to continue.
+  defp pending_continue?, do: (restarting() || %{})[@continue] == true
+
+  # The outcome of an update whose restart has not said how it went yet, or nil.
   # The outcome file under the MC's own data directory.
   # sobelow_skip ["Traversal.FileModule"]
-  defp pending_continue? do
+  defp restarting do
     with {:ok, text} <- File.read(outcome_path()),
          {:ok, %{"status" => "restarting"} = pending} <- JSON.decode(text) do
-      pending[@continue] == true
+      pending
     else
-      _ -> false
+      _ -> nil
     end
   end
+
+  @doc """
+  The version an update is moving this home's MC to, until the MC says how that went;
+  nil when none is. Read from the home's files, so a command beside the MC can ask.
+  """
+  def restarting_into, do: (restarting() || %{})["targetVersion"]
 
   # A restart for an update ends here: the version that booted says how it went.
   @impl true
   def handle_continue(:outcome, state) do
     # A version installed while the service ran (`hal-c2 update`, answered no) runs now.
-    if HalC2.Service.wrapped?(), do: HalC2.Service.started(version())
+    if HalC2.Service.managed?(), do: HalC2.Service.started(version())
 
     with {:ok, text} <- File.read(outcome_path()),
          {:ok, %{"status" => "restarting"} = pending} <- JSON.decode(text) do
@@ -603,6 +612,7 @@ defmodule HalC2.Upgrade do
   # This MC runs `target`'s code now.
   defp moved(target, outcome, status) do
     HalC2.PersistentTerm.put({__MODULE__, :version}, target)
+    if HalC2.Service.managed?(), do: HalC2.Service.started(target)
     HalC2.Cluster.version_changed()
     HalC2.Shell.announce()
     record(Map.merge(outcome, status))
@@ -774,10 +784,37 @@ defmodule HalC2.Upgrade do
 
   defp set_start_version(root, target) do
     path = start_data(root)
-    [erts | _] = path |> File.read!() |> String.split()
-    erts = (manifest_of(root, target) || %{})["erts"] || erts
+
+    erts =
+      case path |> File.read!() |> String.split() do
+        [erts | _] -> (manifest_of(root, target) || %{})["erts"] || erts
+        [] -> raise "#{path} is empty"
+      end
+
     File.write!(path <> ".new", "#{erts} #{target}\n")
     File.rename!(path <> ".new", path)
+  end
+
+  @doc """
+  For an `install` of this version that was refused: the next start runs `version`, when
+  this release root has it. A single-file MC (`rel/hal-c2-mc.sh`) unpacks itself and
+  names its own version as the one to start before the command it was given runs; its
+  marker goes too, so running the file again does the same again. `{:error, reason}` when
+  that could not be undone, and the next start may run this version.
+  """
+  # Paths under the MC's own release root, for a version its own files name.
+  # sobelow_skip ["Traversal.FileModule"]
+  def keep_start(version) do
+    root = release_root()
+
+    if root && version != version() && File.dir?(Path.join([root, "releases", version])) do
+      File.rm(Path.join([root, "releases", version() <> ".installed"]))
+      set_start_version(root, version)
+    end
+
+    :ok
+  rescue
+    error -> {:error, Exception.message(error)}
   end
 
   defp start_data(root), do: Path.join([root, "releases", "start_erl.data"])

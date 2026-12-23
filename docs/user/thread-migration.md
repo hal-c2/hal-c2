@@ -23,11 +23,11 @@ timeline even though the conversation text is present.
 
 ## Continuing a migrated thread
 
-The first new message starts a fresh provider session. HAL-C2 selects intact user and assistant
-messages using the same [handoff budget](./portable-handoffs.md) as a provider switch. Omitted text
-remains in the thread and can be retrieved by the agent. The migration retains its separate
-32,000-character recovery excerpt; neither that excerpt nor the handoff replaces the full imported
-transcript.
+The first new message starts a fresh provider session, which gets the newest part of the earlier
+conversation that fits, up to 32,000 characters. When you switch to another provider, it gets that
+too, ahead of what was said since. In a thread that has grown long since the migration, the newer
+messages come first and less of the earlier conversation goes along, or none of it. The whole
+conversation stays in the thread.
 
 Before continuing a long or important thread, read the recent transcript and include any older
 requirements the agent still needs in your next message. Starting a new thread and pasting a short

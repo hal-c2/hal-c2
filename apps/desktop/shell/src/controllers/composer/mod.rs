@@ -39,6 +39,7 @@
 //! composer.attach {files, folders}, composer.attachment.remove {id},
 //! composer.attachment.retry {id}, composer.question.attach {requestId,
 //! questionId, files}, composer.question.attachment.remove {id},
+//! composer.question.type {requestId, questionId, text},
 //! composer.terminalContext.add / .remove, composer.reviewComment.add /
 //! .remove, composer.citation.add / .comment / .remove,
 //! composer.approval.respond {requestId, decision},
@@ -614,8 +615,10 @@ impl Composer {
                             f(c, e);
                         } else if turn {
                             // An edit outlives leaving its thread: it ends
-                            // when its message leaves the queue all the same.
+                            // when its message leaves the queue all the same,
+                            // as an answer does when its question ends.
                             c.recover_queued_edits(e);
+                            c.recover_answers(e);
                         }
                     });
                 });
@@ -664,6 +667,10 @@ impl Composer {
         let edits = kept::read(engine, |d| d.queued_edits.len());
         self.recover_queued_edits(engine);
         if kept::read(engine, |d| d.queued_edits.len()) != edits {
+            return;
+        }
+        // So does an answer coming back to its draft.
+        if self.recover_answers(engine) {
             return;
         }
         let resumable = turn["resumable"]

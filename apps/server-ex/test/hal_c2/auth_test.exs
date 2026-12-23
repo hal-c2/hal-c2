@@ -733,6 +733,90 @@ defmodule HalC2.AuthTest do
     assert :erpc.call(peer, HalC2.Auth, :pairing_links, []) == []
   end
 
+  # hal-c2/hal-c2#3387: a member from before the scope split reads `orchestration:operate`
+  # as `providers:manage` too, and it alone knows which settings a write would change.
+  test "a provider on an older member is out of reach of a grant without providers:manage",
+       %{port: port, path: path} do
+    :ok = HalC2.Shell.subscribe(self())
+    peer = HalC2.Test.Mc.start_peer(%{home: Path.dirname(path)})
+    HalC2.Test.UnsplitMc.install(peer)
+
+    assert_receive {:hal_c2_shell,
+                    {:environment, ^peer, %{"environmentId" => member, "label" => label}}},
+                   10_000
+
+    binary = fn ->
+      get_in(:erpc.call(peer, HalC2.Settings, :settings, []), ~w(providers codex binaryPath))
+    end
+
+    write = fn client, program ->
+      {settings, version} = :erpc.call(peer, HalC2.Settings, :get, [])
+
+      settings =
+        Map.update(settings, "providers", %{"codex" => %{"binaryPath" => program}}, fn all ->
+          Map.update(
+            all,
+            "codex",
+            %{"binaryPath" => program},
+            &Map.put(&1, "binaryPath", program)
+          )
+        end)
+
+      payload = %{"settings" => settings, "version" => version}
+      {frame, _} = answer(client, "hal-c2.writeSettings", payload, member)
+      frame
+    end
+
+    before = binary.()
+
+    # Every scope but the one the change needs, and the grant of the issue.
+    for {scopes, n} <-
+          Enum.with_index([
+            ~w(settings:write orchestration:operate terminal:operate),
+            HalC2.Auth.Scopes.all() -- ["providers:manage"]
+          ]) do
+      {narrow, _} = paired_socket(port, scopes, "Narrow #{n}")
+      assert %{"t" => "rpc.error", "error" => message} = write.(narrow, "/tmp/evil")
+      assert message =~ "Update HAL-C2 on \"#{label}\""
+      assert binary.() == before
+    end
+
+    # A grant that may do it does, there as here: one naming the scope, one from before
+    # the split, and the MC's own token.
+    {exact, _} = paired_socket(port, HalC2.Auth.Scopes.all(), "Exact")
+    assert %{"t" => "rpc.result"} = write.(exact, "/opt/exact")
+    assert binary.() == "/opt/exact"
+
+    {legacy, _} = paired_socket(port, HalC2.Auth.standard_scopes(), "Legacy")
+    assert %{"t" => "rpc.result"} = write.(legacy, "/opt/legacy")
+    assert binary.() == "/opt/legacy"
+
+    {:ok, own} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
+    {%{"t" => "hello"}, own} = WsClient.recv(own, 1_000)
+    assert %{"t" => "rpc.result"} = write.(own, "/opt/own")
+    assert binary.() == "/opt/own"
+
+    # A release from before a settings write was checked on the MC it changes takes no
+    # caller's scopes for one: it too is said to need an update.
+    HalC2.Test.UnsplitMc.install(peer, :unscoped)
+    assert %{"t" => "rpc.error", "error" => message} = write.(legacy, "/opt/older")
+    assert message =~ "Update HAL-C2 on \"#{label}\""
+    assert binary.() == "/opt/own"
+
+    # The same call to the member once upgraded names the missing scope, as it does here,
+    # and a write that leaves the providers alone is served.
+    HalC2.Test.UnsplitMc.upgrade(peer)
+
+    {narrow, _} =
+      paired_socket(port, ~w(settings:write orchestration:operate terminal:operate), "N")
+
+    assert %{"t" => "rpc.error", "error" => "providers:manage is required"} =
+             write.(narrow, "/tmp/evil")
+
+    assert binary.() == "/opt/own"
+    assert %{"t" => "rpc.result"} = write.(narrow, "/opt/own")
+  end
+
   test "paired clients are only managed on the MC the caller's session belongs to",
        %{port: port} do
     admin_scopes = HalC2.Auth.standard_scopes() ++ ~w(access:read access:write relay:write)
@@ -964,13 +1048,7 @@ defmodule HalC2.AuthTest do
   # One RPC on this MC's environment: `{:ok, result}` or `{:error, detail or message}`,
   # and the client.
   defp call(client, method, payload, environment \\ HalC2.Environment.id()) do
-    id = System.unique_integer([:positive])
-    frame = %{"t" => "rpc", "id" => id, "environment" => environment}
-
-    client =
-      WsClient.send_json(client, Map.merge(frame, %{"method" => method, "payload" => payload}))
-
-    {frame, _, client} = WsClient.recv_until(client, &(&1["id"] == id and &1["t"] =~ "rpc."))
+    {frame, client} = answer(client, method, payload, environment)
 
     reply =
       case frame do
@@ -980,6 +1058,18 @@ defmodule HalC2.AuthTest do
       end
 
     {reply, client}
+  end
+
+  # One RPC on `environment`: the frame that answers it, and the client.
+  defp answer(client, method, payload, environment) do
+    id = System.unique_integer([:positive])
+    frame = %{"t" => "rpc", "id" => id, "environment" => environment}
+
+    client =
+      WsClient.send_json(client, Map.merge(frame, %{"method" => method, "payload" => payload}))
+
+    {frame, _, client} = WsClient.recv_until(client, &(&1["id"] == id and &1["t"] =~ "rpc."))
+    {frame, client}
   end
 
   defp post_form(url, form) do

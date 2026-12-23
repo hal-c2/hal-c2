@@ -10,7 +10,7 @@ import HalC2.Bricks
 // with its model, access and prompt. The agents and their models come from
 // the plugin's `settings` call; everything is saved together, and what the
 // plugin refuses stays unsaved with its reason.
-ColumnLayout {
+Column {
     id: settings
 
     property var plugin
@@ -107,7 +107,7 @@ ColumnLayout {
 
     // An agent setting and its prompt: which agent, which of its models, the
     // model's options, how much it may do on its own, and what it is asked.
-    component Agent: ColumnLayout {
+    component Agent: Item {
         id: section
 
         property string role
@@ -123,159 +123,180 @@ ColumnLayout {
 
         objectName: "issueTrackerAgent:" + role
         Layout.fillWidth: true
-        spacing: Theme.space.lg
+        implicitWidth: fields.implicitWidth
+        implicitHeight: fields.implicitHeight
 
-        SettingsHeading {
-            text: section.title
-        }
+        ColumnLayout {
+            id: fields
 
-        SettingsField {
-            title: qsTr("Agent and model")
+            width: parent.width
+            spacing: Theme.space.lg
 
-            RowLayout {
-                spacing: Theme.space.sm
+            SettingsHeading {
+                text: section.title
+            }
 
-                ShellComboBox {
-                    objectName: "issueTrackerSetting:" + section.role + ":provider"
-                    outline: true
-                    implicitWidth: 200
-                    model: settings.providers.map(each => each.name)
-                    currentIndex: settings.providers.findIndex(each => each.instanceId === section.agent.provider)
-                    displayText: currentIndex >= 0 ? currentText : (section.agent.provider ?? "")
-                    Accessible.name: qsTr("%1 agent").arg(section.title)
-                    onActivated: index => {
-                        const agent = Object.assign({}, section.agent, {
-                            provider: settings.providers[index].instanceId,
-                            model: "",
-                            modelOptions: {}
-                        });
-                        settings.set(section.role, agent);
+            SettingsField {
+                title: qsTr("Agent and model")
+
+                RowLayout {
+                    spacing: Theme.space.sm
+
+                    ShellComboBox {
+                        objectName: "issueTrackerSetting:" + section.role + ":provider"
+                        outline: true
+                        implicitWidth: 200
+                        model: settings.providers.map(each => each.name)
+                        currentIndex: settings.providers.findIndex(each => each.instanceId === section.agent.provider)
+                        displayText: currentIndex >= 0 ? currentText : (section.agent.provider ?? "")
+                        Accessible.name: qsTr("%1 agent").arg(section.title)
+                        onActivated: index => {
+                            const agent = Object.assign({}, section.agent, {
+                                provider: settings.providers[index].instanceId,
+                                model: "",
+                                modelOptions: {}
+                            });
+                            settings.set(section.role, agent);
+                        }
                     }
-                }
 
-                ShellComboBox {
-                    objectName: "issueTrackerSetting:" + section.role + ":model"
-                    outline: true
-                    implicitWidth: 240
-                    model: [qsTr("Its default model")].concat(section.models.map(each => each.name || each.slug))
-                    currentIndex: (section.agent.model ?? "") === "" ? 0 : section.models.findIndex(each => each.slug === section.agent.model) + 1
-                    displayText: currentIndex >= 0 ? currentText : section.agent.model
-                    Accessible.name: qsTr("%1 model").arg(section.title)
-                    onActivated: index => {
-                        const agent = Object.assign({}, section.agent, {
-                            model: index === 0 ? "" : section.models[index - 1].slug,
-                            modelOptions: {}
-                        });
-                        settings.set(section.role, agent);
+                    ShellComboBox {
+                        objectName: "issueTrackerSetting:" + section.role + ":model"
+                        outline: true
+                        implicitWidth: 240
+                        model: [qsTr("Its default model")].concat(section.models.map(each => each.name || each.slug))
+                        currentIndex: (section.agent.model ?? "") === "" ? 0 : section.models.findIndex(each => each.slug === section.agent.model) + 1
+                        displayText: currentIndex >= 0 ? currentText : section.agent.model
+                        Accessible.name: qsTr("%1 model").arg(section.title)
+                        onActivated: index => {
+                            const agent = Object.assign({}, section.agent, {
+                                model: index === 0 ? "" : section.models[index - 1].slug,
+                                modelOptions: {}
+                            });
+                            settings.set(section.role, agent);
+                        }
                     }
                 }
             }
-        }
 
-        // What the chosen model offers besides itself: its reasoning effort first of all.
-        Repeater {
-            model: section.modelEntry?.options ?? []
+            // What the chosen model offers besides itself: its reasoning effort first of all.
+            Repeater {
+                model: section.modelEntry?.options ?? []
 
-            delegate: SettingsField {
-                id: option
+                delegate: SettingsField {
+                    id: option
 
-                required property var modelData
-                readonly property var chosen: section.agent.modelOptions ?? {}
+                    required property var modelData
+                    readonly property var chosen: section.agent.modelOptions ?? {}
 
-                function pick(value) {
-                    const options = Object.assign({}, option.chosen);
-                    if (value === undefined)
-                        delete options[option.modelData.id];
-                    else
-                        options[option.modelData.id] = value;
-                    settings.setAgent(section.role, "modelOptions", options);
+                    function pick(value) {
+                        const options = Object.assign({}, option.chosen);
+                        if (value === undefined)
+                            delete options[option.modelData.id];
+                        else
+                            options[option.modelData.id] = value;
+                        settings.setAgent(section.role, "modelOptions", options);
+                    }
+
+                    objectName: "issueTrackerSetting:" + section.role + ":modelOption:" + modelData.id
+                    title: modelData.label ?? modelData.id
+
+                    ShellChoice {
+                        Layout.fillWidth: true
+                        visible: option.modelData.type !== "boolean"
+                        options: [
+                            {
+                                value: "",
+                                label: qsTr("Its default")
+                            }
+                        ].concat((option.modelData.options ?? []).map(each => ({
+                                    value: each.id,
+                                    label: each.label ?? each.id
+                                })))
+                        value: option.chosen[option.modelData.id] ?? ""
+                        onPicked: value => option.pick(value === "" ? undefined : value)
+                    }
+
+                    control: ShellSwitch {
+                        visible: option.modelData.type === "boolean"
+                        checked: option.chosen[option.modelData.id] === true
+                        Accessible.name: option.title
+                        onToggled: option.pick(checked)
+                    }
                 }
+            }
 
-                objectName: "issueTrackerSetting:" + section.role + ":modelOption:" + modelData.id
-                title: modelData.label ?? modelData.id
+            SettingsField {
+                title: qsTr("Access")
+                description: section.accessHint
 
                 ShellChoice {
+                    objectName: "issueTrackerSetting:" + section.role + ":runtimeMode"
                     Layout.fillWidth: true
-                    visible: option.modelData.type !== "boolean"
                     options: [
                         {
-                            value: "",
-                            label: qsTr("Its default")
+                            value: "approval-required",
+                            label: qsTr("Ask before acting")
+                        },
+                        {
+                            value: "auto-accept-edits",
+                            label: qsTr("Accept edits")
+                        },
+                        {
+                            value: "auto",
+                            label: qsTr("Auto")
+                        },
+                        {
+                            value: "full-access",
+                            label: qsTr("Full access")
                         }
-                    ].concat((option.modelData.options ?? []).map(each => ({
-                                value: each.id,
-                                label: each.label ?? each.id
-                            })))
-                    value: option.chosen[option.modelData.id] ?? ""
-                    onPicked: value => option.pick(value === "" ? undefined : value)
-                }
-
-                control: ShellSwitch {
-                    visible: option.modelData.type === "boolean"
-                    checked: option.chosen[option.modelData.id] === true
-                    Accessible.name: option.title
-                    onToggled: option.pick(checked)
+                    ]
+                    value: section.agent.runtimeMode ?? "approval-required"
+                    onPicked: value => settings.setAgent(section.role, "runtimeMode", value)
                 }
             }
-        }
 
-        SettingsField {
-            title: qsTr("Access")
-            description: section.accessHint
+            SettingsField {
+                title: qsTr("Prompt")
+                description: section.promptHint
 
-            ShellChoice {
-                objectName: "issueTrackerSetting:" + section.role + ":runtimeMode"
-                Layout.fillWidth: true
-                options: [
-                    {
-                        value: "approval-required",
-                        label: qsTr("Ask before acting")
-                    },
-                    {
-                        value: "auto-accept-edits",
-                        label: qsTr("Accept edits")
-                    },
-                    {
-                        value: "auto",
-                        label: qsTr("Auto")
-                    },
-                    {
-                        value: "full-access",
-                        label: qsTr("Full access")
-                    }
-                ]
-                value: section.agent.runtimeMode ?? "approval-required"
-                onPicked: value => settings.setAgent(section.role, "runtimeMode", value)
-            }
-        }
-
-        SettingsField {
-            title: qsTr("Prompt")
-            description: section.promptHint
-
-            ShellTextArea {
-                objectName: "issueTrackerSetting:" + section.promptKey
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(120, implicitHeight)
-                text: settings.values[section.promptKey] ?? ""
-                Accessible.name: qsTr("%1 prompt").arg(section.title)
-                onTextChanged: if (activeFocus)
-                    settings.set(section.promptKey, text)
+                ShellTextArea {
+                    objectName: "issueTrackerSetting:" + section.promptKey
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(120, implicitHeight)
+                    text: settings.values[section.promptKey] ?? ""
+                    Accessible.name: qsTr("%1 prompt").arg(section.title)
+                    onTextChanged: if (activeFocus)
+                        settings.set(section.promptKey, text)
+                }
             }
         }
     }
 
-    Label {
-        Layout.fillWidth: true
+    RowLayout {
+        width: parent.width
         visible: !settings.loaded || settings.problem.length > 0
-        text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
-        color: settings.problem.length > 0 ? settings.errorColor : settings.muted
-        wrapMode: Text.Wrap
-        font.pixelSize: Theme.type.body.size
+        spacing: Theme.space.xs
+
+        StatusIcon {
+            visible: !settings.loaded && settings.problem.length === 0
+            name: "circle-dashed"
+            motion: "spin"
+            size: Theme.icon.sm
+            color: settings.muted
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
+            color: settings.problem.length > 0 ? settings.errorColor : settings.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
     }
 
     ColumnLayout {
-        Layout.fillWidth: true
+        width: parent.width
         visible: settings.loaded
         spacing: Theme.space.xl
 
@@ -381,6 +402,14 @@ ColumnLayout {
                 text: qsTr("Discard changes")
                 enabled: settings.dirty && !settings.saving
                 onClicked: settings.reset()
+            }
+
+            StatusIcon {
+                visible: settings.saving
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: settings.muted
             }
 
             ShellButton {

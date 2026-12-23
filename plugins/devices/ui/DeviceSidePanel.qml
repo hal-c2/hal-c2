@@ -73,6 +73,14 @@ Item {
                 Layout.fillWidth: true
             }
 
+            StatusIcon {
+                visible: part.busy
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: part.muted
+            }
+
             ShellButton {
                 subtle: true
                 iconName: "refresh-cw"

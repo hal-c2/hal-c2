@@ -153,7 +153,7 @@ export function createAgentsPanel(deps: {
     if (!found) return;
     const { agent, row } = found;
     const title = agentTitle(agent);
-    if (row.state !== "working" && row.state !== "blocked") {
+    if (row.state !== "working" && row.state !== "blocked" && row.state !== "queued") {
       store.setStatus(`${title} already ended.`);
       return;
     }
