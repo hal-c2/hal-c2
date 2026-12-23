@@ -96,6 +96,36 @@ defmodule HalC2.ProjectClonesTest do
              HalC2.SourceControl.clone(%{"remoteUrl" => url, "destinationPath" => other})
   end
 
+  test "a finished clone's project has its repository's identity", %{origin: origin, dir: dir} do
+    hosted = Path.join(dir, "hosted")
+    File.mkdir_p!(Path.join(hosted, "acme"))
+    File.rename!(origin, Path.join(hosted, "acme/shop.git"))
+
+    on_exit(
+      HalC2.Test.CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"})
+    )
+
+    :ok = HalC2.Shell.subscribe(self())
+
+    assert {:ok, _} =
+             HalC2.ProjectClones.start(%{
+               "projectId" => "shop",
+               "title" => "shop",
+               "createdAt" => "2026-09-23T00:00:00.000Z",
+               "remoteUrl" => "https://example.com/acme/shop.git",
+               "destinationPath" => Path.join(dir, "shop")
+             })
+
+    assert_receive {:hal_c2_shell,
+                    {:rows, _,
+                     [
+                       {"shop",
+                        {"project",
+                         %{"repositoryIdentity" => %{"canonicalKey" => "example.com/acme/shop"}}}}
+                     ]}},
+                   10_000
+  end
+
   test "a failed clone says why and can be retried", %{dir: dir} do
     {:ok, []} = HalC2.ProjectClones.subscribe(self())
 

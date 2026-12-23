@@ -63,6 +63,62 @@ defmodule HalC2.WorkspaceTest do
              Workspace.list_entries(%{"cwd" => root, "directoryPath" => "src/deep"})
   end
 
+  test "a checkout's ignored files are listed, without ignored folders, links and tracked files",
+       %{root: root, tmp_dir: dir} do
+    File.write!(Path.join(root, ".gitignore"), "*.log\n.env*\nnode_modules/\nzz/only*\n")
+
+    for path <- ~w(.env node_modules/x/.env zz/only1 src/.env.local src/new.txt tracked.log) do
+      File.mkdir_p!(Path.dirname(Path.join(root, path)))
+      File.write!(Path.join(root, path), "12345")
+    end
+
+    {_, 0} = System.cmd("git", ~w(add -f tracked.log), cd: root)
+    File.ln_s!(Path.join(dir, "outside/secret.txt"), Path.join(root, ".env.link"))
+    File.ln_s!(Path.join(dir, "outside"), Path.join(root, ".env.dir"))
+
+    assert Workspace.list_ignored_files(%{"cwd" => root}) ==
+             {:ok,
+              %{
+                "files" =>
+                  for(
+                    path <- ~w(.env ignored.log src/.env.local zz/only1),
+                    do: %{"path" => path, "byteLength" => 5}
+                  ),
+                "truncated" => false
+              }}
+
+    # A root below the repository's own names its files from itself.
+    assert {:ok, %{"files" => [%{"path" => ".env.local"}]}} =
+             Workspace.list_ignored_files(%{"cwd" => Path.join(root, "src")})
+
+    assert {:ok, %{"files" => [], "truncated" => false}} =
+             Workspace.list_ignored_files(%{"cwd" => Path.join(dir, "outside")})
+  end
+
+  # The part of "Adding a project to another machine can search ignored files past the
+  # first 200" that is the MC's.
+  test "a search of the ignored files reaches past the 200 listed", %{root: root} do
+    File.write!(Path.join(root, ".gitignore"), "*.log\n.env*\n")
+    for n <- 1..200, do: File.write!(Path.join(root, "a#{n}.log"), "")
+    File.mkdir_p!(Path.join(root, "zz-config"))
+    File.write!(Path.join(root, "zz-config/.env.local"), "KEY=1")
+
+    assert {:ok, %{"files" => listed, "truncated" => true}} =
+             Workspace.list_ignored_files(%{"cwd" => root})
+
+    assert length(listed) == 200
+    refute Enum.any?(listed, &(&1["path"] =~ "zz-config"))
+
+    for query <- ["zz-config", " ZZ-Config/.env "] do
+      assert Workspace.list_ignored_files(%{"cwd" => root, "query" => query}) ==
+               {:ok,
+                %{
+                  "files" => [%{"path" => "zz-config/.env.local", "byteLength" => 5}],
+                  "truncated" => false
+                }}
+    end
+  end
+
   test "files are read and written inside the root only", %{root: root} do
     assert {:ok, %{"contents" => "Hello World\nhello again\n", "truncated" => false}} =
              Workspace.read_file(%{"cwd" => root, "relativePath" => "./README.md"})
@@ -334,6 +390,14 @@ defmodule HalC2.WorkspaceTest do
 
       assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
     end
+
+    # Nor are they listed among the ignored files of the project around it.
+    {_, 0} = System.cmd("git", ~w(init -q), cd: dir)
+    File.write!(Path.join(dir, ".gitignore"), "*.json\n.env\n")
+    File.write!(Path.join(dir, ".env"), "")
+
+    assert {:ok, %{"files" => [%{"path" => ".env"}]}} =
+             Workspace.list_ignored_files(%{"cwd" => dir})
 
     # Not by an absolute path, from any project.
     assert {:error, %{"_tag" => "ProjectReadFileError"}} =

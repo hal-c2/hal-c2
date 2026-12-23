@@ -528,6 +528,8 @@ defmodule HalC2.ProjectClones do
       case result do
         :ok ->
           Process.send_after(self(), {:forget, id}, @forget_done_after)
+          # The folder was empty when the project was made: now it has its remote.
+          HalC2.Streams.Tasks.start(fn -> HalC2.Projects.identify_repository(id) end)
           %{"phase" => "done", "stage" => "checkout", "percent" => 100, "endedAt" => now()}
 
         {:error, message} ->

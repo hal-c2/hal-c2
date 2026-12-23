@@ -79,6 +79,8 @@ defmodule HalC2.Environment do
         "threadVisitedTracking" => true,
         "threadTitleRegeneration" => true,
         "projectCloneTracking" => true,
+        "ignoredFileListing" => true,
+        "ignoredFileSearch" => true,
         # Settings keep secret providers and read credentials from them
         # (`HalC2.SecretProviders`, `HalC2.SecretResolver`).
         "secretProviderSettings" => true,
