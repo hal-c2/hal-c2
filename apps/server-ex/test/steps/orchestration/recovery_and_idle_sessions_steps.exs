@@ -929,25 +929,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   # Both turns wait on the fake Codex; the child's conversation can resume.
   step "thread {string} was mid-turn on a task that thread {string} delegated",
        %{args: [child, parent]} = context do
-    context = World.running_turn(context, parent)
-
-    assert {:ok, %{"taskId" => task_id}} =
-             World.mcp_tool(context, parent, "delegate_task", %{"task" => "wait for it"}, "codex")
-
-    state = World.await_state(context, parent, &HalC2.StreamState.get(&1, "subagent")[task_id])
-    child_id = HalC2.StreamState.get(state, "subagent")[task_id]["childThreadId"]
-    World.await_row(child_id, & &1)
-    context = put_in(context, [:threads, child], child_id)
-    run = World.await_latest_run(context, child, "running")
-
-    World.await_state(context, child, fn state ->
-      Enum.any?(
-        Map.values(state.entities["provider-thread"] || %{}),
-        &is_map(&1["nativeThreadRef"])
-      )
-    end)
-
-    Map.merge(context, %{task_id: task_id, task_parent: parent, child: child, child_run: run})
+    context |> World.running_turn(parent) |> delegated_turn(child, parent)
   end
 
   # The Stop marks the task and its cancel never runs: the MC stops first, and the
@@ -986,6 +968,148 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   step "project {string} continues threads after a server update", %{args: [project]} = context do
     continue_setting(context, project, true)
+  end
+
+  # --- a continuation that failed before its agent took it -------------------------------
+
+  # "t1" works on a task of "parent". Its Codex conversation cannot be resumed, for a
+  # reason Codex does not give, so its continuation is never sent as a turn.
+  step "the continuation of {string} failed before its provider accepted the prompt",
+       %{args: [thread]} = context do
+    context
+    |> World.providers()
+    |> World.named_thread("parent")
+    |> delegated_turn(thread, "parent")
+    |> kill_provider(thread)
+    |> fail_continuation(fn _home -> World.put_env("FAKE_CODEX_RESUME_SILENT", "1") end)
+  end
+
+  step ~r/^the continuation of "(?<thread>[^"]+)" failed before its provider accepted the prompt, because (?<reason>.+)$/,
+       %{args: [thread, reason]} = context do
+    refuse = fn variable, text ->
+      fn home ->
+        World.put_env(variable, Path.join(home, "codex-refuse"))
+        File.write!(Path.join(home, "codex-refuse"), text)
+      end
+    end
+
+    {refusal, shown} =
+      case reason do
+        "the provider's usage limit was reached" ->
+          {refuse.("FAKE_CODEX_REFUSE_START", "You've hit your usage limit."),
+           "You've hit your usage limit."}
+
+        "the provider refused it for lack of permission" ->
+          {refuse.(
+             "FAKE_CODEX_REFUSE_OPEN",
+             "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set " <>
+               "[ReadOnly] (set by /etc/codex/requirements.toml)"
+           ), "Switch the thread to an access mode the policy allows."}
+
+        "the provider found the request invalid" ->
+          {refuse.("FAKE_CODEX_REFUSE_OPEN", "Invalid request: unknown variant `x`"),
+           "Invalid request: unknown variant `x`"}
+
+        "the user stopped " <> _ ->
+          {fn _home -> World.put_env("FAKE_CODEX_RESUME_SILENT", "1") end, "Codex"}
+      end
+
+    context = context |> continued_turn(thread) |> fail_continuation(refusal)
+
+    context =
+      if reason =~ "stopped" do
+        assert context.first_try["failure"] =~ "HAL-C2 tries again in 1 minute."
+
+        context
+        |> World.command(%{
+          "type" => "run.interrupt",
+          "threadId" => World.thread_id(context, thread)
+        })
+        |> then(fn context ->
+          assert {:ok, _} = context.reply
+          Map.delete(context, :reply)
+        end)
+      else
+        context
+      end
+
+    Map.put(context, :shown, shown)
+  end
+
+  # Each wait is swept a moment before it is over, when it is, and long after the last.
+  step "a minute passes, and if that fails too another three minutes", context do
+    ended = &HalC2.Projection.JS.epoch_ms(&1["completedAt"])
+
+    {tries, last} =
+      Enum.map_reduce([60_000, 180_000], context.first_try, fn wait, failed ->
+        early = sweep_retries(context, ended.(failed) + wait - 1)
+        task = task_told(context)
+        sent = sweep_retries(context, ended.(failed) + wait)
+        again = if sent, do: failed_run(context, context.thread, failed["ordinal"] + 1)
+        {%{early: early, sent: sent, task: task, shown: failed["failure"]}, again || failed}
+      end)
+
+    late = sweep_retries(context, ended.(last) + 24 * 60 * 60 * 1_000)
+    Map.merge(context, %{tries: tries, last_try: last, late: late})
+  end
+
+  step "{string} is continued again, at most twice", %{args: [thread]} = context do
+    assert [%{early: false, sent: true}, %{early: false, sent: true}] = context.tries
+    refute context.late
+
+    # Each is the continuation again, word for word, and Codex was asked none of them.
+    assert [_, _, _] = asked = continuations(context, thread)
+    assert [@continuation <> _] = asked |> Enum.map(& &1["text"]) |> Enum.uniq()
+    assert continuations_sent(context) == []
+
+    assert Enum.map(context.tries, &(&1.shown |> String.split("HAL-C2 ") |> List.last())) ==
+             ["tries again in 1 minute.", "tries again in 3 minutes."]
+
+    refute context.last_try["failure"] =~ "tries again"
+    context
+  end
+
+  step "a delegated task {string} works on stays open until the last try's outcome",
+       %{args: [_thread]} = context do
+    assert Enum.map(context.tries, & &1.task) == ["running", "running"]
+
+    World.await_state(
+      context,
+      context.task_parent,
+      &(HalC2.StreamState.get(&1, "subagent")[context.task_id]["status"] == "failed")
+    )
+
+    # Its caller is told once, of the end.
+    World.await_state(context, context.task_parent, &(task_results(&1, context) != []))
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.task_parent))
+    assert [_] = context |> World.state(context.task_parent) |> task_results(context)
+    context
+  end
+
+  step "{string} is not continued again", %{args: [thread]} = context do
+    ended = HalC2.Projection.JS.epoch_ms(context.first_try["completedAt"])
+    for wait <- [60_000, 240_000, 86_400_000], do: refute(sweep_retries(context, ended + wait))
+    assert [_] = continuations(context, thread)
+    assert World.latest_run(context, thread)["id"] == context.first_try["id"]
+    context
+  end
+
+  # In the sidebar and the timeline, with no word of another try.
+  step "the failure shows in {string}", %{args: [thread]} = context do
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    row = World.row(context, thread)
+    assert %{"status" => "failed", "lastError" => error} = row
+    assert error =~ context.shown
+    refute error =~ "tries again"
+
+    assert [%{"failure" => %{"message" => ^error}}] =
+             for(
+               %{"type" => "error"} = item <- World.entities(context, thread, "turn-item"),
+               item["runId"] == context.first_try["id"],
+               do: item
+             )
+
+    context
   end
 
   step "the project does not continue threads after an update", context do
@@ -2400,6 +2524,85 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  # Two subagents, of which one had ended: its agent is not told to wait for that one.
+  step "a running Codex turn of {string} was waiting on a native subagent",
+       %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+
+    call = %{
+      "type" => "collabAgentToolCall",
+      "id" => "collab-1",
+      "tool" => "spawnAgent",
+      "prompt" => "Survey the repo",
+      "senderThreadId" => "native-thread-1",
+      "receiverThreadIds" => ["native-child-1", "native-child-2"],
+      "status" => "inProgress",
+      "agentsStates" => %{}
+    }
+
+    for {method, item} <- [
+          {"item/started", call},
+          {"item/completed",
+           %{
+             call
+             | "status" => "completed",
+               "agentsStates" => %{
+                 "native-child-1" => %{"status" => "running"},
+                 "native-child-2" => %{"status" => "completed", "message" => "Done"}
+               }
+           }}
+        ],
+        do:
+          World.codex_notify(context, thread, method, %{
+            "threadId" => "native-thread-1",
+            "turnId" => "native-turn-1",
+            "item" => item
+          })
+
+    World.await_state(context, thread, fn state ->
+      Enum.sort(for sub <- HalC2.StreamState.list(state, "subagent"), do: sub["status"]) ==
+        ~w(completed running)
+    end)
+
+    Map.put(context, :thread, thread)
+  end
+
+  step "the MC restarts and the turn could not be kept", context do
+    context = kill_provider(context, context.thread)
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the continuation of {string} names the subagent by its own thread id",
+       %{args: [thread]} = context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
+
+    assert [%{"text" => @continuation <> _ = text}] =
+             for(
+               %{"creationSource" => "server", "role" => "user"} = message <-
+                 World.entities(context, thread, "message"),
+               do: message
+             )
+
+    assert text =~ ~s(the subagent "Survey the repo" \(id `native-child-1`\).)
+    refute text =~ "native-child-2"
+
+    World.await_state(context, thread, fn _state ->
+      Enum.any?(
+        World.codex_requests(context, "turn/start"),
+        &match?(%{"input" => [%{"text" => ^text} | _]}, &1)
+      )
+    end)
+
+    Map.put(context, :continuation_text, text)
+  end
+
+  step "says it will not report back on its own", context do
+    assert context.continuation_text =~
+             "None will report back on its own: resume each one you still need, and wait for it again."
+
+    context
+  end
+
   # Claude woke "thread" by itself as the MC stopped (`HalC2.Orchestration.Wake`): the
   # wake's run, after the turn that left a command in the background, had not reached
   # its provider yet.
@@ -3105,6 +3308,79 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
           do: pid
 
     pid
+  end
+
+  # Thread `child` mid-turn on a task `parent` delegated to it.
+  defp delegated_turn(context, child, parent) do
+    assert {:ok, %{"taskId" => task_id}} =
+             World.mcp_tool(context, parent, "delegate_task", %{"task" => "wait for it"}, "codex")
+
+    state = World.await_state(context, parent, &HalC2.StreamState.get(&1, "subagent")[task_id])
+    child_id = HalC2.StreamState.get(state, "subagent")[task_id]["childThreadId"]
+    World.await_row(child_id, & &1)
+    context = put_in(context, [:threads, child], child_id)
+    run = World.await_latest_run(context, child, "running")
+
+    World.await_state(context, child, fn state ->
+      Enum.any?(
+        Map.values(state.entities["provider-thread"] || %{}),
+        &is_map(&1["nativeThreadRef"])
+      )
+    end)
+
+    Map.merge(context, %{task_id: task_id, task_parent: parent, child: child, child_run: run})
+  end
+
+  # The MC restarts with the cut-off turn's provider made to refuse, as `refuse` sets it
+  # up, and the thread's continuation has failed.
+  defp fail_continuation(context, refuse) do
+    refuse.(context.mc.home)
+    before = World.latest_run(context, context.thread)["ordinal"]
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))
+    Map.put(context, :first_try, failed_run(context, context.thread, before + 1))
+  end
+
+  defp failed_run(context, thread, ordinal) do
+    find = fn state ->
+      Enum.find(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["ordinal"] == ordinal and &1["status"] == "failed")
+      )
+    end
+
+    run = context |> World.await_state(thread, find) |> find.()
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    run
+  end
+
+  # Whether a sweep of the continuations to try again, at `at`, sends the thread's.
+  defp sweep_retries(context, at) do
+    id = World.thread_id(context, context.thread)
+    id in HalC2.Orchestration.ContinuationRetry.sweep(at).sent
+  end
+
+  defp continuations(context, thread) do
+    for %{"id" => "message:restart-continuation:" <> _} = message <-
+          World.entities(context, thread, "message"),
+        do: message
+  end
+
+  # What a caller that asks how its task goes is told.
+  defp task_told(context) do
+    assert {:ok, %{"status" => status}} =
+             World.mcp_tool(context, context.task_parent, "task_status", %{
+               "taskId" => context.task_id
+             })
+
+    status
+  end
+
+  defp task_results(state, context) do
+    Enum.filter(
+      HalC2.StreamState.list(state, "message"),
+      &(context.task_id in (get_in(&1, ["delegatedCompletion", "taskIds"]) || []))
+    )
   end
 
   # A turn of `thread` the MC stops in, on a provider conversation that can resume. With

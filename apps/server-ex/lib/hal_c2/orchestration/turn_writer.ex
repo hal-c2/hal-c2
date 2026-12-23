@@ -14,6 +14,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   alias HalC2.Orchestration.{
     CommandOutput,
     CommandTail,
+    ContinuationRetry,
     Entities,
     NativeSubagent,
     TurnWatch,
@@ -1169,7 +1170,8 @@ defmodule HalC2.Orchestration.TurnWriter do
             baseline_changes(stream, baselines) ++
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
               ended(stream, state.turn.ids, status, failure, checkpoint, at,
-                stop_reason: Map.get(state.turn, :stop_reason)
+                stop_reason: Map.get(state.turn, :stop_reason),
+                unsent: Map.get(state.turn, :unsent)
               )
 
           {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
@@ -1233,7 +1235,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   # already recorded as ended keeps how it ended, as boot recovery leaves it (a Codex
   # goal's turn, completed while its run went on). `stop_reason:` is why the provider
   # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
-  # asked it to stop.
+  # asked it to stop. `unsent:` is what its runtime says of a prompt it never sent
+  # (`ContinuationRetry`).
   defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
     provider_turn = opts[:provider_turn]
 
@@ -1242,6 +1245,9 @@ defmodule HalC2.Orchestration.TurnWriter do
       |> queued_start_failure(ids, status, failure)
       |> kept_reset(stream, ids)
       |> retry_hint(stream, status)
+
+    retry = ContinuationRetry.wait(stream, ids, status, failure, at, opts[:unsent])
+    failure = ContinuationRetry.announced(failure, retry)
 
     done = %{"status" => status, "completedAt" => at}
     run_done = if checkpoint, do: Map.put(done, "checkpointId", checkpoint["id"]), else: done
@@ -1286,7 +1292,14 @@ defmodule HalC2.Orchestration.TurnWriter do
           session_id(stream, ids),
           %{"lastError" => failure_message(failure), "updatedAt" => at}
         ),
-      is_map(failure) && status == "failed" && failure_item(stream, ids, failure, at)
+      is_map(failure) && status == "failed" && failure_item(stream, ids, failure, at),
+      retry &&
+        Orchestration.upsert(
+          stream,
+          "thread",
+          ids.thread,
+          &Map.put(&1, "continuationRetry", retry)
+        )
     ] ++
       held_queue(stream, status, failure) ++
       stopped_limit(stream, ids, status, failure) ++
@@ -1618,6 +1631,9 @@ defmodule HalC2.Orchestration.TurnWriter do
   `leftover:`, `{id, status}`, is how a provider turn an earlier run left running
   ended, which the runtime heard and the store refused (`provider_turn_ended/3`).
 
+  `unsent: true` says that the run's prompt never reached its provider, where the run
+  alone does not show it (`HalC2.Orchestration.ContinuationRetry`).
+
   `item:`, `{native, type, fields}`, is a completed turn item the run ends with: what
   the MC did in its provider's place (a bare `/logout`, `HalC2.Orchestration`).
   """
@@ -1692,7 +1708,8 @@ defmodule HalC2.Orchestration.TurnWriter do
                   failure,
                   checkpoint,
                   at,
-                  provider_turn: opts[:provider_turn]
+                  provider_turn: opts[:provider_turn],
+                  unsent: opts[:unsent]
                 )
 
             {Enum.filter(changes, &is_tuple/1),

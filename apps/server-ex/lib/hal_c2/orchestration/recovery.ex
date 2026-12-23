@@ -695,7 +695,7 @@ defmodule HalC2.Orchestration.Recovery do
           for {thread_id, run} <- runs,
               not caller_stopped?(thread_id),
               continue?(thread_id, run) do
-            continuation(thread_id, run, @continue_text)
+            continuation(thread_id, run, @continue_text <> cut_subagents(thread_id, run))
             thread_id
           end
 
@@ -745,6 +745,19 @@ defmodule HalC2.Orchestration.Recovery do
     HalC2.Space.PageAgent.reconcile(continued)
 
     :ok = HalC2.Store.delete_meta(@shut_down_key)
+  end
+
+  # Whether a task `thread_id` works on was cancelled since its run `run` was asked for. The
+  # cancel interrupts the child next, which an MC that stopped in between never did.
+  defp task_cancelled?(thread_id, run) do
+    Enum.any?(delegator(thread_id), fn parent ->
+      HalC2.Streams.state(parent)
+      |> StreamState.list("subagent")
+      |> Enum.any?(
+        &(&1["childThreadId"] == thread_id and &1["status"] == "cancelled" and
+            (&1["completedAt"] || "") >= (run["requestedAt"] || ""))
+      )
+    end)
   end
 
   # Whether the user stopped the thread that delegated `thread_id`'s task, and the
@@ -839,17 +852,47 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  @doc """
+  The command that asks `thread_id` again what its run `run_id` was asked, a continuation
+  that failed before its agent took it (`HalC2.Orchestration.ContinuationRetry`), or nil
+  when the thread is not to be continued any more, as `deliverable?/2` decides it, or the
+  task it worked on was stopped or cancelled. Its commit asks again
+  (`continuation_refusal/2` in `HalC2.Orchestration`).
+  """
+  def retry(thread_id, run_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    with %{} = thread <- StreamState.get(state, "thread")[thread_id],
+         %{} = run <- StreamState.fetch(state, "run", run_id),
+         %{"text" => text} <- StreamState.fetch(state, "message", run["userMessageId"]),
+         true <- wanted?(thread, thread_id, run) and not caller_stopped?(thread_id),
+         false <- task_cancelled?(thread_id, run) do
+      thread_id
+      |> continuation_command(run, text)
+      |> Map.put("restartContinuationRetryOfRunId", run_id)
+    else
+      _ -> nil
+    end
+  end
+
   defp wanted?(thread, thread_id, run) do
     state = HalC2.Streams.state(thread_id)
     # `continue/0` holds the run as boot found it, before the restart ended it.
     run = StreamState.fetch(state, "run", run["id"]) || run
+    goes_on?(state, thread, run) and not HalC2.Space.PageAgent.stopping?(thread_id)
+  end
 
+  @doc """
+  Whether `thread` is to be continued from `run`, as its stream `state` has them. Reads no
+  other stream, so a commit on the thread can ask it.
+  """
+  def goes_on?(state, thread, run) do
     thread["archivedAt"] == nil and thread["deletedAt"] == nil and not resting?(thread) and
       (HalC2.Settings.for_project(thread["projectId"])["continueThreadsAfterServerUpdate"] ==
          true or HalC2.Upgrade.continue_threads?()) and same_provider?(thread, run) and
       latest?(state, run) and
       not waiting_on_user?(state, run) and not answered?(state, run) and
-      not looping?(state, run) and not HalC2.Space.PageAgent.stopping?(thread_id)
+      not looping?(state, run)
   end
 
   # Upstream #18461: a thread the user settled, or snoozed until later, is not woken.
@@ -913,11 +956,21 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
-  # What a continued run adds to its chain: 1, 0 for one a clean shutdown cut off, or nil
-  # when it worked long enough to end the chain.
+  # What a continued run adds to its chain: 1, 0 for one a clean shutdown cut off or that
+  # failed before it began, or nil when it worked long enough to end the chain.
   defp step(%{"cutOffBy" => "restart"}), do: 1
   defp step(%{"cutOffBy" => "shutdown"}), do: 0
-  defp step(run), do: if(quick?(run), do: 1)
+
+  defp step(run) do
+    cond do
+      never_began?(run) -> 0
+      quick?(run) -> 1
+      true -> nil
+    end
+  end
+
+  @doc "Whether `run` failed before its provider's turn began."
+  def never_began?(run), do: run["status"] == "failed" and run["startedAt"] == nil
 
   # A run that ended (or, still settling, is ending now) within five minutes of starting.
   defp quick?(run) do
@@ -949,7 +1002,15 @@ defmodule HalC2.Orchestration.Recovery do
       ) != nil
 
   defp continuation(thread_id, run, text) do
-    command = %{
+    HalC2.Orchestration.Effects.enqueue(
+      thread_id,
+      "provider-runtime.continue",
+      %{"command" => continuation_command(thread_id, run, text), "runId" => run["id"]}
+    )
+  end
+
+  defp continuation_command(thread_id, run, text) do
+    %{
       "type" => "message.dispatch",
       "commandId" => "command:restart-continuation:#{run["id"]}",
       "threadId" => thread_id,
@@ -961,12 +1022,6 @@ defmodule HalC2.Orchestration.Recovery do
       "createdBy" => "agent",
       "creationSource" => "server"
     }
-
-    HalC2.Orchestration.Effects.enqueue(
-      thread_id,
-      "provider-runtime.continue",
-      %{"command" => command, "runId" => run["id"]}
-    )
   end
 
   # A label in a continuation: one line, at most @label_length characters, cut on a
@@ -978,6 +1033,27 @@ defmodule HalC2.Orchestration.Recovery do
     if String.length(text) > @label_length,
       do: String.slice(text, 0, @label_length - 1) <> "…",
       else: text
+  end
+
+  # The provider's own subagents the restart cut off under `run`, each by the name its
+  # provider resumes it by (`nativeTaskId`; one without is not named). They ran in the
+  # provider process, so the agent that waited on them would wait for good.
+  defp cut_subagents(thread_id, run) do
+    state = HalC2.Streams.state(thread_id)
+
+    names =
+      for %{"origin" => "provider_native", "nativeTaskId" => name} = subagent when is_binary(name) <-
+            StreamState.list(state, "subagent"),
+          HalC2.Orchestration.NativeSubagent.run(subagent) == run["id"],
+          item = StreamState.fetch(state, "turn-item", "turn-item:subagent:#{subagent["id"]}"),
+          is_map(item) and cut_off?(item),
+          do: named(work(item)) <> " (id `#{name}`)"
+
+    if names == [],
+      do: "",
+      else:
+        " The restart also ended what you were waiting on: #{Enum.join(names, ", ")}. None " <>
+          "will report back on its own: resume each one you still need, and wait for it again."
   end
 
   defp background_text([command]) when is_binary(command),

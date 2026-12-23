@@ -35,7 +35,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
@@ -431,7 +431,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     else
       {:error, message} when is_binary(message) ->
-        finish(state, "failed", message)
+        finish(ContinuationRetry.refused(state), "failed", message)
         {:reply, :ok, %{state | turn: nil}}
 
       # Refused before the agent heard of it, in words that need no agent's name.
@@ -440,6 +440,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:reply, :ok, %{state | turn: nil}}
 
       {:error, reason, state} ->
+        state = ContinuationRetry.refused(state, reason)
         reason = Antigravity.failure(driver, reason)
         Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
         label = HalC2.Acp.label(driver)

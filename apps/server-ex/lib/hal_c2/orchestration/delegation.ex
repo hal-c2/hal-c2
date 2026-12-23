@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{AppliedModel, Entities}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities}
   alias HalC2.Projection.PullRequests, as: Links
 
   @active ~w(preparing starting running waiting)
@@ -1091,15 +1091,16 @@ defmodule HalC2.Orchestration.Delegation do
   # A continuation a restart asked of the child (`Recovery.continue/0`) whose message is
   # not in yet: the run the restart interrupted is not how the task ends. Once the message
   # is in, its run is work `quiet?/1` sees. One that failed for good leaves the task to
-  # the periodic check (`IdleSessions`).
+  # the periodic check (`IdleSessions`); one that is tried again keeps it open.
   defp continuing?(child, continuations) do
     messages = StreamState.get(child, "message")
 
-    Enum.any?(
-      continuations,
-      &(&1["status"] in ~w(pending running) and
-          messages[get_in(&1, ["args", "command", "messageId"])] == nil)
-    )
+    ContinuationRetry.waiting?(child) or
+      Enum.any?(
+        continuations,
+        &(&1["status"] in ~w(pending running) and
+            messages[get_in(&1, ["args", "command", "messageId"])] == nil)
+      )
   end
 
   # The child's restart continuations (`provider-runtime.continue` effects), then its

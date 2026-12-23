@@ -172,6 +172,8 @@ defmodule HalC2.Application do
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,
+      # A restart's continuation that failed before its agent took it is tried again.
+      HalC2.Orchestration.ContinuationRetry,
       # Long idle Claude threads compact before their prompt cache expires, where set to.
       HalC2.Claude.IdleCompaction,
       HalC2.Usage,

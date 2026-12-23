@@ -30,6 +30,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Orchestration.{
     AppliedModel,
+    ContinuationRetry,
     Entities,
     TurnWatch,
     UnreadSteers,
@@ -76,6 +77,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
   @leftover_running UserFacingErrors.turn_failure(:previous_turn_active)
+  # How `managed_refusal/1` begins, by which `unsent/1` knows it.
+  @managed_policy "its managed requirements policy"
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -1407,7 +1410,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # The turn's start, as `begin_turn/2` went: started, or failed before Codex took it.
   defp turn_begun(result) do
-    case result do
+    case unsent(result) do
       {:ok, state} ->
         state
 
@@ -1457,6 +1460,27 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Marks a turn that failed with Codex not asked to start it yet, so that a restart's
+  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`). Not one
+  # that would only fail the same way: a Codex that does not work with this release, a
+  # managed policy that forbids the access mode, or a request Codex calls invalid.
+  defp unsent({:error, {:broken_version, _message}, _state} = result), do: result
+
+  defp unsent({:error, {_step, %{"message" => @managed_policy <> _}}, _state} = result),
+    do: result
+
+  defp unsent({:error, reason, %{turn: %{} = turn} = state}) when not is_map_key(turn, :asked) do
+    refusal = with {_step, refusal} <- reason, do: refusal
+    state = %{state | turn: Map.put(turn, :unsent, true)}
+    {:error, reason, ContinuationRetry.refused(state, refusal)}
+  end
+
+  defp unsent(result), do: result
+
+  # From here on Codex may have the turn's prompt, whatever it answers.
+  defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
+  defp asked(state), do: state
+
   # Codex may have started the held turn when the store refuses its start: replayed dry
   # (`Unrecorded`), it would start another. The runtime stops instead, Codex's turn with
   # it, as a `start_turn` call the store refuses does, and TurnWatch, which holds the
@@ -1490,7 +1514,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     HalC2.ProjectEnvironment.once(fn ->
       case Goals.command(turn) do
         nil -> begin_native_turn(state, turn)
-        command -> begin_goal_turn(state, turn, command)
+        command -> begin_goal_turn(asked(state), turn, command)
       end
     end)
   end
@@ -2417,7 +2441,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         %{
           reason
           | "message" =>
-              "its managed requirements policy does not allow `#{setting}` `#{value}`, " <>
+              @managed_policy <>
+                " does not allow `#{setting}` `#{value}`, " <>
                 "which this thread's access mode uses. Switch the thread to an access " <>
                 "mode the policy allows."
         }
@@ -2647,6 +2672,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {options, state} = selected_options(state, turn)
     params = Map.merge(params, options)
+
+    state = asked(state)
 
     case Connection.call(state.conn, "turn/start", params) do
       # Codex answering a new run's start with an earlier run's turn has not
@@ -5360,6 +5387,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           into: known do
         sub =
           HalC2.Orchestration.NativeSubagent.start(state.turn.ids, "#{id}:#{thread}", %{
+            "id" => thread,
             "prompt" => item["prompt"] || "",
             "title" => nil,
             "model" => if(item["model"] in [nil, ""], do: nil, else: item["model"]),

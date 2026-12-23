@@ -397,7 +397,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #27222: a continuation whose resumed session timed out before its prompt reached the
   # provider failed for good, and the delegated task it belonged to settled on that failure.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A continuation that fails before its agent took the prompt is tried again
     Given project "demo" continues threads after a server update
     And the continuation of "t1" failed before its provider accepted the prompt
@@ -406,7 +406,7 @@ Feature: Recovering from restarts and releasing idle sessions
     And a delegated task "t1" works on stays open until the last try's outcome
 
   # Upstream #27222
-  @backlog @mc
+  @mc
   Scenario Outline: A failed continuation is not tried again when trying again cannot help
     Given project "demo" continues threads after a server update
     And the continuation of "t1" failed before its provider accepted the prompt, because <reason>
@@ -875,7 +875,8 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #19750: work a subagent started belongs to that subagent, so losing it leaves
   # the parent waiting on the subagent. The note names the subagent to resume. Open in
-  # #1181, with the Codex scenario after it.
+  # #1181: the command is recorded only in the subagent's own thread, whose subagent has
+  # ended, so nothing at boot leads from it to the thread that waits.
   @backlog @mc @plugin-claude
   Scenario: A restart that cut a Claude subagent's background command wakes the thread
     Given "continue threads after restarts" is on
@@ -885,7 +886,7 @@ Feature: Recovering from restarts and releasing idle sessions
     Then "t1" is continued with a note naming the subagent by its id
     And the note says the work will not report back on its own and should be resumed and awaited
 
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A turn cut by a restart is told which native subagents it was waiting on
     Given "continue threads after restarts" is on
     And a running Codex turn of "t1" was waiting on a native subagent

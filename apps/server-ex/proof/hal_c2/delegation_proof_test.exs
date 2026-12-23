@@ -16,7 +16,8 @@ defmodule HalC2.DelegationProofTest do
     code: [
       {:exports, HalC2.Orchestration.Delegation},
       {:calls, HalC2.Orchestration.Delegation, :hook},
-      {:exports, HalC2.Orchestration.Recovery}
+      {:exports, HalC2.Orchestration.Recovery},
+      {:exports, HalC2.Orchestration.ContinuationRetry}
     ],
     covers: %{
       "HalC2.Orchestration.Delegation.delegate/3" =>
@@ -55,6 +56,12 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Recovery.shut_down/0" => "shut-down",
       "HalC2.Orchestration.Recovery.continue/0" =>
         ~w(continue skip-continue finish-stop reconcile-after boot-tell),
+      # A continuation that failed before its agent took it, sent again or given up.
+      "HalC2.Orchestration.Recovery.retry/2" => ~w(retry retry-off),
+      "HalC2.Orchestration.ContinuationRetry.sweep/2" => ~w(retry retry-off),
+      "HalC2.Orchestration.ContinuationRetry.wait/6" => ~w(taken unstarted),
+      "HalC2.Orchestration.ContinuationRetry.withdrawn/2" => ~w(cancel stop-child retry-off),
+      "HalC2.Orchestration.ContinuationRetry.given_up/2" => ~w(stop-child retry-off),
       "HalC2.Orchestration.Delegation hook(:reporting)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:settling)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:expiring)" => "time-out",
@@ -134,6 +141,22 @@ defmodule HalC2.DelegationProofTest do
         "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
+      "HalC2.Orchestration.Recovery.goes_on?/3" =>
+        "reads whether a thread is still to be continued, as deliverable?/2; one not to be is skip-continue, or retry-off for one sent again",
+      "HalC2.Orchestration.Recovery.never_began?/1" =>
+        "reads whether a run failed before its provider's turn began, as unstarted leaves one; changes nothing",
+      "HalC2.Orchestration.ContinuationRetry.start_link/1" =>
+        "starts the process that sweeps; the model's retry may come at any time",
+      "HalC2.Orchestration.ContinuationRetry.waiting?/1" =>
+        "reads whether a continuation waits to be sent again, which the model's owes has; changes nothing",
+      "HalC2.Orchestration.ContinuationRetry.due?/2" =>
+        "reads whether the wait still stands as the retry commits; the model's retry decides and sends in one step",
+      "HalC2.Orchestration.ContinuationRetry.announced/2" =>
+        "words the failure the thread shows while it waits; no part of how the task ends",
+      "HalC2.Orchestration.ContinuationRetry.refused/1" =>
+        "marks a start refused for good, whose run then fails as one with no tries left does",
+      "HalC2.Orchestration.ContinuationRetry.refused/2" =>
+        "refused/1, for what a provider answered",
       "HalC2.Orchestration.Delegation hook(:hand_over_unlink)" =>
         "a test pause inside hand_over_pull_requests/2 (abstracted), between linking onto the caller and unlinking from the child; changes no task, run or delivery",
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
@@ -199,20 +222,21 @@ defmodule HalC2.DelegationProofTest do
         "Stop clears a finished task held open by stale native activity"
       ],
       "mc/orchestration/recovery-and-idle-sessions.feature" => [
-        "A delegated child is not continued after its parent was stopped"
+        "A delegated child is not continued after its parent was stopped",
+        "A continuation that fails before its agent took the prompt is tried again"
       ]
     }
 
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
   @besides ~w(crash shut-down child-fail parent-idle child-start report-fail launch-failed
-              time-out cancel stop-mark stop-child move)
+              time-out cancel stop-mark stop-child move unstarted retry-off)
 
   # The code's own rules, which a rule that stays enabled takes in the end. Not `request`:
   # Claude may never take the turn it owes, and then only its word that it is idle comes.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run turn-held
            claude-idle check sweep reconcile-boot recover-settle continue skip-continue
-           finish-stop reconcile-after boot-tell restart prompted move-off tell)
+           finish-stop reconcile-after boot-tell restart prompted move-off tell taken retry)
 
   # What Claude owes is only in its runtime, so nothing the task is settled by shows it.
   test "a run not held for the turn Claude owes a notice settles the task before it",
@@ -224,6 +248,12 @@ defmodule HalC2.DelegationProofTest do
   test "a run that takes the end of another turn for its own settles the task before its prompt",
        %{proof: proof} do
     assert_reachable(proof, "any-end-start(2)", "owing-settled")
+  end
+
+  # A child that waits to be sent its continuation again has no run working.
+  test "a settle that does not see the wait to continue again ends the task before its child has",
+       %{proof: proof} do
+    assert_reachable(proof, "unseen-start(2, grok)", "owing-settled")
   end
 
   test "a result a moving caller refused reaches it once the move is called off",
@@ -269,6 +299,12 @@ defmodule HalC2.DelegationProofTest do
       refute_reachable(proof, unquote(init), "cancelled-woken", [])
     end
 
+    test "a child is not sent its continuation again for a cancelled task, from #{init}", %{
+      proof: proof
+    } do
+      refute_reachable(proof, unquote(init), "cancelled-continued", [])
+    end
+
     test "a result marked delivered is never lost to a crash, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "lost-wake", [])
     end
@@ -310,6 +346,11 @@ defmodule HalC2.DelegationProofTest do
     test "a task whose child stopped ends, across restarts, while reports are retried, from #{init}",
          %{proof: proof} do
       assert_ltl(proof, unquote(init), "[] (stopped -> <> over)", fair: unquote(fair))
+    end
+
+    test "a task whose continuation is to be sent again ends, across restarts, from #{init}",
+         %{proof: proof} do
+      assert_ltl(proof, unquote(init), "[] (retrying -> <> over)", fair: unquote(fair))
     end
 
     # However often the MC stops before a boot is done. A child that ended before the stop
