@@ -434,13 +434,7 @@ defmodule HalC2Plugins.CodeReview do
         %{"type" => "turn.finished", "threadId" => thread_id, "status" => status} = event,
         _context
       ) do
-    failure = %{
-      "class" => event["errorClass"],
-      "message" => event["error"],
-      "resetAt" => event["resetAt"]
-    }
-
-    GenServer.cast(__MODULE__, {:turn_finished, thread_id, status, failure})
+    GenServer.cast(__MODULE__, {:turn_finished, thread_id, status, failure(event)})
   end
 
   # Another account signed in to a provider instance has a usage limit of its own.
@@ -720,20 +714,82 @@ defmodule HalC2Plugins.CodeReview do
 
   # A review's agent works on while the plugin, or with a program that outlives it the
   # MC, restarts: its review goes on, and its report or its turn's end settles it. One
-  # whose agent works no more (its run never got to it, the MC took it along, or its
-  # turn ended with no plugin to hear why) is queued again. Asked again at each look: a
-  # turn can end before the plugin hears turns, and a program that outlived the MC may
-  # turn out lost only later.
+  # whose turn ended, with no plugin to hear it or before the plugin heard, is settled
+  # by that end as the event would (`turn_ended/4`), which then finds it settled. One
+  # whose agent works no more for another reason (its run never got to it, or the MC took
+  # it along) is queued again. Asked again at each look: a turn can end before the plugin
+  # hears turns, and a program that outlived the MC may turn out lost only later. The
+  # caller starts what it queued (`pump/1`).
   defp resume(state) do
     Enum.reduce(state.resumed, %{state | resumed: []}, fn thread_id, state ->
       review = by_thread(state, thread_id)
 
-      cond do
-        review["status"] != "running" -> state
-        Host.thread_running?(@id, thread_id) -> update_in(state.resumed, &[thread_id | &1])
-        true -> cut_short(state, review)
+      case review["status"] == "running" && Host.thread_run(@id, thread_id) do
+        false ->
+          state
+
+        :running ->
+          update_in(state.resumed, &[thread_id | &1])
+
+        {:ended, ended} when not is_map_key(ended, "cutOffBy") ->
+          turn_ended(state, review, ended["status"], failure(ended))
+
+        _ ->
+          cut_short(state, review)
       end
     end)
+  end
+
+  # Why a turn ended, from its `turn.finished` event or `Host.thread_run/2`.
+  defp failure(ended) do
+    %{
+      "class" => ended["errorClass"],
+      "message" => ended["error"],
+      "resetAt" => ended["resetAt"],
+      "endedAt" => ended["endedAt"]
+    }
+  end
+
+  # Settles a running review whose agent's turn ended with no report. The caller starts
+  # what waits in the queue (`pump/1`).
+  defp turn_ended(state, review, status, failure) do
+    thread_id = review["threadId"]
+    limited = limited?(failure)
+    sandbox_ended = (not limited and review["sandboxed"]) && Host.sandbox_ended(@id, thread_id)
+    retries = review["turnRetries"] || 0
+    close_sandbox(review)
+    settle(thread_id)
+
+    cond do
+      # The reviews behind this one would only hit the same limit: this one
+      # waits in the queue and nothing starts until the limit resets.
+      limited ->
+        limited(state, review, failure)
+
+      # The provider's hiccup is not the pull request's: the review runs
+      # again, a few times (`@turn_retries`), then fails with this one's error.
+      !sandbox_ended and status == "failed" and transient?(failure) and retries < @turn_retries ->
+        state |> requeue(Map.put(review, "turnRetries", retries + 1)) |> failed_run()
+
+      true ->
+        error =
+          cond do
+            sandbox_ended ->
+              sandbox_ended
+
+            status == "completed" ->
+              "The agent finished without reporting its findings. If it could not reach the #{@tool} tool, check that the project lets agents use HAL-C2's tools."
+
+            true ->
+              ended_early(status, failure)
+          end
+
+        state
+        |> put(
+          Map.merge(review, %{"status" => "failed", "error" => error, "finishedAt" => now()})
+        )
+        |> failed_run()
+    end
   end
 
   # Counted with the retries of a dropped connection, so a review that brings the plugin
@@ -807,13 +863,15 @@ defmodule HalC2Plugins.CodeReview do
 
   # A run its agent's usage limit stopped waits in the queue. The limit pauses the
   # queue only when it is the agent and model reviews start with now: one the user
-  # has since moved off says nothing of the next run's.
+  # has since moved off says nothing of the next run's. Nor does one that has reset
+  # since it stopped the run, which a restart can find much later (`resume/1`). The
+  # caller starts what may start (`pump/1`).
   defp limited(state, review, failure) do
     state = requeue(state, review)
 
-    if review["selection"] in [nil, selection(state.settings)],
+    if review["selection"] in [nil, selection(state.settings)] and not reset_since?(failure),
       do: pause(state, failure),
-      else: pump(state)
+      else: state
   end
 
   # A run stopped for a reason that is not the pull request's waits in the queue
@@ -1869,52 +1927,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_cast({:turn_finished, thread_id, status, failure}, state) do
     case by_thread(state, thread_id) do
       %{"status" => "running"} = review ->
-        if limited?(failure) do
-          # The reviews behind this one would only hit the same limit: this one
-          # waits in the queue and nothing starts until the limit resets.
-          state = limited(state, review, failure)
-          close_sandbox(review)
-          settle(thread_id)
-          {:noreply, state |> changed()}
-        else
-          sandbox_ended = review["sandboxed"] && Host.sandbox_ended(@id, thread_id)
-          retries = review["turnRetries"] || 0
-
-          error =
-            cond do
-              sandbox_ended ->
-                sandbox_ended
-
-              status == "completed" ->
-                "The agent finished without reporting its findings. If it could not reach the #{@tool} tool, check that the project lets agents use HAL-C2's tools."
-
-              # The provider's hiccup is not the pull request's: the review runs
-              # again, a few times (`@turn_retries`), then fails with this one's error.
-              status == "failed" and transient?(failure) and retries < @turn_retries ->
-                nil
-
-              true ->
-                ended_early(status, failure)
-            end
-
-          close_sandbox(review)
-          settle(thread_id)
-
-          state =
-            if error,
-              do:
-                put(
-                  state,
-                  Map.merge(review, %{
-                    "status" => "failed",
-                    "error" => error,
-                    "finishedAt" => now()
-                  })
-                ),
-              else: requeue(state, Map.put(review, "turnRetries", retries + 1))
-
-          {:noreply, state |> failed_run() |> pump() |> changed()}
-        end
+        {:noreply, state |> turn_ended(review, status, failure) |> pump() |> changed()}
 
       _ ->
         {:noreply, state}
@@ -2017,9 +2030,7 @@ defmodule HalC2Plugins.CodeReview do
         # What a fetch refused says nothing of the provider's limits, whatever numbers
         # its pull request or commit has.
         if approval in [:approved, :unboxed] and limited?(%{"message" => message}) do
-          state = limited(state, review, %{"message" => message})
-
-          state |> changed()
+          state |> limited(review, %{"message" => message}) |> pump() |> changed()
         else
           review =
             Map.merge(review, %{"status" => "failed", "error" => message, "finishedAt" => now()})
@@ -3247,6 +3258,19 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   defp reset_at(_at), do: nil
+
+  # Whether the limit of a turn that ended at `endedAt` reset after that, and by now.
+  defp reset_since?(%{"resetAt" => reset, "endedAt" => ended})
+       when is_binary(reset) and is_binary(ended) do
+    with {:ok, reset_at, _} <- DateTime.from_iso8601(reset),
+         {:ok, ended_at, _} <- DateTime.from_iso8601(ended) do
+      DateTime.compare(reset_at, ended_at) == :gt and reset_at(reset) == nil
+    else
+      _ -> false
+    end
+  end
+
+  defp reset_since?(_failure), do: false
 
   defp minutes_from_now(minutes),
     do: DateTime.utc_now() |> DateTime.add(trunc((minutes || 5) * 60), :second)

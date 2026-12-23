@@ -1363,13 +1363,17 @@ defmodule HalC2.Plugins do
       nil
   end
 
-  defp failure_event(%{"class" => class} = failure) when is_binary(class) do
+  @doc """
+  What a `turn.finished` event says of the `failure` its turn ended with: `"error"`, and
+  the structured `"errorClass"` and `"resetAt"` where the provider gave them.
+  """
+  def failure_event(%{"class" => class} = failure) when is_binary(class) do
     %{"errorClass" => class, "error" => failure["message"], "resetAt" => failure["resetAt"]}
   end
 
-  defp failure_event(%{"message" => message}) when is_binary(message), do: %{"error" => message}
-  defp failure_event(message) when is_binary(message), do: %{"error" => message}
-  defp failure_event(_failure), do: %{}
+  def failure_event(%{"message" => message}) when is_binary(message), do: %{"error" => message}
+  def failure_event(message) when is_binary(message), do: %{"error" => message}
+  def failure_event(_failure), do: %{}
 
   @doc """
   Hands a Slack event (`HalC2.Slack.Bot`, `HalC2.Slack`) to every running extension
