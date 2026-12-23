@@ -972,6 +972,20 @@ defmodule HalC2.VcsTest do
     assert_receive {:hal_c2_vcs, ^path, %{"local" => %{"refName" => "two"}}}, 5_000
   end
 
+  # Git keeps the git directory of a worktree whose folder was deleted, until it prunes.
+  test "the watch of a worktree whose folder was deleted closes", %{repo: repo, tmp_dir: dir} do
+    path = Path.join(dir, "deleted")
+    git!(repo, ["worktree", "add", "-q", "-b", "one", path])
+    assert %{"local" => %{"refName" => "one"}} = HalC2.Vcs.Watch.subscribe(path, self())
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+
+    File.rm_rf!(path)
+    send(watch, :fetch)
+    HalC2.Test.VcsWatch.settle(watch)
+    assert %{closed: true, timer: nil, reading: nil} = :sys.get_state(watch)
+    assert_received {:hal_c2_vcs, ^path, %{"local" => %{"isRepo" => false}}}
+  end
+
   test "a new branch started from a remote ref has no upstream", %{repo: repo} do
     assert {:ok, %{"worktree" => %{"path" => path}}} =
              Vcs.create_worktree(%{

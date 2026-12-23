@@ -2,7 +2,8 @@ defmodule HalC2.VcsWatchRemovedPropTest do
   @moduledoc """
   A state machine over the watch of one linked worktree (`HalC2.Vcs.Watch`) that is
   removed and made again at the same path, however that interleaves with subscriptions,
-  refreshes, timer ticks and a status published late (upstream #34774). After each command:
+  refreshes, timer ticks and a status published late (upstream #34774). It is removed with
+  git, or its folder is deleted, which leaves its git directory. After each command:
 
   - a watch that has looked (a subscription, a refresh or a tick) since the worktree was
     removed is closed: it shows no repository, has no timer, and has no read under way;
@@ -82,7 +83,7 @@ defmodule HalC2.VcsWatchRemovedPropTest do
   def command(s) do
     frequency([
       if(s.there,
-        do: {3, {:call, __MODULE__, :remove, []}},
+        do: {3, {:call, __MODULE__, :remove, [oneof([:git, :folder])]}},
         else: {3, {:call, __MODULE__, :create, [oneof(@branches)]}}
       ),
       {6, {:call, __MODULE__, :look, [oneof([:subscribe, :refresh, :switched, :tick])]}},
@@ -123,10 +124,12 @@ defmodule HalC2.VcsWatchRemovedPropTest do
 
   # --- the calls ----------------------------------------------------------------------
 
-  def remove, do: git(Process.get(:repo), ["worktree", "remove", Process.get(:cwd)])
+  def remove(:git), do: git(Process.get(:repo), ["worktree", "remove", Process.get(:cwd)])
+  def remove(:folder), do: File.rm_rf!(Process.get(:cwd))
 
+  # Forced, as git still lists a worktree whose folder was deleted.
   def create(branch),
-    do: git(Process.get(:repo), ["worktree", "add", "-q", Process.get(:cwd), branch])
+    do: git(Process.get(:repo), ["worktree", "add", "-q", "-f", Process.get(:cwd), branch])
 
   def look(how) do
     cwd = Process.get(:cwd)

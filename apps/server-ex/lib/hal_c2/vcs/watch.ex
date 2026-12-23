@@ -42,8 +42,9 @@ defmodule HalC2.Vcs.Watch do
   (`Vcs.pull/1`, hal-c2#3394): one past it is stopped and logged as failed, and the read
   goes on with the counts from before it.
 
-  A checkout whose git directory is gone (its worktree was removed) closes the watch: it
-  shows no repository, its timer stops and no git runs for it any more (upstream #34774).
+  A checkout whose folder or git directory is gone (its worktree was removed) closes the
+  watch: it shows no repository, its timer stops and no git runs for it any more
+  (upstream #34774).
   The process stays for the subscribers it has, who would otherwise hear nothing of a
   worktree made at the same path again: the next subscription or refresh that finds a
   repository there starts afresh, with a first read and a timer.
@@ -401,8 +402,8 @@ defmodule HalC2.Vcs.Watch do
     update(%{state | git_dir: git_dir || state.git_dir, pr_branch: branch}, local, remote)
   end
 
-  # Closes the watch once the checkout's git directory is gone, and opens a closed one
-  # again when a repository is back at its path.
+  # Closes the watch once the checkout is gone, and opens a closed one again when a
+  # repository is back at its path.
   defp check_open(%{closed: false} = state),
     do: if(gone?(state), do: state |> close() |> check_open(), else: state)
 
@@ -448,9 +449,12 @@ defmodule HalC2.Vcs.Watch do
     )
   end
 
+  # A worktree whose folder was deleted keeps its git directory until git prunes, and a
+  # folder made anew at a removed worktree's path is no checkout, so both have to be there.
   # A checkout in no repository, or whose git never said, has only its folder to go by.
   # Raw, so a folder that does not answer holds up this watch alone, not the file server.
-  defp gone?(state), do: not File.dir?(state.git_dir || state.cwd, [:raw])
+  defp gone?(state),
+    do: not Enum.all?([state.cwd, state.git_dir || state.cwd], &File.dir?(&1, [:raw]))
 
   # Nil for a folder in no repository, or a git that does not answer in time.
   defp git_dir(cwd) do
