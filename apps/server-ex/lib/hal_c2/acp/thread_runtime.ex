@@ -53,6 +53,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   @replayed ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update
                 plan turn_completed)
 
+  # The updates that show the agent works on the prompt.
+  @output ~w(agent_message_chunk agent_thought_chunk tool_call)
+
   # OpenCode 2's report of a child session (`opencode_child/2`).
   @opencode_child ["opencode/session/child_update", "_opencode/session/child_update"]
 
@@ -509,7 +512,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         else: %{"sessionId" => state.session_id}
 
     Connection.notify(state.conn, "session/cancel", params)
-    state = %{cancel_requests(state) | interrupted: true}
+    state = record_early(%{cancel_requests(state) | interrupted: true})
 
     # Every agent gets a bounded wait to answer its prompt after the cancel;
     # one that never answers must not hold the thread until its process exits
@@ -755,6 +758,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       state.kimi ->
         {:noreply, update(Kimi.update(update), state)}
+
+      update["sessionUpdate"] in @output ->
+        {:noreply, update(update, record_early(state))}
 
       true ->
         {:noreply, update(update, state)}
@@ -1974,15 +1980,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # OpenCode's documented project-config switch is set after the project's variables,
-  # so an untrusted checkout cannot turn its own configuration back on.
   defp project_config_off(instance, trusted, env) do
-    if HalC2.Acp.driver(instance) == "opencode" and not trusted do
-      Enum.reject(env, &(elem(&1, 0) == "OPENCODE_DISABLE_PROJECT_CONFIG")) ++
-        [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
-    else
-      env
-    end
+    if HalC2.Acp.driver(instance) == "opencode" and not trusted,
+      do: OpenCode.without_project_config(env),
+      else: env
   end
 
   # Grok, Antigravity and registry agents have no switch HAL-C2 can set to make them
@@ -2389,12 +2390,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     # What a local OpenCode session as it opened offers is its settled list:
     # an instance first read while its server was still starting is completed
-    # by it, without a provider refresh. An external server's own read names
-    # its providers (the billing names), and other drivers' catalogs are
-    # their reads' business; neither is rewritten from a session open.
-    if is_list(result["configOptions"]) and HalC2.Acp.driver(state.agent) == "opencode" and
-         HalC2.Acp.setting(state.agent, "serverUrl") == nil,
-       do: HalC2.Acp.put_models(state.agent, result["configOptions"])
+    # by it, without a provider refresh. Other drivers' catalogs are their
+    # reads' business, not rewritten from a session open.
+    if opencode?(state), do: offer_models(state, result["configOptions"])
 
     named? =
       Enum.any?(result["configOptions"] || [], &(&1["id"] == "model")) or is_map(result["models"])
@@ -2418,6 +2416,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     if grok?(state),
       do: Map.put(state, :opened_reasoning, session_reasoning(result)),
       else: state
+  end
+
+  # The models, and the current one's reasoning variants, as the session's options name
+  # them. An external OpenCode server's own read names its providers (the billing names),
+  # so no session rewrites that list.
+  defp offer_models(state, options) do
+    if is_list(options) and
+         not (opencode?(state) and HalC2.Acp.setting(state.agent, "serverUrl") != nil),
+       do: HalC2.Acp.put_models(state.agent, options)
+
+    state
   end
 
   # OpenCode's variants belong to a model: the one it reports when the session first
@@ -2541,11 +2550,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
 
     # An agent taken off the thread goes back to the one the session opened on (build,
-    # when it opened in plan), and a variant to the turn's model's own while it still
-    # offers it, as OpenCode keeps what was set last.
+    # when it opened in plan), as OpenCode keeps what was set last. So does a variant, to
+    # the turn's model's own; one saved from another model that this one does not offer
+    # counts as none picked.
     opened = Map.get(state, :opened_config, %{})
-    default = Map.get(state, :variants, %{})[state.model]
-    default = if default in (Map.get(state, :choices, %{})["effort"] || []), do: default
+    offered = Map.get(state, :choices, %{})["effort"] || []
+
+    variant =
+      Enum.find(
+        [value.("variant"), Map.get(state, :variants, %{})[state.model]],
+        &(&1 in offered)
+      )
 
     agent =
       value.("agent") ||
@@ -2558,7 +2573,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     state
     |> set_config("mode", agent)
-    |> set_config("effort", value.("variant") || default)
+    |> set_config("effort", variant)
   end
 
   # Any other agent with a mode of its own for planning (a mode option offering `plan`
@@ -2797,7 +2812,13 @@ defmodule HalC2.Acp.ThreadRuntime do
            "value" => model
          }) do
       {:ok, result} ->
-        {:ok, landed(remember_config(on_model(state, model), result || %{}))}
+        result = result || %{}
+
+        {:ok,
+         on_model(state, model)
+         |> remember_config(result)
+         |> landed()
+         |> offer_models(result["configOptions"])}
 
       {:error, reason} ->
         {:error,
@@ -3073,29 +3094,43 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # The OpenCode message that began the turn names it, so a rewind or a fork can cut
-  # the session there.
-  defp record_turn(%{server: server, leaf: {:ok, leaf}, turn: turn} = state)
-       when server != nil and turn != nil do
-    with message when is_binary(message) <-
-           OpenCode.turn_message(server, state.session_id, leaf) do
-      ids = turn.ids
+  # the session there. `leaf` is then spent, or kept as tried for the turn's end.
+  defp record_turn(state, opts \\ %{})
 
-      commit(state, fn stream ->
-        [
-          Orchestration.upsert(
-            stream,
-            "provider-turn",
-            ids.provider_turn,
-            &Map.put(&1, "nativeTurnRef", Entities.provider_ref(message, ids.driver))
-          )
-        ]
-      end)
+  defp record_turn(%{server: server, leaf: {asked, leaf}, turn: turn} = state, opts)
+       when server != nil and turn != nil and asked in [:ok, :tried] do
+    case OpenCode.turn_message(server, state.session_id, leaf, opts) do
+      message when is_binary(message) ->
+        ids = turn.ids
+
+        commit(state, fn stream ->
+          [
+            Orchestration.upsert(
+              stream,
+              "provider-turn",
+              ids.provider_turn,
+              &Map.put(&1, "nativeTurnRef", Entities.provider_ref(message, ids.driver))
+            )
+          ]
+        end)
+
+        %{state | leaf: :unknown}
+
+      nil ->
+        %{state | leaf: {:tried, leaf}}
     end
-
-    state
   end
 
-  defp record_turn(state), do: state
+  defp record_turn(state, _opts), do: state
+
+  # A turn whose answer never comes (one the user has to force stop, or one a crash
+  # ends) is never asked for at its end, so it is recorded as soon as OpenCode works on
+  # it: at its first output, or at its stop. A session read that hangs must not hold the
+  # runtime then; the turn's end asks again.
+  defp record_early(%{leaf: {:ok, _}} = state),
+    do: record_turn(state, %{recent: 10, timeout: 2_000})
+
+  defp record_early(state), do: state
 
   # --- updates -------------------------------------------------------------------
 
@@ -3204,8 +3239,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Models the agent adds or drops mid-session reach the picker without a provider refresh.
   defp update(%{"sessionUpdate" => "config_option_update", "configOptions" => options}, state)
        when is_list(options) do
-    HalC2.Acp.put_models(state.agent, options)
-    remember_model(state, %{"configOptions" => options})
+    state |> offer_models(options) |> remember_model(%{"configOptions" => options})
   end
 
   # OpenCode 2 reports a compaction, asked for (`/compact`) or its own, in the

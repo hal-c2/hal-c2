@@ -457,7 +457,10 @@ impl PreviewAutomationHost {
     }
 
     /// What the agent is doing in each tab, by tab id: {label, operation,
-    /// pointer: {x, y}?, actingSince, userInControl}.
+    /// pointer: {x, y}?, clicks?, clicked: {x, y}?, actingSince,
+    /// userInControl}. `clicks` grows by one as each click lands, at
+    /// `clicked`; both go when the entry fades. `pointer` goes with its
+    /// page, so a link's click lands with none.
     pub fn activity(&self) -> Json {
         Json::Object(self.0.borrow().activity.clone())
     }
@@ -2045,10 +2048,7 @@ impl PreviewAutomationHost {
             args.clone(),
             move |engine, request, target| {
                 host.set_pointer(engine, request, &target);
-                let point = (
-                    target["x"].as_f64().unwrap_or(0.0),
-                    target["y"].as_f64().unwrap_or(0.0),
-                );
+                let point = point_of(&target);
                 let by_script: Then = {
                     let (host, request) = (host.clone(), request.clone());
                     Box::new(move |engine| {
@@ -2058,7 +2058,11 @@ impl PreviewAutomationHost {
                             &request,
                             "clickScript",
                             args,
-                            move |engine, request, _| {
+                            move |engine, request, at| {
+                                // The page may have moved since it was
+                                // aimed at.
+                                done.set_pointer(engine, request, &at);
+                                done.count_click(engine, request, point_of(&at));
                                 let status = done.tab_status(engine, request);
                                 done.succeed(engine, request, status);
                             },
@@ -2092,6 +2096,7 @@ impl PreviewAutomationHost {
                         wait_ms,
                         seen(engine, page, "clicked", loads),
                         Box::new(move |engine| {
+                            done.0.count_click(engine, &done.1, point);
                             let status = done.0.tab_status(engine, &done.1);
                             done.0.succeed(engine, &done.1, status);
                         }),
@@ -2610,13 +2615,24 @@ impl PreviewAutomationHost {
     /// The pointer at the `{x, y}` in `at`, where the request acted.
     fn set_pointer(&self, engine: &Engine, request: &RequestRef, at: &Json) {
         let tab = request.borrow().tab_id.clone();
+        let (x, y) = point_of(at);
         {
             let mut state = self.0.borrow_mut();
             let entry = state.activity.entry(tab).or_insert_with(|| json!({}));
-            entry["pointer"] = json!({
-                "x": at["x"].as_f64().unwrap_or(0.0),
-                "y": at["y"].as_f64().unwrap_or(0.0),
-            });
+            entry["pointer"] = json!({"x": x, "y": y});
+        }
+        self.activity_changed(engine);
+    }
+
+    /// Says in its tab's entry that the request's click landed at `(x, y)`.
+    fn count_click(&self, engine: &Engine, request: &RequestRef, (x, y): (f64, f64)) {
+        let tab = request.borrow().tab_id.clone();
+        {
+            let mut state = self.0.borrow_mut();
+            let entry = state.activity.entry(tab).or_insert_with(|| json!({}));
+            let clicks = entry["clicks"].as_u64().unwrap_or(0) + 1;
+            entry["clicks"] = json!(clicks);
+            entry["clicked"] = json!({"x": x, "y": y});
         }
         self.activity_changed(engine);
     }
@@ -2755,6 +2771,12 @@ fn seen(engine: &Engine, page: Page, op: &'static str, loads: u64) -> Check {
 
 fn ms(ms: i64) -> Duration {
     Duration::from_millis(ms.max(0) as u64)
+}
+
+/// The page's point `{x, y}` says.
+fn point_of(at: &Json) -> (f64, f64) {
+    let on = |axis: &str| at[axis].as_f64().unwrap_or(0.0);
+    (on("x"), on("y"))
 }
 
 fn text(value: &Json) -> String {

@@ -92,6 +92,7 @@ Item {
                 objectName: "savedEnvironmentsPair"
                 primary: true
                 enabled: !group.pairing && link.text.trim().length > 0
+                disabledReason: group.pairing ? qsTr("Wait for the machine to answer") : qsTr("Paste a pairing link first")
                 text: group.pairing ? qsTr("Pairing…") : qsTr("Pair")
                 onClicked: group.pair()
             }

@@ -159,6 +159,7 @@ SettingsPage {
                               : qsTr("Unknown version")
                         color: page.muted
                         font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
                     }
 
                     Label {
@@ -283,6 +284,7 @@ SettingsPage {
                                     text: provider.modelData.name
                                     color: page.foreground
                                     font.pixelSize: Theme.type.body.size
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Label {
@@ -292,6 +294,7 @@ SettingsPage {
                                           .filter(part => part.length > 0).join(" · ")
                                     color: page.muted
                                     font.pixelSize: Theme.type.meta.size
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Label {

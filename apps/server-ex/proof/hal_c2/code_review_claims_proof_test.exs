@@ -64,8 +64,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
       # The same failure, taking back an approval the checkout found stale (which the
-      # claims do not model).
-      "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
+      # claims do not model), or a sandbox lost before its agent started, whose review is
+      # queued again.
+      "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" =>
+        ~w(start-failed sandbox-lost),
       # A run that ended, or ran past its time to start, before it began (`begun/3`):
       # before its claim, at any step to it, the lock too, it fails as a failed checkout
       # does; after it, its claim standing. A live run without a sandbox begins with its
@@ -151,7 +153,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.cluster_machines/1" => ~w(members membersOf admit over),
       "HalC2.Plugins.Host.sandboxes_ready?/2" => ~w(nosb unboxed handoff checkout takes),
       "HalC2.Plugins.Host.peer_call/5" => ~w(offer answers),
-      "HalC2.Plugins.Host.open_sandbox/3" => "sandbox-failed"
+      "HalC2.Plugins.Host.open_sandbox/3" => ~w(sandbox-failed sandbox-lost)
     },
     abstracts: %{
       "HalC2Plugins.CodeReview.prompt/3" => @agent,
@@ -326,7 +328,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A review handed over too late to be waited for is stopped",
         "A review handed over is still reviewed when code review restarts before its run begins",
         "A review handed to a machine still running another commit stays shown there",
-        "A review that failed for want of a sandbox moves to a machine that can run it once they meet"
+        "A review that failed for want of a sandbox moves to a machine that can run it once they meet",
+        "A review whose sandbox OpenShell loses before its agent starts runs in a new one, a few times"
       ]
     }
 
@@ -427,6 +430,20 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   test "the review gets done when a plugin restarts while both machines start it",
        %{proof: proof} do
     assert_ltl(proof, "both(1,1)", "<> [] reviewed", fair: ["restart" | @fair])
+  end
+
+  # A sandbox lost before its agent started gives the claim back while the run starts
+  # again, as another machine looks or starts the review too (#3924).
+  for init <- ["losing(1, two(1,0,0,0,0,0,0))", "losing(2, both(0,0))"] do
+    test "no machine claims or starts a commit a connected machine has as a lost sandbox's review runs again, from #{init}",
+         %{proof: proof} do
+      refute_reachable(proof, unquote(init), "unsafe", [])
+    end
+  end
+
+  test "the review gets done when its sandboxes are lost before its agent starts",
+       %{proof: proof} do
+    assert_ltl(proof, "losing(2, both(0,0))", "<> [] reviewed", fair: @fair)
   end
 
   test "the review moves to another machine when its machine leaves before starting it",

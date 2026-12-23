@@ -5,11 +5,14 @@ defmodule HalC2.SourceControl.Probe do
   is signed out, and one signed in are four different answers: a failed or slow check is
   never read as signed out (upstream #23410, #34777).
 
-  Each command is stopped, with what it started, after
-  `config :hal_c2, :source_control_probe_timeout` (10 seconds).
+  Each command is stopped, with what it started, after `timeout/1`.
   """
 
-  @timeout 10_000
+  alias HalC2.SourceControl.Cli
+
+  @timeout 5_000
+  # `az` starts slowly.
+  @timeouts %{"az" => 20_000}
   @max_bytes 1024 * 1024
   @shown 240
 
@@ -29,8 +32,11 @@ defmodule HalC2.SourceControl.Probe do
     "certificate"
   ]
 
-  # What `gh`, `glab` and `az` print when there is no usable login.
+  # What `gh`, `glab` and `az` print when there is no usable login, or (`invalid_grant`)
+  # one that can no longer be renewed.
   @signed_out [
+    "authentication failed",
+    "invalid_grant",
     "not logged in",
     "auth login",
     "az login",
@@ -59,7 +65,23 @@ defmodule HalC2.SourceControl.Probe do
   def run(exe, args, opts \\ []) do
     case path(exe) do
       nil -> :absent
-      path -> ask(path, args, opts)
+      path -> ask(path, args, timeout(exe), opts)
+    end
+  end
+
+  @doc """
+  How long one command of `exe` may take (ms): 5 seconds, or 20 for `az`.
+  `config :hal_c2, :source_control_probe_timeout` replaces it, for every tool (a number)
+  or by tool (`%{"gh" => 2_000}`).
+  """
+  @spec timeout(String.t()) :: pos_integer
+  def timeout(exe) do
+    default = Map.get(@timeouts, exe, @timeout)
+
+    case Application.get_env(:hal_c2, :source_control_probe_timeout) do
+      nil -> default
+      %{} = by_tool -> Map.get(by_tool, exe, default)
+      ms -> ms
     end
   end
 
@@ -69,8 +91,7 @@ defmodule HalC2.SourceControl.Probe do
   defp path(exe),
     do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
-  defp ask(path, args, opts) do
-    timeout = Application.get_env(:hal_c2, :source_control_probe_timeout, @timeout)
+  defp ask(path, args, timeout, opts) do
     cd = if opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []
 
     failed =
@@ -123,7 +144,8 @@ defmodule HalC2.SourceControl.Probe do
 
   @doc """
   The last two lines of what a tool said (the first of `texts` given last that has any),
-  without terminal colors, control characters, credentials or the home directory, at most
+  but for those that print its token, without terminal colors, control characters,
+  credentials or the home directory, at most
   #{@shown} characters; nil when it said nothing.
   """
   @spec said([String.t()]) :: String.t() | nil
@@ -138,9 +160,10 @@ defmodule HalC2.SourceControl.Probe do
       |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "")
       |> String.split(~r/[\r\n]+/)
       |> Enum.map(&(&1 |> String.replace(~r/[\x00-\x1f\x7f]+/, " ") |> String.trim()))
-      |> Enum.reject(&(&1 == ""))
+      |> Enum.reject(&(&1 == "" or Cli.token_line?(&1)))
       |> Enum.take(-2)
       |> Enum.join(" ")
+      |> Cli.redact_tokens()
       |> HalC2.Acp.Stderr.redact()
       |> HalC2.Redact.text()
 

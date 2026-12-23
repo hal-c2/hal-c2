@@ -116,7 +116,7 @@ fn a_row_reads_its_run_and_pending_request() {
         ..thread
     };
     assert_eq!(status(&working), "working");
-    assert_eq!(status_label(&working).as_deref(), Some("Working"));
+    assert_eq!(state(&working, false, false, now()), "working");
     assert_eq!(working_label(&working, now()), "5m");
 }
 
@@ -284,8 +284,88 @@ fn completed_is_unread_only_after_a_visit_before_it() {
     assert!(!unread(&visited(Value::Null)));
     assert!(unread(&visited("garbage".into())));
     assert_eq!(
-        status_label(&visited("2026-09-23T07:00:00Z".into())).as_deref(),
-        Some("Completed")
+        state(&visited("2026-09-23T07:00:00Z".into()), false, false, now()),
+        "done"
+    );
+}
+
+#[test]
+fn a_rows_state_splits_the_start_of_a_run_and_ranks_the_rest() {
+    let thread = |extra: Value| thread_from_row("e", &with(row("t"), extra));
+    let of = |extra: Value| state(&thread(extra), false, false, now());
+    assert_eq!(of(json!({})), "");
+    for (run, expected) in [
+        ("preparing", "preparing"),
+        ("queued", "queued"),
+        ("starting", "starting"),
+        ("running", "working"),
+        ("idle", ""),
+        ("failed", "failed"),
+    ] {
+        assert_eq!(
+            of(json!({"latestRunId": "r", "status": run})),
+            expected,
+            "{run}"
+        );
+    }
+    // Work still open after the run is what makes a thread wait.
+    assert_eq!(
+        of(json!({"latestRunId": "r", "status": "completed", "pendingBackgroundTasks": ["bg"]})),
+        "waiting"
+    );
+
+    // What the user has not seen yet.
+    let unseen = |status: &str| {
+        json!({
+            "latestRunId": "r", "status": status,
+            "latestRunCompletedAt": "2026-09-23T08:00:00Z",
+            "lastVisitedAt": "2026-09-23T07:00:00Z",
+        })
+    };
+    assert_eq!(of(unseen("completed")), "done");
+    assert_eq!(of(unseen("interrupted")), "stopped");
+    assert_eq!(of(unseen("cancelled")), "stopped");
+    assert_eq!(of(unseen("failed")), "failed");
+    let mut seen = unseen("interrupted");
+    seen["lastVisitedAt"] = AT.into();
+    assert_eq!(of(seen), "");
+
+    // A plan outranks the finish it came with, until the thread is parked.
+    let mut plan = unseen("completed");
+    plan["interactionMode"] = "plan".into();
+    plan["hasActionableProposedPlan"] = true.into();
+    let plan = thread(plan);
+    assert_eq!(state(&plan, false, false, now()), "plan");
+    assert_eq!(state(&plan, false, true, now()), "done");
+
+    // Nothing else can be acted on while the thread moves or its MC is away.
+    let moving = Thread {
+        moving_to: Some("Server".into()),
+        ..plan
+    };
+    assert_eq!(state(&moving, false, false, now()), "moving");
+    assert_eq!(state(&moving, true, false, now()), "offline");
+}
+
+#[test]
+fn a_woken_row_says_so_until_something_more_urgent_does() {
+    let woken = json!({
+        "snoozedUntil": "2026-09-23T08:30:00Z",
+        "snoozedAt": "2026-09-23T06:00:00Z",
+        "lastVisitedAt": "2026-09-23T07:00:00Z",
+    });
+    let of = |extra: Value| {
+        let row = with(with(row("t"), woken.clone()), extra);
+        state(&thread_from_row("e", &row), false, false, now())
+    };
+    assert_eq!(of(json!({})), "woke");
+    assert_eq!(
+        of(json!({"latestRunId": "r", "status": "failed"})),
+        "failed"
+    );
+    assert_eq!(
+        of(json!({"pendingRuntimeRequest": {"kind": "approval"}})),
+        "approval"
     );
 }
 

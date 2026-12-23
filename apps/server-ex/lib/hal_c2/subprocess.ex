@@ -55,7 +55,7 @@ defmodule HalC2.Subprocess do
   require Logger
 
   @enforce_keys [:proc, :reader]
-  defstruct [:proc, :reader, :durable, :errors, :scope, :group]
+  defstruct [:proc, :reader, :durable, :errors, :scope, :group, unscoped_agent: false]
 
   @type t :: %__MODULE__{
           proc: Proc.t() | Sandboxed.t(),
@@ -63,7 +63,8 @@ defmodule HalC2.Subprocess do
           durable: map | nil,
           errors: pid | nil,
           scope: String.t() | nil,
-          group: group | nil
+          group: group | nil,
+          unscoped_agent: boolean
         }
 
   @typedoc "The process group a port program leads, from `program_group/2`."
@@ -392,7 +393,8 @@ defmodule HalC2.Subprocess do
          reader: reader,
          errors: errors,
          scope: scope,
-         group: program_group(port_pid(proc), mark)
+         group: program_group(port_pid(proc), mark),
+         unscoped_agent: scope? and scope == nil
        }}
     end
   end
@@ -658,8 +660,14 @@ defmodule HalC2.Subprocess do
   defp end_left(%__MODULE__{scope: scope}) when is_binary(scope),
     do: Scopes.stop(scope, :no_block)
 
-  defp end_left(%__MODULE__{group: %{id: id} = group}) do
-    if group_alive?(id), do: Task.start(fn -> end_group(group) end)
+  defp end_left(%__MODULE__{group: %{id: id} = group} = sub) do
+    if group_alive?(id) or Map.get(sub, :unscoped_agent),
+      do:
+        Task.start(fn ->
+          end_group(group)
+          end_moved(sub)
+        end)
+
     :ok
   end
 
@@ -759,10 +767,16 @@ defmodule HalC2.Subprocess do
       end
 
     Scopes.stop(scope)
-    if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
+    if status == :none, do: stop_group(sub, 2_000), else: status
   end
 
-  def stop(%__MODULE__{proc: proc} = sub, timeout) do
+  def stop(%__MODULE__{} = sub, timeout) do
+    stop_group(sub, timeout)
+  after
+    end_moved(sub)
+  end
+
+  defp stop_group(%__MODULE__{proc: proc} = sub, timeout) do
     if port_pid(proc) do
       group = confirm_group(sub.group)
 
@@ -836,6 +850,17 @@ defmodule HalC2.Subprocess do
       group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms)
     end
   end
+
+  # What an agent program without a scope started that then left its group, a background
+  # job with job control on say: only the mark still names it (upstream #34505). A scoped
+  # agent's scope held it, and a program that is no agent (`scope: false`) may leave some
+  # on purpose. The key is read with a default: a live upgrade keeps handles without it.
+  defp end_moved(%__MODULE__{group: %{mark: mark, leader: started}} = sub) do
+    if Map.get(sub, :unscoped_agent), do: Orphans.sweep_group(nil, :any, mark, started)
+    :ok
+  end
+
+  defp end_moved(_sub), do: :ok
 
   @doc false
   # The process group port program `os_pid` leads, taken as it starts: every port program

@@ -23,7 +23,11 @@ defmodule HalC2.Acp.OpenCode do
   # went (`learn/2`, `refused?/1`).
   @asked {__MODULE__, :asked}
 
-  @type server :: %{url: String.t(), password: String.t()}
+  @type server :: %{
+          required(:url) => String.t(),
+          required(:password) => String.t(),
+          optional(:timeout) => pos_integer
+        }
 
   @doc """
   `command` and `env` with a server of their own, and how to reach it; as they are, and
@@ -115,15 +119,28 @@ defmodule HalC2.Acp.OpenCode do
   @doc """
   The first user message after `leaf` (the newest message before the turn began, nil
   when the session was empty): the turn's own message, whatever was steered in after it.
+  It is looked for in the newest 100 messages, then in the whole session; given `:recent`,
+  only in that many of the newest. With no `leaf`, as many messages as were asked for may
+  start after the turn's own, at one steered in, so they do not say. A read gets
+  `:timeout` ms.
   """
-  @spec turn_message(server, String.t(), String.t() | nil) :: String.t() | nil
-  def turn_message(server, session, leaf) do
-    recent = with {:ok, list} <- messages(server, session, 100), do: after_leaf(list, leaf)
+  @spec turn_message(server, String.t(), String.t() | nil, map) :: String.t() | nil
+  def turn_message(server, session, leaf, opts \\ %{}) do
+    server = Map.merge(server, Map.take(opts, [:timeout]))
+    limit = opts[:recent] || 100
+
+    recent =
+      with {:ok, list} <- messages(server, session, limit) do
+        if leaf == nil and length(list) >= limit, do: :missing, else: after_leaf(list, leaf)
+      end
 
     found =
       case recent do
-        :missing -> with {:ok, list} <- messages(server, session), do: after_leaf(list, leaf)
-        other -> other
+        :missing when not is_map_key(opts, :recent) ->
+          with {:ok, list} <- messages(server, session), do: after_leaf(list, leaf)
+
+        other ->
+          other
       end
 
     case found do
@@ -170,6 +187,32 @@ defmodule HalC2.Acp.OpenCode do
     end
   end
 
+  @doc """
+  Deletes `session`: over ACP only OpenCode 2 can. It fails for an agent without a
+  server (`serve/2`).
+  """
+  @spec delete(server | nil, String.t()) :: :ok | {:error, String.t()}
+  def delete(nil, _session),
+    do: {:error, "OpenCode could not delete the session: it has no server."}
+
+  def delete(server, session) do
+    case request(server, :delete, "/session/#{session}", nil) do
+      {:ok, 200, _} -> :ok
+      other -> {:error, failure("delete the session", other)}
+    end
+  end
+
+  @doc """
+  `env` with OpenCode's own switch that leaves out the project's configuration, for an
+  untrusted checkout. It comes after the project's variables, so the checkout cannot turn
+  its configuration back on.
+  """
+  @spec without_project_config([{String.t(), String.t()}]) :: [{String.t(), String.t()}]
+  def without_project_config(env) do
+    Enum.reject(env, &(elem(&1, 0) == "OPENCODE_DISABLE_PROJECT_CONFIG")) ++
+      [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
+  end
+
   defp kept(source, nil), do: {:ok, source}
 
   defp kept(source, before) do
@@ -209,14 +252,15 @@ defmodule HalC2.Acp.OpenCode do
       {~c"authorization", ~c"Basic " ++ to_charlist(Base.encode64("opencode:#{server.password}"))}
 
     url = to_charlist(server.url <> path)
+    timeout = Map.get(server, :timeout, @timeout)
 
     request =
       case method do
-        :get -> {url, [auth]}
+        method when method in [:get, :delete] -> {url, [auth]}
         _ -> {url, [auth], ~c"application/json", JSON.encode!(body || %{})}
       end
 
-    case :httpc.request(method, request, [timeout: @timeout, connect_timeout: 5_000],
+    case :httpc.request(method, request, [timeout: timeout, connect_timeout: min(timeout, 5_000)],
            body_format: :binary
          ) do
       {:ok, {{_, status, _}, _, body}} ->

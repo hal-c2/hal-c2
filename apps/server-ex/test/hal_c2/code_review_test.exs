@@ -6232,6 +6232,73 @@ defmodule HalC2.CodeReviewTest do
       assert %{"status" => "running", "threadId" => ^new} = review()
     end
 
+    # #3924: a gateway stalled on its database dropped the checkout's upload, and the
+    # sandbox with it, before any agent had started.
+    test "runs again in a new sandbox when its own was lost, which is deleted", %{gateway: g} do
+      FakeOpenShell.answer_pieces(g, List.duplicate({14, "relay channel dropped"}, 3))
+      start_untrusted()
+
+      assert_receive {:openshell_request, "CreateSandbox", %{name: lost}}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteSandbox", %{name: ^lost}}, Wait.ms()
+      assert_receive {:openshell_request, "CreateSandbox", %{name: name}}, Wait.ms()
+      assert name != lost
+      await_review(&(&1["verdict"] == "approve"))
+      assert_receive {:openshell_request, "DeleteProvider", %{name: ^name}}, Wait.ms()
+      settle()
+      assert FakeOpenShell.sandboxes(g) == %{}
+      refute_received {:openshell_request, "CreateSandbox", _}
+    end
+
+    test "is run again three times when its sandboxes are lost, then fails with the last error",
+         %{gateway: g} do
+      FakeOpenShell.answer_pieces(
+        g,
+        List.duplicate({9, "sandbox is not ready"}, 3) ++ [{5, "sandbox not found"}]
+      )
+
+      start_untrusted()
+      # Three failed runs in a row pause the queue; asking to resume runs it.
+      for _ <- 1..3, do: assert_receive({:openshell_request, "CreateSandbox", _}, Wait.ms())
+      await_review(&(&1["status"] == "queued" and &1["turnRetries"] == 3))
+      assert GenServer.call(@server, :snapshot)["problem"] =~ "repeated failures"
+      {:ok, _} = call("resume", %{})
+
+      await_review(&(&1["status"] == "failed"))
+      assert review()["error"] == "OpenShell refused the review sandbox: sandbox not found"
+      assert_received {:openshell_request, "CreateSandbox", _}
+      refute_received {:openshell_request, "CreateSandbox", _}
+      settle()
+      assert FakeOpenShell.sandboxes(g) == %{}
+      assert FakeOpenShell.providers(g) == %{}
+    end
+
+    test "fails at once when OpenShell refuses its upload for good", %{gateway: g} do
+      FakeOpenShell.answer_pieces(g, [{7, "exec is not allowed"}])
+      start_untrusted()
+      await_review(&(&1["status"] == "failed"))
+      assert review()["error"] =~ "exec is not allowed"
+      assert_received {:openshell_request, "CreateSandbox", _}
+      refute_received {:openshell_request, "CreateSandbox", _}
+      settle()
+      assert FakeOpenShell.sandboxes(g) == %{}
+    end
+
+    # The word that its sandbox was lost may cross the user's stop.
+    @tag sandbox: [hold: :checkout]
+    test "is not started again when its sandbox is lost as the user stops it" do
+      start_untrusted()
+      assert_receive {:sandbox_held, _}, Wait.ms()
+      %{"threadId" => thread_id} = review()
+      {:ok, _} = call("stop", %{"key" => @key})
+      lost = {:start_failed, @key, thread_id, "sandbox is not ready", {:lost, :approved}}
+      GenServer.cast(@server, lost)
+      settle()
+
+      assert %{"stopped" => true, "threadId" => ^thread_id, "status" => "failed"} = review()
+      assert_received {:openshell_request, "CreateSandbox", _}
+      refute_received {:openshell_request, "CreateSandbox", _}
+    end
+
     # The sandbox runs the review image's Claude, not the one installed here.
     test "runs Claude in a sandbox on a model the Claude installed here is too old for",
          %{tmp_dir: dir} do

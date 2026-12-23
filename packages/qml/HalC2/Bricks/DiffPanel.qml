@@ -526,7 +526,8 @@ Rectangle {
                     anchors.centerIn: parent
                     width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
                     visible: root.status !== "ready" && root.status !== "idle"
-                    iconName: root.status === "error" ? "circle-alert" : root.status === "loading" ? "circle-dashed" : "file-diff"
+                    status: root.status === "loading" || root.status === "error" ? root.status : "empty"
+                    iconName: "file-diff"
                     // A turn with nothing to show names the turn, and offers the
                     // whole thread's changes.
                     readonly property int selection: root.source?.selection ?? 0
@@ -1246,7 +1247,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 3 * Theme.control.md
                     radius: Theme.radiusMd
-                    color: Theme.palette.color("input", "#141416")
+                    color: Theme.palette.color("inputSurface", "#141416")
                     border.color: commentNote.activeFocus ? Theme.palette.color("focus", "#3b82f6") : root.borderColor
 
                     ScrollView {
