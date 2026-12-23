@@ -429,6 +429,63 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     complete(context, "Done")
   end
 
+  step ~r/^"Codex" is turned (?<switch>off|on again) for the project of "(?<caller>[^"]+)"$/,
+       %{args: [switch, caller]} = context do
+    Mc.ensure(HalC2.Orchestration.OwedResults)
+    project = World.thread(context, caller)["projectId"]
+
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{
+        project => %{"providerInstances" => %{"codex" => %{"enabled" => switch == "on again"}}}
+      }
+    })
+  end
+
+  # The turn waits for the gate "answer", which ends it with no message, as a turn whose
+  # provider was turned off since takes none.
+  step "the agent in {string} delegated a task that takes a while",
+       %{args: [caller]} = context do
+    File.mkdir_p!(Path.join(context.mc.home, "gate"))
+    context = delegate(context, caller, %{"mode" => "async", "task" => "answer from gate"})
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "the subagent finishes its turn", context do
+    World.open_gate(context, "answer", "Done")
+    await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the turn the result started in {string} fails, as {string} is turned off",
+       %{args: [parent, provider]} = context do
+    message = await_result_message(context, parent)
+
+    run =
+      World.await_run(context, parent, fn run ->
+        run["id"] == message["runId"] and run["status"] == "failed"
+      end)
+
+    assert run["failure"] =~ "#{provider} is turned off"
+    context
+  end
+
+  step "the agent of {string} is not given the result", context do
+    assert given_results(context) == 0
+    context
+  end
+
+  step "the agent of {string} is given the result once", %{args: [parent]} = context do
+    World.await_state(context, parent, fn _ -> given_results(context) == 1 end)
+    # Whatever else changes, it has it.
+    context = World.update_settings(context, %{"enableAssistantStreaming" => true})
+    :ok = HalC2.Orchestration.OwedResults.sync()
+    Delegation.flush_pending(World.thread_id(context, parent))
+    assert given_results(context) == 1
+    assert length(result_messages(context, parent)) == 2
+    context
+  end
+
   # The child's run end is reported again, as a provider replaying the end of its turn
   # after it reconnects does: twice at once, so the reports race each other too.
   step "the same completion is delivered again after a reconnect", context do
@@ -1273,6 +1330,23 @@ defmodule HalC2.Steps.Orchestration.Delegation do
         {"turn-item", "turn-item:subagent:#{context.task_id}", %{"s" => open}}
       ])
 
+    context
+  end
+
+  step "the turn that delegated the task was rolled back since", context do
+    parent = World.thread_id(context, context.task_parent)
+
+    {:ok, _} =
+      HalC2.Streams.commit(
+        parent,
+        :thread,
+        for(
+          run <- World.runs(context, context.task_parent),
+          do: {"run", run["id"], %{"s" => %{"status" => "rolled_back"}}}
+        )
+      )
+
+    :ok = HalC2.Streams.flush_shell(parent)
     context
   end
 
@@ -4446,6 +4520,23 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # The move names this MC as its destination, which answers that it did not arrive, as
+  # another would.
+  step "{string} is moving to another machine", %{args: [parent]} = context do
+    id = World.thread_id(context, parent)
+    move = %{"id" => "move-1", "mc" => to_string(node()), "label" => "desktop"}
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"moving" => move}}}])
+    :ok = HalC2.Streams.flush_shell(id)
+    context
+  end
+
+  step "the move of {string} is called off", %{args: [parent]} = context do
+    Mc.ensure(HalC2.ThreadMove)
+    HalC2.ThreadMove.settle()
+    World.await_state(context, parent, fn _ -> World.thread(context, parent)["moving"] == nil end)
+    context
+  end
+
   step "{string} hears once that the subagent's queue is held, and how to resume it",
        %{args: [parent]} = context do
     child = World.thread_id(context, "subagent")
@@ -4468,8 +4559,17 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  # The boot's continue has run by the time the restart returns.
+  # The boot's continue has run by the time the restart returns; the report of a turn
+  # that ended has once it is made again here.
   step "{string} hears nothing of the subagent's queue", %{args: [parent]} = context do
+    case World.runs(context, "subagent") do
+      [%{"id" => id, "status" => "completed"} | _] ->
+        :ok = Delegation.finished(World.thread_id(context, "subagent"), id, "completed")
+
+      _ ->
+        :ok
+    end
+
     refute Enum.any?(
              StreamState.list(World.state(context, parent), "message"),
              &String.starts_with?(&1["id"], "message:delegate-held:")
@@ -7553,6 +7653,15 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       %{"status" => "completed"} -> true
       _ -> false
     end
+  end
+
+  # How many turns an agent was given with a task's result in them.
+  defp given_results(context) do
+    context
+    |> World.codex_requests("turn/start")
+    |> Enum.count(
+      &(inspect(&1, limit: :infinity, printable_limit: :infinity) =~ "<delegated_task_result")
+    )
   end
 
   defp result_messages(context, thread),

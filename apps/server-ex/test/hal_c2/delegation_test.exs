@@ -409,6 +409,48 @@ defmodule HalC2.Orchestration.DelegationTest do
       refute woken?()
     end
 
+    # hal-c2#3760: nothing in the caller's row said that the boot had a task to settle.
+    test "settles, and wakes nobody, when its turn was rolled back after the child had ended" do
+      delegate("completed")
+      roll_back_caller()
+      stop_and_boot()
+
+      assert %{"status" => "completed", "completionDelivery" => %{"state" => "disposed"}} =
+               task()
+
+      refute woken?()
+    end
+
+    # hal-c2#3759: the MC stopped between the end of the caller's move and its telling.
+    test "reaches a caller whose move was over when the MC stopped, once" do
+      delegate("completed")
+      moving(%{"id" => "move", "label" => "desktop"})
+      Delegation.finished("c", "cr", "completed")
+      assert delivery() == "pending"
+      commit_p([{"thread", "p", %{"u" => ["moving"]}}])
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      stop_and_boot()
+      assert delivery() == "delivered"
+      assert [_] = messages("message:delegate-result:")
+
+      stop_and_boot()
+      assert [_] = messages("message:delegate-result:")
+    end
+
+    test "leaves the notice of its held queue to the boot when the caller's move was over" do
+      delegate("failed")
+      moving(%{"id" => "move", "label" => "desktop"})
+      hold_queue()
+      Delegation.finished("c", "cr", "failed")
+      commit_p([{"thread", "p", %{"u" => ["moving"]}}])
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      stop_and_boot()
+      assert [_] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+    end
+
     # A monitor runs until it is stopped, so the child had ended all the same.
     test "wakes nobody when all the child had left was a monitor" do
       delegate("completed")
@@ -478,6 +520,24 @@ defmodule HalC2.Orchestration.DelegationTest do
       Recovery.continue()
 
       assert %{"status" => "interrupted"} = task()
+      assert woken?()
+    end
+
+    # The cancelled message was the child's latest run, so the second boot took it for how
+    # the task ended, before the stop, and told nobody.
+    test "wakes its caller when the MC stops again as it boots, a message queued for the child cancelled" do
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("queued", 2, "cancelled", %{"completedAt" => @at})
+        ])
+
+      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.run()
+      Recovery.continue()
+      assert %{"completionDelivery" => %{"state" => "delivered"}} = task()
       assert woken?()
     end
 
@@ -3347,6 +3407,39 @@ defmodule HalC2.Orchestration.DelegationTest do
       Delegation.flush_pending("p")
       assert delivery() == "delivered"
       assert woken?()
+    end
+
+    # hal-c2#3759: the refusal was kept as the notice's receipt, so it was never sent again.
+    test "hears that its child's queue is held once it takes messages again" do
+      hold_queue()
+      Delegation.finished("c", "cr", "completed")
+      Delegation.flush_pending("p")
+      assert messages("message:delegate-held:") == []
+
+      stay()
+      Delegation.flush_pending("p")
+      assert [_] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+
+      Delegation.flush_pending("p")
+      Delegation.finished("c", "cr", "completed")
+      assert [_] = messages("message:delegate-held:")
+    end
+
+    test "hears nothing of a queue that is not held any more" do
+      hold_queue()
+      Delegation.finished("c", "cr", "completed")
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("q1", 2, "running")])
+
+      stay()
+      Delegation.flush_pending("p")
+      assert messages("message:delegate-held:") == []
+    end
+
+    # The child is left with only a queued message that nothing starts.
+    defp hold_queue do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [run("q1", 2, "queued", %{"queueHeld" => true})])
     end
 
     # Its own task waits on what it is owed, and no run of it may end again.
