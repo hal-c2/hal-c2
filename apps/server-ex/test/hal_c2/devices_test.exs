@@ -549,6 +549,19 @@ defmodule HalC2.DevicesTest do
       assert daemon() == started
     end
 
+    # A daemon on a busy computer: replacing it would end every thread's hold.
+    test "stays with a daemon that is slow to say it is healthy" do
+      claim("t1", "emulator-1")
+      started = daemon()
+      agent("/fake/config", %{"hangHealth" => true})
+
+      claim("t2", "emulator-2")
+      assert daemon() == started
+
+      assert agent("/fake/sessions", nil) |> Map.values() |> Enum.sort() ==
+               ["emulator-1", "emulator-2"]
+    end
+
     test "is gone with a daemon that exits as it is asked to release" do
       claim("t1", "emulator-1")
       agent("/fake/config", %{"exitOnRelease" => true})

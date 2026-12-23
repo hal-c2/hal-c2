@@ -1046,10 +1046,11 @@ defmodule HalC2.Devices do
     end
   end
 
-  # A daemon that still answers is handed out again. One that exited is started anew, once
+  # A running daemon is handed out again, also one too busy to answer in time: starting
+  # another would end the hold of every thread's agent. One that exited is started anew, once
   # the stop of the one before it (`stopping`) is over: both go by the same state directory.
   defp agent_job(node, running, stopping) do
-    if running && healthy?(running["baseUrl"]) do
+    if running && health(running["baseUrl"]) in [:ok, :busy] do
       {:ok, running}
     else
       await_stop(stopping, :infinity)
@@ -1106,13 +1107,19 @@ defmodule HalC2.Devices do
     _ -> :timeout
   end
 
-  defp healthy?(base), do: match?({:ok, 200, _}, http(:get, base <> "/health", nil, 2_000))
+  defp health(base) do
+    case http(:get, base <> "/health", nil, 2_000) do
+      {:ok, 200, _} -> :ok
+      {:error, :timeout} -> :busy
+      _ -> :gone
+    end
+  end
 
   defp await_daemon(file, deadline) do
     with {:ok, text} <- File.read(file),
          {:ok, %{"httpPort" => port, "token" => token}} <- JSON.decode(text),
          base = "http://127.0.0.1:#{port}",
-         true <- healthy?(base) do
+         :ok <- health(base) do
       {:ok, %{"baseUrl" => base, "token" => token}}
     else
       _ ->

@@ -13,8 +13,9 @@
 // What tests use to look inside, on the daemon's own port:
 //   GET  /fake/sessions  the device each session holds
 //   POST /fake/config    shapes later answers: `failRelease` (the devices whose release
-//                        fails, with `releaseError`), `hangRelease` (never answers) and
-//                        `exitOnRelease` (exits instead of answering one)
+//                        fails, with `releaseError`), `hangRelease` (never answers),
+//                        `exitOnRelease` (exits instead of answering one) and
+//                        `hangHealth` (never says it is healthy)
 //   POST /fake/exit      the daemon exits, as a crashed one would, leaving daemon.json
 import * as ChildProcess from "node:child_process";
 import * as Fs from "node:fs";
@@ -65,7 +66,7 @@ const serve = () => {
       response.writeHead(status, { "content-type": "application/json", connection: "close" });
       response.end(JSON.stringify(value));
     };
-    if (request.url === "/health") return json({ ok: true });
+    if (request.url === "/health") return fake.hangHealth ? undefined : json({ ok: true });
     if (request.url === "/fake/sessions") return json(sessions);
     if (request.url === "/fake/config") return json((fake = { ...fake, ...body }));
     if (request.url === "/fake/exit") return response.end("bye", () => process.exit(0));
