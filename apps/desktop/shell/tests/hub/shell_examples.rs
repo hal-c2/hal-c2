@@ -334,19 +334,19 @@ fn kept_copy(config: &Path) -> PathBuf {
         .join("example-shells")
         .join(format!("{:016x}", hasher.finish()));
     let _copying = COPYING.lock().unwrap_or_else(|e| e.into_inner());
-    if !kept.exists() {
-        // Write beside it and rename into place, so an interrupted run
-        // never leaves a partial directory that later runs would trust.
-        let partial = kept.with_extension(format!("partial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&partial);
-        std::fs::create_dir_all(&partial).unwrap();
-        for (name, bytes) in &files {
-            std::fs::write(partial.join(name), bytes).unwrap();
+    // Each file is looked at, for CI's cargo cache keeps the directories under
+    // `target` and drops the files in them.
+    std::fs::create_dir_all(&kept).unwrap();
+    for (name, bytes) in &files {
+        let file = kept.join(name);
+        if std::fs::read(&file).is_ok_and(|held| held == *bytes) {
+            continue;
         }
-        if std::fs::rename(&partial, &kept).is_err() {
-            // Another process won the race; its copy is complete.
-            let _ = std::fs::remove_dir_all(&partial);
-        }
+        // Written beside the directory and renamed into it, so another run
+        // never reads half a file.
+        let partial = kept.with_extension(format!("file-{}", std::process::id()));
+        std::fs::write(&partial, bytes).unwrap();
+        std::fs::rename(&partial, &file).unwrap();
     }
     kept
 }
