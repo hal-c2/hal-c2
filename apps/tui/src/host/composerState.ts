@@ -165,7 +165,12 @@ export interface ComposerOptions {
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
-  readonly question?: () => { readonly visibleOptions: number; readonly primary: string } | null;
+  readonly question?: () => {
+    readonly visibleOptions: number;
+    readonly primary: string;
+    /** Enter would answer the question shown; the button is dim otherwise. */
+    readonly ready: boolean;
+  } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -396,6 +401,23 @@ export interface DraftCitation {
   readonly citation: AssistantCitation;
 }
 
+interface Returned {
+  readonly text: string;
+  readonly contexts: ReadonlyArray<KnownComposerContextRecord>;
+}
+
+/**
+ * The draft an ended edit of a queued message leaves: `text`, then what was given
+ * to the draft meanwhile. Context chips stay, so none given back is lost.
+ */
+function afterEdit({ editing, contexts = [] }: Draft, text: string): Draft {
+  return {
+    text: promptAfter(text, editing?.returned?.text ?? ""),
+    images: [],
+    contexts: [...contexts, ...(editing?.returned?.contexts ?? [])],
+  };
+}
+
 interface Draft {
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
   readonly references?: ReadonlyArray<string>;
@@ -411,6 +433,8 @@ interface Draft {
     readonly stashed: string;
     /** The message as queued, to tell an untouched edit from a changed one. */
     readonly original: string;
+    /** Given to the draft while the edit was open; added when it ends. */
+    readonly returned?: Returned | undefined;
   };
 }
 
@@ -556,6 +580,15 @@ export interface Composer {
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
   } | null;
+  /**
+   * Add text and context to the end of a thread's draft. While a queued message
+   * of that thread is edited, they join the draft once the edit ends.
+   */
+  readonly giveBack: (
+    threadId: string,
+    text: string,
+    records: ReadonlyArray<KnownComposerContextRecord>,
+  ) => void;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -1409,7 +1442,9 @@ export function createComposer(options: ComposerOptions): Composer {
         showOptions,
         primary: answering
           ? styled(
-              chunk(`▸ ${question?.primary ?? "Submit answer"}`, { fg: palette.accent }),
+              chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
+                fg: question?.ready === false ? palette.dim : palette.accent,
+              }),
               chunk(" ⏎", { fg: palette.dim }),
             )
           : working
@@ -3216,6 +3251,7 @@ export function createComposer(options: ComposerOptions): Composer {
           runId: picked.runId,
           stashed: draft.editing?.stashed ?? draft.text,
           original: picked.text,
+          returned: draft.editing?.returned,
         },
       }));
       store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
@@ -3257,7 +3293,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const draft = draftFor(key);
     if (!draft.editing) return false;
     const { stashed } = draft.editing;
-    setDraft(key, () => ({ text: stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, stashed));
     store.setStatus("Edit cancelled. The queued message is unchanged.", "info");
     return true;
   };
@@ -3276,7 +3312,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (stillQueued) return;
     const draft = draftFor(key);
     const keep = editing.stashed === "" && draft.text.trim() !== editing.original.trim();
-    setDraft(key, () => ({ text: keep ? draft.text : editing.stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, keep ? current.text : editing.stashed));
     store.setStatus(
       keep
         ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
@@ -3296,17 +3332,24 @@ export function createComposer(options: ComposerOptions): Composer {
     const editing = draft.editing!;
     const text = draft.text.trim();
     // The text is kept to be sent next, and the draft goes back to what it was.
-    setDraft(key, () => ({ text: editing.stashed, images: [] }));
+    setDraft(key, (current) => afterEdit(current, editing.stashed));
     editSaves = editSaves.then(() =>
       track(
         client.editQueued(threadId, editing.runId, text).then(
           () => store.setStatus("Queued message saved.", "success"),
           (error: unknown) => {
             // Back in the prompt, still the edit, so nothing typed is lost.
+            // What was given to the draft goes back to waiting, out of the edit.
+            const contexts = editing.returned?.contexts ?? [];
             setDraft(key, (current) => ({
               ...current,
               text,
-              editing: { ...editing, stashed: current.text },
+              contexts: (current.contexts ?? []).filter((record) => !contexts.includes(record)),
+              editing: {
+                ...editing,
+                stashed: current.text,
+                returned: { text: "", contexts },
+              },
             }));
             store.setStatus(
               `Could not save the edited queued message. ${errorText(error)}`,
@@ -4244,6 +4287,22 @@ export function createComposer(options: ComposerOptions): Composer {
             hasContent: drafts.has(NEW_TARGET),
           }
         : null,
+    giveBack: (threadId, text, records) =>
+      setDraft(threadTarget(threadId), (draft) => {
+        const { editing } = draft;
+        if (!editing) {
+          return {
+            ...draft,
+            text: promptAfter(draft.text, text),
+            contexts: [...(draft.contexts ?? []), ...records],
+          };
+        }
+        const returned = {
+          text: promptAfter(editing.returned?.text ?? "", text),
+          contexts: [...(editing.returned?.contexts ?? []), ...records],
+        };
+        return { ...draft, editing: { ...editing, returned } };
+      }),
     rewind: {
       forgetsHistory: (instanceId) =>
         providers.some(
