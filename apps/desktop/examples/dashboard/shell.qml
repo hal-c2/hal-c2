@@ -5,10 +5,11 @@ import HalC2.Shell
 import HalC2.Bricks
 
 // Rosé dashboard: an icon rail owns project scope, the app's places and
-// settings, and the sidebar is just threads. The rail's Dashboard button
-// pulls a widget drawer over the centre: today and the calendar, the open
-// workspace and its git state, thread meters, and the agent behind the
-// composer.
+// settings, and the sidebar is just threads. A project on the rail wears what
+// its agents are up to as a badge. The rail's Dashboard button pulls a widget
+// drawer over the centre: today and the calendar, the open workspace and its
+// git state, a jar with a bead for each agent, and the cat, who tells you who
+// needs you and takes you there.
 ShellWindow {
     id: root
 
@@ -20,9 +21,15 @@ ShellWindow {
     readonly property var composerState: Shell.state.composer ?? null
     readonly property bool composerReady: composerState !== null && composerState.target !== null
     readonly property var instance: composerReady ? ((Shell.state.modelPicker?.instances ?? []).find(entry => entry.instanceId === composerState.selectedInstanceId) ?? null) : null
-    readonly property int attentionCount: composerReady ? composerState.pendingApprovalCount + composerState.pendingUserInputCount : 0
-    readonly property int threadCount: sidebarState ? sidebarState.active.length + sidebarState.pinned.length : 0
-    readonly property int meterPeak: sidebarState ? Math.max(1, threadCount, sidebarState.snoozed.length, sidebarState.settledTotal) : 1
+    // How many agents work, need you and failed, across every project.
+    readonly property var tally: sidebarState?.tally ?? null
+    readonly property int working: tally?.working ?? 0
+    readonly property int needsYou: tally?.needsYou ?? 0
+    readonly property int failed: tally?.failed ?? 0
+    // Where the cat takes you, among the threads its report counts: the one
+    // that has waited longest for you, or the one that failed first when none
+    // waits. Null when the only one it counts is open already.
+    readonly property var next: (needsYou > 0 ? tally?.needsYouNext : tally?.failedNext) ?? null
 
     // The sidebar's width is the one animated layout value; the title pill
     // above it follows so the two collapse as one piece.
@@ -43,30 +50,33 @@ ShellWindow {
 
     // The floor under the cards is the theme's chrome; the cards are the
     // theme's surface, so the centre sits flush in its card.
-    readonly property color canvas: Theme.palette.color("chrome", "#ecd6cc")
-    readonly property color card: Theme.palette.color("surface", "#fbf1ed")
-    readonly property color raised: Theme.palette.color("surfaceRaised", "#f2dcd5")
-    readonly property color line: Theme.palette.color("border", "#dfc2b7")
-    readonly property color ink: Theme.palette.color("text", "#4a3733")
-    readonly property color muted: Theme.palette.color("textMuted", "#86655d")
-    readonly property color accent: Theme.palette.color("accent", "#9a3e33")
-    readonly property color accentInk: Theme.palette.color("accentForeground", "#fff4f0")
-    readonly property color accentSoft: Theme.palette.color("accentSurface", "#ecc9c1")
-    readonly property color accentDeep: Theme.palette.color("accentSurfaceForeground", "#7c2f27")
-    readonly property color warm: Theme.palette.color("warning", "#c48a3f")
-    readonly property color leaf: Theme.palette.color("update", "#6f9a6a")
+    readonly property color canvas: Theme.palette.color("chrome", "#f3d3dc")
+    readonly property color card: Theme.palette.color("surface", "#fff7f8")
+    readonly property color raised: Theme.palette.color("surfaceRaised", "#fbe5ea")
+    readonly property color line: Theme.palette.color("border", "#dfa9b8")
+    readonly property color ink: Theme.palette.color("text", "#472038")
+    readonly property color muted: Theme.palette.color("textMuted", "#7d4d64")
+    readonly property color accent: Theme.palette.color("accent", "#b01f58")
+    readonly property color accentInk: Theme.palette.color("accentForeground", "#ffffff")
+    readonly property color accentSoft: Theme.palette.color("accentSurface", "#f7ccd9")
+    readonly property color accentDeep: Theme.palette.color("accentSurfaceForeground", "#8a1644")
+    // A state's colour, dark enough to read as text on the cards.
+    readonly property color honey: Theme.palette.color("warningForeground", "#8a4f00")
+    readonly property color cherry: Theme.palette.color("errorForeground", "#a92514")
+    readonly property color leaf: Theme.palette.color("updateForeground", "#356328")
+    readonly property color sky: Theme.palette.color("info", "#2a5d85")
 
     // Sheet-style deceleration for surfaces that slide into place.
+    readonly property var sheetCurve: [0.32, 0.72, 0, 1, 1, 1]
     // Nothing slides, fades, rises or sinks when the system or the "Reduce
     // motion" setting asks for less motion: each change lands at once.
     readonly property bool reduceMotion: Terminals.reduceMotion
-    readonly property var sheetCurve: [0.32, 0.72, 0, 1, 1, 1]
 
     // On macOS the content reaches under the title bar and AppKit keeps the
     // traffic lights in its strip at the window's top left: the strip stays
     // the canvas's, a handle to move the window by, and the cards start
     // below it.
-    readonly property real titleStrip: backdrop.SafeArea.margins.top
+    readonly property real titleStrip: floor.SafeArea.margins.top
 
     width: 1400
     height: 880
@@ -90,6 +100,9 @@ ShellWindow {
         const cells = [];
         for (let index = 0; index < 42; index += 1) {
             const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index);
+            // The month's own weeks: four to six of them.
+            if (index % 7 === 0 && index > 0 && date.getMonth() !== month - 1)
+                break;
             cells.push({
                 day: date.getDate(),
                 inMonth: date.getMonth() === month - 1,
@@ -102,6 +115,39 @@ ShellWindow {
     function initialOf(name) {
         const trimmed = name.trim();
         return trimmed.length > 0 ? trimmed[0].toUpperCase() : "?";
+    }
+
+    // The arrow keys go along the rail, top to bottom, past what is disabled.
+    function alongRail(from, by) {
+        const found = [];
+        const collect = item => {
+            for (const child of Array.from(item.children)) {
+                if (!child.visible)
+                    continue;
+                if (child instanceof RailButton) {
+                    if (child.enabled)
+                        found.push(child);
+                } else {
+                    collect(child);
+                }
+            }
+        };
+        collect(rail);
+        found.sort((a, b) => a.mapToItem(rail, 0, 0).y - b.mapToItem(rail, 0, 0).y);
+        const to = found[found.indexOf(from) + by];
+        if (to)
+            to.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    // The cat's news, most urgent first.
+    function report() {
+        if (needsYou > 0)
+            return needsYou === 1 ? qsTr("1 agent needs you") : qsTr("%1 agents need you").arg(needsYou);
+        if (failed > 0)
+            return failed === 1 ? qsTr("1 agent failed") : qsTr("%1 agents failed").arg(failed);
+        if (working > 0)
+            return working === 1 ? qsTr("1 agent working") : qsTr("%1 agents working").arg(working);
+        return qsTr("All quiet");
     }
 
     onDrawerOpenChanged: if (drawerOpen)
@@ -142,23 +188,33 @@ ShellWindow {
         property string kind
         property bool active: false
         property bool round: false
+        // For a button that wears a state, a key of AgentState: what a project's
+        // threads are at, the most urgent of them.
+        property string badge: ""
 
-        implicitWidth: 36
-        implicitHeight: 36
+        implicitWidth: Theme.control.xl
+        implicitHeight: Theme.control.xl
         hoverEnabled: true
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: text
+        Accessible.name: AgentState.word(badge).length > 0 ? qsTr("%1, %2").arg(text).arg(AgentState.spoken(badge)) : text
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
 
         background: Rectangle {
-            radius: button.round ? 18 : 12
+            radius: button.round ? height / 2 : 12
             color: button.active ? root.accent : button.hovered || button.visualFocus ? root.accentSoft : button.round ? root.raised : Qt.alpha(root.accentSoft, 0)
             scale: button.down ? 0.97 : 1
 
-            Behavior on color {
-                ColorAnimation {
-                    duration: 120
-                }
+            // The keyboard's focus, clear of a filled button.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: parent.radius + 3
+                visible: button.visualFocus
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.palette.color("focus", "#b01f58")
             }
 
             Behavior on scale {
@@ -185,14 +241,33 @@ ShellWindow {
                 text: root.initialOf(button.text)
                 color: button.active ? root.accentInk : root.accentDeep
                 font.family: Theme.fontUi
-                font.pixelSize: 13
+                font.pixelSize: Theme.type.body.size
                 font.weight: Font.DemiBold
+            }
+
+            Rectangle {
+                objectName: "railBadge"
+                visible: AgentState.icon(button.badge).length > 0
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: -button.padding - 2
+                width: 18
+                height: 18
+                radius: 9
+                color: root.card
+
+                ShellIcon {
+                    anchors.centerIn: parent
+                    name: AgentState.icon(button.badge)
+                    size: Theme.icon.sm
+                    color: AgentState.color(button.badge)
+                }
             }
         }
 
-        ToolTip.visible: hovered && text.length > 0
+        ToolTip.visible: (hovered || visualFocus) && text.length > 0
         ToolTip.delay: 500
-        ToolTip.text: text
+        ToolTip.text: Accessible.name
     }
 
     // A drawer widget. Cards arrive a beat apart the first time the drawer
@@ -228,7 +303,7 @@ ShellWindow {
             id: dashInner
 
             anchors.fill: parent
-            anchors.margins: 13
+            anchors.margins: Theme.space.md
         }
     }
 
@@ -239,17 +314,17 @@ ShellWindow {
         property alias kind: chipGlyph.name
         property color tint: root.accentDeep
 
-        implicitWidth: Math.min(Math.ceil(chipRow.implicitWidth) + 16, parent.width)
-        implicitHeight: 22
-        radius: 11
+        implicitWidth: Math.min(Math.ceil(chipRow.implicitWidth) + 2 * Theme.space.sm, parent.width)
+        implicitHeight: Theme.type.caption.lineHeight + Theme.space.sm
+        radius: height / 2
         color: root.raised
 
         RowLayout {
             id: chipRow
 
             anchors.centerIn: parent
-            width: chip.width - 16
-            spacing: 5
+            width: chip.width - 2 * Theme.space.sm
+            spacing: Theme.space.xs
 
             ShellIcon {
                 id: chipGlyph
@@ -268,104 +343,88 @@ ShellWindow {
                 elide: Text.ElideMiddle
                 color: chip.tint
                 font.family: Theme.fontUi
-                font.pixelSize: 11
+                font.pixelSize: Theme.type.caption.size
                 font.weight: Font.DemiBold
             }
         }
     }
 
-    component Meter: ColumnLayout {
-        id: meter
+    // A jar with a bead for each agent, dropped in from the bottom: how many
+    // is seen before the number under it is read. More than it holds and the
+    // jar is full; the number still says how many.
+    component Jar: ColumnLayout {
+        id: jar
 
         property int value: 0
-        property int peak: 1
-        property int order: 0
         property color tint: root.accent
         property string label
 
-        // Bars stand at their value, and move only when it changes: opening
-        // the drawer again does not raise them anew.
-        readonly property real fill: value / Math.max(1, peak)
+        spacing: Theme.space.xs
 
-        spacing: 6
+        Accessible.role: Accessible.StaticText
+        Accessible.name: qsTr("%1: %2").arg(label).arg(value)
 
-        Item {
-            Layout.fillHeight: true
-            Layout.preferredWidth: 12
+        Rectangle {
+            id: glass
+
+            readonly property int bead: 18
+            readonly property int gap: 2
+            // Beads settle into the dips of the row below: three, two, three.
+            readonly property real rise: bead - 2
+            readonly property int rows: Math.max(1, Math.floor((height - 2 * Theme.space.xs - bead) / rise) + 1)
+            readonly property int holds: Math.floor(rows / 2) * 5 + rows % 2 * 3
+
+            Layout.preferredHeight: 112
+            Layout.preferredWidth: 3 * bead + 2 * gap + 2 * Theme.space.xs
             Layout.alignment: Qt.AlignHCenter
+            radius: Theme.space.sm
+            color: root.raised
 
-            Rectangle {
-                anchors.fill: parent
-                radius: 6
-                color: root.raised
-            }
+            Repeater {
+                model: Math.min(jar.value, glass.holds)
 
-            Rectangle {
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: Math.max(12, parent.height * meter.fill)
-                radius: 6
-                color: meter.value > 0 ? meter.tint : root.line
+                Rectangle {
+                    required property int index
 
-                // Only while the drawer shows: the bars follow the MC's
-                // numbers while it is closed too, and a hidden bar has nothing
-                // to animate for.
-                Behavior on height {
-                    enabled: root.drawerOpen && !root.reduceMotion
+                    readonly property int row: Math.floor(index / 5) * 2 + (index % 5 > 2 ? 1 : 0)
+                    readonly property real across: index % 5 > 2 ? index % 5 - 2.5 : index % 5
 
-                    NumberAnimation {
-                        duration: 460
-                        easing.type: Easing.OutQuint
-                    }
-                }
-
-                Behavior on color {
-                    ColorAnimation {
-                        duration: 160
-                    }
+                    x: Theme.space.xs + across * (glass.bead + glass.gap)
+                    y: glass.height - Theme.space.xs - glass.bead - row * glass.rise
+                    width: glass.bead
+                    height: glass.bead
+                    radius: glass.bead / 2
+                    color: jar.tint
                 }
             }
         }
 
         Text {
             Layout.alignment: Qt.AlignHCenter
-            text: meter.value
-            color: root.ink
+            text: jar.value
+            color: jar.value > 0 ? root.ink : root.muted
             font.family: Theme.fontUi
-            font.pixelSize: 12
+            font.pixelSize: Theme.type.title.size
             font.weight: Font.DemiBold
+            Accessible.ignored: true
         }
 
         Text {
             Layout.fillWidth: true
-            text: meter.label
+            text: jar.label
             color: root.muted
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
             font.family: Theme.fontUi
-            font.pixelSize: 9
-            font.letterSpacing: 0.4
-            font.capitalization: Font.AllUppercase
+            font.pixelSize: Theme.type.caption.size
+            Accessible.ignored: true
         }
     }
 
-    Rectangle {
-        id: backdrop
+    Item {
+        id: floor
 
         anchors.fill: parent
-
-        gradient: Gradient {
-            GradientStop {
-                position: 0
-                color: Qt.lighter(root.canvas, 1.02)
-            }
-
-            GradientStop {
-                position: 1
-                color: Qt.darker(root.canvas, 1.04)
-            }
-        }
     }
 
     // The title strip on macOS moves the window, as the brand pill does.
@@ -384,6 +443,7 @@ ShellWindow {
         TapHandler {
             // TODO(hal-c2/ljos-ui#1288): what the user set for a title
             // bar's double-click.
+            // ljos-allow(focus-pointer-only): a double click on the title strip is the pointer's shortcut for the system's own zoom button, which the keyboard reaches
             onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
         }
     }
@@ -423,6 +483,7 @@ ShellWindow {
                     TapHandler {
                         // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
                         // title bar's double-click.
+                        // ljos-allow(focus-pointer-only): a double click on the brand pill is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
                         onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
                     }
 
@@ -456,6 +517,13 @@ ShellWindow {
 
                         Item {
                             Layout.fillWidth: true
+                        }
+
+                        // How many agents work, need you and failed. Click
+                        // one that needs you or failed to go to it.
+                        AgentTally {
+                            Layout.alignment: Qt.AlignVCenter
+                            compact: true
                         }
 
                         // The connection while it is not live, beside the build's stage.
@@ -505,15 +573,21 @@ ShellWindow {
             spacing: 12
 
             // The rail: dashboard toggle, project scope, and the app's places.
+            // Tab or the arrow keys go along it.
             ShellCard {
                 Layout.preferredWidth: 52
                 Layout.fillHeight: true
 
                 ColumnLayout {
+                    id: rail
+
                     anchors.fill: parent
-                    anchors.topMargin: 10
-                    anchors.bottomMargin: 10
-                    spacing: 6
+                    anchors.topMargin: Theme.space.sm
+                    anchors.bottomMargin: Theme.space.sm
+                    spacing: Theme.space.xs
+
+                    Keys.onUpPressed: root.alongRail(root.activeFocusItem, -1)
+                    Keys.onDownPressed: root.alongRail(root.activeFocusItem, 1)
 
                     RailButton {
                         Layout.alignment: Qt.AlignHCenter
@@ -525,10 +599,10 @@ ShellWindow {
 
                     Rectangle {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 4
-                        Layout.bottomMargin: 4
-                        width: 18
-                        height: 1
+                        Layout.topMargin: Theme.space.xs
+                        Layout.bottomMargin: Theme.space.xs
+                        Layout.preferredWidth: Theme.space.lg
+                        Layout.preferredHeight: 1
                         color: root.line
                     }
 
@@ -543,19 +617,48 @@ ShellWindow {
                         })
                     }
 
-                    Repeater {
-                        model: root.projects
+                    // The projects scroll in what the rail's places leave.
+                    Flickable {
+                        id: projectList
 
-                        RailButton {
-                            required property var modelData
+                        objectName: "railProjects"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: Math.min(contentHeight, Theme.control.xl)
+                        Layout.maximumHeight: contentHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        contentHeight: projectColumn.implicitHeight
+                        interactive: contentHeight > height
 
-                            Layout.alignment: Qt.AlignHCenter
-                            round: true
-                            text: modelData.displayName
-                            active: root.scopeKey === modelData.key
-                            onClicked: Shell.dispatch("sidebar.scope", {
-                                "projectKey": modelData.key
-                            })
+                        Column {
+                            id: projectColumn
+
+                            width: parent.width
+                            // Room for the focus ring and the badges.
+                            padding: Theme.space.xs
+                            leftPadding: 0
+                            rightPadding: 0
+                            spacing: Theme.space.sm
+
+                            Repeater {
+                                model: root.projects
+
+                                RailButton {
+                                    required property var modelData
+
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    round: true
+                                    text: modelData.displayName
+                                    badge: modelData.status
+                                    active: root.scopeKey === modelData.key
+                                    onClicked: Shell.dispatch("sidebar.scope", {
+                                        "projectKey": modelData.key
+                                    })
+                                    onActiveFocusChanged: if (activeFocus)
+                                        projectList.contentY = Math.max(0, Math.min(Math.max(projectList.contentY, y + height + Theme.space.xs - projectList.height), y - Theme.space.xs))
+                                }
+                            }
                         }
                     }
 
@@ -572,6 +675,7 @@ ShellWindow {
 
                     Item {
                         Layout.fillHeight: true
+                        Layout.preferredHeight: 0
                     }
 
                     RailButton {
@@ -676,24 +780,28 @@ ShellWindow {
                         visible: root.pluginTab
                     }
 
-                    // The centre dims under the drawer; clicking it closes the drawer.
+                    // The centre dims under the drawer; clicking it closes the
+                    // drawer, as Escape and the rail's Dashboard button do.
                     Rectangle {
                         anchors.fill: parent
                         radius: surfaceCard.radius - surfaceCard.border.width
                         visible: opacity > 0
                         opacity: root.drawerOpen ? 1 : 0
-                        color: Qt.rgba(root.canvas.r, root.canvas.g, root.canvas.b, 0.5)
+                        color: Qt.rgba(root.canvas.r, root.canvas.g, root.canvas.b, 0.85)
 
                         Behavior on opacity {
                             enabled: !root.reduceMotion
 
-                            OpacityAnimator {
+                            NumberAnimation {
                                 duration: root.drawerOpen ? 200 : 140
+                                easing.type: Easing.OutCubic
                             }
                         }
 
                         MouseArea {
                             anchors.fill: parent
+                            Accessible.ignored: true
+                            // ljos-allow(focus-pointer-only): Escape and the rail's Dashboard button close the drawer from the keyboard
                             onClicked: root.drawerOpen = false
                         }
                     }
@@ -716,8 +824,9 @@ ShellWindow {
                         Behavior on opacity {
                             enabled: !root.reduceMotion
 
-                            OpacityAnimator {
+                            NumberAnimation {
                                 duration: root.drawerOpen ? 200 : 140
+                                easing.type: Easing.OutCubic
                             }
                         }
 
@@ -755,13 +864,6 @@ ShellWindow {
 
                         Rectangle {
                             anchors.fill: parent
-                            anchors.topMargin: 6
-                            radius: 24
-                            color: Qt.rgba(root.accentDeep.r, root.accentDeep.g, root.accentDeep.b, 0.12)
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
                             radius: 22
                             color: root.canvas
                             border.color: root.line
@@ -793,287 +895,6 @@ ShellWindow {
                                 rowSpacing: 10
                                 columnSpacing: 10
 
-                                ColumnLayout {
-                                    Layout.preferredWidth: 196
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 312
-                                    Layout.fillHeight: true
-                                    spacing: 10
-
-                                    // Where you are: project, thread, branch, git.
-                                    DashCard {
-                                        objectName: "workspaceCard"
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: whereColumn.implicitHeight + 26
-                                        order: 0
-
-                                        ColumnLayout {
-                                            id: whereColumn
-
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.top: parent.top
-                                            spacing: 4
-
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: root.workspace && root.workspace.projectTitle ? root.workspace.projectTitle : qsTr("No thread open")
-                                                color: root.ink
-                                                elide: Text.ElideRight
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: 14
-                                                font.weight: Font.Bold
-                                            }
-
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: root.workspace ? root.workspace.threadTitle : qsTr("Pick one in the sidebar")
-                                                color: root.muted
-                                                elide: Text.ElideRight
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: 11
-                                            }
-
-                                            Flow {
-                                                Layout.fillWidth: true
-                                                Layout.topMargin: 4
-                                                spacing: 6
-
-                                                Chip {
-                                                    objectName: "branchChip"
-                                                    visible: root.workspace !== null && root.workspace.branch !== null
-                                                    kind: "git-branch"
-                                                    text: root.workspace && root.workspace.branch ? root.workspace.branch : ""
-                                                }
-
-                                                Chip {
-                                                    visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
-                                                    text: root.git ? "↑%1 ↓%2".arg(root.git.aheadCount).arg(root.git.behindCount) : ""
-                                                    tint: root.warm
-                                                }
-
-                                                Chip {
-                                                    visible: root.git !== null && root.git.hasWorkingTreeChanges
-                                                    kind: "file-diff"
-                                                    text: qsTr("Edits")
-                                                    tint: root.leaf
-                                                }
-
-                                                Chip {
-                                                    visible: root.git !== null && root.git.pullRequest !== null
-                                                    kind: "git-pull-request"
-                                                    // GitLab writes a merge request `!12`.
-                                                    text: root.git && root.git.pullRequest ? (root.git.pullRequest.url.includes("/-/merge_requests/") ? "!" : "#") + root.git.pullRequest.number : ""
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Today, in the big numerals the rail deserves.
-                                    DashCard {
-                                        objectName: "clockCard"
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        order: 1
-
-                                        ColumnLayout {
-                                            anchors.centerIn: parent
-                                            spacing: 0
-
-                                            Text {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                text: Qt.formatDate(root.now, "dd")
-                                                color: root.accentDeep
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: 44
-                                                font.weight: Font.Bold
-                                                font.letterSpacing: -1
-                                                lineHeight: 0.9
-                                            }
-
-                                            Row {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                spacing: 4
-
-                                                Repeater {
-                                                    model: 3
-
-                                                    Rectangle {
-                                                        width: 4
-                                                        height: 4
-                                                        radius: 2
-                                                        color: root.accent
-                                                    }
-                                                }
-                                            }
-
-                                            Text {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                text: Qt.formatDate(root.now, "MM")
-                                                color: root.accentDeep
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: 44
-                                                font.weight: Font.Bold
-                                                font.letterSpacing: -1
-                                                lineHeight: 0.9
-                                            }
-
-                                            Text {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                Layout.topMargin: 6
-                                                text: qsTr("%1, wk %2").arg(Qt.formatDate(root.now, "ddd")).arg(root.isoWeek(root.now))
-                                                color: root.muted
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: 11
-                                                font.weight: Font.Medium
-                                            }
-
-                                            Text {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                Layout.topMargin: 2
-                                                text: Qt.formatTime(root.now, "HH:mm")
-                                                color: root.ink
-                                                font.family: Theme.fontMono
-                                                font.pixelSize: 12
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // The month, today circled.
-                                DashCard {
-                                    objectName: "calendarCard"
-                                    Layout.preferredWidth: 280
-                                    Layout.preferredHeight: 312
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    order: 2
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        spacing: 6
-
-                                        Text {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            text: Qt.formatDate(root.now, "MMMM yyyy")
-                                            color: root.accentDeep
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: 12
-                                            font.weight: Font.Bold
-                                            font.letterSpacing: 0.4
-                                        }
-
-                                        GridLayout {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            columns: 7
-                                            rowSpacing: 0
-                                            columnSpacing: 0
-
-                                            Repeater {
-                                                model: 7
-
-                                                Text {
-                                                    required property int index
-
-                                                    Layout.fillWidth: true
-                                                    text: Qt.locale().dayName(index === 6 ? 7 : index + 1, Locale.ShortFormat)
-                                                    color: root.accentDeep
-                                                    horizontalAlignment: Text.AlignHCenter
-                                                    font.family: Theme.fontUi
-                                                    font.pixelSize: 10
-                                                    font.weight: Font.DemiBold
-                                                }
-                                            }
-
-                                            Repeater {
-                                                model: root.calendarCells
-
-                                                Item {
-                                                    required property var modelData
-
-                                                    Layout.fillWidth: true
-                                                    Layout.fillHeight: true
-
-                                                    Rectangle {
-                                                        anchors.centerIn: parent
-                                                        width: 24
-                                                        height: 24
-                                                        radius: 12
-                                                        color: root.accent
-                                                        visible: parent.modelData.today
-                                                    }
-
-                                                    Text {
-                                                        anchors.centerIn: parent
-                                                        text: parent.modelData.day
-                                                        color: parent.modelData.today ? root.accentInk : parent.modelData.inMonth ? root.ink : root.line
-                                                        font.family: Theme.fontUi
-                                                        font.pixelSize: 11
-                                                        font.weight: parent.modelData.today ? Font.Bold : Font.Medium
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Thread meters: what is moving, what is waiting on you.
-                                DashCard {
-                                    objectName: "metersCard"
-                                    Layout.preferredWidth: 208
-                                    Layout.preferredHeight: 312
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    order: 3
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.topMargin: 4
-                                        spacing: 4
-
-                                        Meter {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            label: qsTr("Active")
-                                            order: 0
-                                            value: root.threadCount
-                                            peak: root.meterPeak
-                                            tint: root.accent
-                                        }
-
-                                        Meter {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            label: qsTr("Waiting")
-                                            order: 1
-                                            value: root.attentionCount
-                                            peak: Math.max(1, root.attentionCount)
-                                            tint: root.warm
-                                        }
-
-                                        Meter {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            label: qsTr("Snoozed")
-                                            order: 2
-                                            value: root.sidebarState ? root.sidebarState.snoozed.length : 0
-                                            peak: root.meterPeak
-                                            tint: root.muted
-                                        }
-
-                                        Meter {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            label: qsTr("Settled")
-                                            order: 3
-                                            value: root.sidebarState ? root.sidebarState.settledTotal : 0
-                                            peak: root.meterPeak
-                                            tint: root.leaf
-                                        }
-                                    }
-                                }
-
                                 // The agent behind the composer, and its transport controls.
                                 DashCard {
                                     objectName: "agentCard"
@@ -1082,133 +903,113 @@ ShellWindow {
                                     Layout.minimumWidth: 160
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    order: 4
+                                    order: 0
 
                                     ColumnLayout {
                                         anchors.fill: parent
                                         spacing: 6
 
-                                        // The cat plays once as the drawer opens and again on a
-                                        // click; the agent's initial when Qt Lottie is not
-                                        // installed.
-                                        Item {
+                                        // The cat plays once as the drawer opens and again when
+                                        // it is pressed; the agent's initial when Qt Lottie is
+                                        // not installed.
+                                        AbstractButton {
                                             id: mascot
 
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: cat.status === Loader.Ready && cat.item ? cat.item.implicitHeight : 84
+                                            enabled: cat.status === Loader.Ready && !root.reduceMotion
+                                            focusPolicy: Qt.StrongFocus
+                                            Accessible.role: Accessible.Button
+                                            Accessible.name: qsTr("Play with the cat")
+                                            Keys.onReturnPressed: clicked()
+                                            Keys.onEnterPressed: clicked()
+                                            onClicked: cat.item.replay()
 
-                                            Loader {
-                                                id: cat
-                                                objectName: "mascotCat"
-
-                                                anchors.fill: parent
-                                                active: drawer.visible
-                                                source: "CatPlaying.qml"
+                                            background: Rectangle {
+                                                color: "transparent"
+                                                radius: Theme.space.md
+                                                border.width: mascot.visualFocus ? 2 : 0
+                                                border.color: Theme.palette.color("focus", "#b01f58")
                                             }
 
-                                            TapHandler {
-                                                enabled: cat.status === Loader.Ready
-                                                onTapped: cat.item.replay()
-                                            }
+                                            contentItem: Item {
+                                                Loader {
+                                                    id: cat
+                                                    objectName: "mascotCat"
 
-                                            Item {
-                                                objectName: "mascotInitial"
-                                                anchors.centerIn: parent
-                                                width: 84
-                                                height: 84
-                                                visible: cat.status !== Loader.Ready
-
-                                                Rectangle {
                                                     anchors.fill: parent
-                                                    radius: 42
-                                                    color: root.accentSoft
+                                                    active: drawer.visible
+                                                    source: "CatPlaying.qml"
                                                 }
 
-                                                Rectangle {
-                                                    anchors.fill: parent
-                                                    anchors.margins: 5
-                                                    radius: 37
-                                                    color: root.raised
-
-                                                    Text {
-                                                        anchors.centerIn: parent
-                                                        text: root.initialOf(root.instance ? root.instance.displayName : "HAL-C2")
-                                                        color: root.accentDeep
-                                                        font.family: Theme.fontUi
-                                                        font.pixelSize: 30
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                anchors.right: parent.right
-                                                anchors.bottom: parent.bottom
-                                                width: 18
-                                                height: 18
-                                                radius: 9
-                                                color: root.card
-                                                border.color: root.line
-                                                border.width: 1
-
-                                                Rectangle {
+                                                Item {
+                                                    objectName: "mascotInitial"
                                                     anchors.centerIn: parent
-                                                    width: 10
-                                                    height: 10
-                                                    radius: 5
-                                                    color: root.attentionCount > 0 ? root.warm : root.composerReady && root.composerState.isRunning ? root.accent : root.leaf
+                                                    width: 84
+                                                    height: 84
+                                                    visible: cat.status !== Loader.Ready
 
-                                                    Behavior on color {
-                                                        ColorAnimation {
-                                                            duration: 160
+                                                    Rectangle {
+                                                        anchors.fill: parent
+                                                        radius: 42
+                                                        color: root.accentSoft
+                                                    }
+
+                                                    Rectangle {
+                                                        anchors.fill: parent
+                                                        anchors.margins: 5
+                                                        radius: 37
+                                                        color: root.raised
+
+                                                        Text {
+                                                            anchors.centerIn: parent
+                                                            text: root.initialOf(root.instance ? root.instance.displayName : "HAL-C2")
+                                                            color: root.accentDeep
+                                                            font.family: Theme.fontUi
+                                                            font.pixelSize: 30
+                                                            font.weight: Font.Bold
                                                         }
                                                     }
                                                 }
                                             }
                                         }
 
+                                        // What the cat has to say, and the way there.
+                                        Text {
+                                            objectName: "catReport"
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: Theme.space.xs
+                                            text: root.report()
+                                            color: root.needsYou > 0 ? root.accent : root.failed > 0 ? root.cherry : root.ink
+                                            horizontalAlignment: Text.AlignHCenter
+                                            wrapMode: Text.Wrap
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.type.title.size
+                                            font.weight: Font.DemiBold
+                                        }
+
+                                        ShellButton {
+                                            objectName: "catGo"
+                                            Layout.alignment: Qt.AlignHCenter
+                                            visible: root.next !== null
+                                            text: root.needsYou > 0 ? qsTr("Go to it") : qsTr("See what failed")
+                                            primary: true
+                                            radius: height / 2
+                                            onClicked: {
+                                                Shell.dispatch("thread.open", { "key": root.next });
+                                                root.drawerOpen = false;
+                                            }
+                                        }
+
                                         Text {
                                             Layout.fillWidth: true
-                                            Layout.topMargin: 4
+                                            Layout.topMargin: Theme.space.xs
                                             text: root.composerReady && root.composerState.selectedModel ? root.composerState.selectedModel : qsTr("No model picked")
-                                            color: root.accent
+                                            color: root.muted
                                             horizontalAlignment: Text.AlignHCenter
                                             elide: Text.ElideMiddle
                                             font.family: Theme.fontUi
-                                            font.pixelSize: 13
-                                            font.weight: Font.Bold
-                                        }
-
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: root.instance ? root.instance.displayName : qsTr("Open a thread to pick an agent")
-                                            color: root.ink
-                                            horizontalAlignment: Text.AlignHCenter
-                                            elide: Text.ElideRight
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: 11
-                                        }
-
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: {
-                                                if (!root.composerReady) {
-                                                    return "";
-                                                }
-                                                if (root.attentionCount > 0) {
-                                                    return root.attentionCount === 1 ? qsTr("%n request waiting on you", "", 1) : qsTr("%n requests waiting on you", "", root.attentionCount);
-                                                }
-                                                if (root.composerState.isRunning) {
-                                                    return qsTr("Working");
-                                                }
-                                                return root.composerState.runtimeMode.length > 0 ? root.composerState.runtimeMode : qsTr("Ready");
-                                            }
-                                            color: root.attentionCount > 0 ? root.warm : root.muted
-                                            horizontalAlignment: Text.AlignHCenter
-                                            elide: Text.ElideRight
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
+                                            font.pixelSize: Theme.type.meta.size
                                         }
 
                                         Item {
@@ -1249,6 +1050,275 @@ ShellWindow {
                                                 enabled: root.workspace !== null && root.workspace.editors.length > 0
                                                 opacity: enabled ? 1 : 0.4
                                                 onClicked: Shell.dispatch("workspace.openInEditor", {})
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // A bead for each agent: who works, who waits for you.
+                                DashCard {
+                                    objectName: "metersCard"
+                                    Layout.preferredWidth: 208
+                                    Layout.preferredHeight: 312
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    order: 1
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: Theme.space.sm
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            spacing: Theme.space.xs
+
+                                            Jar {
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                label: qsTr("Working")
+                                                value: root.working
+                                                tint: root.sky
+                                            }
+
+                                            Jar {
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                label: qsTr("Need you")
+                                                value: root.needsYou
+                                                tint: root.accent
+                                            }
+
+                                            Jar {
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                label: qsTr("Failed")
+                                                value: root.failed
+                                                tint: root.cherry
+                                            }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: root.sidebarState ? qsTr("%1 snoozed, %2 settled").arg(root.sidebarState.snoozed.length).arg(root.sidebarState.settledTotal) : ""
+                                            color: root.muted
+                                            elide: Text.ElideRight
+                                            horizontalAlignment: Text.AlignHCenter
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.type.caption.size
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.preferredWidth: 196
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 312
+                                    Layout.fillHeight: true
+                                    spacing: 10
+
+                                    // Where you are: project, thread, branch, git.
+                                    DashCard {
+                                        objectName: "workspaceCard"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: whereColumn.implicitHeight + 2 * Theme.space.md + 2
+                                        order: 2
+
+                                        ColumnLayout {
+                                            id: whereColumn
+
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            spacing: 4
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: root.workspace && root.workspace.projectTitle ? root.workspace.projectTitle : qsTr("No thread open")
+                                                color: root.ink
+                                                elide: Text.ElideRight
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.type.title.size
+                                                font.weight: Font.DemiBold
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: root.workspace ? root.workspace.threadTitle : qsTr("Pick one in the sidebar")
+                                                color: root.muted
+                                                elide: Text.ElideRight
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.type.meta.size
+                                            }
+
+                                            Flow {
+                                                Layout.fillWidth: true
+                                                Layout.topMargin: 4
+                                                spacing: 6
+
+                                                Chip {
+                                                    objectName: "branchChip"
+                                                    visible: root.workspace !== null && root.workspace.branch !== null
+                                                    kind: "git-branch"
+                                                    text: root.workspace && root.workspace.branch ? root.workspace.branch : ""
+                                                }
+
+                                                Chip {
+                                                    visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
+                                                    text: root.git ? "↑%1 ↓%2".arg(root.git.aheadCount).arg(root.git.behindCount) : ""
+                                                    tint: root.sky
+                                                }
+
+                                                Chip {
+                                                    visible: root.git !== null && root.git.hasWorkingTreeChanges
+                                                    kind: "file-diff"
+                                                    text: qsTr("Edits")
+                                                    tint: root.honey
+                                                }
+
+                                                Chip {
+                                                    visible: root.git !== null && root.git.pullRequest !== null
+                                                    kind: "git-pull-request"
+                                                    // GitLab writes a merge request `!12`.
+                                                    text: root.git && root.git.pullRequest ? (root.git.pullRequest.url.includes("/-/merge_requests/") ? "!" : "#") + root.git.pullRequest.number : ""
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Today, big enough to read across the room.
+                                    DashCard {
+                                        objectName: "clockCard"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        order: 3
+
+                                        ColumnLayout {
+                                            anchors.centerIn: parent
+                                            spacing: 0
+
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                text: Qt.formatDate(root.now, "dd")
+                                                color: root.accentDeep
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: 44
+                                                font.weight: Font.Bold
+                                                font.letterSpacing: -1
+                                                lineHeight: 0.9
+                                            }
+
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                text: Qt.formatDate(root.now, "MM")
+                                                color: root.accent
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: 44
+                                                font.weight: Font.Bold
+                                                font.letterSpacing: -1
+                                                lineHeight: 0.9
+                                            }
+
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                Layout.topMargin: 6
+                                                text: qsTr("%1, week %2").arg(Qt.formatDate(root.now, "ddd")).arg(root.isoWeek(root.now))
+                                                color: root.muted
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.type.meta.size
+                                            }
+
+                                            Text {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                Layout.topMargin: 2
+                                                text: Qt.formatTime(root.now, "HH:mm")
+                                                color: root.ink
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.type.body.size
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // The month, today circled.
+                                DashCard {
+                                    objectName: "calendarCard"
+                                    Layout.preferredWidth: 280
+                                    Layout.preferredHeight: 312
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    order: 4
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: 6
+
+                                        Text {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            text: Qt.formatDate(root.now, "MMMM yyyy")
+                                            color: root.accentDeep
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.type.body.size
+                                            font.weight: Font.DemiBold
+                                        }
+
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            columns: 7
+                                            rowSpacing: 0
+                                            columnSpacing: 0
+
+                                            Repeater {
+                                                model: 7
+
+                                                Text {
+                                                    required property int index
+
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredWidth: 1
+                                                    // The first of 2024 was a Monday.
+                                                    text: Qt.formatDate(new Date(2024, 0, index + 1), "ddd")
+                                                    color: root.muted
+                                                    elide: Text.ElideRight
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    font.family: Theme.fontUi
+                                                    font.pixelSize: Theme.type.caption.size
+                                                }
+                                            }
+
+                                            Repeater {
+                                                model: root.calendarCells
+
+                                                Item {
+                                                    required property var modelData
+
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredWidth: 1
+                                                    Layout.fillHeight: true
+
+                                                    Rectangle {
+                                                        anchors.centerIn: parent
+                                                        width: 24
+                                                        height: 24
+                                                        radius: 12
+                                                        color: root.accent
+                                                        visible: parent.modelData.today
+                                                    }
+
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: parent.modelData.day
+                                                        color: parent.modelData.today ? root.accentInk : root.ink
+                                                        // The days of the months either side keep their
+                                                        // places empty.
+                                                        visible: parent.modelData.inMonth
+                                                        font.family: Theme.fontUi
+                                                        font.pixelSize: Theme.type.meta.size
+                                                        font.weight: parent.modelData.today ? Font.Bold : Font.Normal
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1308,6 +1378,6 @@ ShellWindow {
     Notifications {
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.margins: 24
+        anchors.margins: Theme.space.xl
     }
 }
