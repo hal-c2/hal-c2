@@ -7,6 +7,7 @@
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
+#   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (who opened a pull request, commented on it, labeled it and asked for its review, and their standing in the repository)
@@ -27,6 +28,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
 #   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
+#   https://github.com/hal-c2/hal-c2/issues/3714 (a pull request whose head ref the host left behind is reviewed at its head commit)
 #   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
@@ -503,6 +505,16 @@ Feature: Agent code review
       And the approval of #12 is taken back
 
     @mc
+    Scenario: An approval stands when the host leaves the pull request's head ref behind the approved commit
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 has a new head commit, which its head ref on the host is left behind
+      When the user approves #12 at its head commit
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+      And the approval of #12 at its head commit stands
+
+    @mc
     Scenario: A pull request whose base was rewritten under the commit the user approved is not checked out
       Given "code-review" watches "acme/api" automatically
       And review sandboxes can run on this MC
@@ -768,6 +780,12 @@ Feature: Agent code review
       When #12 is reviewed
       Then its thread works in a checkout of the head of #12
       And the user's own checkout of "api" is not touched
+
+    @mc
+    Scenario: A pull request whose head ref the host left behind is reviewed at its head commit
+      Given #12 has a new head commit, which its head ref on the host is left behind
+      When #12 is reviewed
+      Then its thread works in a checkout of the head of #12
 
     @mc
     Scenario: A review checkout has the submodules the reviewed commit pins
@@ -1509,12 +1527,23 @@ Feature: Agent code review
       Then the user is told the review of #12 was run again and nothing was discarded
       And the review of #12 is still the new one
 
+    # #3618: its agent works on while the plugin is away, so the review is neither lost
+    # nor run twice.
     @mc
-    Scenario: A review the plugin stopped during can be tried again, and still takes its findings
+    Scenario: A review runs on through a restart of the plugin, and still takes its findings
       Given a review of #12 is running
       When "code-review" is restarted
-      Then the review of #12 is failed saying the plugin stopped while it ran
+      Then the review of #12 is still running in the same thread
       And its agent can still report what it found
+
+    # #3618: an agent the MC took down with it can't finish its review any more.
+    @mc
+    Scenario: A review whose agent went down with the MC is run again
+      Given a review of #12 is running
+      When the MC restarts
+      Then a new review of #12 starts
+      And what the first review's agent reports of #12 is refused
+      And the new review of #12 takes what its own agent found
 
     @mc
     Scenario: Saving the settings leaves a review under way running

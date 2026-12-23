@@ -43,7 +43,8 @@ Item {
         }
 
         // Under `item`, front to back: the deepest visible thing at the point
-        // that paints a colour, else `item`'s own colour.
+        // that paints a colour, else `item`'s own colour: a Ljós rectangle's
+        // is its `fill`, everything else's its `color`.
         function colorIn(item, x, y) {
             const children = item.children;
             for (let index = children.length - 1; index >= 0; index -= 1) {
@@ -53,7 +54,9 @@ Item {
                 const found = inspector.colorIn(child, x, y);
                 if (found.length > 0) return found;
             }
-            return item.color !== undefined && item.color.a > 0 ? item.color.toString() : "";
+            const { fill, color } = item;
+            const paint = fill ?? color;
+            return paint !== undefined && paint.a > 0 ? paint.toString() : "";
         }
 
         anchors.fill: parent
@@ -156,7 +159,7 @@ Item {
             }
         }
 
-        component ColorField: RowLayout {
+        component ColorField: Item {
             id: colorField
 
             required property string role
@@ -165,30 +168,38 @@ Item {
             property var colors: ({})
             signal edited(string value)
 
-            spacing: 8
+            implicitWidth: swatchRow.implicitWidth
+            implicitHeight: swatchRow.implicitHeight
 
-            Rectangle {
-                implicitWidth: 18
-                implicitHeight: 18
-                radius: Theme.radiusXs
-                color: colorField.colors[colorField.role] ?? "transparent"
-                border.color: Theme.palette.color("border", "#27272a")
-            }
+            RowLayout {
+                id: swatchRow
 
-            Label {
-                Layout.fillWidth: true
-                text: colorField.label
-                color: Theme.palette.color("text", "#e4e4e7")
-                font.pixelSize: Theme.type.meta.size
-                elide: Text.ElideRight
-            }
+                anchors.fill: parent
+                spacing: 8
 
-            ShellTextField {
-                objectName: "color:" + colorField.role
-                implicitWidth: 140
-                text: colorField.colors[colorField.role] ?? ""
-                Accessible.name: colorField.label
-                onEditingFinished: colorField.edited(text)
+                Rectangle {
+                    implicitWidth: 18
+                    implicitHeight: 18
+                    radius: Theme.radiusXs
+                    color: colorField.colors[colorField.role] ?? "transparent"
+                    border.color: Theme.palette.color("border", "#27272a")
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: colorField.label
+                    color: Theme.palette.color("text", "#e4e4e7")
+                    font.pixelSize: Theme.type.meta.size
+                    elide: Text.ElideRight
+                }
+
+                ShellTextField {
+                    objectName: "color:" + colorField.role
+                    implicitWidth: 140
+                    text: colorField.colors[colorField.role] ?? ""
+                    Accessible.name: colorField.label
+                    onEditingFinished: colorField.edited(text)
+                }
             }
         }
 
@@ -263,11 +274,11 @@ Item {
                 Label {
                     objectName: "picked"
                     Layout.fillWidth: true
-                    visible: text.length > 0
+                    Accessible.ignored: text.length === 0
                     text: {
-                        const picked = Themes.picked ?? ({});
-                        if (!picked.color) return "";
-                        return picked.count > 0 ? qsTr("%1 · %2 · used in %3 places").arg(picked.role).arg(picked.color).arg(picked.count) : qsTr("%1 is not one of the theme's colors").arg(picked.color);
+                        const { color, role, count } = Themes.picked ?? ({});
+                        if (!color) return "";
+                        return count > 0 ? qsTr("%1 · %2 · used in %3 places").arg(role).arg(color).arg(count) : qsTr("%1 is not one of the theme's colors").arg(color);
                     }
                     color: editor.muted
                     font.pixelSize: Theme.type.meta.size
@@ -275,58 +286,73 @@ Item {
                 }
             }
 
-            ShellButton {
-                objectName: "advanced"
-                subtle: true
-                text: editor.advanced ? qsTr("Hide advanced colors") : qsTr("Show advanced colors")
-                onClicked: editor.advanced = !editor.advanced
-            }
-
-            ShellTextField {
-                objectName: "filter"
-                Layout.fillWidth: true
-                visible: editor.advanced
-                placeholderText: qsTr("Filter colors")
-                Accessible.name: qsTr("Filter colors")
-                onTextEdited: editor.filter = text.trim().toLowerCase()
-            }
-
-            ListView {
-                objectName: "roles"
+            // The switch to every colour and, once on, their list, which takes the room left.
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: editor.advanced
-                clip: true
-                spacing: 4
-                model: editor.advanced ? editor.rows : []
-                ScrollBar.vertical: ScrollBar {
-                    Accessible.name: qsTr("Scroll theme colours")
+                Layout.preferredHeight: advancedButton.implicitHeight + (editor.advanced ? filterField.implicitHeight + 2 * Theme.space.sm : 0)
+
+                ShellButton {
+                    id: advancedButton
+
+                    objectName: "advanced"
+                    subtle: true
+                    text: editor.advanced ? qsTr("Hide advanced colors") : qsTr("Show advanced colors")
+                    onClicked: editor.advanced = !editor.advanced
                 }
 
-                delegate: Item {
-                    id: roleRow
+                ShellTextField {
+                    id: filterField
 
-                    required property var modelData
+                    objectName: "filter"
+                    anchors.top: advancedButton.bottom
+                    anchors.topMargin: Theme.space.sm
+                    width: parent.width
+                    visible: editor.advanced
+                    placeholderText: qsTr("Filter colors")
+                    Accessible.name: qsTr("Filter colors")
+                    onTextEdited: editor.filter = text.trim().toLowerCase()
+                }
 
-                    width: ListView.view.width
-                    height: modelData.role === "" ? 26 : 28
-
-                    Label {
-                        anchors.bottom: parent.bottom
-                        visible: roleRow.modelData.role === ""
-                        text: roleRow.modelData.heading
-                        color: editor.muted
-                        font.pixelSize: Theme.type.caption.size
-                        font.weight: Font.DemiBold
+                ListView {
+                    objectName: "roles"
+                    anchors.top: filterField.bottom
+                    anchors.topMargin: Theme.space.sm
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    visible: editor.advanced
+                    clip: true
+                    spacing: 4
+                    model: editor.advanced ? editor.rows : []
+                    ScrollBar.vertical: ScrollBar {
+                        Accessible.name: qsTr("Scroll theme colours")
                     }
 
-                    Loader {
-                        anchors.fill: parent
-                        active: roleRow.modelData.role !== ""
-                        sourceComponent: ColorField {
-                            role: roleRow.modelData.role
-                            colors: editor.colors
-                            onEdited: value => editor.setColor(role, value)
+                    delegate: Item {
+                        id: roleRow
+
+                        required property var modelData
+
+                        width: ListView.view.width
+                        height: modelData.role === "" ? 26 : 28
+
+                        Label {
+                            anchors.bottom: parent.bottom
+                            visible: roleRow.modelData.role === ""
+                            text: roleRow.modelData.heading
+                            color: editor.muted
+                            font.pixelSize: Theme.type.caption.size
+                            font.weight: Font.DemiBold
+                        }
+
+                        Loader {
+                            anchors.fill: parent
+                            active: roleRow.modelData.role !== ""
+                            sourceComponent: ColorField {
+                                role: roleRow.modelData.role
+                                colors: editor.colors
+                                onEdited: value => editor.setColor(role, value)
+                            }
                         }
                     }
                 }
@@ -454,8 +480,7 @@ Item {
                     // Tab and Shift+Tab leave the field for the buttons rather than indenting the JSON.
                     Keys.onTabPressed: nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
                     Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
-                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-                    font.pixelSize: Theme.type.meta.size
+                    font: Qt.font({ family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace", pixelSize: Theme.type.meta.size })
                 }
 
                 Label {

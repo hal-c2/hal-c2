@@ -40,6 +40,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # `same_patch?/4` reads the whole change as one diff, bigger than `@git_bytes` covers.
   @patch_bytes 50_000_000
 
+  # A commit's id, whole: all a fetch may ask a forge for besides a pull request's ref.
+  @sha ~r/\A[0-9a-f]{40}\z/
+
   @doc """
   Fetches pull request `number` and its base branch `base` from `remote` into the bare
   clone at `clone`, made on first use, and puts the worktree at `path` on its head.
@@ -60,7 +63,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   `head` is the head commit the forge last reported, or nil. GitHub can open a pull
   request without ever writing its `refs/pull/<number>/head`; when that ref is
-  missing, the fetch asks for `head` itself, which `only` still binds.
+  missing, the fetch asks for `head` itself, which `only` still binds. The ref can
+  also stay behind the pull request's branch: `{:commit, sha}` as `head` asks for that
+  commit alone and leaves the ref out of it.
 
   Every git it runs has a deadline (`@fetch_ms` for the fetch, `@checkout_ms` for the
   worktree, `@git_ms` for the rest), a cap on what it may write back and one on
@@ -201,12 +206,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # The pull request's head ref, or `known` when the forge never wrote that ref: a
   # pull request GitHub opened without `refs/pull/<number>/head` is otherwise never
   # reviewable, though its head commit is on the forge.
+  defp fetch_head(fetch, _number, {:commit, sha}) do
+    if Regex.match?(@sha, sha),
+      do: fetch.(sha),
+      else: {:error, "#{inspect(sha)} is not the id of a commit."}
+  end
+
   defp fetch_head(fetch, number, known) do
     pull = "refs/pull/#{number}/head"
 
     case fetch.(pull) do
       {:error, "git fetch failed: " <> said} = error ->
-        if known && Regex.match?(~r/^[0-9a-f]{40}$/, known) &&
+        if known && Regex.match?(@sha, known) &&
              String.contains?(said, "couldn't find remote ref #{pull}"),
            do: fetch.(known),
            else: error
@@ -313,6 +324,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       {:ok, sha} when sha != "" -> sha
       _ -> nil
     end
+  end
+
+  @doc """
+  Whether `sha` is `head` or in its history, as the bare clone at `clone` has them: not
+  when it has no such commit, as it has all of the history of a head it fetched.
+  """
+  def ancestor?(clone, sha, head) do
+    Regex.match?(@sha, sha) and
+      match?(
+        {:ok, _},
+        git(clone, ["merge-base", "--is-ancestor", sha, head], [], timeout: @checkout_ms)
+      )
   end
 
   # Whether what was fetched is what `only` binds (`prepare/7`): its head, and its

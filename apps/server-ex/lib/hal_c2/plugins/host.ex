@@ -1229,6 +1229,25 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  Whether a thread the plugin started has a run under way on this MC, so its agent can
+  still finish what it was asked. A plugin that restarted learns here which of its
+  threads worked on without it: the end of a turn that came meanwhile is not told again.
+  Needs `threads:organize`; without it, or for another's thread, false.
+  """
+  def thread_running?(id, thread_id) do
+    with :ok <- permit(id, "threads:organize"),
+         :ok <- own_thread(id, thread_id) do
+      HalC2.Streams.read(thread_id, fn stream ->
+        stream
+        |> HalC2.StreamState.list("run")
+        |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  @doc """
   Calls `function` of the plugin's MC part with `args` on every other machine of
   the cluster connected now, all at once:
   `[%{"machine" => label, "node" => node, "result" => result}]`. One that does not

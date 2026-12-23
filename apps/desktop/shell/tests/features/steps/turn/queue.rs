@@ -149,7 +149,7 @@ fn pending_entry(world: &World) -> Json {
         .unwrap_or(Json::Null)
 }
 
-fn edit_queued_message(world: &mut World, typed: &str) -> Outcome {
+pub(super) fn edit_queued_message(world: &mut World, typed: &str) -> Outcome {
     queue_message(world, typed)?;
     world.dispatch("composer.queue.edit", json!({}))?;
     let run = format!("run-queued-{typed}");

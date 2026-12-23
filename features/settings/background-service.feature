@@ -22,6 +22,7 @@
 #   apps/server-ex/lib/hal_c2/background_policy.ex (profiles, leases, host power, pause rules)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (server.reportClientActivity)
 #   apps/server-ex/test/mc_parity_test.exs (reportHostPowerState, getBackgroundPolicy, reportClientActivity aligned)
+#   apps/server-ex/lib/hal_c2/service.ex, apps/server-ex/lib/hal_c2/service/env.ex
 #   apps/server-ex/rel/overlays/bin/hal-c2-service
 #   packages/contracts/src/rpc.ts (server.getBackgroundPolicy, server.reportHostPowerState, server.reportClientActivity)
 #   apps/web/src/components/settings/SettingsPanels.tsx (background activity profile and dialog)
@@ -324,7 +325,7 @@ Feature: Background activity and the background service
       Then the unit loaded by the manager points to the updated executable
 
     # Upstream #35958: service launcher keeps a T3 home that ends in a space.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: The service keeps a trailing space in its home
       When the background service starts with a home whose name ends in a space
       Then it reads service state from that exact home
@@ -422,7 +423,7 @@ Feature: Background activity and the background service
         | sets JAVA_HOME to "/usr/lib/jvm/21"  | /usr/lib/jvm/21               |
 
     # Upstream #19486: installing or updating rewrote the unit or plist and lost custom entries.
-    @backlog @mc
+    @mc
     Scenario: The service's own environment file survives reinstalls and updates
       Given the user set "HTTPS_PROXY" in the service environment file in the HAL-C2 home
       When the background service is installed again or updated
@@ -430,14 +431,14 @@ Feature: Background activity and the background service
       And the MC the service starts next has "HTTPS_PROXY" set
       But a variable the service sets for itself cannot be overridden from that file
 
-    @backlog @mc
+    @mc
     Scenario: Installing an older version over a newer service is refused
       Given the background service runs version 1.4.0
       When the user installs the background service from version 1.3.0
       Then the install is refused as a downgrade
       And it goes ahead only when the user explicitly allows a downgrade
 
-    @backlog @mc
+    @mc
     Scenario: Installing the service is refused while a remote update is pending
       Given a remote update is waiting to be applied
       When the user installs the background service
@@ -452,7 +453,7 @@ Feature: Background activity and the background service
 
     # Upstream #29901: an update run again without restarting said the service ran the new version
     # it had not switched to yet.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An update that leaves the service waiting for a restart says which version still runs
       Given the background service was pointed at 0.1.6 and is waiting for a restart
       When the user updates to 0.1.6 again without restarting the service
@@ -577,6 +578,14 @@ Feature: Background activity and the background service
       Then the status shows the service's version and that the local network is on with a pairing code as its lock
       And it says anyone on the local network or tailnet can reach the port
 
+    # T3 Code's unit does not say who reaches its server: that choice is in a file of T3 Code's.
+    @mc
+    Scenario: The status of a service T3 Code installed does not guess who can reach it
+      Given T3 Code installed the background service
+      When the user checks the service status
+      Then the status says it does not know whether other devices reach the service
+      And it names the installs that keep the service to this machine and open it to the network
+
     # Upstream #27996: where no background service can run, setup prints the command to run instead.
     @mc @priority-low
     Scenario Outline: Without a background service install names the command to run the MC in a terminal
@@ -590,7 +599,7 @@ Feature: Background activity and the background service
         | runs systemd without a user manager       |
 
     # Upstream #31906: service hints lost the custom home passed on the command line.
-    @backlog @mc
+    @mc
     Scenario: Service instructions keep the selected home
       Given the user requests service status for a custom HAL-C2 home
       When the command suggests installing the service
@@ -615,13 +624,13 @@ Feature: Background activity and the background service
 
   # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
     # Upstream #35976: updating service.env split or corrupted quoted multiline values (such as
-    # PEM keys or certificates) when rewriting the file line by line.
-    @backlog @mc @priority-low
-    Scenario: Updating service.env preserves quoted multiline environment values intact
+    # PEM keys or certificates) when rewriting the file line by line. The MC only reads it.
+    @mc @priority-low
+    Scenario: A quoted multiline value in service.env reaches the MC intact
       Given service.env contains a quoted multiline variable alongside another setting
-      When the MC updates another key in service.env
-      Then the quoted multiline value is preserved intact without corrupting its newlines or quotes
-
+      When the MC starts as the background service
+      Then it has both variables, the multiline one with its newlines and quotes intact
+      And the file is left as it was
 
     # Upstream #25237: after another server claimed the home directory, the background service launcher stayed idle forever even after the other server exited.
     @backlog @mc

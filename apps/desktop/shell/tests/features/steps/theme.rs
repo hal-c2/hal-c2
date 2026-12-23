@@ -360,7 +360,11 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} only has a dark palette and is the theme choice"),
         |world, c, _| {
             ensure_theme(world, &c[0], &["dark"])?;
-            choose(world, &c[0])
+            // Choosing it in the app fills only its half; a choice saved
+            // before the halves were separate names it for both.
+            let saved = settings(world).write_device(world.engine(), "theme", json!(c[0]));
+            expect!(saved, "{}", device_error(world));
+            world.pump()
         },
     );
     steps.step(

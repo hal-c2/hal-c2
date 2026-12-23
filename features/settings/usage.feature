@@ -512,7 +512,7 @@ Feature: Usage and limits
       Then each day lists its tokens and estimated cost
 
     # One line per provider, each measured from zero, as the web's UsageProviderChart. Drawing
-    # them and following the pointer are UsageChart.qml's own (tst_UsagePage.qml).
+    # them and following the pointer are UsageChart.qml's own.
     @desktop
     Scenario: The usage chart draws each provider and reads out a day on hover
       Given Codex and Claude both have usage in the past 7 days
@@ -548,9 +548,10 @@ Feature: Usage and limits
         | 24-hour | 00:00    |
         | 12-hour | 12 AM    |
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: Each model shows its share of the cost
-      Given the user views cost for the past 7 days
+      Given Codex and Claude both have usage in the past 7 days
+      When the user views cost for the past 7 days
       Then each model shows what percentage of the total cost it makes up
 
     # Legacy: packages/shared/src/usageFormat.ts (formatTokens, formatPercent, formatDayShort)
@@ -709,6 +710,21 @@ Feature: Usage and limits
       When the user views limits
       Then the Codex limit says to sign in with "codex login"
       And it does not say "Could not read limits."
+
+    @desktop
+    Scenario: Without limits to show the page says what will show there, and when
+      Given no provider reports limits
+      When the user views limits
+      Then the usage page says "Limits show here once a provider reports them."
+
+    # Limits are what is left now, so a window would change nothing there.
+    @desktop
+    Scenario: Limits offer no window to pick
+      Given the user views cost for the past 30 days
+      When the user views limits
+      Then the usage page offers no window
+      When the user views cost for the past 30 days
+      Then the usage page offers the past 30 days, chosen
 
     @shared @backlog-mobile
     Scenario: Without limits to show the page says so

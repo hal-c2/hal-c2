@@ -247,10 +247,26 @@ Item {
                 text: qsTr("Cookies are copied from the browser you pick; that browser is not changed. Only cookies come over, never saved passwords.")
             }
 
-            Note {
-                objectName: "browserImportLooking"
+            RowLayout {
+                Layout.fillWidth: true
                 visible: !page.loaded && page.environment.length > 0
-                text: qsTr("Looking for browsers…")
+                spacing: 6
+
+                StatusIcon {
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
+                Label {
+                    objectName: "browserImportLooking"
+                    Layout.fillWidth: true
+                    color: page.muted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
+                    text: qsTr("Looking for browsers…")
+                }
             }
 
             Note {
@@ -325,6 +341,14 @@ Item {
                     enabled: page.canImport
                     text: page.importing ? qsTr("Importing…") : qsTr("Import cookies")
                     onClicked: page.runImport()
+                }
+
+                StatusIcon {
+                    visible: page.importing
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: page.muted
                 }
 
                 Item {
