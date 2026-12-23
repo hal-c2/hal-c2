@@ -668,6 +668,52 @@ defmodule HalC2.TextGenerationTest do
       assert branch =~ ~r{^acp-branch-fake/two-in-hal-c2-text-\d+-\d+$}
     end
 
+    # Upstream #36752.
+    test "a Cursor model named by its alias is the one that writes", %{repo: repo, tmp_dir: dir} do
+      install([])
+      agent = Path.join(dir, "cursor-agent")
+
+      File.write!(agent, """
+      #!/usr/bin/env python3
+      import json, sys
+      def send(message):
+          print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+      model = "default"
+      for line in sys.stdin:
+          request = json.loads(line)
+          method, params = request.get("method"), request.get("params")
+          if method == "initialize":
+              result = {"protocolVersion": 1, "agentInfo": {"version": "1.0.0"}, "agentCapabilities": {}}
+          elif method == "session/new":
+              options = [{"value": "default"}, {"value": "composer", "_meta": {"aliases": ["composer-2"]}}]
+              result = {"sessionId": "s", "configOptions": [
+                  {"id": "model", "currentValue": "default", "options": options}]}
+          elif method == "session/set_config_option":
+              model, result = params["value"], {"configOptions": []}
+          elif method == "session/prompt":
+              text = {"type": "text", "text": json.dumps({"title": "by " + model})}
+              send({"method": "session/update", "params": {"sessionId": "s", "update": {
+                  "sessionUpdate": "agent_message_chunk", "content": text}}})
+              result = {"stopReason": "end_turn"}
+          else:
+              continue
+          send({"id": request["id"], "result": result})
+      """)
+
+      File.chmod!(agent, 0o755)
+      Application.put_env(:hal_c2, :acp_commands, %{"cursor" => [agent]})
+
+      for {name, writer} <- [{"composer-2", "composer-2"}, {"unknown", "default"}] do
+        settings!(%{
+          "providers" => %{"cursor" => %{"enabled" => true}},
+          "textGenerationModelSelection" => %{"instanceId" => "cursor", "model" => name}
+        })
+
+        assert {:ok, %{"title" => title}} = TextGeneration.thread_title(repo, "Fix it")
+        assert title == "by " <> writer
+      end
+    end
+
     test "an ACP run whose caller is killed leaves its folder behind no longer", %{
       repo: repo,
       log: log,

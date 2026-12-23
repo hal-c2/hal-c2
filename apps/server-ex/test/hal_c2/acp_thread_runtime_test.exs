@@ -150,7 +150,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
   # A Grok command the agent reports completed with only a non-zero exit in
   # its raw output failed: the plain-`exitCode`-is-not-a-failure reading is
-  # Antigravity's and Cursor's alone (their features assert it).
+  # Antigravity's alone (its feature asserts it).
   test "a Grok command with a non-zero exit code and no failed status is shown as failed",
        %{work: work} do
     thread_id = create_thread(work, "grok", "grok-4")

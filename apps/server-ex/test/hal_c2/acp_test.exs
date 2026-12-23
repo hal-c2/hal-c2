@@ -799,6 +799,67 @@ defmodule HalC2.AcpTest do
     assert HalC2.Acp.failed?(instance)
   end
 
+  # Upstream #28018: a completed list replaces the one before it, and only that does.
+  test "a Cursor read drops a model only once its list completes", %{tmp_dir: dir} do
+    answer = Path.join(dir, "session.json")
+    agent = Path.join(dir, "cursor-agent")
+
+    File.write!(agent, """
+    #!/usr/bin/env python3
+    import json, sys
+    def answer(result):
+        request = json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+    answer({"protocolVersion": 1, "agentInfo": {"version": "1.0.0"}, "agentCapabilities": {}})
+    answer(json.load(open(#{inspect(answer)})))
+    sys.stdin.read()
+    """)
+
+    File.chmod!(agent, 0o755)
+    HalC2.Acp.forget("cursor")
+    Application.put_env(:hal_c2, :acp_commands, %{"cursor" => [agent]})
+
+    on_exit(fn ->
+      HalC2.Acp.forget("cursor")
+      Application.delete_env(:hal_c2, :acp_commands)
+    end)
+
+    {:ok, _} =
+      HalC2.Settings.update(&Map.put(&1, "providers", %{"cursor" => %{"enabled" => true}}))
+
+    read = fn models, meta ->
+      options =
+        for {id, aliases} <- models, do: %{"value" => id, "_meta" => %{"aliases" => aliases}}
+
+      model = %{"id" => "model", "currentValue" => "default", "options" => options}
+      session = %{"sessionId" => "s", "configOptions" => [model], "_meta" => meta}
+      File.write!(answer, JSON.encode!(session))
+      :ok = HalC2.Acp.reload("cursor")
+      entry = HalC2.Acp.entry("cursor")
+      {entry["status"], for(m <- entry["models"], do: {m["slug"], m["aliases"]})}
+    end
+
+    auto = {"default", []}
+    failed = %{"catalogError" => "failed"}
+
+    # No list was ever read: what the agent offers without one.
+    assert read.([auto], failed) == {"error", [{"default", nil}]}
+
+    listed = [{"default", nil}, {"old", ["older"]}, {"kept", nil}]
+    assert read.([auto, {"old", ["older"]}, {"kept", []}], %{}) == {"ready", listed}
+    assert read.([auto], failed) == {"error", listed}
+    assert read.([auto], %{"catalogError" => "timeout"}) == {"error", listed}
+    assert read.([auto, {"kept", []}], %{}) == {"ready", [{"default", nil}, {"kept", nil}]}
+  end
+
+  test "a model's aliases are the names its catalog gives, and nothing else" do
+    assert HalC2.Acp.model_aliases(%{"_meta" => %{"aliases" => ["composer-2", "", 3]}}) ==
+             ["composer-2"]
+
+    assert HalC2.Acp.model_aliases(%{"_meta" => %{"aliases" => "composer-2"}}) == []
+    assert HalC2.Acp.model_aliases(%{"value" => "composer"}) == []
+  end
+
   # Starts a registry probe read whose agent holds `initialize` on a FIFO, then
   # answers `session/new` with `session_python` (Python that calls `answer/2`).
   # Returns the reload task and the FIFO to release the probe with.
