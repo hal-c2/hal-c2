@@ -1788,19 +1788,7 @@ defmodule HalC2Plugins.CodeReview do
             "pushed" => false
           })
 
-        {rows, starts} =
-          Enum.map_reduce(state.starts, [], fn
-            %{"id" => ^thread_id} = row, acc ->
-              row = Map.put(row, "carried", true)
-              {row, [row | acc]}
-
-            row, acc ->
-              {row, acc}
-          end)
-
-        for row <- starts, do: spawn(fn -> Host.peers(@id, :count_start, [row]) end)
-        state = %{state | starts: rows}
-        {:reply, :ok, state |> put(review) |> pump() |> changed()}
+        {:reply, :ok, state |> uncount(thread_id) |> put(review) |> pump() |> changed()}
 
       _ ->
         {:reply, :over, state}
@@ -1948,7 +1936,9 @@ defmodule HalC2Plugins.CodeReview do
   # `{:unapproved, binding}`: the fetch found the pull request moved on from the
   # approval `binding`, which goes with the run, unless the user has approved it
   # anew since. `:stale_trust`: the fetch found a head the trust read did not cover,
-  # so who stands behind the pull request is read again at the next look.
+  # so who stands behind the pull request is read again at the next look. `:behind`: the
+  # forge's head ref is not at the head it lists, and that could not be had either, so
+  # the review is tried again at a later look (`behind_due?/2`), its approval kept.
   def handle_cast({:start_failed, key, thread_id, message, approval}, state),
     do: {:noreply, start_failed(state, key, thread_id, message, approval)}
 
@@ -1962,6 +1952,23 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
+  # The start of the run `thread_id` counts toward no review limit, here or on the
+  # machines told of it.
+  defp uncount(state, thread_id) do
+    {rows, starts} =
+      Enum.map_reduce(state.starts, [], fn
+        %{"id" => ^thread_id} = row, acc ->
+          row = Map.put(row, "carried", true)
+          {row, [row | acc]}
+
+        row, acc ->
+          {row, acc}
+      end)
+
+    for row <- starts, do: spawn(fn -> Host.peers(@id, :count_start, [row]) end)
+    %{state | starts: rows}
+  end
+
   # The run `thread_id` of the review at `key` did not start: the review is failed,
   # so it can be tried again and its place among the `concurrency` runs frees.
   defp start_failed(state, key, thread_id, message, approval) do
@@ -1970,7 +1977,9 @@ defmodule HalC2Plugins.CodeReview do
         close_sandbox(%{"threadId" => thread_id, "sandboxed" => true})
         settle(thread_id)
 
-        if limited?(%{"message" => message}) do
+        # What a fetch refused says nothing of the provider's limits, whatever numbers
+        # its pull request or commit has.
+        if approval in [:approved, :unboxed] and limited?(%{"message" => message}) do
           state = limited(state, review, %{"message" => message})
 
           state |> changed()
@@ -1993,11 +2002,19 @@ defmodule HalC2Plugins.CodeReview do
               :unboxed ->
                 Map.put(review, "unboxed", true)
 
+              :behind ->
+                Map.put(review, "behindAt", clock_ms())
+
               _ ->
                 review
             end
 
-          state |> put(review) |> failed_run() |> pump() |> changed()
+          # A forge's ref left behind says nothing of the provider the pause is for, and
+          # its tries would use up the author's and repository's reviews.
+          state =
+            if approval == :behind, do: uncount(state, thread_id), else: failed_run(state)
+
+          state |> put(review) |> pump() |> changed()
         end
 
       _ ->
@@ -2913,6 +2930,16 @@ defmodule HalC2Plugins.CodeReview do
         asked? ->
           ask(state, review, "command", review)
 
+        # One whose head the forge would not serve is tried again there, a poll interval
+        # after it was last.
+        known && known["status"] == "failed" && known["behindAt"] &&
+            known["headSha"] == pr["headSha"] ->
+          instead = Map.put(review, "changed", reviewed not in [nil, pr["headSha"]])
+
+          if trigger && behind_due?(state, known),
+            do: ask(state, review, trigger, instead, known["pushed"] == true),
+            else: put(state, instead)
+
         # A run that could not start waits for the user's retry or a new push, rather
         # than starting again at every look.
         reviewed == nil && known && known["status"] == "failed" &&
@@ -3112,7 +3139,8 @@ defmodule HalC2Plugins.CodeReview do
         "limited" => nil,
         "unboxed" => nil,
         "reoffer" => nil,
-        "turnRetries" => nil
+        "turnRetries" => nil,
+        "behindAt" => nil
       })
 
     put(state, review)
@@ -3779,6 +3807,9 @@ defmodule HalC2Plugins.CodeReview do
       {:error, {:stale_trust, why}} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :stale_trust})
 
+      {:error, {:behind, why}} ->
+        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :behind})
+
       {:error, {:unboxed, why}} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(why), :unboxed})
 
@@ -3860,7 +3891,8 @@ defmodule HalC2Plugins.CodeReview do
   # was given on. One the watch trusts is reviewed only at a head whose suppliers a
   # look read, the one the run began with or one read while it fetched: a push no
   # look read is refused the same way (`{:stale_trust, why}`), and who supplied it is
-  # read at the next look.
+  # read at the next look. A head ref the forge left behind its branch is no push: the
+  # commit the forge lists is fetched instead (`current/5`).
   defp prepare(settings, review, clone, path, remote) do
     trusted? = untrusted(settings, review) == nil
 
@@ -3869,15 +3901,14 @@ defmodule HalC2Plugins.CodeReview do
         do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
         else: approval(review)
 
-    case Checkout.prepare(
-           clone,
-           path,
-           remote,
-           review["number"],
-           review["baseBranch"],
-           only,
-           review["headSha"]
-         ) do
+    fetch =
+      &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1)
+
+    fetched =
+      with {:error, {:head, sha}} <- fetch.(review["headSha"]),
+           do: current(review, only, clone, sha, fetch)
+
+    case fetched do
       {:error, {:head, _sha}} when trusted? ->
         {:error,
          {:stale_trust,
@@ -3899,6 +3930,41 @@ defmodule HalC2Plugins.CodeReview do
         result
     end
   end
+
+  # The checkout of `review` where its head ref was at `sha`, which `only` refuses. The
+  # forge is asked for the pull request's head now. The ref is behind it (#3714) where
+  # that is another commit, one `only` allows and not in the history of `sha`: it is then
+  # fetched by its id, and `only` binds that fetch as it did the first, so a push
+  # meanwhile is reviewed at no commit that was not read or approved. Otherwise the head
+  # moved, and the refusal stands; the history tells a push the forge does not list yet.
+  # What could not be told or fetched is `{:behind, why}`, tried again at a later look
+  # (`behind_due?/2`). With nothing `only` allows there is nothing to ask for.
+  defp current(_review, nil, _clone, sha, _fetch), do: {:error, {:head, sha}}
+
+  defp current(review, only, clone, sha, fetch) do
+    case Host.pull_requests(@id, "detail", Map.take(review, ~w(projectId repository number))) do
+      {:ok, %{"headSha" => head}} when is_binary(head) ->
+        if head != sha and allowed?(only, head) and not Checkout.ancestor?(clone, head, sha) do
+          with {:error, "git fetch failed: " <> _ = why} <- fetch.({:commit, head}),
+               do:
+                 {:error,
+                  {:behind,
+                   "The forge's head ref of #{review["key"]} is not at its head commit #{String.slice(head, 0, 7)}, which could not be fetched by its id either. It is tried again at a later look. #{why}"}}
+        else
+          {:error, {:head, sha}}
+        end
+
+      unread ->
+        why = with {:error, error} <- unread, do: message(error), else: (_ -> "It names none.")
+
+        {:error,
+         {:behind,
+          "The forge's head ref of #{review["key"]} is not at the commit this review is for, and its head commit could not be read. It is tried again at a later look. #{why}"}}
+    end
+  end
+
+  defp allowed?(only, sha) when is_function(only, 1), do: only.(sha)
+  defp allowed?(%{"headSha" => head}, sha), do: head == sha
 
   @doc """
   Whether the review of pull request `review` runs in an OpenShell sandbox: always,
@@ -4945,12 +5011,16 @@ defmodule HalC2Plugins.CodeReview do
   # Whether a poll interval has passed since the last retry of `review`'s post; the
   # first one is not held back. The interval is the settings' one, not the backed-off
   # delay, so a rate-limited host does not stretch it.
-  defp retry_due?(state, review) do
-    case review["publishRetriedAt"] do
-      at when is_integer(at) -> clock_ms() - at >= trunc(state.settings["pollMinutes"] * 60_000)
-      _ -> true
-    end
-  end
+  defp retry_due?(state, review), do: interval_since?(state, review["publishRetriedAt"])
+
+  # The same for a review that failed because the forge would not serve its head
+  # (`current/5`), however many looks come in between.
+  defp behind_due?(state, review), do: interval_since?(state, review["behindAt"])
+
+  defp interval_since?(state, at) when is_integer(at),
+    do: clock_ms() - at >= trunc(state.settings["pollMinutes"] * 60_000)
+
+  defp interval_since?(_state, _at), do: true
 
   defp peer_unsure?(error) when is_binary(error),
     do:

@@ -1462,6 +1462,40 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :release, [])
   end
 
+  # #3714: GitHub left refs/pull/N/head behind its branch, and every review of the pull
+  # request failed as one pushed since.
+  test "a pull request whose head ref the forge left behind is fetched at its head commit",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "behind/api.git")
+    path = Path.join(context.dir, "behind/checkout")
+    # The ref is still at the first commit, and the branch at the second.
+    [behind, head] = [context.shas[1], context.shas[2]]
+    prepare = &apply(checkout, :prepare, [clone, path, remote, 1, "main", &1, &2])
+
+    assert {:error, {:head, ^behind}} = prepare.(head, head)
+    assert {:ok, %{"headSha" => ^head}} = prepare.(head, {:commit, head})
+    assert git!(path, ["rev-parse", "HEAD"]) == head
+    :ok = apply(checkout, :release, [])
+    :ok = apply(checkout, :remove, [clone, path])
+
+    # A commit asked for by its id still answers to `only`: another one is refused.
+    assert {:error, {:head, ^head}} = prepare.(behind, {:commit, head})
+    refute File.exists?(path)
+
+    # One the repository cannot serve, and what is no commit's id, are not fetched.
+    unserved = String.duplicate("a", 40)
+    assert {:error, "git fetch failed: " <> why} = prepare.(unserved, {:commit, unserved})
+    assert why =~ unserved
+    assert {:error, why} = prepare.(:any, {:commit, "refs/heads/main"})
+    assert why =~ "is not the id of a commit"
+
+    assert apply(checkout, :ancestor?, [clone, behind, head])
+    refute apply(checkout, :ancestor?, [clone, head, behind])
+    refute apply(checkout, :ancestor?, [clone, unserved, head])
+  end
+
   test "a failed fetch leaves the pack another git fetched into the clone meanwhile",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -2369,6 +2403,46 @@ defmodule HalC2.CodeReviewTest do
     refute_received {:openshell_request, "CreateSandbox", _}
   end
 
+  # #3714: a pull ref left behind the approved commit took the approval back.
+  test "an approved pull request whose head ref the forge left behind is reviewed at the approved commit",
+       context do
+    sandboxed!(context)
+    settle()
+    rules!(context, head: 2, association: "NONE")
+    refresh()
+    second = context.shas[2]
+    {:ok, _} = call("approve", %{"key" => @key, "headSha" => second, "baseBranch" => "main"})
+
+    assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
+    settle()
+
+    assert %{"status" => "waiting", "reviewedSha" => ^second, "approved" => approved} = review()
+    assert %{"headSha" => ^second} = approved
+  end
+
+  # An approval stands while the forge will not serve the commit it is of, and goes
+  # once the head has moved past it.
+  test "an approved head the forge does not serve keeps its approval until the head moves",
+       context do
+    sandboxed!(context)
+    settle()
+    unserved = unserved(context).shas[2]
+    rules!(unserved(context), head: 2, association: "NONE", merge_base: context.shas[1])
+    refresh()
+    {:ok, _} = call("approve", %{"key" => @key, "headSha" => unserved, "baseBranch" => "main"})
+    await_review(&(&1["status"] == "failed"))
+
+    assert review()["error"] =~ "could not be fetched by its id either"
+    refute review()["error"] =~ "new commits"
+    assert %{"approved" => %{"headSha" => ^unserved}} = review()
+
+    rules!(context, head: 1, association: "NONE")
+    refresh()
+    assert %{"approved" => nil, "status" => "failed"} = review()
+    refute_received {:openshell_request, "CreateSandbox", _}
+  end
+
   test "a push takes back the approval of a pull request nobody trusted, even pushed back",
        context do
     sandboxed!(context)
@@ -3043,6 +3117,79 @@ defmodule HalC2.CodeReviewTest do
     assert review()["error"] =~ "has new commits since who supplied them was read"
     checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
     assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+  end
+
+  # #3714: refs/pull/1/head stayed at the first commit after a push of the second, and
+  # every review failed as one pushed since who supplied it was read.
+  test "a trusted pull request whose head ref the forge left behind is reviewed at its head",
+       context do
+    rules!(context, head: 2)
+    refresh()
+    second = context.shas[2]
+    review = start_review()
+    assert %{"status" => "running", "reviewedSha" => ^second, "error" => nil} = review
+    assert git!(review["checkout"], ["rev-parse", "HEAD"]) == second
+  end
+
+  # The forge cannot always serve a head by its id, a fork's for one. The review says so,
+  # and is tried again a poll interval later, however many looks come in between, with
+  # no count toward the review limits or the pause after repeated failures.
+  test "a head the forge does not serve by its id is tried again a poll interval later",
+       context do
+    now_ms = DateTime.to_unix(~U[2026-09-01 19:55:00Z], :millisecond)
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, now_ms)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    save_settings(%{"pollMinutes" => 5, "reviewsPerAuthorPerDay" => 1})
+    rules!(unserved(context), head: 2, merge_base: context.shas[1])
+    refresh()
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_review(&(&1["status"] == "failed"))
+    %{"threadId" => first} = review()
+
+    assert review()["error"] =~ "is not at its head commit 4294294"
+    assert review()["error"] =~ "could not be fetched by its id either"
+    refute review()["error"] =~ "new commits"
+
+    for ms <- [0, 1_000, 299_999] do
+      :atomics.put(clock, 1, now_ms + ms)
+      refresh()
+      assert %{"status" => "failed", "threadId" => ^first} = review()
+    end
+
+    last =
+      Enum.reduce(1..4, first, fn n, last ->
+        :atomics.put(clock, 1, now_ms + n * 300_000)
+        refresh()
+
+        await_review(&(&1["status"] == "failed" and &1["threadId"] != last))
+        %{"threadId" => next} = review()
+        refresh()
+        assert %{"threadId" => ^next, "limited" => nil} = review()
+        next
+      end)
+
+    assert %{"pausedUntil" => nil} = GenServer.call(@server, :snapshot)
+
+    # The forge caught up.
+    rules!(context, head: 1)
+    refresh()
+    await_review(&(&1["status"] == "running" and &1["threadId"] != last))
+    assert review()["reviewedSha"] == context.shas[1]
+  end
+
+  # A head that could not be read is no push either.
+  test "a head ref that does not match a head nobody could read is not called a push", context do
+    # Asking for the review reads the head, and the run cannot.
+    asked = sh(Path.join(context.dir, "asked"))
+    rules!(context, head: 2, detail: "[ ! -e #{asked} ] && touch #{asked} || exit 1")
+    refresh()
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_review(&(&1["status"] == "failed"))
+    assert review()["error"] =~ "its head commit could not be read"
+    refute review()["error"] =~ "new commits"
   end
 
   # #1796: who supplied a pull request is read again at each new head, even when the
@@ -7804,6 +7951,11 @@ defmodule HalC2.CodeReviewTest do
 
     :ok
   end
+
+  # `context` with a second head commit no repository has, as a fork's may be one the
+  # base repository does not serve.
+  defp unserved(context),
+    do: put_in(context.shas[2], "4294294" <> String.duplicate("a", 33))
 
   defp push!(context, i) do
     bare = Path.join(context.dir, "remotes/acme/api.git")
