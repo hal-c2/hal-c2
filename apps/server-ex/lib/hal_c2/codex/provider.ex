@@ -1171,7 +1171,11 @@ defmodule HalC2.Codex.Provider do
     Process.flag(:trap_exit, true)
 
     [path, "--version"]
-    |> Exile.stream(stderr: :redirect_to_stdout, ignore_epipe: true)
+    |> Exile.stream(
+      stderr: :redirect_to_stdout,
+      ignore_epipe: true,
+      env: HalC2.Subprocess.Env.overlay()
+    )
     |> Enum.reduce({[], nil}, fn
       {:exit, status}, {out, _} -> {out, status}
       data, {out, status} when is_binary(data) -> {[out, data], status}

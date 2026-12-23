@@ -1574,7 +1574,8 @@ defmodule HalC2.Acp do
       with task =
              Task.async(fn ->
                System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
-                 stderr_to_stdout: true
+                 stderr_to_stdout: true,
+                 env: HalC2.Subprocess.Env.overlay()
                )
              end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
@@ -1717,7 +1718,11 @@ defmodule HalC2.Acp do
         task =
           Task.async(fn ->
             try do
-              {:ok, System.cmd(path, ["--version"], stderr_to_stdout: true)}
+              {:ok,
+               System.cmd(path, ["--version"],
+                 stderr_to_stdout: true,
+                 env: HalC2.Subprocess.Env.overlay()
+               )}
             rescue
               _ -> :cannot_run
             end
@@ -1749,7 +1754,7 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: [{"MUSE_NO_AUTO_UPDATE", "1"}]
+                 env: HalC2.Subprocess.Env.overlay([{"MUSE_NO_AUTO_UPDATE", "1"}])
                )
              end),
            {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task) do
@@ -1848,8 +1853,10 @@ defmodule HalC2.Acp do
   end
 
   # Runs `grok --version` under erlexec so a hang past the timeout kills the
-  # OS process too, not only the Elixir task waiting on it.
+  # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
+  # variable instead of unsetting it, so the program gets a whole environment.
   defp grok_version(path, env, timeout) do
+    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env)))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
 
     case :exec.run([path, "--version"], options) do

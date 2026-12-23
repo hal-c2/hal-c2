@@ -713,10 +713,8 @@ defmodule HalC2Plugins.IssueTracker do
   # took: the first name `git worktree add -b` can still take in this checkout.
   defp free_branch(root, base) do
     taken =
-      case System.cmd("git", ["-C", root, "branch", "--format=%(refname:short)"],
-             stderr_to_stdout: true
-           ) do
-        {out, 0} -> String.split(out, "\n", trim: true)
+      case HalC2.Git.run(root, ["branch", "--format=%(refname:short)"]) do
+        {:ok, %{status: 0, out: out}} -> String.split(out, "\n", trim: true)
         _ -> []
       end
 

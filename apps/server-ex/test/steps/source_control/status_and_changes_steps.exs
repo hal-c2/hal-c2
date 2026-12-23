@@ -2297,6 +2297,40 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  # The fake Claude runs the git it is told to as a child, as Claude runs a shell command.
+  step "an agent commits its work in {string}", %{args: [project]} = context do
+    root = World.project(context, project).root
+    heads = Map.new([root, context.decoy], &{&1, head(&1)})
+    context = World.fake_providers(context)
+    text = "run git commit --allow-empty -m Agent-work"
+    context = World.launch_on(context, "Agent commits", "claudeAgent", text)
+    World.await_runs(context, "Agent commits", ["completed"])
+    Map.put(context, :heads_before, heads)
+  end
+
+  step "the commit is on the branch of {string}", %{args: [project]} = context do
+    root = World.project(context, project).root
+
+    # The agent's reply is what its git printed, which says why when it failed.
+    assert subject(root) == "Agent-work", inspect(World.replies(context, "Agent commits"))
+    assert head(root, "HEAD~1") == context.heads_before[root]
+    context
+  end
+
+  step "the other repository has no new commit", context do
+    assert head(context.decoy) == context.heads_before[context.decoy]
+    context
+  end
+
+  # Read as the MC reads a repository: the test's own git sees the decoy variables too.
+  defp head(root, rev \\ "HEAD"), do: read_git(root, ["rev-parse", rev])
+  defp subject(root), do: read_git(root, ~w(log -1 --format=%s))
+
+  defp read_git(root, args) do
+    assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(root, args)
+    String.trim(out)
+  end
+
   # --- how often status reads git (upstream #34460, #33423, #29155, #36870, #23134) ------
 
   defp git_calls(context), do: context.git_log |> File.read!() |> String.split("\n", trim: true)
