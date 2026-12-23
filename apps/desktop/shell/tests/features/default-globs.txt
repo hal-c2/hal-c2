@@ -68,6 +68,10 @@ navigation/appearance.feature:Choosing a theme
 navigation/appearance.feature:Settings*Appearance marks the theme in use*
 navigation/appearance.feature:Different themes for light and dark
 navigation/appearance.feature:A theme with only one appearance*
+navigation/appearance.feature:A fresh install shows the standard theme*
+navigation/appearance.feature:Putting the standard theme on one appearance*
+navigation/appearance.feature:A theme that has only one appearance*
+navigation/appearance.feature:A light or dark theme choice*
 navigation/appearance.feature:A theme choice that cannot be saved*
 navigation/appearance.feature:An appearance setting can be put back*
 navigation/appearance.feature:A font preference can be reset*
