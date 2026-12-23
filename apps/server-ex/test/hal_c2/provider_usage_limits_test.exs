@@ -3,6 +3,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
 
   alias HalC2.ProviderUsageLimits, as: Limits
   alias HalC2.ProviderUsageLimits.{Claude, Codex}
+  alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -633,6 +634,62 @@ defmodule HalC2.ProviderUsageLimitsTest do
     Application.put_env(:hal_c2, :codex_command, ["python3", Path.join(dir, "missing.py")])
     :ok = Limits.refresh(["codex"])
     assert Limits.get("codex") == good
+  end
+
+  # Upstream #36189: a quota answer had three seconds of the probe's time, however much was left.
+  test "a Codex check waits for a slow quota answer until the probe's own deadline" do
+    World.put_env("FAKE_CODEX_LIMITS_DELAY_MS", "3500")
+    start()
+    assert [_, _] = Limits.get("codex")["windows"]
+
+    World.put_app_env(:codex_usage_deadline_ms, 1_500)
+    before = Limits.get("codex")
+    :ok = Limits.refresh(["codex"])
+    assert Limits.get("codex") == before
+
+    assert %{"unavailable" => %{"message" => "Codex did not answer the usage request."}} =
+             Codex.probe(HalC2.Orchestration.Entities.now())
+  end
+
+  # Upstream #18622: the login in the home of an instance on another endpoint is not whose
+  # quota its turns use, so it is never asked for.
+  test "a Codex instance on another endpoint shows no quota of its home's login", %{dir: dir} do
+    trace = Path.join(dir, "trace")
+    World.put_env("FAKE_CODEX_TRACE", trace)
+    asked? = fn -> File.read!(trace) =~ "account/rateLimits/read" end
+    now = HalC2.Orchestration.Entities.now()
+
+    for config <- [
+          %{"model_provider" => "proxy", "model_providers" => %{"proxy" => %{}}},
+          %{"openai_base_url" => "https://proxy.test/v1"},
+          %{"openai_base_url" => "http://api.openai.com/v1"},
+          %{"model_providers" => %{"openai" => %{"base_url" => "https://proxy.test"}}},
+          %{"openai_base_url" => 7}
+        ] do
+      World.put_env("FAKE_CODEX_CONFIG", JSON.encode!(config))
+      assert %{"windows" => [], "unavailable" => %{"reason" => "unsupported"}} = Codex.probe(now)
+      refute asked?.(), inspect(config)
+    end
+
+    # Its settings can name the endpoint too, which this app-server's config does not show.
+    World.put_env("FAKE_CODEX_CONFIG", "{}")
+    env = [%{"name" => "OPENAI_BASE_URL", "value" => "https://proxy.test/v1"}]
+    put_codex_work(%{"environment" => env})
+
+    assert %{"unavailable" => %{"reason" => "unsupported"}} = Codex.probe(now, "codex-work")
+    refute asked?.()
+
+    # Not knowing the endpoint is a failed check, and still not a reason to ask.
+    World.put_env("FAKE_CODEX_CONFIG", "error")
+    assert %{"unavailable" => %{"reason" => "probeFailed"}} = Codex.probe(now)
+    refute asked?.()
+
+    World.put_env(
+      "FAKE_CODEX_CONFIG",
+      ~s({"model_provider":"openai","chatgpt_base_url":"https://chatgpt.com/backend-api/"})
+    )
+
+    assert %{"windows" => [_, _]} = Codex.probe(now)
   end
 
   @tag :capture_log

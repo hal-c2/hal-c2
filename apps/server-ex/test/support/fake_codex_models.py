@@ -3,6 +3,7 @@
 #
 # FAKE_CODEX_PROBE_DELAY_MS delays the initialize answer, a slow but healthy start.
 # FAKE_CODEX_SERVICE_TIER is the `service_tier` config/read answers with.
+# FAKE_CODEX_CONFIG is the whole config (JSON) it answers with instead; "error" fails it.
 # FAKE_CODEX_CATALOG plays Codex's shared model catalog (pingdotgg/t3code#18200):
 # initialize reports CODEX_HOME as `codexHome`, model/list answers from
 # `$CODEX_HOME/models_cache.json`, and the first model/list refreshes that file as the
@@ -40,6 +41,13 @@ def handle(method, mid, params, send):
         send({"id": mid, "result": {"data": models, "nextCursor": None}})
         return True
     if method == "config/read":
+        given = os.environ.get("FAKE_CODEX_CONFIG")
+        if given == "error":
+            send({"id": mid, "error": {"code": -32603, "message": "config"}})
+            return True
+        if given:
+            send({"id": mid, "result": {"config": json.loads(given)}})
+            return True
         tier = os.environ.get("FAKE_CODEX_SERVICE_TIER")
         send({"id": mid, "result": {"config": {"service_tier": tier} if tier else {}}})
         return True

@@ -116,6 +116,105 @@ defmodule HalC2.CodexLateResetTest do
              thread()
   end
 
+  # Upstream #27791: the first request of a session can stop on a limit with no report of
+  # its windows, only an empty snapshot of another allowance.
+  test "a turn that stops on a limit Codex reported no windows of asks for its reset",
+       %{work: work, tmp_dir: dir} do
+    reset = in_hours(3)
+    limits_file(dir, %{"limitId" => "codex", "primary" => used(100, 300, reset)})
+
+    {pid, runtime} = running_turn(work)
+    stop_on_limit(pid, runtime)
+
+    assert %{"lastErrorClass" => "usage_limit", "usageLimitResetAt" => at} =
+             await(&reset_known/0)
+
+    assert unix(at) == reset
+    GenServer.call(pid, :settle)
+  end
+
+  # Upstream #34243: the workspace gives its members no credits, which used up nothing.
+  test "a zero credit cap's month is not the reset of a turn a plan window stopped",
+       %{work: work, tmp_dir: dir} do
+    cap = %{"remainingPercent" => 0, "resetsAt" => in_hours(600)}
+    limits_file(dir, %{"limitId" => "codex", "individualLimit" => cap})
+
+    {pid, runtime} = running_turn(work)
+    session = in_hours(3)
+
+    notify(pid, runtime, "account/rateLimits/updated", %{
+      "rateLimits" => %{
+        "limitId" => "codex",
+        "primary" => used(100, 300, session),
+        "secondary" => used(14, 10_080, in_hours(90)),
+        "individualLimit" => cap
+      }
+    })
+
+    stop_on_limit(pid, runtime)
+    assert unix(await(&reset_known/0)["usageLimitResetAt"]) == session
+  end
+
+  # Upstream #26331: the service is this process, so what the session passes on arrives here.
+  test "a session passes on a window again only once it reads something new", %{work: work} do
+    Process.register(self(), HalC2.ProviderUsageLimits)
+    {pid, runtime} = running_turn(work)
+    week = used(20, 10_080, in_hours(90))
+
+    report = fn primary ->
+      notify(pid, runtime, "account/rateLimits/updated", %{
+        "rateLimits" => %{"limitId" => "codex", "primary" => primary, "secondary" => week}
+      })
+
+      GenServer.call(pid, :settle)
+
+      receive do
+        {:"$gen_cast", {:update, "codex", windows}} ->
+          for w <- windows, do: {w["id"], w["usedPercent"]}
+      after
+        0 -> []
+      end
+    end
+
+    reset = in_hours(2)
+    assert report.(used(40, 300, reset)) == [{"primary", 40}, {"secondary", 20}]
+    assert report.(used(40, 300, reset)) == []
+    # The same reading without its reset says nothing new either.
+    assert report.(%{"usedPercent" => 40, "windowDurationMins" => 300}) == []
+    assert report.(used(41, 300, reset)) == [{"primary", 41}]
+    assert report.(used(41, 300, in_hours(7))) == [{"primary", 41}]
+  end
+
+  defp used(percent, minutes, reset),
+    do: %{"usedPercent" => percent, "windowDurationMins" => minutes, "resetsAt" => reset}
+
+  # What the fake Codex answers `account/rateLimits/read` with.
+  defp limits_file(dir, snapshot) do
+    path = Path.join(dir, "limits.json")
+    File.write!(path, JSON.encode!(snapshot))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+  end
+
+  defp stop_on_limit(pid, runtime) do
+    notify(pid, runtime, "error", %{
+      "turnId" => runtime.turn.native_turn_id,
+      "willRetry" => false,
+      "error" => %{
+        "message" => "You've hit your usage limit.",
+        "codexErrorInfo" => "usageLimitExceeded"
+      }
+    })
+
+    notify(pid, runtime, "turn/completed", %{
+      "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
+    })
+  end
+
+  defp reset_known do
+    error = thread_error()
+    if error["usageLimitResetAt"], do: error
+  end
+
   defp running_turn(work) do
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
 

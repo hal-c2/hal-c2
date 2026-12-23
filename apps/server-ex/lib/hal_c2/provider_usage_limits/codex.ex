@@ -83,12 +83,14 @@ defmodule HalC2.ProviderUsageLimits.Codex do
 
   defp individual(_), do: []
 
+  @doc "The main allowance's snapshot in an `account/rateLimits/read` response, or nil."
+  def snapshot(response),
+    do: get_in(response, ["rateLimitsByLimitId", "codex"]) || response["rateLimits"]
+
   @doc "The `account/rateLimits/read` response as `ServerProviderUsageLimits`."
   def limits(response, checked_at) do
-    snapshot = get_in(response, ["rateLimitsByLimitId", "codex"]) || response["rateLimits"]
-
     checked_at
-    |> Limits.limits(windows(snapshot))
+    |> Limits.limits(windows(snapshot(response)))
     |> Limits.put_present("resetCredits", reset_credits(response["rateLimitResetCredits"]))
   end
 
@@ -248,12 +250,17 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   defp label("monthly"), do: "Monthly"
 
   @doc """
-  Reads the signed-in account's limits. An API key account has none (`unsupported`);
-  a failed read is `probeFailed` with a short reason clients may show.
+  Reads the signed-in account's limits. An API key account has none, and an instance
+  routed to an endpoint other than OpenAI's shows none (`unsupported`): what its home's
+  ChatGPT login has left is not that endpoint's. A failed read is `probeFailed` with a
+  short reason clients may show. The whole probe has one deadline, so a slow quota
+  answer may take whatever the calls before it left.
   """
   def probe(checked_at, instance \\ "codex") do
+    deadline = now_ms() + Application.get_env(:hal_c2, :codex_usage_deadline_ms, 20_000)
+
     with_app_server(instance, fn conn ->
-      read = call(conn, "account/read", %{}, 10_000)
+      read = call(conn, "account/read", %{}, min(remaining(deadline), 10_000))
 
       managed? = HalC2.Codex.ChatGpt.managed?(instance)
 
@@ -262,49 +269,94 @@ defmodule HalC2.ProviderUsageLimits.Codex do
         Limits.remember_account(instance, account(account))
       end
 
-      case read do
-        {:ok, %{"account" => %{"type" => "apiKey"}}} ->
-          Limits.unavailable(checked_at, "unsupported")
-
-        {:ok, %{"account" => nil, "requiresOpenaiAuth" => true}} ->
-          # `requiresOpenaiAuth` is the app-server's own "needs signing in"; the limit
-          # says how to sign in rather than that the read failed.
-          message =
-            if(managed?,
-              do: HalC2.Codex.ChatGpt.seen(instance, nil),
-              else: "Codex CLI is not authenticated. Run `codex login` and try again."
-            )
-
-          Limits.remember_account(instance, %{
-            "status" => "unauthenticated",
-            "message" => message
-          })
-
-          Limits.unavailable(checked_at, "probeFailed", message)
-
-        {:ok, %{} = read_ok} ->
-          # Usage is an enrichment with its own short deadline.
-          case call(conn, "account/rateLimits/read", nil, 3_000) do
-            {:ok, %{} = response} ->
-              remember_usage_plan(instance, read_ok["account"] || %{}, response)
-              limits(response, checked_at)
-
-            failure ->
-              Limits.unavailable(checked_at, "probeFailed", failure(failure))
-          end
-
-        failure ->
-          Limits.unavailable(checked_at, "probeFailed", failure(failure))
+      with {:ok, %{} = account} <- read,
+           :native <- route(conn, instance, account, deadline) do
+        quota(conn, instance, account, checked_at, deadline)
+      else
+        :signed_out -> signed_out(instance, managed?, checked_at)
+        :custom -> Limits.unavailable(checked_at, "unsupported")
+        failure -> Limits.unavailable(checked_at, "probeFailed", failure(failure))
       end
     end) ||
       Limits.unavailable(checked_at, "probeFailed", "Codex could not be started to read usage.")
   end
 
+  # The limit says how to sign in rather than that the read failed.
+  defp signed_out(instance, managed?, checked_at) do
+    message =
+      if(managed?,
+        do: HalC2.Codex.ChatGpt.seen(instance, nil),
+        else: "Codex CLI is not authenticated. Run `codex login` and try again."
+      )
+
+    Limits.remember_account(instance, %{"status" => "unauthenticated", "message" => message})
+    Limits.unavailable(checked_at, "probeFailed", message)
+  end
+
+  defp quota(conn, instance, account, checked_at, deadline) do
+    case call(conn, "account/rateLimits/read", nil, remaining(deadline)) do
+      {:ok, %{} = response} ->
+        remember_usage_plan(instance, account["account"] || %{}, response)
+        limits(response, checked_at)
+
+      failure ->
+        Limits.unavailable(checked_at, "probeFailed", failure(failure))
+    end
+  end
+
+  # Whose allowance the instance's turns use: OpenAI's own (`:native`), an API key's or
+  # another endpoint's (`:custom`), or nobody's until they sign in (`requiresOpenaiAuth` is
+  # the app-server's own "needs signing in"). The session's launch arguments and a plugin's route
+  # are not on this app-server's command line, so its own config does not tell of them.
+  defp route(_conn, _instance, %{"account" => %{"type" => "apiKey"}}, _deadline), do: :custom
+  defp route(_conn, _instance, %{"requiresOpenaiAuth" => false}, _deadline), do: :custom
+  defp route(_, _, %{"account" => nil, "requiresOpenaiAuth" => true}, _deadline), do: :signed_out
+
+  defp route(conn, instance, _account, deadline) do
+    if HalC2.Codex.Provider.custom_route?(instance) do
+      :custom
+    else
+      case call(conn, "config/read", %{"includeLayers" => false}, remaining(deadline)) do
+        {:ok, %{"config" => %{} = config}} -> if(native?(config), do: :native, else: :custom)
+        {:ok, _malformed} -> {:error, :malformed}
+        failure -> failure
+      end
+    end
+  end
+
+  defp native?(config) do
+    provider = config["model_provider"]
+
+    provider in [nil, "", "openai"] and
+      Enum.all?(
+        [
+          config["openai_base_url"],
+          config["chatgpt_base_url"],
+          get_in(config, ["model_providers", "openai", "base_url"])
+        ],
+        &openai_url?/1
+      )
+  end
+
+  defp openai_url?(url) when url in [nil, ""], do: true
+
+  defp openai_url?(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: "https", host: host} -> host in ["api.openai.com", "chatgpt.com"]
+      _ -> false
+    end
+  end
+
+  defp openai_url?(_), do: false
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+  defp remaining(deadline), do: max(deadline - now_ms(), 0)
+
   # The plan in Codex's cached login can lag a downgrade: a plan its usage read
   # names (and this release knows) is the account's plan. A usage read naming
   # none, or one unknown here, leaves the login's label as it was.
   defp remember_usage_plan(instance, %{"type" => "chatgpt"} = acct, response) do
-    snapshot = get_in(response, ["rateLimitsByLimitId", "codex"]) || response["rateLimits"]
+    snapshot = snapshot(response)
 
     case snapshot && known_plan_label(snapshot["planType"]) do
       label when is_binary(label) ->

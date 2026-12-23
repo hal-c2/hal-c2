@@ -1036,6 +1036,18 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:noreply, state}
   end
 
+  # The limits a turn stopped on, which Codex had not reported (`ask_reset/1`).
+  def handle_info({:json_rpc, _conn, {:reply, :limits_read, reply}}, state) do
+    case reply do
+      {:ok, %{} = response} ->
+        snapshot = HalC2.ProviderUsageLimits.Codex.snapshot(response) || %{}
+        {:noreply, notification("account/rateLimits/updated", %{"rateLimits" => snapshot}, state)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   # Codex did not end the left-over turn in time: the turn held for it fails, and the
   # left-over turn is stopped again before the next one.
   def handle_info({:leftover_deadline, hold}, %{leftover: %{hold: hold} = leftover} = state) do
@@ -2713,13 +2725,11 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = with_instance(state)
 
     # A sandboxed review's quota is its sandbox key's (#1412), not this machine's account.
-    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn) ||
-              match?(%{review_sandbox: true}, state.turn)),
-       do:
-         HalC2.ProviderUsageLimits.update(
-           state.instance,
-           HalC2.ProviderUsageLimits.Codex.windows(snapshot)
-         )
+    state =
+      if Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn) ||
+           match?(%{review_sandbox: true}, state.turn),
+         do: state,
+         else: pass_on_limits(state, HalC2.ProviderUsageLimits.Codex.windows(snapshot))
 
     state =
       if snapshot["limitId"] in [nil, "codex"],
@@ -3854,7 +3864,8 @@ defmodule HalC2.Codex.ThreadRuntime do
           if ending["resetAt"] != nil or Map.get(state, :sharing_limit) do
             state
           else
-            Map.put(state, :usage_failure, %{ids: state.turn.ids})
+            state = Map.put(state, :usage_failure, %{ids: state.turn.ids})
+            if stream == :open, do: ask_reset(state), else: state
           end
 
         _ ->
@@ -3885,6 +3896,35 @@ defmodule HalC2.Codex.ThreadRuntime do
     # Windows reported while the turn was ending already name the reset.
     |> learn_reset(Map.get(state, :rate_limits))
   end
+
+  # Codex repeats the readings it has cached, which an account check may have overtaken
+  # since: a window goes on to the published limits only when it says something this
+  # session has not already passed on for the instance (upstream #26331).
+  defp pass_on_limits(%{instance: instance} = state, windows) do
+    passed =
+      case Map.get(state, :limits_passed) do
+        {^instance, passed} -> passed
+        _ -> %{}
+      end
+
+    now = Map.new(windows, &{&1["id"], Map.merge(passed[&1["id"]] || %{}, &1)})
+    new = for w <- windows, now[w["id"]] != passed[w["id"]], do: w
+    HalC2.ProviderUsageLimits.update(instance, new)
+    Map.put(state, :limits_passed, {instance, Map.merge(passed, now)})
+  end
+
+  # A turn can stop on a limit whose windows Codex did not report (the first request of a
+  # session, upstream #27791): the reset is asked for, and `learn_reset/2` takes it from
+  # the answer unless a report names one first. An instance on another endpoint is not
+  # asked: its answer would be the home's ChatGPT login's.
+  defp ask_reset(%{conn: conn} = state) when conn != nil do
+    if not HalC2.ProviderUsageLimits.unsupported?(with_instance(state).instance),
+      do: Connection.ask(conn, "account/rateLimits/read", nil, :limits_read)
+
+    state
+  end
+
+  defp ask_reset(state), do: state
 
   # A turn that stopped on a limit before Codex named its reset (`usage_failure`)
   # takes it from `snapshot`, the first reading of Codex's windows that names one, as
@@ -4715,10 +4755,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     HalC2.ProviderUsageLimits.Codex.message_reset(message, at, zone)
   end
 
-  # The used-up window that resets last: `{ms to wait, kind, resetsAt}`.
+  # The used-up window that resets last: `{ms to wait, kind, resetsAt}`. A seat's credit
+  # cap (`individual`), which a workspace may set to zero, is no window that ran out while
+  # the plan has windows of its own (upstream #34243).
   defp used_up_window(snapshot, at) do
-    (snapshot || %{})
-    |> HalC2.ProviderUsageLimits.Codex.windows()
+    windows = HalC2.ProviderUsageLimits.Codex.windows(snapshot || %{})
+    plan = Enum.reject(windows, &(&1["id"] == "individual"))
+
+    if(plan == [], do: windows, else: plan)
     |> Enum.flat_map(fn window ->
       with true <- window["usedPercent"] >= 100,
            {:ok, resets, _} <- DateTime.from_iso8601(window["resetsAt"] || ""),

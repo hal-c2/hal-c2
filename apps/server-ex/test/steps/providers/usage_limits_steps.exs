@@ -497,6 +497,190 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
+  # --- Codex sessions and account checks -------------------------------------------
+
+  step "a Codex session reported its session limit 40% used", context do
+    context = limits(context)
+    context = World.launch_on(context, "Codex work", "codex", "session 40%")
+    World.await_runs(context, "Codex work", ["completed"])
+    assert session_used(context) == [40, 40]
+    context
+  end
+
+  step "an account check since reads it 10% used", context do
+    path = Path.join(context.fakes.dir, "limits.json")
+    primary = %{"usedPercent" => 10, "windowDurationMins" => 300, "resetsAt" => 1_790_000_000}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    assert session_used(context) == [10, 10]
+    context
+  end
+
+  step "the session reports the same 40% again", context do
+    session_reports(context, "session 40%")
+  end
+
+  step "Codex's session limit still reads 10% used on every client", context do
+    assert session_used(context) == [10, 10]
+    context
+  end
+
+  step "a session reading that changed replaces it", context do
+    context = session_reports(context, "session 41%")
+    assert session_used(context) == [41, 41]
+    context
+  end
+
+  # The session's app-server sends the reading while it runs the message's turn.
+  defp session_reports(context, text) do
+    before = context |> World.stream("Codex work") |> HalC2.StreamState.list("run")
+    context = World.post_message(context, "Codex work", text, %{})
+    World.await_runs(context, "Codex work", List.duplicate("completed", length(before) + 1))
+    # The runtime passed the reading on before the turn completed.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    context
+  end
+
+  # What two clients show of the session limit: the scenario's, and one that just connected.
+  defp session_used(context) do
+    for client <- [World.client(context), Mc.connect(context.mc)] do
+      {providers, _} = World.provider_list(World.put_client(context, client))
+      codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+      window(codex["usageLimits"], "primary")["usedPercent"]
+    end
+  end
+
+  # Codex sends no windows with the limit the request stops on, only an empty snapshot of
+  # another allowance (upstream #27791), so the MC has to ask for them.
+  step "the first request of a Codex session reports its limits", context do
+    reset = DateTime.utc_now() |> DateTime.add(3, :hour) |> DateTime.truncate(:second)
+    path = Path.join(context.fakes.dir, "limits.json")
+
+    File.write!(
+      path,
+      JSON.encode!(%{
+        "limitId" => "codex",
+        "primary" => %{
+          "usedPercent" => 100,
+          "windowDurationMins" => 300,
+          "resetsAt" => DateTime.to_unix(reset)
+        },
+        "secondary" => %{
+          "usedPercent" => 60,
+          "windowDurationMins" => 10_080,
+          "resetsAt" => DateTime.to_unix(reset) + 86_400
+        }
+      })
+    )
+
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Mc.ensure(HalC2.ProviderUsageLimits)
+
+    context
+    |> World.launch_on("Codex work", "codex", "unreported limit")
+    |> Map.put(:session_reset, reset)
+  end
+
+  step "each limit shows when it resets", context do
+    World.await_runs(context, "Codex work", ["failed"])
+
+    World.await_thread(context, "Codex work", fn state ->
+      HalC2.Projection.Shell.thread_shell(state)["usageLimitResetAt"]
+    end)
+
+    # The sidebar's row follows the stream a debounce later.
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, "Codex work"))
+    row = World.row(context, "Codex work")
+    {:ok, at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    assert DateTime.compare(at, context.session_reset) == :eq
+
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {limits, context} = usage_limits(context, "codex")
+    assert [session, weekly] = for(w <- limits["windows"], do: w["resetsAt"])
+    assert {:ok, ^at, _} = DateTime.from_iso8601(session)
+    assert {:ok, week, _} = DateTime.from_iso8601(weekly)
+    assert DateTime.diff(week, at) == 86_400
+    context
+  end
+
+  step "the Codex app-server takes 6 seconds to answer a rate-limits request", context do
+    context = limits(context)
+    {before, context} = usage_limits(context, "codex")
+    World.put_env("FAKE_CODEX_LIMITS_DELAY_MS", "6000")
+    path = Path.join(context.fakes.dir, "limits.json")
+    primary = %{"usedPercent" => 63, "windowDurationMins" => 300, "resetsAt" => 1_790_000_000}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Map.put(context, :last_limits, before)
+  end
+
+  step "HAL-C2 refreshes Codex usage limits", context do
+    started = System.monotonic_time(:millisecond)
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    Map.put(context, :refresh_ms, System.monotonic_time(:millisecond) - started)
+  end
+
+  step "HAL-C2 waits within the 20-second deadline and displays the returned Codex usage limits",
+       context do
+    assert context.refresh_ms in 6_000..20_000
+    {limits, context} = usage_limits(context, "codex")
+    refute Map.has_key?(limits, "unavailable")
+    assert limits["checkedAt"] != context.last_limits["checkedAt"]
+    assert %{"usedPercent" => 63} = window(limits, "primary")
+    context
+  end
+
+  # The fake answers `account/read` with a ChatGPT login whatever its config says, as an
+  # app-server does whose home was signed in before the instance was given its own endpoint.
+  step "the Codex instance {string} routes to a custom endpoint and its home holds a ChatGPT login",
+       %{args: [instance]} = context do
+    trace = Path.join(context.fakes.dir, "#{instance}-trace")
+
+    config = %{
+      "model_provider" => "proxy",
+      "model_providers" => %{"proxy" => %{"base_url" => "https://proxy.test/v1"}}
+    }
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        instance => %{
+          "driver" => "codex",
+          "enabled" => true,
+          "environment" => [
+            %{"name" => "FAKE_CODEX_CONFIG", "value" => JSON.encode!(config)},
+            %{"name" => "FAKE_CODEX_TRACE", "value" => trace}
+          ]
+        }
+      }
+    })
+
+    Map.put(context, :proxy_trace, trace)
+  end
+
+  step "the user opens Usage → Limits", context do
+    context = limits(context)
+    {_, context} = World.call!(context, "server.refreshProviders", %{})
+    context
+  end
+
+  step "{string} shows no subscription limits", %{args: [instance]} = context do
+    {limits, context} = usage_limits(context, instance)
+    assert limits["windows"] == []
+    refute Map.has_key?(limits, "resetCredits")
+    # Its home's login was there to read, and its quota was not asked for.
+    trace = File.read!(context.proxy_trace)
+    assert trace =~ "account/read"
+    refute trace =~ "account/rateLimits/read"
+    context
+  end
+
+  step "it does not report a failed usage check either", context do
+    {limits, context} = usage_limits(context, "codex-proxy")
+    assert limits["unavailable"] == %{"reason" => "unsupported"}
+    context
+  end
+
   # --- Codex reset credits ---------------------------------------------------------
 
   step "Codex has a banked reset credit", context do

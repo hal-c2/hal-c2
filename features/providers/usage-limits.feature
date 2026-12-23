@@ -563,7 +563,7 @@ Feature: Subscription limits
 
   # Upstream #26331: a Codex session kept reporting the readings it had cached, which
   # replaced a newer account check and made the usage jump back and forth.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex session repeating old usage readings does not replace a newer check
     Given a Codex session reported its session limit 40% used
     And an account check since reads it 10% used
@@ -693,7 +693,7 @@ Feature: Subscription limits
 
   # Upstream #18622: a custom Codex route published the subscription quota of a ChatGPT login
   # found in its home, so another account's quota showed against the custom provider.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex instance routed to a custom endpoint shows no ChatGPT quota
     Given the Codex instance "codex-proxy" routes to a custom endpoint and its home holds a ChatGPT login
     When the user opens Usage → Limits
@@ -737,7 +737,7 @@ Feature: Subscription limits
 
 
   # Upstream #27791: Codex limits read at the first request lost their reset time.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex limits read at the first request keep their reset time
     When the first request of a Codex session reports its limits
     Then each limit shows when it resets
@@ -784,7 +784,7 @@ Feature: Subscription limits
 
   # Upstream #36189: Codex usage limit probes dropped responses arriving after 3 seconds even
   # though the overall probe deadline is 20 seconds.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex usage limits wait past three seconds within the probe deadline
     Given the Codex app-server takes 6 seconds to answer a rate-limits request
     When HAL-C2 refreshes Codex usage limits

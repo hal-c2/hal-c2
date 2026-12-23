@@ -50,6 +50,10 @@ defmodule HalC2.ProviderUsageLimits do
     ArgumentError -> nil
   end
 
+  @doc "Whether `instance`'s account has no limits of its own to read (an API key, another endpoint)."
+  def unsupported?(instance),
+    do: match?(%{"unavailable" => %{"reason" => "unsupported"}}, get(instance))
+
   @doc """
   A provider entry with its published `usageLimits`, the slash commands its CLI
   reported, and the signed-in account's
