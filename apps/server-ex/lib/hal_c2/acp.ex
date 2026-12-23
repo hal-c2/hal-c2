@@ -827,6 +827,27 @@ defmodule HalC2.Acp do
     |> Stream.run()
   end
 
+  @doc """
+  The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
+  make a ready agent unavailable. It is held back, the agent keeps everything it showed,
+  and its id is returned, to be checked again soon with those ids as `held`: a failure
+  of one of them is shown. An agent that says it is signed out always shows it.
+  """
+  @spec periodic_check([String.t()], [String.t()]) :: [String.t()]
+  def periodic_check(ids, held) do
+    ids
+    |> Enum.filter(&(enabled?(&1) and ready?(&1)))
+    |> Task.async_stream(
+      fn id ->
+        if id not in held, do: Process.put(:acp_hold_failure, true)
+        {id, read(id, locked(id, fn -> start_read(id) end), :disk)}
+      end,
+      timeout: :infinity,
+      max_concurrency: 4
+    )
+    |> Enum.flat_map(fn {:ok, {id, result}} -> if result == :held, do: [id], else: [] end)
+  end
+
   # An agent enabled after boot is read in the background, once: not while another
   # read (this one's, a reload's or boot's) is under way.
   defp load_once(id) do
@@ -934,7 +955,6 @@ defmodule HalC2.Acp do
         error = error_message(id, {:error, reason})
         Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
         locked(id, fn -> publish(id, generation, {:error, reason}, error, kept) end)
-        :ok
 
       _, _ ->
         # This read published nothing. While its generation is still current,
@@ -990,29 +1010,47 @@ defmodule HalC2.Acp do
   defp error_message(_id, _result), do: nil
 
   defp publish(id, generation, result, error, kept) do
-    if :persistent_term.get({__MODULE__, id, :generation}, nil) == generation do
-      for {key, value} <- Enum.reverse(Process.get(staged_key(id), [])),
-          do: publish_staged(id, key, value)
+    cond do
+      :persistent_term.get({__MODULE__, id, :generation}, nil) != generation -> :superseded
+      hold_failure?(id, result) -> :held
+      true -> publish_current(id, result, error, kept)
+    end
+  end
 
-      keep_models(id, kept)
+  # A periodic check's failure over a ready agent (`periodic_check/2`): one that answered its last
+  # read and has not been signed out since. A failure that says signed out (OpenCode's
+  # server refusing its password stages the flag) is not held.
+  defp hold_failure?(id, {:error, reason}) when reason != :unauthenticated do
+    Process.get(:acp_hold_failure, false) and staged_value(id, :unauthenticated) != true and
+      :persistent_term.get({__MODULE__, id, :models}, nil) != nil and
+      :persistent_term.get({__MODULE__, id, :error}, nil) == nil and
+      not :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
+  end
 
-      case result do
-        :ok ->
-          :persistent_term.erase({__MODULE__, id, :error})
-          # A started agent ends the failure streak: the next failed read
-          # diagnoses its binary afresh instead of reusing the last answer.
-          :persistent_term.erase({__MODULE__, :start_diagnosis, id})
+  defp hold_failure?(_id, _result), do: false
 
-        {:error, :unauthenticated} ->
-          HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
-          HalC2.PersistentTerm.put({__MODULE__, id, :unauthenticated}, true)
+  defp publish_current(id, result, error, kept) do
+    for {key, value} <- Enum.reverse(Process.get(staged_key(id), [])),
+        do: publish_staged(id, key, value)
 
-        {:error, _reason} ->
-          HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
+    keep_models(id, kept)
 
-        _ ->
-          :ok
-      end
+    case result do
+      :ok ->
+        :persistent_term.erase({__MODULE__, id, :error})
+        # A started agent ends the failure streak: the next failed read
+        # diagnoses its binary afresh instead of reusing the last answer.
+        :persistent_term.erase({__MODULE__, :start_diagnosis, id})
+
+      {:error, :unauthenticated} ->
+        HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
+        HalC2.PersistentTerm.put({__MODULE__, id, :unauthenticated}, true)
+
+      {:error, _reason} ->
+        HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
+
+      _ ->
+        :ok
     end
   end
 

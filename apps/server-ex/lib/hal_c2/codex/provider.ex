@@ -169,7 +169,7 @@ defmodule HalC2.Codex.Provider do
 
   @doc """
   Records what a check of instance `id` found (`:ok`, a failure map as
-  `probe/1` writes, or `nil` for no finished check), as the probe does.
+  `probe/2` writes, or `nil` for no finished check), as the probe does.
   """
   def record_check(id, nil) do
     HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
@@ -203,13 +203,32 @@ defmodule HalC2.Codex.Provider do
   def load(id) when is_binary(id), do: load([id])
 
   def load(ids) when is_list(ids) do
+    _ = periodic_check(ids, ids)
+    :ok
+  end
+
+  @doc """
+  The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
+  make a ready Codex unavailable. It is held back and its id returned, to be checked
+  again soon with those ids as `held`: a failure of one of them is recorded.
+  """
+  @spec periodic_check([String.t()], [String.t()]) :: [String.t()]
+  def periodic_check(ids, held) do
+    caller = self()
+    answer = make_ref()
+
     {_pid, ref} =
       spawn_monitor(fn ->
-        for id <- ids, do: probe(id)
+        send(caller, {answer, for(id <- ids, probe(id, id not in held) == :held, do: id)})
       end)
 
     receive do
-      {:DOWN, ^ref, :process, _, _} -> :ok
+      {:DOWN, ^ref, :process, _, _} ->
+        receive do
+          {^answer, held} -> held
+        after
+          0 -> []
+        end
     end
   end
 
@@ -240,7 +259,8 @@ defmodule HalC2.Codex.Provider do
   @catalog_wait_ms 3_000
   @catalog_poll_ms 100
 
-  defp probe(id) do
+  # `hold?` holds back a failure of a Codex whose last check passed (`periodic_check/2`): `:held`.
+  defp probe(id, hold?) do
     # The probe's connection is linked to it: a Codex that dies as it starts must
     # fail this check, not take the probe with it before it records anything.
     Process.flag(:trap_exit, true)
@@ -342,7 +362,7 @@ defmodule HalC2.Codex.Provider do
 
     case result do
       :next ->
-        probe(id)
+        probe(id, hold?)
 
       :ok ->
         put_check(id, :ok)
@@ -351,13 +371,13 @@ defmodule HalC2.Codex.Provider do
         put_check(id, %{"warning" => message})
 
       {:spawn, _} ->
-        put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+        failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
 
       {:exited, message} ->
-        put_check(id, %{"installed" => true, "message" => message})
+        failed(id, hold?, %{"installed" => true, "message" => message})
 
       {:failed, message} ->
-        put_check(id, %{
+        failed(id, hold?, %{
           "installed" => true,
           "message" => "Codex app-server provider probe failed: #{message}."
         })
@@ -365,23 +385,26 @@ defmodule HalC2.Codex.Provider do
   rescue
     # Starting the app-server is where a check can raise (a port that will not
     # open at all): that, too, is a Codex that could not be started.
-    _error -> put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+    _error -> failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
   catch
     :exit, {:timeout, _} ->
-      put_check(id, %{
+      failed(id, hold?, %{
         "installed" => true,
         "message" => "Timed out while checking Codex app-server provider status."
       })
 
     :exit, _reason ->
-      put_check(id, %{"installed" => false, "message" => cannot_start(id)})
+      failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
 
     _, _ ->
-      put_check(id, %{
+      failed(id, hold?, %{
         "installed" => true,
         "message" => "Codex app-server provider probe failed: invalid response."
       })
   end
+
+  defp failed(id, hold?, failure),
+    do: if(hold? and check(id) == :ok, do: :held, else: put_check(id, failure))
 
   # A Codex that dies at once can stop its connection before this call reaches it;
   # the call then fails with its exit and what it printed (`Connection.gone/2`).
@@ -785,7 +808,7 @@ defmodule HalC2.Codex.Provider do
   def listed_models(id \\ "codex"), do: :persistent_term.get(models_key(id), nil)
 
   @doc """
-  Records the models a check of instance `id` read, as `probe/1` does; `nil`
+  Records the models a check of instance `id` read, as `probe/2` does; `nil`
   forgets them. The `codex` instance's list is also the catalog clients are shown.
   """
   def record_models(id \\ "codex", models)

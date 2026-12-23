@@ -1953,6 +1953,98 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- periodic checks (`HalC2.ModelRefresh`) ------------------------------------------
+
+  # A registry agent, run as the fake agent "acme".
+  @checked "acpRegistry_acme"
+
+  step "an enabled provider is ready", context do
+    ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")
+    Acp.control(ctx, "acme", %{"auth" => "file", "methods" => @login})
+    File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
+    Acp.add_registry_instance(@checked, "acme")
+    HalC2.Acp.load()
+    assert %{"status" => "ready", "models" => [_ | _]} = Acp.provider(@checked)
+    ctx
+  end
+
+  step "a periodic status check returns a non-authentication error", context do
+    ctx = session_error(context, "the agent is busy")
+    test = self()
+    handler = "periodic-check-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _event, %{next_ms: next}, read, _ -> send(test, {:periodic_check, next, read}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+
+    ExUnit.Callbacks.start_supervised!(
+      {HalC2.ModelRefresh, interval: :timer.minutes(15), retry: :timer.minutes(1)}
+    )
+
+    Map.put(ctx, :periodic, full_check())
+  end
+
+  step "the provider stays marked ready and schedules a recheck in 30 seconds", context do
+    assert {30_000, %{action: :full, held: [@checked]}} = context.periodic
+    # The check did ask the agent, and got its error.
+    assert length(Acp.requests(context, "acme", "session/new")) >= 2
+    assert %{"status" => "ready", "models" => [_ | _]} = entry = Acp.provider(@checked)
+    refute entry["message"]
+    context
+  end
+
+  step "only if the recheck also fails does the provider become unavailable", context do
+    # A recheck that passes leaves it ready, and the next failure is a first one again.
+    session_error(context, nil)
+    assert {_, %{action: :recheck, acp: [@checked], held: []}} = tick()
+    assert Acp.provider(@checked)["status"] == "ready"
+
+    session_error(context, "the agent is busy")
+    assert {30_000, %{held: [@checked]}} = full_check()
+    assert Acp.provider(@checked)["status"] == "ready"
+    assert {_, %{action: :recheck, held: []}} = tick()
+    assert %{"status" => "error", "message" => message} = Acp.provider(@checked)
+    assert message =~ "the agent is busy"
+    context
+  end
+
+  step "an unauthenticated result still updates the provider status immediately", context do
+    session_error(context, nil)
+    full_check()
+    assert Acp.provider(@checked)["status"] == "ready"
+
+    File.rm!(Path.join(Acp.dir(context), "acme.auth"))
+    assert {_, %{action: :full, held: []}} = full_check()
+    assert %{"auth" => %{"status" => "unauthenticated"}} = entry = Acp.provider(@checked)
+    refute entry["status"] == "ready"
+    context
+  end
+
+  defp session_error(ctx, message),
+    do: Acp.control(ctx, "acme", %{"sessionError" => message, "sessionErrorCode" => -32_603})
+
+  # Fifteen minutes on: the next tick is a full read.
+  defp full_check do
+    :sys.replace_state(
+      HalC2.ModelRefresh,
+      &%{&1 | full_at: System.monotonic_time(:millisecond)}
+    )
+
+    tick()
+  end
+
+  # The next tick, now rather than when its clock comes round; what it read.
+  defp tick do
+    send(HalC2.ModelRefresh, :tick)
+    assert_receive {:periodic_check, next_ms, read}, 30_000
+    {next_ms, read}
+  end
+
   # A policy for `driver` that supports every release and recommends `version`.
   defp recommending(driver, version),
     do: %{

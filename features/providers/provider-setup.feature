@@ -734,7 +734,7 @@ Feature: Provider setup, updates and sign-in
     Then one lookup does not reuse the cached version from the other environment
   # Upstream #34885: a single transient non-auth periodic status failure replaced a Ready snapshot
   # for a full 5-minute interval; periodic checks now defer one failure and recheck after 30 seconds.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: One transient periodic status check failure does not mark a ready provider unavailable
     Given an enabled provider is ready
     When a periodic status check returns a non-authentication error

@@ -28,6 +28,46 @@ defmodule HalC2.ModelRefreshTest do
     assert state.backoff == 60
   end
 
+  test "a failure held back is checked again in 30 seconds, whatever the backoff" do
+    state = %{interval: 900_000, retry: 60_000, full_at: 900_000, backoff: 480_000}
+
+    assert {30_000, %{full_at: 1_800_000, backoff: 480_000}} =
+             ModelRefresh.schedule(state, 900_000, :full, :held)
+
+    # Not past the next full read.
+    assert {10_000, ^state} = ModelRefresh.schedule(state, 890_000, :retry, :held)
+  end
+
+  test "only what the last tick held back is checked again, once" do
+    test = self()
+    handler = "model-refresh-held-#{inspect(test)}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _, %{next_ms: next}, read, _ -> send(test, {:read, next, read.action}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    read = fn action, held ->
+      send(test, {:asked, action, held})
+      %{acp: [], held: if(action == :retry, do: ["one"], else: []), failing: held != []}
+    end
+
+    pid = start_supervised!({ModelRefresh, interval: 900_000, retry: 60_000, read: read})
+
+    for {action, held, next} <- [{:retry, [], 30_000}, {:recheck, ["one"], 60_000}] do
+      send(pid, :tick)
+      assert_receive {:asked, ^action, ^held}, 5_000
+      assert_receive {:read, ^next, ^action}, 5_000
+    end
+
+    send(pid, :tick)
+    assert_receive {:asked, :retry, []}, 5_000
+  end
+
   @tag :capture_log
   test "a read that crashes is retried on the short clock, not the end of the refresh" do
     test = self()
@@ -41,7 +81,7 @@ defmodule HalC2.ModelRefreshTest do
     )
 
     on_exit(fn -> :telemetry.detach(handler) end)
-    read = fn _action -> raise "the provider list exploded" end
+    read = fn _action, _held -> raise "the provider list exploded" end
     pid = start_supervised!({ModelRefresh, interval: 60_000, retry: 10, read: read})
 
     # Two crashed retries in a row, from the same process.
