@@ -274,3 +274,25 @@ fn a_reference_is_a_link_a_checkout_command_or_a_number() {
     assert_eq!(named("gh pr checkout"), None);
     assert_eq!(named(""), None);
 }
+
+#[test]
+fn a_thread_on_a_merge_request_is_titled_as_gitlab_writes_it() {
+    let hub = on_thread("main", None);
+    ask(&hub, "#42");
+    let mut found = resolved();
+    let url = "https://git.acme.dev/acme/shop/-/merge_requests/42";
+    found["pullRequest"]["url"] = json!(url);
+    answer(&hub, "env-1", RESOLVE, Ok(found));
+    assert_eq!(dialog(&hub)["pullRequest"]["url"], url);
+    hub.dispatch("pullRequestThread.start", json!({"mode": "local"}));
+    answer(
+        &hub,
+        "env-1",
+        PREPARE,
+        Ok(json!({"branch": "feature/tax", "worktreePath": null})),
+    );
+    assert_eq!(
+        last(&hub, "env-1", LAUNCH)["title"],
+        "!42 Add tax to the cart"
+    );
+}

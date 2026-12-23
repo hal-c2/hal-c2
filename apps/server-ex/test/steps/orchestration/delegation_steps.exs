@@ -1181,7 +1181,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
         "target" => %{"providerInstanceId" => "claudeAgent"}
       })
 
-    World.await_value(context, "subagent", fn _ -> claude_prompt_started?(context) end)
+    World.await_claude(context, "subagent", &World.prompt_started?/1)
     context
   end
 
@@ -1194,9 +1194,15 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
 
     # The continuation's turn started, or its run is over already.
-    World.await_value(context, "subagent", fn state ->
-      run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
-      run != nil and (run["completedAt"] != nil or claude_prompt_started?(context))
+    continuation = fn state ->
+      Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
+    end
+
+    World.await_value(context, "subagent", continuation)
+
+    World.await_claude(context, "subagent", fn runtime ->
+      World.prompt_started?(runtime) or
+        continuation.(World.state(context, "subagent"))["completedAt"] != nil
     end)
 
     context
@@ -3055,6 +3061,405 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- a follow-up is a task of its own (upstream #17696, #32504, #33446) ------------
+
+  step "{string} delegated {string}, which finished with the answer {string}",
+       %{args: [parent, name, answer]} = context do
+    context = context |> named_tasks(parent, [name]) |> complete(answer)
+    World.await_runs(context, name, ["completed"])
+    context
+  end
+
+  step "{string} sends the subagent {string} in the same child thread",
+       %{args: [parent, text]} = context do
+    assert {:ok, %{"taskId" => follow_up} = sent} =
+             World.mcp_tool(context, parent, "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => text
+             })
+
+    Map.merge(context, %{task_id: follow_up, first_task: context.task_id, sent: sent})
+  end
+
+  step "a new task tracks the follow-up in that thread", context do
+    refute context.task_id == context.first_task
+    child = World.thread_id(context, "subagent")
+
+    assert %{"childThreadId" => ^child, "prompt" => "Fix them", "origin" => "app_owned"} =
+             task(context)
+
+    context
+  end
+
+  step "{string} still finishes with {string}", %{args: [name, answer]} = context do
+    assert %{"status" => "completed", "result" => ^answer} = named_task(context, name)
+    context
+  end
+
+  # Its answer is the fake Codex's to a message it has no part for. The status is read last:
+  # reading it first would take the result instead of waiting for it.
+  step "the follow-up's status, result and completion reach {string} on their own",
+       %{args: [parent]} = context do
+    await_task(context, &(&1["status"] == "completed"))
+    own = context.sent["runId"]
+    answer = task(context)["result"]
+    refute answer in [nil, "", named_task(context, "task-1")["result"]]
+
+    for {id, said} <- [{context.first_task, "Found 3 bugs"}, {context.task_id, answer}] do
+      await_delivered(context, parent, id)
+      assert [message] = delivered(context, parent, id)
+      assert message["text"] =~ said
+    end
+
+    assert {:ok, %{"status" => "completed", "summary" => ^answer, "childRunId" => ^own}} =
+             status(context)
+
+    context
+  end
+
+  # The messages that bring `parent` the result of the task `task_id`: exactly one is due.
+  defp delivered(context, parent, task_id),
+    do: Enum.filter(result_messages(context, parent), &(&1["text"] =~ ~s(taskId="#{task_id}")))
+
+  defp await_delivered(context, parent, task_id) do
+    World.await_state(context, parent, fn state ->
+      Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ ~s(taskId="#{task_id}")))
+    end)
+  end
+
+  step "a finished subagent's thread ran {string} and then the follow-up {string}",
+       %{args: [first, second]} = context do
+    context = context |> follow_up("wait for it") |> end_turn("Fixed all 3.")
+    await_task(context, &(&1["status"] == "completed"))
+
+    Map.merge(context, %{
+      named_tasks: %{first => context.first_task, second => context.task_id}
+    })
+  end
+
+  step "{string} asks for the status and result of {string}",
+       %{args: [parent, name]} = context do
+    Map.put(
+      context,
+      :mcp_result,
+      World.mcp_tool(context, parent, "task_status", %{"taskId" => context.named_tasks[name]})
+    )
+  end
+
+  step "it gets {string}'s run, not the later one", %{args: [name]} = context do
+    [first, later] = World.runs(context, "subagent")
+    id = context.named_tasks[name]
+    own = first["id"]
+
+    assert {:ok,
+            %{
+              "taskId" => ^id,
+              "childRunId" => ^own,
+              "status" => "completed",
+              "summary" => "First pass done."
+            }} = context.mcp_result
+
+    refute own == later["id"]
+    context
+  end
+
+  # A third task, its turn cut off by the restart and continued in a run of its own.
+  step "a follow-up continued after a restart stays the task it was", context do
+    override = %{"continueThreadsAfterServerUpdate" => true}
+    project = World.project(context, "demo").id
+
+    context =
+      World.update_settings(context, %{"projectSettingsOverrides" => %{project => override}})
+
+    earlier = for {name, _} <- context.named_tasks, do: named_task(context, name)
+
+    assert {:ok, %{"taskId" => third, "runId" => own}} =
+             World.mcp_tool(context, "parent", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => "wait for the changelog"
+             })
+
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    context = %{context | task_id: third, mc: Mc.restart(context.mc), clients: %{}}
+    await_task(context, &(&1["status"] == "completed"))
+
+    assert [_, _, %{"id" => ^own, "status" => "interrupted"}, %{"status" => "completed"} = last] =
+             World.runs(context, "subagent")
+
+    assert task(context)["result"] == run_answer(context, "subagent", last["id"])
+    await_delivered(context, "parent", third)
+    assert [_] = delivered(context, "parent", third)
+
+    assert {:ok, %{"taskId" => ^third, "childRunId" => ^own, "status" => "completed"}} =
+             status(context)
+
+    now = World.state(context, "parent") |> StreamState.get("subagent")
+    for task <- earlier, do: assert(now[task["id"]] == task)
+    context
+  end
+
+  # What the agent said last in the run `run_id` of `thread`.
+  defp run_answer(context, thread, run_id) do
+    context
+    |> messages(thread)
+    |> Enum.filter(&(&1["role"] == "assistant" and &1["runId"] == run_id))
+    |> List.last(%{})
+    |> Map.get("text")
+  end
+
+  # The caller read the result, which cancelled the wake queued for it, and its turn is
+  # over: only the follow-up's result wakes it again.
+  step "{string} delegated the task {string} and it finished",
+       %{args: [parent, name]} = context do
+    context = context |> named_tasks(parent, [name]) |> complete("First pass done.")
+    World.await_runs(context, name, ["completed"])
+    assert {:ok, %{"status" => "completed"}} = status(context)
+    World.send_turn(context, parent, "say Over to you")
+    World.await_runs(context, parent, ["completed", "cancelled"])
+    context
+  end
+
+  # `mix hal_c2.thread send` from the project's folder, with no thread's sign-in.
+  step "a message is sent to the subagent of {string} from a shell that is not a thread",
+       %{args: [name]} = context do
+    context = World.providers(context)
+    {:ok, _} = Application.ensure_all_started(:inets)
+    argv = ["send", World.thread_id(context, name), "say Fixed all 3"]
+    root = World.project(context, "demo").root
+    assert {:ok, _lines, 0} = HalC2.ThreadCommand.run(argv, root, fn _ -> :ok end)
+    context
+  end
+
+  step "a new task in {string} tracks the follow-up", %{args: [parent]} = context do
+    child = World.thread_id(context, "subagent")
+
+    assert [%{"id" => id, "childThreadId" => ^child, "prompt" => "say Fixed all 3"}] =
+             context
+             |> World.state(parent)
+             |> StreamState.list("subagent")
+             |> Enum.reject(&(&1["id"] == context.task_id))
+
+    Map.merge(context, %{task_id: id, first_task: context.task_id})
+  end
+
+  step "{string} is woken with its result when it finishes", %{args: [parent]} = context do
+    await_task(context, &(&1["status"] == "completed"))
+    assert task(context)["result"] == "Fixed all 3"
+    await_delivered(context, parent, context.task_id)
+    assert [message] = delivered(context, parent, context.task_id)
+    assert message["text"] =~ "Fixed all 3"
+    assert [_, _, wake] = World.runs(context, parent)
+    assert wake["userMessageId"] == message["id"]
+    context
+  end
+
+  step "{string} sent a follow-up to the finished subagent of task {string}",
+       %{args: ["parent", name]} = context do
+    context = follow_up(context, "wait for it")
+    put_in(context, [Access.key(:named_tasks, %{}), name], context.first_task)
+  end
+
+  step "the subagent queued a continuation on its own thread and ended its turn with {string}",
+       %{args: [answer]} = context do
+    assert {:ok, %{"status" => "queued"}} =
+             World.mcp_tool(context, "subagent", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => "wait, then finish",
+               "mode" => "queue"
+             })
+
+    context = end_turn(context, answer)
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    context
+  end
+
+  step "the continuation finishes with {string}", %{args: [answer]} = context do
+    assert task(context)["status"] == "running"
+    assert result_messages(context, "parent") |> Enum.all?(&(not (&1["text"] =~ context.task_id)))
+    context = end_turn(context, answer)
+    await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the follow-up task's result is {string}", %{args: [answer]} = context do
+    assert task(context)["result"] == answer
+    await_delivered(context, "parent", context.task_id)
+    assert [message] = delivered(context, "parent", context.task_id)
+    assert message["text"] =~ answer
+    refute message["text"] =~ "HANDOFF"
+    context
+  end
+
+  # --- a follow-up behind another turn of its subagent (upstream #21487) ----------------
+
+  # The user's message has the finished subagent at work, so the follow-up's run waits
+  # behind it.
+  step "the agent in {string} delegated a task whose run is queued behind the subagent's turn",
+       %{args: [parent]} = context do
+    context = queued_follow_up(context, parent)
+
+    # `the run starts` ends the turn before it.
+    Map.put(context, :start_run, fn context ->
+      context = end_turn(context, "Looked around.")
+      World.await_runs(context, "subagent", ["completed", "completed", "running"])
+      context
+    end)
+  end
+
+  step ~r/^the status says the task is (?<state>queued|working)$/,
+       %{args: [state]} = context do
+    reported = %{"queued" => "queued", "working" => "running"}[state]
+    own = context.sent["runId"]
+    assert {:ok, %{"status" => ^reported, "childRunId" => ^own}} = status(context)
+    assert task(context)["status"] == "running"
+    context
+  end
+
+  # The user stops the subagent's turn, which holds what is queued behind it.
+  step "the agent in {string} delegated a task whose run waits in a queue held for the user",
+       %{args: [parent]} = context do
+    context = queued_follow_up(context, parent)
+    queue(context, "And check the docs")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "subagent")
+      })
+
+    World.await_state(context, "subagent", fn state ->
+      runs = state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+      match?(
+        [
+          %{"status" => "completed"},
+          %{"status" => "interrupted"},
+          %{"status" => "queued", "queueHeld" => true},
+          %{"status" => "queued", "queueHeld" => true}
+        ],
+        runs
+      )
+    end)
+
+    context
+  end
+
+  step "another message waits in the same queue", context do
+    own = context.sent["runId"]
+    assert [_, _, %{"id" => ^own}, %{"id" => other}] = World.runs(context, "subagent")
+    Map.put(context, :other_run, other)
+  end
+
+  step "the task's run is removed from the queue", context do
+    assert {:ok, %{"status" => "cancelled"}} = context.mcp_result
+    assert %{"status" => "cancelled"} = child_run(context, context.sent["runId"])
+    assert task(context)["status"] == "cancelled"
+    context
+  end
+
+  step "the other message stays queued", context do
+    assert %{"status" => "queued", "queueHeld" => true} = child_run(context, context.other_run)
+    context
+  end
+
+  defp child_run(context, id),
+    do: Enum.find(World.runs(context, "subagent"), &(&1["id"] == id))
+
+  # "parent" delegated a task its subagent finished; the user then sent the subagent a
+  # message it works on, and the agent queued a follow-up behind that.
+  defp queued_follow_up(context, parent) do
+    context = context |> delegate(parent, %{"mode" => "async"}) |> complete("First pass done.")
+    assert {:ok, %{"status" => "completed"}} = status(context)
+    World.await_runs(context, "subagent", ["completed"])
+    World.send_turn(context, "subagent", "wait, and look around")
+    World.await_runs(context, "subagent", ["completed", "running"])
+
+    assert {:ok, %{"taskId" => id, "status" => "queued"} = sent} =
+             World.mcp_tool(context, parent, "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => "wait, then fix them",
+               "mode" => "queue"
+             })
+
+    Map.merge(context, %{task_id: id, first_task: context.task_id, sent: sent})
+  end
+
+  # --- a child's work stays in its own thread (upstream #36473) ---------------------------
+
+  step "a parent thread delegates work to a child task thread", context do
+    context = context |> delegate("parent", %{"mode" => "async"}) |> end_caller_turn("parent")
+    Map.put(context, :parent_items, items(context, "parent"))
+  end
+
+  step "the child task thread emits tool calls and messages", context do
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    at = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+    command = %{"type" => "commandExecution", "id" => "cmd-child", "command" => "ls"}
+
+    for {method, item} <- [
+          {"item/started", Map.put(command, "status", "inProgress")},
+          {"item/completed",
+           Map.merge(command, %{
+             "status" => "completed",
+             "aggregatedOutput" => "README.md",
+             "exitCode" => 0
+           })},
+          {"item/started", %{"type" => "agentMessage", "id" => "msg-child", "text" => ""}},
+          {"item/completed",
+           %{"type" => "agentMessage", "id" => "msg-child", "text" => "Found a README."}}
+        ] do
+      World.codex_notify(context, "subagent", method, Map.put(at, "item", item))
+    end
+
+    context = complete(context, "Child done")
+
+    World.await_state(context, "parent", fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "notification"))
+    end)
+
+    context
+  end
+
+  # The parent has gained nothing but the notification of the child's result.
+  step "those child thread items stay on the child thread and are not duplicated onto the parent run",
+       context do
+    child = items(context, "subagent")
+    assert Enum.any?(child, &(&1["type"] == "command_execution"))
+    assert Enum.any?(child, &(&1["text"] == "Found a README."))
+
+    parent = items(context, "parent")
+    known = MapSet.new(context.parent_items, & &1["id"])
+    own = "turn-item:subagent:#{context.task_id}"
+    assert [%{"type" => "notification"}] = Enum.reject(parent, &(&1["id"] in known))
+    assert [%{"id" => ^own}] = Enum.filter(parent, &(&1["type"] == "subagent"))
+    ids = MapSet.new(parent, & &1["id"])
+    refute Enum.any?(child, &(&1["id"] in ids))
+    context
+  end
+
+  defp items(context, thread), do: StreamState.list(World.state(context, thread), "turn-item")
+
+  # --- a child is a Codex subagent (upstream #36525) ----------------------------------------
+
+  step "a thread delegates a task to a Codex provider", context do
+    Map.put(context, :delegate_input, %{"target" => %{"providerInstanceId" => "codex"}})
+  end
+
+  step "the MC launches the child session", context do
+    delegate(context, "parent", %{"mode" => "async"})
+  end
+
+  # The caller's own session, started first, says nothing of the kind.
+  step "the Codex session is started with its thread source marked as a subagent", context do
+    World.await_runs(context, "subagent", ["running"])
+
+    assert [caller, %{"threadSource" => "subagent"}] =
+             World.codex_requests(context, "thread/start")
+
+    refute Map.has_key?(caller, "threadSource")
+    context
+  end
+
   step "the subagent answered {string} while a command it started was running in the background",
        %{args: [answer]} = context do
     World.await_runs(context, "subagent", ["running"])
@@ -4322,27 +4727,25 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # --- a question notice whose question is gone (Upstream #25680) -------------------------
 
-  # The caller's Codex refuses steers while the question opens, so its notice waits in
-  # the queue behind the caller's running turn instead of joining it.
   step "a delegated child asked a question and a wake about it is queued on its busy parent",
        context do
-    queue_notice(context, &child_question/1)
+    ask_and_queue_notice(context, &child_question/1)
   end
 
   # Codex's async question: the child works on, and a message answers it (#3175).
   step "a delegated child asked a question without stopping and a wake about it is queued on its busy parent",
        context do
-    queue_notice(context, &child_async_question/1)
+    ask_and_queue_notice(context, &child_async_question/1)
   end
 
   step "a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user",
        context do
-    context |> queue_notice(&child_question/1) |> answer_child() |> queue_users_messages()
+    context |> ask_and_queue_notice(&child_question/1) |> answer_child() |> queue_users_messages()
   end
 
   step "a wake about a child's open question is queued on its busy parent, ahead of two messages of the user",
        context do
-    context |> queue_notice(&child_async_question/1) |> queue_users_messages()
+    context |> ask_and_queue_notice(&child_async_question/1) |> queue_users_messages()
   end
 
   defp queue_users_messages(context) do
@@ -4351,28 +4754,13 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> World.queue_message("parent", "Second of mine")
   end
 
-  defp queue_notice(context, ask) do
+  # The caller delegates, and its child asks with `ask` while the caller's turn runs.
+  defp ask_and_queue_notice(context, ask) do
     context = delegate(context, "parent", %{"mode" => "async"})
     World.await_runs(context, "subagent", ["running"])
-    reject = Path.join(context.mc.home, "reject-steer")
-    File.write!(reject, "")
-    context = ask.(context)
-
-    queued = fn state ->
-      runs = StreamState.get(state, "run")
-
-      Enum.find_value(StreamState.list(state, "message"), fn message ->
-        run = Enum.find(Map.values(runs), &(&1["userMessageId"] == message["id"]))
-
-        String.starts_with?(message["id"], "message:delegate-request:") and
-          run["status"] == "queued" and run
-      end)
-    end
-
-    run = queued.(World.await_state(context, "parent", &queued.(&1)))
-    File.rm!(reject)
+    context = queue_notice(context, ask)
     assert [%{"status" => "running"}, %{"status" => "queued"}] = World.runs(context, "parent")
-    Map.put(context, :notice_run, run["id"])
+    context
   end
 
   # Its turn ends with the question open, which closes it, unless a message answers it:
@@ -4427,16 +4815,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     # Codex names the questions it waits on; the MC numbers the others.
     question = if message_question?(context), do: "0", else: "q1"
 
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "runtime-request.respond",
-        "commandId" => "command:respond:#{System.unique_integer([:positive])}",
-        "threadId" => World.thread_id(context, "subagent"),
-        "requestId" => context.child_request,
-        "answers" => %{question => "Postgres"}
-      })
-
-    await_child_request(context, "resolved")
+    answer_child(context, %{"answers" => %{question => "Postgres"}})
   end
 
   step "the parent is not woken about that question", context do
@@ -4622,6 +5001,150 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       get_in(StreamState.get(state, "runtime-request"), [context.child_request, "status"]) ==
         status
     end)
+
+    context
+  end
+
+  # --- how a child's question waits, and when its notice goes -------------------------------
+
+  # `delegated` is what the shared step "the subagent asks the user a question" reads.
+  step "the agent in {string} delegated a task and its turn has ended",
+       %{args: [parent]} = context do
+    context = context |> delegate(parent, %{"mode" => "async"}) |> end_caller_turn(parent)
+
+    Map.put(context, :delegated, %{
+      "childThreadId" => World.thread_id(context, "subagent"),
+      "taskId" => context.task_id
+    })
+  end
+
+  # The question that stops the subagent, then, once that is answered, one it asks and
+  # works on.
+  step "it is told whether the subagent is blocked or still working", context do
+    await_request_message(context, "parent")
+    assert [blocked] = request_messages(context, "parent")
+    assert blocked["text"] =~ "The subagent waits on your answer."
+    refute blocked["text"] =~ "keeps working"
+
+    context = answer_child(context, %{"answers" => %{"q1" => "Postgres"}})
+    end_notice_turn(context)
+    context = child_async_question(context)
+
+    World.await_state(context, "parent", fn state ->
+      Enum.count(
+        StreamState.list(state, "message"),
+        &String.starts_with?(&1["id"], "message:delegate-request:")
+      ) == 2
+    end)
+
+    assert [working] = request_messages(context, "parent") -- [blocked]
+    assert working["text"] =~ "The subagent keeps working meanwhile."
+    refute working["text"] =~ "waits on your answer"
+    end_notice_turn(context)
+  end
+
+  # The task's title, "wait for it", keeps the caller's turn about a question running.
+  defp end_notice_turn(context) do
+    World.await_run(context, "parent", &(&1["status"] == "running"))
+    end_caller_turn(context, "parent")
+  end
+
+  # A third question, its notice queued behind the caller's running turn.
+  step "a wake still queued when the question is answered is cancelled", context do
+    World.send_turn(context, "parent", "wait for it")
+    World.await_run(context, "parent", &(&1["status"] == "running"))
+    context = context |> queue_notice() |> answer_child(%{"answers" => %{"q1" => "Postgres"}})
+    World.send_turn(context, "parent", "say Carrying on")
+
+    state =
+      World.await_state(context, "parent", fn state ->
+        StreamState.get(state, "run")[context.notice_run]["status"] != "queued"
+      end)
+
+    assert StreamState.get(state, "run")[context.notice_run]["status"] == "cancelled"
+    context
+  end
+
+  defp answer_child(context, answer) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        Map.merge(answer, %{
+          "type" => "runtime-request.respond",
+          "commandId" => "command:respond:#{System.unique_integer([:positive])}",
+          "threadId" => World.thread_id(context, "subagent"),
+          "requestId" => context.child_request
+        })
+      )
+
+    await_child_request(context, "resolved")
+  end
+
+  # The caller's Codex refuses steers while the child's question opens, so its notice
+  # waits in the queue behind the caller's running turn instead of joining it.
+  defp queue_notice(context, ask \\ &child_question/1) do
+    reject = Path.join(context.mc.home, "reject-steer")
+    File.write!(reject, "")
+    context = ask.(context)
+
+    queued = fn state ->
+      runs = StreamState.list(state, "run")
+
+      Enum.find_value(StreamState.list(state, "message"), fn message ->
+        String.starts_with?(message["id"], "message:delegate-request:") and
+          Enum.find(runs, &(&1["userMessageId"] == message["id"] and &1["status"] == "queued"))
+      end)
+    end
+
+    run = queued.(World.await_state(context, "parent", &queued.(&1)))
+    File.rm!(reject)
+    Map.put(context, :notice_run, run["id"])
+  end
+
+  # --- a question notice in a running Claude turn ---------------------------------------------
+
+  # Claude has a command it called still to run when the question comes.
+  step "the agent in {string} delegated a task and runs on Claude",
+       %{args: ["parent"]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> claude_parent()
+      |> delegate("parent", %{
+        "mode" => "async",
+        "target" => %{"providerInstanceId" => "codex"}
+      })
+
+    claude_says(context, "parent", [
+      claude_tool_use(nil, "pending-1", "Bash", %{"command" => "npm test"})
+    ])
+
+    context
+  end
+
+  step "the subagent asks a question meant for {string}", %{args: [_parent]} = context do
+    child_question(context)
+  end
+
+  # Claude reads a message sent with priority "next" at its next tool boundary; one sent
+  # "now" cancels the tools it has pending.
+  step "the question notice is sent to Claude to read at its next tool boundary", context do
+    World.await_provider_log(context, "claude", fn entry ->
+      get_in(entry, ["in", "priority"]) == "next" and
+        inspect(get_in(entry, ["in", "message", "content"]), limit: :infinity) =~
+          "<delegated_task_request"
+    end)
+
+    refute Enum.any?(
+             World.provider_log(context, "claude"),
+             &(get_in(&1, ["in", "priority"]) == "now")
+           )
+
+    context
+  end
+
+  step "the tools Claude has pending keep running", context do
+    assert [%{"status" => "running"}] =
+             Enum.filter(items(context, "parent"), &(&1["type"] == "command_execution"))
 
     context
   end
@@ -5306,6 +5829,100 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     run["status"] == status and
       task_id in (get_in(message, ["delegatedCompletion", "taskIds"]) || [])
+  end
+
+  # --- an agent's stop (upstream #33420) ---------------------------------------------------------
+
+  step "the agent of {string} stops the run of {string} with the reason {string}",
+       %{args: [caller, target, reason]} = context do
+    context = World.running_turn(context, target)
+    stopped = context.running
+    context = World.running_turn(context, caller)
+
+    assert {:ok, %{"interrupted" => true}} =
+             World.mcp_tool(context, caller, "hal_c2_thread_interrupt", %{
+               "threadId" => World.thread_id(context, target),
+               "reason" => reason
+             })
+
+    World.await_runs(context, target, ["interrupted"])
+    Map.put(context, :stopped_run, stopped)
+  end
+
+  # What a client shows of the run: its items in the thread's timeline.
+  step "the user looks at the run of {string}", %{args: [target]} = context do
+    {items, context} = World.timeline(context, target)
+    Map.put(context, :seen, Enum.filter(items, &(&1["runId"] == context.stopped_run)))
+  end
+
+  step "it says an agent stopped it, with the reason {string}", %{args: [reason]} = context do
+    message = "Stopped by an agent: #{reason}"
+    assert [_] = Enum.filter(context.seen, &(&1["message"] == message))
+    context
+  end
+
+  step "it does not say the user stopped it", context do
+    refute inspect(context.seen, limit: :infinity) =~ ~r/by (the )?user/i
+    context
+  end
+
+  # --- a wake its caller's user restarts (upstream #33469) -----------------------------
+
+  # "two" ends while the wake for "one" is with the caller, so its result waits for that
+  # wake to end.
+  step "two children of a thread have finished and the parent is being woken with their results",
+       context do
+    context =
+      context
+      |> named_tasks("parent", ["one", "two"])
+      |> in_wake("parent", "one")
+      |> complete_named("two")
+
+    assert named_task(context, "two")["completionDelivery"]["state"] == "pending"
+    context
+  end
+
+  step "the user steers the parent while the wake restarts", context do
+    context =
+      World.dispatch_message(context, "parent", "say On to the release", %{
+        "deliveryIntent" => "restart"
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    wake = context.wake_run["id"]
+
+    World.await_state(context, "parent", fn state ->
+      StreamState.get(state, "run")[wake]["status"] == "interrupted"
+    end)
+
+    context
+  end
+
+  # Once each, in what Codex was sent.
+  step "the parent still receives both children's results", context do
+    await_delivered(context, "parent", context.named_tasks["two"])
+
+    World.await_state(context, "parent", fn state ->
+      not Enum.any?(
+        StreamState.list(state, "run"),
+        &(&1["status"] in ~w(queued starting running))
+      )
+    end)
+
+    sent =
+      for method <- ["turn/start", "turn/steer"],
+          %{"input" => input} <- World.codex_requests(context, method),
+          do: Enum.map_join(input, "\n", &(&1["text"] || ""))
+
+    assert Enum.any?(sent, &(&1 =~ "On to the release"))
+
+    for name <- ["one", "two"] do
+      result = ~s(<delegated_task_result taskId="#{context.named_tasks[name]}")
+      assert [text] = Enum.filter(sent, &(&1 =~ result))
+      assert text =~ "#{name} done"
+    end
+
+    context
   end
 
   # Delegates one task per name; each child thread and task is kept under its name.
@@ -6803,13 +7420,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> World.state(thread)
     |> StreamState.list("message")
     |> Enum.sort_by(& &1["createdAt"])
-  end
-
-  defp claude_prompt_started?(context) do
-    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "subagent")) do
-      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
-      [] -> false
-    end
   end
 
   defp await_result_message(context, parent) do

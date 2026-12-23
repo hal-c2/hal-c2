@@ -11,8 +11,10 @@ defmodule HalC2.Steps.Settings.Usage do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import ExUnit.Callbacks, only: [stop_supervised: 1]
 
   alias HalC2.ProviderUsageLimits, as: Limits
+  alias HalC2.Test.FakePriceHosts
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -109,6 +111,28 @@ defmodule HalC2.Steps.Settings.Usage do
     )
 
     Map.put(context, :history, %{provider: "claude", output: 5 + 7 + 11})
+  end
+
+  # Requests of 10 and 20 output tokens, then one of 5 from a process that counts from
+  # zero again: its running total is the request itself, below the last one.
+  step "a Codex session was resumed later in a new Codex process", context do
+    codex_counters(context, [{{100, 10}, {100, 10}}, {{200, 20}, {300, 30}}, {{50, 5}, {50, 5}}])
+  end
+
+  # The context's new size, between two requests: a request with no input or output, whose
+  # `total_tokens` is that size.
+  step "a Codex session compacted its context", context do
+    codex_counters(context, [{{100, 10}, {100, 10}}, {{0, 0}, {100, 10}}, {{50, 5}, {150, 15}}])
+  end
+
+  # The third request went on from the first one's total, not from the second's.
+  step "a Codex rollout records a request whose cumulative token total is lower than the previous snapshot and differs from its last-turn total",
+       context do
+    codex_counters(context, [
+      {{100, 10}, {100, 10}},
+      {{200, 20}, {300, 30}},
+      {{50, 5}, {150, 15}}
+    ])
   end
 
   # Claude Code labels the replies it writes itself (an API error) `<synthetic>`.
@@ -244,6 +268,33 @@ defmodule HalC2.Steps.Settings.Usage do
     context
   end
 
+  step "the first request after the resume is counted and priced", context do
+    codex_requests(context, 3, 350, 35)
+  end
+
+  step "the compaction is not counted as a request", context do
+    codex_requests(context, 2, 150, 15)
+  end
+
+  step "the MC summarises usage from session history", context do
+    summary(context)
+  end
+
+  step "the request's token usage is billed instead of being rejected", context do
+    codex_requests(context, 3, 350, 35)
+  end
+
+  step ~r/^(?:usage reports no skipped records|the Usage page does not keep a permanent missing-usage warning for that request)$/,
+       context do
+    assert %{"status" => "ok", "malformedRecords" => 0, "skippedFiles" => 0, "message" => nil} =
+             Enum.find(
+               context.summary["sources"],
+               &(&1["fingerprint"]["provider"] == "codex")
+             )
+
+    context
+  end
+
   step "only the real model is listed", context do
     models = for b <- context.summary["buckets"], b["provider"] == "claude", do: b["model"]
     assert Enum.uniq(models) == ["claude-fable-5"]
@@ -347,6 +398,80 @@ defmodule HalC2.Steps.Settings.Usage do
 
     {reply, context} = World.call(context, "server.refreshUsageRates")
     Map.merge(context, %{reply: reply, stale_at: stale})
+  end
+
+  step "the address the MC fetches model prices from cannot be reached", context do
+    context = usage(context)
+    FakePriceHosts.start(&World.put_app_env/2)
+    # A port nothing listens on.
+    World.put_app_env(:usage_rates_url, "http://127.0.0.1:1/prices.json")
+    FakePriceHosts.answer("/api", 200, @rates)
+    context
+  end
+
+  step "the MC fetches the prices through GitHub's API", context do
+    assert {:ok, %{"status" => "fresh", "knownModels" => known}} = context.reply
+    assert known == map_size(@rates) + 2
+    assert [{"/api", %{"accept" => accept}}] = FakePriceHosts.asked()
+    assert accept =~ "application/vnd.github.raw+json"
+
+    # Where the MC looks when nothing stands in for GitHub.
+    assert %URI{scheme: "https", host: "api.github.com"} =
+             URI.parse(HalC2.Usage.Pricing.github_api_url())
+
+    context
+  end
+
+  step "if that fails too, costs keep using the saved prices", context do
+    FakePriceHosts.answer("/api", 503, "")
+    write(claude_dir(context), "a.jsonl", claude_line(1, 1000))
+    # The table on disk is a day old, and the MC starts on it.
+    path = HalC2.Usage.Pricing.snapshot_path()
+    saved = path |> File.read!() |> JSON.decode!()
+    old = saved["fetchedAtMs"] - 25 * 60 * 60 * 1000
+    File.write!(path, JSON.encode!(%{saved | "fetchedAtMs" => old}))
+    :ok = stop_supervised(HalC2.Usage)
+    Mc.ensure(HalC2.Usage)
+
+    context = summary(context)
+    assert length(FakePriceHosts.asked()) == 2
+    assert %{"status" => "cached"} = context.summary["pricing"]
+    bucket = Enum.find(context.summary["buckets"], &(&1["model"] == "claude-fable-5"))
+    assert bucket["costSource"] == "modelPriced"
+    assert_in_delta bucket["costUsd"], 10 * 0.000003 + 1000 * 0.000015, 1.0e-12
+    context
+  end
+
+  step "the price list has {string} twice at one base rate, once with a fast tier",
+       %{args: [model]} = context do
+    context = usage(context)
+    base = %{"input_cost_per_token" => 0.000002, "output_cost_per_token" => 0.00001}
+
+    fast = %{
+      "input_cost_per_token_priority" => 0.000004,
+      "output_cost_per_token_priority" => 0.00002
+    }
+
+    File.write!(
+      Path.join(context.mc.home, "rates.json"),
+      JSON.encode!(%{
+        "vertex_ai/#{model}" => base,
+        "openrouter/google/#{model}" => Map.merge(base, fast)
+      })
+    )
+
+    context
+  end
+
+  step "the MC reads usage of {string}", %{args: [model]} = context do
+    write(claude_dir(context), "a.jsonl", claude_line(1, 1000, model: model))
+    summary(context)
+  end
+
+  step "the usage is priced at that base rate", context do
+    assert [%{"costSource" => "modelPriced", "costUsd" => cost}] = context.summary["buckets"]
+    assert_in_delta cost, 10 * 0.000002 + 1000 * 0.00001, 1.0e-12
+    context
   end
 
   step "the MC fetches the latest model prices", context do
@@ -631,6 +756,40 @@ defmodule HalC2.Steps.Settings.Usage do
       end
 
     Enum.map_join([meta, turn | counts], &(JSON.encode!(&1) <> "\n"))
+  end
+
+  # A rollout of `{request, running total}` counts, each `{input, output}`.
+  defp codex_counters(context, counts) do
+    context = usage(context)
+    usage = fn {input, output} -> %{"input_tokens" => input, "output_tokens" => output} end
+
+    events =
+      for {{request, total}, n} <- Enum.with_index(counts) do
+        %{
+          "type" => "event_msg",
+          "timestamp" => at(yesterday(), "12:0#{n}"),
+          "payload" => %{
+            "type" => "token_count",
+            "info" => %{
+              "last_token_usage" => Map.put(usage.(request), "total_tokens", 12_000),
+              "total_token_usage" => usage.(total)
+            }
+          }
+        }
+      end
+
+    text = codex_lines("codex-1", [], nil) <> Enum.map_join(events, &(JSON.encode!(&1) <> "\n"))
+    write(codex_dir(context, yesterday()), "rollout-a.jsonl", text)
+    context
+  end
+
+  # The one Codex bucket holds these requests, priced at the model's rate.
+  defp codex_requests(context, records, input, output) do
+    assert [bucket] = for(b <- context.summary["buckets"], b["provider"] == "codex", do: b)
+    assert %{"records" => ^records, "costSource" => "modelPriced"} = bucket
+    assert %{"uncachedInputTokens" => ^input, "outputTokens" => ^output} = bucket["totals"]
+    assert_in_delta bucket["costUsd"], input * 0.000002 + output * 0.00001, 1.0e-12
+    context
   end
 
   # A Grok Build turn: its cost in ticks (10^10 per dollar).

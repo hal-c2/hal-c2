@@ -7,8 +7,8 @@ name: mobile
 # crate and what its features change build cold. They never save a cache
 # of their own.
 #
-# A pull request runs only `phone`: format, unit and property tests, the QML compile check
-# and the features runner's clippy, in one job that stops at its first failure. A newer push
+# A pull request runs only `phone`: format, unit and property tests, the QML compile check,
+# the design audit and the features runner's clippy, in one job that stops at its first failure. A newer push
 # cancels the older run.
 #
 # The scenarios (`features`, three shares) run only in ci.yml's main check, which calls this
@@ -17,7 +17,8 @@ name: mobile
 
 on:
   # The phone's crate, the shell, controllers and MC client it runs on (and the features
-  # World and steps its runner shares), and the bricks and the phone's QML it compiles.
+  # World and steps its runner shares), and the bricks and the phone's QML it compiles,
+  # and the plugins, whose pages the design audit opens.
   # Scenarios alone do not start it, as in desktop.yml: the Ledger check in ci.yml
   # fails one that breaks the RATCHET, and the main check runs the rest.
   pull_request:
@@ -25,6 +26,10 @@ on:
       - "apps/mobile/**"
       - "apps/desktop/**"
       - "packages/qml/**"
+      - "plugins/**"
+      - "!plugins/*/mc/**"
+      - "mise-tasks/_lib/design-audit.sh"
+      - "mise-tasks/mobile/audit"
       - ".github/workflows/mobile.yml"
   # ci.yml's main check.
   workflow_call:
@@ -156,6 +161,16 @@ jobs:
       - name: QML compile check
         working-directory: apps/mobile
         run: cargo run -q --target-dir ../desktop/target -p hal_c2_mobile --features dylib -- --check
+
+      # Ljós's design audit of the phone at each place in audit/places, as
+      # desktop.yml's, on the program --check built. It takes Ljós and std from
+      # the shared libraries `cargo run` would have put on the path.
+      - name: Design audit
+        working-directory: apps/mobile
+        run: |
+          built="$GITHUB_WORKSPACE/apps/desktop/target/$CARGO_BUILD_TARGET/debug"
+          export LD_LIBRARY_PATH="$built:$built/deps:$(rustc --print target-libdir)"
+          HAL_C2_AUDIT_BINARY="$built/hal-c2-mobile" ../../mise-tasks/mobile/audit
 
       # The features runner is `test = false` (opt-in), so `cargo test` and a
       # plain clippy skip it.

@@ -37,8 +37,10 @@ defmodule HalC2.WorktreeSetup do
   # How long a shell's startup may take before the script has begun. A script that has
   # begun may take as long as it likes.
   @start_timeout 60_000
-  # Colours, cursor movement and titles, then whatever control characters are left.
-  @terminal_control ~r/\e\[[0-9;?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\)|\e[()][A-Za-z0-9]|\e[=>]/
+  # The escape sequences of ECMA-48: colours and cursor movement (CSI, whose parameters may
+  # hold colons), titles and other strings, and the short ones (DEC's save and restore).
+  # Then whatever control characters are left.
+  @terminal_control ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[\]PX^_][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
   @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
   @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"

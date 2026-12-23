@@ -163,6 +163,49 @@ defmodule HalC2.Orchestration.DelegationTest do
     |> Map.has_key?("message:delegate-result:" <> id)
   end
 
+  # What a Codex goal pauses for (`HalC2.Codex.ThreadRuntime`).
+  describe "a result still to wake its caller" do
+    test "is due while the task runs or its result waits to be sent, not once the caller has it" do
+      delegate("running")
+      assert Delegation.wake_due?("p")
+      refute Delegation.wake_due?("c")
+
+      for {delivery, due} <- [{"delivered", false}, {"pending", true}, {"acknowledged", false}] do
+        delivery = Map.put(task()["completionDelivery"], "state", delivery)
+        commit_caller([upsert_caller("subagent", "task", %{"completionDelivery" => delivery})])
+        assert Delegation.wake_due?("p") == due
+      end
+    end
+
+    test "is due in the queue, not in a held queue or an archived thread" do
+      delegate("running", %{"completionDelivery" => %{"state" => "delivered"}})
+
+      commit_caller([
+        run("wake", 2, "queued", %{"userMessageId" => "m"}),
+        {"message", "m", %{"s" => %{"id" => "m", "role" => "user"}}}
+      ])
+
+      refute Delegation.wake_due?("p")
+
+      commit_caller([
+        upsert_caller("message", "m", %{"delegatedCompletion" => %{"taskIds" => ["task"]}})
+      ])
+
+      assert Delegation.wake_due?("p")
+      commit_caller([upsert_caller("run", "wake", %{"queueHeld" => true})])
+      refute Delegation.wake_due?("p")
+      commit_caller([upsert_caller("run", "wake", %{"queueHeld" => false})])
+      assert Delegation.wake_due?("p")
+      commit_caller([upsert_caller("thread", "p", %{"archivedAt" => @at})])
+      refute Delegation.wake_due?("p")
+    end
+
+    defp commit_caller(changes), do: {:ok, _} = HalC2.Streams.commit("p", :thread, changes)
+
+    defp upsert_caller(kind, id, fields),
+      do: HalC2.Orchestration.upsert(HalC2.Streams.state("p"), kind, id, &Map.merge(&1, fields))
+  end
+
   describe "a task whose child was interrupted at boot" do
     # Recovery reads the sidebar rows: each thread's must be there, a caller's for its
     # task to be reconciled and a child's for its run to be settled. Each stream writes
@@ -755,6 +798,159 @@ defmodule HalC2.Orchestration.DelegationTest do
                subagent(id)
     end
 
+    # Upstream #33446: one sent from a shell, with no thread behind it.
+    test "from outside any thread is the caller's task, with its turn over or not" do
+      finished()
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr", 1, "completed")])
+      assert {{:ok, _}, id} = Delegation.follow_up(nil, "c", "um2", "more", fn -> {:ok, %{}} end)
+      assert %{"status" => "running", "runId" => "pr", "childThreadId" => "c"} = subagent(id)
+
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr2", 2, "running")])
+      refused = fn -> {:error, :refused, "busy"} end
+      # The first follow-up is still open: a second message is part of it.
+      assert {{:error, :refused, "busy"}, nil} =
+               Delegation.follow_up(nil, "c", "um3", "more", refused)
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"subagent", id, %{"s" => %{"status" => "completed"}}}
+        ])
+
+      assert {{:error, :refused, "busy"}, id} =
+               Delegation.follow_up(nil, "c", "um3", "more", refused)
+
+      assert %{"status" => "failed", "runId" => "pr2"} = subagent(id)
+    end
+
+    # A rewound turn is hidden, and one cancelled in the queue never ran: a task on either
+    # would not show.
+    test "from outside any thread hangs on the caller's last turn that still shows" do
+      finished()
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          run("pr", 1, "completed", %{"startedAt" => @at}),
+          run("pr2", 2, "rolled_back", %{"startedAt" => @at}),
+          run("pr3", 3, "cancelled")
+        ])
+
+      assert {{:ok, _}, id} = Delegation.follow_up(nil, "c", "um2", "more", fn -> {:ok, %{}} end)
+      assert %{"runId" => "pr"} = subagent(id)
+    end
+
+    test "by its caller's agent after its turn, or by another thread, is no task" do
+      finished()
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr", 1, "completed")])
+      {:ok, _} = HalC2.Streams.commit("q", :thread, [thread("q"), run("qr", 1, "running")])
+
+      for sender <- ["p", "q"] do
+        assert {{:ok, _}, nil} =
+                 Delegation.follow_up(sender, "c", "um2", "more", fn -> {:ok, %{}} end)
+      end
+    end
+
+    test "from outside any thread is no task of a deleted caller's, nor of a thread that is no subagent" do
+      finished()
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [thread("p", %{"deletedAt" => @at})])
+
+      for id <- ["c", "p"] do
+        assert {{:ok, _}, nil} =
+                 Delegation.follow_up(nil, id, "um2", "more", fn -> {:ok, %{}} end)
+      end
+    end
+
+    defp queued_follow_up do
+      finished()
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr2", 2, "running")])
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr3", 3, "queued", %{"userMessageId" => "um2"}),
+          run("cr4", 4, "queued", %{"userMessageId" => "um3"}),
+          {"message", "um2",
+           %{"s" => %{"id" => "um2", "runId" => "cr3", "role" => "user", "text" => "more"}}}
+        ])
+
+      id
+    end
+
+    defp child_runs do
+      runs = "c" |> HalC2.Streams.state() |> StreamState.list("run")
+      Map.new(runs, &{&1["id"], &1["status"]})
+    end
+
+    # Upstream #21487: the turn before it and the message behind it are the user's.
+    test "behind another turn is queued, and its cancel takes only its run out" do
+      id = queued_follow_up()
+      assert {:ok, %{"status" => "queued"}} = Delegation.task_status("p", id)
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+
+      assert %{"cr2" => "running", "cr3" => "cancelled", "cr4" => "queued"} = child_runs()
+      assert %{"completionDelivery" => %{"state" => "disposed"}} = subagent(id)
+    end
+
+    test "is the only task that reads queued: one whose child holds only a wake is running" do
+      delegate("running")
+      held = run("cr", 1, "queued", %{"queueHeld" => true, "userMessageId" => "wake"})
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [held])
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", "c")
+    end
+
+    test "whose queued message the user cancelled is cancelled without stopping the turn before it" do
+      id = queued_follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr3", 3, "cancelled", %{"userMessageId" => "um2", "completedAt" => @at})
+        ])
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+      assert %{"cr2" => "running", "cr4" => "queued"} = child_runs()
+    end
+
+    test "whose queued message the user cancelled ends cancelled, not as the turn before it" do
+      id = queued_follow_up()
+
+      # Held when it was cancelled: such a run is never a thread's latest.
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at}),
+          run("cr3", 3, "cancelled", %{
+            "userMessageId" => "um2",
+            "queueHeld" => true,
+            "completedAt" => @at
+          }),
+          run("cr4", 4, "cancelled", %{"queueHeld" => true, "completedAt" => @at})
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "cancelled"} = subagent(id)
+    end
+
+    test "promoted into the running turn ends with that turn and its answer" do
+      id = queued_follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr3", 3, "cancelled", %{"userMessageId" => "um2", "completedAt" => @at}),
+          run("cr4", 4, "cancelled", %{"completedAt" => @at}),
+          {"message", "um2", %{"s" => %{"runId" => "cr2"}}}
+        ])
+
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", id)
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at}),
+          {"message", "m2",
+           %{"s" => %{"id" => "m2", "runId" => "cr2", "role" => "assistant", "text" => "final"}}}
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "completed", "result" => "final"} = subagent(id)
+    end
+
     test "that could not be sent fails" do
       finished()
       assert {{:error, :refused, "busy"}, id} = follow_up(fn -> {:error, :refused, "busy"} end)
@@ -960,6 +1156,33 @@ defmodule HalC2.Orchestration.DelegationTest do
                "Pull requests handed to you to watch: acme/app#7 at abc123 (checks pending)."
 
       assert [%{"number" => 7}] = links("p")
+    end
+
+    test "names a GitLab merge request as GitLab writes it" do
+      :ok = delegate("completed")
+      :ok = link_child()
+      :ok = end_child("rolled_back")
+
+      [link] = links("c")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          thread("c", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"},
+            "pullRequests" => [
+              %{
+                link
+                | "host" => "gitlab.com",
+                  "url" => "https://gitlab.com/acme/app/-/merge_requests/7"
+              }
+            ]
+          })
+        ])
+
+      assert Delegation.reconcile("p") == 1
+
+      assert task()["result"] ==
+               "Pull requests handed to you to watch: acme/app!7 at abc123 (checks pending)."
     end
 
     test "keeps it when the caller is deleted" do
@@ -3300,6 +3523,17 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert message["text"] =~ "hal_c2_pending_request_respond (threadId c, requestId req)"
       assert message["notification"]["summary"] == "Look asks a question"
       assert message["notification"]["workerThreadId"] == "c"
+    end
+
+    test "a question that does not stop the child says it keeps working" do
+      delegate("running", %{"title" => "Look"})
+      open_request("user_input", @at, "message")
+
+      Delegation.request_opened("c", "req")
+
+      assert [%{"text" => text}] = messages("message:delegate-request:")
+      assert text =~ "The subagent keeps working meanwhile. Read the question with"
+      refute text =~ "waits on your answer"
     end
 
     test "told twice at once, a request still reaches the caller once" do

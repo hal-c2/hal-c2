@@ -15,31 +15,16 @@ defmodule HalC2.Steps.Settings.SecretProviders do
   import ExUnit.Assertions
 
   alias HalC2.SecretResolver
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeOp, Mc}
   alias HalC2.Test.Mc.{Terminal, World}
 
-  @fake_op Path.expand("../../support/fake_op.sh", __DIR__)
   @fake_acp Path.expand("../../support/fake_acp.py", __DIR__)
   @claude "claudeAgent"
 
   # --- Background -------------------------------------------------------------------
 
   step "the user has opened the Connections settings", context do
-    dir = Mc.tmp_dir(context.mc, "op")
-    bin = Path.join(dir, "bin")
-    File.mkdir_p!(bin)
-    File.cp!(@fake_op, Path.join(bin, "op"))
-    File.chmod!(Path.join(bin, "op"), 0o755)
-    File.touch!(Path.join(dir, "vault"))
-    World.put_env("FAKE_OP_DIR", dir)
-    World.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
-
-    Mc.ensure(HalC2.Settings)
-    Mc.ensure(HalC2.SecretResolver)
-
-    context
-    |> Map.merge(%{op: dir, secret_providers: %{}})
-    |> World.put_client(World.client(context))
+    context |> fake_op() |> World.put_client(World.client(context))
   end
 
   # The default client holds the MC's own token, which may change everything.
@@ -208,6 +193,8 @@ defmodule HalC2.Steps.Settings.SecretProviders do
 
   step ~r/^the 1Password secret provider "(?<label>[^"]+)" is set up$/,
        %{args: [label]} = context do
+    context = fake_op(context)
+
     :ok =
       World.merge_settings(%{"secretProviders" => %{provider_id(label) => one_password(label)}})
 
@@ -751,7 +738,7 @@ defmodule HalC2.Steps.Settings.SecretProviders do
         {title, pid}
       end)
 
-    rotate(context, "op://vault/claude/key", "sk-after")
+    vault(context, "op://vault/claude/key", "sk-after")
 
     Map.merge(context, %{
       runtimes: runtimes,
@@ -796,6 +783,17 @@ defmodule HalC2.Steps.Settings.SecretProviders do
 
   # --- helpers ----------------------------------------------------------------------
 
+  # The fake `op`, once: the Background puts it in place, or the first step to need it in
+  # a feature without that Background.
+  defp fake_op(%{op: _} = context), do: context
+
+  defp fake_op(context) do
+    op = FakeOp.install(Mc.tmp_dir(context.mc, "op"))
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.SecretResolver)
+    Map.merge(context, %{op: op, secret_providers: %{}})
+  end
+
   defp provider_id(label), do: label |> String.downcase() |> String.replace(~r/[^a-z0-9_-]/, "-")
 
   defp one_password(label, account \\ "team.1password.com"),
@@ -820,23 +818,9 @@ defmodule HalC2.Steps.Settings.SecretProviders do
     Map.put(context, :ref, %{"provider" => "work", "reference" => reference})
   end
 
-  defp vault(context, reference, value),
-    do: File.write!(Path.join(context.op, "vault"), "#{reference}\t#{value}\n", [:append])
+  defp vault(context, reference, value), do: FakeOp.hold(context.op, reference, value)
 
-  # 1Password now holds `value` for `reference` in place of what it held.
-  defp rotate(context, reference, value) do
-    path = Path.join(context.op, "vault")
-
-    kept =
-      path
-      |> File.read!()
-      |> String.split("\n", trim: true)
-      |> Enum.reject(&String.starts_with?(&1, reference <> "\t"))
-
-    File.write!(path, Enum.map_join(kept ++ ["#{reference}\t#{value}"], &(&1 <> "\n")))
-  end
-
-  defp lock(context), do: File.touch!(Path.join(context.op, "locked"))
+  defp lock(context), do: FakeOp.lock(context.op)
 
   # OpenCode is listed only where its command is found (`HalC2.Acp`), so the scenario
   # brings its own rather than depending on one installed on the machine. It is off, so
@@ -854,12 +838,7 @@ defmodule HalC2.Steps.Settings.SecretProviders do
 
   defp installed(_driver), do: :ok
 
-  defp calls(context) do
-    case File.read(Path.join(context.op, "calls.log")) do
-      {:ok, log} -> String.split(log, "\n", trim: true)
-      _ -> []
-    end
-  end
+  defp calls(context), do: FakeOp.calls(context.op)
 
   # Settings' refresh button: probes the instance with its secrets read again.
   # Probes the Claude instance with the fake CLIs, as the MC does once it runs, so it is

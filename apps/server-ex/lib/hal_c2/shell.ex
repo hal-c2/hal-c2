@@ -387,6 +387,30 @@ defmodule HalC2.Shell do
     do: GenServer.cast(__MODULE__, {:put_row, stream_id, kind_row})
 
   @doc """
+  Has each of the streams `ids` make its row again from its log. Returns those that could
+  not, as `{id, reason}` (a damaged stream): their rows stay as they were. Where streams
+  run, each writes its own, so none lands over a newer one.
+  """
+  @spec remake([String.t()]) :: [{String.t(), String.t()}]
+  def remake(ids) do
+    Enum.flat_map(ids, fn id ->
+      try do
+        if Process.whereis(HalC2.Streams),
+          do: HalC2.Streams.remake_shell(id),
+          else: with({_, _} = row <- HalC2.Projection.rebuild(id), do: put_row(id, row))
+
+        []
+      catch
+        kind, reason -> [{id, Exception.format_banner(kind, reason)}]
+      end
+    end)
+  end
+
+  @doc false
+  def log_unmade(id, reason),
+    do: Logger.error("the sidebar row of #{id} could not be made from its log: #{reason}")
+
+  @doc """
   Returns once the rows the calling process put before this call are in the table.
   Only its own: another process's `put_row/2` may still be on its way, so the stream
   that writes a row is the one to call this (`HalC2.Streams.Server.flush_shell/1`).
@@ -990,10 +1014,7 @@ defmodule HalC2.Shell do
     if missing != [] do
       Task.start(fn ->
         Logger.info("computing #{length(missing)} missing sidebar rows")
-
-        for id <- missing,
-            {_kind, _row} = kind_row <- [HalC2.Projection.rebuild(id)],
-            do: put_row(id, kind_row)
+        for {id, reason} <- remake(missing), do: log_unmade(id, reason)
       end)
     end
   end

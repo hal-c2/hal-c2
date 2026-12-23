@@ -33,6 +33,46 @@ defmodule HalC2.Steps.Terminal.Reconnect do
     attached(context, ["default", "second"])
   end
 
+  # 3 MiB of numbered lines, saved: no client reads them as they are printed.
+  step "a terminal has several megabytes of retained output on the MC", context do
+    {_, context} = Terminal.open!(context, %{}, "ctl")
+
+    print =
+      ~s|awk 'BEGIN { s = sprintf("%1000s", ""); for (i = 1; i <= 3000; i++) printf "%05d%s\\n", i, s }'|
+
+    context = Terminal.write(context, "ctl", "#{print}; echo __printed''__\n")
+    Terminal.await_persisted(context, context.terminal, line("__printed__"), 20_000)
+    Terminal.await_prompt(context.terminal, "")
+    {snapshot, context} = Terminal.attach!(context, "whole", attach_input(context))
+    assert byte_size(snapshot["history"]) > 3_000_000
+    Map.put(context, :whole, snapshot)
+  end
+
+  step "a client attaches with a {int} KiB history limit", %{args: [kib]} = context do
+    input = Map.put(attach_input(context), "maxHistoryBytes", kib * 1024)
+    {snapshot, context} = Terminal.attach!(context, "later", input)
+    Map.merge(context, %{snapshot: snapshot, history_limit: kib * 1024})
+  end
+
+  step "the MC sends only the trailing history within that byte limit", context do
+    history = context.snapshot["history"]
+    assert byte_size(history) in (context.history_limit - 100)..context.history_limit
+    assert String.ends_with?(context.whole["history"], history)
+    context
+  end
+
+  step "live output continues from where the trimmed snapshot ended", context do
+    assert context.snapshot["sequence"] == context.whole["sequence"]
+    context = Terminal.write(context, "later", "echo a''fter\n")
+    {output, events, context} = Terminal.await_output_idle(context, "later", line("after"))
+    assert hd(events)["sequence"] == context.snapshot["sequence"] + 1
+
+    # No gap and nothing twice: together they end what the MC holds now.
+    {whole, context} = Terminal.attach!(context, "third", attach_input(context))
+    assert String.ends_with?(whole["history"], context.snapshot["history"] <> output)
+    context
+  end
+
   # Two subscriptions ("pages") of the one client, as the Qt client makes
   # when two of its pages watch one terminal.
   step "one client attached twice to the same terminal", context do
@@ -249,9 +289,7 @@ defmodule HalC2.Steps.Terminal.Reconnect do
     context
   end
 
-  # 2,200 numbered lines of 1 KiB, under the 5,000 lines a history keeps. Its shell
-  # exited, and the MC then let the ended terminal go, as it does past its limit of
-  # ended terminals (`HalC2.Terminal.Hub`): opened again, it starts from disk.
+  # 2,200 numbered lines of 1 KiB, under the 5,000 lines a history keeps.
   step "a terminal that printed 2 MiB before its shell exited", context do
     {_, context} = Terminal.open!(context, %{}, "ctl")
     {_, context} = Terminal.attach!(context, "default", attach_input(context))
@@ -261,11 +299,7 @@ defmodule HalC2.Steps.Terminal.Reconnect do
 
     context = Terminal.write(context, "default", "#{print}; exit 0\n")
     {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"), 30_000)
-
-    pid = Terminal.session(context.terminal)
-    ref = Process.monitor(pid)
-    send(pid, :evict)
-    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    evict(context)
 
     saved = File.read!(Terminal.history_file(context, context.terminal))
     assert byte_size(saved) >= 2 * 1024 * 1024
@@ -278,6 +312,66 @@ defmodule HalC2.Steps.Terminal.Reconnect do
     assert byte_size(history) in (512 * 1024 - 3)..(512 * 1024)
     assert String.ends_with?(context.saved, history)
     context
+  end
+
+  # Its output saved, as the 2 MiB one's above. The program is `printf`: the mouse and the
+  # keyboard before it switches to the alternate screen, the cursor on it.
+  step "a terminal whose shell exited while a full-screen program had hidden the cursor and captured the mouse",
+       context do
+    context = context |> attached(["default"]) |> print("default", "before the program")
+
+    program =
+      "\\033[?1000h\\033[?1006h\\033[?1h\\033[?2004h\\033[>1u" <>
+        "\\033[?1049h\\033[?25l\\033[2J~ a f''ile"
+
+    context = Terminal.write(context, "default", "printf '#{program}'; exit 1\n")
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"))
+    evict(context)
+
+    saved = File.read!(Terminal.history_file(context, context.terminal))
+    assert saved =~ "\e[?25l\e[2J~ a file" and saved =~ "\e[?1000h"
+    context
+  end
+
+  step "the history is shown with the cursor visible", context do
+    history = context.snapshot["history"]
+    assert shown(history) =~ line("before the program")
+    refute history =~ "~ a file"
+    assert private_modes(history)["1049"] in [nil, "l"]
+    assert private_modes(history)["25"] in [nil, "h"]
+    context
+  end
+
+  step "keys and the mouse reach the new shell as ordinary input", context do
+    history = context.snapshot["history"]
+    modes = private_modes(history)
+    # Mouse reports, cursor keys as an application's, a paste in brackets.
+    for mode <- ~w(1000 1006 1 2004), do: assert(modes[mode] in [nil, "l"], "#{mode} is on")
+    # Keys encoded by the Kitty protocol, pushed and popped.
+    pushed = length(String.split(history, "\e[>1u"))
+    assert length(String.split(history, "\e[<1u")) == pushed
+
+    {_, context} = Terminal.attach!(context, "later", attach_input(context))
+    {output, context} = Terminal.run(context, "later", "echo k''eys")
+    assert output =~ line("keys")
+    context
+  end
+
+  # The MC let an ended terminal go, as it does past its limit of them
+  # (`HalC2.Terminal.Hub`): opened again, it starts from disk.
+  defp evict(context) do
+    pid = Terminal.session(context.terminal)
+    ref = Process.monitor(pid)
+    send(pid, :evict)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+  end
+
+  # Each DEC private mode `output` sets, with how it leaves it: "h" (on) or "l".
+  defp private_modes(output) do
+    for [_, modes, final] <- Regex.scan(~r/\e\[\?([\d;]+)([hl])/, output),
+        mode <- String.split(modes, ";"),
+        into: %{},
+        do: {mode, final}
   end
 
   # The busy terminals' output comes from a stand-in for their shells, gated on their
@@ -374,6 +468,37 @@ defmodule HalC2.Steps.Terminal.Reconnect do
   step "its history contains {string}", %{args: [text]} = context do
     assert context.snapshot["history"] =~ line(text)
     context
+  end
+
+  # A test cannot mount such a filesystem: the MC's own file names are held to it instead.
+  step "the MC's home is on a filesystem that allows file names of at most {int} bytes",
+       %{args: [max]} = context do
+    Map.put(context, :max_file_name, max)
+  end
+
+  step "a delegated thread whose id and terminal id together are {int} characters long",
+       %{args: [length]} = context do
+    context = Terminal.ensure(context)
+    thread = String.pad_trailing("delegated-task-", length - byte_size("setup"), "0123456789")
+    input = Terminal.input(context, %{"threadId" => thread, "terminalId" => "setup"})
+    Terminal.put_input(context, input)
+  end
+
+  step "the thread's setup terminal starts and prints {string}", %{args: [text]} = context do
+    context = context |> attached(["default"]) |> print("default", text)
+    {nil, context} = World.call!(context, "terminal.close", session(context), "ctl")
+    refute_running(context.terminal)
+    context
+  end
+
+  step "a client opens that terminal again", context do
+    names = File.ls!(Path.dirname(Terminal.history_file(context, context.terminal)))
+    assert names != []
+    for name <- names, do: assert(byte_size(name) <= context.max_file_name, name)
+
+    {_, context} = Terminal.open!(context, %{}, "ctl")
+    {snapshot, context} = Terminal.attach!(context, "later", attach_input(context))
+    Map.put(context, :snapshot, snapshot)
   end
 
   step "a client closes the terminal and deletes its history", context do
@@ -549,6 +674,225 @@ defmodule HalC2.Steps.Terminal.Reconnect do
   step "the colour change is applied and no stray characters appear", context do
     assert context.snapshot["history"] =~ "s-start\e[31mred\e[0ms-end"
     context
+  end
+
+  # The typed command splits what it prints with `''`, so that its echo is no match for it.
+  step "the terminal prints an unfinished CSI followed by {string}",
+       %{args: ["é build done" = text]} = context do
+    context
+    |> attached(["default"])
+    |> printf("default", "\\n\\033[31\\303\\251 build d''one", text)
+  end
+
+  step ~r/^the user reconnects to the (session|terminal)$/, context do
+    reconnect(context)
+  end
+
+  step "a client reconnects and replays saved terminal history", context do
+    reconnect(context)
+  end
+
+  step "the replay includes {string}", %{args: [text]} = context do
+    assert shown(context.snapshot["history"]) =~ line(text)
+    context
+  end
+
+  # A title of over 9 MiB, more than a history keeps. No client reads it: the MC's save
+  # of the terminal says when it is printed.
+  step "the history limit cuts through a long window title command followed by {string}",
+       %{args: ["OK"]} = context do
+    {_, context} = Terminal.open!(context)
+    title = "yes 'window title' | head -n 750000 | tr '\\n' ' '"
+    command = "printf '\\033]0;'; #{title}; printf '\\aO''K\\n'\n"
+    context = Terminal.write(context, "default", command)
+    Terminal.await_persisted(context, context.terminal, ~r/OK\r?\n/, 20_000)
+    context
+  end
+
+  step "the replay shows {string} without exposing any of the title as output",
+       %{args: [text]} = context do
+    history = context.snapshot["history"]
+    assert shown(history) =~ line(text)
+    refute shown(history) =~ "title"
+    # Something was cut: the whole title is not there either.
+    assert byte_size(history) < 1_000_000
+    context
+  end
+
+  step ~r/^the shell starts (?<sequence>a colour change|a window title|a device control string), cancels it with (?<cancel>CAN|SUB) and then prints "build done"$/,
+       %{args: [sequence, cancel]} = context do
+    start =
+      case sequence do
+        "a colour change" -> "\\033[31"
+        "a window title" -> "\\033]0;a title"
+        "a device control string" -> "\\033P1$ta payload"
+      end
+
+    cancel = if cancel == "CAN", do: "\\030", else: "\\032"
+
+    context
+    |> attached(["default"])
+    |> printf("default", "\\n#{start}#{cancel}build d''one", "build done")
+  end
+
+  step "the replay shows {string}", %{args: [text]} = context do
+    assert shown(context.snapshot["history"]) =~ line(text)
+    context
+  end
+
+  step ~r/^the shell prints (?<string>a hyperlink cut short|a window title|a device control string) with no terminator, then coloured "build done", and exits$/,
+       %{args: [string]} = context do
+    start =
+      case string do
+        "a hyperlink cut short" -> "\\033]8;;https://example.com/bui"
+        "a window title" -> "\\033]0;a title"
+        "a device control string" -> "\\033P1$ta payload"
+      end
+
+    context = attached(context, ["default"])
+    printed = "printf '\\n#{start}\\033[32mbuild d''one\\033[0m\\n'"
+    context = Terminal.write(context, "default", "#{printed}; exit 0\n")
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"))
+    context
+  end
+
+  step "the replay shows {string} in its colour, as the live terminal did",
+       %{args: [text]} = context do
+    drawn = without_strings(context.snapshot["history"])
+    assert drawn =~ "\e[32m#{text}\e[0m\r\n"
+    context
+  end
+
+  # The feature spells the C1 character as an escape.
+  step "the shell prints a file holding the double-encoded text {string} and then {string}",
+       %{args: [text, "build done" = done]} = context do
+    text = String.replace(text, "\\u009d", "\u009d")
+    assert text == "â€\u009d"
+    context = attached(context, ["default"])
+    File.write!(Path.join(context.terminal["cwd"], "garbled.txt"), "\n" <> text <> "\n")
+    context = Terminal.write(context, "default", "cat garbled.txt; echo build d''one\n")
+    {live, _, context} = Terminal.await_output_idle(context, "default", line(done))
+    assert live =~ line(text)
+    Map.merge(context, %{garbled: text})
+  end
+
+  step "the replay shows that text and {string}, as the live terminal did",
+       %{args: [done]} = context do
+    history = shown(context.snapshot["history"])
+    assert history =~ line(context.garbled)
+    assert history =~ line(done)
+    context
+  end
+
+  # One that draws and one that asks (DECRQSS).
+  step "terminal output contains a DCS sequence whose payload includes a BEL byte before ST",
+       context do
+    context
+    |> attached(["default"])
+    |> printf(
+      "default",
+      "d-start\\033P1$tdrawn\\apayload\\033\\\\\\033P$qasked\\apayload\\033\\\\d-end",
+      "d-end"
+    )
+  end
+
+  step "the entire DCS sequence is stripped or handled intact without leaking its trailing bytes",
+       context do
+    assert shown(context.snapshot["history"]) =~ line("d-startd-end")
+    context
+  end
+
+  step "terminal output included an ESC Z \\(DECID) identity query", context do
+    context |> attached(["default"]) |> printf("default", "z-start\\033Zz-end", "z-end")
+  end
+
+  step "the ESC Z query is omitted so the terminal sends no stray identity reply", context do
+    assert context.snapshot["history"] =~ "z-startz-end"
+    refute context.snapshot["history"] =~ "\eZ"
+    context
+  end
+
+  step "terminal output contains a CSI device query with an embedded C0 control byte such as backspace or newline",
+       context do
+    context
+    |> attached(["default"])
+    |> printf("default", "x-one\\033[\\0106nx-two\\033[0\\ncx-three", "x-three")
+  end
+
+  step "the CSI query is stripped without triggering a reply while the embedded C0 control effect is preserved",
+       context do
+    assert context.snapshot["history"] =~ "x-one\bx-two\r\nx-three\r\n"
+    context
+  end
+
+  step "terminal output contains an OSC sequence carrying UTF-8 U+009C before its real terminator",
+       context do
+    context
+    |> attached(["default"])
+    |> printf(
+      "default",
+      "o-start\\033]0;left\\302\\234right\\ao-mid\\033]0;left\\302\\234right\\033\\\\o-end",
+      "o-end"
+    )
+  end
+
+  step "the OSC sequence stays intact until its actual BEL or ESC backslash terminator",
+       context do
+    title = "\e]0;left\u009cright"
+    assert context.snapshot["history"] =~ "o-start#{title}\ao-mid#{title}\e\\o-end"
+    context
+  end
+
+  step "a terminal's recorded history contains a tertiary device-attribute query", context do
+    context
+    |> attached(["default"])
+    |> printf("default", "t-start\\033[=c\\033[=0ct-end", "t-end")
+  end
+
+  step "a client attaches to that terminal", context do
+    {snapshot, context} = Terminal.attach!(context, "later", attach_input(context))
+    Map.put(context, :snapshot, snapshot)
+  end
+
+  step "the replayed history omits the tertiary device-attribute query", context do
+    assert context.snapshot["history"] =~ "t-startt-end"
+    context
+  end
+
+  # A client's terminal answers what it is sent, so it is sent nothing that asks.
+  step "the client does not emit an unsolicited device-attribute reply into the shell", context do
+    refute context.snapshot["history"] =~ ~r/\e\[[0-9;>=?]*c/
+    {output, context} = Terminal.run(context, "later", "true")
+    refute output =~ "!|"
+    context
+  end
+
+  # The client's connection is gone, and it attaches from a new one.
+  defp reconnect(context) do
+    Mint.HTTP.close(World.client(context, "default").conn)
+    input = Map.put(attach_input(context), "resume", true)
+
+    {snapshot, context} =
+      context
+      |> Map.update!(:clients, &Map.delete(&1, "default"))
+      |> Map.update(:terminal_subs, %{}, &Map.delete(&1, "default"))
+      |> Terminal.attach!("default", input)
+
+    Map.put(context, :snapshot, snapshot)
+  end
+
+  # What a terminal prints of `output`: without its strings (OSC, DCS, SOS, PM, APC), and
+  # without the other sequences. A string runs to its terminator, a CAN or SUB, or the ESC
+  # of the next sequence.
+  defp shown(output),
+    do: String.replace(without_strings(output), ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[ -\/]*[0-~]/, "")
+
+  defp without_strings(output) do
+    String.replace(
+      output,
+      ~r/\e(\][^\a\e\x18\x1A]*(\a|\z)?|[PX^_][^\e\x18\x1A]*)(\e\\|\x18|\x1A)?/,
+      ""
+    )
   end
 
   step "the shell prints bytes that are not valid UTF-8", context do
@@ -747,6 +1091,48 @@ defmodule HalC2.Steps.Terminal.Reconnect do
 
     context
   end
+
+  # --- a pane's size after a reconnect -------------------------------------------------
+
+  step "a client attached to a running terminal and then made its pane larger", context do
+    {_snapshot, context} = Terminal.open!(context, %{}, "ctl")
+    opened = %{"cols" => 80, "rows" => 24}
+    pane = %{"cols" => 140, "rows" => 45}
+    {_, context} = Terminal.attach!(context, "viewer", Map.merge(attach_input(context), opened))
+    {nil, context} = resize(context, "viewer", pane)
+    Map.merge(context, %{opened_size: opened, pane_size: pane})
+  end
+
+  # The client attaches as it did at first, and says the size its pane has by now.
+  step "the client's connection drops and comes back", context do
+    Mint.HTTP.close(World.client(context, "viewer").conn)
+    input = context |> attach_input() |> Map.merge(context.opened_size) |> Map.put("resume", true)
+
+    {_, context} =
+      context
+      |> Map.update!(:clients, &Map.delete(&1, "viewer"))
+      |> Map.update!(:terminal_subs, &Map.delete(&1, "viewer"))
+      |> Terminal.attach!("viewer", input)
+
+    {nil, context} = resize(context, "viewer", context.pane_size)
+    context
+  end
+
+  step "the terminal is sized to the pane as it is now", context do
+    {output, context} = Terminal.run(context, "viewer", "stty size")
+    %{"cols" => cols, "rows" => rows} = context.pane_size
+    assert output =~ line("#{rows} #{cols}")
+    Map.put(context, :stty, output)
+  end
+
+  step "not to the size it had when it was first opened", context do
+    %{"cols" => cols, "rows" => rows} = context.opened_size
+    refute context.stty =~ line("#{rows} #{cols}")
+    context
+  end
+
+  defp resize(context, name, size),
+    do: World.call!(context, "terminal.resize", Map.merge(session(context), size), name)
 
   # --- resuming an attach after a reconnect -------------------------------------------
 

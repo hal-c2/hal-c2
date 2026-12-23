@@ -1,5 +1,6 @@
-//! Compiles the checkout's QML (the bricks and `qml/`, as `Roots::checkout`
-//! lays them out) into the pack the app runs, `$OUT_DIR/qml.pack`
+//! Compiles the checkout's QML (the bricks, `qml/` and the layouts of
+//! `examples/`, as `Roots::checkout` lays them out) into the pack the app
+//! runs, `$OUT_DIR/qml.pack`
 //! (`hal_c2_shell::pack`), and its bindings and handlers to Rust in
 //! `$OUT_DIR/qml.rs`, against the native types `ljostypes.json` describes
 //! (tests/shell_tree.rs keeps it current). The pack carries its sources: a
@@ -20,7 +21,11 @@ fn main() {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
-    let dirs = [Path::new("../../../packages/qml"), Path::new("../qml")];
+    let dirs = [
+        Path::new("../../../packages/qml"),
+        Path::new("../qml"),
+        Path::new("../examples"),
+    ];
     let files = ljos::build::Options::new()
         .with_sources()
         .compile_dirs_with_types_to_rust(&dirs, "ljostypes.json".as_ref(), &out.join("qml.pack"))
@@ -48,6 +53,10 @@ const ASSETS: [&str; 15] = [
     "gltf", "bin", "ktx2",
 ];
 
+/// The Lottie animations among them, by key: most JSON beside the QML is
+/// nothing the app loads (a layout's theme.json, themes.json).
+const ANIMATIONS: [&str; 1] = ["dashboard/cat-playing.json"];
+
 /// Writes `out`, a list of each asset under `dirs` as (key, bytes), the key
 /// its path under its directory as the pack's keys are.
 fn write_assets(dirs: &[&Path], out: &Path) {
@@ -55,6 +64,11 @@ fn write_assets(dirs: &[&Path], out: &Path) {
     for dir in dirs {
         // Its files are watched already: compile_dirs reports the directories.
         walk(dir, dir, &mut found);
+    }
+    for key in ANIMATIONS {
+        let path = dirs.iter().map(|dir| dir.join(key)).find(|p| p.exists());
+        let path = path.unwrap_or_else(|| panic!("no {key}"));
+        found.push((key.to_owned(), path));
     }
     found.sort();
     let mut text = String::from("&[\n");

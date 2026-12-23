@@ -77,7 +77,8 @@ ljos_audit.workspace = true
 # streams::Pump: a side stream's inbox and clock, and the Observer's counts.
 ljos_runtime.workspace = true
 # `--render`'s host for the shell's `Window`: a window of its own, where its
-# popups find their overlay (src/main.rs render_to); the windows there are.
+# popups find their overlay (src/main.rs settle_and_output); the windows there
+# are.
 ljos_controls.workspace = true
 # The pictures beside the QML, built in, where an Image finds them
 # (src/assets.rs); the roots an app puts in a window (tests).

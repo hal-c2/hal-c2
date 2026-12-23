@@ -1050,7 +1050,8 @@ export const OrchestrationV2PlanArtifact = Schema.Union([
 export type OrchestrationV2PlanArtifact = typeof OrchestrationV2PlanArtifact.Type;
 
 export const OrchestrationV2CheckpointFileSummary = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  // Exact, as git reports it: file names may start or end with whitespace.
+  path: Schema.NonEmptyString,
   kind: TrimmedNonEmptyString,
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
@@ -1733,6 +1734,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   // While the latest root run is still running it holds only the calls that run is
   // blocked on when all it does is wait on another thread (thread wait, delegate_task
   // in wait mode); otherwise empty while a run is active or no pending work remains.
+  // Also each pull request the thread watches while its checks run (taskType
+  // "pull_request_watch"), which runningBackgroundTasks leaves out.
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -1788,6 +1791,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   movedTo: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /** The plugin that started the thread, as `OrchestrationV2AppThread.plugin`. */
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
+  /** When the user's Stop ended the thread's pull request watches, until its next run. */
+  watchesStoppedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;

@@ -6,8 +6,8 @@ import HalC2.Shell
 import "js/settingsRows.js" as Rows
 
 // Settings → Appearance, natively: the appearance mode and theme this device
-// draws with (Themes), its own themes, and the interface, font and motion
-// rows. Picking a theme is HAL-C2's own; making one is the Theme editor
+// draws with (Themes), its own themes, the window's layout (LayoutPicker) where
+// there is one to choose, and the interface, font and motion rows. Picking a theme is HAL-C2's own; making one is the Theme editor
 // plugin's, so creating, editing, duplicating, importing, exporting and
 // removing show only while it runs on an environment — and lead to turning
 // it on while it is installed but off.
@@ -36,29 +36,22 @@ SettingsPage {
     readonly property bool themeEditorFailed: !themeEditorReady && themeEditorPlugin !== null && themeEditorPlugin.status === "running" && (themeEditorPlugin.filesError ?? "").length > 0
     // The collection variants picked to remove together.
     property var selected: []
-    // Whether any theme row has Edit and Remove: every row then keeps their
-    // room, so the icons of all rows share columns.
-    readonly property bool anyCustom: Themes.available.some(theme => theme.source === "custom")
     readonly property var modes: [
         { mode: "system", label: qsTr("System") },
         { mode: "light", label: qsTr("Light") },
         { mode: "dark", label: qsTr("Dark") }
     ]
 
-    // Options for one appearance's half: the whole theme's choice, then every
-    // theme that has that appearance.
-    function halfOptions(appearance) {
-        const options = [{ id: "", label: qsTr("Same as theme") }];
-        for (const theme of Themes.available) {
-            if (theme.appearances.indexOf(appearance) >= 0) options.push({ id: theme.id, label: theme.label });
-        }
-        return options;
-    }
-
-    function halfIndex(options, appearance) {
-        const id = Themes.halves[appearance] ?? "";
-        return Math.max(0, options.findIndex(option => option.id === id));
-    }
+    // The themes to choose from, the standard look first: it can be copied to
+    // start a theme of one's own, but not edited, exported or removed.
+    readonly property var offered: [{
+            id: "hal-c2",
+            label: qsTr("HAL-C2"),
+            source: "standard",
+            collection: "",
+            appearances: ["light", "dark"],
+            pictures: Themes.standardPictures
+        }].concat(Themes.available)
 
     component Heading: Item {
         property alias text: label.text
@@ -75,10 +68,14 @@ SettingsPage {
             width: parent.width
             spacing: Theme.space.sm
 
-            RowLayout {
+            // The actions go under the title when both do not fit on a line,
+            // and wrap when they do not fit on one themselves.
+            GridLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.md
-                spacing: Theme.space.sm
+                columns: label.implicitWidth + columnSpacing + actions.wanted <= headingCol.width ? 2 : 1
+                columnSpacing: Theme.space.sm
+                rowSpacing: Theme.space.sm
 
                 Label {
                     id: label
@@ -89,9 +86,21 @@ SettingsPage {
                     font.weight: Font.DemiBold
                 }
 
-                RowLayout {
+                Flow {
                     id: actions
 
+                    // As wide as its shown actions are on one line.
+                    readonly property real wanted: {
+                        let sum = 0;
+                        for (const action of children) {
+                            if (action.visible) {
+                                sum += action.implicitWidth + (sum > 0 ? spacing : 0);
+                            }
+                        }
+                        return sum;
+                    }
+
+                    Layout.preferredWidth: Math.min(wanted, headingCol.width)
                     spacing: Theme.space.sm
                 }
             }
@@ -104,71 +113,252 @@ SettingsPage {
         }
     }
 
-    // The one in use, in a list or a segmented row: a raised fill and the
+    // The one in use, among pictures or in a segmented row: a raised fill and the
     // accent's ink, never an outline (that is keyboard focus's).
     readonly property color selectedFill: Theme.palette.color("surfaceRaised", "#1f1f24")
     readonly property color selectedInk: Theme.palette.color("accentText", "#60a5fa")
 
-    // A theme to draw with: a check on the one in use (`checked`), its colors and its name.
-    component ThemeChoice: AbstractButton {
-        id: choice
-
-        // The theme's canvas, accent and text.
-        property var swatch: []
+    // The background of what chooses a theme or one of its appearances.
+    component ChoiceBackground: Rectangle {
+        required property AbstractButton choice
         readonly property color accentSurface: Theme.palette.color("accentSurface", "#27272a")
 
-        Layout.fillWidth: true
-        implicitHeight: 32
-        leftPadding: Theme.space.sm
-        rightPadding: Theme.space.sm
-        hoverEnabled: true
-        font.pixelSize: Theme.type.body.size
-        font.weight: Font.Medium
+        radius: Theme.radiusMd
+        color: choice.hovered || choice.down ? accentSurface : choice.checked ? page.selectedFill : Qt.alpha(accentSurface, 0)
+        border.width: choice.visualFocus ? 2 : 0
+        border.color: Theme.palette.color("focus", "#3b82f6")
+    }
 
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: choice.hovered || choice.down ? choice.accentSurface : choice.checked ? page.selectedFill : Qt.alpha(choice.accentSurface, 0)
-            border.width: choice.visualFocus ? 2 : 0
-            border.color: Theme.palette.color("focus", "#3b82f6")
+    // One appearance of a theme, as a picture of the app in it: checked while
+    // it is what the app draws in that appearance.
+    component PictureChoice: AbstractButton {
+        id: pictureChoice
+
+        required property var theme
+        required property string appearance
+        readonly property bool offered: theme.appearances.indexOf(appearance) >= 0
+
+        implicitHeight: topPadding + picture.height + Theme.space.xs + captionRow.implicitHeight + bottomPadding
+        objectName: appearance + ":" + theme.id
+        // An appearance the theme lacks keeps its room.
+        opacity: offered ? 1 : 0
+        enabled: offered
+        padding: Theme.space.xs
+        hoverEnabled: true
+        checked: offered && Themes.chosen[appearance] === theme.id
+        text: appearance === "dark" ? qsTr("Dark") : qsTr("Light")
+        Accessible.ignored: !offered
+        Accessible.name: appearance === "dark" ? qsTr("Use %1 when dark").arg(theme.label) : qsTr("Use %1 when light").arg(theme.label)
+        onClicked: Themes.chooseHalf(appearance, theme.id)
+
+        background: ChoiceBackground {
+            choice: pictureChoice
         }
 
-        contentItem: RowLayout {
-            spacing: Theme.space.sm
+        contentItem: Item {
+            ThemePicture {
+                id: picture
 
-            // Its room is kept on every row, so the names line up.
-            ShellIcon {
-                objectName: "chosen"
-                opacity: choice.checked ? 1 : 0
-                name: "check"
-                size: 14
-                color: page.selectedInk
+                objectName: "picture"
+                width: pictureChoice.availableWidth
+                height: implicitHeight
+                colors: pictureChoice.theme.pictures[pictureChoice.appearance] ?? ({})
             }
 
-            Row {
-                spacing: Theme.space.xxs
+            RowLayout {
+                id: captionRow
 
-                Repeater {
-                    model: choice.swatch
+                x: Theme.space.xxs
+                anchors.bottom: parent.bottom
+                spacing: Theme.space.xs
 
-                    delegate: Rectangle {
-                        required property string modelData
+                ShellIcon {
+                    name: pictureChoice.checked ? "check" : pictureChoice.appearance === "dark" ? "moon" : "sun"
+                    size: Theme.icon.sm
+                    color: caption.color
+                }
 
-                        objectName: "swatch"
-                        width: 14
-                        height: 14
-                        radius: Theme.radiusPill
-                        color: modelData
-                        border.color: Theme.palette.color("border", "#27272a")
+                Label {
+                    id: caption
+
+                    text: pictureChoice.text
+                    color: pictureChoice.checked ? page.selectedInk : page.muted
+                    font.pixelSize: Theme.type.meta.size
+                    font.weight: pictureChoice.checked ? Font.DemiBold : Font.Normal
+                }
+            }
+        }
+    }
+
+    // A theme: its name, which chooses it for every appearance it has, what
+    // can be done with it, and a picture to choose for each appearance.
+    component ThemeTile: Item {
+        id: tile
+
+        required property var modelData
+        readonly property bool standard: modelData.source === "standard"
+        readonly property bool custom: modelData.source === "custom"
+        readonly property bool inUse: Themes.resolvedId === modelData.id
+        // What the name alone does not say.
+        readonly property string note: {
+            const notes = [];
+            if (inUse)
+                notes.push(qsTr("In use"));
+            if (modelData.source === "environment")
+                notes.push(qsTr("From this environment"));
+            if (modelData.appearances.length === 1)
+                notes.push(modelData.appearances[0] === "dark" ? qsTr("Dark only") : qsTr("Light only"));
+            if ((modelData.collection ?? "").length > 0)
+                notes.push(modelData.collection);
+            return notes.join(" · ");
+        }
+
+        width: tiles.tileWidth
+        height: tileCol.implicitHeight
+
+        ColumnLayout {
+            id: tileCol
+
+            width: parent.width
+            spacing: Theme.space.xxs
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 0
+
+                // A collection's variants are picked to remove several at once.
+                ShellCheckBox {
+                    objectName: "select:" + tile.modelData.id
+                    Layout.leftMargin: Theme.space.xs
+                    visible: page.themeEditorReady && tile.custom && (tile.modelData.collection ?? "").length > 0
+                    checked: page.selected.indexOf(tile.modelData.id) >= 0
+                    Accessible.name: qsTr("Select %1").arg(tile.modelData.label)
+                    onToggled: page.selected = checked ? page.selected.concat([tile.modelData.id]) : page.selected.filter(id => id !== tile.modelData.id)
+                }
+
+                AbstractButton {
+                    id: nameChoice
+
+                    objectName: (tile.standard ? "theme:" : "use:") + tile.modelData.id
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(24, topPadding + contentItem.implicitHeight + bottomPadding)
+                    leftPadding: Theme.space.xs + Theme.space.xxs
+                    rightPadding: Theme.space.xs
+                    topPadding: Theme.space.xs
+                    bottomPadding: Theme.space.xs
+                    hoverEnabled: true
+                    checked: tile.inUse
+                    text: tile.modelData.label
+                    Accessible.name: qsTr("Use %1").arg(text)
+                    Accessible.description: tile.note
+                    ToolTip.visible: hovered
+                    ToolTip.text: tile.modelData.appearances.length > 1 ? qsTr("Use for light and dark") : tile.modelData.appearances[0] === "dark" ? qsTr("Use when dark") : qsTr("Use when light")
+                    onClicked: Themes.choose(tile.standard ? "" : tile.modelData.id)
+
+                    background: ChoiceBackground {
+                        choice: nameChoice
+                        // The pictures carry the choice's fill; the name, its ink.
+                        color: nameChoice.hovered || nameChoice.down ? accentSurface : Qt.alpha(accentSurface, 0)
                     }
+
+                    contentItem: Item {
+                        implicitWidth: name.implicitWidth
+                        implicitHeight: name.implicitHeight
+
+                        Label {
+                            id: name
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, parent.width)
+                            text: nameChoice.text
+                            color: page.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            id: note
+
+                            objectName: "note"
+                            x: name.width + Theme.space.sm
+                            width: Math.max(0, parent.width - x)
+                            anchors.baseline: name.baseline
+                            visible: text.length > 0
+                            text: tile.note
+                            color: tile.inUse ? page.selectedInk : page.muted
+                            font.pixelSize: Theme.type.meta.size
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                ShellButton {
+                    objectName: "duplicate:" + tile.modelData.id
+                    visible: page.themeEditorReady
+                    subtle: true
+                    iconName: "copy"
+                    Accessible.name: qsTr("Duplicate %1").arg(tile.modelData.label)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Duplicate")
+                    onClicked: {
+                        if (tile.standard)
+                            Themes.duplicateStandard();
+                        else
+                            Themes.duplicate(tile.modelData.id);
+                    }
+                }
+
+                // Only a theme of one's own is edited or removed.
+                ShellButton {
+                    objectName: "edit:" + tile.modelData.id
+                    visible: page.themeEditorReady && tile.custom
+                    subtle: true
+                    iconName: "pencil-ruler"
+                    Accessible.name: qsTr("Edit %1").arg(tile.modelData.label)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Edit")
+                    onClicked: Themes.edit(Themes.draft(tile.modelData.id))
+                }
+
+                ShellButton {
+                    objectName: "export:" + tile.modelData.id
+                    visible: page.themeEditorReady && !tile.standard
+                    subtle: true
+                    iconName: "download"
+                    Accessible.name: qsTr("Export %1").arg(tile.modelData.label)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Export")
+                    onClicked: Themes.exportId = tile.modelData.id
+                }
+
+                ShellButton {
+                    objectName: "remove:" + tile.modelData.id
+                    visible: page.themeEditorReady && tile.custom
+                    subtle: true
+                    iconName: "x"
+                    Accessible.name: qsTr("Remove %1").arg(tile.modelData.label)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Remove")
+                    onClicked: Themes.requestRemove(tile.modelData.id)
                 }
             }
 
-            Label {
+            Row {
                 Layout.fillWidth: true
-                text: choice.text
-                font: choice.font
-                color: choice.checked ? page.selectedInk : page.foreground
-                elide: Text.ElideRight
+                spacing: Theme.space.xs
+
+                Repeater {
+                    model: ["light", "dark"]
+
+                    delegate: PictureChoice {
+                        required property string modelData
+
+                        width: Math.floor((tile.width - Theme.space.xs) / 2)
+                        theme: tile.modelData
+                        appearance: modelData
+                    }
+                }
             }
         }
     }
@@ -263,6 +453,7 @@ SettingsPage {
                 width: (modesRow.width - Math.max(0, page.modes.length - 1) * modesRow.spacing) / Math.max(1, page.modes.length)
                 readonly property bool chosen: Themes.mode === modelData.mode
 
+                iconName: chosen ? "check" : ""
                 text: modelData.label
                 hoverFill: chosen ? page.selectedFill : Qt.alpha(accentSurface, accentSurface.a * 0.5)
                 checked: chosen
@@ -312,144 +503,20 @@ SettingsPage {
         }
     }
 
-    // The standard look: no theme chosen, and the way back from one. It can
-    // be copied to start a theme of one's own, but not edited or removed.
-    RowLayout {
+    // Two themes abreast where each still has room for its name and buttons.
+    Flow {
+        id: tiles
+
+        readonly property int abreast: page.contentWidth >= 600 * Theme.fontScale ? 2 : 1
+        readonly property real tileWidth: Math.floor((width - (abreast - 1) * spacing) / abreast)
+
         Layout.fillWidth: true
-        spacing: Theme.space.sm
+        spacing: Theme.space.lg
 
-        ThemeChoice {
-            objectName: "theme:hal-c2"
-            text: qsTr("HAL-C2")
-            swatch: Themes.standardSwatch
-            checked: Themes.resolvedId === "hal-c2"
-            Accessible.name: qsTr("Use %1").arg(text)
-            onClicked: Themes.choose("")
-        }
-
-        ShellButton {
-            id: standardCopy
-
-            objectName: "duplicate:hal-c2"
-            visible: page.themeEditorReady
-            subtle: true
-            iconName: "copy"
-            Accessible.name: qsTr("Duplicate %1").arg(qsTr("HAL-C2"))
-            ToolTip.visible: hovered
-            ToolTip.text: qsTr("Duplicate")
-            onClicked: Themes.duplicateStandard()
-        }
-
-        // The room of the buttons it lacks (Export, and Edit and Remove when
-        // a row has them), so its Duplicate is in the other rows' column.
         Repeater {
-            model: page.themeEditorReady ? (page.anyCustom ? 3 : 1) : 0
+            model: page.offered
 
-            delegate: Item {
-                objectName: "slot"
-                implicitWidth: standardCopy.implicitWidth
-                implicitHeight: standardCopy.implicitHeight
-            }
-        }
-    }
-
-    Repeater {
-        model: Themes.available
-
-        delegate: RowLayout {
-            id: themeRow
-
-            required property var modelData
-            readonly property bool custom: modelData.source === "custom"
-            readonly property bool active: Themes.resolvedId === modelData.id
-
-            objectName: "theme:" + modelData.id
-            Layout.fillWidth: true
-            spacing: Theme.space.sm
-
-            // A collection's variants are picked to remove several at once.
-            ShellCheckBox {
-                objectName: "select:" + themeRow.modelData.id
-                visible: page.themeEditorReady && themeRow.custom && themeRow.modelData.collection.length > 0
-                checked: page.selected.indexOf(themeRow.modelData.id) >= 0
-                Accessible.name: qsTr("Select %1").arg(themeRow.modelData.label)
-                onToggled: page.selected = checked ? page.selected.concat([themeRow.modelData.id]) : page.selected.filter(id => id !== themeRow.modelData.id)
-            }
-
-            ThemeChoice {
-                objectName: "use:" + themeRow.modelData.id
-                text: themeRow.modelData.label
-                swatch: themeRow.modelData.swatch ?? []
-                checked: themeRow.active
-                Accessible.name: qsTr("Use %1").arg(themeRow.modelData.label)
-                onClicked: Themes.choose(themeRow.modelData.id)
-            }
-
-            Label {
-                text: themeRow.modelData.source === "environment" ? qsTr("From this environment") : themeRow.modelData.appearances.length === 1 ? (themeRow.modelData.appearances[0] === "dark" ? qsTr("Dark only") : qsTr("Light only")) : ""
-                visible: text.length > 0
-                color: page.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            Label {
-                text: themeRow.modelData.collection ?? ""
-                visible: text.length > 0
-                color: page.muted
-                font.pixelSize: Theme.type.meta.size
-            }
-
-            ShellButton {
-                objectName: "duplicate:" + themeRow.modelData.id
-                visible: page.themeEditorReady
-                subtle: true
-                iconName: "copy"
-                Accessible.name: qsTr("Duplicate %1").arg(themeRow.modelData.label)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Duplicate")
-                onClicked: Themes.duplicate(themeRow.modelData.id)
-            }
-
-            // Only a theme of one's own is edited or removed; the others
-            // keep the room while one shows, so the columns hold.
-            ShellButton {
-                objectName: "edit:" + themeRow.modelData.id
-                visible: page.themeEditorReady && (themeRow.custom || page.anyCustom)
-                opacity: themeRow.custom ? 1 : 0
-                enabled: themeRow.custom
-                Accessible.ignored: !themeRow.custom
-                subtle: true
-                iconName: "pencil-ruler"
-                Accessible.name: qsTr("Edit %1").arg(themeRow.modelData.label)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Edit")
-                onClicked: Themes.edit(Themes.draft(themeRow.modelData.id))
-            }
-
-            ShellButton {
-                objectName: "export:" + themeRow.modelData.id
-                visible: page.themeEditorReady
-                subtle: true
-                iconName: "download"
-                Accessible.name: qsTr("Export %1").arg(themeRow.modelData.label)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Export")
-                onClicked: Themes.exportId = themeRow.modelData.id
-            }
-
-            ShellButton {
-                objectName: "remove:" + themeRow.modelData.id
-                visible: page.themeEditorReady && (themeRow.custom || page.anyCustom)
-                opacity: themeRow.custom ? 1 : 0
-                enabled: themeRow.custom
-                Accessible.ignored: !themeRow.custom
-                subtle: true
-                iconName: "x"
-                Accessible.name: qsTr("Remove %1").arg(themeRow.modelData.label)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Remove")
-                onClicked: Themes.requestRemove(themeRow.modelData.id)
-            }
+            delegate: ThemeTile {}
         }
     }
 
@@ -465,49 +532,15 @@ SettingsPage {
     }
 
     Heading {
-        text: qsTr("Light and dark")
+        objectName: "layouts"
+        visible: layoutPicker.visible
+        text: qsTr("Layout")
     }
 
-    Repeater {
-        model: [
-            { appearance: "light", label: qsTr("Light theme") },
-            { appearance: "dark", label: qsTr("Dark theme") }
-        ]
+    LayoutPicker {
+        id: layoutPicker
 
-        delegate: RowLayout {
-            id: halfRow
-
-            required property var modelData
-            readonly property var options: {
-                Themes.available;
-                return page.halfOptions(modelData.appearance);
-            }
-
-            Layout.fillWidth: true
-            spacing: Theme.space.md
-
-            Label {
-                Layout.fillWidth: true
-                text: halfRow.modelData.label
-                wrapMode: Text.Wrap
-                color: page.foreground
-                font.pixelSize: Theme.type.body.size
-            }
-
-            ShellComboBox {
-                objectName: "half:" + halfRow.modelData.appearance
-                outline: true
-                implicitWidth: 220
-                model: halfRow.options
-                textRole: "label"
-                currentIndex: {
-                    Themes.halves;
-                    return page.halfIndex(halfRow.options, halfRow.modelData.appearance);
-                }
-                Accessible.name: halfRow.modelData.label
-                onActivated: index => Themes.chooseHalf(halfRow.modelData.appearance, halfRow.options[index].id)
-            }
-        }
+        Layout.fillWidth: true
+        visible: model !== null
     }
-
 }

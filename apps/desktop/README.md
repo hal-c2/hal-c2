@@ -35,6 +35,7 @@ mise run desktop                                   # the window; --mc-origin URL
 mise run desktop:check                             # compile the QML; fails when a file does not
 mise run desktop:render                            # .hal-c2/desktop.png without a window
 mise run desktop:audit                             # Ljós's design audit at each place in audit/places
+mise run desktop:audit --shell apps/desktop/examples/glass --load   # at one place, here an example layout
 mise run desktop:render -- --action settings.open --action 'theme.mode {"mode":"dark"}'
 ```
 
@@ -49,12 +50,18 @@ only name the Node the MC runs its JavaScript sidecars on). `--mc-origin URL --m
 `HAL_C2_MC_ORIGIN`/`HAL_C2_MC_TOKEN`) or `--pair LINK` connect without a host. `hal-c2-ljos FOLDER` opens the folder, in the window already running on this home when there is
 one. `--home-dir DIR` keeps the client cache under `DIR` instead of the XDG directories. A render waits for the MC's first snapshot, or shows
 what the cache kept; `--action` dispatches shell actions first to show a given place (`usage.open` by default).
+`--load` renders the shell busy, under an MC of its own with a day's threads, in a scratch home unless given one:
+`mise run desktop:render -- --load --action 'thread.open={"key":"env-audit:t0"}'`. `--load=new` is a
+computer with no project yet, where the first-run wizard shows. `--config-dir DIR` renders the
+layout in `DIR` (`--config-dir examples/minimal`), and fails when it does not load.
 
 `qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
 there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and
-`HalC2/Bricks/DefaultShell.qml` elsewhere. A `shell.ljos` (Ljós's API) is given to the loader before a
-`shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones. Keep only one of the two:
-Ljós does not yet run the `shell.ljos` while a `shell.qml` is beside it (hal-c2/ljos-ui#1651). The app
+`HalC2/Bricks/DefaultShell.qml` elsewhere. The folders of `examples/` are built into the app too, as layouts
+to choose in Settings › Appearance: the choice is the device preference `shellLayout`, a name, and the user's
+file is never written (`shell/src/controllers/shell_layouts.rs`). A `shell.ljos` (Ljós's API) is given to the
+loader before a `shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones. Keep only
+one of the two: Ljós does not yet run the `shell.ljos` while a `shell.qml` is beside it (hal-c2/ljos-ui#1651). The app
 lays the config dir's files over its pack (`App::user_qml`, `qml/` beside `shell.qml` on the import path) and
 applies each save as it runs, with the window's state kept: a save that does not load leaves the shell shown
 and says why, and removing `shell.qml` gives the window back to the built-in shell. A change to the checkout's

@@ -1,12 +1,12 @@
 // The planner's Gantt chart in the terminal (`sections/plannerGantt.ts`): a text chart, one row
-// a task, bars over a date axis, ◆ for a dated milestone and │/▼ for today. "Dragging" is
-// the keyboard's: the task panel moves the bar a week or sets its end (planning/planner.feature).
+// a task, bars over a date axis, ◆ for a dated milestone and │/▼ for today. A bar is dragged
+// with the mouse: by its last cell its end, else the whole task (planning/planner.feature).
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import { fillField, pageText, sectionState } from "../settingsWorld.ts";
 import { statusText } from "../gitWorld.ts";
-import { pressKey, settle } from "../world.ts";
+import { pressKey, settle, snapshot } from "../world.ts";
 import {
   add,
   addRun,
@@ -14,7 +14,6 @@ import {
   choose,
   itemNamed,
   openPlanner,
-  openTask,
   openView,
   planner,
   walkTo,
@@ -96,14 +95,41 @@ step(
   "the plan has {string} from {string} to {string}",
   (ctx: PlannerWorld, title: string, start: string, due: string) => add(ctx, title, { start, due }),
 );
+/** Where the task's bar is on screen: its row, and the columns of its first and last cell. */
+export async function barOnScreen(ctx: PlannerWorld, title: string) {
+  const screen = await snapshot(ctx);
+  const rows = screen.split("\n");
+  const y = rows.findIndex((row) => row.includes(`${title.padEnd(26)}`));
+  expect(y, `no chart line for "${title}" on screen:\n${screen}`).toBeGreaterThanOrEqual(0);
+  const cells = rows[y]!.indexOf(title.padEnd(26)) + 26;
+  const bar = /[█▒]+|◆/.exec(rows[y]!.slice(cells));
+  expect(bar, `no bar of "${title}" on screen:\n${screen}`).not.toBeNull();
+  const first = cells + bar!.index;
+  return { y, first, last: first + bar![0].length - 1 };
+}
+
+export async function drag(ctx: PlannerWorld, y: number, from: number, to: number) {
+  await ctx.app!.mockMouse.drag(from, y, to, y);
+  await settle(ctx);
+}
+
+/** Sets the open view to a cell a day, so that a drag counts days. */
+export async function zoomToDays(ctx: PlannerWorld) {
+  await choose(ctx, "Edit view…");
+  await choose(ctx, "Zoom");
+  await choose(ctx, "Days");
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+}
+
 step(
   "the user drags the bar of {string} one week later on the {string}",
   async (ctx: PlannerWorld, title: string, view: string) => {
     await openView(ctx, view);
-    await openTask(ctx, title);
-    await walkTo(ctx, (row) => row.id === "shift:later", "Move the bar a week later");
-    await pressKey(ctx, "Enter");
-    await settle(ctx);
+    await zoomToDays(ctx);
+    const bar = await barOnScreen(ctx, title);
+    await drag(ctx, bar.y, bar.first, bar.first + 7);
+    expect(callsTo(ctx, "updateItem")).toHaveLength(1);
   },
 );
 step(
@@ -117,10 +143,15 @@ step(
   "the user drags the end of the bar of {string} to {string}",
   async (ctx: PlannerWorld, title: string, date: string) => {
     await openView(ctx, "Timeline");
-    await openTask(ctx, title);
-    await walkTo(ctx, (row) => row.id === "due", "the Due row");
-    await pressKey(ctx, "Enter");
-    await fillField(ctx, date);
+    await zoomToDays(ctx);
+    const item = itemNamed(ctx, title);
+    const { start } = item;
+    const bar = await barOnScreen(ctx, title);
+    const days = (Date.parse(date) - Date.parse(item.due!)) / DAY;
+    await drag(ctx, bar.y, bar.last, bar.last + days);
+    // The end alone was dragged.
+    expect(itemNamed(ctx, title).start).toBe(start);
+    expect(callsTo(ctx, "updateItem").map((call) => call.input.fields)).toEqual([{ due: date }]);
   },
 );
 step("{string} ends on {string}", (ctx: PlannerWorld, title: string, date: string) => {

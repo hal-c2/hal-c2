@@ -567,6 +567,9 @@ defmodule HalC2.ThreadMove do
     if forwarded and Process.whereis(HalC2.Terminal.Registry),
       do: HalC2.Terminal.close(%{"threadId" => id, "deleteHistory" => true})
 
+    # Its devices stay on this machine, for other threads to use.
+    if forwarded, do: HalC2.Streams.Tasks.start(fn -> HalC2.Devices.release_thread(id) end)
+
     Streams.flush_shell(id)
     # A page that asked this thread to work cannot follow it there.
     if forwarded, do: HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(id) end)

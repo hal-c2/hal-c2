@@ -59,6 +59,53 @@ defmodule HalC2.CodexProviderEntryTest do
     assert slugs("codex-work") == ["gpt-builtin"]
   end
 
+  test "a periodic check's first failure over a ready Codex is held back, its next shown", %{
+    tmp_dir: dir
+  } do
+    fake = Path.expand("../support/fake_codex.py", __DIR__)
+    File.write!(Path.join(dir, "codex"), "#!/bin/sh\nexec python3 -u '#{fake}' \"$@\"\n")
+    {settings, version} = Settings.get()
+    home = Path.join(dir, "codex-home")
+    {:ok, _} = Settings.put(put_in(settings, ["providers", "codex", "homePath"], home), version)
+
+    on_exit(fn ->
+      System.delete_env("FAKE_CODEX_PROBE_ERROR")
+      Provider.record_check("codex", nil)
+    end)
+
+    # Never checked: nothing to keep, so the failure is shown at once.
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == []
+    assert Provider.check_state("codex") == :failed
+
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    assert Provider.periodic_check(["codex"]) == []
+    assert Provider.check_state("codex") == :ok
+
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == ["codex"]
+    assert Provider.check_state("codex") == :ok
+
+    assert Provider.periodic_check(["codex"]) == []
+    assert Provider.check_state("codex") == :failed
+
+    # A refresh by hand that finds it ready ends what a failure before it began: the next
+    # periodic check's is a first one again.
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    :ok = Provider.load("codex")
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == ["codex"]
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    :ok = Provider.load("codex")
+    System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
+    assert Provider.periodic_check(["codex"]) == ["codex"]
+    assert Provider.check_state("codex") == :ok
+
+    # A refresh by hand holds nothing back.
+    :ok = Provider.load("codex")
+    assert Provider.check_state("codex") == :failed
+  end
+
   test "a model Codex offers an upgrade from is listed as legacy" do
     Provider.record_models("codex", [
       %{"slug" => "gpt-new", "name" => "new", "isDefault" => true},

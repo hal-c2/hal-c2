@@ -7,7 +7,8 @@ defmodule HalC2.SettingsPropTest do
   `mix hal_c2.theme` does, edit it by hand just before a client saves the document it
   read (the save keeps every setting the client left alone, nested ones too), save
   over a provider value its manifest now refuses (held values are kept, a changed
-  one is refused), break it,
+  one is refused), save snooze options (none, more than eight, or ones no client reads, are
+  refused), break it,
   and restart the MC, which must keep the
   document but starts counting versions again. A crash of the server alone leaves its
   heir holding the watchers and the settings last published, and so does a restart of
@@ -43,6 +44,11 @@ defmodule HalC2.SettingsPropTest do
   # A few shared keys, and two members whose ids sort either side of this MC's, so a
   # tie in time goes either way.
   @shared ~w(defaultRuntimeMode worktreeSubmodules responseStreamingMode)
+  # Every shared key the model stamps: the ones above, which documents and members carry
+  # freely, and the snooze options, which only `put_snooze_options/1` writes.
+  @stamped @shared ++ ["snoozeOptions"]
+  @snooze_days ~w(today tomorrow monday sunday)
+  @snooze_times ["09:00", "18:00", "23:59"]
   @own "mc-m"
   # Members' clocks are far behind (1..3) or far ahead (from here) of this one's.
   @future 4_000_000_000_000
@@ -161,6 +167,7 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :merge, [@legacy_provider]}},
             {1, {:call, __MODULE__, :merge, [poisoned_preferences()]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
+            {5, {:call, __MODULE__, :put_snooze_options, [snooze_options()]}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
@@ -206,6 +213,58 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp shared_value, do: oneof(["x", "y", true])
+
+  # A client's snooze options: a few, or at and past the cap of eight, sometimes with one that
+  # is not an option at all; none, which is refused; or a reset, which drops the key.
+  defp snooze_options do
+    oneof([
+      :reset,
+      [],
+      let {n, bad} <-
+            {frequency([{1, range(1, 3)}, {4, range(8, 10)}]),
+             frequency([{3, []}, {1, [bad_snooze_option()]}])} do
+        let options <- vector(n, snooze_option()), do: options ++ bad
+      end
+    ])
+  end
+
+  defp snooze_option do
+    oneof([
+      let(minutes <- oneof([1, 60, 180, 43_200]), do: %{"kind" => "after", "minutes" => minutes}),
+      let {day, time} <- {oneof(@snooze_days), oneof(@snooze_times)} do
+        %{"kind" => "at", "day" => day, "time" => time}
+      end
+    ])
+  end
+
+  defp bad_snooze_option do
+    oneof([
+      %{"kind" => "after", "minutes" => 0},
+      %{"kind" => "after", "minutes" => 43_201},
+      %{"kind" => "after", "minutes" => "60"},
+      %{"kind" => "at", "day" => "someday", "time" => "09:00"},
+      %{"kind" => "at", "day" => "today", "time" => "24:00"},
+      %{"kind" => "soon"},
+      "In 1 hour"
+    ])
+  end
+
+  # What a client may keep: one to eight options, each a span or a time on a day.
+  defp snooze_options_kept?(:reset), do: true
+
+  defp snooze_options_kept?(options),
+    do: length(options) in 1..8 and Enum.all?(options, &snooze_option?/1)
+
+  defp snooze_option?(%{"kind" => "after", "minutes" => minutes}),
+    do: is_integer(minutes) and minutes in 1..43_200
+
+  defp snooze_option?(%{"kind" => "at", "day" => day, "time" => time}),
+    do: day in @snooze_days and time in @snooze_times
+
+  defp snooze_option?(_option), do: false
+
+  defp with_snooze_options(doc, :reset), do: Map.delete(doc, "snoozeOptions")
+  defp with_snooze_options(doc, options), do: Map.put(doc, "snoozeOptions", options)
 
   # One change a client's model picker sends, over two providers and two models.
   defp model_change do
@@ -328,7 +387,13 @@ defmodule HalC2.SettingsPropTest do
   def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
 
   def precondition(state, {:call, _, op, _})
-      when op in [:put_on_read, :put_provider_changed, :add_instance, :add_labelled],
+      when op in [
+             :put_on_read,
+             :put_snooze_options,
+             :put_provider_changed,
+             :add_instance,
+             :add_labelled
+           ],
       do: state.file != :garbage and not state.held
 
   # A shrunk sequence can leave a version that is no longer stale.
@@ -398,6 +463,12 @@ defmodule HalC2.SettingsPropTest do
 
   defp advance(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
+
+  defp advance(state, _result, {:call, _, :put_snooze_options, [options]}) do
+    if snooze_options_kept?(options),
+      do: accepted(state, with_snooze_options(state.doc, options)),
+      else: state
+  end
 
   defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
@@ -488,7 +559,7 @@ defmodule HalC2.SettingsPropTest do
       if state.file == :garbage,
         do:
           for(
-            {key, %{"value" => value}} <- Map.take(records, @shared),
+            {key, %{"value" => value}} <- Map.take(records, @stamped),
             into: %{},
             do: {key, value}
           ),
@@ -556,7 +627,7 @@ defmodule HalC2.SettingsPropTest do
       end)
 
     doc =
-      Enum.reduce(Map.take(records, @shared), state.doc, fn
+      Enum.reduce(Map.take(records, @stamped), state.doc, fn
         {key, %{"value" => value}}, doc -> Map.put(doc, key, value)
         {key, _reset}, doc -> Map.delete(doc, key)
       end)
@@ -654,7 +725,7 @@ defmodule HalC2.SettingsPropTest do
         held: false,
         version: state.version + 1,
         pending: if(state.watching, do: [doc | state.pending], else: state.pending),
-        records: stamp(state.records, doc, @shared)
+        records: stamp(state.records, doc, @stamped)
     }
   end
 
@@ -736,6 +807,13 @@ defmodule HalC2.SettingsPropTest do
     if refused?(change),
       do: match?({:error, _}, result),
       else: result == {:ok, state.version + 1}
+  end
+
+  # Options a client cannot read, or more than eight, are refused and nothing changes.
+  def postcondition(state, {:call, _, :put_snooze_options, [options]}, result) do
+    if snooze_options_kept?(options),
+      do: result == {:ok, state.version + 1},
+      else: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
   end
 
   def postcondition(_state, {:call, _, :put_provider_changed, _}, result),
@@ -847,6 +925,12 @@ defmodule HalC2.SettingsPropTest do
       {:error, %{"_tag" => "StaleSettings"}} -> put_retry(doc)
       {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
     end
+  end
+
+  # A client's Settings saving the snooze options into the document it read.
+  def put_snooze_options(options) do
+    {doc, _version} = Settings.get()
+    put_retry(with_snooze_options(doc, options))
   end
 
   # An add under the id the user confirmed: refused when the document has it, else

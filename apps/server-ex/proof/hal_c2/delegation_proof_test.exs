@@ -102,6 +102,8 @@ defmodule HalC2.DelegationProofTest do
         "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
+      "HalC2.Orchestration.Delegation.wake_due?/1" =>
+        "reads whether a task's result is still to wake the caller, for a Codex goal that pauses until it does; changes nothing",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>
         "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/1" =>

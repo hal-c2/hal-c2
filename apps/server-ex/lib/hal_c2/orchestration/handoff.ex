@@ -207,9 +207,10 @@ defmodule HalC2.Orchestration.Handoff do
           {history, nil}
       end
 
-    # A fork or carried session has a fallback of its own.
+    # A carried session has a fallback of its own. An OpenCode that cannot make the fork
+    # is handed the thread (`HalC2.Acp.ThreadRuntime`), as one that lost its session is.
     fallback =
-      if conversation in [:resume, :resend],
+      if conversation in [:resume, :resend] or match?(%{whole: _}, fork),
         do: %{
           thread: ids.thread,
           ordinal: ordinal,
@@ -799,14 +800,20 @@ defmodule HalC2.Orchestration.Handoff do
         fork_boundary(HalC2.Streams.state(transfer["sourceThreadId"]), point, driver)
       end
 
+    # OpenCode 2 names no turns, but copies a session whole.
+    whole? =
+      native? and kind == "opencode" and latest_run?(transfer["sourceThreadId"], point["runId"])
+
     # A boundary the source's recorded turns cannot confirm (:unknown) falls
     # back to the transfer's own turn ref, and without one to the transcript:
     # forking the whole conversation would carry turns past the fork point.
     native_branch? =
       native? and
-        (match?({:native, _turn}, boundary) or match?({:trim, _count, _before}, boundary) or
+        (whole? or match?({:native, _turn}, boundary) or
+           match?({:trim, _count, _before}, boundary) or
            (boundary in [nil, :unknown] and turn_ref != nil and
-              (driver not in ~w(codex claudeAgent) or turn_ref["nativeId"] != nil)))
+              (driver not in ~w(codex claudeAgent) or turn_ref["nativeId"] != nil) and
+              not (kind == "opencode" and unnamed_next?(transfer["sourceThreadId"], turn_ref))))
 
     cond do
       match?({:error, _message}, boundary) ->
@@ -849,7 +856,7 @@ defmodule HalC2.Orchestration.Handoff do
           end
 
         fork =
-          if kind in ~w(pi opencode),
+          if kind in ~w(pi opencode) and turn_ref != nil,
             do:
               Map.merge(
                 fork,
@@ -857,31 +864,51 @@ defmodule HalC2.Orchestration.Handoff do
               ),
             else: fork
 
-        {Map.merge(fork, source_shape(transfer, thread_ref)), nil, [settled]}
+        source = source_thread(transfer, thread_ref)
+
+        fork =
+          if kind == "opencode",
+            do:
+              Map.put(fork, :whole, %{
+                thread: transfer["sourceThreadId"],
+                run: point["runId"],
+                cwd: get_in(source, ["nativeMetadata", "sessionCwd"])
+              }),
+            else: fork
+
+        # The fork continues the source's conversation, so it runs with the tools plugins
+        # turned off as that conversation started (`HalC2.Orchestration.RunShape`).
+        shape = source["pluginShape"]
+        {if(shape, do: Map.put(fork, :shape, shape), else: fork), nil, [settled]}
 
       true ->
         history = transcript(state, ordinal)
-        handoff_id = "context-handoff:#{transfer["id"]}"
-
-        settled =
-          settle(state, transfer, run_id, at, %{
-            "status" => "consumed",
-            "resolution" => %{"strategy" => "portable_context", "contextHandoffId" => handoff_id}
-          })
-
-        handoff =
-          handoff(
-            handoff_id,
-            transfer,
-            ids,
-            {1, ordinal - 1},
-            "full_thread_summary",
-            history,
-            at
-          )
-
-        {nil, history, [settled, handoff]}
+        {nil, history, from_transcript(state, transfer, ids, ordinal, history, at)}
     end
+  end
+
+  # The fork goes on from the thread's history, which the timeline shows.
+  defp from_transcript(state, transfer, ids, ordinal, history, at) do
+    id = "context-handoff:#{transfer["id"]}"
+
+    [
+      settle(state, transfer, ids.run, at, %{
+        "status" => "consumed",
+        "resolution" => %{"strategy" => "portable_context", "contextHandoffId" => id}
+      }),
+      handoff(id, transfer, ids, {1, ordinal - 1}, "full_thread_summary", history, at)
+    ]
+  end
+
+  @doc """
+  Whether nothing ran in thread `source_id` after its run `run_id`, not even a run rolled
+  back since: what a whole copy of the source's session stands for.
+  """
+  @spec latest_run?(String.t(), String.t()) :: boolean
+  def latest_run?(source_id, run_id) do
+    runs = source_id |> HalC2.Streams.state() |> StreamState.list("run")
+    run = Enum.find(runs, &(&1["id"] == run_id))
+    run != nil and Enum.all?(runs, &(&1["ordinal"] <= run["ordinal"]))
   end
 
   defp source_running?(source_id),
@@ -891,16 +918,12 @@ defmodule HalC2.Orchestration.Handoff do
       |> StreamState.list("run")
       |> Enum.any?(&(&1["status"] in ~w(preparing starting running waiting)))
 
-  # The fork continues the source's conversation, so it runs with the tools plugins
-  # turned off as that conversation started (`HalC2.Orchestration.RunShape`): `shape`.
-  defp source_shape(transfer, thread_ref) do
+  # The source's provider thread that holds the conversation `thread_ref`.
+  defp source_thread(transfer, thread_ref) do
     transfer["sourceThreadId"]
     |> HalC2.Streams.state()
     |> StreamState.list("provider-thread")
-    |> Enum.find_value(%{}, fn provider_thread ->
-      if provider_thread["nativeThreadRef"] == thread_ref and provider_thread["pluginShape"],
-        do: %{shape: provider_thread["pluginShape"]}
-    end)
+    |> Enum.find(%{}, &(&1["nativeThreadRef"] == thread_ref))
   end
 
   @doc """
@@ -987,27 +1010,46 @@ defmodule HalC2.Orchestration.Handoff do
   a run the source has since rolled back is not in the session, so it is no cut.
   """
   def next_turn(source, turn_ref) do
-    turns = StreamState.list(source, "provider-turn")
-
-    case Enum.find(turns, &(get_in(&1, ["nativeTurnRef", "nativeId"]) == turn_ref["nativeId"])) do
+    case Enum.find(StreamState.list(source, "provider-turn"), &names?(&1, turn_ref)) do
       nil ->
         %{before: nil}
 
       point ->
-        run_status = turn_run_status(source)
+        next = source |> turns_after(point) |> Enum.find(&(&1["nativeTurnRef"] != nil))
 
-        before =
-          turns
-          |> Enum.filter(
-            &(&1["providerThreadId"] == point["providerThreadId"] and
-                &1["ordinal"] > point["ordinal"] and &1["nativeTurnRef"] != nil and
-                run_status.(&1) != "rolled_back")
-          )
-          |> Enum.min_by(& &1["ordinal"], fn -> nil end)
-          |> then(&(&1 && get_in(&1, ["nativeTurnRef", "nativeId"])))
-
-        %{before: before, head: get_in(point, ["nativeHeadRef", "nativeId"])}
+        %{
+          before: get_in(next || %{}, ["nativeTurnRef", "nativeId"]),
+          head: get_in(point, ["nativeHeadRef", "nativeId"])
+        }
     end
+  end
+
+  # Whether the turn after `turn_ref` ran without its message's id being recorded, as every
+  # turn on OpenCode 2 does: a cut at a later one would keep it in the fork.
+  defp unnamed_next?(source_id, turn_ref) do
+    source = HalC2.Streams.state(source_id)
+    point = Enum.find(StreamState.list(source, "provider-turn"), &names?(&1, turn_ref))
+
+    case point && turns_after(source, point) do
+      [next | _] -> get_in(next, ["nativeTurnRef", "nativeId"]) == nil
+      _ -> false
+    end
+  end
+
+  defp names?(turn, turn_ref),
+    do: get_in(turn, ["nativeTurnRef", "nativeId"]) == turn_ref["nativeId"]
+
+  # The turns after `point` still in its conversation, in order.
+  defp turns_after(source, point) do
+    run_status = turn_run_status(source)
+
+    source
+    |> StreamState.list("provider-turn")
+    |> Enum.filter(
+      &(&1["providerThreadId"] == point["providerThreadId"] and
+          &1["ordinal"] > point["ordinal"] and run_status.(&1) != "rolled_back")
+    )
+    |> Enum.sort_by(& &1["ordinal"])
   end
 
   # Each merge-back brings the fork's work since the fork point, read from the fork.
@@ -2060,7 +2102,7 @@ defmodule HalC2.Orchestration.Handoff do
       HalC2.Streams.read(fresh.thread, &whole_thread(&1, fresh.ordinal, max_chars))
 
     context = wrap(history, fresh.merged, fresh.moved, imported, fresh.restart, :merged_first)
-    :ok = started_afresh(turn, fresh, context)
+    :ok = started_afresh(turn, fresh, context, history)
 
     ahead =
       case Enum.reject([Map.get(turn, :shape_context), context], &is_nil/1) do
@@ -2079,9 +2121,21 @@ defmodule HalC2.Orchestration.Handoff do
   # conversation's runs begin here, and how full the old one was says nothing of it.
   # A start that outlived its caller's timeout may find the next run planned, and
   # marked, for the old conversation: that run goes on in this one, so this mark, which
-  # stands for the whole thread, replaces its own, and the run after hands it over.
-  defp started_afresh(turn, fresh, context) do
+  # stands for the whole thread, replaces its own, and the run after hands it over. A run
+  # that was to fork its source's conversation goes on from the transcript instead.
+  defp started_afresh(turn, fresh, context, history) do
     HalC2.Streams.transact(fresh.thread, :thread, fn stream ->
+      at = get_in(StreamState.get(stream, "run"), [turn.ids.run, "requestedAt"])
+
+      forked =
+        stream
+        |> StreamState.list("context-transfer")
+        |> Enum.filter(
+          &(&1["type"] == "fork" and &1["targetRunId"] == turn.ids.run and
+              get_in(&1, ["resolution", "strategy"]) == "native_fork")
+        )
+        |> Enum.flat_map(&from_transcript(stream, &1, turn.ids, fresh.ordinal, history, at))
+
       changes = [
         Orchestration.upsert(
           stream,
@@ -2103,6 +2157,7 @@ defmodule HalC2.Orchestration.Handoff do
           turn.ids.run,
           &(&1 && Map.put(&1, "sentTokens", (&1["sentTokens"] || 0) + tokens(context)))
         )
+        | forked
       ]
 
       {Enum.filter(changes, &is_tuple/1), :ok}

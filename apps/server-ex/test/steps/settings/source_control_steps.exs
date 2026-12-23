@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Steps.SourceControl.Shared
   alias HalC2.Test.Mc
@@ -284,6 +285,186 @@ defmodule HalC2.Steps.Settings.SourceControl do
       World.await_vcs(context, &(&1["_tag"] == "localUpdated"))
 
     assert event["local"]["hasWorkingTreeChanges"] == false
+    context
+  end
+
+  # --- a tool that is there but cannot be used ----------------------------------------------
+
+  # A fake tool standing in for `exe`: `body` is its shell script.
+  defp fake_tool(context, exe, body) do
+    path = Path.join(Mc.tmp_dir(context.mc, "tool-#{exe}"), exe)
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o755)
+    World.put_app_env(:"#{exe}_command", path)
+    path
+  end
+
+  # Long enough for a real `git --version` on a busy machine, short enough for a scenario.
+  defp hung_tool(context, exe) do
+    World.put_app_env(:source_control_probe_timeout, 2_000)
+    fake_tool(context, exe, "exec sleep 60\n")
+  end
+
+  # What a broken tool says can name a token from its config file.
+  defp broken_tool(context, exe),
+    do: fake_tool(context, exe, "echo 'bad config: token=glpat-s3cret' >&2\nexit 3\n")
+
+  defp assert_probe_failure(item, path, what) do
+    assert item["status"] == "missing"
+    assert item["installHint"] =~ "`#{path} "
+    assert item["installHint"] =~ what
+    refute item["installHint"] =~ "Install"
+    assert %{"value" => _} = item["detail"]
+    refute inspect(item) =~ "s3cret"
+  end
+
+  step ~r/^(?<cli>gh|fj) is on the MC's PATH but its version probe (?<failure>.+)$/,
+       %{args: [cli, failure]} = context do
+    {path, what} =
+      case failure do
+        "exits with a non-zero status" -> {broken_tool(context, cli), "exited with status 3"}
+        "times out" <> _ -> {hung_tool(context, cli), "timed out after 2000 ms"}
+      end
+
+    Map.put(context, :probe_failure, {path, what})
+  end
+
+  step ~r/^(?<host>GitHub|Forgejo \/ Gitea) reports the probe failure and the resolved executable path instead of showing install instructions$/,
+       %{args: [host]} = context do
+    {path, what} = context.probe_failure
+    item = discovered(context, host)
+    assert_probe_failure(item, path, what)
+    assert item["auth"]["status"] == "unknown"
+    context
+  end
+
+  step "Git or Jujutsu is on PATH but its version probe exits non-zero or times out", context do
+    Map.put(context, :vcs_failures, %{
+      "Git" => {broken_tool(context, "git"), "exited with status 3"},
+      "Jujutsu" => {hung_tool(context, "jj"), "timed out after 2000 ms"}
+    })
+  end
+
+  step("the MC discovers available source-control tools", context, do: discover(context))
+
+  step "the status reports the probe failure without advising the user to install Git or Jujutsu",
+       context do
+    for {label, {path, what}} <- context.vcs_failures,
+        do: assert_probe_failure(discovered(context, label), path, what)
+
+    context
+  end
+
+  # --- a tool installed since the MC started -------------------------------------------------
+
+  # The tool goes by a name only the scenario's folder has, so the machine's own is not found.
+  step "{string} was not on PATH when the MC started", %{args: [exe]} = context do
+    name = "hal-c2-test-#{exe}-#{System.unique_integer([:positive])}"
+    World.put_app_env(:"#{exe}_command", name)
+    Mc.ensure(HalC2.LoginShell.Refresh)
+    context = discover(context)
+    assert discovered(context, "GitHub")["status"] == "missing"
+    Map.put(context, :installed_tool, name)
+  end
+
+  step "the user installs {string} into a directory on their login shell PATH",
+       %{args: [_exe]} = context do
+    dir = Mc.tmp_dir(context.mc, "login-bin")
+    tool = Path.join(dir, context.installed_tool)
+    File.write!(tool, "#!/bin/sh\necho 'gh version 2.80.0'\n")
+    File.chmod!(tool, 0o755)
+
+    # A login shell whose profile adds the folder: it runs what the MC asks it to.
+    shell = Path.join(Mc.tmp_dir(context.mc, "login-shell"), "sh")
+    File.write!(shell, "#!/bin/sh\nPATH=#{sh(dir)}:$PATH\nexport PATH\nexec /bin/sh -c \"$2\"\n")
+    File.chmod!(shell, 0o755)
+
+    Shared.put_env("SHELL", shell)
+    Shared.put_env("PATH", System.get_env("PATH"))
+    World.put_app_env(:login_shell, true)
+    Map.put(context, :login_dir, dir)
+  end
+
+  step("the user triggers Rescan in Source Control settings", context, do: discover(context))
+
+  step "the MC refreshes the login shell PATH and detects {string}",
+       %{args: [_exe]} = context do
+    assert context.login_dir in String.split(System.get_env("PATH"), ":")
+    assert discovered(context, "GitHub")["status"] == "available"
+    context
+  end
+
+  # --- signed in somewhere else -------------------------------------------------------------
+
+  # Since 1.79 `glab auth status` checks its default host alone; `--all` exits non-zero
+  # when any host fails.
+  step "glab's default host is signed out", context do
+    fake_tool(context, "glab", """
+    case "$*" in
+      --version) echo 'glab 1.80.0' ;;
+      "auth status") echo 'x gitlab.com: not logged in' >&2; exit 1 ;;
+      "auth status --all")
+        echo 'x gitlab.com: not logged in' >&2
+        echo '  Logged in to gitlab.example.com as tanya (/home/tanya/config.yml)' >&2
+        echo '  Git operations use https protocol.' >&2
+        echo '  API calls are made over https protocol.' >&2
+        exit 1 ;;
+    esac
+    """)
+
+    context
+  end
+
+  step("another host glab knows is signed in", context, do: context)
+
+  step "GitLab is authenticated", context do
+    auth = discovered(context, "GitLab")["auth"]
+    assert auth["status"] == "authenticated"
+    assert auth["account"] == %{"_tag" => "Some", "value" => "tanya"}
+    assert auth["host"] == %{"_tag" => "Some", "value" => "gitlab.example.com"}
+    context
+  end
+
+  # What the clients offer both on: the tool there and signed in.
+  step "GitLab publish and add project are available", context do
+    item = discovered(context, "GitLab")
+    assert {item["status"], item["auth"]["status"]} == {"available", "authenticated"}
+    context
+  end
+
+  # --- an HTTP-only Forgejo host -------------------------------------------------------------
+
+  step "{string} is logged in to an HTTP-only Forgejo host and probing it fails with a TLS or transport error",
+       %{args: [exe]} = context do
+    keys = Path.join(Mc.tmp_dir(context.mc, "fj-keys"), "keys.json")
+
+    File.write!(
+      keys,
+      JSON.encode!(%{
+        "hosts" => %{"forge.local:3000" => %{"type" => "Application", "token" => "t"}},
+        "aliases" => %{}
+      })
+    )
+
+    World.put_app_env(:fj_keys_paths, [keys])
+
+    fake_tool(context, exe, """
+    case "$*" in
+      version) echo 'fj v0.6.0' ;;
+      *) echo 'Error: error sending request for url (https://forge.local:3000/api/v1/user)' >&2; exit 1 ;;
+    esac
+    """)
+
+    context
+  end
+
+  step("the MC scans Forgejo status", context, do: discover(context))
+
+  step "the Forgejo tool status is reported as unknown rather than unauthenticated", context do
+    item = discovered(context, "Forgejo / Gitea")
+    assert item["executable"] == "fj"
+    assert item["auth"]["status"] == "unknown"
+    assert %{"value" => "Could not reach " <> _} = item["auth"]["detail"]
     context
   end
 end

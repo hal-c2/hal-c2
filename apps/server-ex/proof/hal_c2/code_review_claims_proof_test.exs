@@ -80,7 +80,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
         ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
-      "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn untaken halt),
+      "HalC2Plugins.CodeReview handle_call {:untake, _, _}" =>
+        ~w(untake withdrawn untaken halt stops),
       # The machine a run asks to take its review, which a Stop then withdraws the take
       # from, saved until that machine answers (`"untakes"`).
       "HalC2Plugins.CodeReview handle_call {:offer, _, _, _}" => ~w(offer wd kept),
@@ -128,6 +129,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_info {:elsewhere_seen, _, _, _}" =>
         ~w(elsewhere-seen relook shown restarting away orAway),
       "HalC2Plugins.CodeReview state :reviews" => ~w(rv rowOf withHeld applied queued holding),
+      "HalC2Plugins.CodeReview state :resumed" => ~w(restart reload returned),
       "HalC2Plugins.CodeReview state :looked" => "polled",
       "HalC2Plugins.CodeReview state :polling" => "poll",
       "HalC2Plugins.CodeReview state :paused_until" => ~w(paused shareOf pump resume),
@@ -233,6 +235,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.oauth_callback/3" => @host,
       "HalC2.Plugins.Host.usage_limit_sources_changed/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
+      "HalC2.Plugins.Host.thread_running?/2" => @agent,
+      "HalC2.Plugins.Host.thread_run/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
       "HalC2.Plugins.Host.workspaces/1" => @look,
       "HalC2.Plugins.Host.providers/1" => @host,
@@ -282,6 +286,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.turn_answer/3" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
       "HalC2.Plugins.Host.provider_instances/3" => @host,
+      "HalC2.Plugins.Host.secret_references/3" => @host,
       "HalC2.Plugins.Host.provider_routes/3" => @host,
       "HalC2.Plugins.Host.reprobe_instances/1" => @host,
       "HalC2.Plugins.Host.browser_profiles/3" => @host,
@@ -587,6 +592,18 @@ defmodule HalC2.CodeReviewClaimsProofTest do
        %{proof: proof} do
     assert_ltl(proof, "stoppedTake(false)", "<> [] untaken", fair: @untaken)
     refute_reachable(proof, "stoppedTake(false)", "unsafe", [])
+  end
+
+  # b's run may reach its claim while a cannot say what it has, its plugin starting, and
+  # stand down for a before a's withdrawal comes: stopped then too, or b queued the review
+  # again once a had it no more, and what the user stopped ran (#2579).
+  @tag shard: :handoff
+  test "a stopped review another machine took is not run there again once withdrawn",
+       %{proof: proof} do
+    for init <- ~w[stoppedTake(true) stoppedTake(false)],
+        do: refute_reachable(proof, init, "resumed", [])
+
+    assert_reachable(proof, "passed(stoppedTake(false))", "resumed")
   end
 
   # b, connected to a throughout, does not answer in time for a while: it may take the

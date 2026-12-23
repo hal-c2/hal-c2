@@ -447,7 +447,7 @@ Feature: Delegating tasks to subagents
       | decides it                   | full-access        | the approval is its to decide    |
       | passes it on to the user     | approval-required  | to pass the approval on to the user |
 
-  @backlog @mc
+  @mc
   Scenario: A subagent's question notice says how the subagent waits, and goes when answered
     Given the agent in "parent" delegated a task and its turn has ended
     When the subagent asks the user a question
@@ -482,7 +482,7 @@ Feature: Delegating tasks to subagents
     Then the question notice is steered into the running turn of "parent"
     And the model the user picked for "parent" is left as it was
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A subagent's question is folded into the parent's running Claude turn at its next tool boundary
     Given the agent in "parent" delegated a task and runs on Claude
     And the turn of "parent" is still running
@@ -808,7 +808,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #21487: the task follows its run into queued, starting and its end, recovery puts
   # held runs back to idle, and cancelling removes the task's own run from a held queue.
-  @backlog @mc
+  @mc
   Scenario: A task's status follows its subagent's queued run
     Given the agent in "parent" delegated a task whose run is queued behind the subagent's turn
     When the agent asks for the task's status
@@ -817,7 +817,7 @@ Feature: Delegating tasks to subagents
     Then the status says the task is working
 
   # Upstream #21487
-  @backlog @mc
+  @mc
   Scenario: Cancelling a task removes its run from a held queue and leaves the rest
     Given the agent in "parent" delegated a task whose run waits in a queue held for the user
     And another message waits in the same queue
@@ -1521,7 +1521,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #17696: a message to a finished subagent reused its task, so the follow-up's
   # result overwrote the first one or was never delivered.
-  @backlog @mc
+  @mc
   Scenario: A follow-up sent to a finished subagent is a task of its own
     Given "parent" delegated "task-1", which finished with the answer "Found 3 bugs"
     When "parent" sends the subagent "Fix them" in the same child thread
@@ -1529,7 +1529,7 @@ Feature: Delegating tasks to subagents
     And "task-1" still finishes with "Found 3 bugs"
     And the follow-up's status, result and completion reach "parent" on their own
 
-  @backlog @mc
+  @mc
   Scenario: Reading a follow-up task gives its own run's result
     Given a finished subagent's thread ran "task-1" and then the follow-up "task-2"
     When "parent" asks for the status and result of "task-1"
@@ -1603,7 +1603,7 @@ Feature: Delegating tasks to subagents
     Then the result the parent receives does not say another model ran
   # Upstream #33469: steering the parent while its completion wake restarted stranded the results
   # of other children that had finished meanwhile.
-  @backlog @mc
+  @mc
   Scenario: Steering a waking parent does not strand its children's results
     Given two children of a thread have finished and the parent is being woken with their results
     When the user steers the parent while the wake restarts
@@ -1617,7 +1617,7 @@ Feature: Delegating tasks to subagents
     Then the parent is still woken with the second child's result
   # Upstream #33446: a follow-up sent to a finished child from a shell, outside any thread,
   # ran the child but never reached its parent.
-  @backlog @mc
+  @mc
   Scenario: A follow-up sent to a finished subagent from outside any thread reaches its caller
     Given "parent" delegated the task "one" and it finished
     When a message is sent to the subagent of "one" from a shell that is not a thread
@@ -1626,7 +1626,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #32504: a follow-up task settled on the turn where the subagent queued a
   # continuation on its own thread, so the continuation's reply never reached the caller.
-  @backlog @mc
+  @mc
   Scenario: A follow-up task waits for a continuation the subagent queued on its own thread
     Given "parent" sent a follow-up to the finished subagent of task "one"
     And the subagent queued a continuation on its own thread and ended its turn with "HANDOFF"
@@ -1661,7 +1661,7 @@ Feature: Delegating tasks to subagents
     And the task starts on "muse-wonder-1.0"
 
   # Upstream #33420: a run an agent stopped read "Stopped by user".
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A run an agent stops says an agent stopped it
     Given the agent of "lead" stops the run of "worker" with the reason "superseded"
     When the user looks at the run of "worker"
@@ -1859,7 +1859,7 @@ Feature: Delegating tasks to subagents
     Then the tool returns an error instead of succeeding with zero matched tasks
 
   # Upstream #36473: parent runs could duplicate items belonging to delegated child task threads.
-  @backlog @mc
+  @mc
   Scenario: Parent runs do not duplicate items from delegated child task threads
     Given a parent thread delegates work to a child task thread
     When the child task thread emits tool calls and messages
@@ -1875,7 +1875,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #36525: child sessions launched by delegate_task started as top-level Codex threads
   # instead of marking threadSource as "subagent".
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Delegated task children start as Codex subagents
     Given a thread delegates a task to a Codex provider
     When the MC launches the child session
