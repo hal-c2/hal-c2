@@ -47,8 +47,76 @@ defmodule HalC2.Orchestration.Wake do
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
-    run = fn -> send_wake(wake, 0) end
+    start(fn -> send_wake(wake, 0) end)
+  end
 
+  @work_tags %{wake_work: true, DOWN: true}
+
+  @doc """
+  Starts `work`, for a tool whose work may outlast its call, in a task of its own and
+  answers what `HalC2.Pump` waits for next, up to `wait` ms. `step_work/2` then ends the
+  wait with `{:ok, result}`, `{:exit, reason}` when the work crashed, or `:late`: the
+  work goes on, and once it ends `late` is called with what the wait would have ended
+  with as its last argument, to wake the thread with it (`deliver/3`). Both are
+  `{module, function, args}`, so neither the wait nor the work keeps the caller's code
+  in use.
+  """
+  def begin_work(work, late, wait) do
+    caller = self()
+    ref = make_ref()
+    # Whoever claims first decides: the work that its caller answers, the caller that
+    # it is late.
+    claim = :atomics.new(1, [])
+
+    {:ok, pid} =
+      start(fn ->
+        answer = caught(work)
+
+        if claim?(claim),
+          do: send(caller, {:wake_work, ref, answer}),
+          else: hand_on(late, answer)
+      end)
+
+    deadline = System.monotonic_time(:millisecond) + wait
+    work = %{ref: ref, claim: claim, deadline: deadline, monitor: Process.monitor(pid)}
+    {:receive, @work_tags, wait, work}
+  end
+
+  @doc "The next step of a wait `begin_work/3` started: `{:done, answer}`, or what to wait for."
+  def step_work(%{ref: ref} = work, {:message, {:wake_work, ref, answer}}) do
+    Process.demonitor(work.monitor, [:flush])
+    {:done, answer}
+  end
+
+  def step_work(%{monitor: monitor}, {:message, {:DOWN, monitor, _, _, reason}}),
+    do: {:done, {:exit, reason}}
+
+  def step_work(work, {:message, _other}) do
+    left = max(work.deadline - System.monotonic_time(:millisecond), 0)
+    {:receive, @work_tags, left, work}
+  end
+
+  def step_work(work, :timeout) do
+    if claim?(work.claim) do
+      Process.demonitor(work.monitor, [:flush])
+      {:done, :late}
+    else
+      # It ended just now: its answer is on its way.
+      {:receive, @work_tags, :infinity, work}
+    end
+  end
+
+  defp claim?(claim), do: :atomics.exchange(claim, 1, 1) == 0
+
+  defp hand_on({m, f, args}, answer), do: apply(m, f, args ++ [answer])
+
+  defp caught({m, f, args}) do
+    {:ok, apply(m, f, args)}
+  catch
+    kind, reason -> {:exit, {kind, reason}}
+  end
+
+  defp start(run) do
     if Process.whereis(__MODULE__),
       do: Task.Supervisor.start_child(__MODULE__, run),
       else: Task.start(run)
@@ -62,14 +130,17 @@ defmodule HalC2.Orchestration.Wake do
   it rather than on time.
   """
   def drain do
-    if Process.whereis(__MODULE__) do
-      refs =
-        for pid <- Task.Supervisor.children(__MODULE__), do: Process.monitor(pid)
+    case Process.whereis(__MODULE__) && Task.Supervisor.children(__MODULE__) do
+      [_ | _] = pids ->
+        for ref <- Enum.map(pids, &Process.monitor/1),
+            do: receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
 
-      for ref <- refs, do: receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
+        # Work that ended late (`begin_work/3`) may have sent a wake of its own.
+        drain()
+
+      _none ->
+        :ok
     end
-
-    :ok
   end
 
   defp send_wake(

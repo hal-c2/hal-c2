@@ -830,7 +830,7 @@ defmodule HalC2.Orchestration.Delegation do
             snapshot = link["snapshot"] || %{}
             head = snapshot["headSha"] && " at #{snapshot["headSha"]}"
             checks = snapshot["checksState"] && " (checks #{snapshot["checksState"]})"
-            "#{link["repository"]}##{link["number"]}#{head}#{checks}"
+            "#{Links.name(link)}#{head}#{checks}"
           end)
 
         Enum.join(

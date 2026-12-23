@@ -202,6 +202,13 @@ Feature: Acting on a pull request
     Then the user is told "shop could not be read: gh auth login is required."
     And the user is not told there are no open pull requests
 
+  # hal-c2 #3476.
+  @tui
+  Scenario: The pull request list names a GitLab merge request as GitLab writes it
+    Given the open pull request 42 is a GitLab merge request
+    When the user lists the pull requests
+    Then the list offers "!42 Add tax to the cart"
+
   @tui
   Scenario: A project with nothing open says so
     Given "acme/shop" has no open pull requests

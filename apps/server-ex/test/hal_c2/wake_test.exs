@@ -79,4 +79,42 @@ defmodule HalC2.WakeTest do
     assert_received {:tried, %{"modelSelection" => ^codex}}
     refute_received {:tried, _}
   end
+
+  describe "begin_work/3" do
+    test "answers work that ends in time, and work that crashes" do
+      assert answer(5_000, fn -> :done end) == {:ok, :done}
+      assert {:exit, {:error, %RuntimeError{}}} = answer(5_000, fn -> raise "no" end)
+
+      :ok = Wake.drain()
+      refute_received {:late, _}
+    end
+
+    test "hands on what work that outlasts the wait ends with" do
+      for {ending, answer} <- [
+            {fn -> :done end, {:ok, :done}},
+            {fn -> exit(:no) end, {:exit, {:exit, :no}}}
+          ] do
+        test = self()
+
+        work = fn ->
+          send(test, {:working, self()})
+          receive do: (:go -> ending.())
+        end
+
+        assert answer(0, work) == :late
+        assert_receive {:working, pid}
+        refute_received {:late, _}
+        send(pid, :go)
+        assert_receive {:late, ^answer}
+      end
+    end
+  end
+
+  defp answer(wait, work) do
+    late = {__MODULE__, :late, [self()]}
+    HalC2.Pump.resume(__MODULE__, Wake.begin_work({:erlang, :apply, [work, []]}, late, wait))
+  end
+
+  def step(work, event), do: Wake.step_work(work, event)
+  def late(test, ended), do: send(test, {:late, ended})
 end

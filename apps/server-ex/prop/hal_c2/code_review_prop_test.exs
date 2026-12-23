@@ -965,7 +965,8 @@ defmodule HalC2.CodeReviewPropTest do
             # connection. At weight 1 each they were ~0.4% of the steps, so random runs
             # rarely reached the requeue or the pause.
             {16,
-             {:call, __MODULE__, :turn_finished, [run, oneof(~w(completed failed interrupted))]}},
+             {:call, __MODULE__, :turn_finished,
+              [run, oneof(~w(completed failed exited interrupted))]}},
             {5, {:call, __MODULE__, :limited, [run]}},
             {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
           ],
@@ -2783,6 +2784,19 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp told({:error, _, _, _}), do: :error
   defp told(nil), do: nil
+
+  # A provider's program that exited fails the turn with its last words, whatever they name.
+  def turn_finished({key, k}, "exited") do
+    event = %{
+      "type" => "turn.finished",
+      "threadId" => tid(key, k),
+      "status" => "failed",
+      "error" => "Codex exited with code 1: 429 Too Many Requests: rate limit reached"
+    }
+
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
 
   def turn_finished({key, k}, status) do
     event = %{"type" => "turn.finished", "threadId" => tid(key, k), "status" => status}
