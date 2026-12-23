@@ -2,16 +2,22 @@ defmodule HalC2.AttachmentsPropTest do
   @moduledoc """
   A state machine over a thread's attachment claims (`HalC2.Attachments`): clients
   upload and discard files, messages claim the uploads they name into the thread
-  (`claim/2`), and the MC then accepts each message or refuses it and gives its uploads
-  back (`release/2`), in any order, with claims of other messages in between. A client
-  can also resend a message the thread already has (`duplicate/1`): the resend claims
-  again, the MC answers "sent" without recording it, and the resend's copies go.
+  (`claim/3`), and the MC then accepts each message or refuses it and gives its uploads
+  back (`release/2`), in any order, with claims of other messages in between.
+
+  Some claims go under a message's id and some under none, as a question's answer does.
+  A client may send either again (`resend/1`), after an answer it never got (the MC
+  could not say whether it took the message) or one it did: a claim by id names the
+  copies it made before, whatever became of the uploads, and one without an id makes
+  copies of its own, which go. A claim over what a provider takes in one message
+  (`claim_too_much/2`) is refused.
 
   Another thread may name a message's copy (`claim_elsewhere/1`), and an upload may
   stop arriving and lie unfinished past an hour (`abandon/0`).
 
   The promise: a claim takes every upload a message names or none of them, and a
-  message naming one attachment twice takes none; a message holds copies of its own, so
+  message naming one attachment twice or more than a provider takes takes none; a message
+  sent again stores its files once; a message holds copies of its own, so
   two messages naming one upload never share a file; another thread cannot claim a
   thread's copy; a refused message's copies are gone and its uploads can be sent again;
   unfinished bytes are swept; and the copies an accepted or undecided message names are
@@ -64,7 +70,11 @@ defmodule HalC2.AttachmentsPropTest do
       [
         {3, {:call, __MODULE__, :upload, [oneof(Enum.to_list(@uploads))]}},
         {1, {:call, __MODULE__, :discard, [oneof(Enum.to_list(@uploads))]}},
-        {5, {:call, __MODULE__, :claim, [state.next, resize(3, non_empty(list(name)))]}},
+        {5,
+         {:call, __MODULE__, :claim, [state.next, boolean(), resize(3, non_empty(list(name)))]}},
+        {1,
+         {:call, __MODULE__, :claim_too_much,
+          [oneof([:files, :bytes]), resize(3, non_empty(list(name)))]}},
         {1, {:call, __MODULE__, :abandon, []}}
       ] ++
         if(undecided == [],
@@ -73,31 +83,39 @@ defmodule HalC2.AttachmentsPropTest do
         ) ++
         if(sent == [],
           do: [],
-          else: [
-            {3, {:call, __MODULE__, :duplicate, [oneof(sent)]}},
-            {1, {:call, __MODULE__, :claim_elsewhere, [oneof(sent)]}}
-          ]
+          else: [{1, {:call, __MODULE__, :claim_elsewhere, [oneof(sent)]}}]
+        ) ++
+        if(sent ++ undecided == [],
+          do: [],
+          else: [{3, {:call, __MODULE__, :resend, [oneof(sent ++ undecided)]}}]
         )
     )
   end
 
-  def precondition(state, {:call, _, :claim, [m, names]}) do
-    m == state.next and
-      Enum.all?(names, fn
-        {:upload, _} -> true
-        {:copy, from} -> match?(%{phase: :sent}, state.messages[from])
-      end)
-  end
+  def precondition(state, {:call, _, :claim, [m, _by_id, names]}),
+    do: m == state.next and nameable?(state, names)
+
+  def precondition(state, {:call, _, :claim_too_much, [_, names]}), do: nameable?(state, names)
 
   def precondition(state, {:call, _, :upload, [u]}), do: not MapSet.member?(state.pending, u)
 
   def precondition(state, {:call, _, :decide, [m, _]}),
     do: match?(%{phase: :claimed}, state.messages[m])
 
-  def precondition(state, {:call, _, call, [m]}) when call in [:duplicate, :claim_elsewhere],
+  def precondition(state, {:call, _, :claim_elsewhere, [m]}),
     do: match?(%{phase: :sent}, state.messages[m])
 
+  def precondition(state, {:call, _, :resend, [m]}),
+    do: match?(%{phase: phase} when phase in [:claimed, :sent], state.messages[m])
+
   def precondition(_state, _call), do: true
+
+  defp nameable?(state, names) do
+    Enum.all?(names, fn
+      {:upload, _} -> true
+      {:copy, from} -> match?(%{phase: :sent}, state.messages[from])
+    end)
+  end
 
   def next_state(state, _result, {:call, _, :upload, [u]}),
     do: %{state | pending: MapSet.put(state.pending, u)}
@@ -105,7 +123,7 @@ defmodule HalC2.AttachmentsPropTest do
   def next_state(state, _result, {:call, _, :discard, [u]}),
     do: %{state | pending: MapSet.delete(state.pending, u)}
 
-  def next_state(state, _result, {:call, _, :claim, [m, names]}) do
+  def next_state(state, _result, {:call, _, :claim, [m, _by_id, names]}) do
     phase = if claimable?(state, names), do: :claimed, else: :failed
     message = %{phase: phase, first: file(state, hd(names), m)}
     %{state | messages: Map.put(state.messages, m, message), next: m + 1}
@@ -117,10 +135,10 @@ defmodule HalC2.AttachmentsPropTest do
   end
 
   def next_state(state, _result, {:call, _, call, _})
-      when call in [:duplicate, :claim_elsewhere, :abandon],
+      when call in [:resend, :claim_too_much, :claim_elsewhere, :abandon],
       do: state
 
-  def postcondition(state, {:call, _, :claim, [_, names]} = call, result) do
+  def postcondition(state, {:call, _, :claim, [_, _, names]} = call, result) do
     result == if(claimable?(state, names), do: :ok, else: :error) and
       holds(next_state(state, result, call))
   end
@@ -189,12 +207,17 @@ defmodule HalC2.AttachmentsPropTest do
     update(&Map.delete(&1, {:upload, u}))
   end
 
-  def claim(m, names) do
+  def claim(m, by_id, names) do
     attachments = Enum.map(names, &attachment/1)
+    message_id = if by_id, do: "message-#{m}"
 
-    case Attachments.claim(@thread, attachments) do
+    case Attachments.claim(@thread, attachments, message_id) do
       {:ok, claimed} ->
-        update(&Map.put(&1, {:message, m}, {attachments, claimed}))
+        update(
+          &(&1
+            |> Map.put({:message, m}, {attachments, claimed})
+            |> Map.put({:message_id, m}, message_id))
+        )
 
       {:error, _} ->
         :error
@@ -238,14 +261,36 @@ defmodule HalC2.AttachmentsPropTest do
     if File.exists?(part), do: :kept, else: :ok
   end
 
-  # The resend claims what the message named, finds the message already recorded and
-  # releases its own copies: the message keeps naming the first ones.
-  def duplicate(m) do
-    {attachments, _claimed} = get({:message, m})
+  # What the message named, once more. Under its id it names the copies it has; without
+  # one it makes others, which the MC gives back when it finds the first claim's.
+  def resend(m) do
+    {attachments, claimed} = get({:message, m})
+    message_id = get({:message_id, m})
 
-    case Attachments.claim(@thread, attachments) do
+    case Attachments.claim(@thread, attachments, message_id) do
+      {:ok, ^claimed} when is_binary(message_id) -> :ok
+      again when is_binary(message_id) -> {:other_copies, again}
       {:ok, again} -> Attachments.release(attachments, again)
       {:error, _} -> :ok
+    end
+  end
+
+  # Names the uploads beside more than a provider takes: files past the count, or an image
+  # past the bytes.
+  def claim_too_much(past, names) do
+    beside =
+      case past do
+        :files -> for n <- 1..100, do: %{"type" => "file", "id" => "own-#{n}", "sizeBytes" => 1}
+        :bytes -> [%{"type" => "image", "id" => "own", "sizeBytes" => 80 * 1024 * 1024}]
+      end
+
+    # The bytes are past the limit only beside an image, so one more is named.
+    image = %{"type" => "image", "id" => "own-image", "sizeBytes" => 1}
+    attachments = names |> Enum.map(&attachment/1) |> Enum.uniq_by(& &1["id"])
+
+    case Attachments.claim(@thread, attachments ++ [image | beside], "too-much") do
+      {:error, _} -> :ok
+      {:ok, _} -> :claimed
     end
   end
 

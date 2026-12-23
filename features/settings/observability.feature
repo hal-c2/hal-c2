@@ -183,6 +183,15 @@ Feature: Observability plugin
       Then each group shows its processes with their CPU and memory
       And the page says traces are only recorded locally, or names their collector
 
+    # Proved by plugins/observability/test/tst_ResourceMonitorPage.qml, as above.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The resource monitor page charts CPU and memory over the chosen window
+      Given the observability plugin is on
+      And the MC was not sampled for part of the past 5 minutes
+      When the user opens the resource monitor page and chooses the past 5 minutes
+      Then CPU and memory are each charted over those 5 minutes
+      And the part that was not sampled is left empty and read out as "Not sampled"
+
     @backlog @mc @desktop
     Scenario: The user sets where traces, metrics and logs are exported
       Given the user opens the observability plugin's settings

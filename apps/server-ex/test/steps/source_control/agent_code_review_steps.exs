@@ -2643,20 +2643,37 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     save(context, %{"pollMinutes" => 15})
   end
 
-  step "the review of \#{int} is failed saying the plugin stopped while it ran",
-       %{args: [number]} = context do
-    {review, context} = await_review(context, number, &(&1["status"] == "failed"))
-    assert review["error"] =~ "code-review restarted"
-    assert review["threadId"] == context.review["threadId"]
-    context
-  end
-
   step "its agent can still report what it found", context do
     context
     |> report(findings("approve", 1))
     |> await_review!(
       context.review["number"],
       &(&1["status"] == "waiting" and &1["verdict"] == "approve")
+    )
+  end
+
+  step "what the first review's agent reports of \#{int} is refused",
+       %{args: [number]} = context do
+    result = call_report(context, findings("request-changes", 1))
+    assert result["isError"], inspect(result)
+    assert inspect(result) =~ "replaced by a newer run"
+
+    {review, context} = shown(context, number)
+    assert %{"status" => "running", "threadId" => thread} = review
+    assert thread not in [nil, context.thread]
+    assert review["verdict"] == nil
+    Map.put(context, :review, review)
+  end
+
+  step "the new review of \#{int} takes what its own agent found",
+       %{args: [number]} = context do
+    new = context.review["threadId"]
+
+    %{context | thread: new}
+    |> report(findings("approve", 1))
+    |> await_review!(
+      number,
+      &(&1["status"] == "waiting" and &1["verdict"] == "approve" and &1["threadId"] == new)
     )
   end
 
@@ -4118,6 +4135,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # `{review, context}` once `fun` holds for the review of `number` on the `reviews`
   # topic; the last value seen is kept, as the topic only moves forward.
   defp await_review(context, number, fun) do
+    # A restart of the MC dropped the subscription with its client.
+    context = if context.clients["reviews"], do: context, else: watch(context)
+
     found = fn value ->
       with %{} <- value,
            %{} = review <- review(value, number),

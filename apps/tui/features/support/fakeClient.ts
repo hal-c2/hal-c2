@@ -783,6 +783,7 @@ export type FakeGitCall =
       readonly action: GitStackedAction;
       readonly commitMessage?: string;
       readonly featureBranch?: boolean;
+      readonly filePaths?: ReadonlyArray<string>;
     }
   | { readonly method: "runGitPull"; readonly cwd: string };
 

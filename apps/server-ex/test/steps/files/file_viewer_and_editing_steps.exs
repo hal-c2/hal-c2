@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
@@ -569,9 +570,216 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # --- opening in an editor --------------------------------------------------------------
+  # Every editor here is a fake on a PATH the scenario owns, reporting over TCP the display
+  # it was given and its arguments.
+
+  step "Project A is already open in a VS Code window", context do
+    context = context |> editor_host() |> editor("code")
+    project_a = Mc.tmp_dir(context.mc, "project-a")
+    context = open_in(context, project_a, "vscode")
+    assert {_, ["code", "--new-window", ^project_a]} = started(context)
+    context
+  end
+
+  step "the user opens Project B's workspace in VS Code", context do
+    project_b = Mc.tmp_dir(context.mc, "project-b")
+    context |> Map.put(:folder, project_b) |> open_in(project_b, "vscode")
+  end
+
+  step "VS Code opens Project B in a new window instead of replacing Project A's window",
+       context do
+    assert {_, ["code", "--new-window", folder]} = started(context)
+    assert folder == context.folder
+    context
+  end
+
+  step "the user opens the existing project folder {string} in VS Code",
+       %{args: [name]} = context do
+    context = context |> editor_host() |> editor("code")
+    folder = Path.join(Mc.tmp_dir(context.mc, "projects"), name)
+    File.mkdir_p!(folder)
+    context |> Map.put(:folder, folder) |> open_in(folder, "vscode")
+  end
+
+  step "a new window opens the entire folder {string}", %{args: [name]} = context do
+    assert Path.basename(context.folder) == name
+    assert {_, ["code", "--new-window", folder]} = started(context)
+    assert folder == context.folder
+    context
+  end
+
+  step "the environment's host is Linux with both \"zeditor\" and the OpenZFS \"zed\" on its path",
+       context do
+    context = context |> editor_host() |> zfs_daemon("usr-bin") |> editor("zeditor")
+    context
+  end
+
+  step "\"zeditor\" is started for {string}", %{args: [file]} = context do
+    assert {_, ["zeditor", target]} = started(context)
+    assert target == project_file(context, file)
+    context
+  end
+
+  step "\"zed\" is used only where \"zeditor\" is not installed", context do
+    target = project_file(context, "src/app.ts")
+    local = Path.join(Host.home(context), ".local/bin")
+
+    # The editor itself under the name `zed`: still second to `zeditor`.
+    context = editor(context, "zed", local)
+    context = open_in(context, target, "zed")
+    assert {_, ["zeditor", ^target]} = started(context)
+
+    File.rm!(Path.join(context.editor_bin, "zeditor"))
+    context = open_in(context, target, "zed")
+    assert {_, ["zed", ^target]} = started(context)
+    context
+  end
+
+  step "the environment's host is Linux with only the OpenZFS \"zed\" on its path", context do
+    context |> editor_host() |> zfs_daemon("usr-bin")
+  end
+
+  step "the user looks at the editors to open {string} in", %{args: [_file]} = context do
+    available_editors(context)
+  end
+
+  step ~r/^"Zed" is not offered$/, context do
+    refute "zed" in context.editors
+    context
+  end
+
+  step "the environment's host is macOS without Zed.app installed", context do
+    context = editor_host(context)
+    World.put_app_env(:os_type, {:unix, :darwin})
+    context
+  end
+
+  step "only the OpenZFS \"zed\" binary sits in an sbin directory or beside \"zpool\" on PATH",
+       context do
+    context |> zfs_daemon("sbin") |> zfs_daemon("zfs-bin")
+  end
+
+  step "the user opens the \"Open in\" menu for a project", context do
+    available_editors(context)
+  end
+
+  step "{string} is not offered as an editor", %{args: ["Zed"]} = context do
+    refute "zed" in context.editors
+    context
+  end
+
+  step "the environment's host is Linux and its MC started before the user logged in to the desktop",
+       context do
+    context = context |> editor_host() |> editor("code")
+
+    # The MC has no display; the login handed systemd the session's variables after it
+    # had started.
+    World.put_os_env("DISPLAY", nil)
+
+    script(Path.join(context.editor_bin, "hal-c2-test-systemctl"), """
+    [ "$*" = "--user show-environment" ] || exit 1
+    printf '%s\\n' 'DISPLAY=:7' 'WAYLAND_DISPLAY=wayland-7' \\
+      "XAUTHORITY=\\$'/run/user/7/x authority'" 'HAL_C2_TEST_OTHER=leaked'
+    """)
+
+    World.put_app_env(:editor_systemctl, "hal-c2-test-systemctl")
+    context
+  end
+
+  step "the user opens {string} in {string}", %{args: [file, editor]} = context do
+    id = Map.fetch!(%{"Zed" => "zed", "VS Code" => "vscode"}, editor)
+    open_in(context, project_file(context, file), id)
+  end
+
+  step "\"VS Code\" opens {string} on the user's desktop session", %{args: [file]} = context do
+    assert {session, ["code", target]} = started(context)
+    assert target == project_file(context, file)
+    assert session == ":7,wayland-7,/run/user/7/x authority,"
+    context
+  end
+
+  defp project_file(context, file), do: Path.join(World.project(context, "shop").root, file)
+
+  # A Linux host with a display, its own HOME and a PATH of the scenario's fake programs
+  # and the tools they and the launch need, so no editor of this machine is found or run.
+  defp editor_host(context) do
+    Host.home(context)
+    editor_bin = Mc.tmp_dir(context.mc, "editor-bin")
+    tools = Mc.tmp_dir(context.mc, "tools")
+
+    for tool <- ~w(env bash setsid perl id), path = System.find_executable(tool) do
+      File.ln_s!(path, Path.join(tools, tool))
+    end
+
+    {:ok, socket} =
+      :gen_tcp.listen(0, [:binary, packet: :line, active: false, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(socket)
+
+    World.put_os_env("PATH", editor_bin <> ":" <> tools)
+    World.put_os_env("DISPLAY", ":0")
+    World.put_os_env("WAYLAND_DISPLAY", nil)
+    World.put_os_env("XAUTHORITY", nil)
+    World.put_app_env(:os_type, {:unix, :linux})
+    World.put_app_env(:editor_system_dirs, [])
+    World.put_app_env(:editor_app_dirs, [])
+
+    Map.merge(context, %{editor_bin: editor_bin, launches: socket, launch_port: port})
+  end
+
+  defp script(path, body) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/usr/bin/env bash\n" <> body)
+    File.chmod!(path, 0o755)
+  end
+
+  defp editor(context, name, dir \\ nil) do
+    script(Path.join(dir || context.editor_bin, name), """
+    exec 3<>/dev/tcp/127.0.0.1/#{context.launch_port}
+    printf '%s\\x1f' "$DISPLAY,$WAYLAND_DISPLAY,$XAUTHORITY,$HAL_C2_TEST_OTHER" #{sh(name)} "$@" >&3
+    printf '\\n' >&3
+    """)
+
+    context
+  end
+
   defp tree(root, ref),
     do:
       root |> World.git!(["ls-tree", "-r", "--name-only", ref]) |> String.split("\n", trim: true)
+
+  # OpenZFS's event daemon, on the PATH after what is there already: in an `sbin` folder,
+  # or in any other beside `zpool`.
+  defp zfs_daemon(context, folder) do
+    dir = Path.join(Mc.tmp_dir(context.mc, "zfs"), folder)
+    script(Path.join(dir, "zed"), "exit 1\n")
+    if folder != "sbin", do: script(Path.join(dir, "zpool"), "exit 1\n")
+    World.put_os_env("PATH", System.get_env("PATH") <> ":" <> dir)
+    context
+  end
+
+  defp open_in(context, target, editor) do
+    input = %{"cwd" => target, "editor" => editor}
+    {reply, context} = World.call(context, "shell.openInEditor", input)
+    assert {:ok, nil} = reply
+    context
+  end
+
+  # The next program started: `{display, [name | arguments]}`.
+  defp started(context) do
+    {:ok, conn} = :gen_tcp.accept(context.launches, 5_000)
+    {:ok, line} = :gen_tcp.recv(conn, 0, 5_000)
+    :gen_tcp.close(conn)
+
+    [display | argv] =
+      line |> String.trim_trailing("\n") |> String.trim_trailing("\x1f") |> String.split("\x1f")
+
+    {display, argv}
+  end
+
+  defp available_editors(context) do
+    Map.put(context, :editors, HalC2.Editors.available())
+  end
 
   defp write(context, project, file, contents) do
     path = Path.join(World.project(context, project).root, file)

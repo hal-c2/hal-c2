@@ -266,6 +266,7 @@ Item {
         // An image by its address is never fetched: its caption and address show instead.
         visible: block.kind === "image" && block.imageId.length > 0
         imageId: block.imageId
+        caption: block.text
         state_: block.imageState
         url: block.imageUrl
         naturalWidth: block.imageWidth
@@ -680,6 +681,7 @@ Item {
                         objectName: "spaceConflict:" + block.text
                         Layout.fillWidth: true
                         text: block.conflictSummary.length > 0 ? qsTr("A concurrent edit could not be merged (%1):").arg(block.conflictSummary) : qsTr("A concurrent edit could not be merged:")
+                        wrapMode: Text.Wrap
                         color: block.muted
                         font.pixelSize: Theme.type.caption.size
                     }

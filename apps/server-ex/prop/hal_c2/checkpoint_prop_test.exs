@@ -3,7 +3,8 @@ defmodule HalC2.CheckpointPropTest do
   The round-trip law of `HalC2.Checkpoint`: a workspace restored to a captured
   checkpoint holds exactly the files that were there when it was captured, and
   capturing or restoring, even one stopped part way, leaves the user's own staging
-  area as it was and no private index behind. Each case runs in a real git
+  area as it was and no private index behind. And of a turn's diff: it holds the agent's
+  own changes, all of them, and not what git brought in. Each case runs in a real git
   repository of its own, so the cases stay few.
   """
 
@@ -529,6 +530,239 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # A turn in a repository with a remote, a colleague who pushes to it, and a branch
+  # "side" of the user's own: the agent edits, commits, amends, pushes, merges and rebases
+  # onto what the colleague pushed (resolving the conflicts) and switches branches, in any
+  # order, while the user may have edits of their own from before. Every file the agent
+  # wrote that ends up different is in the turn's diff; no file is that neither the agent
+  # nor the user's edits touched, nor a commit the agent made over (an amend, a rebase);
+  # and the turn's list of files is the diff's.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
+  property "a turn's diff has all the agent wrote and nothing git brought in",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [side, dirty, steps] <- [some_paths(), some_paths(), steps()] do
+      played = play_turn(side, dirty, steps)
+
+      (played.shown == played.listed and played.missing == [] and played.extra == [])
+      |> when_fail(IO.puts("the turn: #{inspect(played, pretty: true)}"))
+      |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+    end
+  end
+
+  defp some_paths, do: let(some <- resize(3, list(oneof(@paths))), do: Enum.uniq(some))
+
+  defp steps do
+    path = oneof(@paths)
+
+    resize(
+      9,
+      non_empty(
+        list(
+          frequency([
+            {4, {:write, path}},
+            {1, {:remove, path}},
+            {3, {:colleague_pushes, path}},
+            {3, :commit},
+            {1, :amend},
+            {1, :push},
+            {3, :merge},
+            {3, :rebase},
+            {2, :switch}
+          ])
+        )
+      )
+    )
+  end
+
+  defp play_turn(side, dirty, steps) do
+    home = scratch_dir()
+    [dir, theirs] = for name <- ["ours", "theirs"], do: Path.join(home, name)
+    remote = Path.join(home, "remote.git")
+
+    try do
+      git!(home, ["init", "-q", "--bare", "-b", "main", remote])
+      git!(home, ["clone", "-q", remote, dir])
+      identify(dir)
+      git!(dir, ~w(checkout -q -b main))
+      # Not every path is there from the start.
+      write_snapshot(dir, Map.new(["README.md" | Enum.take(@paths, 3)], &{&1, "start\n"}))
+      commit_all(dir)
+      git!(dir, ~w(push -q -u origin main))
+      git!(home, ["clone", "-q", remote, theirs])
+      identify(theirs)
+
+      git!(dir, ~w(checkout -q -b side))
+      for path <- side, do: write_text(dir, path, "side\n")
+      commit_all(dir)
+      git!(dir, ~w(checkout -q main))
+      for path <- dirty, do: write_text(dir, path, "the user's\n")
+
+      scope = Checkpoint.scope_id("t")
+      # What `Checkpoint.baseline/3` takes, without the 5 s it has: a busy disk outlasts them.
+      %{"status" => "ready"} = Checkpoint.capture_run(dir, scope, 0, nil, "n", "t", nil)
+      before = read_snapshot(dir)
+
+      turn = %{dir: dir, theirs: theirs, open: [], committed: [], remade: []}
+
+      turn =
+        steps
+        |> Enum.with_index()
+        |> Enum.reduce(turn, fn {step, n}, turn ->
+          missing = Enum.reject(turn.open, &File.exists?(Path.join(dir, &1)))
+          put_back(step(step, "#{n}\n", turn), step, missing)
+        end)
+
+      now = read_snapshot(dir)
+      checkpoint = Checkpoint.capture_run(dir, scope, 1, "run-1", "n", "t", nil)
+
+      checkpoints = [checkpoint | Checkpoint.baselines(dir, scope, 1, "n", "t", nil)]
+
+      state = %HalC2.StreamState{
+        entities: %{
+          "run" => %{"run-1" => %{"id" => "run-1", "status" => "completed"}},
+          "checkpoint" => Map.new(checkpoints, &{&1["id"], &1}),
+          "checkpoint-scope" => %{
+            scope => Checkpoint.scope("t", "run-1", "n", "pt", dir, "2026-01-01T00:00:00Z")
+          }
+        }
+      }
+
+      {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", 0, 1, false)
+      shown = for [_, path] <- Regex.scan(~r"^diff --git a/.* b/(.*)$"m, diff), do: path
+      wrote = Enum.uniq(turn.open ++ turn.committed)
+      differs = for path <- wrote, before[path] != now[path], do: path
+
+      %{
+        steps: steps,
+        shown: Enum.sort(shown),
+        listed: Enum.map(checkpoint["files"], & &1["path"]),
+        missing: differs -- shown,
+        extra: shown -- Enum.uniq(wrote ++ turn.remade ++ dirty)
+      }
+    after
+      File.rm_rf!(home)
+    end
+  end
+
+  # One thing the agent (or the colleague) does; `text` is the step's own, so no two
+  # writes are alike. Git may refuse a step for the state it finds, as it may for an agent.
+  defp step({:write, path}, text, turn) do
+    write_text(turn.dir, path, text)
+    wrote(turn, [path])
+  end
+
+  defp step({:remove, path}, _text, turn) do
+    case File.rm(Path.join(turn.dir, path)) do
+      :ok -> wrote(turn, [path])
+      {:error, _} -> turn
+    end
+  end
+
+  defp step({:colleague_pushes, path}, text, turn) do
+    git!(turn.theirs, ~w(pull -q --rebase))
+    write_text(turn.theirs, path, "theirs " <> text)
+    commit_all(turn.theirs)
+    git!(turn.theirs, ~w(push -q))
+    git!(turn.dir, ~w(fetch -q))
+    turn
+  end
+
+  defp step(:commit, _text, turn) do
+    turn = stage(turn)
+    git(turn.dir, ~w(commit -q -m change))
+    turn
+  end
+
+  # Only a commit nobody else has.
+  defp step(:amend, _text, turn) do
+    if lines(turn.dir, ~w(rev-list -n 1 HEAD ^origin/main)) == [] do
+      turn
+    else
+      turn = turn |> remade(~w(HEAD^..HEAD)) |> stage()
+      git!(turn.dir, ~w(commit -q --amend --no-edit --allow-empty))
+      turn
+    end
+  end
+
+  defp step(:push, _text, turn) do
+    git(turn.dir, ~w(push -q origin HEAD:main))
+    turn
+  end
+
+  defp step(:merge, text, turn) do
+    git(turn.dir, ~w(merge -q --no-edit origin/main))
+    resolve(turn, text, ~w(commit -q --no-edit))
+  end
+
+  defp step(:rebase, text, turn) do
+    turn = remade(turn, ~w(origin/main..HEAD))
+    git(turn.dir, ~w(rebase -q origin/main))
+    resolve(turn, text, ~w(rebase --continue))
+  end
+
+  defp step(:switch, _text, turn) do
+    other = if git!(turn.dir, ~w(branch --show-current)) == "main\n", do: "side", else: "main"
+    git(turn.dir, ["checkout", "-q", other])
+    turn
+  end
+
+  defp resolve(turn, text, continue) do
+    case lines(turn.dir, ~w(diff --name-only --diff-filter=U)) do
+      [] ->
+        turn
+
+      conflicts ->
+        for path <- conflicts, do: write_text(turn.dir, path, "resolved " <> text)
+        git!(turn.dir, ["add", "--" | conflicts])
+        git(turn.dir, ["-c", "core.editor=true" | continue])
+        resolve(%{turn | committed: conflicts ++ turn.committed}, "again " <> text, continue)
+    end
+  end
+
+  # A deletion that is not committed leaves no trace once git has put its own version of
+  # the file there, so the file is no longer the agent's.
+  defp put_back(turn, step, missing) when step in [:merge, :rebase, :switch] do
+    back = Enum.filter(missing, &File.exists?(Path.join(turn.dir, &1)))
+    %{turn | open: turn.open -- back}
+  end
+
+  defp put_back(turn, _step, _missing), do: turn
+
+  # The files the agent's writes are in: `open` ones not committed yet, `committed` ones.
+  defp wrote(turn, paths), do: %{turn | open: Enum.uniq(paths ++ turn.open)}
+
+  # Stages everything for a commit of the agent's.
+  defp stage(turn) do
+    git!(turn.dir, ~w(add -A))
+    staged = lines(turn.dir, ~w(diff --cached --name-only --no-renames))
+    %{turn | open: [], committed: staged ++ turn.committed}
+  end
+
+  # The files of commits about to be made over.
+  defp remade(turn, commits),
+    do: %{
+      turn
+      | remade: lines(turn.dir, ~w(log --format= --name-only -m) ++ commits) ++ turn.remade
+    }
+
+  defp lines(dir, args), do: String.split(git!(dir, args), "\n", trim: true)
+
+  defp commit_all(dir) do
+    git!(dir, ~w(add -A))
+    git(dir, ~w(commit -q -m change))
+  end
+
+  defp identify(dir) do
+    git!(dir, ~w(config user.name t))
+    git!(dir, ~w(config user.email t@t))
+  end
+
+  defp write_text(dir, path, text) do
+    full = Path.join(dir, path)
+    File.mkdir_p!(Path.dirname(full))
+    File.write!(full, text)
+  end
+
   defp nested_round_trip(first, second) do
     dir = scratch_dir()
 
@@ -813,7 +1047,13 @@ defmodule HalC2.CheckpointPropTest do
   end
 
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    {out, 0} = git(dir, args)
     out
+  end
+
+  # Without the developer's own settings: some change what a pull or a rebase does.
+  defp git(dir, args) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    System.cmd("git", args, cd: dir, stderr_to_stdout: true, env: env)
   end
 end

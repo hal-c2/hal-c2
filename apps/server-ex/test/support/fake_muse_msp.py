@@ -38,6 +38,8 @@
 # far.
 import json, os, queue, signal, sys, threading, uuid
 
+import fake_death  # dies mid-turn when a step asks it to
+
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
 CONFIG = os.path.join(DIR, "config.json")
