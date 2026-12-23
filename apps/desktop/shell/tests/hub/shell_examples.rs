@@ -36,6 +36,7 @@ struct Example {
     engine: Engine,
     window: TestWindow,
     root: ObjectId,
+    height: f64,
     /// The MC the shell follows, when the test plays one.
     mc: Option<Rc<FakeMc>>,
     _home: TempDir,
@@ -70,6 +71,20 @@ impl Example {
         mc: Option<Rc<FakeMc>>,
         edit: impl Fn(String) -> String,
         files: &[(&str, &str)],
+    ) -> Example {
+        Example::install_sized(name, (width, HEIGHT), mc, edit, files, false)
+    }
+
+    /// [`Example::install_with`] in a window of `size`, started with
+    /// `--allow-local-folder-import` when `local_folders` is true: QML reads
+    /// that once, so it cannot be turned on later.
+    fn install_sized(
+        name: &str,
+        (width, height): (f64, f64),
+        mc: Option<Rc<FakeMc>>,
+        edit: impl Fn(String) -> String,
+        files: &[(&str, &str)],
+        local_folders: bool,
     ) -> Example {
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let config = home.path().join("config");
@@ -119,7 +134,7 @@ impl Example {
         ljos_controls::WindowSystem::of(&engine).set_host(|| {});
         engine.set_wall_clock_origin(Some(NOW_MS));
         // Before the shell starts, for its timers to start on the window's clock.
-        let mut window = TestWindow::new(&engine, width, HEIGHT);
+        let mut window = TestWindow::new(&engine, width, height);
         let disconnected = Rc::new(Disconnected::default());
         let launch = Launch {
             config_dir: Some(config),
@@ -130,6 +145,7 @@ impl Example {
                 &engine,
                 &Launch {
                     mc_origin: Some("http://127.0.0.1:1".into()),
+                    allow_local_folder_import: local_folders,
                     ..launch
                 },
                 mc.clone(),
@@ -146,7 +162,7 @@ impl Example {
         window.show(root).unwrap();
         window.settle().unwrap();
         // Then resized to the test's size, as tst_ShellExamples resizes it.
-        for (name, size) in [("width", width), ("height", HEIGHT)] {
+        for (name, size) in [("width", width), ("height", height)] {
             engine.write_by_name(root, name, Value::from(size)).unwrap();
         }
         window.settle().unwrap();
@@ -154,6 +170,7 @@ impl Example {
             engine,
             window,
             root,
+            height,
             mc,
             _home: home,
         };
@@ -438,7 +455,6 @@ fn the_dashboard_drawer_opens_on_its_cards_and_clock() {
         engine
             .write_by_name(example.root, "drawerOpen", Value::Bool(true))
             .unwrap();
-        // An OpacityAnimator writes its property once it is done, as Qt's.
         for _ in 0..30 {
             example.advance(16);
         }
@@ -1814,35 +1830,23 @@ fn the_page_header_chip_stays_in_a_zoomed_window() {
 }
 
 #[test]
-fn the_examples_sidebars_snap_under_reduce_motion() {
+fn the_calm_examples_sidebars_open_and_close_at_once() {
     for name in ["minimal", "terminal"] {
         let mut example = Example::install(name, 1400.0);
         let sidebar = example.sidebar();
         let open = example.width(sidebar);
         assert!(open > 0.0, "{name}'s sidebar shows");
-
-        // Moving: a frame into the slide, the list is part way closed.
-        example.toggle_sidebar();
-        example.advance(16);
-        let sliding = example.width(sidebar);
-        assert!(
-            sliding > 0.0 && sliding < open,
-            "{name}'s sidebar slides: {sliding} of {open}"
-        );
-        example.advance(1_000);
-        example.toggle_sidebar();
-        example.advance(1_000);
-        assert_eq!(example.width(sidebar), open);
-
-        // Less motion, asked for while the shell runs: the first frame has
-        // it closed, and the next open has it whole.
-        example.reduce_motion(true);
-        example.toggle_sidebar();
-        example.advance(16);
-        assert_eq!(example.width(sidebar), 0.0, "{name}'s sidebar snaps shut");
-        example.toggle_sidebar();
-        example.advance(16);
-        assert_eq!(example.width(sidebar), open, "{name}'s sidebar snaps open");
+        // Whether or not the system asks for less motion.
+        for reduced in [false, true] {
+            example.reduce_motion(reduced);
+            example.toggle_sidebar();
+            example.advance(16);
+            assert!(!example.shown(sidebar), "{name}'s sidebar snaps shut");
+            example.toggle_sidebar();
+            example.advance(16);
+            assert!(example.shown(sidebar), "{name}'s sidebar snaps open");
+            assert_eq!(example.width(sidebar), open);
+        }
     }
 }
 
@@ -2349,14 +2353,20 @@ impl Example {
     }
 
     /// With `SHELL_EXAMPLE_PICTURES` set to a directory, a picture of the
-    /// window there as `<name>.png`, to look at; else nothing.
+    /// window there as `<name>.png`, to look at; else nothing. The last
+    /// thing done with a window: the picture leaves the engine on a clock of
+    /// its own, which the window's `advance` does not move.
     fn picture(&self, name: &str, width: f64) {
         let Some(dir) = std::env::var_os("SHELL_EXAMPLE_PICTURES") else {
             return;
         };
-        let png =
-            ljos::render::render_png(&self.engine, self.root, (width as u32, HEIGHT as u32), 0)
-                .expect("a picture");
+        let png = ljos::render::render_png(
+            &self.engine,
+            self.root,
+            (width as u32, self.height as u32),
+            0,
+        )
+        .expect("a picture");
         std::fs::write(Path::new(&dir).join(format!("{name}.png")), png).unwrap();
     }
 }
@@ -2888,4 +2898,532 @@ fn the_view_menu_offers_to_hide_the_preview_once_it_is_open() {
     assert!(commands.run(&example.engine, "preview.toggle"));
     example.window.settle().unwrap();
     assert_eq!(label(&example), ["Hide Preview"]);
+}
+
+/// A folder of projects on this machine, as a user keeps one.
+fn code_folder(home: &Path) -> PathBuf {
+    let code = home.join("Code");
+    for folder in [
+        "hal-c2/apps/desktop",
+        "hal-c2/apps/server-ex",
+        "hal-c2/docs",
+        "hal-c2/features",
+        "hal-c2/packages",
+        "garden-notes/2026",
+        "garden-notes/drawings",
+        "weather-station/firmware",
+        "weather-station/web",
+    ] {
+        std::fs::create_dir_all(code.join(folder)).unwrap();
+    }
+    for file in ["hal-c2/README.md", "hal-c2/mise.toml"] {
+        std::fs::write(code.join(file), "").unwrap();
+    }
+    code
+}
+
+/// `minutes` before [`NOW_MS`].
+fn ago(minutes: i64) -> String {
+    let at = 12 * 60 - minutes;
+    format!("2026-10-25T{:02}:{:02}:00Z", at / 60, at % 60)
+}
+
+/// A busy day over three projects under `code`: three agents at work, one
+/// that needs an approval and one an answer, one waiting on its background
+/// tasks, one that failed, and finished work.
+fn busy_day(code: &Path) -> Json {
+    use serde_json::json;
+    let project = |id: &str| {
+        json!(["a", id, "project", {"id": id, "title": id,
+            "workspaceRoot": code.join(id).to_str().unwrap(),
+            "createdAt": ago(700), "updatedAt": ago(9)}])
+    };
+    let thread = |id: &str, project: &str, title: &str, minutes: i64, extra: Json| {
+        let mut row = json!({"id": id, "projectId": project, "title": title, "branch": "main",
+            "worktreePath": null, "createdAt": ago(600), "updatedAt": ago(minutes),
+            "latestUserMessageAt": ago(minutes),
+            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!(["a", id, "thread", row])
+    };
+    let working = |started: i64| {
+        json!({"status": "running", "latestRunId": "r", "activeRunId": "r",
+            "latestRunStartedAt": ago(started)})
+    };
+    let mut open = working(12);
+    open["branch"] = json!("feat/sidebar-rows");
+    let rows = vec![
+        project("hal-c2"),
+        project("garden-notes"),
+        project("weather-station"),
+        thread(
+            "t1",
+            "hal-c2",
+            "Keep sidebar rows aligned at twice the text size",
+            2,
+            open,
+        ),
+        thread(
+            "t2",
+            "weather-station",
+            "Read the rain gauge over serial",
+            6,
+            working(41),
+        ),
+        thread(
+            "t3",
+            "hal-c2",
+            "Sort threads by when they need you",
+            8,
+            working(3),
+        ),
+        thread(
+            "t4",
+            "hal-c2",
+            "Drop the unused migration table",
+            11,
+            json!({"status": "running", "latestRunId": "r", "activeRunId": "r",
+                "latestRunStartedAt": ago(20),
+                "pendingRuntimeRequest": {"kind": "command_approval", "requestId": "q1"}}),
+        ),
+        thread(
+            "t5",
+            "garden-notes",
+            "Turn the planting plan into a calendar",
+            17,
+            json!({"status": "running", "latestRunId": "r", "activeRunId": "r",
+                "latestRunStartedAt": ago(22),
+                "pendingRuntimeRequest": {"kind": "user_input", "requestId": "q2"}}),
+        ),
+        thread(
+            "t6",
+            "hal-c2",
+            "Run the scroll benchmark overnight",
+            25,
+            json!({"status": "idle", "latestRunId": "r", "latestRunCompletedAt": ago(25),
+                "pendingBackgroundTasks": [{"id": "b1"}]}),
+        ),
+        thread(
+            "t7",
+            "weather-station",
+            "Flash the new firmware",
+            38,
+            json!({"status": "failed", "latestRunId": "r", "latestRunCompletedAt": ago(38)}),
+        ),
+        thread(
+            "t8",
+            "garden-notes",
+            "Label last summer's photos",
+            55,
+            json!({"status": "completed", "latestRunId": "r", "latestRunCompletedAt": ago(55)}),
+        ),
+        thread(
+            "t9",
+            "hal-c2",
+            "Shorten the first launch",
+            300,
+            json!({"settledOverride": "settled", "settledAt": ago(290)}),
+        ),
+        thread(
+            "t10",
+            "weather-station",
+            "Chart a week of wind",
+            400,
+            json!({"settledOverride": "settled", "settledAt": ago(380)}),
+        ),
+    ];
+    json!({"t": "shell",
+        "mcs": [{"mc": "a", "online": true, "epoch": "e", "rev": 1,
+                 "environment": {"environmentId": "env-1", "label": "This computer",
+                    "capabilities": {"threadSettlement": true, "threadSnooze": true}}}],
+        "rows": rows})
+}
+
+/// The open thread's conversation: a question answered, and a turn under way.
+fn conversation() -> [Json; 2] {
+    use serde_json::json;
+    // The timeline counts a turn's time on the computer's own clock.
+    let began = (chrono::Utc::now() - chrono::TimeDelta::minutes(12)).to_rfc3339();
+    let item = |id: &str, kind: &str, run: &str, ordinal: usize, text: &str, at: i64| {
+        json!(["turn-item", id, {"id": id, "type": kind, "runId": run, "ordinal": ordinal,
+            "text": text, "status": "completed", "startedAt": ago(at), "updatedAt": ago(at)}])
+    };
+    [
+        json!({"t": "snapshot", "part": 0, "done": true, "offset": 1, "handle": "h", "floor": null,
+        "rows": [
+            ["run", "r0", {"id": "r0", "ordinal": 1, "status": "completed",
+                "startedAt": ago(34), "completedAt": ago(30)}],
+            ["run", "r", {"id": "r", "ordinal": 2, "status": "running", "startedAt": began}],
+            item("m1", "user_message", "r0", 1,
+                "The sidebar's rows drift apart when I double the text size. Can you see why?", 34),
+            item("m2", "assistant_message", "r0", 2,
+                "Two of the three icons are sized in pixels, so they stay small while the \
+                 label beside them grows. The third follows the type scale, which is why only \
+                 that row lines up.\n\nI can move all three onto the same scale. It touches \
+                 `SidebarThreadRow.qml` and nothing else.", 30),
+            item("m3", "user_message", "r", 3,
+                "Do that, and check it at one and a half as well.", 12),
+            item("m4", "assistant_message", "r", 4,
+                "All three icons follow the type scale now. Rendering the list at 1x, 1.5x and \
+                 2x to compare the baselines.", 2),
+        ]}),
+        json!({"t": "live", "offset": 1, "handle": "h"}),
+    ]
+}
+
+/// `name` on a busy day, in a window of `size`, in the system's dark or light.
+fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
+    let mc = Rc::new(FakeMc::default());
+    let mut example =
+        Example::install_sized(name, size, Some(mc.clone()), |shell| shell, &[], true);
+    let engine = example.engine.clone();
+    ljos::testing::update_system_prefs(&engine, |p| {
+        p.color_scheme = if dark {
+            ljos::prelude::ColorScheme::Dark
+        } else {
+            ljos::prelude::ColorScheme::Light
+        }
+    });
+    let code = code_folder(example._home.path());
+    let bridge = Bridge::of(&engine);
+    mc.frame(&engine, "shell", "", busy_day(&code));
+    bridge.dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t1"}),
+    );
+    connected(&engine);
+    for frame in conversation() {
+        mc.frame(&engine, "stream", "env-1", frame);
+    }
+    mc.frame(
+        &engine,
+        "vcs",
+        "env-1",
+        checkout("feat/sidebar-rows", true, 3, 2, 0),
+    );
+    // Past the shell's opening animations.
+    example.advance(1000);
+    example
+}
+
+/// The example on a busy day at both sizes and in each appearance it has, to
+/// look at (`SHELL_EXAMPLE_PICTURES`). Under reduced motion, so the
+/// dashboard's cat is on its still frame in every picture.
+fn pictures_of_a_busy_day(name: &str, appearances: &[&str]) {
+    for (size, label) in [((1280.0, 800.0), "wide"), ((900.0, 600.0), "small")] {
+        for look in appearances {
+            let day = || {
+                let mut example = busy(name, size, *look == "dark");
+                example.reduce_motion(true);
+                example.advance(1000);
+                example
+            };
+            day().picture(&format!("busy-{name}-{label}-{look}"), size.0);
+            if name == "dashboard" {
+                let mut example = day();
+                example
+                    .engine
+                    .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+                    .unwrap();
+                example.advance(3000);
+                example.picture(&format!("busy-{name}-{label}-{look}-drawer"), size.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_dashboard_example_on_a_busy_day() {
+    pictures_of_a_busy_day("dashboard", &["light"]);
+}
+
+#[test]
+fn the_folders_example_on_a_busy_day() {
+    pictures_of_a_busy_day("folders", &["light", "dark"]);
+}
+
+#[test]
+fn the_glass_example_on_a_busy_day() {
+    pictures_of_a_busy_day("glass", &["light", "dark"]);
+}
+
+#[test]
+fn the_minimal_example_on_a_busy_day() {
+    pictures_of_a_busy_day("minimal", &["dark"]);
+}
+
+#[test]
+fn the_terminal_example_on_a_busy_day() {
+    pictures_of_a_busy_day("terminal", &["dark"]);
+}
+
+/// Every item named `name` that shows, some of it in the window.
+fn all_shown(example: &Example, name: &str) -> Vec<ObjectId> {
+    let mut found = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(example.engine.children(item));
+        if text(&example.engine, item, "objectName") == name
+            && example.shown(item)
+            && on_screen(example, item)
+        {
+            found.push(item);
+        }
+    }
+    found
+}
+
+/// The key of the thread the window shows.
+fn open_key(engine: &Engine) -> Json {
+    Bridge::of(engine).published(engine, "route").unwrap()["threadKey"].clone()
+}
+
+/// A field of what the shell publishes about how many agents work, need the
+/// person and failed.
+fn tally(engine: &Engine, field: &str) -> Json {
+    Bridge::of(engine).published(engine, "sidebar").unwrap()["tally"][field].clone()
+}
+
+#[test]
+fn every_example_shows_who_works_and_takes_you_to_who_needs_you() {
+    for name in ["dashboard", "folders", "glass", "minimal", "terminal"] {
+        for width in [1280.0, 900.0] {
+            let mut example = busy(name, (width, HEIGHT), true);
+            let engine = example.engine.clone();
+            example.window.set_accessibility_active(true).unwrap();
+            let mut names = Vec::new();
+            accessible_names(&example.window.accessibility_tree(), &mut names);
+            for (count, says) in [
+                ("tallyWorking", "4 agents working"),
+                ("tallyNeedsYou", "2 agents need you"),
+                ("tallyFailed", "1 agent failed"),
+            ] {
+                assert_eq!(
+                    all_shown(&example, count).len(),
+                    1,
+                    "{name} at {width} shows {count} once"
+                );
+                assert!(
+                    names.iter().any(|n| n == says),
+                    "{name} at {width} reads {says:?} in {names:?}"
+                );
+            }
+            example.window.set_accessibility_active(false).unwrap();
+
+            // One press goes to the thread that has waited longest, the next
+            // press to the other one.
+            for _ in 0..2 {
+                let next = tally(&engine, "needsYouNext");
+                assert!(next.is_string(), "a thread to go to: {next}");
+                assert_ne!(next, open_key(&engine));
+                let needs_you = all_shown(&example, "tallyNeedsYou")[0];
+                example.click(needs_you);
+                assert_eq!(open_key(&engine), next, "{name} at {width} opens it");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_dashboard_cat_says_who_needs_you_and_its_rail_which_project() {
+    let mut example = busy("dashboard", (1280.0, HEIGHT), false);
+    let engine = example.engine.clone();
+    // hal-c2 has a thread that needs an approval, garden-notes one that needs
+    // an answer, and weather-station one that failed beside one at work.
+    let mut badged = Vec::new();
+    let mut stack = vec![example.root];
+    while let Some(item) = stack.pop() {
+        stack.extend(engine.children(item));
+        if text(&engine, item, "objectName") == "railBadge" && example.shown(item) {
+            badged.push(item);
+        }
+    }
+    assert_eq!(badged.len(), 3, "each project's button has its state");
+    example.window.set_accessibility_active(true).unwrap();
+    let mut names = Vec::new();
+    accessible_names(&example.window.accessibility_tree(), &mut names);
+    for says in [
+        "hal-c2, Needs approval",
+        "garden-notes, Needs answer",
+        "weather-station, Working",
+    ] {
+        assert!(names.iter().any(|n| n == says), "{says:?} in {names:?}");
+    }
+    example.window.set_accessibility_active(false).unwrap();
+
+    engine
+        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(3_000);
+    let report = example.item("catReport");
+    assert_eq!(text(&engine, report, "text"), "2 agents need you");
+    let next = tally(&engine, "needsYouNext");
+    let go = example.item("catGo");
+    example.click(go);
+    assert_eq!(open_key(&engine), next);
+    example.advance(1_000);
+    let drawer = example.item("drawer");
+    assert!(!example.shown(drawer), "the drawer makes way for it");
+}
+
+#[test]
+fn the_folders_example_starts_where_the_projects_lie_side_by_side() {
+    let mut example = busy("folders", (1280.0, HEIGHT), true);
+    example.advance(1_000);
+    let heading = example.item("folderExplorerHeading");
+    assert_eq!(text(&example.engine, heading, "text"), "Code");
+    let mut states: Vec<String> = all_shown(&example, "folderState")
+        .into_iter()
+        .map(|item| text(&example.engine, item, "text"))
+        .collect();
+    states.sort();
+    assert_eq!(states, ["Needs answer", "Needs approval", "Working"]);
+}
+
+/// The MC says that `threads` of the [`busy_day`] have finished, and need
+/// nobody.
+fn finished(example: &mut Example, threads: &[&str]) {
+    use serde_json::json;
+    let day = busy_day(&example._home.path().join("Code"));
+    let rows: Vec<Json> = day["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| threads.contains(&row[1].as_str().unwrap()))
+        .map(|row| {
+            let mut fields = row[3].clone();
+            let thread = fields.as_object_mut().unwrap();
+            thread.remove("pendingRuntimeRequest");
+            thread.remove("activeRunId");
+            thread.insert("status".into(), json!("completed"));
+            thread.insert("latestRunCompletedAt".into(), json!(ago(1)));
+            json!([row[1], row[2], fields])
+        })
+        .collect();
+    assert_eq!(rows.len(), threads.len(), "the day has {threads:?}");
+    example.mc.as_ref().unwrap().frame(
+        &example.engine,
+        "shell",
+        "",
+        json!({"t": "shell.rows", "mc": "a", "epoch": "e", "rev": 2, "rows": rows}),
+    );
+    example.advance(1_000);
+}
+
+// The cat's report, its button's words and where the button goes are about
+// the same threads: with only the open thread waiting, there is nowhere to
+// go, though another failed.
+#[test]
+fn the_dashboard_cat_never_reports_one_thread_and_opens_another() {
+    let mut example = busy("dashboard", (1280.0, HEIGHT), false);
+    let engine = example.engine.clone();
+    Bridge::of(&engine).dispatch(
+        &engine,
+        "thread.open",
+        serde_json::json!({"key": "env-1:t4"}),
+    );
+    finished(&mut example, &["t5"]);
+    engine
+        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+        .unwrap();
+    example.advance(3_000);
+    assert_eq!(open_key(&engine), "env-1:t4");
+    assert_eq!(tally(&engine, "needsYou"), 1);
+    assert_eq!(tally(&engine, "needsYouNext"), Json::Null);
+    assert_eq!(tally(&engine, "failedNext"), "env-1:t7");
+    let report = example.item("catReport");
+    let go = example.item("catGo");
+    assert_eq!(text(&engine, report, "text"), "1 agent needs you");
+    assert!(!example.shown(go), "the one that needs you is open already");
+
+    finished(&mut example, &["t4"]);
+    assert_eq!(text(&engine, report, "text"), "1 agent failed");
+    assert!(example.shown(go), "the failed thread is a press away");
+    assert_eq!(text(&engine, go, "text"), "See what failed");
+    example.click(go);
+    assert_eq!(open_key(&engine), "env-1:t7");
+}
+
+/// The rail's button the keyboard is on after each of `presses` of `key`.
+fn along_rail(example: &mut Example, key: i32, presses: usize) -> Vec<String> {
+    (0..presses)
+        .map(|_| {
+            example.window.key(&KeyEvent::press(key));
+            example.window.settle().unwrap();
+            match example.engine.read_by_name(example.root, "activeFocusItem") {
+                Value::Object(item) => text(&example.engine, item, "text"),
+                other => panic!("the keyboard is on no item: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// The keyboard on the dashboard rail's first button.
+fn on_rail(example: &Example) {
+    let engine = &example.engine;
+    // Only the rail's buttons wear a badge.
+    let first = find_where(engine, example.root, &|obj| {
+        engine.find_property(obj, "badge").is_some() && text(engine, obj, "text") == "Dashboard"
+    })
+    .expect("the rail starts with the dashboard's button");
+    call(engine, first, "forceActiveFocus", &[]);
+}
+
+#[test]
+fn the_arrow_keys_go_along_the_dashboard_rail() {
+    let mut example = busy("dashboard", (1280.0, HEIGHT), false);
+    on_rail(&example);
+    let down = along_rail(&mut example, qt::KEY_DOWN, 11);
+    let mut projects = down[1..4].to_vec();
+    projects.sort();
+    assert_eq!(down[0], "All projects");
+    assert_eq!(projects, ["garden-notes", "hal-c2", "weather-station"]);
+    assert_eq!(
+        down[4..],
+        [
+            "New thread",
+            "Pull requests",
+            "Usage",
+            "Command palette",
+            "Add project",
+            "Settings",
+            // The last one keeps the keyboard.
+            "Settings",
+        ]
+    );
+    // Back the way it came, and the first one keeps the keyboard.
+    let up = along_rail(&mut example, qt::KEY_UP, 11);
+    let mut back: Vec<String> = down[..9].iter().rev().cloned().collect();
+    back.extend(["Dashboard".to_owned(), "Dashboard".to_owned()]);
+    assert_eq!(up, back);
+
+    // With no project there is no thread to start: its button is passed over.
+    let mut empty = Example::install("dashboard", 1280.0);
+    on_rail(&empty);
+    assert_eq!(
+        along_rail(&mut empty, qt::KEY_DOWN, 2),
+        ["All projects", "Pull requests"]
+    );
+}
+
+#[test]
+fn the_terminal_prompt_is_red_for_a_failure_then_yellow_for_who_needs_you() {
+    let mut example = busy("terminal", (1280.0, HEIGHT), true);
+    let engine = example.engine.clone();
+    let root = example.root;
+    let [red, yellow, green] = ["red", "yellow", "green"].map(|name| text(&engine, root, name));
+    assert!(
+        red != yellow && yellow != green && red != green,
+        "three colours: {red}, {yellow}, {green}"
+    );
+    let mark = example.item("promptMark");
+    // One failed and two need you: the failure comes first.
+    assert_eq!(text(&engine, mark, "color"), red);
+    finished(&mut example, &["t7"]);
+    assert_eq!(text(&engine, mark, "color"), yellow);
+    finished(&mut example, &["t4", "t5"]);
+    assert_eq!(text(&engine, mark, "color"), green);
 }

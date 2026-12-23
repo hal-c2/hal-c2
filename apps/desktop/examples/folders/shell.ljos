@@ -6,10 +6,12 @@ import HalC2.Bricks
 
 // Folders: the built-in shell with a folder explorer beside the threads,
 // filled into DefaultShell's slots rather than laid out anew. The explorer
-// goes in `navigationPanel`, headed by the name of the folder it browses (its
-// path is the heading's tooltip and the window's title, for the window list);
-// with no folder open it says how to choose one. On macOS the heading lies in
-// the title band, as Finder's does. The palette is yours: there is no
+// goes in `navigationPanel`, headed by the name of the folder it browses, with
+// where that is and how many agents work or need you on the line below. A
+// project's folder says on its own row what the project's threads are at, and
+// the tree starts in the folder that holds your projects when they lie side by
+// side. With no folder open it says how to choose one. On macOS the heading
+// lies in the title band, as Finder's does. The palette is yours: there is no
 // theme.json here.
 DefaultShell {
     id: root
@@ -29,6 +31,18 @@ DefaultShell {
         return path.split(/[\\\/]/).filter(part => part.length > 0).pop() ?? path;
     }
 
+    // The folder `path` is in; empty for one with none to name.
+    function parentOf(path) {
+        return path.replace(/[\\\/]?[^\\\/]*[\\\/]*$/, "");
+    }
+
+    // Where to start for the project in `path`: the folder it shares with
+    // another of `projects`, to see them side by side, else its own.
+    function startIn(path, projects) {
+        const holder = parentOf(path);
+        return holder.length > 0 && projects.some(other => other !== path && parentOf(other) === holder) ? holder : path;
+    }
+
     title: browsePath.length > 0 ? qsTr("%1 — %2").arg(shownPath).arg(appName) : qsTr("%1 · folders").arg(appName)
     navigationPanel: explorerComponent
 
@@ -39,6 +53,9 @@ DefaultShell {
             rootPath: root.browsePath
             heading: root.browsePath.length > 0 ? root.folderName(root.shownPath) : qsTr("Explorer")
             headingTip: root.shownPath
+            place: root.parentOf(root.shownPath)
+            status: AgentTally {}
+            startFolder: project => root.startIn(project.workspaceRoot, localProjects.map(other => other.workspaceRoot))
             onRootPathChanged: root.browsePath = rootPath
         }
     }

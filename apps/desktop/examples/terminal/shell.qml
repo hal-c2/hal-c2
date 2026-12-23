@@ -3,9 +3,11 @@ import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
 
-// Terminal: a status line on top (the wordmark, a prompt in the thread's
-// checkout, thread counts and the model, in the palette's colours), the
-// sidebar on the darker chrome, sharp corners and mono type everywhere.
+// Terminal: one status line on top that reads as a prompt, in the thread's
+// checkout: project, branch and what it carries, then how many agents work,
+// need you and failed, and the model. The prompt's mark takes the colour of
+// the worst of them, as a shell's does after a command that failed. Sharp
+// corners, mono type and nothing that slides.
 // Built for a tiling desktop such as Omarchy, where the bar has the clock
 // and windows have no buttons; the flags below add them back for a
 // floating one. `vp run theme:qt` writes a theme.json in the colours of
@@ -19,7 +21,6 @@ ShellWindow {
     // The sixteen ANSI slots as a chip, to check what the theme carries.
     property bool showSwatches: false
 
-    readonly property var sidebarState: Shell.state.sidebar ?? null
     readonly property var composerState: Shell.state.composer ?? null
     readonly property var workspace: Shell.state.workspace ?? null
     readonly property var git: workspace?.git ?? null
@@ -37,6 +38,7 @@ ShellWindow {
     readonly property color cyan: Theme.palette.color("ansiCyan", Theme.palette.color("info", "#7dcfff"))
     readonly property color green: Theme.palette.color("ansiGreen", Theme.palette.color("update", "#9ece6a"))
     readonly property color yellow: Theme.palette.color("ansiYellow", Theme.palette.color("warning", "#e0af68"))
+    readonly property color red: Theme.palette.color("ansiRed", Theme.palette.color("error", "#f7768e"))
     readonly property color magenta: Theme.palette.color("ansiMagenta", Theme.palette.color("accent", "#bb9af7"))
     readonly property var swatches: [Theme.palette.color("ansiBlack", Theme.palette.color("surfaceRaised", "#2e3247")), Theme.palette.color("ansiRed", Theme.palette.color("error", "#f7768e")), Theme.palette.color("ansiGreen", Theme.palette.color("update", "#9ece6a")), Theme.palette.color("ansiYellow", Theme.palette.color("warning", "#e0af68")), Theme.palette.color("ansiBlue", Theme.palette.color("accent", "#7aa2f7")), Theme.palette.color("ansiMagenta", Theme.palette.color("accentSurface", "#374465")), Theme.palette.color("ansiCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiWhite", Theme.palette.color("textMuted", "#757b98")), Theme.palette.color("ansiBrightBlack", Theme.palette.color("border", "#31364e")), Theme.palette.color("ansiBrightRed", Theme.palette.color("errorForeground", "#f7768e")), Theme.palette.color("ansiBrightGreen", Theme.palette.color("updateForeground", "#9ece6a")), Theme.palette.color("ansiBrightYellow", Theme.palette.color("warningForeground", "#e0af68")), Theme.palette.color("ansiBrightBlue", Theme.palette.color("focus", "#7aa2f7")), Theme.palette.color("ansiBrightMagenta", Theme.palette.color("accent", "#bb9af7")), Theme.palette.color("ansiBrightCyan", Theme.palette.color("info", "#7dcfff")), Theme.palette.color("ansiBrightWhite", Theme.palette.color("text", "#c0caf5"))]
 
@@ -46,7 +48,10 @@ ShellWindow {
     // status line is that strip, as tall as it, so the lights and its text
     // share a centre, and starts clear of them.
     readonly property bool underTitleBar: frame.SafeArea.margins.top > 0
-    readonly property real lightsInset: underTitleBar ? 80 : 14
+    readonly property real lightsInset: underTitleBar ? 80 : Theme.space.md
+    // A line with less room than this many characters gives the counts as
+    // their icon and number, so the project and branch keep theirs.
+    readonly property bool tight: width < 75 * Theme.type.meta.size
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
 
@@ -84,7 +89,7 @@ ShellWindow {
         property alias text: label.text
 
         Layout.fillHeight: true
-        implicitWidth: label.implicitWidth + 24
+        implicitWidth: label.implicitWidth + 2 * Theme.space.md
         color: root.yellow
         // Read as the block, once: its label is not read again.
         Accessible.role: Accessible.StaticText
@@ -112,6 +117,8 @@ ShellWindow {
 
         // Status line: the wordmark as the app draws it, then a prompt.
         Rectangle {
+            id: statusLine
+
             objectName: "statusLine"
             Layout.fillWidth: true
             Layout.preferredHeight: root.underTitleBar ? frame.SafeArea.margins.top : 34
@@ -130,6 +137,7 @@ ShellWindow {
             TapHandler {
                 // TODO(hal-c2/ljos-ui#1288): on macOS, what the user set for a
                 // title bar's double-click.
+                // ljos-allow(focus-pointer-only): a double click on the status line is the pointer's shortcut for maximizing, which the desktop's own window shortcuts do from the keyboard
                 onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
             }
 
@@ -150,23 +158,28 @@ ShellWindow {
                 // Any other stage the build is marked with, as a pill.
                 StagePill {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: 8
+                    Layout.leftMargin: Theme.space.sm
                     visible: !!Shell.state.stage?.pill || Shell.state.stage?.artwork === "nightly"
                 }
 
+                // Red while an agent has failed, yellow while one needs you,
+                // green otherwise. The counts at the end say the same in words.
                 Segment {
-                    Layout.leftMargin: 12
+                    objectName: "promptMark"
+                    Layout.leftMargin: Theme.space.md
                     text: "❯"
-                    color: root.green
+                    color: tally.failed > 0 ? root.red : tally.needsYou > 0 ? root.yellow : root.green
                     font.bold: true
                     Accessible.ignored: true
                 }
 
                 // The prompt, as a shell's would read in the thread's
-                // checkout: project, branch, and what the branch carries.
+                // checkout: project, branch, and what the branch carries. In
+                // a narrow window the names elide; the marks never do.
                 Segment {
-                    Layout.leftMargin: 10
-                    Layout.maximumWidth: 220
+                    Layout.leftMargin: Theme.space.sm
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), 220)
                     visible: text.length > 0
                     color: root.blue
                     font.bold: true
@@ -176,7 +189,7 @@ ShellWindow {
                 }
 
                 Segment {
-                    Layout.leftMargin: 6
+                    Layout.leftMargin: Theme.space.sm
                     visible: branchName.visible
                     text: qsTr("on")
                     Accessible.ignored: true
@@ -184,10 +197,10 @@ ShellWindow {
 
                 ShellIcon {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: 6
+                    Layout.leftMargin: Theme.space.sm
                     visible: branchName.visible
                     name: "git-branch"
-                    size: 12
+                    size: Theme.icon.sm
                     color: root.magenta
                 }
 
@@ -204,8 +217,9 @@ ShellWindow {
                     // What they are counted against, when the MC names it.
                     readonly property string upstream: ahead > 0 || behind > 0 ? root.git?.upstreamRef ?? "" : ""
 
-                    Layout.leftMargin: 4
-                    Layout.maximumWidth: 260
+                    Layout.leftMargin: Theme.space.xs
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), 260)
                     visible: text.length > 0
                     color: root.magenta
                     elide: Text.ElideMiddle
@@ -216,7 +230,7 @@ ShellWindow {
                 // Uncommitted changes, then how far the branch is from its
                 // upstream, starship's way, each with its count.
                 Segment {
-                    Layout.leftMargin: 6
+                    Layout.leftMargin: Theme.space.sm
                     visible: branchName.changes > 0
                     color: root.yellow
                     text: "*" + branchName.changes
@@ -224,7 +238,7 @@ ShellWindow {
                 }
 
                 Segment {
-                    Layout.leftMargin: 6
+                    Layout.leftMargin: Theme.space.sm
                     visible: branchName.ahead > 0 || branchName.behind > 0
                     color: root.cyan
                     text: [branchName.ahead > 0 ? "↑" + branchName.ahead : "", branchName.behind > 0 ? "↓" + branchName.behind : ""].filter(part => part.length > 0).join(" ")
@@ -249,27 +263,29 @@ ShellWindow {
                 // its state's colour; click it for what can be done.
                 ConnectionNotice {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.rightMargin: 8
+                    Layout.rightMargin: Theme.space.sm
                     flat: true
                     font.family: Theme.fontMono
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.type.meta.size
                     font.bold: true
                 }
 
-                Segment {
-                    Layout.rightMargin: 12
-                    color: root.cyan
-                    text: root.sidebarState ? qsTr("%1 active").arg(root.sidebarState.active.length + root.sidebarState.pinned.length) : qsTr("connecting")
+                // How many agents work, need you and failed, across every
+                // project. Click one that needs you or failed to go to it.
+                AgentTally {
+                    id: tally
+
+                    Layout.rightMargin: Theme.space.sm
+                    compact: root.tight
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.type.meta.size
                 }
 
                 Segment {
-                    Layout.rightMargin: 14
-                    visible: root.sidebarState !== null
-                    text: root.sidebarState ? qsTr("%1 settled").arg(root.sidebarState.settledTotal) : ""
-                }
-
-                Segment {
-                    Layout.rightMargin: 14
+                    Layout.rightMargin: Theme.space.md
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), 220)
+                    elide: Text.ElideRight
                     visible: text.length > 0
                     color: root.magenta
                     font.bold: true
@@ -280,11 +296,11 @@ ShellWindow {
                 // The sixteen slots as a chip: normal row over bright row.
                 Grid {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.rightMargin: 14
+                    Layout.rightMargin: Theme.space.md
                     visible: root.showSwatches
                     Accessible.ignored: true
                     columns: 8
-                    spacing: 2
+                    spacing: Theme.space.xxs
 
                     Repeater {
                         model: root.swatches
@@ -300,7 +316,7 @@ ShellWindow {
                 }
 
                 Segment {
-                    Layout.rightMargin: 14
+                    Layout.rightMargin: Theme.space.md
                     visible: root.showClock
                     text: Qt.formatDateTime(root.now, "ddd dd MMM")
                     Accessible.name: Qt.formatDate(root.now, "dddd d MMMM")
@@ -314,7 +330,7 @@ ShellWindow {
 
                 WindowControls {
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: 6
+                    Layout.leftMargin: Theme.space.sm
                     visible: root.showWindowControls
                     window: root
                     buttonWidth: 32
@@ -356,17 +372,8 @@ ShellWindow {
                     Layout.preferredWidth: root.sidebarCollapsed ? 0 : implicitWidth
                     Layout.minimumWidth: 0
                     Layout.fillHeight: true
-                    visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
-
-                    // Snaps when the system or the "Reduce motion" setting asks for less motion.
-                    Behavior on Layout.preferredWidth {
-                        enabled: !Terminals.reduceMotion
-
-                        NumberAnimation {
-                            duration: 220
-                            easing.type: Easing.OutCubic
-                        }
-                    }
+                    // There or not, as a pane of a tiling desktop is.
+                    visible: !root.settingsActive && !root.sidebarCollapsed
                 }
 
                 SettingsNav {
@@ -393,6 +400,8 @@ ShellWindow {
                     spacing: 0
 
                     Workspace {
+                        id: header
+
                         Layout.fillWidth: true
                         visible: ready
                         sidebarToggle: root.sidebarCollapsed
@@ -445,10 +454,13 @@ ShellWindow {
         }
     }
 
+    // At the top right, where a tiling desktop's own notices come, under the
+    // thread's header so none covers a control.
     Notifications {
-        anchors.bottom: parent.bottom
+        anchors.top: parent.top
         anchors.right: parent.right
-        anchors.bottomMargin: 180
-        anchors.rightMargin: 16
+        anchors.topMargin: statusLine.height + header.implicitHeight + Theme.space.md
+        anchors.rightMargin: Theme.space.md
+        maximumHeight: parent.height - anchors.topMargin - Theme.space.md
     }
 }

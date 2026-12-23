@@ -16,6 +16,10 @@ Pane {
     // with its whole path as the line's tooltip.
     property string heading: qsTr("Explorer")
     property string headingTip: ""
+    // The line under the heading: where the folder is.
+    property string place: rootPath
+    // What a shell adds at the end of that line, as how its agents are doing.
+    property alias status: statusRow.data
     readonly property var localProjects: Shell.state.sidebar?.localProjects ?? []
     readonly property bool localAccess: Shell.localFolderImportEnabled && (Shell.state.sidebar?.localFolders ?? false)
     readonly property string actionPath: selectedPath.length > 0 ? selectedPath : rootPath
@@ -41,10 +45,25 @@ Pane {
     // A local environment, and no folder chosen yet.
     readonly property bool choosing: localAccess && rootPath.length === 0
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
+    readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
+    // The folder to start in for `project`, one of `localProjects`; a shell can
+    // start somewhere else, as in the folder that holds it.
+    property var startFolder: project => project.workspaceRoot
+    // What the threads of the project in each folder are at, by the folder's
+    // path: the most urgent of them, as the project's own row has it.
+    readonly property var folderStates: {
+        const states = {};
+        for (const project of Shell.state.sidebar?.projects ?? [])
+            states[project.key] = project.status;
+        const found = {};
+        for (const project of localProjects)
+            found[project.workspaceRoot] = states[project.logicalProjectKey] ?? "ready";
+        return found;
+    }
 
     objectName: "folderExplorer"
     implicitWidth: 340
-    padding: 16
+    padding: Theme.space.lg
     palette.text: explorer.foreground
     palette.windowText: explorer.foreground
     palette.buttonText: explorer.foreground
@@ -64,7 +83,7 @@ Pane {
         if (!localAccess || rootPath.length > 0) return;
         const activeRoot = Shell.state.workspace?.projectRoot ?? "";
         const project = localProjects.find(item => item.workspaceRoot === activeRoot) ?? localProjects[0];
-        if (project) openRoot(project.workspaceRoot);
+        if (project) openRoot(startFolder(project));
     }
     onLocalAccessChanged: initializeRoot()
     onLocalProjectsChanged: initializeRoot()
@@ -112,10 +131,11 @@ Pane {
         }
     }
     contentItem: ColumnLayout {
-        spacing: 12
+        spacing: Theme.space.md
         RowLayout {
             Layout.fillWidth: true
-            ShellIcon { name: "folder-tree"; size: 20; color: Theme.palette.color("accent", "#3b82f6") }
+            spacing: Theme.space.sm
+            ShellIcon { name: "folder-tree"; size: Theme.icon.lg; color: Theme.palette.color("accent", "#3b82f6") }
             Label {
                 objectName: "folderExplorerHeading"
                 Layout.fillWidth: true
@@ -130,6 +150,27 @@ Pane {
                 HoverHandler { id: headingHover }
             }
             ShellButton { text: qsTr("Browse…"); enabled: explorer.localAccess; onClicked: browse.open() }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: -Theme.space.sm
+            spacing: Theme.space.sm
+            Label {
+                objectName: "folderExplorerPlace"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: explorer.place
+                color: explorer.muted
+                elide: Text.ElideMiddle
+                font.pixelSize: Theme.type.meta.size
+                ToolTip.text: explorer.rootPath
+                ToolTip.visible: placeHover.hovered && truncated
+                HoverHandler { id: placeHover }
+            }
+            RowLayout {
+                id: statusRow
+                Layout.fillWidth: false
+            }
         }
         Label {
             objectName: "folderExplorerUnavailable"
@@ -146,35 +187,9 @@ Pane {
             model: explorer.localProjects
             textRole: "displayName"
             currentIndex: explorer.localProjects.findIndex(project => project.workspaceRoot === explorer.rootPath)
-            displayText: currentIndex >= 0 ? explorer.localProjects[currentIndex].displayName : qsTr("Custom folder")
+            displayText: currentIndex >= 0 ? explorer.localProjects[currentIndex].displayName : qsTr("Go to a project's folder")
             Accessible.name: qsTr("Local project")
             onActivated: index => explorer.openRoot(explorer.localProjects[index].workspaceRoot)
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            visible: !explorer.choosing
-            implicitHeight: rootLabel.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.palette.color("surface", "#18181b")
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                Label {
-                    id: rootLabel
-                    Layout.fillWidth: true
-                    text: explorer.rootPath.length > 0 ? explorer.rootPath : qsTr("Choose a folder to get started")
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.pixelSize: Theme.type.caption.size
-                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-                    wrapMode: Text.WrapAnywhere
-                }
-                ShellButton {
-                    iconName: "ellipsis"
-                    Accessible.name: qsTr("Root folder actions")
-                    enabled: explorer.localAccess && explorer.rootPath.length > 0
-                    onClicked: { explorer.selectedPath = ""; contextMenu.popup() }
-                }
-            }
         }
         // The folder tree, or, with nothing to browse yet, what to do in its place.
         Item {
@@ -199,12 +214,19 @@ Pane {
             ColumnLayout {
                 anchors.fill: parent
                 visible: !explorer.choosing
-                spacing: 12
+                spacing: Theme.space.sm
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: Theme.space.sm
                     ShellButton { objectName: "newFolderButton"; text: qsTr("New folder"); iconName: "folder-plus"; enabled: explorer.directorySelected; onClicked: explorer.beginOperation("create") }
+                    ShellButton {
+                        iconName: "ellipsis"
+                        Accessible.name: qsTr("Root folder actions")
+                        enabled: explorer.localAccess && explorer.rootPath.length > 0
+                        onClicked: { explorer.selectedPath = ""; contextMenu.popup() }
+                    }
                     Item { Layout.fillWidth: true }
-                    Label { text: qsTr("Local"); color: Theme.palette.color("inkTertiary", "#a1a1aa"); font.pixelSize: Theme.type.meta.size }
+                    Label { text: qsTr("Local"); color: explorer.muted; font.pixelSize: Theme.type.meta.size }
                 }
                 TreeView {
                     id: tree
@@ -231,21 +253,35 @@ Pane {
                         required property string fileName
                         required property string filePath
                         required property bool isDirectory
+                        // What the threads of the project here are at, a key of AgentState; empty with no project.
+                        readonly property string agentState: isDirectory ? explorer.folderStates[filePath] ?? "" : ""
+                        readonly property bool stated: AgentState.word(agentState).length > 0
                         readonly property bool emphasized: highlighted && folderRow.Window.active
                         readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
                         implicitWidth: tree.width
                         // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
                         implicitHeight: Theme.control.md
                         text: fileName
+                        Accessible.name: stated ? qsTr("%1, %2").arg(fileName).arg(AgentState.spoken(agentState)) : fileName
                         highlighted: explorer.selectedPath === filePath
                         palette: explorer.palette
                         contentItem: RowLayout {
-                            spacing: 8
-                            ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: 16; color: folderRow.emphasized ? folderRow.selectedForeground : Theme.palette.color("accent", "#346bf1") }
+                            spacing: Theme.space.sm
+                            ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: Theme.icon.md; color: folderRow.emphasized ? folderRow.selectedForeground : Theme.palette.color("accent", "#346bf1") }
                             Label { Layout.fillWidth: true; text: folderRow.fileName; color: folderRow.emphasized ? folderRow.selectedForeground : explorer.palette.text; font.pixelSize: Theme.type.body.size; elide: Text.ElideRight }
+                            ShellIcon { visible: folderRow.stated; name: AgentState.icon(folderRow.agentState); size: Theme.icon.sm; color: folderRow.emphasized ? folderRow.selectedForeground : AgentState.color(folderRow.agentState) }
+                            Label {
+                                objectName: "folderState"
+                                visible: folderRow.stated
+                                Layout.rightMargin: Theme.space.sm
+                                text: AgentState.word(folderRow.agentState)
+                                color: folderRow.emphasized ? folderRow.selectedForeground : explorer.muted
+                                font.pixelSize: Theme.type.meta.size
+                                Accessible.ignored: true
+                            }
                         }
                         background: Rectangle {
-                            radius: 6
+                            radius: Theme.radiusSm
                             color: folderRow.highlighted ? (folderRow.Window.active ? Theme.palette.color("selectedContentBackground", Theme.palette.color("accent", "#346bf1")) : Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#25314d"))) : folderRow.hovered ? Theme.palette.color("sidebarRowHover", "#18181b") : "transparent"
                         }
                         onClicked: explorer.selectedPath = filePath
