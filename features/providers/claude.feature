@@ -3244,7 +3244,7 @@ Feature: Claude
 
   # Upstream #34934: finished Claude delegates kept their CLI process alive until the idle timer,
   # while releasing early when background work was active killed dev servers and watchers.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A finished Claude delegate releases its process once no background work remains
     Given a delegated Claude child task has finished and delivered its result
     When it has no pending background commands or monitors

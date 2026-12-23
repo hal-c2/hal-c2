@@ -12033,4 +12033,98 @@ defmodule HalC2.Steps.Providers.Claude do
     assert Enum.find_index(ids, &(&1 == Orphans)) < Enum.find_index(ids, &(&1 == :recovery))
     context
   end
+
+  # --- a finished delegate's process (upstream #34934) ---------------------------------
+
+  # A delegated Claude child of the thread "caller", its task over; its process is the
+  # newest Claude's.
+  defp finished_delegate(context, name, task) do
+    assert {:ok, %{"taskId" => id, "childThreadId" => child}} =
+             World.mcp_tool(context, "caller", "delegate_task", %{
+               "task" => task,
+               "target" => %{"providerInstanceId" => "claudeAgent"}
+             })
+
+    context = put_in(context, [:threads, name], child)
+    task = &StreamState.get(&1, "subagent")[id]
+    ended = World.await_state(context, "caller", &(task.(&1)["completedAt"] != nil)) |> task.()
+    assert ended["status"] == "completed"
+    assert %{"state" => "delivered"} = ended["completionDelivery"]
+    World.await_runs(context, name, ["completed"])
+
+    # What the end of its run started is done once these are.
+    for task <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+    end
+
+    {context, List.last(claude_processes(context))["pid"]}
+  end
+
+  step "a delegated Claude child task has finished and delivered its result", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on("caller", "codex", "wait for it")
+
+    World.await_runs(context, "caller", ["running"])
+    World.await_row(World.thread_id(context, "caller"), & &1)
+    {context, pid} = finished_delegate(context, "child", "say Done")
+    Map.put(context, :child_pid, pid)
+  end
+
+  step "it has no pending background commands or monitors", context do
+    state = World.state(context, "child")
+    refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["status"] == "running"))
+    context
+  end
+
+  # The idle timer, half an hour, has not even been looked at.
+  step "its Claude CLI process is released without waiting for the idle timer", context do
+    assert Orphans.gone?(context.child_pid)
+    sessions = StreamState.list(World.state(context, "child"), "provider-session")
+    assert [%{"status" => "stopped"}] = sessions
+    refute HalC2.Orchestration.IdleSessions.live?(World.thread_id(context, "child"))
+
+    # A follow-up resumes the conversation in a process of its own.
+    World.send_turn(context, "child", "say More")
+    World.await_runs(context, "child", ["completed", "completed"])
+    assert [_, %{"argv" => again}] = claude_processes(context)
+    assert flag_value(again, "--resume") == "fake-session-1"
+    context
+  end
+
+  step "if a background command or monitor is still running, the process stays pinned until it finishes",
+       context do
+    {context, pid} = finished_delegate(context, "watcher", "start a monitor")
+    id = World.thread_id(context, "watcher")
+    refute Orphans.gone?(pid)
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, id)
+
+    # The idle timer passes over it too while the monitor runs, and has it after.
+    World.put_app_env(:session_idle_ms, 0)
+    World.await_row(id, &match?([_], &1["runningBackgroundTasks"]))
+    Mc.ensure(HalC2.Orchestration.IdleSessions)
+    HalC2.Orchestration.IdleSessions.check()
+    refute Orphans.gone?(pid)
+
+    send(
+      runtime,
+      {:claude, :sys.get_state(runtime).session,
+       {:message,
+        %{
+          "type" => "system",
+          "subtype" => "task_notification",
+          "task_id" => "task-mon-1",
+          "tool_use_id" => "mon-1",
+          "status" => "completed",
+          "summary" => "Monitor ended"
+        }}}
+    )
+
+    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
+    assert id in HalC2.Orchestration.IdleSessions.check()
+    assert Orphans.gone?(pid)
+    context
+  end
 end
