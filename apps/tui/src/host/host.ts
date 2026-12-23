@@ -519,6 +519,7 @@ export function createHost(options: HostOptions): Host {
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
     rewind: () => composer?.rewind,
+    giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,

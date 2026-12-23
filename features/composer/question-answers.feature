@@ -191,7 +191,7 @@ Feature: Answering the agent's questions from the composer
     And when the agent asks a new question it starts from its suggested answer
 
   # Upstream #23617: pressing Stop discarded an edited custom answer to a pending question.
-  @shared @backlog-tui
+  @shared
   Scenario Outline: Stopping or expiring a question recovers an edited custom answer into the thread draft
     Given the thread's ordinary draft reads "also check caching"
     And the user is editing a queued message when the agent asks "Which database?" again

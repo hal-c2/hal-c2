@@ -1457,10 +1457,6 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
   );
 }
 
-// A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
-// A command's row opens into its output, below the call and muted.
-// A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 /**
  * The rows of an answered question: each question and its answer as the user wrote
  * it, a review comment by its name. The context envelope the provider was sent is
@@ -1481,6 +1477,10 @@ function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   });
 }
 
+// A subagent's row opens the thread it works in.
+// A file change's row opens its diff.
+// A command's row opens into its output, below the call and muted.
+// A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const answered = answerRows(entry, ctx);
   if (answered)

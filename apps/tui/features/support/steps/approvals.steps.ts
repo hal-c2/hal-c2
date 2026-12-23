@@ -18,6 +18,7 @@ import {
   deferred,
   hostState,
   latestTurn,
+  message,
   openThread,
   plain,
   plan,
@@ -933,4 +934,108 @@ step("the typed XML remains and the provider's context envelope is hidden", (ctx
   expect(screen).not.toContain("review_comment");
   expect(screen).not.toContain(AUTH_NOTE);
   expect(screen).not.toContain(AUTH_LINES[0]!);
+});
+
+// --- a question that closes unanswered ----------------------------------------------
+
+/** How req-2 ends: its activity carries the MC's request status. */
+async function closeQuestion(ctx: ThreadWorld, requestStatus: "cancelled" | "expired") {
+  await updateThread(ctx, (detail) => ({
+    session: { status: "idle" } as never,
+    activities: [
+      ...detail.activities,
+      activity("act-closed", 30, {
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input resolved",
+        payload: { requestId: "req-2", requestStatus },
+      }),
+    ],
+  }));
+  await settle();
+}
+
+step("the thread's ordinary draft reads {string}", async (ctx: ThreadWorld, text: string) => {
+  ctx.host!.dispatch("composer.text.set", { text });
+  await settle();
+});
+
+step(
+  "the user is editing a queued message when the agent asks {string} again",
+  async (ctx: ThreadWorld, question: string) => {
+    // The first question was answered, and a message queued behind the running turn.
+    await updateThread(ctx, (detail) => ({
+      activities: [
+        ...detail.activities,
+        activity("act-answered", 5, {
+          tone: "info",
+          kind: "user-input.resolved",
+          summary: "User input resolved",
+          payload: { requestId: "req-1", requestStatus: "resolved" },
+        }),
+      ],
+      messages: [
+        ...detail.messages,
+        message("queued-a", "user", "fix typo", 6, {
+          queued: { runId: "run-a", position: 1, held: false },
+        } as never),
+      ],
+    }));
+    ctx.host!.dispatch("composer.queue.edit", { runId: "run-a" });
+    await settle();
+    expect(hostState(ctx, "composer").text).toBe("fix typo");
+    // Asked with a second question whose suggested answer the user never touches.
+    await updateThread(ctx, (detail) => ({
+      activities: [
+        ...detail.activities,
+        questionRequest(
+          "req-2",
+          [
+            { ...DATABASE(), question },
+            { id: "q2", question: "Any notes?", options: [], initialAnswer: "No notes" },
+          ],
+          7,
+        ),
+      ],
+    }));
+  },
+);
+
+step(
+  "the user typed {string} as a custom answer to {string} without submitting",
+  async (ctx: ThreadWorld, text: string, question: string) => {
+    expect(hostState(ctx, "userInput").question).toBe(question);
+    await typeText(ctx, text);
+    expect(hostState(ctx, "userInput").customAnswer).toBe(text);
+  },
+);
+
+step("the user stops the turn", async (ctx: ThreadWorld) => {
+  // Esc sets the question aside; the Stop button then stops the turn and leaves the edit.
+  await pressKey(ctx, "Esc");
+  await settle();
+  await clickText(ctx, "Stop");
+  expect(recorded(ctx, "interrupt")).toEqual([["t1"]]);
+  // The MC closes what the stopped run left waiting.
+  await closeQuestion(ctx, "cancelled");
+});
+
+step("the turn ends without an answer", (ctx: ThreadWorld) => closeQuestion(ctx, "expired"));
+
+step(
+  "{string} is appended to the thread's ordinary draft without disturbing any queued-message edit",
+  async (ctx: ThreadWorld, text: string) => {
+    expect(hostState(ctx, "userInput").pending).toBe(false);
+    expect(hostState(ctx, "composer").text).toBe("fix typo");
+    expect(findObject(ctx, "composerInput").get("text")).toBe("fix typo");
+    expect(recorded(ctx, "editQueued")).toEqual([]);
+    ctx.host!.dispatch("composer.queue.cancelEdit");
+    await settle();
+    expect(hostState(ctx, "composer").text).toBe(`also check caching\n\n${text}`);
+  },
+);
+
+step("untouched suggested answers are not copied into the draft", async (ctx: ThreadWorld) => {
+  expect(hostState(ctx, "composer").text).not.toContain("No notes");
+  expect(await snapshot(ctx)).not.toContain("No notes");
 });

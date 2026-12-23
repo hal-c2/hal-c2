@@ -24,7 +24,7 @@ import { relativeTime, THEME, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
-  buildUserInputAnswers,
+  type UserInputQuestion,
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
@@ -85,6 +85,12 @@ export interface ThreadViewOptions {
   readonly promptText?: () => string;
   /** Empty the prompt's text (its attachments stay) once a reply was sent. */
   readonly clearPromptText?: () => void;
+  /** Add what was written for a closed question to its thread's draft. */
+  readonly giveBack?: (
+    threadId: string,
+    text: string,
+    records: ReadonlyArray<KnownComposerContextRecord>,
+  ) => void;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
@@ -152,11 +158,17 @@ interface QuestionState {
   readonly typed: Readonly<Record<string, string>>;
   /** Review comments added to each question's answer. */
   readonly comments: Readonly<Record<string, ReadonlyArray<ReviewComment>>>;
+  /** The thread that asked, and its questions in the order it asked them. */
+  readonly threadId: string | null;
+  readonly asked: ReadonlyArray<UserInputQuestion>;
 }
 
 type ReviewComment = Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
 
-type HeldAnswer = Pick<QuestionState, "questionIndex" | "selections" | "typed" | "comments">;
+type HeldAnswer = Pick<
+  QuestionState,
+  "questionIndex" | "selections" | "typed" | "comments" | "threadId" | "asked"
+>;
 
 const NO_QUESTION: QuestionState = {
   requestId: null,
@@ -167,6 +179,8 @@ const NO_QUESTION: QuestionState = {
   customAnswer: "",
   typed: {},
   comments: {},
+  threadId: null,
+  asked: [],
 };
 
 type DiffStatus = "loading" | "ready" | "empty" | "error";
@@ -240,12 +254,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
   /**
-   * Half-written answers by request: leaving the thread keeps what was typed and
-   * picked for each question, an answer sent drops it.
+   * Half-written answers by request, kept while the request waits on a thread
+   * that is not shown, and dropped once it is over.
    */
   const heldAnswers = new Map<string, HeldAnswer>();
-  /** The requests an answer is on its way for (blocks a second submit). */
-  const answering = new Set<string>();
+  /** The requests an answer is on its way for, or went to, until they are over (blocks a second submit). */
+  const answering = new Map<string, "sending" | "sent">();
   let revertIndex = 0;
   let revertConfirming = false;
   /** The picker lists the user's messages ("Edit from a message") instead of checkpoints. */
@@ -805,8 +819,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const last =
       question.questionIndex >= questions.length - 1 &&
       questions.every(
-        (entry, index) =>
-          index === question.questionIndex || (question.selections[entry.id]?.length ?? 0) > 0,
+        (entry, index) => index === question.questionIndex || answerOf(entry) !== null,
       );
     if (!last) return "Next question";
     return questions.length > 1 ? "Submit answers" : "Submit answer";
@@ -978,10 +991,66 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
-  /** Keeps the open question's picks and position for when the thread is opened again. */
+  /** Keeps what the user did on the open question for when the thread is opened again. */
   const holdAnswer = () => {
-    const { requestId, questionIndex, selections, typed, comments } = question;
-    if (requestId) heldAnswers.set(requestId, { questionIndex, selections, typed, comments });
+    const { requestId, questionIndex, selections, typed, comments, threadId, asked } = question;
+    if (!requestId) return;
+    heldAnswers.set(requestId, { questionIndex, selections, typed, comments, threadId, asked });
+  };
+
+  /** Puts what the user wrote for a question nobody answered back in its thread's draft. */
+  const giveBack = (threadId: string, { asked, typed, comments }: HeldAnswer) => {
+    const text = asked
+      .flatMap((entry) => {
+        const written = typed[entry.id]?.trim();
+        return written && written !== entry.initialAnswer?.trim() ? [written] : [];
+      })
+      .join("\n\n");
+    const records = asked.flatMap((entry) => comments[entry.id] ?? []);
+    if (text || records.length > 0) options.giveBack?.(threadId, text, records);
+  };
+
+  /**
+   * Lets go of the held answers whose request is over, giving back those nobody
+   * answered. Only the shown thread says how its requests ended.
+   */
+  const settleHeld = () => {
+    if (!detail) return;
+    for (const [requestId, held] of heldAnswers) {
+      if (held.threadId !== detail.id) continue;
+      if (questions.some((pending) => pending.requestId === requestId)) continue;
+      const over = detail.activities.findLast(
+        (entry) =>
+          entry.kind === "user-input.resolved" &&
+          (entry.payload as { requestId?: string }).requestId === requestId,
+      );
+      const sending = answering.get(requestId);
+      // A send still out may yet deliver it; its failure settles again.
+      if (!over || sending === "sending") continue;
+      heldAnswers.delete(requestId);
+      answering.delete(requestId);
+      const status = (over.payload as { requestStatus?: string }).requestStatus;
+      if (sending !== "sent" && status && status !== "resolved") giveBack(detail.id, held);
+    }
+  };
+
+  /**
+   * The question's answer, or null while it has none: typed text, else the
+   * picks, and for the open single-choice question the highlighted option.
+   */
+  const answerOf = (entry: UserInputQuestion): string | string[] | null => {
+    const open = entry.id === activeQuestion()?.questions[question.questionIndex]?.id;
+    const typed = question.typed[entry.id];
+    const picked = question.selections[entry.id] ?? [];
+    // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
+    if (entry.initialAnswer !== undefined) {
+      const reached = open || picked.length > 0 || typed !== undefined;
+      return reached ? (typed ?? entry.initialAnswer) : null;
+    }
+    const custom = typed?.trim();
+    if (custom) return custom;
+    if (entry.multiSelect) return picked.length > 0 ? [...picked] : null;
+    return (open ? entry.options[highlight()]?.label : picked[0]) ?? null;
   };
 
   /** The question a comment made now belongs to: the one open in the composer. */
@@ -1005,7 +1074,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   /** Each answer followed by its comments' links, and the records the links name. */
-  const withComments = (answers: ReturnType<typeof buildUserInputAnswers>) => {
+  const withComments = (answers: Record<string, string | string[]>) => {
     const records: ReviewComment[] = [];
     const linked = { ...answers };
     for (const [id, comments] of Object.entries(question.comments)) {
@@ -1049,27 +1118,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const pending = activeQuestion();
     const current = pending?.questions[question.questionIndex];
     if (!detail || !pending || !current) return;
-    // A typed answer wins; otherwise single choice takes the highlighted option.
-    const custom = question.customAnswer.trim();
-    let selections = question.selections;
-    if (!current.multiSelect) {
-      // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
-      const answer =
-        current.initialAnswer !== undefined
-          ? question.customAnswer
-          : custom.length > 0
-            ? custom
-            : current.options[highlight()]?.label;
-      // A comment alone answers a question with no option to take.
-      const commented = (question.comments[current.id]?.length ?? 0) > 0;
-      if (answer !== undefined || commented) {
-        selections = { ...selections, [current.id]: [answer ?? ""] };
-      }
-    }
-    if ((selections[current.id]?.length ?? 0) === 0) {
+    const answer = answerOf(current);
+    if (answer === null) {
       store.setStatus("Pick an option or type an answer first.", "info");
       return;
     }
+    // Only picks are stored; typed text stays in `typed`, so erasing it leaves nothing.
+    // A text edit is marked as sent on.
+    const picks =
+      current.initialAnswer !== undefined
+        ? [""]
+        : !current.multiSelect && !question.typed[current.id]?.trim()
+          ? [answer as string]
+          : null;
+    const selections = picks
+      ? { ...question.selections, [current.id]: picks }
+      : question.selections;
     if (question.questionIndex < pending.questions.length - 1) {
       setQuestion({
         selections,
@@ -1078,9 +1142,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return;
     }
     // One was passed over (Tab): nothing is sent until it has an answer.
-    const skipped = pending.questions.findIndex(
-      (entry) => (selections[entry.id]?.length ?? 0) === 0,
-    );
+    question = { ...question, selections };
+    const skipped = pending.questions.findIndex((entry) => answerOf(entry) === null);
     if (skipped >= 0) {
       setQuestion({
         selections,
@@ -1090,11 +1153,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     if (answering.has(pending.requestId)) return;
     const requestId = pending.requestId;
-    answering.add(requestId);
-    question = { ...question, selections };
+    answering.set(requestId, "sending");
     store.setStatus("Sending answer…", "busy");
     const threadId = detail.id;
-    const { answers, context } = withComments(buildUserInputAnswers(pending.questions, selections));
+    const { answers, context } = withComments(
+      Object.fromEntries(pending.questions.map((entry) => [entry.id, answerOf(entry)!])),
+    );
     // A model picked just before answering is saved first, so the answer runs on it.
     void (options.ownChangesSettled?.(threadId) ?? Promise.resolve())
       .then(() =>
@@ -1107,8 +1171,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       )
       .then(
         () => {
-          heldAnswers.delete(requestId);
-          if (question.requestId !== requestId) return;
+          answering.set(requestId, "sent");
+          // The request may have ended before the MC's reply to the send.
+          if (question.requestId !== requestId) return settleHeld();
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
           setQuestion({ deferred: true });
@@ -1119,7 +1184,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         },
         (error) => {
           answering.delete(requestId);
-          if (question.requestId === requestId) {
+          if (question.requestId !== requestId) settleHeld();
+          else {
             setQuestion({ deferred: false });
             store.setStatus(`answer failed: ${errorText(error)}`, "error");
           }
@@ -1537,6 +1603,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (requestId !== question.requestId) {
       holdAnswer();
       const held = (requestId ? heldAnswers.get(requestId) : undefined) ?? NO_QUESTION;
+      if (requestId) heldAnswers.delete(requestId);
       question = {
         ...NO_QUESTION,
         requestId,
@@ -1544,9 +1611,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         selections: held.selections,
         typed: held.typed,
         comments: held.comments,
+        threadId: requestId === null ? null : (detail?.id ?? null),
+        asked: activeQuestion()?.questions ?? [],
         ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
       };
     }
+    settleHeld();
     if (threadChanged) {
       for (const held of commandOutputs.values()) if (held.timer) clearTimeout(held.timer);
       commandOutputs.clear();
@@ -1616,15 +1686,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         return true;
       }
       case "userInput.toggle":
-        if (!activeQuestion()?.questions[question.questionIndex]?.multiSelect) return false;
+        const current = activeQuestion()?.questions[question.questionIndex];
+        // Once something is typed, Space is the answer field's own.
+        if (!current?.multiSelect || question.typed[current.id]?.trim()) return false;
         toggleOption();
         return true;
       case "userInput.answer.set": {
         const text = field(payload, "text");
         const customAnswer = typeof text === "string" ? text : "";
-        const id = activeQuestion()?.questions[question.questionIndex]?.id;
-        const typed = id ? { ...question.typed, [id]: customAnswer } : question.typed;
-        question = { ...question, customAnswer, typed };
+        const current = activeQuestion()?.questions[question.questionIndex];
+        const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
+        let selections = question.selections;
+        // Typing an answer of one's own lets go of the picks, as on the desktop.
+        if (current && current.initialAnswer === undefined && customAnswer.trim()) {
+          const { [current.id]: _, ...others } = selections;
+          selections = others;
+        }
+        question = { ...question, customAnswer, typed, selections };
         publishUserInput();
         return true;
       }
@@ -1962,11 +2040,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
               Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) +
               (question.comments[current.id]?.length ?? 0),
             primary: answerButton(),
-            ready:
-              question.customAnswer.trim() !== "" ||
-              current.initialAnswer !== undefined ||
-              (question.selections[current.id]?.length ?? 0) > 0 ||
-              (!current.multiSelect && highlight() >= 0),
+            ready: answerOf(current) !== null,
           }
         : null;
     },
