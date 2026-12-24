@@ -159,9 +159,11 @@ defmodule HalC2.Test.Mc do
       )
 
     # In the application's order: cut-off turns settle before the optional
-    # services are back, then the boot tasks run.
+    # services are back, then the boot tasks run. Settings, which start first there, are
+    # one of those here, so what waits on them runs once they are back.
     HalC2.Orchestration.Recovery.run()
     Enum.each(ensured, &ensure/1)
+    if HalC2.Settings in ensured, do: :ok = HalC2.Settings.CarryOver.run()
     :ok = HalC2.Orchestration.Recovery.continue()
     # Threads from before the search index are indexed, as at boot.
     HalC2.Search.backfill()

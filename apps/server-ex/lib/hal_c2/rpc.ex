@@ -30,20 +30,27 @@ defmodule HalC2.Rpc do
     do: {:ok, client_settings(HalC2.Settings.settings())}
 
   # A client applies settings patches itself and writes the whole document back
-  # with the version it read (see `HalC2.Settings`).
+  # with the version it read (see `HalC2.Settings`). What it reads carries a probe that
+  # tells what it knows, so a key newer than the client survives its write
+  # (`HalC2.Settings.KnownKeys`).
   def handle("hal-c2.readSettings", _input) do
     {settings, version} = HalC2.Settings.get()
 
     {:ok,
      %{
-       "settings" => client_settings(settings),
+       "settings" => settings |> client_settings() |> HalC2.Settings.KnownKeys.client_view(),
        "version" => version,
        "shared" => HalC2.Settings.Shared.units()
      }}
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do
-    settings = HalC2.Claude.IdleCompaction.written(settings, HalC2.Settings.settings())
+    stored = HalC2.Settings.settings()
+
+    settings =
+      settings
+      |> HalC2.Settings.KnownKeys.written(stored)
+      |> HalC2.Claude.IdleCompaction.written(stored)
 
     with :ok <- HalC2.Settings.validate(settings),
          {:ok, version} <- HalC2.Settings.put(settings, version) do
@@ -673,6 +680,7 @@ defmodule HalC2.Rpc do
   def required_scopes("hal-c2.writeSettings", %{"settings" => %{} = settings}) do
     current = current_settings()
     was = exec_settings(current)
+    settings = HalC2.Settings.KnownKeys.written(settings, current)
     will = exec_settings(HalC2.SecretProviders.restore(settings, current))
     providers = ~w(providers providerInstances)
 
