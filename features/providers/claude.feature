@@ -1140,7 +1140,7 @@ Feature: Claude
     Then it says the conversation compacts at about 617,000 tokens
 
   # Upstream #22654
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: History handed to Claude stays under the point where it compacts
     Given Claude is set to compact the conversation at 150,000 tokens on a model with a larger window
     When a thread's history is handed to a new Claude session
@@ -1162,7 +1162,7 @@ Feature: Claude
       | launch settings   |
 
   # Upstream #29220: HAL-C2's own setting still wins.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A compaction size set in HAL-C2 wins over Claude's own settings
     Given HAL-C2 sets Claude to compact at 650,000 tokens and Claude's settings say 500,000
     When a Claude turn runs
@@ -2235,7 +2235,7 @@ Feature: Claude
     Then the turn ends failed on a usage limit
     And the queued message stays held until the limit resets
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Claude subagent shows the model its agent file picks
     Given a subagent whose agent file sets its own model
     When the subagent runs
@@ -2849,7 +2849,7 @@ Feature: Claude
 
   # Upstream #22841: a delegated Claude child uses the prompt cache lifetime the user set for
   # Claude's own subagents.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A delegated Claude child follows the user's subagent prompt cache setting
     Given the user's Claude settings set the subagent prompt cache lifetime to 5 minutes
     When a Claude thread delegates a task to a Claude child thread
@@ -2858,7 +2858,7 @@ Feature: Claude
 
   # Upstream #22841: an explicit prompt cache lifetime on the instance still wins, and no setting
   # leaves Claude's default.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A delegated Claude child's prompt cache when the subagent setting does not decide it
     Given <setup>
     When a Claude thread delegates a task to a Claude child thread
@@ -3016,14 +3016,14 @@ Feature: Claude
     And the thread is no longer shown as working
 
   # Upstream #32951: a signed-out second Claude instance said to sign in without saying where.
-  @backlog @priority-low
+  @priority-low
   Scenario: A signed-out Claude instance says which config directory to sign in to
     Given a Claude instance uses the config directory "~/.claude-work"
     And the CLI is not signed in there
     Then the instance's sign-in hint names "~/.claude-work"
   # Upstream #34176: a custom endpoint that rewrote Claude Code's version got the model refused with
   # "Run claude update", which could not help; the error now names the endpoint.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A model refused for an old version reported by a custom endpoint names that endpoint
     Given Claude Code 2.1.322 runs through the custom API endpoint "gateway.example.test"
     When a turn fails because the model needs a newer Claude Code than the 2.1.280 the endpoint reported
@@ -3032,7 +3032,7 @@ Feature: Claude
 
   # Upstream #22964: Claude plugins whose Stop hook returns a passive summary added a warning after
   # every turn, burying the hook warnings that need action.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A passive summary from a Claude Stop hook is not shown as a warning
     Given a Claude plugin's Stop hook reports "Stop says: 40 scans, 0 findings" as a notice
     When a Claude turn ends
@@ -3140,7 +3140,7 @@ Feature: Claude
     When the task's result starts a turn on the thread
     Then the thread is not compacted
   # Upstream #34343: Claude in Plan mode paused for approval on every hal_c2_background_wait call.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude in Plan mode runs hal_c2_background_wait without asking for approval
     Given a Claude thread is running in Plan mode
     When Claude calls "hal_c2_background_wait"
@@ -3162,21 +3162,23 @@ Feature: Claude
     Then both wakes ran, each in a run of its own
 
   # Upstream #30166: slow Claude CLI boot on a busy host consumed the 90-second MCP registration deadline.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude turns on busy hosts start the MCP registration deadline after CLI boot
     Given the host is heavily loaded so the Claude CLI takes tens of seconds to boot
     When a Claude turn starts and registers its MCP tools
     Then MCP tool registration gets its own deadline after CLI initialization rather than timing out during boot
 
   # Upstream #34505: closing a Claude session left behind background jobs the CLI had moved out of its process group.
-  @backlog @mc @plugin-claude
-  Scenario: Closing a Claude session stops background jobs moved out of its process group
+  # macOS shows no other process's mark to find them by: "Ending a session on macOS ends the background jobs its
+  # agent started" in mc/platform/agent-containment.feature.
+  @mc @plugin-claude
+  Scenario: Closing a Claude session on Linux stops background jobs moved out of its process group
     Given a Claude turn spawned a background job that moved into its own process group
     When the Claude session closes
     Then the MC also terminates that descendant background job
 
   # Upstream #25159: a worktree handoff closing a streaming Claude session errored when cleanup wrote an interrupt to the closed transport.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Interrupting a Claude turn after session teardown succeeds cleanly
     Given a Claude session is torn down while a turn is still streaming
     When cleanup attempts to interrupt that turn
@@ -3219,7 +3221,7 @@ Feature: Claude
 
   # Upstream #34821: Claude subagent results began with Claude Code's "<tools-used-before-summary>"
   # accounting note, polluting the parent's subagent summary.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude subagent result omits Claude Code's tools-used note
     Given a Claude subagent finishes with a leading tools-used-before-summary note followed by "All tests pass."
     When the parent receives the subagent's result
@@ -3235,7 +3237,7 @@ Feature: Claude
 
   # Upstream #34938: custom Claude models named opus, sonnet, haiku or fable were expanded by the
   # Claude CLI to its built-in models instead of reaching the API unchanged.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A custom Claude model named like a built-in alias reaches the API unchanged
     Given a custom Claude model is named "opus"
     When a Claude turn runs on that custom model
@@ -3244,7 +3246,7 @@ Feature: Claude
 
   # Upstream #34934: finished Claude delegates kept their CLI process alive until the idle timer,
   # while releasing early when background work was active killed dev servers and watchers.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A finished Claude delegate releases its process once no background work remains
     Given a delegated Claude child task has finished and delivered its result
     When it has no pending background commands or monitors
@@ -3457,7 +3459,7 @@ Feature: Claude
 
   # Upstream #22834: on Linux without a systemd user manager, restarted MCs could leave earlier
   # Claude processes alive when recovering interrupted runs.
-  @backlog @mc
+  @mc
   Scenario: Restarted Linux MCs without systemd reap recorded Claude survivors before recovery
     Given the MC runs on Linux without a systemd user manager and recorded active Claude worker processes
     When the MC restarts after an abrupt exit
@@ -3465,7 +3467,7 @@ Feature: Claude
 
   # Upstream #34497: switching a thread to Claude with inline handoff history caused Claude to
   # dispatch $skill mentions that appeared in the quoted handoff transcript.
-  @backlog @mc
+  @mc
   Scenario: Claude does not dispatch skill mentions appearing inside handoff history
     Given a thread is handed off to Claude with inline history containing "$deploy"
     When the user sends a new message that does not invoke "$deploy"
@@ -3473,7 +3475,7 @@ Feature: Claude
 
   # Upstream #24695: on Bedrock or Vertex with a model allowlist, Claude Code ignored the catalog
   # model picked in the composer because the provider sent the catalog slug instead of the reported alias.
-  @backlog @mc
+  @mc
   Scenario: Claude on Bedrock or Vertex runs the allowlisted model chosen in the composer
     Given Claude Code is configured against Bedrock or Vertex with a reported model allowlist
     When the user selects a catalog model in the composer and sends a prompt
@@ -3489,7 +3491,7 @@ Feature: Claude
 
   # Upstream #29855: Claude instances authenticated via ANTHROPIC_API_KEY, apiKeyHelper or a
   # Console /login managed key showed a bare "Authenticated" label instead of "Claude API Key".
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: Claude API-key logins report "Claude API Key" in provider status
     Given a Claude instance authenticates via ANTHROPIC_API_KEY, apiKeyHelper or a Console managed key
     When provider status is probed

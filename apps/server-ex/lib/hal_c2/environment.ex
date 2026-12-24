@@ -171,7 +171,8 @@ defmodule HalC2.Environment do
       # Antigravity's and Claude's skills come from the workspace's folders
       # (`HalC2.Acp.Antigravity.skills/2`, `HalC2.Claude.Skills`), Codex's from
       # its app-server for that folder (`HalC2.Codex.Provider.refresh_workspace/2`),
-      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`).
+      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
+      # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
         cond do
           HalC2.Acp.driver(id) == "cursor" ->
@@ -212,6 +213,22 @@ defmodule HalC2.Environment do
 
           HalC2.Acp.driver(id) == "pi" ->
             case HalC2.Pi.refresh_workspace(id, cwd) do
+              :ok ->
+                :ok
+
+              {:error, detail} ->
+                {:error,
+                 %{
+                   "_tag" => "ProviderSetupError",
+                   "instanceId" => id,
+                   "operation" => "refresh",
+                   "detail" => detail,
+                   "message" => detail
+                 }}
+            end
+
+          HalC2.Acp.driver(id) == "opencode" ->
+            case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
               :ok ->
                 :ok
 
@@ -625,10 +642,34 @@ defmodule HalC2.Environment do
           if Enum.any?(models ++ added, &(&1["slug"] == slug)), do: added, else: added ++ [model]
       end
 
-    if added == [], do: entry, else: Map.put(entry, "models", models ++ added)
+    models = if driver == "claudeAgent", do: renamed_aliases(models, custom, id), else: models
+    if models ++ added == [], do: entry, else: Map.put(entry, "models", models ++ added)
   end
 
   defp with_custom_models(entry), do: entry
+
+  # A row Claude Code lists for an alias the user gave a model of their own
+  # (`HalC2.Claude.Provider.custom_alias?/2`) shows that model, which is what it runs.
+  # Every other row stays as it is, one without a slug too.
+  defp renamed_aliases(models, custom, id) do
+    for row <- models do
+      with %{"slug" => slug} <- row,
+           true <- HalC2.Claude.Provider.custom_alias?(slug, id),
+           %{} = model <-
+             Enum.find_value(List.wrap(custom), fn setting ->
+               with %{"slug" => ^slug} = model <- custom_model(setting, "claudeAgent", nil),
+                    do: model,
+                    else: (_ -> nil)
+             end) do
+        row
+        |> Map.delete("resolvedModel")
+        |> Map.merge(model)
+        |> Map.update("aliases", [], &Enum.filter(&1, fn name -> name == "default" end))
+      else
+        _ -> row
+      end
+    end
+  end
 
   defp custom_model(slug, driver, fallback) when is_binary(slug),
     do: custom_model(%{"slug" => slug}, driver, fallback)

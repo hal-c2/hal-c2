@@ -5,11 +5,11 @@
 //! the effect. The platform is the one the tests run on: `Qt.platform.os`
 //! cannot be overridden, so the macOS rows stay `@backlog-desktop`.
 
-use ljos::item::{MouseButtons, PointerEvent};
+use ljos::item::{MouseButtons, PointerEvent, active_focus_item};
 use ljos::prelude::{ObjectId, Value};
 use ljos_controls::{WindowRequest, WindowShow, WindowSpec, WindowSystem};
 
-use crate::brick::Brick;
+use crate::brick::{Brick, key_event};
 use crate::harness::{Failure, Outcome, Steps};
 use crate::user_shell;
 use crate::world::World;
@@ -25,6 +25,27 @@ fn app_window(world: &mut World) -> Outcome<ObjectId> {
         Some(window) => Ok(window),
         None => fail!("the app has no window"),
     }
+}
+
+/// The shell's window over its layout: connected and set up. Until then the
+/// first-run cover hides the layout, and has nothing for the keyboard.
+fn set_up_window(world: &mut World) -> Outcome<ObjectId> {
+    app_window(world)?;
+    if world.shell_subscriptions() == 0 {
+        world.connect()?;
+    }
+    world.wait_for_with(
+        |w| {
+            user_shell::window(w)
+                .and_then(|window| user_shell::find(w, window, "shellBody"))
+                .is_some_and(|body| w.engine().read_by_name(body, "visible") == Value::Bool(true))
+        },
+        |w| {
+            let gate = w.state("onboarding")["gate"].clone();
+            format!("the layout to show; the first-run gate is {gate}")
+        },
+    )?;
+    app_window(world)
 }
 
 /// What the window asks the window system to show.
@@ -122,6 +143,10 @@ fn write_theme_file(world: &World, content: &str) -> Outcome {
 /// then reads the result and otherwise makes it so.
 #[derive(Default)]
 struct Chose(bool);
+
+/// Every item Tab was on across the window, once each.
+#[derive(Default)]
+struct TabbedOnto(Vec<ObjectId>);
 
 /// The opacity the shell theme asked for, which "the window is drawn at that
 /// opacity" then expects.
@@ -242,6 +267,35 @@ pub fn register(steps: &mut Steps) {
                 world,
                 &format!(r#"{{"id":"t","window":{{"opacity":{}}}}}"#, c[0]),
             )
+        },
+    );
+    steps.step("the user tabs through the whole window", |world, _, _| {
+        let window = set_up_window(world)?;
+        let mut stops = Vec::new();
+        // More presses than the window has stops, so that Tab comes round.
+        for _ in 0..60 {
+            world.key(&key_event("tab")?)?;
+            if let Some(on) = active_focus_item(world.engine(), window)
+                && !stops.contains(&on)
+            {
+                stops.push(on);
+            }
+        }
+        world.part::<TabbedOnto>().0 = stops;
+        Ok(())
+    });
+    steps.step(
+        "the keyboard was never on a window control",
+        |world, _, _| {
+            let controls = controls(world)?;
+            expect!(!controls.is_empty(), "the window has no controls");
+            let stops = &world.part::<TabbedOnto>().0;
+            let count = stops.len();
+            expect!(count > 1, "Tab was on {count} items in the whole window");
+            for (name, item) in controls {
+                expect!(!stops.contains(&item), "Tab was on {name}");
+            }
+            Ok(())
         },
     );
     steps.step("the window has the system's own frame", |world, _, _| {

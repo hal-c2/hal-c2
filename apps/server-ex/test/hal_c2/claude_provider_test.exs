@@ -359,6 +359,141 @@ defmodule HalC2.ClaudeProviderTest do
     assert Provider.entrypoint() == "hal-c2"
   end
 
+  # Upstream #22841.
+  test "the subagents' prompt cache lifetime comes from the highest place that sets one", %{
+    tmp_dir: dir
+  } do
+    home = Path.join(dir, "claude-config")
+    cwd = Path.join(dir, "shop")
+    for path <- [home, Path.join(cwd, ".claude")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["", "SUBAGENT_"], do: with_env("CLAUDE_CODE_#{name}PROMPT_CACHE_TTL", nil)
+
+    ttl = &Provider.subagent_cache_ttl("claudeAgent", &1)
+
+    set = fn file, value ->
+      File.write!(file, JSON.encode!(%{"subagentPromptCacheTtl" => value}))
+    end
+
+    assert ttl.(cwd) == nil
+    set.(Path.join(home, "settings.json"), "5m")
+    assert ttl.(cwd) == "5m"
+    set.(Path.join(cwd, ".claude/settings.json"), "1h")
+    assert ttl.(cwd) == "1h"
+    # A project whose settings Claude does not read.
+    assert ttl.(nil) == "5m"
+
+    # Claude takes only the two lifetimes it knows, and a settings file has a size limit.
+    set.(Path.join(cwd, ".claude/settings.json"), "2h")
+    assert ttl.(cwd) == "5m"
+
+    File.write!(
+      Path.join(cwd, ".claude/settings.json"),
+      JSON.encode!(%{
+        "subagentPromptCacheTtl" => "1h",
+        "note" => String.duplicate("x", 1_048_576)
+      })
+    )
+
+    assert ttl.(cwd) == "5m"
+
+    File.write!(Path.join(cwd, ".claude/settings.json"), <<"{", 255, "}">>)
+    assert ttl.(cwd) == "5m"
+
+    with_env("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", "1h")
+    assert ttl.(cwd) == "1h"
+    # The conversations' own lifetime then holds for a child too.
+    with_env("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")
+    assert ttl.(cwd) == nil
+  end
+
+  # A checkout's links could otherwise have the MC read any file of the user's.
+  test "a project's settings count only from inside the project", %{tmp_dir: dir} do
+    home = Path.join(dir, "claude-config")
+    outside = Path.join(dir, "outside")
+    shop = Path.join(dir, "shop")
+    for path <- [home, outside, shop, Path.join(shop, ".git")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["", "SUBAGENT_"], do: with_env("CLAUDE_CODE_#{name}PROMPT_CACHE_TTL", nil)
+
+    ttl = &Provider.subagent_cache_ttl("claudeAgent", &1)
+    settings = JSON.encode!(%{"subagentPromptCacheTtl" => "1h"})
+    File.write!(Path.join(outside, "settings.json"), settings)
+
+    # The folder is a link out of the project, then only the file is.
+    File.ln_s!(outside, Path.join(shop, ".claude"))
+    assert ttl.(shop) == nil
+    File.rm!(Path.join(shop, ".claude"))
+    File.mkdir_p!(Path.join(shop, ".claude"))
+    link = Path.join(shop, ".claude/settings.json")
+    File.ln_s!(Path.join(outside, "settings.json"), link)
+    assert ttl.(shop) == nil
+
+    # A package may share the repository's.
+    File.rm!(link)
+    File.write!(link, settings)
+    package = Path.join(shop, "packages/cart")
+    File.mkdir_p!(package)
+    File.ln_s!("../../.claude", Path.join(package, ".claude"))
+    assert ttl.(package) == "1h"
+
+    # The user's own may be anywhere.
+    File.rm!(link)
+    File.ln_s!(Path.join(outside, "settings.json"), Path.join(home, "settings.json"))
+    assert ttl.(shop) == "1h"
+  end
+
+  # Upstream #32951: where the MC looks, which a relative folder alone does not say.
+  test "the sign-in hint of an instance names its folder in full" do
+    for name <- ["API_KEY", "AUTH_TOKEN"], do: with_env("ANTHROPIC_#{name}", nil)
+    with_env("CLAUDE_CONFIG_DIR", nil)
+    with_env("FAKE_CLAUDE_AUTH_STATUS", ~s({"loggedIn":false,"authMethod":"none"}))
+    on_exit(fn -> HalC2.Settings.update(&Map.delete(&1, "providerInstances")) end)
+
+    instance = &%{"driver" => "claudeAgent", "enabled" => true, "config" => %{"homePath" => &1}}
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "claude-near" => instance.("work/claude"),
+          "claude-home" => instance.("~/claude-work")
+        })
+      )
+
+    HalC2.Settings.watch(self())
+
+    assert sign_in_hint("claude-near") =~
+             "CLAUDE_CONFIG_DIR set to #{Path.expand("work/claude")},"
+
+    assert sign_in_hint("claude-home") =~ "CLAUDE_CONFIG_DIR set to ~/claude-work,"
+  end
+
+  # The sign-in is read beside the list, which changes once it is known.
+  defp sign_in_hint(id) do
+    case Provider.entry(id) do
+      %{"auth" => %{"status" => "unauthenticated"}, "message" => message} ->
+        message
+
+      _ ->
+        assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+        sign_in_hint(id)
+    end
+  end
+
+  test "a custom endpoint is named by its host, Anthropic's own is none" do
+    for {url, host} <- [
+          {"https://gateway.test:8443/v1", "gateway.test"},
+          {"http://localhost:4000", "localhost"},
+          {"https://api.anthropic.com", nil},
+          {"not an address", nil},
+          {"ftp://gateway.test", nil},
+          {nil, nil}
+        ] do
+      with_env("ANTHROPIC_BASE_URL", url)
+      assert Provider.custom_endpoint_host("claudeAgent") == host
+    end
+  end
+
   # A missing one too: the start check looks past `env` (hal-c2/hal-c2#2887).
   test "Claude runs through env -u when the MC was started inside a Claude Code session", %{
     tmp_dir: dir
@@ -695,6 +830,108 @@ defmodule HalC2.ClaudeProviderTest do
     assert model("claude-fable-5-1[1m]")["name"] == "Fable 5.1"
     # The slash commands come from the same answer, kept apart from the models.
     assert "demo" in for(command <- Provider.entry()["slashCommands"], do: command["name"])
+  end
+
+  @bedrock [
+    %{"value" => "default", "resolvedModel" => "global.anthropic.claude-opus-5-5"},
+    %{"value" => "opus", "resolvedModel" => "global.anthropic.claude-opus-5-5"},
+    %{"value" => "sonnet", "resolvedModel" => "claude-sonnet-4-6@20251117"},
+    %{
+      "value" => "us.anthropic.claude-opus-4-6-v1[1m]",
+      "resolvedModel" => "us.anthropic.claude-opus-4-6-v1[1m]"
+    },
+    %{"value" => "haiku", "resolvedModel" => "us.anthropic.claude-haiku-4-5-20251001-v1:0"}
+  ]
+
+  test "a catalog model Bedrock or Vertex serves under its own id runs by the listed name" do
+    reports(@bedrock)
+    :ok = Provider.load()
+
+    for {picked, options, name} <- [
+          {"claude-haiku-4-5", %{}, "haiku"},
+          {"haiku-4.5", %{}, "haiku"},
+          {"claude-opus-5-5", %{}, "opus"},
+          {"claude-sonnet-4-6", %{}, "sonnet"},
+          {"claude-sonnet-4-6[1m]", %{}, "sonnet[1m]"},
+          {"claude-opus-4-6", %{"contextWindow" => "1m"}, "us.anthropic.claude-opus-4-6-v1[1m]"},
+          {"claude-opus-4-6", %{"contextWindow" => "200k"}, "us.anthropic.claude-opus-4-6-v1"},
+          # Not in the list, so there is no other name for it.
+          {"claude-opus-4-8", %{}, "claude-opus-4-8"},
+          {"claude-opus-4-8-custom", %{}, "claude-opus-4-8-custom"}
+        ],
+        do: assert({picked, Provider.launch(picked, options).model} == {picked, name})
+
+    # The writer of titles and commits, which takes no context window.
+    assert Provider.cli_name("claude-haiku-4-5") == "haiku"
+    assert Provider.launch("claude-opus-5-5", %{}).context_window == 1_000_000
+  end
+
+  test "Anthropic's own ids stay as they are, even where an alias names the model" do
+    reports(@reported)
+    :ok = Provider.load()
+    assert Provider.cli_name("claude-opus-5-5") == "claude-opus-5-5"
+    assert Provider.cli_name("claude-haiku-4-5") == "claude-haiku-4-5"
+    assert Provider.cli_name("opus") == "opus"
+  end
+
+  defp custom_models(models, env \\ []) do
+    HalC2.Settings.update(
+      &Map.put(&1, "providerInstances", %{
+        "claudeAgent" => %{
+          "driver" => "claudeAgent",
+          "config" => %{"customModels" => models},
+          "environment" => for({name, value} <- env, do: %{"name" => name, "value" => value})
+        }
+      })
+    )
+  end
+
+  test "a custom model named like an alias of Claude Code's is sent as it is" do
+    for {name, variable} <- [
+          {"opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},
+          {"sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"},
+          {"haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"},
+          {"fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"}
+        ] do
+      custom_models([%{"slug" => name, "name" => "Ours"}])
+      launch = Provider.launch(name, %{"effort" => "high"})
+      assert launch.model == name
+      assert launch.effort == "high"
+      assert launch.settings == %{"env" => %{variable => name}}
+      refute Provider.known?(name)
+      assert Provider.too_old(name) == nil
+    end
+
+    # Without the custom model, the alias is the catalog's.
+    custom_models(["my-model"])
+    assert %{model: "claude-" <> _, settings: settings} = Provider.launch("opus", %{})
+    refute Map.has_key?(settings, "env")
+    assert Provider.launch("my-model", %{}).settings == %{}
+  end
+
+  test "a custom model named like a row Claude Code lists wins only on the user's endpoint" do
+    reports(@reported)
+    :ok = Provider.load()
+    custom_models(["opus"])
+    # Signed in to Anthropic, `opus` can only be Claude's.
+    refute Provider.custom_alias?("opus")
+    assert Provider.launch("opus", %{}).model == "opus[1m]"
+
+    custom_models([%{"slug" => "opus", "name" => "Ours"}], [
+      {"ANTHROPIC_BASE_URL", "https://gateway.example.test"}
+    ])
+
+    :ok = Provider.load()
+    assert Provider.launch("opus", %{}).model == "opus"
+
+    # The picker shows what it runs.
+    %{"models" => models} =
+      Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "claudeAgent"))
+
+    assert [%{"name" => "Ours", "isCustom" => true} = row] =
+             Enum.filter(models, &(&1["slug"] == "opus"))
+
+    refute Map.has_key?(row, "resolvedModel")
   end
 
   defp script(path, body) do

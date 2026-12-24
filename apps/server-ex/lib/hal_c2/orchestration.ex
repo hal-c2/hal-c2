@@ -2615,9 +2615,9 @@ defmodule HalC2.Orchestration do
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
   # to continue and no history handed over. A thread whose conversation is another
-  # agent's has one, which goes over with the next message (a bare `/compact` hands
-  # nothing over, #1342); its own fails as empty. The error item is titled from the
-  # code (`TurnWriter`).
+  # agent's, or was imported, has one, which goes over with the next message (a bare
+  # `/compact` hands nothing over, #1342); its own fails as empty. The error item is
+  # titled from the code (`TurnWriter`).
   defp compact_refusal(state, ordinal, command, provider_thread, handoff) do
     fresh =
       provider_thread == nil or get_in(provider_thread, ["nativeThreadRef", "nativeId"]) == nil
@@ -2627,7 +2627,7 @@ defmodule HalC2.Orchestration do
           handoff.context not in [nil, ""] ->
         nil
 
-      HalC2.Orchestration.Handoff.transcript(state, ordinal) in [nil, ""] ->
+      not HalC2.Orchestration.Handoff.conversation?(state, ordinal) ->
         %{
           "class" => "provider_error",
           "code" => "compact_empty_thread",
@@ -7486,8 +7486,6 @@ defmodule HalC2.Orchestration do
   def start_next(thread_id) do
     # A session whose secrets changed during the turn stops before the next starts.
     _ = release_marked(thread_id)
-    # A queued notice of a child's request that was answered or closed meanwhile goes.
-    :ok = HalC2.Orchestration.Delegation.drop_stale_notices(thread_id)
 
     case HalC2.Streams.transact(thread_id, :thread, &decide_next(&1, thread_id)) do
       {:ok, turn} ->
@@ -7545,7 +7543,34 @@ defmodule HalC2.Orchestration do
       message["creationSource"] in ~w(server mcp provider) or message["scheduledTaskId"] != nil
   end
 
+  # Every path that starts the queue decides here or in `behind_ready_queue/4`, so both
+  # drop the notices nobody needs any more before they pick (#3720).
   defp pick_next(state, thread_id, run_id) do
+    dropped = drop_stale_notices(state, thread_id)
+    {changes, result} = start_queued(applied(state, dropped), thread_id, run_id)
+    {dropped ++ changes, result}
+  end
+
+  # The queued notices of a child's request nobody waits on any more leave the queue as
+  # the ones the user removes do (`cancel_queued/2`), and the rest move up. Reads
+  # the children the notices are about, so only a decision that starts the queue asks:
+  # a message that joins a busy thread's queue does not.
+  defp drop_stale_notices(state, thread_id) do
+    if runnable?(StreamState.get(state, "thread")[thread_id]) do
+      at = Entities.now()
+      gone = %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at}
+
+      dropped =
+        for run_id <- HalC2.Orchestration.Delegation.stale_notices(state),
+            do: upsert(state, "run", run_id, &Map.merge(&1, gone))
+
+      if dropped == [], do: [], else: dropped ++ renumber(applied(state, dropped))
+    else
+      []
+    end
+  end
+
+  defp start_queued(state, thread_id, run_id) do
     thread = StreamState.get(state, "thread")[thread_id]
     runs = StreamState.list(state, "run")
 
@@ -7754,9 +7779,10 @@ defmodule HalC2.Orchestration do
             {changes, {:ok, _turn} = result} ->
               {released ++ changes, result}
 
-            nil ->
-              {changes, result} = new_run(released_state, thread, runs, command)
-              {released ++ changes, result}
+            {:now, dropped} ->
+              ready = applied(released_state, dropped)
+              {changes, result} = new_run(ready, thread, StreamState.list(ready, "run"), command)
+              {released ++ dropped ++ changes, result}
           end
         end
     end
@@ -7785,17 +7811,25 @@ defmodule HalC2.Orchestration do
   # runs apart from the run's end) waits behind the messages already queued, which
   # start first (upstream #33857). A queue the send itself released is not ahead of
   # it (#21473), nor is a queue a continuation or a steer that missed its turn
-  # belongs before. Nil when the send starts now as before.
+  # belongs before. `{:now, dropped}` when the send starts now as before, with the
+  # changes that dropped the stale notices it would have waited behind.
   defp behind_ready_queue(state, thread, runs, command) do
-    if Enum.any?(runs, &(&1["status"] == "queued" and &1["queueHeld"] != true)) and
-         command["fromSteer"] != true and command["resumedRunId"] == nil and
-         command["usageLimitContinuationOfRunId"] == nil do
-      {queued, _} = queue_run(state, thread, runs, command, nil)
+    ahead =
+      if command["fromSteer"] != true and command["resumedRunId"] == nil and
+           command["usageLimitContinuationOfRunId"] == nil,
+         do: for(%{"status" => "queued"} = run <- runs, run["queueHeld"] != true, do: run["id"]),
+         else: []
 
-      case pick_next(applied(state, queued), thread["id"], nil) do
-        {changes, {:ok, %{} = turn}} -> {queued ++ changes, {:ok, turn}}
-        _ -> nil
-      end
+    dropped = if ahead == [], do: [], else: drop_stale_notices(state, thread["id"])
+    state = applied(state, dropped)
+
+    with true <- Enum.any?(queued_runs(state), &(&1["id"] in ahead)),
+         {queued, _} = queue_run(state, thread, StreamState.list(state, "run"), command, nil),
+         {changes, {:ok, %{} = turn}} <-
+           start_queued(applied(state, queued), thread["id"], nil) do
+      {dropped ++ queued ++ changes, {:ok, turn}}
+    else
+      _ -> {:now, dropped}
     end
   end
 

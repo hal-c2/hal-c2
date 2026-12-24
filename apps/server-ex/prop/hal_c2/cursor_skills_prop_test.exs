@@ -161,15 +161,15 @@ defmodule HalC2.CursorSkillsPropTest do
     snapshots_now()
   end
 
-  # A refresh that read the epoch, scanned, and met a drop before it could write.
+  # A refresh that started, scanned, and met a drop before it could write.
   def refresh_across_drop(cwd) do
-    epoch = HalC2.Acp.workspaces_epoch(@instance)
+    read = HalC2.Acp.workspace_read(@instance)
     HalC2.Acp.drop(@instance)
 
     snapshot = %{"checkedAt" => "t", "slashCommands" => [], "skills" => []}
 
     result =
-      case HalC2.Acp.put_workspace(@instance, dir_of(cwd), snapshot, epoch) do
+      case HalC2.Acp.put_workspace(@instance, dir_of(cwd), snapshot, read) do
         :dropped -> {:error, :dropped}
         other -> other
       end

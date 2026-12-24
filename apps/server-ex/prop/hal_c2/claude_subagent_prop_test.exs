@@ -209,7 +209,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #   resumed: whether Claude resumed it after it completed, so its task's notification,
   #   not its call's result, ends it};
   #   calls: the id of each tool call left waiting -> the
-  #   agent that made it, or :parent; sends: how many SendMessage calls the parent's
+  #   agent that made it, :parent, or :ended once that agent ended; sends: how many SendMessage calls the parent's
   #   turn shows; n: a counter for unique ids; stopped: whether the user pressed Stop;
   #   ended: whether the turn ended, after which nothing more is said; opens: the id of
   #   each command a subagent left open -> %{agent, status}, its status :unknown when
@@ -505,7 +505,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   defp step(state, _call, _name), do: state
 
-  # The commands `a` still has open as it ends: cut short after a Stop, else unpromised.
+  # `a` ends. The commands it still has open: cut short after a Stop, else unpromised. Its
+  # calls wait no longer, so resumed, it is not the one that made them.
   defp cut(state, a) do
     left = if state.stopped, do: "interrupted", else: :unknown
 
@@ -515,7 +516,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
         other -> other
       end)
 
-    %{state | opens: opens}
+    calls = Map.new(state.calls, fn {id, by} -> {id, if(by == a, do: :ended, else: by)} end)
+    %{state | opens: opens, calls: calls}
   end
 
   def postcondition(%{calls: calls, agents: agents}, {:call, _, :owner, [id]}, subagent?),

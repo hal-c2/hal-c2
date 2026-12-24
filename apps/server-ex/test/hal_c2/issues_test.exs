@@ -720,7 +720,7 @@ defmodule HalC2.IssuesTest do
         "workspaceRoot" => repo
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
   end
 
   defp rules!(dir, rules), do: File.write!(Path.join(dir, "rules.json"), JSON.encode!(rules))

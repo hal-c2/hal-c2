@@ -3089,6 +3089,7 @@
   {
     "name": "hal_c2_background_wait",
     "description": "Mark background work you started (a background command or monitor) as something you wait on before you are done, so this thread stays Working until it ends. Unmarked background commands and monitors do not keep the thread Working: mark tests or builds whose result you need, not dev servers or watchers. Pass the background task ids your tools reported; waiting: false clears the mark. Returns which ids matched running background work. Only providers that track their background tasks (Claude) support it; others return invalid_request.",
+    "annotations": { "readOnlyHint": true, "destructiveHint": false },
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -8,6 +8,8 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
   the instance is removed. An empty listing never shrinks what is saved or offered:
   a read that lists none gets the list saved from the same server, a session that
   lists none leaves the offered models, and only removing the instance forgets them.
+  A session names the reasoning variants of the one model it is on (none for a model
+  without any), and what was said of the others stays, across a restart too.
   How a read publishes its answer is the scenario's to prove, in
   `features/providers/opencode.feature`.
   """
@@ -52,6 +54,7 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
 
   # --- model ------------------------------------------------------------------
 
+  # A model is {slug, variants}, its variants nil until OpenCode was on it.
   # saved: {server, models} on disk, or nil. offered: the models the MC holds in
   # memory, or nil before anything listed them.
   def initial_state, do: %{saved: nil, offered: nil}
@@ -59,7 +62,7 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
   def command(_state) do
     frequency([
       {4, {:call, __MODULE__, :read, [oneof(@servers), listing()]}},
-      {4, {:call, __MODULE__, :session, [listing()]}},
+      {6, {:call, __MODULE__, :session, [listing(), nat(), variants()]}},
       {2, {:call, __MODULE__, :restart, []}},
       {1, {:call, __MODULE__, :remove, []}}
     ])
@@ -75,19 +78,26 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
         ["x/y"]
       ])
 
+  # The variants of the model a session is on, "default" beside them when it has any.
+  defp variants, do: oneof([[], ["high"], ["low", "high"], ["low", "medium", "high"]])
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :read, [_server, []]}), do: state
 
   def next_state(state, _result, {:call, _, :read, [server, listed]}),
-    do: %{state | saved: {server, listed}}
+    do: %{state | saved: {server, for(slug <- listed, do: {slug, nil})}}
 
   # A session listing none leaves offered models be; one that changes them saves them.
-  def next_state(%{offered: [_ | _]} = state, _result, {:call, _, :session, [[]]}), do: state
+  def next_state(%{offered: [_ | _]} = state, _result, {:call, _, :session, [[], _, _]}),
+    do: state
 
-  def next_state(state, _result, {:call, _, :session, [listed]}) do
-    saved = if listed != [] and listed != state.offered, do: {nil, listed}, else: state.saved
-    %{state | saved: saved, offered: listed}
+  def next_state(state, _result, {:call, _, :session, [listed, on, variants]}) do
+    known = Map.new(state.offered || saved_locally(state))
+    on = current(listed, on)
+    offered = for slug <- listed, do: {slug, if(slug == on, do: variants, else: known[slug])}
+    saved = if offered != [] and offered != state.offered, do: {nil, offered}, else: state.saved
+    %{state | saved: saved, offered: offered}
   end
 
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | offered: nil}
@@ -119,14 +129,20 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
     end) and offered() == state.offered
   end
 
+  defp saved_locally(%{saved: {nil, models}}), do: models
+  defp saved_locally(_state), do: []
+
+  defp current([], _on), do: nil
+  defp current(listed, on), do: Enum.at(listed, rem(on, length(listed)))
+
   defp offered do
     case :persistent_term.get({HalC2.Acp, @id, :models}, nil) do
       nil -> nil
-      models -> slugs(models)
+      models -> known(models)
     end
   end
 
-  defp slugs(models), do: Enum.map(models, & &1["slug"])
+  defp known(models), do: Enum.map(models, &{&1["slug"], &1["variants"]})
 
   # --- commands ---------------------------------------------------------------
 
@@ -135,20 +151,28 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
   def read(server, listed),
     do: saved(SavedModels.keep(@id, server, Enum.map(listed, &model/1)))
 
-  defp saved({:saved, models}), do: {:saved, slugs(models)}
+  defp saved({:saved, models}), do: {:saved, known(models)}
   defp saved(:listed), do: :listed
 
-  # A session's model option, as `session/new` or a config update reports it.
-  def session(listed) do
-    HalC2.Acp.put_models(@id, [
-      %{
-        "id" => "model",
-        "type" => "select",
-        "currentValue" => List.first(listed),
-        "options" => for(value <- listed, do: %{"value" => value, "name" => value})
-      }
-    ])
+  # A session's options, as `session/new` or a config update reports them: the models,
+  # the one it is on, and that one's variants when it has any.
+  def session(listed, on, variants) do
+    effort = if listed == [] or variants == [], do: [], else: ["default" | variants]
+
+    HalC2.Acp.put_models(
+      @id,
+      [select("model", current(listed, on), listed)] ++
+        if(effort == [], do: [], else: [select("effort", "default", effort)])
+    )
   end
+
+  defp select(id, current, values),
+    do: %{
+      "id" => id,
+      "type" => "select",
+      "currentValue" => current,
+      "options" => for(value <- values, do: %{"value" => value, "name" => value})
+    }
 
   def restart, do: HalC2.Acp.forget(@id)
   def remove, do: HalC2.Acp.drop(@id)

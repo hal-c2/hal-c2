@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Source Control, natively (SourceControlSettingsController's
 // `sourceControlSettings`): the repository defaults, the version control and
@@ -52,7 +53,7 @@ SettingsPage {
 
     // A settings row: its title, what it does, whether it is mixed or the
     // project's own, and its control on the right.
-    component ScopedRow: RowLayout {
+    component ScopedRow: Item {
         id: row
 
         required property SourceControlSettings sourceControl
@@ -65,210 +66,227 @@ SettingsPage {
         default property alias control: controls.data
 
         Layout.fillWidth: true
-        spacing: Theme.space.md
+        implicitWidth: line.implicitWidth
+        implicitHeight: line.implicitHeight
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.xxs
+        GridLayout {
+            id: line
 
-            RowLayout {
-                spacing: Theme.space.sm
+            width: parent.width
+            columns: Pages.stacks(row.width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
-                Label {
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
+
+                SettingsTitle {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
                     text: row.title
                     color: row.sourceControl.foreground
-                    font.pixelSize: Theme.type.body.size
-                    font.weight: Font.Medium
+
+                    ShellButton {
+                        objectName: "reset"
+                        visible: row.resetKey.length > 0 && (row.sourceControl.projectScope ? row.overridden : row.resettable) && row.sourceControl.editable
+                        subtle: true
+                        text: row.sourceControl.projectScope ? qsTr("Inherit") : qsTr("Reset")
+                        onClicked: row.sourceControl.send("reset", { key: row.resetKey })
+                    }
                 }
 
-                ShellButton {
-                    objectName: "reset"
-                    visible: row.resetKey.length > 0 && (row.sourceControl.projectScope ? row.overridden : row.resettable) && row.sourceControl.editable
-                    subtle: true
-                    text: row.sourceControl.projectScope ? qsTr("Inherit") : qsTr("Reset")
-                    onClicked: row.sourceControl.send("reset", { key: row.resetKey })
+                Label {
+                    objectName: "mixed"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    visible: row.mixed
+                    text: qsTr("Mixed across selected machines")
+                    color: row.sourceControl.warning
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                Caption {
+                    text: row.description
                 }
             }
 
-            Label {
-                objectName: "mixed"
-                visible: row.mixed
-                text: qsTr("Mixed across selected machines")
-                color: row.sourceControl.warning
-                font.pixelSize: Theme.type.meta.size
+            SettingsControls {
+                id: controls
+                Layout.fillWidth: line.columns === 1
+                Layout.preferredWidth: lineWidth
             }
-
-            Caption {
-                text: row.description
-            }
-        }
-
-        RowLayout {
-            id: controls
-            spacing: Theme.space.sm
         }
     }
 
-    component Tool: ColumnLayout {
+    component Tool: Item {
         id: tool
 
         required property SourceControlSettings sourceControl
         required property var modelData
         objectName: "sourceControlTool:" + modelData.kind
         Layout.fillWidth: true
-        spacing: Theme.space.sm
 
         // Git's fetch interval is behind a details toggle, opened by a search that targets it.
         property bool detailsOpen: false
         readonly property bool detailsShown: detailsOpen || tool.sourceControl.route?.target === "fetchInterval"
+        implicitWidth: lines.implicitWidth
+        implicitHeight: lines.implicitHeight
 
-        // The name and summary share a left column; the switch centres on
-        // the name's line, however many lines the summary takes.
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            id: lines
+
+            width: parent.width
             spacing: Theme.space.sm
 
-            ColumnLayout {
+            // The name and summary share a left column; the switch centres on
+            // the name's line, however many lines the summary takes.
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
                 spacing: Theme.space.sm
 
-                RowLayout {
-                    id: nameLine
-                    objectName: "nameLine"
-
+                ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
                     spacing: Theme.space.sm
 
-                    Rectangle {
-                        implicitWidth: 8
-                        implicitHeight: 8
-                        radius: Theme.radiusPill
-                        color: tool.modelData.comingSoon ? tool.sourceControl.muted
-                             : tool.modelData.enabled ? Theme.palette.color("success", "#22c55e") : tool.sourceControl.warning
-                    }
+                    RowLayout {
+                        id: nameLine
+                        objectName: "nameLine"
 
-                    Label {
-                        text: tool.modelData.label
-                        color: tool.sourceControl.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: Font.Medium
-                    }
-
-                    Label {
-                        objectName: "version"
-                        visible: text.length > 0
-                        text: tool.modelData.version
-                        color: tool.sourceControl.muted
-                        font.pixelSize: Theme.type.meta.size
-                        font.family: "monospace"
-                    }
-
-                    Label {
-                        objectName: "badge"
-                        visible: tool.modelData.comingSoon || tool.modelData.authWarning
-                        text: tool.modelData.comingSoon ? qsTr("Coming Soon") : tool.modelData.authLabel
-                        color: tool.sourceControl.warning
-                        font.pixelSize: Theme.type.caption.size
-                        font.weight: Font.DemiBold
-                    }
-
-                    Item { Layout.fillWidth: true }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space.xs
-
-                    // Alone it takes the row and wraps; with an account it is one
-                    // word ("Authenticated") and the account sits beside it.
-                    Caption {
-                        objectName: "summary"
-                        Layout.fillWidth: !tool.modelData.hasAccount
-                        text: tool.sourceControl.withCode(tool.modelData.summary)
-                        textFormat: Text.RichText
-                        Accessible.name: (tool.modelData.summary ?? "").replace(/`/g, "")
-                    }
-
-                    Caption {
-                        visible: tool.modelData.hasAccount
-                        Layout.fillWidth: false
-                        text: qsTr("as")
-                    }
-
-                    ShellButton {
-                        objectName: "account"
-                        visible: tool.modelData.hasAccount
-                        subtle: true
-                        text: tool.modelData.revealed ? tool.modelData.account : "••••••"
-                        Accessible.name: qsTr("Toggle source control account visibility")
-                        ToolTip.visible: hovered
-                        ToolTip.text: tool.modelData.revealed ? qsTr("Click to hide account") : qsTr("Click to reveal account")
-                        onClicked: tool.sourceControl.send("reveal", { kind: tool.modelData.kind, revealed: !tool.modelData.revealed })
-                    }
-
-                    Item {
-                        visible: tool.modelData.hasAccount
                         Layout.fillWidth: true
+                        spacing: Theme.space.sm
+
+                        Rectangle {
+                            implicitWidth: 8
+                            implicitHeight: 8
+                            radius: Theme.radiusPill
+                            color: tool.modelData.comingSoon ? tool.sourceControl.muted
+                                 : tool.modelData.enabled ? Theme.palette.color("success", "#22c55e") : tool.sourceControl.warning
+                        }
+
+                        Label {
+                            text: tool.modelData.label
+                            color: tool.sourceControl.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                        }
+
+                        Label {
+                            objectName: "version"
+                            visible: text.length > 0
+                            text: tool.modelData.version
+                            color: tool.sourceControl.muted
+                            font.pixelSize: Theme.type.meta.size
+                            font.family: "monospace"
+                        }
+
+                        Label {
+                            objectName: "badge"
+                            visible: tool.modelData.comingSoon || tool.modelData.authWarning
+                            text: tool.modelData.comingSoon ? qsTr("Coming Soon") : tool.modelData.authLabel
+                            color: tool.sourceControl.warning
+                            font.pixelSize: Theme.type.caption.size
+                            font.weight: Font.DemiBold
+                        }
+
+                        Item { Layout.fillWidth: true }
                     }
+
+                    RowLayout {
+                        id: summaryLine
+
+                        Layout.fillWidth: true
+                        spacing: Theme.space.xs
+
+                        // Alone it takes the row and wraps; with an account it is one
+                        // word ("Authenticated") and the account sits beside it.
+                        Caption {
+                            objectName: "summary"
+                            Layout.fillWidth: false
+                            Layout.maximumWidth: summaryLine.width - summaryLine.spacing
+                            text: tool.sourceControl.withCode(tool.modelData.summary)
+                            textFormat: Text.RichText
+                            Accessible.name: (tool.modelData.summary ?? "").replace(/`/g, "")
+                        }
+
+                        Caption {
+                            visible: tool.modelData.hasAccount
+                            Layout.fillWidth: false
+                            text: qsTr("as")
+                        }
+
+                        ShellButton {
+                            objectName: "account"
+                            visible: tool.modelData.hasAccount
+                            subtle: true
+                            text: tool.modelData.revealed ? tool.modelData.account : "••••••"
+                            Accessible.name: qsTr("Toggle source control account visibility")
+                            ToolTip.visible: hovered
+                            ToolTip.text: tool.modelData.revealed ? qsTr("Click to hide account") : qsTr("Click to reveal account")
+                            onClicked: tool.sourceControl.send("reveal", { kind: tool.modelData.kind, revealed: !tool.modelData.revealed })
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+
+                ShellButton {
+                    objectName: "details"
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: Math.round((nameLine.implicitHeight - implicitHeight) / 2)
+                    visible: tool.modelData.git
+                    subtle: true
+                    iconName: tool.detailsShown ? "chevron-up" : "chevron-down"
+                    Accessible.name: qsTr("Toggle Git details")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Toggle Git details")
+                    onClicked: tool.detailsOpen = !tool.detailsShown
+                }
+
+                ShellSwitch {
+                    objectName: "availability"
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: Math.round((nameLine.implicitHeight - implicitHeight) / 2)
+                    visible: !tool.modelData.comingSoon
+                    enabled: false
+                    checked: tool.modelData.enabled
+                    Accessible.name: qsTr("%1 availability").arg(tool.modelData.label)
                 }
             }
 
-            ShellButton {
-                objectName: "details"
-                Layout.alignment: Qt.AlignTop
-                Layout.topMargin: Math.round((nameLine.implicitHeight - implicitHeight) / 2)
-                visible: tool.modelData.git
-                subtle: true
-                iconName: tool.detailsShown ? "chevron-up" : "chevron-down"
-                Accessible.name: qsTr("Toggle Git details")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Toggle Git details")
-                onClicked: tool.detailsOpen = !tool.detailsShown
-            }
+            // Git's background fetch, an environment-wide timer.
+            ScopedRow {
+                sourceControl: tool.sourceControl
+                objectName: "fetchInterval"
+                visible: tool.modelData.git && tool.detailsShown
+                title: qsTr("Automatic Git fetch interval")
+                description: tool.sourceControl.projectScope
+                    ? qsTr("Applies to the whole environment. Choose all projects to change it.")
+                    : qsTr("Refresh remote branches in the background. Set to 0 to avoid automatic Git prompts.")
+                mixed: tool.sourceControl.settings?.fetchInterval?.mixed ?? false
 
-            ShellSwitch {
-                objectName: "availability"
-                Layout.alignment: Qt.AlignTop
-                Layout.topMargin: Math.round((nameLine.implicitHeight - implicitHeight) / 2)
-                visible: !tool.modelData.comingSoon
-                enabled: false
-                checked: tool.modelData.enabled
-                Accessible.name: qsTr("%1 availability").arg(tool.modelData.label)
-            }
-        }
+                ShellButton {
+                    objectName: "resetFetch"
+                    visible: (tool.sourceControl.settings?.fetchInterval?.custom ?? false) && !tool.sourceControl.projectScope && tool.sourceControl.editable
+                    subtle: true
+                    text: qsTr("Reset")
+                    onClicked: tool.sourceControl.send("resetFetchInterval")
+                }
 
-        // Git's background fetch, an environment-wide timer.
-        ScopedRow {
-            sourceControl: tool.sourceControl
-            objectName: "fetchInterval"
-            visible: tool.modelData.git && tool.detailsShown
-            title: qsTr("Automatic Git fetch interval")
-            description: tool.sourceControl.projectScope
-                ? qsTr("Applies to the whole environment. Choose all projects to change it.")
-                : qsTr("Refresh remote branches in the background. Set to 0 to avoid automatic Git prompts.")
-            mixed: tool.sourceControl.settings?.fetchInterval?.mixed ?? false
-
-            ShellButton {
-                objectName: "resetFetch"
-                visible: (tool.sourceControl.settings?.fetchInterval?.custom ?? false) && !tool.sourceControl.projectScope && tool.sourceControl.editable
-                subtle: true
-                text: qsTr("Reset")
-                onClicked: tool.sourceControl.send("resetFetchInterval")
-            }
-
-            ShellSpinBox {
-                objectName: "seconds"
-                enabled: tool.sourceControl.editable && !tool.sourceControl.projectScope
-                from: 0
-                to: 86400
-                stepSize: 5
-                editable: true
-                value: tool.sourceControl.settings?.fetchInterval?.seconds ?? 30
-                textFromValue: (number, locale) => number === 0 ? qsTr("Off") : qsTr("%1 s").arg(number)
-                valueFromText: (text, locale) => parseInt(text) || 0
-                Accessible.name: qsTr("Automatic Git fetch interval in seconds")
-                onValueModified: tool.sourceControl.send("fetchInterval", { seconds: value })
+                ShellSpinBox {
+                    objectName: "seconds"
+                    enabled: tool.sourceControl.editable && !tool.sourceControl.projectScope
+                    from: 0
+                    to: 86400
+                    stepSize: 5
+                    editable: true
+                    value: tool.sourceControl.settings?.fetchInterval?.seconds ?? 30
+                    textFromValue: (number, locale) => number === 0 ? qsTr("Off") : qsTr("%1 s").arg(number)
+                    valueFromText: (text, locale) => parseInt(text) || 0
+                    Accessible.name: qsTr("Automatic Git fetch interval in seconds")
+                    onValueModified: tool.sourceControl.send("fetchInterval", { seconds: value })
+                }
             }
         }
     }

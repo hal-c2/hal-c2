@@ -154,7 +154,7 @@ pub fn register(steps: &mut Steps) {
                 !thread.is_null() && now == thread,
                 "the route went from {thread} to {now}"
             );
-            world.touch("openFiles")?;
+            super::thread::open_panel(world, "files")?;
             world.wait_until(panel_shown, |w| {
                 format!(
                     "the thread's files; the screen says: {}",

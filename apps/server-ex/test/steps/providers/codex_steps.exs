@@ -4520,10 +4520,15 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the connection to Codex is closed", context do
-    World.await_value(context, @thread, fn _state ->
-      {_pid, runtime} = World.codex_runtime(context, @thread)
-      runtime.conn == nil
-    end)
+    World.await_runtime(
+      context,
+      @thread,
+      fn -> World.codex_runtime_pid(context, @thread) end,
+      fn _state ->
+        {_pid, runtime} = World.codex_runtime(context, @thread)
+        runtime.conn == nil
+      end
+    )
 
     context
   end
@@ -4541,7 +4546,7 @@ Red"} <- StreamState.get(state, "message")[message],
     World.put_os_env("FAKE_CODEX_SKILLS_HANG", "1")
     # The read's 20-second bound, shortened; "{int} seconds pass" runs the read.
     World.put_app_env(:codex_skills_timeout_ms, 300)
-    Map.put(context, :codex_skills_read, World.project(context).root)
+    Map.put(context, :skills_read_on, {"codex", World.project(context).root})
   end
 
   step "reading the skills fails naming the project folder", context do
@@ -5087,10 +5092,15 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the MC stops waiting on it without answering Codex", context do
-    World.await_value(context, @thread, fn _state ->
-      {_pid, runtime} = World.codex_runtime(context, @thread)
-      runtime.requests == %{}
-    end)
+    World.await_runtime(
+      context,
+      @thread,
+      fn -> World.codex_runtime_pid(context, @thread) end,
+      fn _state ->
+        {_pid, runtime} = World.codex_runtime(context, @thread)
+        runtime.requests == %{}
+      end
+    )
 
     request =
       StreamState.get(World.stream(context, @thread), "runtime-request")[context.request["id"]]

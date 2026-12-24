@@ -1020,10 +1020,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
     receive do
       {:appending, store} ->
         Process.exit(pid, :kill)
+        bound = HalC2.Test.Wait.ms()
 
-        receive do
-          {:DOWN, ^ref, _, _, _} -> :ok
-        end
+        assert_receive {:DOWN, ^ref, _, _, _},
+                       bound,
+                       "the killed dispatch of #{command["type"]} was not down after #{bound} ms"
 
         Application.delete_env(:hal_c2, :store_hook)
         Kernel.send(store, :go)
@@ -1032,6 +1033,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
       {:DOWN, ^ref, _, _, {:done, reply}} ->
         Application.delete_env(:hal_c2, :store_hook)
         reply
+    after
+      HalC2.Test.Wait.ms() ->
+        Application.delete_env(:hal_c2, :store_hook)
+        flunk("#{command["type"]} neither reached the store's append nor replied")
     end
   end
 
@@ -1042,10 +1047,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   @doc false
   def hold_append(tid, test, :append_change, tid) do
     Kernel.send(test, {:appending, self()})
-
-    receive do
-      :go -> :ok
-    end
+    HalC2.Test.Hold.until(:go, test)
   end
 
   def hold_append(_tid, _test, _stage, _stream), do: :ok

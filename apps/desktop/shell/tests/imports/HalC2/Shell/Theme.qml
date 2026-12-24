@@ -50,11 +50,13 @@ QtObject {
         readonly property int xl: 24
         readonly property int xxl: 32
     }
+    // Taller by what larger text adds to a line, as ThemeStore's are.
     readonly property QtObject control: QtObject {
-        readonly property int sm: 24
-        readonly property int md: 28
-        readonly property int lg: 32
-        readonly property int xl: 36
+        readonly property int grown: Math.max(0, Math.round(18 * theme.fontScale) - 18)
+        readonly property int sm: 24 + grown
+        readonly property int md: 28 + grown
+        readonly property int lg: 32 + grown
+        readonly property int xl: 36 + grown
     }
     readonly property QtObject icon: QtObject {
         readonly property int sm: 12
