@@ -39,15 +39,17 @@ defmodule HalC2.ScheduledTasksFileTest do
     %{path: Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")}
   end
 
-  defp interval_task(id) do
-    ScheduledTasks.upsert(%{
+  defp interval_task(id, fields \\ %{}) do
+    %{
       "id" => id,
       "title" => id,
       "prompt" => "go",
       "enabled" => true,
       "schedule" => %{"type" => "interval", "everyMs" => 60_000},
       "projectId" => "p1"
-    })
+    }
+    |> Map.merge(fields)
+    |> ScheduledTasks.upsert()
   end
 
   # Moves the clock and wakes the scheduler, which has handled it on return.
@@ -137,6 +139,49 @@ defmodule HalC2.ScheduledTasksFileTest do
     refute repaired["triggerError"]
     assert [%{"flow" => %{"flowId" => "t1"}, "runCount" => 2}] = records(ctx.path)
     assert {:ok, _} = interval_task("t2")
+  end
+
+  test "a run due by a file that could not be read fires once, when it can be", ctx do
+    {:ok, _} = interval_task("t1")
+    advance(30_000)
+    saved = File.read!(ctx.path)
+    restart(ctx.path, &File.write!(&1, @truncated))
+
+    # When it was due is only in the file, so it is aimed from the start.
+    assert %{"nextRunAt" => "2026-06-01T08:01:30.000Z"} = await("t1", & &1["nextRunAt"])
+    advance(30_000)
+    assert %{"runCount" => 0, "lastRunStatus" => "never"} = task("t1")
+
+    File.write!(ctx.path, saved)
+    advance(0)
+    ran("t1", 1)
+    advance(0)
+    assert %{"runCount" => 1, "nextRunAt" => "2026-06-01T08:02:00.000Z"} = task("t1")
+  end
+
+  test "a run skipped while the file could not be read is not due again after", ctx do
+    {:ok, _} = interval_task("t1", %{"threadId" => "th1"})
+
+    # The prompt the task sent last still waits in its thread.
+    {:ok, _} =
+      HalC2.Streams.commit("th1", :thread, [
+        {"run", "r1",
+         %{"s" => %{"id" => "r1", "status" => "queued", "userMessageId" => "message1"}}},
+        {"message", "message1", %{"s" => %{"id" => "message1", "scheduledTaskId" => "t1"}}}
+      ])
+
+    saved = File.read!(ctx.path)
+    restart(ctx.path, &File.write!(&1, @truncated))
+    await("t1", & &1["nextRunAt"])
+    advance(60_000)
+    skipped = &(&1["nextRunAt"] == "2026-06-01T08:02:00.000Z" and &1["lastRunStatus"] == "never")
+    await("t1", skipped)
+
+    File.write!(ctx.path, saved)
+    advance(0)
+    await("t1", skipped)
+    {:ok, %{"deliveries" => log}} = ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
+    assert [%{"outcome" => "busy"}] = log
   end
 
   test "a file that stops being readable while the MC runs is not written over", ctx do

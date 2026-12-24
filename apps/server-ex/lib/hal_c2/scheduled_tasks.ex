@@ -3014,13 +3014,19 @@ defmodule HalC2.ScheduledTasks do
   defp recovered(task), do: task
 
   # The freshly armed record `armed` with the history of the one saved before it,
-  # and its pending run if the schedule is the same and nothing ran since.
+  # and its pending run if the schedule is the same and no run came due since: one that
+  # was skipped (`waiting?/3`) leaves no last run, only its entry in the log. A
+  # request turned away is logged there too, but only while the schedule is a webhook
+  # (`webhook/2`), which has no next run, and a change of schedule aims the task afresh.
   defp with_history(armed, saved) do
     ran? = armed["lastRunStatus"] != "never"
     last = if ran?, do: [], else: ~w(lastRunAt lastRunStatus lastRunError lastRunSentAfter)
 
+    skipped? = armed["webhookIgnored"] not in [nil, []]
+
     pending? =
-      not ran? and armed["enabled"] and saved["enabled"] == true and saved["nextRunAt"] != nil and
+      not ran? and not skipped? and armed["enabled"] and saved["enabled"] == true and
+        saved["nextRunAt"] != nil and
         same_schedule?(saved["schedule"], armed["schedule"])
 
     armed =

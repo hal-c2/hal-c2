@@ -77,7 +77,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   list, or not a file at all, while the service runs or as it starts. It is never
   written over: every task says why, a user's change is refused and changes nothing,
   and due runs fire as before. Once it can be read again the file holds every task,
-  with what each held before and what it ran meanwhile.
+  with what each held before and what it ran meanwhile. A service that starts with such
+  a file cannot know when a task was next due, so it aims each from the start; a run
+  the file shows came due before that one fires once the file can be read, and only then.
 
   The file can stop taking writes (`unwritable_file/5`), while the service runs or as it
   starts. The service lives on and the file keeps what it held. The change that finds it
@@ -599,8 +601,8 @@ defmodule HalC2.ScheduledTasksPropTest do
   def next_state(state, _result, {:call, _, :corrupt_restart, [_]}),
     do: state |> tick() |> elem(0)
 
-  # A file nobody can read costs no task anything: the tick made meanwhile fires what
-  # is due, and the file read again changes nothing more.
+  # A file nobody can read costs no task anything: what is due fires once, in the tick
+  # made meanwhile or the one that reads the file again (`held_fires/3`).
   def next_state(state, _result, {:call, _, :unreadable_file, [_when, _garbage, _id, delta]}),
     do: %{state | now: state.now + delta} |> tick() |> elem(0)
 
@@ -908,6 +910,21 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   defp expected_fires(_state, _call), do: []
 
+  # Which of the runs due after `delta` fire while the file cannot be read: all of them
+  # in a service that knew its tasks; in one that started without them, those still due
+  # when aimed from its start.
+  defp held_fires(state, :running, delta),
+    do: expected_fires(state, {:call, __MODULE__, :advance, [delta]})
+
+  defp held_fires(state, :starting, delta) do
+    tasks =
+      Map.new(state.tasks, fn {id, task} ->
+        {id, %{task | next: next_run(state, task.schedule, state.now)}}
+      end)
+
+    held_fires(%{state | tasks: tasks}, :running, delta)
+  end
+
   defp ok?(state, {:call, _, :upsert, [id, schedule, enabled, _, require_existing]}, result) do
     refused =
       (require_existing and state.tasks[id] == nil) or not valid?(schedule) or
@@ -1032,12 +1049,13 @@ defmodule HalC2.ScheduledTasksPropTest do
     do: result == {:garbage, ["failed"]}
 
   # Everything was refused with the file named, nothing changed, every task said why, and
-  # the file was as it was found; read again, it holds every task that is on.
-  defp ok?(state, {:call, _, :unreadable_file, _}, result) do
+  # the file was as it was found; read again, it holds every task that is on. Each run
+  # fired in the tick it was due in.
+  defp ok?(state, {:call, _, :unreadable_file, [moment, _garbage, _id, delta]}, result) do
     on = for {id, %{enabled: true}} <- state.tasks, do: id
 
-    match?({:unreadable_file, true, true, true, true, _}, result) and
-      on -- elem(result, 5) == []
+    match?({:unreadable_file, true, true, true, true, _, _}, result) and
+      on -- elem(result, 5) == [] and elem(result, 6) == held_fires(state, moment, delta)
   end
 
   # The first change was answered as it would have been, or refused if the service had
@@ -1772,7 +1790,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     said? = Enum.all?(tasks, &(is_binary(&1["triggerError"]) and &1["triggerError"] =~ path))
 
     :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
-    {:ok, _, _} = held = tick_and_settle()
+    {:ok, _, held} = tick_and_settle()
 
     kept? =
       if garbage == :directory,
@@ -1784,7 +1802,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     # Taken in again, and only then compared: its flows arm in a process of their own.
     send(ScheduledTasks, :tick)
     await_rejoined()
-    {:ok, tasks_after, []} = tick_and_settle()
+    {:ok, tasks_after, late} = tick_and_settle()
 
     ids =
       case File.read(path) do
@@ -1792,7 +1810,9 @@ defmodule HalC2.ScheduledTasksPropTest do
         _ -> []
       end
 
-    {{:unreadable_file, refused?, unchanged?, said?, kept?, ids}, tasks_after, elem(held, 2)}
+    # Both ticks' runs together, so one that fired in each shows twice.
+    {{:unreadable_file, refused?, unchanged?, said?, kept?, ids, held}, tasks_after,
+     Enum.sort(held ++ late)}
   end
 
   # The file stops taking writes, as the service runs or before it starts: its folder is
