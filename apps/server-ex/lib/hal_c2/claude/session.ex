@@ -17,7 +17,9 @@ defmodule HalC2.Claude.Session do
   behind it, so an interrupt reaches Claude after the message it stops, and is answered
   `:held` at once; questions about the session (`mcp_status`, `get_usage`) are asked
   at once. A server Claude refuses or cannot reach leaves the session without HAL-C2's
-  tools; no answer in 90 s ends the session. What is held goes in the durable
+  tools; no answer in 90 s ends the session. Those start when Claude answers
+  `initialize`: a CLI slow to boot on a busy machine has five minutes of its own for
+  that (upstream #30166). What is held goes in the durable
   checkpoint, so an adopted session sends it once Claude answers.
 
   With `:durable` (a thread id) the CLI outlives the MC: the handler gets
@@ -34,6 +36,7 @@ defmodule HalC2.Claude.Session do
   alias HalC2.Subprocess
 
   @mcp_deadline_ms 90_000
+  @boot_deadline_ms 300_000
   # The spawner's reports on stderr start with this (`HalC2.Subprocess.Priority`).
   @spawner_prefix "[spawner]"
   # How long a session whose program ended unheard waits for the spawner's line or the
@@ -86,9 +89,22 @@ defmodule HalC2.Claude.Session do
       channel = get_in(opts, [:adopt, :channel]) || %{next_id: 1, permissions: %{}}
       # A CLI an earlier MC left waiting on its servers still owes that answer.
       mcp_wait = mcp_wait or Map.get(channel, :mcp_wait, false)
-      # `:mcp_deadline` (ms) shortens the wait, in tests.
-      deadline = Keyword.get(opts, :mcp_deadline, @mcp_deadline_ms)
-      if mcp_wait, do: Process.send_after(self(), :mcp_deadline, deadline)
+      # One an earlier MC started before this was kept has answered `initialize`, or
+      # gets the shorter wait, as it did.
+      booting = mcp_wait and Map.get(channel, :booting, opts[:adopt] == nil)
+
+      # `:boot_deadline` and `:claude_mcp_deadline_ms` (ms) shorten the waits, in tests.
+      cond do
+        booting ->
+          boot_deadline = Keyword.get(opts, :boot_deadline, @boot_deadline_ms)
+          Process.send_after(self(), :boot_deadline, boot_deadline)
+
+        mcp_wait ->
+          await_mcp()
+
+        true ->
+          :ok
+      end
 
       {:ok,
        %{
@@ -104,6 +120,8 @@ defmodule HalC2.Claude.Session do
          # Waiting on Claude's answer to `mcp_set_servers`, with the user messages held
          # until then, oldest first.
          mcp_wait: mcp_wait,
+         # Whether Claude has yet to answer `initialize`, while it is waited on.
+         booting: booting,
          held: Map.get(channel, :held, []),
          # Whether the program has written anything, the spawner has said it could not
          # exec it, and its exit status (`ended/2`).
@@ -114,6 +132,12 @@ defmodule HalC2.Claude.Session do
     else
       {:error, reason} -> {:stop, reason}
     end
+  end
+
+  # Claude's time to answer about its servers, from when it could hear of them.
+  defp await_mcp do
+    deadline = Application.get_env(:hal_c2, :claude_mcp_deadline_ms, @mcp_deadline_ms)
+    Process.send_after(self(), :mcp_deadline, deadline)
   end
 
   defp subprocess(opts) do
@@ -235,6 +259,9 @@ defmodule HalC2.Claude.Session do
     do: {:noreply, checkpoint(%{state | offset: offset}, false)}
 
   def handle_info(:mcp_deadline, %{mcp_wait: true} = state),
+    do: {:stop, {:shutdown, :mcp_servers_unanswered}, state}
+
+  def handle_info(:boot_deadline, %{mcp_wait: true, booting: true} = state),
     do: {:stop, {:shutdown, :mcp_servers_unanswered}, state}
 
   def handle_info({:subprocess_eof, _reader}, state), do: {:stop, ended(state, :eof), state}
@@ -385,6 +412,7 @@ defmodule HalC2.Claude.Session do
        state
        |> Map.put_new(:offset, 0)
        |> Map.put_new(:mcp_wait, false)
+       |> Map.put_new(:booting, false)
        |> Map.put_new(:held, [])
        |> Map.put_new(:heard, false)
        |> Map.put_new(:spawner, false)
@@ -406,6 +434,7 @@ defmodule HalC2.Claude.Session do
            next_id: state.next_id,
            permissions: state.permissions,
            mcp_wait: state.mcp_wait,
+           booting: Map.get(state, :booting, false),
            held: state.held
          }
        }}
@@ -422,7 +451,7 @@ defmodule HalC2.Claude.Session do
     case Protocol.decode(line) do
       {:control_response, "init", reply} ->
         notify(state, {:initialized, reply})
-        state
+        booted(state)
 
       {:control_response, "mcp", reply} ->
         mcp_answered(state, reply)
@@ -473,6 +502,16 @@ defmodule HalC2.Claude.Session do
         state
     end
   end
+
+  # Claude reads what it was sent only once it has booted, so its time to answer about
+  # its servers starts here.
+  defp booted(%{booting: true, mcp_wait: true} = state) do
+    await_mcp()
+    %{state | booting: false}
+  end
+
+  defp booted(%{booting: true} = state), do: %{state | booting: false}
+  defp booted(state), do: state
 
   # Claude has HAL-C2's server, or runs without it: the held messages go in now.
   # Only server names are logged, as an error's text can echo the header.

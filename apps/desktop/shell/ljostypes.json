@@ -516,7 +516,7 @@
             },
             {
               "name": "control",
-              "type": "ThemeSizes",
+              "type": "ThemeControls",
               "kind": "object",
               "list": false,
               "readonly": true,
@@ -986,6 +986,69 @@
               "constant": true,
               "group": false,
               "notify": null
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "ThemeControls",
+          "since": "1.0",
+          "base": null,
+          "baseModule": null,
+          "singleton": false,
+          "enums": [],
+          "creatable": false,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "sm",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "smChanged"
+            },
+            {
+              "name": "md",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "mdChanged"
+            },
+            {
+              "name": "lg",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lgChanged"
+            },
+            {
+              "name": "xl",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "xlChanged"
             }
           ],
           "signals": [],

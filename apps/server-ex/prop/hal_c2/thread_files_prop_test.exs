@@ -8,6 +8,7 @@ defmodule HalC2.ThreadFilesPropTest do
   - a queued long message whose folded file another message shares, edited short;
   - a queued message whose uploaded attachment is replaced or removed by `queued-run.edit`;
   - a refused worktree launch (`reuseExistingThread: true`) with an upload and long text;
+  - messages a thread was imported with (`thread.history.import`), which are in no run;
   - forks, forks of forks, forks on a read-only attachments folder, and deletes in any
     order across thread ids whose old lossy prefixes would have collided (`t`, `t-2`,
     `T.2`, `t-2-4`, ...).
@@ -16,6 +17,7 @@ defmodule HalC2.ThreadFilesPropTest do
   1. Every live thread's messages and question answers match the model, and each file they
      name is on disk, holds the expected content, and belongs to that thread's own
      injective `thread_segment/1` (so deleting any other thread leaves it untouched).
+     The messages it was imported with come first, as its own, and so do a fork's (#3752).
   2. Every file in the attachments directory is either a `pending-` upload or named by an
      entity of some live thread (no orphan files).
   """
@@ -75,7 +77,8 @@ defmodule HalC2.ThreadFilesPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # live: each live thread's %{messages: [{text, [contents]}], answers: [[contents]]}.
+  # live: each live thread's %{messages: [{text, [contents]}], answers: [[contents]],
+  # imported: [text]}.
   # gone: the ids no thread may be created under again.
   def initial_state, do: %{live: %{}, gone: MapSet.new(), next: 1}
 
@@ -101,6 +104,7 @@ defmodule HalC2.ThreadFilesPropTest do
         {1, fresh},
         {3, {:call, __MODULE__, :send, [oneof(ids), oneof([:long, :file, :short]), state.next]}},
         {2, {:call, __MODULE__, :answer, [oneof(ids), state.next]}},
+        {2, {:call, __MODULE__, :import_history, [oneof(ids), state.next]}},
         {1, {:call, __MODULE__, :edit_shared, [oneof(ids), state.next]}},
         {2,
          {:call, __MODULE__, :edit_replace, [oneof(ids), oneof([:replace, :clear]), state.next]}},
@@ -126,12 +130,16 @@ defmodule HalC2.ThreadFilesPropTest do
   def precondition(%{live: live}, {:call, _, :refused_worktree_launch, [id, :non_empty, _]}),
     do: has_history?(live[id])
 
+  # Only an empty thread takes a history.
+  def precondition(%{live: live}, {:call, _, :import_history, [id, _]}),
+    do: match?(%{messages: [], answers: [], imported: []}, live[id])
+
   def precondition(%{live: live}, {:call, _, _, [id | _]}), do: Map.has_key?(live, id)
 
   def next_state(state, _result, {:call, _, :create, [id]}),
     do: %{
       state
-      | live: Map.put(state.live, id, %{messages: [], answers: []}),
+      | live: Map.put(state.live, id, %{messages: [], answers: [], imported: []}),
         next: state.next + 1
     }
 
@@ -160,6 +168,9 @@ defmodule HalC2.ThreadFilesPropTest do
         next: state.next + 1
     }
   end
+
+  def next_state(state, _result, {:call, _, :import_history, [id, n]}),
+    do: %{state | live: put_in(state.live, [id, :imported], imported(n)), next: state.next + 1}
 
   # The edited message keeps no file; the one naming its old file keeps that.
   def next_state(state, _result, {:call, _, :edit_shared, [id, n]}) do
@@ -222,6 +233,7 @@ defmodule HalC2.ThreadFilesPropTest do
 
   defp expected(_state, _call), do: :ok
 
+  # A run to fork at: imported messages are in none.
   defp has_history?(nil), do: false
   defp has_history?(%{messages: [], answers: []}), do: false
   defp has_history?(_), do: true
@@ -239,6 +251,8 @@ defmodule HalC2.ThreadFilesPropTest do
     {fold(whole), [whole]}
   end
 
+  defp imported(n), do: ["imported prompt #{n}", "imported reply #{n}"]
+
   defp text(:long, n), do: String.pad_trailing("message #{n} ", @long, "x")
   defp text(_kind, n), do: "message #{n}"
 
@@ -251,13 +265,23 @@ defmodule HalC2.ThreadFilesPropTest do
       String.slice(text, chars - 2_000, 2_000)
   end
 
-  defp problem(id, %{messages: expected_messages, answers: expected_answers}) do
+  defp problem(id, %{messages: expected_messages, answers: expected_answers} = expected) do
     state = HalC2.Streams.state(id)
 
-    messages =
+    {imported, messages} =
       state
       |> StreamState.list("message")
       |> Enum.sort_by(& &1["createdAt"])
+      |> Enum.split(length(expected.imported))
+
+    shown_imported =
+      state
+      |> StreamState.list("turn-item")
+      |> Enum.filter(&(&1["runId"] == nil))
+      |> Enum.sort_by(& &1["ordinal"])
+
+    own_imported = for text <- expected.imported, do: {id, nil, text}
+    row = &{&1["threadId"], &1["runId"], &1["text"]}
 
     items = StreamState.get(state, "turn-item")
     files = for message <- messages, do: Enum.map(message["attachments"] || [], &contents(id, &1))
@@ -283,6 +307,12 @@ defmodule HalC2.ThreadFilesPropTest do
       end)
 
     cond do
+      Enum.map(imported, row) != own_imported ->
+        {:imported, Enum.map(imported, row)}
+
+      Enum.map(shown_imported, row) != own_imported ->
+        {:shown_imported, Enum.map(shown_imported, row)}
+
       Enum.map(messages, & &1["text"]) != Enum.map(expected_messages, &elem(&1, 0)) ->
         :messages
 
@@ -364,6 +394,28 @@ defmodule HalC2.ThreadFilesPropTest do
         "projectId" => "demo",
         "title" => id,
         "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+
+    :ok
+  end
+
+  # A prompt and its reply from before the thread was made, as an agent's session has them.
+  def import_history(id, n) do
+    messages =
+      for {{role, text}, index} <- Enum.with_index(Enum.zip(~w(user assistant), imported(n))) do
+        %{
+          "messageId" => "imported-#{n}-#{index}",
+          "role" => role,
+          "text" => text,
+          "createdAt" => "2026-01-01T10:0#{index}:00.000Z"
+        }
+      end
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.history.import",
+        "threadId" => id,
+        "messages" => messages
       })
 
     :ok

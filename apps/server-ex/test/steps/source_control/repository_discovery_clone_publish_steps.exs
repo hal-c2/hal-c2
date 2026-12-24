@@ -11,7 +11,9 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   alias HalC2.Test.CloneGate
   alias HalC2.Test.FakeHttp
   alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.Host
   alias HalC2.Test.Mc.World
+  alias HalC2.SourceControl
   alias HalC2.SourceControl.Forgejo
   alias HalC2.Steps.SourceControl.FakeBitbucket
   alias HalC2.Steps.SourceControl.Shared
@@ -88,7 +90,9 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     })
   end
 
-  step "the user asks which source control tools are available", context do
+  step("the user asks which source control tools are available", context, do: scan(context))
+
+  defp scan(context) do
     # Only the tools the scenario installed are found: a CLI the machine itself has
     # (a CI runner's `az` takes seconds to start) would answer instead.
     for exe <- ~w(jj gh glab az fj tea),
@@ -514,6 +518,152 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     Map.put(context, :reply, reply)
   end
 
+  # git.example.com: fj's calls reach the scenario's own server with fj's token, tea's
+  # are answered by the fake `tea`, so which of the two served a call shows in their logs.
+  step ~r/^the Forgejo CLI (?<fj>is not installed|has no login for the server|has a login for (?:the server|"git\.example\.com")) and the Gitea CLI has (?:a login for the server|one(?: too)?)$/,
+       %{args: [fj]} = context do
+    git_example(context, fj)
+  end
+
+  step "the Forgejo CLI and the Gitea CLI both have a login for \"git.example.com\"", context do
+    git_example(context, "has a login")
+  end
+
+  step "{string} refuses the Forgejo CLI's token", %{args: ["git.example.com"]} = context do
+    refusal = {403, %{"message" => "token does not have the required scope"}}
+    with_forgejo_api(context, %{"/api/v1/repos/acme/notes" => refusal})
+  end
+
+  step "the MC reads a Forgejo repository on {string}", %{args: [server]} = context do
+    {reply, context} = lookup_forgejo(context, "https://#{server}/acme/notes")
+    Map.put(context, :reply, reply)
+  end
+
+  step ~r/^the read goes through the (?<cli>Gitea|Forgejo) CLI$/, %{args: [cli]} = context do
+    assert {:ok, %{"nameWithOwner" => "acme/notes"}} = context.reply
+    sent = Enum.map(FakeHttp.requests(context.forgejo), &{&1["path"], &1["authorization"]})
+
+    case cli do
+      "Forgejo" ->
+        assert sent == [{"/api/v1/repos/acme/notes", "token example-token"}]
+        assert World.cli_calls(context, "api") == []
+
+      "Gitea" ->
+        assert sent == []
+        assert [%{"cmd" => "tea"}] = World.cli_calls(context, "api")
+    end
+
+    context
+  end
+
+  step "the user is told the refusal", context do
+    assert World.failure(context) ==
+             "Could not look up https://git.example.com/acme/notes: Forgejo API request failed (HTTP 403): " <>
+               JSON.encode!(%{"message" => "token does not have the required scope"})
+
+    context
+  end
+
+  step "the Gitea CLI is not tried", context do
+    assert [_] = FakeHttp.requests(context.forgejo)
+    assert Enum.filter(World.cli_calls(context), &(&1["cmd"] == "tea")) == []
+    context
+  end
+
+  step "the MC posts a comment on {string} and the server answers with a failure",
+       %{args: [server]} = context do
+    failure = {500, %{"message" => "the comment could not be saved"}}
+
+    context =
+      with_forgejo_api(context, %{"/api/v1/repos/acme/notes/issues/7/comments" => failure})
+
+    pull = %{
+      cwd: Mc.tmp_dir(context.mc, "forgejo-comment"),
+      remote_url: "https://#{server}/acme/notes.git",
+      repository: "acme/notes",
+      number: 7
+    }
+
+    Map.put(context, :reply, HalC2.PullRequests.Forgejo.comment(pull, "Looks good"))
+  end
+
+  step "the user is told the failure", context do
+    assert {:error, {:failed, detail}} = context.reply
+    assert detail =~ "(HTTP 500)"
+    assert detail =~ "the comment could not be saved"
+    context
+  end
+
+  step "the comment is not sent again", context do
+    assert [%{"method" => "POST", "body" => body}] = FakeHttp.requests(context.forgejo)
+    assert JSON.decode!(body) == %{"body" => "Looks good"}
+    assert World.cli_calls(context, "api") == []
+    context
+  end
+
+  step "the Gitea CLI's request to the server is answered with an HTTP error but the CLI exits without an error",
+       context do
+    failed =
+      "codeberg"
+      |> tea_api_rule("https://codeberg.org", "acme/notes", "codeberg.org", "500 Server Error")
+      |> Map.merge(%{"stdout" => %{"message" => "the database is locked"}, "exit" => 0})
+
+    context
+    |> no_fj()
+    |> tea_logins([tea_login("codeberg", "https://codeberg.org", "true")], [failed])
+  end
+
+  step "the read fails with the server's error", context do
+    assert World.failure(context) ==
+             "Could not look up acme/notes: Forgejo API request failed (HTTP 500). the database is locked"
+
+    assert [%{"cmd" => "tea"}] = World.cli_calls(context, "api")
+    context
+  end
+
+  # fj and tea are both there, each signed in to another server: only the address tells
+  # that this one is mounted under a path.
+  step "a Forgejo server is hosted under a URL subpath such as {string}",
+       %{args: [server]} = context do
+    context
+    |> fj_storage_file(JSON.encode!(keys_map(%{"codeberg.org" => fj_host("ada-token")})))
+    |> fj_installed([whoami_rule("ada")])
+    |> tea_logins([tea_login("codeberg", "https://codeberg.org", "true")])
+    |> Map.put(:subpath_server, server)
+  end
+
+  step "the user is not signed in to that host", context do
+    root = Mc.tmp_dir(context.mc, "forgejo-subpath")
+    World.git!(root, ["init", "--quiet"])
+    World.git!(root, ["remote", "add", "origin", "#{context.subpath_server}/acme/notes.git"])
+    Map.put(context, :subpath_checkout, root)
+  end
+
+  # Told for a repository the user names, and for a checkout whose remote is there.
+  step "the MC reports the sign-in hint for that Forgejo host", context do
+    {named, context} = lookup_forgejo(context, "#{context.subpath_server}/acme/notes")
+    {plain, context} = lookup_forgejo(context, "https://git.example.com/acme/notes")
+    assert {:error, {:unauthenticated, checkout}} = Forgejo.resolve(context.subpath_checkout)
+
+    Map.merge(context, %{
+      hints: [World.failure(%{reply: named}), checkout],
+      plain_hint: World.failure(%{reply: plain})
+    })
+  end
+
+  step "the hint directs the user to sign in with {string} instead of looping on {string}",
+       %{args: ["tea", "fj"]} = context do
+    for hint <- context.hints do
+      assert hint =~ "Run `tea login add`"
+      refute hint =~ ~r/`fj .*auth/
+    end
+
+    # A server at the root of its host may be fj's as well as tea's.
+    assert context.plain_hint =~ "`fj auth add-token`"
+    assert context.plain_hint =~ "`tea login add`"
+    context
+  end
+
   step "neither the Forgejo CLI nor the Gitea CLI is installed", context do
     World.put_app_env(:tea_command, "hal-c2-test-no-tea")
     no_fj(context)
@@ -533,6 +683,672 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     assert World.failure(context) =~
              "Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`tea` 0.16 or later)"
 
+    context
+  end
+
+  # --- tools that answer late, oddly or with too much ----------------------------------
+
+  # The limit is shortened for the scenario; the step after the scan checks the real one.
+  step ~r/^the (?<name>GitHub|Azure) CLI takes longer than (?<seconds>\d+) seconds to answer when probed$/,
+       %{args: [name, seconds]} = context do
+    {kind, exe} = %{"GitHub" => {"github", "gh"}, "Azure" => {"azure-devops", "az"}}[name]
+    limits = Map.new(~w(git jj gh glab fj tea az), &{&1, 60_000})
+    World.put_app_env(:source_control_probe_timeout, %{limits | exe => 300})
+
+    context
+    |> all_tools()
+    |> World.cli_rules([%{"cmd" => exe, "args" => ["--version"], "sleep" => 120}])
+    |> Map.put(:slow, %{kind: kind, exe: exe, seconds: String.to_integer(seconds)})
+  end
+
+  step ~r/^the (?:GitHub|Azure) CLI is reported unavailable without its version or account$/,
+       context do
+    %{kind: kind, exe: exe, seconds: seconds} = context.slow
+    item = Enum.find(context.discovery["sourceControlProviders"], &(&1["kind"] == kind))
+    assert item["status"] == "missing"
+    assert item["version"] == %{"_tag" => "None"}
+    assert %{"_tag" => "Some", "value" => detail} = item["detail"]
+    assert detail =~ ~r/#{exe} --version` timed out after 300 ms$/
+    assert %{"status" => "unknown", "account" => %{"_tag" => "None"}} = item["auth"]
+
+    Application.delete_env(:hal_c2, :source_control_probe_timeout)
+    assert SourceControl.Probe.timeout(exe) == seconds * 1000
+    context
+  end
+
+  step "the other tools are reported as usual", context do
+    assert discovered(context, "Git")["status"] == "available"
+
+    for {tool, {label, version, auth, _host}} <- @tools, tool != context.slow.exe do
+      item = discovered(context, label)
+      assert item["status"] == "available"
+      assert item["version"] == %{"_tag" => "Some", "value" => version}
+      if auth, do: assert(item["auth"]["status"] == "authenticated")
+    end
+
+    context
+  end
+
+  # GitLab's tool is the one that fails; the scan's clock is the scenario's.
+  step "the user asked which source control tools are available a moment ago", context do
+    Mc.ensure(SourceControl.RecentTools)
+    clock = :atomics.new(1, signed: true)
+    World.put_app_env(:source_control_clock, fn -> :atomics.get(clock, 1) end)
+
+    context =
+      context
+      |> all_tools()
+      |> World.cli_rules([
+        %{"cmd" => "glab", "args" => ["--version"], "stderr" => "glab: broken", "exit" => 1}
+      ])
+      |> scan()
+
+    assert discovered(context, "GitLab")["status"] == "missing"
+    asked = context |> World.cli_calls() |> Enum.map(& &1["cmd"]) |> Enum.uniq() |> Enum.sort()
+    assert asked == ~w(az gh glab jj tea)
+    Map.merge(context, %{earlier: context.discovery, scan_clock: clock})
+  end
+
+  step "the user asks again within a few seconds", context do
+    :atomics.put(context.scan_clock, 1, 4_000)
+    File.write!(context.cli.log, "")
+    # An answer read again would be told apart from the earlier one.
+    context
+    |> World.cli_rules([
+      %{"cmd" => "gh", "args" => ["--version"], "stdout" => "gh version 9.9.9\n"},
+      %{"cmd" => "glab", "args" => ["--version"], "stdout" => "glab 1.50.0\n"}
+    ])
+    |> scan()
+  end
+
+  step "the earlier answer is returned without probing the tools again", context do
+    for label <- ["Git", "Jujutsu", "GitHub", "Forgejo / Gitea", "Azure DevOps"],
+        do: assert(discovered(context, label) == discovered(%{discovery: context.earlier}, label))
+
+    assert Enum.all?(World.cli_calls(context), &(&1["cmd"] == "glab"))
+    context
+  end
+
+  step "a tool that failed to answer is probed again", context do
+    assert discovered(context, "GitLab")["status"] == "available"
+    context
+  end
+
+  step "the GitHub CLI on the MC's machine is older than version 2.81", context do
+    context
+    |> World.fake_cli(["gh"])
+    |> World.cli_rules([
+      %{"cmd" => "gh", "args" => ["--version"], "stdout" => "gh version 2.80.0 (2025-09-23)\n"},
+      %{
+        "cmd" => "gh",
+        "args" => ["auth status --json"],
+        "stderr" => "unknown flag: --json\n\nUsage:  gh auth status [flags]\n",
+        "exit" => 1
+      }
+    ])
+  end
+
+  step "GitHub is reported with a note that the GitHub CLI must be updated to list its accounts",
+       context do
+    item = discovered(context, "GitHub")
+    assert item["status"] == "available"
+    assert %{"status" => "unknown", "detail" => %{"value" => note}} = item["auth"]
+    assert note =~ "GitHub CLI is too old to list its accounts. Update `gh` to 2.81.0 or newer"
+    context
+  end
+
+  step "the GitHub CLI is signed in to {string} and {string} on the same host and {string} is active",
+       %{args: [first, second, active]} = context do
+    accounts =
+      for login <- [first, second],
+          do: %{
+            "state" => "success",
+            "active" => login == active,
+            "login" => login,
+            "host" => "github.com"
+          }
+
+    context
+    |> World.fake_cli(["gh"])
+    |> World.cli_rules([
+      %{"cmd" => "gh", "args" => ["--version"], "stdout" => "gh version 2.81.0\n"},
+      %{
+        "cmd" => "gh",
+        "args" => ["auth status"],
+        "stdout" => %{"hosts" => %{"github.com" => accounts}}
+      }
+    ])
+  end
+
+  step "GitHub is reported with the account {string}", %{args: [account]} = context do
+    auth = discovered(context, "GitHub")["auth"]
+    assert auth["status"] == "authenticated"
+    assert auth["account"] == %{"_tag" => "Some", "value" => account}
+    context
+  end
+
+  step "the GitHub CLI's status output includes a line with the token", context do
+    token = "gho_" <> String.duplicate("a1B2", 9)
+
+    context
+    |> World.fake_cli(["gh"])
+    |> World.cli_rules([
+      %{"cmd" => "gh", "args" => ["--version"], "stdout" => "gh version 2.81.0\n"},
+      %{
+        "cmd" => "gh",
+        "args" => ["auth status"],
+        "stderr" =>
+          "  - Token: #{token}\n  - Token scopes: 'repo'\n  X github.com: authentication failed\n",
+        "exit" => 1
+      }
+    ])
+    |> Map.put(:printed_token, token)
+  end
+
+  step "the account detail shown to the client has no token line", context do
+    assert %{"status" => "unauthenticated", "detail" => %{"value" => detail}} =
+             discovered(context, "GitHub")["auth"]
+
+    assert detail == "X github.com: authentication failed"
+    refute JSON.encode!(context.discovery) =~ context.printed_token
+    context
+  end
+
+  step "the GitLab CLI's login can no longer be renewed and glab answers {string}",
+       %{args: [answer]} = context do
+    context = World.create_project(context, "shop")
+    root = World.project(context, "shop").root
+    World.git!(root, ["remote", "add", "origin", "https://gitlab.com/acme/shop.git"])
+
+    context
+    |> World.fake_cli(["glab"])
+    |> glab_fails(~s(Post "https://gitlab.com/oauth/token": oauth2: "#{answer}"))
+  end
+
+  step("the user opens the pull requests of a GitLab project", context, do: list_gitlab(context))
+
+  step "a glab network failure is not reported as a sign-in problem", context do
+    context =
+      context
+      |> glab_fails(
+        ~s(Get "https://gitlab.com/api/v4/user": dial tcp: lookup gitlab.com: no such host)
+      )
+      |> list_gitlab()
+
+    assert context.told =~ "no such host"
+    refute context.told =~ ~r/authenticated|sign/i
+    context
+  end
+
+  defp glab_fails(context, said),
+    do:
+      World.cli_rules(context, [
+        %{"cmd" => "glab", "args" => [], "stderr" => said <> "\n", "exit" => 1}
+      ])
+
+  # What the list says of the host it could not read.
+  defp list_gitlab(context) do
+    HalC2.PullRequests.invalidate(%{})
+    {result, context} = World.call!(context, "pullRequests.list", %{"state" => "open"})
+    assert %{"providers" => [%{"host" => "gitlab.com", "configured" => false} = gitlab]} = result
+    Map.put(context, :told, gitlab["detail"])
+  end
+
+  # Every tool of `@tools`, installed and signed in.
+  defp all_tools(context) do
+    rules =
+      for {tool, {_label, version, auth, _host}} <- @tools,
+          rule <- [%{"args" => ["--version"], "stdout" => version <> "\n"}, auth],
+          rule != nil,
+          do: Map.put(rule, "cmd", tool)
+
+    context |> World.fake_cli(Map.keys(@tools)) |> World.cli_rules(rules)
+  end
+
+  # --- which host a checkout is on ----------------------------------------------------
+
+  step ~r/^the checkout's remotes are (?<remotes>.+)$/, %{args: [remotes]} = context do
+    found =
+      Regex.scan(~r/"([^"]+)" on (GitLab|GitHub|an unknown server|another unknown)/, remotes)
+
+    assert length(found) == 2, "cannot read the remotes #{inspect(remotes)}"
+
+    remotes =
+      for [_, name, on] <- found, into: %{} do
+        {name,
+         case on do
+           "GitLab" -> "https://gitlab.com"
+           "GitHub" -> "https://github.com"
+           "an unknown server" -> "https://git.one.example"
+           "another unknown" -> "https://git.two.example"
+         end}
+      end
+
+    context
+    |> host_checkout(for {name, base} <- remotes, do: {name, base <> "/acme/shop.git"})
+    |> Map.put(:remote_hosts, remotes)
+  end
+
+  step ~r/^the host is the one of "(?<remote>[^"]+)"(?:, the first)?$/,
+       %{args: [remote]} = context do
+    assert context.host["baseUrl"] == Map.fetch!(context.remote_hosts, remote)
+    context
+  end
+
+  # Cloned from this machine and then pointed at the address: git keeps the filter of the
+  # clone, which is what it lists beside the remote.
+  step "the checkout is a partial clone of {string} made with a blob filter",
+       %{args: [url]} = context do
+    source = World.git_repo(context, "partial-source")
+    World.git!(source, ~w(config uploadpack.allowFilter true))
+    root = Path.join(Mc.tmp_dir(context.mc, "partial"), "shop")
+    World.git!(source, ["clone", "-q", "--filter=blob:none", "file://#{source}", root])
+    World.git!(root, ["remote", "set-url", "origin", url])
+    assert World.git!(root, ~w(remote -v)) =~ " (fetch) [blob:none]"
+
+    context
+    |> World.create_project("shop", %{"workspaceRoot" => root})
+    |> host_tools()
+    |> Map.put(:cwd, root)
+  end
+
+  step "the checkout's only remote is {string}", %{args: [remote]} = context do
+    host_checkout(context, [{"origin", remote}])
+  end
+
+  step "the checkout's remote is on {string}, which is not a well-known host",
+       %{args: [server]} = context do
+    # A server on a port of this machine is reached without TLS.
+    scheme = if server =~ "localhost", do: "http", else: "https"
+
+    context
+    |> host_checkout([{"origin", "#{scheme}://#{server}/acme/shop.git"}])
+    |> Map.put(:server, server)
+  end
+
+  step "the GitLab CLI has a login for it", context do
+    glab_login(context, context.server)
+  end
+
+  step "the GitLab CLI has a login for {string}", %{args: [host]} = context do
+    glab_login(context, host)
+  end
+
+  step "the Forgejo CLI has a login for it", context do
+    context
+    |> fj_storage_file(JSON.encode!(keys_map(%{context.server => fj_host("a-token")})))
+    |> fj_installed([whoami_rule("ada")])
+  end
+
+  # Each tool is signed in, elsewhere.
+  step "no hosting tool has a login for it", context do
+    context
+    |> glab_login("gitlab.elsewhere.example")
+    |> fj_storage_file(JSON.encode!(keys_map(%{"codeberg.org" => fj_host("a-token")})))
+    |> fj_installed([whoami_rule("ada")])
+    |> tea_logins([tea_login("other", "https://git.elsewhere.example", "true")])
+  end
+
+  # gh keeps a host in its `hosts.yml` when the login there expires, and the server refuses it.
+  step ~r/^the GitHub CLI lists "(?<host>[^"]+)" with (?<account>a working login|an expired login)$/,
+       %{args: [host, account]} = context do
+    working? = account == "a working login"
+    context = World.gh_sign_in_enterprise(context, host)
+    login = %{"active" => true, "login" => "monalisa", "host" => host}
+
+    status = %{
+      "cmd" => "gh",
+      "args" => ["auth status"],
+      "stdout" => %{
+        "hosts" => %{
+          host => [Map.put(login, "state", if(working?, do: "success", else: "error"))]
+        }
+      }
+    }
+
+    answers =
+      if working?,
+        do: [
+          %{
+            "args" => ["api user", "--hostname #{host}"],
+            "stdout" => %{"id" => 7, "login" => "monalisa"}
+          },
+          %{
+            "args" => ["api graphql", "--hostname #{host}"],
+            "repository" => "acme/shop",
+            "pulls" => [Shared.gh_pr("acme/shop", 7)]
+          }
+        ],
+        else: [
+          %{
+            "args" => ["api", "--hostname #{host}"],
+            "stderr" => "gh: Bad credentials (HTTP 401)\n",
+            "exit" => 1
+          }
+        ]
+
+    context |> World.cli_rules([status | answers]) |> Map.put(:signed_in?, working?)
+  end
+
+  step "the user asks which host the checkout is on", context do
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    assert %{"kind" => _, "name" => _, "baseUrl" => _} = host = status["sourceControlProvider"]
+    Map.merge(context, %{status: status, host: host})
+  end
+
+  step ~r/^the host is reported as "(?<name>[^"]+)"$/, %{args: [name]} = context do
+    kind =
+      case name do
+        "GitHub" <> _ -> "github"
+        "GitLab" <> _ -> "gitlab"
+        "Bitbucket" <> _ -> "bitbucket"
+        "Azure DevOps" -> "azure-devops"
+        "Forgejo" -> "forgejo"
+        _ -> "unknown"
+      end
+
+    assert %{"name" => ^name, "kind" => ^kind} = context.host
+    context
+  end
+
+  step "the host is reported as Forgejo", context do
+    assert %{"name" => "Forgejo", "kind" => "forgejo"} = context.host
+    context
+  end
+
+  # A server nothing here knows is called by its own name.
+  step "the host is reported as unknown", context do
+    assert %{"kind" => "unknown", "name" => name} = context.host
+    assert name == context.server
+    context
+  end
+
+  step "the host is reported as GitHub for {string}", %{args: [repository]} = context do
+    assert context.host == %{
+             "kind" => "github",
+             "name" => "GitHub",
+             "baseUrl" => "https://github.com"
+           }
+
+    {{:ok, result}, context} =
+      context
+      |> World.cli_rules([
+        %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
+        %{
+          "args" => ["api graphql"],
+          "repository" => repository,
+          "pulls" => [Shared.gh_pr(repository, 7)]
+        }
+      ])
+      |> list_open()
+
+    assert listed(result) == [{"github.com", repository, 7}]
+    context
+  end
+
+  step "{string} is listed among the checkout's remotes", %{args: [remote]} = context do
+    assert context.status["hasPrimaryRemote"]
+
+    {%{"refs" => refs}, context} =
+      World.call!(context, "vcs.listRefs", %{
+        "cwd" => context.cwd,
+        "includeMatchingRemoteRefs" => true
+      })
+
+    assert remote in for(%{"remoteName" => name} <- refs, do: name), inspect(refs)
+    context
+  end
+
+  # Every request is that server's, the one an expired login has refused too.
+  step ~r/^the checkout's pull requests are listed from "(?<host>[^"]+)", not github.com$/,
+       %{args: [host]} = context do
+    {reply, context} = list_open(context)
+
+    if context.signed_in? do
+      assert {:ok, result} = reply
+      assert listed(result) == [{host, "acme/shop", 7}]
+    else
+      assert {:error, _, %{"provider" => "github", "reason" => "cli-unauthenticated"}} = reply
+    end
+
+    asked = for call <- World.cli_calls(context, ~r"^api "), do: Enum.join(call["args"], " ")
+    assert asked != []
+    for args <- asked, do: assert(args =~ "--hostname #{host}")
+    context
+  end
+
+  defp list_open(context) do
+    HalC2.PullRequests.invalidate(%{})
+    World.call(context, "pullRequests.list", %{"state" => "open"})
+  end
+
+  defp listed(result),
+    do: for(pr <- result["entries"], do: {pr["host"], pr["repository"], pr["number"]})
+
+  # The project "shop" with `remotes` (`[{name, url}]`), added last first: the order git
+  # lists them in is by name, not by age.
+  defp host_checkout(context, remotes) do
+    context = World.create_project(context, "shop")
+    root = World.project(context, "shop").root
+    for {name, url} <- Enum.reverse(remotes), do: World.git!(root, ["remote", "add", name, url])
+    context |> host_tools() |> Map.put(:cwd, root)
+  end
+
+  # Every hosting tool is the scenario's, signed in nowhere until a step says otherwise,
+  # and so are gh's hosts and the SSH configuration: this machine's own are never read.
+  defp host_tools(context) do
+    Host.home(context)
+
+    context
+    |> World.gh_config()
+    |> World.fake_cli(["gh", "glab", "ssh"])
+    |> World.cli_rules([
+      %{"cmd" => "ssh", "args" => [], "stderr" => "no such host\n", "exit" => 255},
+      %{"cmd" => "glab", "args" => [], "stderr" => "not logged in\n", "exit" => 1}
+    ])
+    |> no_fj()
+    |> tea_logins([])
+  end
+
+  # glab exits 1 when any server it knows is signed out, and lists the others.
+  defp glab_login(context, host) do
+    World.cli_rules(context, %{
+      "cmd" => "glab",
+      "args" => ["auth status"],
+      "exit" => 1,
+      "stderr" => """
+      gitlab.com
+        x gitlab.com: API call failed: 401 Unauthorized
+      #{host}
+        ✓ Logged in to #{host} as octocat (/home/u/.config/glab-cli/config.yml)
+      """
+    })
+  end
+
+  # --- tokens and trust --------------------------------------------------------------
+
+  # Every GitHub read goes through gh, which adds the token itself: a gh that is never
+  # started sends none. The fake one answers any lookup, so a refusal is the MC's.
+  step "the MC has a GitHub token", context do
+    Shared.put_env("GH_TOKEN", "ghp_test_token")
+
+    context
+    |> World.fake_cli(["gh"])
+    |> World.cli_rules([
+      %{
+        "cmd" => "gh",
+        "args" => ["repo view"],
+        "stdout" => %{
+          "nameWithOwner" => "o/n",
+          "url" => "https://evil.com/o/n",
+          "sshUrl" => "git@evil.com:o/n.git"
+        }
+      }
+    ])
+  end
+
+  step "a client looks up the repository {string}", %{args: [repository]} = context do
+    {reply, context} =
+      World.call(context, "sourceControl.lookupRepository", %{
+        "provider" => "github",
+        "repository" => repository
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the lookup is refused as a repository it cannot read", context do
+    assert {:error, _, %{"_tag" => "SourceControlRepositoryError"}} = context.reply
+    assert World.failure(context) =~ "The repository's host is not a plain host name."
+    context
+  end
+
+  step "no request carrying the token leaves the MC", context do
+    assert World.cli_calls(context, "") == []
+    context
+  end
+
+  step ~r/^the Forgejo server (?<answer>answers with (?:more|text) .+|redirects to .+|does not answer .+)$/,
+       %{args: [answer]} = context do
+    {elsewhere, elsewhere_log} = FakeHttp.start(%{})
+    elsewhere = String.replace(elsewhere, "127.0.0.1", "localhost") <> "/api/v1/repos/acme/notes"
+    repository = JSON.encode!(repo_json("acme/notes", "codeberg.org"))
+    scenario = self()
+
+    serve =
+      case answer do
+        # A good answer but for its size: the space after it is still JSON.
+        "answers with more than 8 MB" ->
+          padding = String.duplicate(" ", 8 * 1024 * 1024)
+          &Plug.Conn.send_resp(&1, 200, repository <> padding)
+
+        "answers with text that is invalid" ->
+          &Plug.Conn.send_resp(&1, 200, String.replace(repository, "notes", "n\xFFtes"))
+
+        "redirects to another server" ->
+          fn conn ->
+            conn
+            |> Plug.Conn.put_resp_header("location", elsewhere)
+            |> Plug.Conn.send_resp(302, "")
+          end
+
+        "does not answer within 30 seconds" ->
+          # The 30 seconds, shortened for the scenario.
+          assert Forgejo.request_timeout() == 30_000
+          World.put_app_env(:forgejo_timeout, 300)
+
+          fn conn ->
+            ref = Process.monitor(scenario)
+            receive do: ({:DOWN, ^ref, _, _, _} -> conn)
+          end
+      end
+
+    context
+    |> with_forgejo_api(%{"/api/v1/repos/acme/notes" => serve})
+    |> Map.put(:elsewhere, elsewhere_log)
+  end
+
+  step "the redirect is not followed and the token is not sent there", context do
+    assert World.failure(context) =~ "Forgejo redirected away from this server's API"
+
+    # The token did go to the server it is for.
+    assert [%{"authorization" => "token ada-token"}] = FakeHttp.requests(context.forgejo)
+    assert FakeHttp.requests(context.elsewhere) == []
+    context
+  end
+
+  # Both ways an answer can point away: the first page, a full one, names its next page on
+  # the other server, and the second, asked for on Bitbucket all the same, redirects there.
+  step "a Bitbucket answer links to the next page or a redirect on a different host", context do
+    {elsewhere, elsewhere_log} = FakeHttp.start(%{})
+    elsewhere = String.replace(elsewhere, "127.0.0.1", "localhost")
+    path = "/2.0/repositories/acme/shop/pullrequests"
+
+    pages = fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      if conn.query_params["page"] == "1" do
+        rows = for id <- 1..50, do: bitbucket_pull(id)
+        {200, %{"values" => rows, "next" => elsewhere <> path <> "?page=2"}}
+      else
+        conn
+        |> Plug.Conn.put_resp_header("location", elsewhere <> path)
+        |> Plug.Conn.send_resp(302, "")
+      end
+    end
+
+    context
+    |> bitbucket_project()
+    |> with_bitbucket_api(%{path => pages})
+    |> Map.put(:elsewhere, elsewhere_log)
+  end
+
+  step "the MC reads the list", context do
+    {{:ok, reply}, context} = list_bitbucket(context, 100)
+    assert [error] = reply["errors"]
+    # The scenario says "that host" for the other server's name.
+    told = error |> inspect() |> String.replace("pointed at localhost,", "pointed at that host,")
+    Map.put(context, :told, told)
+  end
+
+  step "the link is not followed and no Bitbucket credential is sent there", context do
+    assert ["1", "2"] = Enum.map(bitbucket_lists(context), &query(&1)["page"])
+    assert FakeHttp.requests(context.elsewhere) == []
+    context
+  end
+
+  step "Bitbucket redirects a request more times than the MC allows", context do
+    path = "/2.0/repositories/acme/shop"
+
+    with_bitbucket_api(context, %{
+      path => fn conn ->
+        conn |> Plug.Conn.put_resp_header("location", path) |> Plug.Conn.send_resp(302, "")
+      end
+    })
+  end
+
+  step "the MC makes the request", context do
+    Map.put(context, :reply, SourceControl.bitbucket_request("/repositories/acme/shop"))
+  end
+
+  step "the request fails instead of following the redirects forever", context do
+    assert context.reply == {:error, {:failed, "Bitbucket redirected too many times."}}
+    # The request and the three redirects followed.
+    assert length(FakeHttp.requests(context.bitbucket)) == 4
+    context
+  end
+
+  step "the MC lists Bitbucket pull requests asking for 500 at a time", context do
+    context =
+      context
+      |> bitbucket_project()
+      |> with_bitbucket_api(%{
+        "/2.0/repositories/acme/shop/pullrequests" => {200, %{"values" => [bitbucket_pull(1)]}}
+      })
+
+    {{:ok, reply}, context} = list_bitbucket(context, 500)
+    assert %{"errors" => [], "entries" => [%{"number" => 1}]} = reply
+    context
+  end
+
+  step "at most 50 are asked for, the most recently updated first", context do
+    assert [request] = bitbucket_lists(context)
+    assert %{"pagelen" => "50", "sort" => "-updated_on"} = query(request)
+    context
+  end
+
+  step "a Bitbucket answer larger than the allowed size is refused", context do
+    page = JSON.encode!(%{"values" => [bitbucket_pull(1)]})
+    huge = page <> String.duplicate(" ", 8 * 1024 * 1024)
+
+    context =
+      with_bitbucket_api(context, %{
+        "/2.0/repositories/acme/shop/pullrequests" => &Plug.Conn.send_resp(&1, 200, huge)
+      })
+
+    {{:ok, reply}, context} = list_bitbucket(context, 500)
+    assert %{"entries" => [], "errors" => [error]} = reply
+    assert inspect(error) =~ "Bitbucket answered with more than 8 MB."
     context
   end
 
@@ -1454,6 +2270,33 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     |> fj_missing()
   end
 
+  # The Gitea CLI signed in to git.example.com, and the Forgejo CLI as `fj` says.
+  defp git_example(context, fj) do
+    host = "git.example.com"
+
+    context =
+      context
+      |> with_forgejo_api(%{"/api/v1/repos/acme/notes" => {200, repo_json("acme/notes", host)}})
+      |> tea_logins([tea_login("example", "https://#{host}", "true")], [
+        tea_api_rule("example", "https://#{host}", "acme/notes", host, "200 OK")
+      ])
+
+    case fj do
+      "is not installed" ->
+        no_fj(context)
+
+      "has no login" <> _ ->
+        context
+        |> fj_storage_file(JSON.encode!(keys_map(%{"codeberg.org" => fj_host("ada-token")})))
+        |> fj_installed([whoami_rule("ada")])
+
+      "has a login" <> _ ->
+        context
+        |> fj_storage_file(JSON.encode!(keys_map(%{host => fj_host("example-token")})))
+        |> fj_installed([whoami_rule("ada")])
+    end
+  end
+
   defp fj_missing(context) do
     World.put_app_env(:fj_command, "hal-c2-test-no-fj")
     context
@@ -1535,6 +2378,60 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     {base, log} = FakeHttp.start(routes)
     Shared.put_env("HAL_C2_FORGEJO_API_BASE_URL", base)
     Map.put(context, :forgejo, log)
+  end
+
+  # A project whose origin is acme/shop on bitbucket.org.
+  defp bitbucket_project(context) do
+    context = World.create_project(context, "shop")
+    root = World.project(context, "shop").root
+    World.git!(root, ["remote", "add", "origin", "git@bitbucket.org:acme/shop.git"])
+    context
+  end
+
+  # The server Bitbucket's API calls reach, signed in to with a token of the scenario's
+  # own; `:bitbucket` is the log of its requests.
+  defp with_bitbucket_api(context, routes) do
+    Mc.ensure(HalC2.SourceControl.BitbucketGate)
+    account = %{"/2.0/user" => {200, %{"username" => "ada"}}}
+    {base, log} = FakeHttp.start(Map.merge(account, routes))
+    for name <- ~w(EMAIL API_TOKEN), do: unset_env("HAL_C2_BITBUCKET_" <> name)
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-test-token")
+    Map.put(context, :bitbucket, log)
+  end
+
+  defp list_bitbucket(context, limit) do
+    World.call(context, "pullRequests.list", %{
+      "projectId" => World.project(context, "shop").id,
+      "state" => "open",
+      "limit" => limit
+    })
+  end
+
+  defp bitbucket_lists(context),
+    do:
+      Enum.filter(
+        FakeHttp.requests(context.bitbucket),
+        &String.ends_with?(&1["path"], "/pullrequests")
+      )
+
+  defp query(request), do: URI.decode_query(request["query"])
+
+  defp bitbucket_pull(id) do
+    side = fn branch ->
+      %{"branch" => %{"name" => branch}, "repository" => %{"full_name" => "acme/shop"}}
+    end
+
+    %{
+      "id" => id,
+      "title" => "Change #{id}",
+      "state" => "OPEN",
+      "created_on" => "2026-09-01T00:00:00+00:00",
+      "updated_on" => "2026-09-01T00:00:00+00:00",
+      "links" => %{"html" => %{"href" => "https://bitbucket.org/acme/shop/pull-requests/#{id}"}},
+      "source" => side.("change-#{id}"),
+      "destination" => side.("main")
+    }
   end
 
   defp lookup_forgejo(context, repository) do
