@@ -50,13 +50,14 @@ defmodule HalC2.ContinuationDeliveryPropTest do
 
   @thread "t1"
 
-  # The runtimes' supervisor, never answering: a retry that was sent stays starting until
-  # `fail/3` or `cut/4` ends it.
+  # The runtimes' supervisor and each runtime under it, which takes a turn and does nothing:
+  # a retry that was sent stays starting until `fail/3` or `cut/4` ends it.
   defmodule Silent do
     use GenServer
     def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: HalC2.Codex.Supervisor)
     def init(_), do: {:ok, nil}
-    def handle_call(_, _, state), do: {:noreply, state}
+    def handle_call({:start_child, _}, _, state), do: {:reply, {:ok, self()}, state}
+    def handle_call({:start_turn, _}, _, state), do: {:reply, :ok, state}
   end
 
   property "a continuation is sent only if it is still wanted when it runs, and not in a loop",
@@ -434,8 +435,16 @@ defmodule HalC2.ContinuationDeliveryPropTest do
     run = StreamState.fetch(HalC2.Streams.state(@thread), "run", id)
 
     if how == :taken do
-      turn = %{"providerTurnId" => "provider-turn-#{n}"}
-      commit([{"run-attempt", run["activeAttemptId"], turn}])
+      # As `TurnWriter.started/1` records it.
+      turn = "provider-turn-#{n}"
+      attempt = run["activeAttemptId"]
+
+      commit([
+        {"provider-turn", turn,
+         %{"id" => turn, "runAttemptId" => attempt, "status" => "running"}},
+        {"run-attempt", attempt, %{"status" => "running", "providerTurnId" => turn}},
+        {"run", id, %{"status" => "running", "startedAt" => at(n, 0)}}
+      ])
     end
 
     opts = if how == :refused, do: [unsent: false], else: []

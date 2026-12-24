@@ -972,14 +972,16 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   # --- a continuation that failed before its agent took it -------------------------------
 
-  # "t1" works on a task of "parent". Its Codex conversation cannot be resumed, for a
-  # reason Codex does not give, so its continuation is never sent as a turn.
+  # "t1" works on a task of "parent", whose own turn is over. Its Codex conversation
+  # cannot be resumed, for a reason Codex does not give, so its continuation is never
+  # sent as a turn.
   step "the continuation of {string} failed before its provider accepted the prompt",
        %{args: [thread]} = context do
+    context = context |> World.running_turn("parent") |> delegated_turn(thread, "parent")
+    World.complete_codex_turn(context, "parent")
+    World.await_latest_run(context, "parent", "completed")
+
     context
-    |> World.providers()
-    |> World.named_thread("parent")
-    |> delegated_turn(thread, "parent")
     |> kill_provider(thread)
     |> fail_continuation(fn _home -> World.put_env("FAKE_CODEX_RESUME_SILENT", "1") end)
   end

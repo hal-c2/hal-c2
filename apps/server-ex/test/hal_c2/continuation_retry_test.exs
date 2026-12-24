@@ -13,16 +13,20 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
   @minute 60_000
   @text "Continue where you left off."
 
-  # The runtimes' supervisor, never answering: a retry that was sent stays starting.
+  # The runtimes' supervisor and each runtime under it, which takes a turn and does nothing:
+  # a retry that was sent stays starting.
   defmodule Silent do
     use GenServer
     def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: HalC2.Codex.Supervisor)
     def init(_), do: {:ok, nil}
-    def handle_call(_, _, state), do: {:noreply, state}
+    def handle_call({:start_child, _}, _, state), do: {:reply, {:ok, self()}, state}
+    def handle_call({:start_turn, _}, _, state), do: {:reply, :ok, state}
   end
 
   setup %{tmp_dir: dir} do
     start_supervised!(Silent)
+    waits = Delegation.Waits
+    start_supervised!({Registry, keys: :duplicate, name: waits}, id: waits)
     start_supervised!({Store, path: Path.join(dir, "hal-c2.sqlite")})
     boot()
     start_supervised!(Settings)
@@ -289,13 +293,22 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
          "id" => "a#{n}",
          "runId" => "r#{n}",
          "status" => "starting",
-         "providerInstanceId" => instance,
-         "providerTurnId" => if(opts[:turn], do: "provider-turn:#{n}")
+         "providerInstanceId" => instance
        }},
       {"node", "n#{n}", %{"id" => "n#{n}", "runId" => "r#{n}", "status" => "pending"}},
       {"message", message,
        %{"id" => message, "role" => "user", "text" => @text, "runId" => "r#{n}"}}
     ])
+
+    # As `TurnWriter.started/1` records it.
+    if opts[:turn] do
+      turn = %{"id" => "turn:#{n}", "runAttemptId" => "a#{n}", "status" => "running"}
+
+      commit(id, [
+        {"provider-turn", "turn:#{n}", turn},
+        {"run", "r#{n}", %{"status" => "running", "startedAt" => now()}}
+      ])
+    end
 
     failure = Keyword.get(opts, :failure, "Codex went away.")
     TurnWriter.abandon(id, "r#{n}", "failed", failure, Keyword.take(opts, [:unsent]))

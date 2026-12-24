@@ -591,9 +591,9 @@ mod DELEGATION is
   eq cancelling(cancel-call C) = true .
   eq cancelling(C) = false [owise] .
 
-  --- A child whose task was cancelled is continued.
+  --- A child whose task was cancelled is sent its continuation again.
   op cancelled-continued : Sys -> Bool .
-  eq cancelled-continued({ task(cancelled, D, W) untaken(F) C }) = true .
+  ceq cancelled-continued({ task(cancelled, D, W) untaken(F) C }) = true if F < tries .
   eq cancelled-continued({ C }) = false [owise] .
 
   --- Ended (not cancelled) while a command of the child runs.
