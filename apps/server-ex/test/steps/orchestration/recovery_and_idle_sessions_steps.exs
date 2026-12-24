@@ -1560,6 +1560,8 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   step "the stop is refused", context do
     assert {:error, _, _} = context.reply
+    # The server a refused stop named still runs (`preview/surfaces.feature`).
+    if server = context[:server], do: assert(HalC2.Test.FakeServer.received(server) == [])
     context
   end
 

@@ -777,10 +777,36 @@ defmodule HalC2.Orchestration.Delegation do
              settle(parent_id, task, status, result, nil, :once, ended_at, true),
            do: Orchestration.dispatched(parent_id, command, sent)
 
+      if status == "completed", do: release_finished(child_id)
       true
     else
       _ -> false
     end
+  end
+
+  # A Claude child that finished its task needs its process no more: a follow-up starts
+  # one that resumes the conversation, while a fan-out's idle ones held memory until the
+  # idle timer (upstream #34934). One with work still running in it, a dev server or a
+  # monitor its task does not wait on (`owed_work?/1`), is left to that timer
+  # (`HalC2.Orchestration.IdleSessions`): the work ends with the process.
+  defp release_finished(child_id) do
+    if Process.whereis(HalC2.Claude.Registry) != nil and
+         Registry.lookup(HalC2.Claude.Registry, child_id) != [] and
+         not running_work?(stream(child_id)),
+       do: Orchestration.release_session(child_id, "Task finished.")
+  end
+
+  # Whether anything the agent started still runs, monitors that run for good included,
+  # also one of a run long settled, whose items memory no longer holds.
+  defp running_work?(child) do
+    Enum.any?(
+      StreamState.all(child, "turn-item"),
+      &(&1["status"] in ~w(pending running waiting))
+    ) or
+      Enum.any?(
+        StreamState.list(child, "provider-thread"),
+        &((&1["pendingBackgroundTasks"] || []) != [])
+      )
   end
 
   # The settled task's result, with the pull requests the child hands its caller, which

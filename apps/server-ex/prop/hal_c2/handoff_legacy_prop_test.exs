@@ -2,13 +2,16 @@ defmodule HalC2.HandoffLegacyPropTest do
   @moduledoc """
   A state machine over one thread migrated from the version 1 orchestrator
   (`HalC2.Import.V1Thread`), or imported from an agent's own session
-  (`HalC2.AgentSessions`), whose runs go to four provider threads: Codex, two Claude
-  accounts with homes of their own, and an ACP agent. Any run may be the first on its
-  provider, a switch, or a switch back.
+  (`HalC2.AgentSessions`), or over a fork of one (`HalC2.Orchestration.Fork`), whose runs
+  go to four provider threads: Codex, two Claude accounts with homes of their own, and an
+  ACP agent. Any run may be the first on its provider, a switch, or a switch back. A
+  fork's first run goes on in its source's own conversation when its provider ran that,
+  and may carry a restart's note, which marks it unconfirmed.
 
   The promise of `Handoff.plan/6`'s imported history: once a provider has taken a run,
   its conversation holds every imported message exactly once, in order and ahead of the
-  MC's own runs (#3184). An agent session's own conversation holds them already. After a
+  MC's own runs (#3184). An agent session's own conversation holds them already, and so does the one a
+  fork continues (#3752). After a
   completed Claude `/clear` no run carries them, until a rewind takes the `/clear` back.
   The messages of the MC's runs keep the same promise: the conversation holds each one
   the thread shows since its latest `/clear` once, in order, also those a rewind past a
@@ -21,7 +24,8 @@ defmodule HalC2.HandoffLegacyPropTest do
     * `:refused`: before the turn started, so the agent never saw the message;
     * `:opened`: refused too, but by an agent whose session had opened (ACP);
     * `:lost`: the turn started and the provider never answered it, so what it was handed
-      may be gone and the next run starts a new conversation;
+      may be gone and the next run starts a new conversation, or sends it again into one
+      that background work runs in;
     * `:clear`: a completed Claude `/clear`;
     * `:command`: a `/compact`, which is handed nothing where it runs on a conversation
       of the provider's own or opens its first, and the thread as any run is where
@@ -35,11 +39,11 @@ defmodule HalC2.HandoffLegacyPropTest do
   `HalC2.Orchestration.Rollback` does.
   """
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2.Orchestration.Handoff
+  alias HalC2.Orchestration.{Handoff, Rollback}
   alias HalC2.StreamState
 
   @drivers %{codex: "codex", claude: "claudeAgent", work: "claudeAgent", cursor: "cursor"}
@@ -48,49 +52,92 @@ defmodule HalC2.HandoffLegacyPropTest do
   @mark ["unconfirmedRunId", "unconfirmedSince"]
   @taken [:completed, :interrupted, :failed]
 
+  # A fork's plan reads its source's stream. This one was never written to, so the plan
+  # goes by what the transfer names.
+  setup_all do
+    home = HalC2.Prop.scratch_home("handoff-legacy")
+    start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+    :ok
+  end
+
   property "each provider's conversation holds the thread's history once",
     numtests: HalC2.Prop.numtests(400),
     max_size: 25 do
-    forall own <- oneof([nil, :claude, :codex]) do
-      forall cmds <- commands(__MODULE__, initial_state()) do
+    forall start <- start() do
+      forall cmds <- commands(__MODULE__, initial_state(start)) do
         Process.put(:log, [])
         Process.put(:conversations, %{})
         Process.put(:left, %{})
         Process.put(:clock, 0)
         Process.put(:never, %{})
         put(migrated())
-        if own, do: import_session(own)
+
+        case start do
+          :migrated -> :ok
+          {:session, provider} -> import_session(provider)
+          {:fork, provider, noted?} -> fork(provider, noted?)
+        end
+
         {history, state, result} = run_commands(__MODULE__, cmds)
 
         (result == :ok)
         |> when_fail(
-          IO.puts(
-            "own session: #{inspect(own)}\n#{HalC2.Prop.report(cmds, history, state, result)}"
-          )
+          IO.puts("start: #{inspect(start)}\n#{HalC2.Prop.report(cmds, history, state, result)}")
         )
         |> aggregate(command_names(cmds))
       end
     end
   end
 
+  defp start do
+    provider = oneof([:claude, :codex])
+    frequency([{1, :migrated}, {2, {:session, provider}}, {3, {:fork, provider, boolean()}}])
+  end
+
   # --- model ----------------------------------------------------------------------
 
   # next: the next run's ordinal; runs: `{ordinal, provider, outcome}` no rewind took
   # back, newest first; left: the providers whose conversation holds runs that the rewind
-  # of another took out of the thread.
-  def initial_state, do: %{next: 1, runs: [], left: []}
+  # of another took out of the thread; busy: the provider whose conversation background
+  # work may run in.
+  def initial_state, do: %{next: 1, runs: [], left: [], busy: nil}
+
+  # A fork has its source's run 1 (`fork/2`).
+  defp initial_state({:fork, _provider, _noted?}), do: %{initial_state() | next: 2}
+  defp initial_state(_start), do: initial_state()
 
   def command(state) do
     run =
-      let {provider, outcome} <- {oneof(Map.keys(@drivers)), outcome()} do
+      let {provider, outcome} <- {oneof(free(state)), outcome()} do
         {:call, __MODULE__, :run, [state.next, provider, outcome(provider, outcome)]}
       end
 
-    case targets(state) do
-      [] -> run
-      targets -> frequency([{8, run}, {1, rewind_to(state, targets)}])
-    end
+    rewind =
+      case targets(state) do
+        [] -> []
+        targets -> [{1, rewind_to(state, targets)}]
+      end
+
+    background =
+      case state do
+        %{busy: nil, runs: [{_, provider, _} | _]} ->
+          [{1, {:call, __MODULE__, :background, [provider]}}]
+
+        %{busy: nil} ->
+          []
+
+        %{busy: provider} ->
+          [{1, {:call, __MODULE__, :background_ended, [provider]}}]
+      end
+
+    frequency([{8, run} | rewind ++ background])
   end
+
+  # The providers a run may go to: one that shares its runtime with work still running in
+  # another's conversation is refused (`Handoff.left_busy/2`).
+  defp free(%{busy: busy}) when busy in @claude, do: Map.keys(@drivers) -- (@claude -- [busy])
+  defp free(_state), do: Map.keys(@drivers)
 
   defp outcome,
     do:
@@ -129,7 +176,13 @@ defmodule HalC2.HandoffLegacyPropTest do
 
   defp targets(_state), do: []
 
-  def precondition(state, {:call, _, :run, [n, _, _]}), do: n == state.next
+  def precondition(state, {:call, _, :run, [n, provider, _]}),
+    do: n == state.next and provider in free(state)
+
+  def precondition(state, {:call, _, :background, [provider]}),
+    do: state.busy == nil and match?([{_, ^provider, _} | _], state.runs)
+
+  def precondition(state, {:call, _, :background_ended, [provider]}), do: state.busy == provider
 
   def precondition(state, {:call, _, :rewind, [provider, target]}),
     do: match?([{_, ^provider, _} | _], state.runs) and target in targets(state)
@@ -140,10 +193,16 @@ defmodule HalC2.HandoffLegacyPropTest do
   def next_state(state, _result, {:call, _, :rewind, [provider, target]}) do
     {kept, dropped} = Enum.split_with(state.runs, &(elem(&1, 0) <= target))
     left = for {_, other, _} <- dropped, other != provider, uniq: true, do: other
-    %{state | runs: kept, left: Enum.uniq(left ++ state.left)}
+    busy = if state.busy != provider, do: state.busy
+    %{state | runs: kept, left: Enum.uniq(left ++ state.left), busy: busy}
   end
 
-  def postcondition(_state, {:call, _, :rewind, _}, _result), do: true
+  def next_state(state, _result, {:call, _, :background, [provider]}),
+    do: %{state | busy: provider}
+
+  def next_state(state, _result, {:call, _, :background_ended, _}), do: %{state | busy: nil}
+
+  def postcondition(_state, {:call, _, command, _}, _result) when command != :run, do: true
   def postcondition(_state, {:call, _, :run, _}, %{quiet: true}), do: true
 
   def postcondition(state, {:call, _, :run, [_n, provider, outcome]}, result) do
@@ -200,10 +259,14 @@ defmodule HalC2.HandoffLegacyPropTest do
     before = StreamState.get(stream, "provider-thread")[thread_id(provider)]
     native = get_in(before || %{}, ["nativeThreadRef", "nativeId"])
 
-    if outcome == :command and (before == nil or native != nil),
+    if outcome == :command and not pending_fork?(stream) and (before == nil or native != nil),
       do: quiet(n, provider, before, native),
       else: planned(stream, n, provider, outcome, before)
   end
+
+  # A fork's first command has the history it inherited to run on.
+  defp pending_fork?(stream),
+    do: stream |> StreamState.list("context-transfer") |> Enum.any?(&(&1["status"] == "pending"))
 
   # A command is sent as it is and leaves the provider's place where it was; one that
   # opens the provider's first conversation says it holds none of the thread.
@@ -227,6 +290,7 @@ defmodule HalC2.HandoffLegacyPropTest do
 
     ids = %{
       driver: @drivers[provider],
+      instance: "#{provider}",
       run: "run-#{n}",
       message: "message:user-#{n}",
       thread: "t",
@@ -254,7 +318,11 @@ defmodule HalC2.HandoffLegacyPropTest do
     put([provider_thread(provider, Map.put(fields, "lastRunOrdinal", n), unmarked)])
     put(plan.changes)
 
-    if new? and outcome != :refused, do: open(provider)
+    if new? and outcome != :refused do
+      open(provider)
+      if plan.fork, do: hold(provider, [{0, sources()}])
+    end
+
     ended(outcome, n, provider, before, if(new?, do: "native-#{n}", else: native))
 
     if outcome in [:clear, :command | @taken],
@@ -298,7 +366,11 @@ defmodule HalC2.HandoffLegacyPropTest do
   # What the runtime records as the run ends: a turn the provider took confirms the
   # handoff and names the native thread (`TurnWriter`).
   defp ended(outcome, n, provider, _before, native) when outcome in [:clear, :command | @taken],
-    do: put([provider_thread(provider, native(provider, native), @mark), usage(n, provider)])
+    do:
+      put([
+        provider_thread(provider, native(provider, native), @mark),
+        usage(n, provider) | note_heard(n)
+      ])
 
   # An ACP session is named as it opens. When it is a new one in place of another, the
   # provider's own earlier runs count as answered in it, and are never handed to it.
@@ -327,8 +399,20 @@ defmodule HalC2.HandoffLegacyPropTest do
     ])
   end
 
+  # Claude names its session as it opens, before the turn is answered.
+  defp ended(:lost, n, provider, _before, native) when provider in @claude,
+    do: put([provider_thread(provider, native(provider, native)), usage(n, provider)])
+
   defp ended(:lost, n, provider, _before, _native), do: put([usage(n, provider)])
   defp ended(_outcome, _n, _provider, _before, _native), do: :ok
+
+  # The thread keeps a restart's note until the run that carried it is confirmed.
+  defp note_heard(n) do
+    case StreamState.get(stream(), "thread")["t"]["restartNoteRunId"] == "run-#{n}" do
+      true -> [{"thread", %{"id" => "t"}, ["restartNote", "restartNoteRunId"]}]
+      false -> []
+    end
+  end
 
   # An imported session, or a Codex thread rewound to its start, has no `lastRunOrdinal`
   # until it takes a run. A command or a refused run before that counts as its place, and
@@ -370,10 +454,11 @@ defmodule HalC2.HandoffLegacyPropTest do
 
     hold(provider, kept)
 
-    native =
+    # What the provider says of where it stands (`Rollback`'s patch).
+    patch =
       if target == 0 and kept != current and provider in @claude,
-        do: nil,
-        else: before["nativeThreadRef"]
+        do: %{"nativeThreadRef" => nil},
+        else: Map.take(before, ["nativeThreadRef"])
 
     at = now()
 
@@ -383,15 +468,60 @@ defmodule HalC2.HandoffLegacyPropTest do
           do: {"run", %{"id" => run["id"], "status" => "rolled_back", "completedAt" => at}}
 
     last = if target > 0, do: target
-    fields = %{"nativeThreadRef" => native, "lastRunOrdinal" => last}
+    fields = Map.put(patch, "lastRunOrdinal", last)
 
-    # Only Codex says which run the conversation it goes back to began with.
+    # With the conversation gone, the next begins after the runs taken back.
     fields =
-      if provider == :codex and resumed != current,
-        do: Map.put(fields, "nativeSinceRunOrdinal", resumed |> hd() |> elem(0)),
+      if runs != [] and Map.get(patch, "nativeThreadRef", :kept) == nil,
+        do: Map.put(fields, "nativeSinceRunOrdinal", latest(runs) + 1),
         else: fields
 
-    put([provider_thread(provider, fields) | runs])
+    # Only Codex says which of its runs the conversation it goes back to began with.
+    fields =
+      if provider == :codex and resumed != current,
+        do:
+          Map.put(
+            fields,
+            "nativeSinceRunOrdinal",
+            resumed |> Enum.map(&elem(&1, 0)) |> Enum.find(&(&1 > 0))
+          ),
+        else: fields
+
+    # The next run makes a fork again that is left no conversation.
+    rolled = MapSet.new(runs, fn {"run", %{"id" => id}} -> id end)
+
+    forks =
+      for id <- Rollback.reopened_forks(stream, rolled, thread_id(provider), patch),
+          do:
+            {"context-transfer", %{"id" => id, "status" => "pending"},
+             ["targetRunId", "consumedAt", "resolution"]}
+
+    put([provider_thread(provider, fields, ["pendingBackgroundTasks"]) | runs ++ forks])
+    :ok
+  end
+
+  defp latest(runs),
+    do:
+      runs
+      |> Enum.map(fn {"run", %{"id" => "run-" <> n}} -> String.to_integer(n) end)
+      |> Enum.max()
+
+  # Work the provider's last turn started runs on in its conversation, if it has one.
+  def background(provider) do
+    row = StreamState.get(stream(), "provider-thread")[thread_id(provider)]
+
+    if get_in(row || %{}, ["nativeThreadRef", "nativeId"]) != nil do
+      task = %{"taskId" => "task-1", "taskType" => "local_bash"}
+      put([provider_thread(provider, %{"pendingBackgroundTasks" => [task]})])
+    end
+
+    :ok
+  end
+
+  def background_ended(provider) do
+    if StreamState.get(stream(), "provider-thread")[thread_id(provider)],
+      do: put([provider_thread(provider, %{}, ["pendingBackgroundTasks"])])
+
     :ok
   end
 
@@ -455,6 +585,37 @@ defmodule HalC2.HandoffLegacyPropTest do
 
     put([provider_thread(provider, Map.merge(fields, native(provider, "own-session")))])
   end
+
+  # A fork at the source's run 1, before its own first run: the copied run keeps the
+  # source's provider thread, which the fork has no row of.
+  defp fork(provider, noted?) do
+    [{"run", copied} | rows] = run_rows(1, provider, "completed", now(), %{"startedAt" => now()})
+    note = if noted?, do: %{"restartNote" => "The server stopped."}, else: %{}
+
+    put([
+      {"thread", Map.put(note, "id", "t")},
+      {"run", %{copied | "providerThreadId" => "provider-thread:#{provider}:source"}},
+      message(1, text(1, nil)),
+      {"context-transfer",
+       %{
+         "id" => "transfer-1",
+         "type" => "fork",
+         "status" => "pending",
+         "sourceThreadId" => "source",
+         "sourceProviderInstanceId" => "#{provider}",
+         "sourcePoint" => %{
+           "type" => "run",
+           "runId" => "run-1",
+           "providerThreadRef" => native(provider, "source")["nativeThreadRef"],
+           "providerTurnRef" => %{"nativeId" => "source-turn-1"}
+         }
+       }}
+      | rows
+    ])
+  end
+
+  # What the source's conversation held at the fork point.
+  defp sources, do: Enum.join(@imported ++ [text(1, nil)], "\n")
 
   defp thread_id(provider), do: "provider-thread:#{provider}:t"
 

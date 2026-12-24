@@ -9,6 +9,9 @@ import HalC2.Shell
 // glyph buttons for macOS-style dots that reveal their glyph on hover and go
 // grey while the window is inactive.
 //
+// They are no Tab stops, as in a system title bar: the window manager's own
+// keys do what they do, and Tab stays with what the window is for.
+//
 // On macOS it draws nothing: a window there keeps AppKit's own buttons (a
 // shell asks for them with Qt.ExpandedClientAreaHint, as the examples do),
 // and drawn ones beside them would be a second, false set.
@@ -50,8 +53,10 @@ Row {
             width: controls.buttonWidth
             height: controls.buttonHeight
             hoverEnabled: true
+            focusPolicy: Qt.NoFocus
             text: isClose ? qsTr("Close") : modelData === "minimize" ? qsTr("Minimize") : qsTr("Maximize")
             Accessible.role: Accessible.Button
+            Accessible.focusable: false
             Accessible.name: text
             onClicked: {
                 if (isClose) {
@@ -67,8 +72,8 @@ Row {
                 radius: controls.trafficLights ? height / 2 : Theme.radiusSm
                 readonly property color hoverColor: button.isClose ? Theme.palette.color("error", "#ef4444") : Theme.palette.color("accentSurface", "#27272a")
                 color: controls.trafficLights ? button.light : Qt.alpha(hoverColor, button.hovered ? hoverColor.a : 0)
-                border.width: controls.trafficLights || button.visualFocus ? 1 : 0
-                border.color: button.visualFocus ? Theme.palette.color("focus", "#3b82f6") : Qt.darker(button.light, 1.25)
+                border.width: controls.trafficLights ? 1 : 0
+                border.color: Qt.darker(button.light, 1.25)
             }
 
             contentItem: Item {

@@ -175,6 +175,7 @@ Item {
             ShellButton {
                 objectName: "addAction"
                 enabled: name.text.trim().length > 0 && command.text.trim().length > 0
+                disabledReason: qsTr("Give the action a name and a command first")
                 text: qsTr("Add action")
                 onClicked: {
                     Shell.dispatch("projectActions.add", { name: name.text, command: command.text });

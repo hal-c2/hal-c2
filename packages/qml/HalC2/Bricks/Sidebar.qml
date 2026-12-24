@@ -421,6 +421,9 @@ Rectangle {
                 size: Theme.type.caption.size
                 dev: sidebar.stage !== null && sidebar.stage.artwork === "dev"
                 anchors.verticalCenter: parent.verticalCenter
+                // Whole at larger text too: as large as the band has room for.
+                transformOrigin: Item.Left
+                scale: Math.min(1, (Math.max(sidebar.width, sidebar.minimumWidth) - x - Theme.space.sm) / implicitWidth)
             }
 
             StagePill {
@@ -1462,10 +1465,14 @@ Rectangle {
     }
 
     // An icon button of the sidebar's frame. Quieter than the rows, whose
-    // project marks have the accent: it lights up under the pointer.
+    // project marks have the accent: it lights up under the pointer. Larger
+    // text makes it taller, as the buttons beside it, but no wider: the glyph
+    // stays its size, and five square ones would not fit the footer.
     component FrameButton: ShellButton {
         subtle: true
         implicitHeight: Theme.control.lg
+        leftPadding: Theme.space.sm
+        rightPadding: Theme.space.sm
         iconSize: Theme.icon.md
         iconTint: hovered || visualFocus ? sidebar.foreground : sidebar.muted
     }
