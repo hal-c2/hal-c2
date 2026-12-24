@@ -2340,7 +2340,6 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     Mc.stop(context.mc)
 
     lines = World.mix_output(Mix.Tasks.HalC2.Import, :run, [[context.ts_source]])
-    GenServer.stop(HalC2.Store)
 
     Map.merge(context, %{
       import_output: Enum.join(lines, "\n"),
