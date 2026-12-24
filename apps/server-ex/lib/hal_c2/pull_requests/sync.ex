@@ -115,8 +115,7 @@ defmodule HalC2.PullRequests.Sync do
 
   @impl true
   def handle_cast({:request, ref}, state) do
-    repository = String.downcase(ref["repository"] || "")
-    host = ref["host"] && String.downcase(ref["host"])
+    {host, repository} = address(ref)
 
     match? = fn link ->
       %{"host" => link_host, "repository" => link_repository, "number" => number} =
@@ -141,8 +140,8 @@ defmodule HalC2.PullRequests.Sync do
   def handle_cast({:seen, pulls}, state) do
     seen =
       Map.new(pulls, fn pull ->
-        {{String.downcase(pull["repository"]), pull["number"]},
-         {pull["host"] && String.downcase(pull["host"]), pull["state"]}}
+        {host, repository} = address(pull)
+        {{repository, pull["number"]}, {host, pull["state"]}}
       end)
 
     # The pull request a link is to, when the read saw it, and whether the link shows
@@ -205,6 +204,16 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The host (nil when not known) and the repository of a reference, as a link's are
+  # normalized.
+  defp address(%{"host" => host} = ref) when is_binary(host) do
+    %{"host" => host, "repository" => repository} = Links.normalize(ref)
+    {host, repository}
+  end
+
+  defp address(ref),
+    do: {nil, (ref["repository"] || "") |> String.trim() |> HalC2.RepositoryKey.path()}
 
   defp request_keys(state, []), do: state
 

@@ -389,6 +389,17 @@ defmodule HalC2.ReviewTest do
       refute File.exists?(Path.join(repo, written))
     end
 
+    # Nothing resolves the ref of a working tree's file before `git show` is given it.
+    assert {:error, %{"detail" => "Could not read 'a.txt' at --output=stolen."}} =
+             Review.file_contents(%{
+               "cwd" => repo,
+               "sourceKind" => "working-tree",
+               "changeType" => "change",
+               "baseRef" => "--output=stolen",
+               "oldPath" => "a.txt",
+               "newPath" => "a.txt"
+             })
+
     assert Enum.sort(File.ls!(repo)) == [".git", "a.txt", "b.txt"]
   end
 

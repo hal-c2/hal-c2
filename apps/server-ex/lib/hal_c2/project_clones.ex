@@ -5,7 +5,7 @@ defmodule HalC2.ProjectClones do
   git's own progress (`ProjectCloneSnapshot`). Progress is kept in memory only: a
   finished clone is dropped after a short while, a failed one stays until it is
   retried, and a restart forgets them (the project keeps its folder, and a clone into
-  that folder while it is empty is the project's again).
+  that folder while it is empty is the project's again, if it has no threads by then).
 
   Stopping a clone (cancel, or deleting its project) kills git and waits for it to
   exit before anything is removed, so a clone git finished in the meantime is kept
@@ -15,9 +15,10 @@ defmodule HalC2.ProjectClones do
   git is gone before the helpers it started are. Those in its process group are killed
   with it; while one that left the group is at work in the clone's folder (its working
   directory or an open file is there, `Subprocess.Orphans.left_behind/3`), or git itself
-  never went, nothing is removed and a retry is refused. Nor is another clone made into
-  that folder, also once its project is deleted or the MC restarted: git and all it starts
-  carry the folder in their environment (`still_writing/1`). A daemon git started that
+  never went, nothing is removed and a retry is refused. So is another clone into that
+  folder, before its project is added or changed, also once the first one's project is
+  deleted or the MC restarted: git and all it starts carry the folder in their
+  environment (`still_writing/1`). A daemon git started that
   works elsewhere (ssh's `ControlPersist` connection, git's credential cache) holds up
   none of it.
   A helper that writes by absolute path and holds nothing open in between is not seen,
@@ -78,7 +79,9 @@ defmodule HalC2.ProjectClones do
         repository: repository
       }
 
-      GenServer.call(__MODULE__, {:start, clone, input["title"]}, 30_000)
+      # Looked up here, as it takes too long for the server to wait on.
+      call = {:start, clone, input["title"], still_writing(dest)}
+      GenServer.call(__MODULE__, call, 30_000)
     end
   end
 
@@ -213,10 +216,11 @@ defmodule HalC2.ProjectClones do
   end
 
   @impl true
-  def handle_call({:start, clone, title}, _from, state) do
+  def handle_call({:start, clone, title, writing}, _from, state) do
     # Checked and claimed in one step, so two gits never race into one folder.
     with :ok <- unclaimed(state, clone),
-         :ok <- empty_folder(clone.dest, "Destination path already exists and is not empty.") do
+         :ok <- empty_folder(clone.dest, "Destination path already exists and is not empty."),
+         :ok <- writing do
       # Running before the project exists, so no thread.create slips in between.
       :ets.insert(__MODULE__, {clone.project_id, "running"})
 
@@ -230,19 +234,11 @@ defmodule HalC2.ProjectClones do
         {:ok, _} ->
           started(state, clone)
 
-        # The folder is empty, so the project it belongs to is one whose clone never
-        # finished (and that the MC forgot in a restart): it gets this clone.
-        {:error, %{"_tag" => "WorkspaceInUse", "projectId" => owner}} ->
-          :ets.insert(__MODULE__, {owner, "running"})
-
-          # What it holds is about to change, so trust given to it is asked for again.
-          case HalC2.Projects.mutate(%{
-                 "type" => "project.update",
-                 "projectId" => owner,
-                 "trusted" => false
-               }) do
-            {:ok, _} -> started(state, %{clone | project_id: owner})
-            # Deleted since it was found.
+        {:error, %{"_tag" => "WorkspaceInUse", "projectId" => owner}} = in_use ->
+          case take_over(state, %{clone | project_id: owner}) do
+            :ok -> started(state, %{clone | project_id: owner})
+            :in_use -> {:reply, in_use, phases(state)}
+            # Deleted or moved since it was found.
             error -> {:reply, error, phases(state)}
           end
 
@@ -380,6 +376,19 @@ defmodule HalC2.ProjectClones do
   def handle_info(_other, state), do: {:noreply, state}
 
   # --- clones ------------------------------------------------------------------
+
+  # Gives `clone` to the project its empty folder belongs to, which is one whose clone
+  # never finished (and that the MC forgot in a restart). `:in_use` when it is more than
+  # that: it has threads, or a clone of its own into the folder it had before.
+  defp take_over(state, %{project_id: owner} = clone) do
+    if unclaimed(state, clone) == :ok do
+      # Running before its threads are counted, so none is added in between.
+      :ets.insert(__MODULE__, {owner, "running"})
+      HalC2.Projects.take_for_clone(owner, clone.dest)
+    else
+      :in_use
+    end
+  end
 
   defp unclaimed(state, clone) do
     claimed =
@@ -640,8 +649,8 @@ defmodule HalC2.ProjectClones do
   # `git clone --progress`, reporting each stage it prints on stderr, then how it ended.
   # How it ended is git's exit, not the end of its output: a helper git started (ssh,
   # a credential helper, a transport) can hold stderr open after git is gone.
-  # The folder is this clone's by now, so nothing else starts to write there once
-  # `still_writing/1` found nothing.
+  # `start/1` looked for something still writing before the folder was this clone's, so it
+  # is looked for again: from here on nothing else starts to write there.
   defp worker(server, id, clone) do
     result = with :ok <- still_writing(clone.dest), do: clone(server, id, clone)
     send(server, {:clone_finished, self(), id, result})

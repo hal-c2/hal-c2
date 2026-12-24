@@ -5,18 +5,23 @@ defmodule HalC2.RepositoryKey do
 
   An address is a `ssh`, `http(s)` or `git` URL, or ssh's own `[user@]host:path`. Its
   user, port, query and fragment are not part of the name, nor is one `.git` at the end
-  (`my.git.git` is the repository `my.git`), except on Azure DevOps, whose addresses
-  carry no suffix of their own.
+  (`my.git.git` is the repository `my.git`), except right under Azure DevOps' `_git`,
+  whose addresses carry no suffix of their own.
 
-  A path is compared by what its percent escapes stand for, and kept escaped one way
-  (`path/1`), as a browser writes it, so a key still equals a lowercase pull request
-  address, and an escaped `/` never reads as one that separates.
+  A URL's path is compared by what its percent escapes stand for. Git sends the path of
+  ssh's own form as it is written, so a `%` there is a character of the name, except to
+  Azure DevOps, whose server decodes it. A key's path is escaped one way (`path/1`), as a
+  browser writes it, so a key still equals a lowercase pull request address, and an
+  escaped `/` never reads as one that separates.
   """
+
+  # Azure DevOps' ssh hosts.
+  @azure_ssh ~w(ssh.dev.azure.com vs-ssh.visualstudio.com)
 
   @doc "`address` as `host/owner/repo`; one without a host and two path segments only trimmed."
   @spec of(String.t()) :: String.t()
   def of(address) do
-    case parse(address, &segment/1) do
+    case parse(address, &unescape/1, &spell/1) do
       {host, path} -> host <> "/" <> path
       nil -> address |> without_suffixes() |> String.downcase()
     end
@@ -24,41 +29,45 @@ defmodule HalC2.RepositoryKey do
 
   @doc "The host and the path of `address`, the path as it is written there, or nil."
   @spec parts(String.t()) :: {String.t(), String.t()} | nil
-  def parts(address), do: parse(address, & &1)
+  def parts(address), do: parse(address, & &1, & &1)
 
   @doc "A repository path in the one spelling keys use: lowercase, escaped only where it must be."
   @spec path(String.t()) :: String.t()
   def path(path), do: path |> String.split("/") |> Enum.map_join("/", &segment/1)
 
-  defp parse(address, spell) do
-    with {host, path} <- split(String.trim(address)),
+  # `decode` reads a segment whose escapes stand for characters; `write` spells it as the
+  # answer has it.
+  defp parse(address, decode, write) do
+    with {form, host, path} <- split(String.trim(address)),
          [_, _ | _] = segments <- String.split(path, "/", trim: true) do
-      {host, segments} = azure(host(host), Enum.map(segments, spell))
-
-      # Spelled again, as `...git` without its suffix is a dot segment.
-      segments =
-        if "_git" in segments,
-          do: segments,
-          else: List.update_at(segments, -1, &spell.(String.replace(&1, ~r/(?<=.)\.git\z/i, "")))
-
-      {host, Enum.join(segments, "/")}
+      host = host(host)
+      read = if form == :url or host in @azure_ssh, do: decode, else: & &1
+      {host, segments} = azure(host, Enum.map(segments, read))
+      {host, segments |> without_suffix() |> Enum.map_join("/", write)}
     else
       _ -> nil
     end
   end
 
+  # The repository's name is the last segment.
+  defp without_suffix(segments) do
+    if segments |> Enum.at(-2) |> String.downcase() == "_git",
+      do: segments,
+      else: List.update_at(segments, -1, &String.replace(&1, ~r/(?<=.)\.git\z/i, ""))
+  end
+
   defp split(address) do
     forms = [
-      ~r"\A(?:ssh|https?|git)://(?:[^/?#]*@)?(\[[^\]/]*\]|[^/?#:]+)(?::\d*)?(/[^?#]*)"i,
+      url: ~r"\A(?:ssh|https?|git)://(?:[^/?#]*@)?(\[[^\]/]*\]|[^/?#:]+)(?::\d*)?(/[^?#]*)"i,
       # ssh's form with an IPv6 address, or a host and port, in brackets.
-      ~r"\A(?:[^/@:\s]+@)?(\[[^\]/]+\]):(.+)\z",
+      ssh: ~r"\A(?:[^/@:\s]+@)?(\[[^\]/]+\]):(.+)\z",
       # ssh's form. Not a Windows drive (one letter), a URL of another scheme, nor a
       # remote helper (`helper::address`).
-      ~r"\A(?:[^/@:\s]+@)?([^/@:\\\s]{2,}):(?!:|//)(.+)\z"
+      ssh: ~r"\A(?:[^/@:\s]+@)?([^/@:\\\s]{2,}):(?!:|//)(.+)\z"
     ]
 
-    Enum.find_value(forms, fn form ->
-      with [_, host, path] <- Regex.run(form, address), do: {host, path}
+    Enum.find_value(forms, fn {form, pattern} ->
+      with [_, host, path] <- Regex.run(pattern, address), do: {form, host, path}
     end)
   end
 
@@ -81,7 +90,7 @@ defmodule HalC2.RepositoryKey do
         {"dev.azure.com", [org, project, "_git", repo]}
 
       "vs-ssh.visualstudio.com" ->
-        {"#{String.downcase(org)}.visualstudio.com", [project, "_git", repo]}
+        {"#{spell(org)}.visualstudio.com", [project, "_git", repo]}
 
       _ ->
         {host, segments}
@@ -90,7 +99,8 @@ defmodule HalC2.RepositoryKey do
 
   defp azure(host, segments), do: {host, segments}
 
-  defp segment(text), do: text |> unescape() |> String.downcase() |> escape() |> String.downcase()
+  defp segment(text), do: text |> unescape() |> spell()
+  defp spell(text), do: text |> String.downcase() |> escape() |> String.downcase()
 
   # Unescaped once; a `%` that starts no escape stands for itself.
   defp unescape(segment),

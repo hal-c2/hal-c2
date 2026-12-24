@@ -594,6 +594,52 @@ defmodule HalC2.PullRequestSyncTest do
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
   end
 
+  # Azure DevOps names may hold characters an address escapes, and a checkout's remote
+  # writes them its own way; a link keeps one spelling (`HalC2.RepositoryKey.path/1`).
+  test "a read or a refresh of a repository finds its links however its name is escaped" do
+    id = thread!("t-escaped")
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test_pid, {:read, Enum.map(refs, & &1["number"])})
+      for ref <- refs, into: %{}, do: {ref, %{"state" => "open", "title" => "PR"}}
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => id,
+        "host" => "dev.azure.com",
+        "repository" => "acme/Caf%C3%A9 Shop/_git/widgets",
+        "number" => 7,
+        "url" => "https://dev.azure.com/acme/Caf%C3%A9%20Shop/_git/widgets/pullrequest/7",
+        "source" => "manual"
+      })
+
+    await_row(id, &match?([_], &1["pullRequests"]))
+    pid = start_supervised!({Sync, interval: nil})
+    :ok = Sync.sweep()
+    assert_received {:read, [7]}
+    # What `seen/1` compares with is the row's.
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+
+    for repository <- ["acme/Café Shop/_git/widgets", "Acme/caf%c3%a9%20shop/_git/Widgets"],
+        host <- ["dev.azure.com", nil],
+        pull = %{"host" => host, "repository" => repository, "number" => 7},
+        tell <- [
+          fn -> Sync.seen([Map.put(pull, "state", "closed")]) end,
+          fn -> Sync.request(pull) end
+        ] do
+      tell.()
+      # The cast, then the read it queues.
+      _ = :sys.get_state(pid)
+      _ = :sys.get_state(pid)
+      assert_received {:read, [7]}, "not read for #{inspect(pull)}"
+    end
+  end
+
   test "a refresh of a thread's oldest finished link syncs it, though its row leaves it out",
        %{dir: dir} do
     id = many_finished!("t-refresh")

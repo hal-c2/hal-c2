@@ -44,6 +44,33 @@ defmodule HalC2.Projects do
     end
   end
 
+  @doc """
+  Readies project `id` for a clone into its folder `root`: what it holds is about to
+  change, so trust given to it is asked for again. `:in_use` when it has threads (as an
+  unforced `project.delete` sees them), an error when it is no longer at `root`; the
+  project is then left as it is.
+  """
+  @spec take_for_clone(String.t(), String.t()) :: :ok | :in_use | {:error, String.t()}
+  def take_for_clone(id, root) do
+    if threads(id) == [] do
+      taken =
+        update(id, fn
+          %{"workspaceRoot" => ^root, "trusted" => false} = current ->
+            current
+
+          %{"workspaceRoot" => ^root} = current ->
+            Map.merge(current, %{"trusted" => false, "updatedAt" => Entities.now()})
+
+          _moved ->
+            {:error, "Project #{id} has just moved to another folder. Clone again."}
+        end)
+
+      with {:ok, _} <- taken, do: :ok
+    else
+      :in_use
+    end
+  end
+
   defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m, opts) do
     root = workspace_root(m["workspaceRoot"] || "")
 
@@ -226,6 +253,7 @@ defmodule HalC2.Projects do
     end
   end
 
+  # `fun` answers the project as it is to be, or an error that leaves it as it is.
   defp update(id, fun) do
     HalC2.Streams.transact(id, :project, fn state ->
       case StreamState.get(state, "project")[id] do
@@ -237,15 +265,16 @@ defmodule HalC2.Projects do
           {[], {:error, "unknown project #{id}"}}
 
         current ->
-          next = fun.(current)
-
-          case Patch.diff(current, next) do
-            :unchanged -> {[], {:ok, contract(next)}}
-            patch -> {[{"project", id, patch}], {:ok, contract(next)}}
+          case fun.(current) do
+            {:error, _} = error -> {[], error}
+            next -> changed(id, Patch.diff(current, next), next)
           end
       end
     end)
   end
+
+  defp changed(_id, :unchanged, project), do: {[], {:ok, contract(project)}}
+  defp changed(id, patch, project), do: {[{"project", id, patch}], {:ok, contract(project)}}
 
   defp identify(nil), do: &Map.delete(&1, "repositoryIdentity")
   defp identify(identity), do: &Map.put(&1, "repositoryIdentity", identity)

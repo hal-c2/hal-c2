@@ -13,9 +13,9 @@ defmodule HalC2.ProjectClonesPropTest do
   behind (`CloneGate.leave_helper/2`), in a session of its own, that outlives it until
   the property ends it, and writes files. While one at work in the clone's folder lives
   nothing of the clone's is taken away, whatever the user does, and no git is started in
-  that folder: a retry is refused, and a new clone, once the clone was forgotten or its
-  project deleted, fails and can be retried. One at work elsewhere, as an ssh or
-  credential daemon, changes nothing.
+  that folder: a retry is refused, and so is a new clone, once the clone was forgotten or
+  its project deleted. One at work elsewhere, as an ssh or credential daemon, changes
+  nothing.
 
   The invariant under all of it is about the user's files: after every step each
   folder holds exactly what the model says, the user's files always and of the
@@ -30,8 +30,13 @@ defmodule HalC2.ProjectClonesPropTest do
   files, and a retry into a folder the user has since put files in.
 
   The MC also restarts, with clones running or not, and forgets them all: a running git
-  is killed, projects, files and helpers stay, and a clone into the empty folder of such a project is that project's, under
-  its id, with no second project for the folder.
+  is killed, and projects, files and helpers stay. Projects are moved to the other folder,
+  also while their clone goes on in the one it was started in. A clone into the empty
+  folder of a project is that project's, under its id, with no second project for the
+  folder, unless the project has threads or a clone of its own that is not done; and when
+  the project moves away just as the clone is about to be its (`start_moved/3`), it is
+  neither's. A clone that is refused changes nothing: after every step each project has
+  the folder and the trust the model says, and only the clones not done keep threads out.
   """
 
   use ExUnit.Case, async: false
@@ -127,13 +132,18 @@ defmodule HalC2.ProjectClonesPropTest do
   # :forgotten | :deleted, slot, stage: :fetch | :checkout}, the gate a running clone is
   # held at; a stopping one is being cancelled, its git killed but not reported yet, and
   # a forgotten one is a project whose clone the MC restarted since.
-  # helpers: id => :folder | :elsewhere, where a helper that clone's git left still works.
+  # projects: id => %{slot, trusted}, the folder each project not deleted has now, which
+  # can be another than its clone's; with_threads: the ids of those that have threads.
+  # helpers: id => {:folder, slot} | :elsewhere, where a helper that project's git left
+  # still works.
   # made: the folders that exist; user: slot => the user's and helpers' files in it;
   # wrote: slot => what of the clone's is in it.
   def initial_state,
     do: %{
       next: 1,
       clones: %{},
+      projects: %{},
+      with_threads: MapSet.new(),
       helpers: %{},
       made: MapSet.new(),
       user: Map.new(@slots, &{&1, []}),
@@ -154,15 +164,26 @@ defmodule HalC2.ProjectClonesPropTest do
     reusable = for slot <- @slots, owner(state, slot), start_outcome(state, slot) == :ok, do: slot
     held_up = for slot <- @slots, match?({:helper, _}, start_outcome(state, slot)), do: slot
     helpers = Map.keys(state.helpers)
-    writers = for {id, :folder} <- state.helpers, do: id
+    in_use = for slot <- @slots, match?({:in_use, _}, start_outcome(state, slot)), do: slot
+    projects = Map.keys(state.projects)
+    # Steered to a project that leaves its clone, or its finished checkout, behind.
+    movable =
+      for id <- projects,
+          slot <- @slots,
+          state.projects[id].slot != slot and owner(state, slot) == nil,
+          do: {id, slot}
+
+    leaving = for slot <- reusable, to <- @slots -- [slot], !owner(state, to), do: {slot, to}
+    writers = for {id, {:folder, _}} <- state.helpers, do: id
     # Steered to a helper in the folder of a clone whose fetch failed, which git empties,
     # and on to that clone being forgotten or deleted.
-    beside = for id <- writers, id in at.(:fetch), do: id
+    beside = for id <- at.(:fetch), state.helpers[id] == {:folder, slot(state, id)}, do: id
 
     emptied =
       for id <- writers,
           phase(state, id) == :failed,
           slot = slot(state, id),
+          state.helpers[id] == {:folder, slot},
           state.user[slot] == [] and state.wrote[slot] == [],
           do: id
 
@@ -190,6 +211,13 @@ defmodule HalC2.ProjectClonesPropTest do
         if(restartable?(state), do: [{restarts, {:call, __MODULE__, :restart, []}}], else: []) ++
         some.(8, reusable, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
         some.(16, held_up, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
+        some.(12, in_use, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
+        some.(5, movable, fn {id, slot} -> {:call, __MODULE__, :move, [id, slot]} end) ++
+        some.(1, projects, &{:call, __MODULE__, :move, [&1, oneof(@slots)]}) ++
+        some.(2, projects, &{:call, __MODULE__, :trust, [&1]}) ++
+        some.(8, leaving, fn {slot, to} ->
+          {:call, __MODULE__, :start_moved, ["p#{state.next}", slot, to]}
+        end) ++
         some.(
           4,
           at.(:fetch) -- helpers,
@@ -211,6 +239,14 @@ defmodule HalC2.ProjectClonesPropTest do
 
   def precondition(state, {:call, _, :start, [id, _]}), do: id == "p#{state.next}"
   def precondition(state, {:call, _, :restart, []}), do: restartable?(state)
+
+  def precondition(state, {:call, _, :start_moved, [id, slot, to]}),
+    do:
+      id == "p#{state.next}" and owner(state, slot) != nil and
+        start_outcome(state, slot) == :ok and owner(state, to) == nil
+
+  def precondition(state, {:call, _, :move, [id, _]}), do: Map.has_key?(state.projects, id)
+  def precondition(state, {:call, _, :trust, [id]}), do: Map.has_key?(state.projects, id)
   def precondition(state, {:call, _, :user_writes, [_, name]}), do: name == "u#{state.files + 1}"
 
   def precondition(state, {:call, _, command, [id | _]}) when command in [:progress, :fail],
@@ -230,7 +266,7 @@ defmodule HalC2.ProjectClonesPropTest do
   def precondition(state, {:call, _, :end_helper, [id]}), do: Map.has_key?(state.helpers, id)
 
   def precondition(state, {:call, _, :helper_writes, [id, name]}),
-    do: state.helpers[id] == :folder and name == "u#{state.files + 1}"
+    do: match?({:folder, _}, state.helpers[id]) and name == "u#{state.files + 1}"
 
   # A stopping clone's cancel is under way; nothing else stops it.
   def precondition(state, {:call, _, :delete, [id]}),
@@ -251,23 +287,33 @@ defmodule HalC2.ProjectClonesPropTest do
       :ok ->
         id = owner(state, slot) || id
 
+        # What the project holds is about to change, so its trust is asked for again.
         %{
           state
-          | clones: Map.put(state.clones, id, %{phase: :running, slot: slot, stage: :fetch})
+          | clones: Map.put(state.clones, id, %{phase: :running, slot: slot, stage: :fetch}),
+            projects: Map.put(state.projects, id, %{slot: slot, trusted: false})
         }
         |> made(slot)
         |> wrote(slot, [".git"])
-
-      # The project is added and its clone has failed, with no git started.
-      {:helper, _} ->
-        id = owner(state, slot) || id
-        clone = %{phase: :failed, slot: slot, stage: :fetch}
-        made(%{state | clones: Map.put(state.clones, id, clone)}, slot)
 
       _refused ->
         state
     end
   end
+
+  def next_state(state, _result, {:call, _, :start_moved, [_, slot, to]}) do
+    %{state | next: state.next + 1}
+    |> put_in([:projects, owner(state, slot), :slot], to)
+  end
+
+  def next_state(state, _result, {:call, _, :move, [id, slot]}) do
+    if owner(state, slot) in [nil, id],
+      do: put_in(state.projects[id].slot, slot),
+      else: state
+  end
+
+  def next_state(state, _result, {:call, _, :trust, [id]}),
+    do: put_in(state.projects[id].trusted, true)
 
   def next_state(state, _result, {:call, _, :restart, []}) do
     clones =
@@ -278,8 +324,10 @@ defmodule HalC2.ProjectClonesPropTest do
     %{state | clones: clones}
   end
 
-  def next_state(state, result, {:call, _, :helper_writes, [id, name]}),
-    do: next_state(state, result, {:call, __MODULE__, :user_writes, [slot(state, id), name]})
+  def next_state(state, result, {:call, _, :helper_writes, [id, name]}) do
+    {:folder, slot} = state.helpers[id]
+    next_state(state, result, {:call, __MODULE__, :user_writes, [slot, name]})
+  end
 
   def next_state(state, _result, {:call, _, :user_writes, [slot, name]}) do
     %{state | files: state.files + 1, user: Map.update!(state.user, slot, &[name | &1])}
@@ -314,7 +362,7 @@ defmodule HalC2.ProjectClonesPropTest do
     do: state |> phase(id, :cancelled) |> taken_away(id)
 
   def next_state(state, _result, {:call, _, :leave_helper, [id, where]}),
-    do: %{state | helpers: Map.put(state.helpers, id, where)}
+    do: put_in(state.helpers[id], if(where == :folder, do: {where, slot(state, id)}, else: where))
 
   def next_state(state, _result, {:call, _, :end_helper, [id]}),
     do: %{state | helpers: Map.delete(state.helpers, id)}
@@ -347,11 +395,16 @@ defmodule HalC2.ProjectClonesPropTest do
   def next_state(state, _result, {:call, _, :delete, [id]}) do
     kept = phase(state, id) in [:done, :forgotten]
     state = if kept, do: state, else: taken_away(state, id)
-    phase(state, id, :deleted)
+    phase(%{state | projects: Map.delete(state.projects, id)}, id, :deleted)
   end
 
-  def next_state(state, _result, {:call, _, :thread_create, _}),
-    do: %{state | threads: state.threads + 1}
+  def next_state(state, _result, {:call, _, :thread_create, [id, _]}) do
+    state = %{state | threads: state.threads + 1}
+
+    if phase(state, id) in [:done, :forgotten],
+      do: %{state | with_threads: MapSet.put(state.with_threads, id)},
+      else: state
+  end
 
   def postcondition(state, call, {result, listing}) do
     after_call = next_state(state, result, call)
@@ -361,12 +414,23 @@ defmodule HalC2.ProjectClonesPropTest do
   defp answer?(state, {:call, _, :start, [id, slot]}, result) do
     case start_outcome(state, slot) do
       :ok -> result == {:held, owner(state, slot) || id, 1}
-      {:helper, helper} -> result == {{:helper, helper}, owner(state, slot) || id, 1}
+      {:helper, helper} -> result == {:helper, helper}
+      {:in_use, owner} -> result == {:in_use, owner}
       :claimed -> result == {:error, "A clone into this destination is already in progress."}
       :not_empty -> result == {:error, "Destination path already exists and is not empty."}
     end
   end
 
+  defp answer?(state, {:call, _, :start_moved, [_, slot, _]}, result) do
+    moved = "Project #{owner(state, slot)} has just moved to another folder."
+    match?({:error, error} when is_binary(error), result) and elem(result, 1) =~ moved
+  end
+
+  defp answer?(state, {:call, _, :move, [id, slot]}, result) do
+    if owner(state, slot) in [nil, id], do: result == :ok, else: match?({:error, _}, result)
+  end
+
+  defp answer?(_state, {:call, _, :trust, _}, result), do: result == :ok
   defp answer?(_state, {:call, _, :restart, _}, result), do: result == []
   defp answer?(_state, {:call, _, :user_writes, _}, result), do: result == :ok
 
@@ -433,16 +497,23 @@ defmodule HalC2.ProjectClonesPropTest do
       state.user[slot] != [] or state.wrote[slot] != [] ->
         :not_empty
 
+      helper = at_work(state, slot) ->
+        helper
+
+      owner = owner(state, slot) ->
+        if MapSet.member?(state.with_threads, owner) or
+             phase(state, owner) in [:running, :stopping, :failed, :cancelled],
+           do: {:in_use, owner},
+           else: :ok
+
       true ->
-        at_work(state, slot) || :ok
+        :ok
     end
   end
 
-  # The project a folder still belongs to after the MC forgot its clone.
+  # The project whose folder it is.
   defp owner(state, slot) do
-    Enum.find_value(state.clones, fn {id, clone} ->
-      if clone.slot == slot and clone.phase == :forgotten, do: id
-    end)
+    Enum.find_value(state.projects, fn {id, project} -> if project.slot == slot, do: id end)
   end
 
   defp restartable?(state),
@@ -471,7 +542,17 @@ defmodule HalC2.ProjectClonesPropTest do
           else: {slot, nil}
       end)
 
-    Map.put(folders, :outside, "not a clone's")
+    unfinished =
+      for {id, %{phase: phase}} <- state.clones,
+          phase in [:running, :stopping, :failed, :cancelled],
+          into: %{},
+          do: {id, if(phase == :stopping, do: "running", else: "#{phase}")}
+
+    Map.merge(folders, %{
+      outside: "not a clone's",
+      projects: Map.new(state.projects, fn {id, p} -> {id, {p.slot, p.trusted}} end),
+      unfinished: unfinished
+    })
   end
 
   defp phase(state, id), do: state.clones[id][:phase]
@@ -482,7 +563,7 @@ defmodule HalC2.ProjectClonesPropTest do
   # clone is forgotten or deleted. No git is started beside one, so there is one at most.
   defp at_work(state, slot) do
     Enum.find_value(state.helpers, fn {id, where} ->
-      if where == :folder and slot(state, id) == slot, do: {:helper, id}
+      if where == {:folder, slot}, do: {:helper, id}
     end)
   end
 
@@ -498,26 +579,73 @@ defmodule HalC2.ProjectClonesPropTest do
   # --- commands -------------------------------------------------------------------
 
   def start(id, slot) do
-    url = CloneGate.transport_url(Process.get(:port), id, Process.get(:bare))
     drain()
 
     result =
-      case ProjectClones.start(%{
-             "projectId" => id,
-             "title" => slot,
-             "remoteUrl" => url,
-             "destinationPath" => folder(slot)
-           }) do
+      case start_clone(id, slot) do
         # The gate goes by the address, which names the id that was asked for.
         {:ok, %{"projectId" => project}} ->
           Process.put({:token, project}, id)
-          {held_or_failed(project), project, projects(slot)}
+          {held(project), project, projects(slot)}
 
-        error ->
-          error
+        {:error, %{"_tag" => "WorkspaceInUse", "projectId" => owner}} ->
+          {:in_use, owner}
+
+        {:error, error} = refused ->
+          named_helper(error) || refused
       end
 
     {result, listing()}
+  end
+
+  # A clone into the folder of a project that moves to `to` once the clone was decided:
+  # held, the project's stream gets the move and then what the clone asks of it.
+  def start_moved(id, slot, to) do
+    drain()
+
+    [owner] =
+      for %{"workspaceRoot" => root} = p <- HalC2.Projects.stored(),
+          root == folder(slot),
+          do: p["id"]
+
+    clones = Process.whereis(ProjectClones)
+    stream = HalC2.Streams.ensure(owner)
+    :ok = :sys.suspend(stream)
+    1 = :erlang.trace(stream, true, [:receive])
+    move = Task.async(fn -> move_project(owner, to) end)
+
+    receive do
+      {:trace, ^stream, :receive, {:"$gen_call", _, _}} -> :ok
+    after
+      20_000 -> raise "the move never reached the project"
+    end
+
+    clone = Task.async(fn -> start_clone(id, slot) end)
+
+    # Or it was refused without asking.
+    receive do
+      {:trace, ^stream, :receive, {:"$gen_call", {^clones, _}, _}} -> :ok
+      {:DOWN, ref, _, _, _} when ref == clone.ref -> :ok
+    after
+      20_000 -> raise "the clone neither asked the project nor was refused"
+    end
+
+    :erlang.trace(stream, false, [:receive])
+    :ok = :sys.resume(stream)
+    {:ok, _} = Task.await(move)
+    {Task.await(clone, 20_000), listing()}
+  end
+
+  def move(id, slot) do
+    result = with {:ok, _} <- move_project(id, slot), do: :ok
+    {result, listing()}
+  end
+
+  def trust(id) do
+    {:ok, _} =
+      HalC2.Projects.mutate(%{"type" => "project.update", "projectId" => id, "trusted" => true})
+
+    {:ok, listing()}
   end
 
   # The MC restarts; what it still knows of its clones. A running git goes with it, which
@@ -644,12 +772,31 @@ defmodule HalC2.ProjectClonesPropTest do
         "title" => thread
       })
 
+    # What tells a project's threads follows the thread's stream a little later.
+    with {:ok, _} <- result, do: HalC2.Streams.flush_shell("#{id}-#{thread}")
     {result, listing()}
   end
 
   # --- helpers --------------------------------------------------------------------
 
   defp folder(slot), do: Path.join(Process.get(:root), slot)
+
+  defp start_clone(id, slot) do
+    ProjectClones.start(%{
+      "projectId" => id,
+      "title" => slot,
+      "remoteUrl" => CloneGate.transport_url(Process.get(:port), id, Process.get(:bare)),
+      "destinationPath" => folder(slot)
+    })
+  end
+
+  defp move_project(id, slot) do
+    HalC2.Projects.mutate(%{
+      "type" => "project.update",
+      "projectId" => id,
+      "workspaceRoot" => folder(slot)
+    })
+  end
 
   defp listing do
     folders =
@@ -660,7 +807,23 @@ defmodule HalC2.ProjectClonesPropTest do
         end
       end)
 
-    Map.put(folders, :outside, File.read!(Path.join(Process.get(:root), "outside.txt")))
+    # An answer can come before the table follows, within one step of the server.
+    :sys.get_state(ProjectClones)
+
+    Map.merge(folders, %{
+      outside: File.read!(Path.join(Process.get(:root), "outside.txt")),
+      projects:
+        Map.new(HalC2.Projects.stored(), fn project ->
+          {project["id"], {Path.basename(project["workspaceRoot"]), project["trusted"]}}
+        end),
+      unfinished:
+        for(
+          {id, phase} <- :ets.tab2list(ProjectClones),
+          phase != "done",
+          into: %{},
+          do: {id, phase}
+        )
+    })
   end
 
   # How many projects the folder has.
@@ -671,25 +834,6 @@ defmodule HalC2.ProjectClonesPropTest do
   defp held(id) do
     Process.put({:gate, id}, CloneGate.await(Process.get({:token, id})))
     :held
-  end
-
-  # As `held/1`, or how a clone just started failed without its git.
-  defp held_or_failed(id) do
-    token = Process.get({:token, id})
-
-    receive do
-      {:clone_gate, ^token, gate} ->
-        Process.put({:gate, id}, gate)
-        :held
-
-      {:hal_c2_project_clones, _mc, snapshots} ->
-        case Enum.find(snapshots, &(&1["projectId"] == id)) do
-          %{"phase" => "failed", "error" => error} -> named_helper(error) || {:failed, error}
-          _ -> held_or_failed(id)
-        end
-    after
-      15_000 -> raise "clone #{id} never got there"
-    end
   end
 
   defp stop_helper(id), do: CloneGate.end_helper(Process.delete({:helper, id}))

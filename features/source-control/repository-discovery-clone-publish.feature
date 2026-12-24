@@ -634,6 +634,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | it already has a remote "backup" that points at another repository    | the remote is added as "backup-1" and "backup" is not changed    |
       | it already has the remote "mirror" that points at the new repository | "mirror" is used and no remote is added                          |
 
+  # A push to that remote would go to the other repository.
+  @mc
+  Scenario: Publishing leaves alone a remote that pushes to another repository
+    Given the project "notes" is a git repository with commits
+    And its remote "backup" points at the new repository but pushes to another
+    When the user publishes "notes" to GitHub with the remote name "backup"
+    Then the remote is added as "backup-1" and "backup" is not changed
+
   # Legacy: apps/server/src/sourceControl/SourceControlRepositoryService.ts (publishRepository: createRepository fails first)
   @mc
   Scenario: A repository the host refuses to create leaves the checkout as it was
@@ -807,10 +815,18 @@ Feature: Finding hosting tools, cloning and publishing repositories
     But a helper that clone's git started still works in the folder
     And the MC restarted since
     When the user clones "acme/shop" into "~/code/shop" again
-    Then that clone fails before git starts, naming the helper
+    Then that clone is refused before git starts, naming the helper
     And the file the helper then writes is kept
-    When the helper has ended and the user retries the clone into the emptied folder
+    When the helper has ended and the user clones "acme/shop" into the emptied folder
     Then the clone runs for the project the failed clone left
+
+  # Were it cloned into, a clone that then failed would keep new threads out of the project.
+  @mc
+  Scenario: Cloning into the empty folder of a project that has threads is refused
+    Given the project "shop" has a thread and its folder "~/code/shop" is empty
+    When the user clones "acme/shop" into "~/code/shop"
+    Then the clone is refused, as the folder is the project's
+    And "shop" is as it was, and takes another thread
 
   # Upstream #34857: a query string or fragment after ".git" broke repository identity
   # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.

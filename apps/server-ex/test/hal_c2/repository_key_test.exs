@@ -52,6 +52,26 @@ defmodule HalC2.RepositoryKeyTest do
     assert RepositoryKey.path("a/%00%ff") == "a/%00%ff"
   end
 
+  # Git sends the path of ssh's own form as it is written, and decodes a URL's.
+  test "a percent in ssh's own form is a character of the name, and an escape in a URL" do
+    literal = "example.com/o/a%2562"
+
+    for address <- [
+          "git@example.com:o/a%62",
+          "example.com:/o/a%62.git",
+          "[example.com:22]:O/A%62"
+        ],
+        do: assert({address, RepositoryKey.of(address)} == {address, literal})
+
+    assert RepositoryKey.of("ssh://git@example.com/o/a%2562") == literal
+
+    for address <- ["git@example.com:o/ab", "ssh://git@example.com/o/a%62"],
+        do: assert({address, RepositoryKey.of(address)} == {address, "example.com/o/ab"})
+
+    assert RepositoryKey.of("git@example.com:o/my shop") ==
+             RepositoryKey.of("ssh://git@example.com/o/my%20shop")
+  end
+
   # Upstream #36576
   test "an Azure DevOps repository has one name over ssh and https, and keeps its .git" do
     assert RepositoryKey.of("git@ssh.dev.azure.com:v3/Org/My%20Proj/repo") ==
@@ -62,6 +82,23 @@ defmodule HalC2.RepositoryKeyTest do
 
     refute RepositoryKey.of("https://dev.azure.com/org/proj/_git/repo.git") ==
              RepositoryKey.of("https://dev.azure.com/org/proj/_git/repo")
+
+    # Its server decodes the path of ssh's own form.
+    assert RepositoryKey.of("git@ssh.dev.azure.com:v3/org/%70roj/caf%C3%A9") ==
+             RepositoryKey.of("https://dev.azure.com/org/proj/_git/café")
+  end
+
+  test "only a repository right under _git keeps its .git, on any host" do
+    server = "https://tfs.example.com/tfs/Collection/proj/_git/repo"
+    refute RepositoryKey.of(server <> ".git") == RepositoryKey.of(server)
+
+    for path <- ["_git/tools/shop", "acme/_git"],
+        address <- ["https://example.com/", "git@example.com:"],
+        do:
+          assert(
+            {path, RepositoryKey.of(address <> path <> ".git")} ==
+              {path, "example.com/" <> path}
+          )
   end
 
   test "what names no host and two path segments is only trimmed" do

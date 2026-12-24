@@ -192,8 +192,21 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
           {3, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
           {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-        ] ++ requests_twice(state) ++ refused_apart(state) ++ unknown
+        ] ++
+        seen_differently(state) ++ requests_twice(state) ++ refused_apart(state) ++ unknown
     )
+  end
+
+  # A read that saw another state than a link in use shows, which has to find that link.
+  defp seen_differently(state) do
+    differing =
+      for {n, _} <- state.linked,
+          active(state, n) != [],
+          seen <- ~w(open merged closed),
+          seen_differs?(state, n, seen),
+          do: {n, seen}
+
+    for {n, seen} <- differing, do: {2, {:call, __MODULE__, :seen, [n, seen]}}
   end
 
   # Two requests in a row for a linked pull request, each with what the host answers it.
@@ -650,7 +663,7 @@ defmodule HalC2.PullRequestSyncPropTest do
 
     result =
       asked(fn ->
-        HalC2.PullRequests.Sync.request(ref(n))
+        HalC2.PullRequests.Sync.request(spelled(n))
 
         receive do
           {:read_out, reader} ->
@@ -765,7 +778,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.request(ref(n))
+      HalC2.PullRequests.Sync.request(spelled(n))
 
       flush_sync()
     end)
@@ -780,7 +793,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       for {answer, mergeable} <- [first, second] do
         if n in @github, do: mergeable_says(n, mergeable)
         host_says(n, answer)
-        HalC2.PullRequests.Sync.request(ref(n))
+        HalC2.PullRequests.Sync.request(spelled(n))
         flush_sync()
       end
     end)
@@ -790,7 +803,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.seen([Map.put(ref(n), "state", seen)])
+      HalC2.PullRequests.Sync.seen([Map.put(spelled(n), "state", seen)])
 
       flush_sync()
     end)
@@ -872,6 +885,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{"host" => "gitlab.com", "repository" => "acme/lab", "number" => @gitlab}
 
   defp ref(n), do: %{"host" => "bitbucket.org", "repository" => "acme/shop", "number" => n}
+
+  # The same pull request, its repository written as a page or a remote may have it.
+  defp spelled(n),
+    do: Map.update!(ref(n), "repository", &String.replace(&1, "acme/", "Acm%65/"))
 
   defp url(n) when n in @github, do: "https://github.com/acme/app/pull/#{n}"
   defp url(@gitlab), do: "https://gitlab.com/acme/lab/-/merge_requests/#{@gitlab}"

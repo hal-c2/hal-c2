@@ -3,8 +3,10 @@ defmodule HalC2.RepositoryKeyPropTest do
   A repository has one name however its address is written (`HalC2.RepositoryKey`), and
   no two share one. A repository is a host and its path's names, any text at all; an
   address writes it as a URL or in ssh's own form, with or without a user, a port, a
-  `.git`, a closing slash, a query and a fragment, in any case, and with any of its
-  characters escaped. Two addresses have the same key exactly when they name the same
+  `.git`, a closing slash, a query and a fragment, in any case, and a URL with any of its
+  characters escaped, while ssh's own form has them as they are, a `%` too. A repository
+  right under `_git` is Azure DevOps', whose addresses have no `.git` that is not of the
+  name. Two addresses have the same key exactly when they name the same
   repository, and the key has as many parts as the repository has names, so no escaped
   `/` or `..` came to mean one.
 
@@ -99,13 +101,9 @@ defmodule HalC2.RepositoryKeyPropTest do
 
   defp short(type), do: oneof([[], [], [type]])
 
-  # `_git` marks an Azure DevOps address, which has a property of its own.
-  defp name do
-    such_that(
-      name <- oneof([oneof(["acme", "shop", "my.git", ".git", "..", ".", "v3"]), text()]),
-      when: name != "_git"
-    )
-  end
+  defp name,
+    do:
+      oneof([oneof(["acme", "shop", "my.git", ".git", "..", ".", "v3", "_git", "a%62"]), text()])
 
   defp text do
     let {first, rest} <- {character(), list(character())}, do: Enum.join([first | rest])
@@ -119,31 +117,53 @@ defmodule HalC2.RepositoryKeyPropTest do
         {1, oneof(["é", "É", "ß", "語", "\n", <<0>>])}
       ])
 
-  defp address({{_host, spellings}, names}) do
-    let {host, written, suffix, slash, port, user, tail, form} <-
-          {oneof(spellings), written_names(names), suffix(List.last(names)), oneof(["", "/"]),
-           oneof(["", ":22", ":8443"]), oneof(["", "git@", "me:t0k@en@"]),
-           oneof(["", "?ref=main", "#readme", "?a=b/c.git#d"]),
-           oneof([:https, :http, :ssh, :git, :HTTPS, :scp, :scp_rooted, :bracketed])} do
-      path = Enum.join(written, "/") <> suffix <> slash
-      plain_user = if user == "", do: "", else: "git@"
+  @url_forms [:https, :http, :ssh, :git, :HTTPS]
+  @ssh_forms [:scp, :scp_rooted, :bracketed]
 
-      case form do
-        :scp -> "#{plain_user}#{host}:#{path}"
-        :scp_rooted -> "#{plain_user}#{host}:/#{path}"
-        :bracketed when binary_part(host, 0, 1) != "[" -> "[git@#{host}:22]:#{path}"
-        :bracketed -> "#{plain_user}#{host}:#{path}"
-        scheme -> "#{scheme}://#{user}#{host}#{port}/#{path}#{tail}"
+  defp address({{_host, spellings}, names}) do
+    let form <- oneof(if(as_is?(names), do: @url_forms ++ @ssh_forms, else: @url_forms)) do
+      written = if form in @ssh_forms, do: cased_names(names), else: written_names(names)
+
+      let {host, written, suffix, slash, port, user, tail} <-
+            {oneof(spellings), written, suffix(names), oneof(["", "/"]),
+             oneof(["", ":22", ":8443"]), oneof(["", "git@", "me:t0k@en@"]),
+             oneof(["", "?ref=main", "#readme", "?a=b/c.git#d"])} do
+        path = Enum.join(written, "/") <> suffix <> slash
+        plain_user = if user == "", do: "", else: "git@"
+
+        case form do
+          :scp -> "#{plain_user}#{host}:#{path}"
+          :scp_rooted -> "#{plain_user}#{host}:/#{path}"
+          :bracketed when binary_part(host, 0, 1) != "[" -> "[git@#{host}:22]:#{path}"
+          :bracketed -> "#{plain_user}#{host}:#{path}"
+          scheme -> "#{scheme}://#{user}#{host}#{port}/#{path}#{tail}"
+        end
       end
     end
   end
 
+  # Whether ssh's own form, which escapes nothing, can write these names.
+  defp as_is?([first | _] = names) do
+    not String.starts_with?(first, ":") and
+      Enum.all?(names, &(String.trim(&1) == &1 and not String.contains?(&1, ["/", "\n", <<0>>])))
+  end
+
   # One `.git` at the end is not of the name, so a name that ends in it is always
-  # written with another.
-  defp suffix(name) do
-    if String.ends_with?(String.downcase(name), ".git"),
-      do: oneof([".git", ".GIT"]),
-      else: oneof(["", ".git"])
+  # written with another; but right under `_git` whatever is written is the name.
+  defp suffix(names) do
+    [name, folder | _] = names |> Enum.reverse() |> Enum.map(&String.downcase/1)
+
+    cond do
+      folder == "_git" -> ""
+      String.ends_with?(name, ".git") -> oneof([".git", ".GIT"])
+      true -> oneof(["", ".git"])
+    end
+  end
+
+  defp cased_names(names) do
+    Enum.map(names, fn name ->
+      let(upper <- boolean(), do: if(upper, do: String.upcase(name, :ascii), else: name))
+    end)
   end
 
   defp written_names(names), do: Enum.map(names, &written/1)
