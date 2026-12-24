@@ -3,22 +3,34 @@ defmodule HalC2.Search do
   Thread search (`orchestration.searchThreads`): finished user and assistant
   messages whose text contains the query, one match per active thread, preferring
   what the user wrote. Messages are indexed in `HalC2.Store` as they finish, with whether
-  a person typed them. What did not pass through a stream is read whole: an import's thread
-  when it lands (`index_thread/2`), and at startup what an older MC or an import with no MC
-  running wrote (`backfill/0`).
+  a person typed them and whether the transcript shows them (`HalC2.Projection.Timeline`):
+  a rollback or a cancelled queued message hides what was said, and changes only its run.
+  Quotes are indexed as the words the reader sees, not as the link. What did not pass
+  through a stream is read whole: an import's thread when it lands (`index_thread/2`), and
+  at startup what an older MC or an import with no MC running wrote (`backfill/0`).
   """
 
   alias HalC2.{Store, StreamState}
+  alias HalC2.Projection.Timeline
 
   @roles ["user", "assistant"]
   @snippet 240
   @not_typed ~w(senderThreadId scheduledTaskId notification delegatedCompletion providerWake)
-  # Bumped when `typed?/2` learned that a stored JSON null (`:null`) is absent:
-  # rows an older MC indexed keep `typed = false` until every thread is re-read.
-  @read "messages_typed_2"
+  # Bumped when what is indexed changes, so every thread is read again: last for hidden
+  # messages and quotes. The mark before it goes then, so an older MC run on this store reads
+  # every thread too, and the rows it writes drop this one (`HalC2.Store`).
+  @read "messages_typed_3"
+  @older "messages_typed_2"
 
-  @doc "Indexes the messages `events` finished or deleted, reading them from the committed `stream`."
-  def index(stream_id, events, stream) do
+  @doc "The mark of a store whose every thread this version has read."
+  def mark, do: @read
+
+  @doc """
+  Indexes what `events` changed, from the stream `before` them and once they are committed:
+  the messages they finished or deleted, and whether those of a run they rolled back or
+  cancelled, or brought back from that, are still shown.
+  """
+  def index(stream_id, events, before, stream) do
     messages = StreamState.get(stream, "message")
     thread = StreamState.get(stream, "thread")[stream_id]
 
@@ -28,22 +40,56 @@ defmodule HalC2.Search do
           uniq: true,
           do: entry
 
-    if entries != [], do: Store.index_messages(stream_id, entries)
-    :ok
+    {was, runs} = {StreamState.get(before, "run"), StreamState.get(stream, "run")}
+
+    changed =
+      for %{kind: "run", entity: id} <- events,
+          was[id]["status"] != runs[id]["status"],
+          Timeline.hides?(was[id]) or Timeline.hides?(runs[id]),
+          do: id
+
+    case entries ++ shown(stream, changed ++ hiding(events, stream)) do
+      [] -> :ok
+      entries -> Store.index_messages(stream_id, entries)
+    end
+  end
+
+  # Whether the messages of `runs` are shown, for the index.
+  defp shown(state, runs) do
+    for {id, visible?} <- Timeline.visible_messages(state, Enum.uniq(runs)),
+        do: {id, :hidden, not visible?}
+  end
+
+  # The runs that hide messages, among those the messages of `changed` and the turn items
+  # that show them are in.
+  defp hiding(changed, state) do
+    runs = StreamState.get(state, "run")
+
+    for %{kind: kind, entity: id} when kind in ["message", "turn-item"] <- changed,
+        %{"runId" => run} = entity <- [StreamState.get(state, kind)[id]],
+        kind == "message" or entity["type"] == "user_message",
+        Timeline.hides?(runs[run]),
+        do: run
   end
 
   @doc """
-  Indexes the messages `ids` as `state` has them, and forgets those it has no finished text
-  of: for a stream that lost changes the index was made with (`HalC2.StreamState.load/3`).
+  Indexes the messages among `changed` (`%{kind: kind, entity: id}`) and of its runs as
+  `state` has them, and forgets those it has no finished text of: for a stream that lost
+  changes the index was made with (`HalC2.StreamState.load/3`).
   """
-  @spec reindex(String.t(), [String.t()], StreamState.t(), GenServer.server()) :: :ok
-  def reindex(_stream_id, [], _state, _store), do: :ok
-
-  def reindex(stream_id, ids, state, store) do
-    messages = StreamState.get(state, "message")
+  @spec reindex(String.t(), [map], StreamState.t(), GenServer.server()) :: :ok
+  def reindex(stream_id, changed, state, store) do
+    ids = for %{kind: "message", entity: id} <- changed, uniq: true, do: id
+    messages = StreamState.lookup(state, Enum.map(ids, &{"message", &1}))
     thread = StreamState.get(state, "thread")[stream_id]
-    entries = for id <- ids, do: entry(id, messages[id], thread) || {id, :deleted}
-    Store.index_messages(store, stream_id, entries)
+
+    entries = for id <- ids, do: entry(id, messages[{"message", id}], thread) || {id, :deleted}
+    runs = for %{kind: "run", entity: id} <- changed, do: id
+
+    case entries ++ shown(state, runs ++ hiding(changed, state)) do
+      [] -> :ok
+      entries -> Store.index_messages(store, stream_id, entries)
+    end
   end
 
   @doc "Indexes every thread's messages, for what an older MC or an offline import wrote."
@@ -58,13 +104,33 @@ defmodule HalC2.Search do
 
       for %{id: id, kind: "thread"} <- Store.list_streams(path),
           id not in unfinished,
-          do: read(path, id, id in long, &index_thread(id, &1))
+          do: index_stored(path, id, id in long)
 
       :ok = Store.forget_untyped_messages()
-      Store.put_meta(@read, "1")
+      :ok = Store.change_metas([{@read, "1"}, {@older, nil}])
     end
 
     :ok
+  end
+
+  # What a thread's stream commits while it is read here may be indexed first and then
+  # written over with what was read, so what changed since is indexed again until nothing has.
+  defp index_stored(path, id, long?) do
+    seq = read(path, id, long?, &{index_thread(id, &1), &1.seq}) |> elem(1)
+    catch_up(path, id, seq, long?)
+  end
+
+  defp catch_up(path, id, seq, long?) do
+    opts = [kinds: ["message", "turn-item", "run"]]
+
+    case Store.reduce_stream(path, id, seq, [], &[&1 | &2], opts) do
+      [] ->
+        :ok
+
+      changed ->
+        seq = read(path, id, long?, &{reindex(id, changed, &1, Store), &1.seq}) |> elem(1)
+        catch_up(path, id, seq, long?)
+    end
   end
 
   @doc "Has the next start read every thread again, after an import with no MC running."
@@ -122,13 +188,15 @@ defmodule HalC2.Search do
           entry = entry(message["id"], message, thread),
           do: entry
 
-    if entries != [], do: Store.index_messages(store, id, entries)
+    hiding = for run <- StreamState.list(state, "run"), Timeline.hides?(run), do: run["id"]
+    if entries != [], do: Store.index_messages(store, id, entries ++ shown(state, hiding))
     :ok
   end
 
   @doc """
-  Whether the index says who typed every message, so turns can be counted from it. An older
-  MC run on this store since it was read leaves messages that do not say, so it is read again.
+  Whether the index says who typed every message, so turns can be counted from it, and which
+  are hidden. An older MC run on this store since it was read leaves messages that do not say,
+  so it is read again.
   """
   def read? do
     path = Store.path()
@@ -144,7 +212,9 @@ defmodule HalC2.Search do
 
   defp entry(_id, _message, _thread), do: nil
 
-  defp text(%{"text" => text}) when is_binary(text), do: text
+  defp text(%{"text" => text}) when is_binary(text),
+    do: HalC2.ComposerContext.plain_citations(text)
+
   defp text(_message), do: ""
 
   @doc """

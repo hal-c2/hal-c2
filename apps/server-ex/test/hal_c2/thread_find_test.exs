@@ -1,0 +1,198 @@
+defmodule HalC2.ThreadFindTest do
+  # Uses the MC-wide named Store and Streams.
+  use ExUnit.Case, async: false
+
+  alias HalC2.{Streams, ThreadFind}
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(Streams)
+    commit([{"thread", "t1", %{"s" => %{"id" => "t1"}}}])
+    :ok
+  end
+
+  test "every match is counted, and its place told by its entry" do
+    run("r1", "completed")
+    said("m1", "r1", "Deploy, then deploy again")
+    said("m2", "r1", "nothing here")
+    item("p1", "r1", %{"type" => "proposed_plan", "markdown" => "# Plan\n\ndeploy it"})
+    item("c1", "r1", %{"type" => "command_execution", "output" => "deploy"})
+
+    assert %{
+             "totalMatches" => 3,
+             "activeIndex" => 0,
+             "match" => %{"entryId" => "m1", "runId" => "r1", "occurrence" => 0}
+           } = find("deploy")
+
+    assert at(find("deploy", %{"index" => 1})) == {1, "m1", 1}
+    assert at(find("deploy", %{"index" => 2})) == {2, "p1", 0}
+    # Past the last there is the last.
+    assert at(find("deploy", %{"index" => 9})) == {2, "p1", 0}
+
+    assert %{"totalMatches" => 0, "activeIndex" => 0, "match" => nil} =
+             find("nowhere", %{"index" => 3})
+  end
+
+  test "a place moves from its entry, around the ends, and starts over once the entry is gone" do
+    run("r1", "completed")
+    said("m1", "r1", "deploy deploy")
+    said("m2", "r1", "deploy")
+
+    from = fn id, occurrence, offset ->
+      place = %{"start" => %{"entryId" => id, "occurrence" => occurrence}, "offset" => offset}
+      at(find("deploy", place))
+    end
+
+    assert from.("m1", 1, 0) == {1, "m1", 1}
+    assert from.("m1", 1, 1) == {2, "m2", 0}
+    assert from.("m2", 0, 1) == {0, "m1", 0}
+    assert from.("m1", 0, -1) == {2, "m2", 0}
+    assert from.("gone", 4, 0) == {0, "m1", 0}
+    # The entry says it fewer times than it did: on to the next.
+    assert from.("m1", 7, 0) == {2, "m2", 0}
+  end
+
+  test "text matches as it reads: letters of any case or accent, whitespace, quotes, Markdown" do
+    run("r1", "completed")
+    said("m1", "r1", "The CAFÉ is\n  open 🎉 don’t knock")
+    assert total("cafe") == 1
+    assert total("is open 🎉 don't") == 1
+
+    quoted = "hal-c2-citation://v1/env/th/msg?text=two+words&comment=why+so&prefix=zebra&suffix="
+    said("m2", "r1", "See [Assistant quote](#{quoted}&start=0&end=9)")
+    assert total("two words") == 1
+    assert total("why so") == 1
+    assert total("zebra") == 0
+
+    said("m3", "r1", "Run **the big** `mix test` in [the guide](https://example.com/hidden)")
+    assert total("run the big mix test in the guide") == 1
+    assert total("hidden") == 0
+
+    said("m4", "r1", "pkg/__init__.py\n\n```\n**bold** [a](b)\n```")
+    assert total("__init__.py") == 1
+    assert total("**bold** [a](b)") == 1
+  end
+
+  test "an answer is found on its question's card, and its message is not a second match" do
+    run("r1", "completed")
+    run("r2", "completed")
+
+    card = fn id, run, answers ->
+      item(id, run, %{
+        "type" => "user_input_request",
+        "questionAnswer" => %{"requestId" => "q-#{id}", "answers" => answers}
+      })
+    end
+
+    card.("card1", "r1", %{"0" => "on Friday"})
+    said("async-answer:q-card1", "r1", "When?\non Friday")
+    assert at(find("friday")) == {0, "card1", 0}
+    assert total("friday") == 1
+
+    # In a turn of its own the answer's message is shown there too.
+    card.("card2", "r1", %{"0" => ["Monday", "Tuesday"], "1" => %{"answers" => ["Sunday"]}})
+    said("async-answer:q-card2", "r2", "When?\nMonday, Tuesday")
+    assert total("monday") == 2
+    assert total("sunday") == 1
+
+    # A question nobody answered has none.
+    item("card3", "r1", %{
+      "type" => "user_input_request",
+      "questions" => [%{"question" => "Why?"}],
+      "messageId" => :null,
+      "questionAnswer" => :null
+    })
+
+    assert total("why") == 0
+
+    # A field stored as null is one that is not there.
+    item("plan1", :null, %{
+      "type" => "proposed_plan",
+      "messageId" => :null,
+      "markdown" => "Rehearse"
+    })
+
+    assert %{"entryId" => "plan1", "runId" => nil} = find("rehearse")["match"]
+  end
+
+  test "what the thread does not show does not count, in runs read from disk as well" do
+    previous = Application.get_env(:hal_c2, :stream_hot_items)
+    Application.put_env(:hal_c2, :stream_hot_items, 1)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+        else: Application.delete_env(:hal_c2, :stream_hot_items)
+    end)
+
+    for n <- 1..450 do
+      run("r#{n}", if(rem(n, 3) == 0, do: "rolled_back", else: "completed"), n)
+      said("m#{n}", "r#{n}", "needle #{n}")
+    end
+
+    # Not read back until it is started again.
+    stop_supervised!(Streams)
+    start_supervised!(Streams)
+    assert Streams.state("t1").floor
+
+    assert total("needle") == 300
+    assert at(find("needle", %{"index" => 299})) == {299, "m449", 0}
+  end
+
+  test "a find that cannot be made says why" do
+    for input <- [
+          %{"query" => "  "},
+          %{"query" => nil},
+          %{"query" => String.duplicate("q", 201)},
+          %{"query" => "q", "index" => -1},
+          %{"query" => "q", "offset" => "1"},
+          %{"query" => "q", "start" => %{"entryId" => "m1"}}
+        ] do
+      assert {:error, "Invalid find: " <> _} = ThreadFind.find(Map.put(input, "threadId", "t1"))
+    end
+
+    # Accent marks alone are in no text.
+    said("m1", nil, "a b")
+    assert total("\u0301 \u0301") == 0
+
+    assert {:error, "This thread is not on this MC."} =
+             ThreadFind.find(%{"threadId" => "none", "query" => "q"})
+
+    commit([{"thread", "t1", %{"s" => %{"deletedAt" => "2026-11-01T10:00:00.000Z"}}}])
+
+    assert {:error, "This thread was deleted."} =
+             ThreadFind.find(%{"threadId" => "t1", "query" => "a"})
+  end
+
+  defp find(query, place \\ %{}) do
+    {:ok, found} = ThreadFind.find(Map.merge(%{"threadId" => "t1", "query" => query}, place))
+    found
+  end
+
+  defp total(query), do: find(query)["totalMatches"]
+
+  defp at(%{"activeIndex" => n, "match" => %{"entryId" => id, "occurrence" => occurrence}}),
+    do: {n, id, occurrence}
+
+  defp run(id, status, ordinal \\ 1),
+    do: commit([{"run", id, %{"s" => %{"id" => id, "ordinal" => ordinal, "status" => status}}}])
+
+  defp said(id, run, text) do
+    commit([
+      {"message", id, %{"s" => %{"id" => id, "role" => "user", "text" => text, "runId" => run}}}
+    ])
+
+    item("item-#{id}", run, %{
+      "type" => "user_message",
+      "messageId" => id,
+      "inputIntent" => "turn_start"
+    })
+  end
+
+  defp item(id, run, fields),
+    do: commit([{"turn-item", id, %{"s" => Map.merge(%{"id" => id, "runId" => run}, fields)}}])
+
+  defp commit(changes), do: {:ok, _} = Streams.commit("t1", :thread, changes)
+end

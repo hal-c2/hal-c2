@@ -569,7 +569,7 @@ defmodule HalC2.Streams.Server do
     # event applies to what its entity is, and `before` says what each was.
     before = StreamState.promote(state.stream, for(e <- events, do: {e.kind, e.entity}))
     stream = Enum.reduce(events, before, &StreamState.apply_event(&2, &1))
-    HalC2.Search.index(state.id, events, stream)
+    HalC2.Search.index(state.id, events, before, stream)
     broadcast(%{state | stream: before}, stream, events)
     state = schedule_shell(compact(%{state | stream: stream}))
     {:reply, {:ok, last}, state, timeout(state)}

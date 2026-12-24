@@ -63,6 +63,7 @@ defmodule HalC2.StorePropTest do
   # unfolded: {stream id, message id} => the folded text the store holds for a message
   # when it is not its text's (nil for none): an older MC's writes, until a restart
   # fills them from the text.
+  # hidden: the {stream id, message id} of the messages search passes over.
   # clock numbers message creation times, which search orders by.
   def initial_state,
     do: %{
@@ -74,6 +75,7 @@ defmodule HalC2.StorePropTest do
       messages: %{},
       imported: %{},
       unfolded: %{},
+      hidden: MapSet.new(),
       clock: 0,
       store_id: nil,
       busy: nil
@@ -146,6 +148,9 @@ defmodule HalC2.StorePropTest do
             {1,
              {:call, __MODULE__, :older_mc_indexes,
               [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
+            {1,
+             {:call, __MODULE__, :older_mc_replaces,
+              [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
             {1, {:call, __MODULE__, :forget_untyped_messages, []}},
             {3,
              {:call, __MODULE__, :storing_thread,
@@ -202,7 +207,7 @@ defmodule HalC2.StorePropTest do
   end
 
   @message_ids ["m1", "m2", "m3"]
-  @read_mark "messages_typed_2"
+  @read_mark "messages_typed_3"
   @stored_at 1_750_000_000_000
 
   # Texts are built from words that exercise LIKE's wildcards and escape, and mixed case.
@@ -213,6 +218,7 @@ defmodule HalC2.StorePropTest do
       list(
         oneof([
           {oneof(["m1", "m2", "m3"]), oneof(["user", "assistant"]), text(), boolean()},
+          {oneof(["m1", "m2", "m3"]), :hidden, boolean()},
           {oneof(["m1", "m2", "m3"]), :deleted}
         ])
       )
@@ -309,22 +315,27 @@ defmodule HalC2.StorePropTest do
 
   def next_state(state, _result, {:call, _, :index_messages, [id, messages, clock]}) do
     if known?(state, id) do
-      {indexed, unfolded} =
+      {indexed, unfolded, hidden} =
         messages
         |> Enum.with_index(clock)
-        |> Enum.reduce({Map.get(state.messages, id, %{}), state.unfolded}, fn
-          {{mid, :deleted}, _n}, {acc, unfolded} ->
-            {Map.delete(acc, mid), unfolded}
+        |> Enum.reduce({Map.get(state.messages, id, %{}), state.unfolded, state.hidden}, fn
+          {{mid, :deleted}, _n}, {acc, unfolded, hidden} ->
+            {Map.delete(acc, mid), unfolded, hidden}
 
-          {{mid, role, text, typed?}, n}, {acc, unfolded} ->
+          {{mid, :hidden, hidden?}, _n}, {acc, unfolded, hidden} ->
+            change = if hidden?, do: &MapSet.put/2, else: &MapSet.delete/2
+            {acc, unfolded, if(acc[mid], do: change.(hidden, {id, mid}), else: hidden)}
+
+          {{mid, role, text, typed?}, n}, {acc, unfolded, hidden} ->
             {Map.put(acc, mid, {role, text, created_at(n, id, mid), typed?}),
-             Map.delete(unfolded, {id, mid})}
+             Map.delete(unfolded, {id, mid}), MapSet.delete(hidden, {id, mid})}
         end)
 
       %{
         state
         | messages: Map.put(state.messages, id, indexed),
           unfolded: unfolded,
+          hidden: hidden,
           clock: clock + length(messages)
       }
     else
@@ -332,7 +343,14 @@ defmodule HalC2.StorePropTest do
     end
   end
 
-  # An older MC's upsert does not name `typed`, so what a row said of it stays.
+  # An older MC's row says nothing of whether it is hidden, so this version's mark that
+  # every thread was read goes with it.
+  def next_state(state, _result, {:call, _, :older_mc_replaces, [id, mid, text, clock]}) do
+    indexed = {:call, __MODULE__, :index_messages, [id, [{mid, "user", text, true}], clock]}
+    unmarked(next_state(state, :ok, indexed), id)
+  end
+
+  # One older still upserts, and does not name `typed`: what a row said of it stays.
   def next_state(state, _result, {:call, _, :older_mc_indexes, [id, mid, text, clock]}) do
     state = %{state | clock: clock + 1}
 
@@ -355,11 +373,17 @@ defmodule HalC2.StorePropTest do
           _ -> Map.put(state.unfolded, {id, mid}, nil)
         end
 
-      %{
-        state
-        | messages: Map.put(state.messages, id, Map.put(messages, mid, row)),
-          unfolded: unfolded
-      }
+      hidden = if messages[mid], do: state.hidden, else: MapSet.delete(state.hidden, {id, mid})
+
+      unmarked(
+        %{
+          state
+          | messages: Map.put(state.messages, id, Map.put(messages, mid, row)),
+            unfolded: unfolded,
+            hidden: hidden
+        },
+        id
+      )
     else
       state
     end
@@ -402,11 +426,13 @@ defmodule HalC2.StorePropTest do
     rows = Map.merge(kept, stored)
 
     unfolded = Map.drop(state.unfolded, for(mid <- Map.keys(stored), do: {id, mid}))
+    hidden = MapSet.reject(state.hidden, fn {of, mid} -> of == id and stored[mid] != nil end)
 
     %{
       state
       | messages: Map.put(state.messages, id, rows),
         unfolded: unfolded,
+        hidden: hidden,
         imported: Map.put(state.imported, id, stored),
         meta:
           if(read?,
@@ -539,14 +565,15 @@ defmodule HalC2.StorePropTest do
         for({id, seq} <- Enum.sort(last), {_, _, at} <- [state.shell[id]], at < seq, do: id)
   end
 
-  # Search finds exactly the indexed texts that contain the needle, newest first, whatever
-  # their case, accents or apostrophes.
+  # Search finds exactly the indexed texts not hidden that contain the needle, newest
+  # first, whatever their case, accents or apostrophes.
   def postcondition(state, {:call, _, :search_messages, [needle, limit]}, result) do
     needle = HalC2.TextFold.fold(needle)
 
     expected =
       for {id, messages} <- state.messages,
           {mid, {role, text, created_at, _typed?}} <- messages,
+          not MapSet.member?(state.hidden, {id, mid}),
           folded = Map.get(state.unfolded, {id, mid}, HalC2.TextFold.fold(text)),
           folded != nil and String.contains?(folded, needle),
           do: {id, mid, role, text, created_at}
@@ -630,6 +657,12 @@ defmodule HalC2.StorePropTest do
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
   defp known?(state, id), do: Map.has_key?(state.streams, id)
+
+  defp unmarked(state, id) do
+    if known?(state, id),
+      do: %{state | meta: Map.delete(state.meta, @read_mark)},
+      else: state
+  end
 
   defp model_read?(state) do
     state.meta[@read_mark] == "1" and
@@ -870,6 +903,7 @@ defmodule HalC2.StorePropTest do
       |> Enum.with_index(clock)
       |> Enum.map(fn
         {{mid, :deleted}, _n} -> {mid, :deleted}
+        {{mid, :hidden, hidden?}, _n} -> {mid, :hidden, hidden?}
         {{mid, role, text, typed?}, n} -> {mid, role, text, created_at(n, id, mid), typed?}
       end)
 
@@ -887,20 +921,34 @@ defmodule HalC2.StorePropTest do
   def untyped_messages?, do: Store.untyped_messages?(Store.home_path())
   def forget_untyped_messages, do: Store.forget_untyped_messages()
 
-  # Another connection, as an older MC would be, writing what it writes.
   def older_mc_indexes(id, mid, text, clock) do
-    {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
-    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
-
-    {:ok, stmt} =
-      Exqlite.Sqlite3.prepare(db, """
+    older_mc_writes(
+      """
       INSERT INTO messages (stream, id, role, text, created_at)
       SELECT key, ?1, 'user', ?2, ?3 FROM streams WHERE id = ?4
       ON CONFLICT(stream, id) DO UPDATE SET
         role = excluded.role, text = excluded.text, created_at = excluded.created_at
-      """)
+      """,
+      [mid, text, created_at(clock, id, mid), id]
+    )
+  end
 
-    :ok = Exqlite.Sqlite3.bind(stmt, [mid, text, created_at(clock, id, mid), id])
+  def older_mc_replaces(id, mid, text, clock) do
+    older_mc_writes(
+      """
+      INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)
+      SELECT key, ?1, 'user', ?2, ?3, 1, ?5 FROM streams WHERE id = ?4
+      """,
+      [mid, text, created_at(clock, id, mid), id, HalC2.TextFold.fold(text)]
+    )
+  end
+
+  # Another connection, as an older MC would be, writing what it writes.
+  defp older_mc_writes(sql, args) do
+    {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
+    {:ok, stmt} = Exqlite.Sqlite3.prepare(db, sql)
+    :ok = Exqlite.Sqlite3.bind(stmt, args)
     :done = Exqlite.Sqlite3.step(db, stmt)
     :ok = Exqlite.Sqlite3.release(db, stmt)
     :ok = Exqlite.Sqlite3.close(db)

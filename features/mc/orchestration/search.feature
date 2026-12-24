@@ -8,7 +8,8 @@
 #   https://github.com/pingdotgg/t3code/pull/22553
 #   packages/contracts/src/rpc.ts (orchestration.searchThreads)
 #   packages/contracts/src/orchestration.ts (OrchestrationSearchThreadsInput, OrchestrationThreadSearchMatch)
-#   apps/server-ex/lib/hal_c2/search.ex
+#   packages/contracts/src/orchestrationV2.ts (OrchestrationV2SearchThreadInput)
+#   apps/server-ex/lib/hal_c2/search.ex, thread_find.ex
 #   apps/server/src/orchestration-v2/ (thread search query)
 #   docs/user/ (searching threads)
 Feature: Searching threads by what was said
@@ -146,7 +147,7 @@ Feature: Searching threads by what was said
 
   # Find in thread: one thread, every occurrence, for a client to move through.
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @mc
+  @mc
   Scenario: Finding in a thread counts every occurrence the user can see
     Given thread "t1" was forked from "t0", whose messages mention "deploy" twice
     And "t1" mentions "deploy" three times since the fork
@@ -157,14 +158,14 @@ Feature: Searching threads by what was said
     And the answer names the selected match without any message text
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @mc
+  @mc
   Scenario: An answer a question card folded in is found in its card
     Given the user answered a question in "t1" with "deploy on Friday"
     When a client finds "Friday" in "t1"
     Then the match is the question card
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @mc
+  @mc
   Scenario: A finished turn changes the count of a find in that thread
     Given a client found "deploy" 3 times in "t1"
     When a turn in "t1" adds a message mentioning "deploy"
@@ -172,7 +173,7 @@ Feature: Searching threads by what was said
     Then the MC answers with 4 matches
 
   # Upstream #29759: find in thread treated a straight and a curly apostrophe as different letters
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Finding in a thread treats straight and curly apostrophes alike
     Given a message in "t1" says "<written>"
     When a client finds "<typed>" in "t1"
@@ -185,7 +186,7 @@ Feature: Searching threads by what was said
 
   # Upstream #22553: a quote is stored as an encoded link, so phrases inside a quote or its
   # comment never matched, and words from the quote's hidden context did.
-  @backlog @mc
+  @mc
   Scenario: Thread search finds a phrase inside a quote and its comment
     Given a message in "Build search" quotes "what are you talking about" with the comment "is this right"
     When the user searches threads for "what are you talking about"
@@ -194,7 +195,7 @@ Feature: Searching threads by what was said
     But a word from the text around the quote, which the message never showed, does not find it
 
   # Upstream #36832: message search finds smart apostrophes when scanning.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Scanning messages matches straight and curly apostrophes alike
     Given a message reads "部署 John’s service"
     When the user searches messages for "部署 John's" without a full-text index
@@ -202,7 +203,7 @@ Feature: Searching threads by what was said
 
   # Upstream #29874: global message search (Cmd+K) and hal_c2_thread_search still returned hits
   # from rolled-back turns and cancelled queued messages that the thread no longer shows.
-  @backlog @mc
+  @mc
   Scenario Outline: Message search skips rolled-back turns and cancelled queued messages
     Given a thread contains <hidden_message> containing "needle"
     When the user searches messages or an agent calls hal_c2_thread_search for "needle"

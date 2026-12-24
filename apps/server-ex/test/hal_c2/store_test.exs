@@ -441,6 +441,89 @@ defmodule HalC2.StoreTest do
     refute Store.untyped_messages?(path)
   end
 
+  test "a hidden message is not found until it is shown or indexed again", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    message = {"m1", "user", "one", "2026-01-01T09:00:00Z", true}
+    found = fn -> length(Store.search_messages(path, "%one%", 10)) end
+
+    index = fn entries ->
+      Store.index_messages("t1", entries)
+      _ = :sys.get_state(Store)
+    end
+
+    # What is not indexed has nothing to hide.
+    index.([{"m1", :hidden, true}, message])
+    assert found.() == 1
+    index.([{"m1", :hidden, true}])
+    assert found.() == 0
+    # It is still a turn the user took.
+    assert Store.typed_messages_since(path, "2026-01-01") == [{"t1", "2026-01-01", 1}]
+    index.([{"m1", :hidden, false}])
+    assert found.() == 1
+    index.([{"m1", :hidden, true}, message])
+    assert found.() == 1
+  end
+
+  # Whatever an older MC writes, by replacing a row or by updating it, says nothing of what
+  # is hidden, and what it hides it does not tell the index.
+  test "a row an older MC writes has every thread read again", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    message = {"m1", "user", "one", "2026-01-01T09:00:00Z", true}
+    Store.index_messages("t1", [message])
+    mark = HalC2.Search.mark()
+    :ok = Store.put_meta(mark, "1")
+
+    Store.index_messages("t1", [message, {"m1", :hidden, true}, {"m2", :deleted}])
+    _ = :sys.get_state(Store)
+    assert Store.meta(path, mark) == "1"
+
+    for {sql, folded} <- [
+          {"INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)" <>
+             " SELECT key, 'm1', 'user', 'one', '2026-01-01T09:00:00Z', 1, 'one' FROM streams",
+           1},
+          {"INSERT INTO messages (stream, id, role, text, created_at)" <>
+             " SELECT key, 'm1', 'user', 'one', '2026-01-01T09:00:00Z' FROM streams WHERE true" <>
+             " ON CONFLICT(stream, id) DO UPDATE SET" <>
+             " role = excluded.role, text = excluded.text, created_at = excluded.created_at", 1}
+        ] do
+      :ok = Store.put_meta(mark, "1")
+      {:ok, db} = Sqlite3.open(path)
+      :ok = Sqlite3.execute(db, sql)
+      :ok = Sqlite3.close(db)
+      assert Store.meta(path, mark) == nil
+      assert length(Store.search_messages(path, "%one%", 10)) == folded
+    end
+  end
+
+  test "a store open through an update in place gains the hidden column", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    mark = HalC2.Search.mark()
+
+    # As the running version before it left the store it has open.
+    :sys.replace_state(Store, fn %{db: db} = state ->
+      :ok =
+        Sqlite3.execute(db, """
+        DROP TRIGGER #{mark}_inserted;
+        DROP TRIGGER #{mark}_updated;
+        ALTER TABLE messages DROP COLUMN hidden;
+        """)
+
+      state
+    end)
+
+    :ok = :sys.suspend(Store)
+    :ok = :sys.change_code(Store, Store, "0", [])
+    :ok = :sys.resume(Store)
+
+    Store.index_messages("t1", [
+      {"m1", "user", "one", "2026-01-01T09:00:00Z", true},
+      {"m1", :hidden, true}
+    ])
+
+    _ = :sys.get_state(Store)
+    assert Store.search_messages(path, "%one%", 10) == []
+  end
+
   test "a store that had no folded text gains it from the text", %{path: path} do
     {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
     :ok = stop_supervised(Store)
@@ -637,7 +720,7 @@ defmodule HalC2.StoreTest do
 
     test "a write that fails leaves a count of what the thread holds, and the mark", %{path: path} do
       indexed_thread(~w(m1 m2))
-      Store.put_meta("messages_typed_2", "1")
+      Store.put_meta("messages_typed_3", "1")
 
       assert_raise RuntimeError, fn ->
         HalC2.Search.storing_thread("t1", fn ->
@@ -657,7 +740,7 @@ defmodule HalC2.StoreTest do
       :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
       :ok = Sqlite3.execute(db, "UPDATE messages SET typed = NULL")
       :ok = Sqlite3.close(db)
-      Store.put_meta("messages_typed_2", "1")
+      Store.put_meta("messages_typed_3", "1")
       refute HalC2.Search.read?()
 
       assert_raise RuntimeError, fn ->

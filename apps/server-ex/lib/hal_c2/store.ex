@@ -489,17 +489,18 @@ defmodule HalC2.Store do
 
   @doc """
   Records finished messages of a stream, as `{id, role, text, created_at, typed?}`, and
-  forgets those given as `{id, :deleted}`. Asynchronous, and ignored for a stream that has
-  no events. A call to the store from the same process afterwards (`:sys.get_state/1`,
-  say) returns once they are indexed.
+  forgets those given as `{id, :deleted}`. A recorded message is found by search until
+  `{id, :hidden, true}` says the transcript no longer shows it. Asynchronous, and ignored
+  for a stream that has no events. A call to the store from the same process afterwards
+  (`:sys.get_state/1`, say) returns once they are indexed.
   """
   def index_messages(store \\ __MODULE__, stream_id, messages),
     do: GenServer.cast(store, {:index_messages, stream_id, messages})
 
   @doc """
-  Indexed messages whose folded text (`HalC2.TextFold`) contains every `LIKE` pattern in
-  `patterns` (one per folded query word, escaped with `!`), newest first, as
-  `{stream_id, message_id, role, text, created_at}`. `patterns` is never empty.
+  Indexed messages, but for hidden ones, whose folded text (`HalC2.TextFold`) contains
+  every `LIKE` pattern in `patterns` (one per folded query word, escaped with `!`), newest
+  first, as `{stream_id, message_id, role, text, created_at}`. `patterns` is never empty.
   """
   def search_messages(path, patterns, limit) do
     patterns = List.wrap(patterns)
@@ -514,7 +515,7 @@ defmodule HalC2.Store do
     sql = """
     SELECT s.id, m.id, m.role, m.text, m.created_at FROM messages m
     JOIN streams s ON s.key = m.stream
-    WHERE #{where} ORDER BY m.created_at DESC LIMIT ?#{n}
+    WHERE #{where} AND m.hidden IS NOT 1 ORDER BY m.created_at DESC LIMIT ?#{n}
     """
 
     with_query(path, sql, patterns ++ [limit], fn db, stmt ->
@@ -1104,6 +1105,7 @@ defmodule HalC2.Store do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
     add_typed(db)
     add_folded(db)
+    add_hidden(db)
 
     :ok =
       Sqlite3.execute(
@@ -1228,6 +1230,36 @@ defmodule HalC2.Store do
         db,
         "CREATE INDEX IF NOT EXISTS messages_untyped ON messages(stream) WHERE typed IS NULL"
       )
+  end
+
+  # Whether the transcript hides the message, a column an older MC ignores as it does
+  # `typed`. What one writes does not say, and it hides messages without telling the index,
+  # so its first row drops the mark that every thread was read: the next start of this
+  # version reads them again (`HalC2.Search.backfill/0`). It always writes one, as its own
+  # mark is gone and it starts with reading every thread itself. It replaces a row, or
+  # updates one it finds, which this version never does to `created_at`.
+  defp add_hidden(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'hidden'")
+
+    missing? = Sqlite3.step(db, stmt) == :done
+    :ok = Sqlite3.release(db, stmt)
+
+    if missing?,
+      do:
+        :ok =
+          Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN hidden INTEGER")
+
+    mark = HalC2.Search.mark()
+
+    :ok =
+      Sqlite3.execute(db, """
+      CREATE TRIGGER IF NOT EXISTS #{mark}_inserted AFTER INSERT ON messages
+      WHEN NEW.hidden IS NULL
+      BEGIN DELETE FROM meta WHERE key = '#{mark}'; END;
+      CREATE TRIGGER IF NOT EXISTS #{mark}_updated AFTER UPDATE OF created_at ON messages
+      BEGIN DELETE FROM meta WHERE key = '#{mark}'; END;
+      """)
   end
 
   # The text search compares (`HalC2.TextFold`), added beside `text`. Rows an older MC wrote
@@ -1662,13 +1694,18 @@ defmodule HalC2.Store do
   defp index_message(db, key, {id, :deleted}),
     do: exec(db, "DELETE FROM messages WHERE stream = ?1 AND id = ?2", [key, id])
 
+  defp index_message(db, key, {id, :hidden, hidden?}) do
+    hidden = if hidden?, do: 1, else: 0
+    exec(db, "UPDATE messages SET hidden = ?3 WHERE stream = ?1 AND id = ?2", [key, id, hidden])
+  end
+
   # A REPLACE, not an upsert: it writes every column anyway, and as it updates nothing the
   # `messages_refold` trigger skips it, which would clear the fold of a text changed only in
   # case or accents. An older MC's upsert still updates, so the trigger still sees its writes.
   defp index_message(db, key, {id, role, text, created_at, typed?}) do
     exec(
       db,
-      "INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded, hidden) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
       [key, id, role, text, created_at, if(typed?, do: 1, else: 0), HalC2.TextFold.fold(text)]
     )
   end
@@ -1713,6 +1750,7 @@ defmodule HalC2.Store do
   def code_change(_old, state, _extra) do
     Process.flag(:trap_exit, true)
     if Process.get(:busy_clock) == nil, do: Process.put(:busy_clock, busy_clock())
+    add_hidden(state.db)
     {:ok, state}
   end
 
