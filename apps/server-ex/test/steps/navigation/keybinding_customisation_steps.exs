@@ -331,20 +331,20 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
   step "both add a different keybinding rule at the same moment", context do
     server = Mc.ensure(HalC2.Settings)
 
-    rules = %{
-      "first" => rule("mod+shift+t", "terminal.new"),
-      "second" => rule("mod+shift+y", "chat.new")
-    }
+    edits = [
+      {"first", 71, rule("mod+shift+t", "terminal.new")},
+      {"second", 72, rule("mod+shift+y", "chat.new")}
+    ]
 
     :ok = :sys.suspend(server)
     :erlang.trace(server, true, [:receive])
 
     context =
-      for {name, rule} <- rules, reduce: context do
+      for {name, id, rule} <- edits, reduce: context do
         context ->
           client = World.client(context, name)
           environment = context.mc.environment
-          client = Mc.rpc(client, environment, name, "server.upsertKeybinding", rule)
+          client = Mc.rpc(client, environment, id, "server.upsertKeybinding", rule)
           assert_receive {:trace, ^server, :receive, {:"$gen_call", _, _}}, 30_000
           World.put_client(context, name, client)
       end
@@ -352,12 +352,12 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
     :erlang.trace(server, false, [:receive])
     :ok = :sys.resume(server)
 
-    for {name, _rule} <- rules do
-      {frame, _client} = Mc.await(World.client(context, name), Mc.reply?(name))
+    for {name, id, _rule} <- edits do
+      {frame, _client} = Mc.await(World.client(context, name), Mc.reply?(id))
       assert frame["t"] == "rpc.result"
     end
 
-    Map.put(context, :both, Map.values(rules))
+    Map.put(context, :both, for({_name, _id, rule} <- edits, do: rule))
   end
 
   step "keybindings.json holds both rules", context do

@@ -1177,7 +1177,7 @@ defmodule HalC2.Settings do
   # editor that rewrites it in place to the same size within the second.
   defp stamp(path) do
     case File.read(path) do
-      {:ok, text} -> :erlang.md5(text)
+      {:ok, _text} = file -> text_stamp(file)
       _ -> nil
     end
   end
