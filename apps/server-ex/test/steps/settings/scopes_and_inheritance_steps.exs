@@ -822,7 +822,7 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
 
   # A provider's secret is stored before the document that redacts it is written; a
   # folder where the document is staged makes that write fail.
-  step "the MC's settings cannot be written", context do
+  step "the MC holds a provider secret but can no longer write its settings", context do
     context = World.update_settings(context, secret_instance("sk-earlier"))
     assert HalC2.Settings.instance_env("claude_work") == %{"TOKEN" => "sk-earlier"}
     File.mkdir_p!(settings_path() <> ".hal-c2.tmp")

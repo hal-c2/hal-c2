@@ -300,6 +300,113 @@ defmodule HalC2.DevicesTest do
            })
   end
 
+  describe "a device tool update" do
+    setup %{tmp_dir: dir} do
+      path = System.get_env("PATH", "")
+      System.put_env("PATH", Path.join(dir, "bin") <> ":" <> path)
+      on_exit(fn -> System.put_env("PATH", path) end)
+    end
+
+    test "that fails repeats nothing npm printed, to the client or in the log", %{tmp_dir: dir} do
+      File.rm_rf!(Path.join([dir, "tools", "expo-device-hub"]))
+
+      script(Path.join([dir, "bin", "npm"]), """
+      echo "npm error code E401" >&2
+      echo "npm error https://me:hunter2@registry.example/ said token-abc" >&2
+      exit 3
+      """)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, error} = HalC2.Devices.list(%{"updateTool" => "hub"})
+          assert %{"exitCode" => 3, "message" => message} = error
+          assert message =~ "running npm install (exit code 3, E401)"
+          refute inspect(error) =~ ~r/hunter2|registry|token-abc/
+
+          # The hub's own start installs the same way.
+          support(true)
+          assert {:ok, state} = HalC2.Devices.list(%{})
+          assert state["hostStatus"] == "failed"
+          assert inspect(state) =~ "exit code 3, E401"
+          refute inspect(state) =~ ~r/hunter2|registry|token-abc/
+        end)
+
+      assert log =~ "exit code 3, E401"
+      refute log =~ ~r/hunter2|registry|token-abc/
+      assert File.ls!(Path.join([dir, "tools", "expo-device-hub"])) == []
+    end
+
+    test "that installs no entry point says so and publishes nothing", %{tmp_dir: dir} do
+      File.rm_rf!(Path.join([dir, "tools", "expo-device-hub"]))
+      script(Path.join([dir, "bin", "npm"]), "exit 0")
+
+      assert {:error, %{"message" => message} = error} =
+               HalC2.Devices.list(%{"updateTool" => "hub"})
+
+      assert message =~ "verifying the installed entry point"
+      refute Map.has_key?(error, "exitCode")
+      assert File.ls!(Path.join([dir, "tools", "expo-device-hub"])) == []
+    end
+
+    test "replaces an install that never finished", %{tmp_dir: dir} do
+      root = Path.join([dir, "tools", "expo-device-hub", "0.10.1"])
+      File.rm!(Path.join(root, ".install-complete"))
+      File.write!(Path.join(root, "half"), "")
+
+      script(Path.join([dir, "bin", "npm"]), """
+      mkdir -p "$3/node_modules/expo-device-hub/dist/server"
+      touch "$3/node_modules/expo-device-hub/dist/server/cli.mjs"
+      """)
+
+      assert {:ok, state} = HalC2.Devices.list(%{"updateTool" => "hub"})
+      assert hd(state["hosts"])["hubInstalled"]
+      refute File.exists?(Path.join(root, "half"))
+    end
+
+    test "stands when the old versions cannot be removed, which is logged", %{tmp_dir: dir} do
+      for version <- ~w(0.8.0 0.9.0),
+          do:
+            install(
+              dir,
+              "expo-device-hub",
+              version,
+              ~w(dist server cli.mjs),
+              "fake_device_hub.mjs"
+            )
+
+      script(Path.join([dir, "bin", "ps"]), "exit 1")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, state} = HalC2.Devices.list(%{"updateTool" => "hub"})
+
+          assert get_in(hd(state["hosts"]), ["tools", "hub", "installedVersions"]) ==
+                   ~w(0.8.0 0.9.0 0.10.1)
+        end)
+
+      assert log =~ "old expo-device-hub versions were not removed"
+    end
+  end
+
+  test "a tool folder that cannot be read keeps what was known of that tool only", %{
+    tmp_dir: dir
+  } do
+    assert {:ok, _} = HalC2.Devices.list(%{"inspectOnly" => true})
+    root = Path.join([dir, "tools", "expo-device-hub"])
+    File.rm_rf!(Path.join([dir, "tools", "agent-device"]))
+    File.chmod!(root, 0o000)
+    on_exit(fn -> File.chmod(root, 0o755) end)
+
+    assert {:ok, %{"hosts" => [host | _]}} = HalC2.Devices.list(%{"inspectOnly" => true})
+    assert host["toolInspectionError"] =~ "expo-device-hub: permission denied"
+    refute host["toolInspectionError"] =~ "agent-device"
+    assert %{"hubInstalled" => true, "agentDeviceInstalled" => false} = host
+
+    File.chmod!(root, 0o755)
+    assert {:ok, %{"hosts" => [host | _]}} = HalC2.Devices.list(%{"inspectOnly" => true})
+    refute Map.has_key?(host, "toolInspectionError")
+  end
+
   test "SSH hosts are unavailable, with the reason" do
     {settings, version} = HalC2.Settings.get()
 
