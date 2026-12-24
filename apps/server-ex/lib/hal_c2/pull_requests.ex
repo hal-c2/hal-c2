@@ -1499,16 +1499,17 @@ defmodule HalC2.PullRequests do
   Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud, Azure
   DevOps and GitLab hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
   when known, and `"knownActivities"` for GitHub activities that quote what was said,
-  `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per host through any checkout
-  there; on Forgejo through the ref's own checkout when it is on that server, else any
+  `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per checkout, up to
+  four at once: the one of the ref's project when that is on its host, else any there, so
+  refs naming no project share one batch per host; on Forgejo through the ref's own checkout when it is on that server, else any
   checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
   no checkout (`HalC2.PullRequests.Bitbucket`); on Azure DevOps through a checkout of
   the ref's repository (`HalC2.PullRequests.Azure`); on GitLab with `glab` through a
   checkout on its host (`HalC2.PullRequests.GitLab.summary/2`). A ref the host left unanswered is
   absent; one no checkout here can answer for, or whose read failed (the host
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
-  saying nothing from not being heard. Bitbucket answers every ref: a pull request it
-  does not have is `{:error, :unreadable}` there, like a failed read.
+  saying nothing from not being heard. Bitbucket, Azure DevOps and GitLab answer every
+  ref: a pull request they do not have is `{:error, :not_found}` there.
 
   Option `checks: false`, for a caller that only acts on a pull request's state, leaves
   out the reads only the checks need where they are ones of their own: Azure's policies.
@@ -1551,7 +1552,10 @@ defmodule HalC2.PullRequests do
 
   defp bitbucket_summaries(refs) do
     found =
-      HalC2.PullRequests.Bitbucket.summaries(Enum.map(refs, &{&1["repository"], &1["number"]}))
+      refs
+      |> Enum.map(&{String.downcase(&1["repository"]), &1["number"]})
+      |> Enum.uniq()
+      |> HalC2.PullRequests.Bitbucket.summaries()
 
     Map.new(refs, fn ref ->
       {ref, found[{String.downcase(ref["repository"]), ref["number"]}]}
@@ -1666,52 +1670,64 @@ defmodule HalC2.PullRequests do
 
   defp github_summaries(refs, checkouts) do
     refs
-    |> Enum.group_by(&String.downcase(&1["host"] || ""))
-    |> Enum.flat_map(fn {host, refs} ->
-      case checkouts[host] do
-        [project | _] ->
-          # A ref's `"knownActivities"` (`HalC2.PullRequests.Sync`) asks for quotes.
-          known =
-            for %{"knownActivities" => seen} = ref <- refs,
-                is_list(seen),
-                into: %{},
-                do: {{ref["repository"], ref["number"]}, seen}
-
-          token = Reads.token()
-          at = now()
-
-          found =
-            GitHub.summaries(
-              ctx(project, nil),
-              Enum.map(refs, &{&1["repository"], &1["number"]}),
-              known
-            )
-
-          keyed = keyed(project)
-
-          for {{repository, number}, summary} <- found do
-            case summary do
-              %{} ->
-                observed(%{keyed | repository: repository}, number, summary, at, token)
-
-              # Access that was taken away.
-              {:error, {:forbidden, _}} ->
-                Reads.forget(project.host, repository, number)
-
-              _ ->
-                :ok
-            end
-          end
-
-          for ref <- refs,
-              summary = found[{String.downcase(ref["repository"]), ref["number"]}],
-              do: {ref, summary}
-
-        nil ->
-          for ref <- refs, do: {ref, {:error, :no_checkout}}
-      end
+    |> Enum.group_by(fn ref ->
+      on_host = checkouts[String.downcase(ref["host"] || "")] || []
+      Enum.find(on_host, &(&1.id == ref["projectId"])) || List.first(on_host)
     end)
-    |> Map.new()
+    |> Task.async_stream(fn {project, refs} -> github_batch(project, refs) end,
+      max_concurrency: 4,
+      timeout: :infinity
+    )
+    |> Enum.reduce(%{}, fn {:ok, read}, all -> Map.merge(all, read) end)
+  end
+
+  defp github_batch(nil, refs), do: Map.new(refs, &{&1, {:error, :no_checkout}})
+
+  # A crash is this checkout's failed read (`azure_summary/3`).
+  defp github_batch(project, refs) do
+    # A ref's `"knownActivities"` (`HalC2.PullRequests.Sync`) asks for quotes.
+    known =
+      for %{"knownActivities" => seen} = ref <- refs, is_list(seen), reduce: %{} do
+        known -> Map.update(known, {ref["repository"], ref["number"]}, seen, &(&1 ++ seen))
+      end
+
+    token = Reads.token()
+    at = now()
+
+    found =
+      GitHub.summaries(
+        ctx(project, nil),
+        Enum.map(refs, &{&1["repository"], &1["number"]}),
+        known
+      )
+
+    keyed = keyed(project)
+
+    for {{repository, number}, summary} <- found do
+      case summary do
+        %{} ->
+          observed(%{keyed | repository: repository}, number, summary, at, token)
+
+        # Access that was taken away.
+        {:error, {:forbidden, _}} ->
+          Reads.forget(project.host, repository, number)
+
+        _ ->
+          :ok
+      end
+    end
+
+    for ref <- refs,
+        summary = found[{String.downcase(ref["repository"]), ref["number"]}],
+        into: %{},
+        do: {ref, summary}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "reading GitHub pull requests failed: #{Exception.format_banner(kind, reason)}"
+      )
+
+      Map.new(refs, &{&1, {:error, :failed}})
   end
 
   # --- changes ----------------------------------------------------------------------

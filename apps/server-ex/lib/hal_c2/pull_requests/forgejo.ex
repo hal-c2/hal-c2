@@ -164,10 +164,11 @@ defmodule HalC2.PullRequests.Forgejo do
 
   # Only the pull request's own 404 says it does not exist, and only while its
   # repository answers (`repository` reads it, or stands for the batch's collaborators
-  # read that already showed it, so an absent pull request, swept again each time as on
-  # GitHub, costs one read a sweep); one on any later read of it is a failed read. Forgejo and Gitea answer 404, not 403, for a private repository the account
-  # may not read, so a repository that 404s too is refused: the watch cannot tell a
-  # hidden repository from a deleted one, and neither will answer again.
+  # read that already showed it, so an absent pull request costs one read each time
+  # `HalC2.PullRequests.Sync` asks); one on any later read of it is a failed read. Forgejo
+  # and Gitea answer 404, not 403, for a private repository the account may not read, so a
+  # repository that 404s too is refused: the watch cannot tell a hidden repository from a
+  # deleted one, and neither will answer again.
   defp pull_read({:error, {:not_found, _}}, repository) do
     case repository.() do
       {:ok, _} ->

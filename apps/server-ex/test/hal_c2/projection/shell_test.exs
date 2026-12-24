@@ -436,6 +436,33 @@ defmodule HalC2.Projection.ShellTest do
     small = Shell.thread_shell(state([{"thread", Map.put(@thread, "pullRequests", open)}]))
     assert small["pullRequests"] == open
     refute Map.has_key?(small, "pullRequestsOmitted")
+    refute Map.has_key?(small, "pullRequestsOmittedId")
+  end
+
+  # The sync knows by it to look the left-out links up again (hal-c2#3808).
+  test "a row that leaves out another link, all else the same, says so" do
+    row = fn oldest ->
+      links =
+        for number <- [oldest | Enum.to_list(2..21)] do
+          %{
+            "host" => "github.com",
+            "repository" => "acme/widgets",
+            "number" => number,
+            "url" => "https://github.com/acme/widgets/pull/#{number}",
+            "source" => "manual",
+            "linkedAt" => "2026-01-01T00:00:00.000Z",
+            "snapshot" => %{"state" => "closed", "closedAt" => "2026-01-02T00:00:00.000Z"}
+          }
+        end
+
+      Shell.thread_shell(state([{"thread", Map.put(@thread, "pullRequests", links)}]))
+    end
+
+    assert row.(1) == row.(1)
+    assert row.(1)["pullRequestsOmittedId"] != row.(30)["pullRequestsOmittedId"]
+
+    assert Map.delete(row.(1), "pullRequestsOmittedId") ==
+             Map.delete(row.(30), "pullRequestsOmittedId")
   end
 
   test "a malformed pull request value leaves an empty row that points at the thread" do
