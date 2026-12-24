@@ -6,13 +6,16 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   The acting client is the default socket; a second socket, `"watcher"`, watches
   the `preview` shape so every change can be checked as other clients see it.
-  Local servers are real listeners in this VM on free ports; a feature's port
-  number names one (`context.ports`).
+  Local servers are real listeners on free ports; a feature's port number names one
+  (`context.ports`). The ones no thread started listen in this VM, and what a thread's
+  agent or terminal started is a program of its own (`HalC2.Test.FakeServer`,
+  `context.server`), which says what it receives.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Test.FakeServer
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -1018,7 +1021,279 @@ defmodule HalC2.Steps.Preview.Surfaces do
     context
   end
 
+  # --- the servers a thread started ------------------------------------------------------
+
+  step "a Redis server on port {int} started by a thread's agent", %{args: [port]} = context do
+    agent_serves(context, "Cache", port)
+  end
+
+  step "port {int} receives no HTTP request and no TLS handshake", %{args: [port]} = context do
+    assert context.ports[port] == context.server.port
+    # Scanned again: an owner found once is not asked later either.
+    scan_now(context)
+    assert FakeServer.received(context.server) == []
+    context
+  end
+
+  step "a dev server is serving HTML on port {int}, started in a terminal of a thread",
+       %{args: [port]} = context do
+    terminal_serves(context, port)
+  end
+
+  step "a client watches for local servers in that thread", context do
+    watch_servers(context)
+  end
+
+  step ~r/^"http:\/\/localhost:(?<port>\d+)" is suggested for that thread$/,
+       %{args: [port]} = context do
+    server = of_thread(context, String.to_integer(port), context.thread)
+
+    assert server["terminal"] == %{
+             "threadId" => World.thread_id(context, context.thread),
+             "terminalId" => "default"
+           }
+
+    context
+  end
+
+  step ~r/^"http:\/\/localhost:(?<port>\d+)" is suggested for a dev server started in a thread's terminal$/,
+       %{args: [port]} = context do
+    port = String.to_integer(port)
+    context = context |> terminal_serves(port) |> watch_servers()
+    assert %{"terminalId" => "default"} = of_thread(context, port, context.thread)["terminal"]
+    context
+  end
+
+  step "the user closes that terminal", context do
+    {_, context} =
+      World.call!(context, "terminal.close", %{
+        "threadId" => World.thread_id(context, context.thread),
+        "terminalId" => "default"
+      })
+
+    context
+  end
+
+  step ~r/^"http:\/\/localhost:(?<port>\d+)" is no longer suggested$/,
+       %{args: [port]} = context do
+    # It was started to outlive its shell, so it is the closed terminal that drops it.
+    assert FakeServer.received(context.server) == []
+    context = watch_servers(context)
+    refute context.ports[String.to_integer(port)] in Enum.map(context.servers, & &1["port"])
+    context
+  end
+
+  step "{string} runs on Codex", %{args: [_title]} = context do
+    Map.put(context, :agent, "codex")
+  end
+
+  # Its turn goes on until `the agent's turn ends`.
+  step "the agent of {string} started a server on port {int} in the background",
+       %{args: [title, port]} = context do
+    agent_serves(context, title, port)
+  end
+
+  step "the agent of {string} left a server on port {int} running",
+       %{args: [title, port]} = context do
+    context = context |> agent_serves(title, port) |> watch_servers()
+    of_thread(context, port, title)
+    context
+  end
+
+  # Also the Given of a scenario that starts from there.
+  step ~r/^the details of "(?<title>[^"]+)" (?:still )?list the server on port (?<port>\d+)$/,
+       %{args: [title, port]} = context do
+    port = String.to_integer(port)
+    context = if context[:server], do: context, else: agent_serves(context, title, port)
+    context = context |> end_turn(title) |> watch_servers()
+    listed = of_thread(context, port, title)
+    assert listed["terminal"] == nil
+    assert is_binary(listed["processStart"])
+    Map.put(context, :listed, listed)
+  end
+
+  step "choosing it opens it in the thread's browser", context do
+    url = context.listed["url"]
+    context = Map.put(context, :real_thread, context.listed["threadId"])
+    context = open(context, %{"url" => url})
+    assert %{"navStatus" => %{"_tag" => "Loading", "url" => ^url}} = listed(context, context.tab)
+    context
+  end
+
+  step "the user stops it", context do
+    # In place of the server the details list: one of two processes, the first of which
+    # ignores being asked to stop.
+    FakeServer.stop(context.server)
+    flags = ["--stubborn", "--worker"]
+    context = agent_serves(context, context.thread, 5173, flags) |> watch_servers()
+    listed = of_thread(context, 5173, context.thread)
+    asked = System.monotonic_time(:millisecond)
+    {reply, context} = stop_listed(context, listed)
+    assert {:ok, nil} = reply
+    Map.put(context, :stopped_after, System.monotonic_time(:millisecond) - asked)
+  end
+
+  step "the server's processes are asked to stop and killed if they have not after {int} seconds",
+       %{args: [seconds]} = context do
+    # Both have ended: the one that ignored it was killed, and not before its time.
+    for index <- [0, 1],
+        do: assert(FakeServer.said(context.server, index) == [%{"event" => "term"}])
+
+    assert context.stopped_after >= seconds * 1_000
+    context
+  end
+
+  step "the server is no longer listed", context do
+    port = context.server.port
+
+    gone? =
+      &(&1["t"] == "localServers" and
+          port not in Enum.map(&1["list"]["servers"], fn server -> server["port"] end))
+
+    {_, client} = Mc.await(World.client(context), gone?, 8_000)
+    World.put_client(context, client)
+  end
+
+  step "the port the user stops is now held by the agent's own process", context do
+    context = context |> agent_serves("Fix checkout", 5173) |> watch_servers()
+    listed = of_thread(context, 5173, "Fix checkout")
+    FakeServer.stop(context.server)
+    context = end_turn(context, "Fix checkout")
+
+    context =
+      World.socket_message(context, "Fix checkout", "listen on port #{listed["port"]} yourself")
+
+    World.await_run(
+      context,
+      "Fix checkout",
+      &(&1["ordinal"] == 2 and &1["status"] == "completed")
+    )
+
+    Map.merge(context, %{listed: listed, server: nil})
+  end
+
+  step "the user stops the server on that port", context do
+    {reply, context} = stop_listed(context, context.listed)
+    Map.put(context, :reply, reply)
+  end
+
+  step "the stop is refused and nothing is stopped", context do
+    assert {:error, _, %{"_tag" => "PreviewStopLocalServerError", "reason" => "protected"}} =
+             context.reply
+
+    # The agent holds its port and takes another turn, in the process it had.
+    [agent] = for {_, %{pid: pid}} <- HalC2.Subprocess.programs(), do: pid
+    assert HalC2.LocalServers.holders(context.listed["port"]) == [agent]
+    context = World.socket_message(context, "Fix checkout", "still there?")
+
+    World.await_run(
+      context,
+      "Fix checkout",
+      &(&1["ordinal"] == 3 and &1["status"] == "completed")
+    )
+
+    assert [^agent] = for({_, %{pid: pid}} <- HalC2.Subprocess.programs(), do: pid)
+    context
+  end
+
+  step "a session without terminal access", context do
+    phone = Mc.pair(HalC2.Auth.standard_scopes() -- ["terminal:operate"], "Phone")
+    World.put_client(context, "phone", Mc.connect_as(context.mc, phone))
+  end
+
+  step "it asks to stop a server a thread started", context do
+    context = context |> agent_serves("Fix checkout", 5173) |> watch_servers()
+    listed = of_thread(context, 5173, "Fix checkout")
+    {reply, context} = stop_listed(context, listed, "phone")
+
+    assert {:error, _,
+            %{
+              "_tag" => "EnvironmentScopeRequiredError",
+              "requiredScope" => "terminal:operate"
+            }} = reply
+
+    Map.put(context, :reply, reply)
+  end
+
   # --- helpers -------------------------------------------------------------------------
+
+  # `title`'s agent, in a turn that goes on, starts a server the way an agent's shell tool
+  # does; its thread is made first when there is none.
+  defp agent_serves(context, title, port, flags \\ []) do
+    server = FakeServer.open()
+    text = "wait, and start a server: " <> FakeServer.command(server, flags)
+
+    context =
+      if context[:threads][title] do
+        World.socket_message(end_turn(context, title), title, text)
+      else
+        World.provider_services()
+        context = World.fake_providers(context)
+
+        context =
+          if context[:projects] in [nil, %{}],
+            do: World.create_project(context, "shop"),
+            else: context
+
+        World.launch_on(context, title, context[:agent] || "claudeAgent", text)
+      end
+
+    server = FakeServer.await(server, if("--worker" in flags, do: 2, else: 1))
+    context |> Map.merge(%{thread: title, server: server}) |> put_port(port, server.port)
+  end
+
+  # Ends `title`'s turn as its provider would, and waits until it has.
+  defp end_turn(context, title) do
+    for %{"status" => "running", "id" => run} <- World.runs(context, title) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => World.thread_id(context, title),
+          "runId" => run,
+          "holdQueue" => false
+        })
+    end
+
+    turn_over(context, title)
+  end
+
+  defp turn_over(context, title) do
+    over? = &(&1["status"] not in ["queued", "starting", "running"])
+    World.await_thread(context, title, &Enum.all?(HalC2.StreamState.list(&1, "run"), over?))
+    context
+  end
+
+  # A dev server the shell of a thread's terminal runs, which a closed terminal leaves be.
+  defp terminal_serves(context, port) do
+    World.provider_services()
+    server = FakeServer.open()
+    context = Map.merge(context, %{thread: "Fix checkout", threads: %{"Fix checkout" => @thread}})
+    terminal = %{"threadId" => @thread, "terminalId" => "default"}
+    cwd = Mc.tmp_dir(context.mc, "shop")
+    {_, context} = World.call!(context, "terminal.open", Map.put(terminal, "cwd", cwd))
+    line = "nohup " <> FakeServer.command(server, ["--html"]) <> " >/dev/null 2>&1 &\n"
+    {_, context} = World.call!(context, "terminal.write", Map.put(terminal, "data", line))
+    server = FakeServer.await(server)
+    context |> Map.put(:server, server) |> put_port(port, server.port)
+  end
+
+  defp put_port(context, port, actual),
+    do: Map.update(context, :ports, %{port => actual}, &Map.put(&1, port, actual))
+
+  # The suggestion for the server on `port`, which is thread `title`'s.
+  defp of_thread(context, port, title) do
+    actual = context.ports[port]
+    server = Enum.find(context.servers, &(&1["port"] == actual))
+    assert server, "port #{actual} is not listed: #{inspect(context.servers)}"
+    assert server["threadId"] == World.thread_id(context, title)
+    assert server["url"] == "http://localhost:#{actual}"
+    server
+  end
+
+  defp stop_listed(context, listed, name \\ "default") do
+    input = Map.take(listed, ~w(threadId port pid processStart))
+    World.call(context, "preview.stopLocalServer", input, name)
+  end
 
   # Names `urls` as `name`'s configured addresses; they are sent when it watches.
   defp name_addresses(context, name, urls) do

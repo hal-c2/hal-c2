@@ -21,6 +21,8 @@ Rectangle {
     // The session cannot manage the cluster: the page explains and locks what it would do.
     readonly property bool needsAdmin: model !== null && model.needsAdmin === true
     readonly property bool canChange: !busy && !needsAdmin
+    readonly property string busyReason: qsTr("Wait for the last change to finish")
+    readonly property string lockedReason: needsAdmin ? qsTr("Only an admin session can change the cluster") : busyReason
     // Connected members that run another version than this machine.
     readonly property var behind: clustered ? status.members.filter(m => m.connected && m.version && m.version !== status.version) : []
     readonly property color foreground: Theme.palette.color("ink", "#e4e4e7")
@@ -34,6 +36,7 @@ Rectangle {
         color: page.foreground
         font.pixelSize: Theme.type.title.size
         font.weight: Font.DemiBold
+        wrapMode: Text.Wrap
     }
 
     component Note: Label {
@@ -43,7 +46,7 @@ Rectangle {
         wrapMode: Text.Wrap
     }
 
-    component MemberRow: RowLayout {
+    component MemberRow: Item {
         id: memberRow
 
         required property string label
@@ -53,43 +56,69 @@ Rectangle {
         property bool off: false
 
         Layout.fillWidth: true
-        spacing: Theme.space.sm
+        implicitWidth: line.implicitWidth
+        implicitHeight: line.implicitHeight
 
-        Label {
-            Layout.fillWidth: true
-            text: memberRow.label
-            color: page.foreground
-            font.pixelSize: Theme.type.body.size
-            elide: Text.ElideRight
-        }
+        GridLayout {
+            id: line
 
-        Label {
-            text: memberRow.detail
-            color: page.muted
-            font.pixelSize: Theme.type.meta.size
-        }
+            width: parent.width
+            columns: Pages.stacks(memberRow.width, memberControls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.sm
+            rowSpacing: Theme.space.xs
 
-        ShellSwitch {
-            objectName: "clusterMemberSwitch"
-            visible: memberRow.memberId.length > 0
-            enabled: page.canChange
-            checked: !memberRow.off
-            Accessible.name: qsTr("Switch %1 on or off").arg(memberRow.label)
-            onToggled: Shell.dispatch("cluster.switch", {
-                id: memberRow.memberId,
-                on: checked
-            })
-        }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
 
-        ShellButton {
-            visible: memberRow.memberId.length > 0
-            subtle: true
-            enabled: !page.busy
-            text: qsTr("Remove")
-            Accessible.name: qsTr("Remove %1 from the cluster").arg(memberRow.label)
-            onClicked: Shell.dispatch("cluster.remove", {
-                id: memberRow.memberId
-            })
+                Label {
+                    Layout.fillWidth: true
+                    text: memberRow.label
+                    color: page.foreground
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: memberRow.detail
+                    color: page.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            SettingsControls {
+                id: memberControls
+
+                visible: memberRow.memberId.length > 0
+                Layout.fillWidth: line.columns === 1
+                Layout.preferredWidth: lineWidth
+
+                ShellSwitch {
+                    objectName: "clusterMemberSwitch"
+                    visible: memberRow.memberId.length > 0
+                    enabled: page.canChange
+                    checked: !memberRow.off
+                    Accessible.name: qsTr("Switch %1 on or off").arg(memberRow.label)
+                    onToggled: Shell.dispatch("cluster.switch", {
+                        id: memberRow.memberId,
+                        on: checked
+                    })
+                }
+
+                ShellButton {
+                    visible: memberRow.memberId.length > 0
+                    subtle: true
+                    enabled: !page.busy
+                    disabledReason: page.busyReason
+                    text: qsTr("Remove")
+                    Accessible.name: qsTr("Remove %1 from the cluster").arg(memberRow.label)
+                    onClicked: Shell.dispatch("cluster.remove", {
+                        id: memberRow.memberId
+                    })
+                }
+            }
         }
     }
 
@@ -178,8 +207,10 @@ Rectangle {
 
             ShellButton {
                 objectName: "clusterUpdate"
+                Layout.maximumWidth: column.width
                 visible: page.behind.length > 0
                 enabled: page.canChange
+                disabledReason: page.lockedReason
                 text: qsTr("Send this version to the other machines")
                 onClicked: Shell.dispatch("cluster.update")
             }
@@ -197,13 +228,14 @@ Rectangle {
                 text: qsTr("The link is good once and copied when made. Open it on the other machine's Cluster settings.")
             }
 
-            RowLayout {
-                spacing: Theme.space.sm
+            SettingsControls {
+                Layout.fillWidth: true
 
                 ShellButton {
                     objectName: "clusterInvite"
                     primary: true
                     enabled: page.canChange
+                    disabledReason: page.lockedReason
                     text: qsTr("Make an invite")
                     onClicked: Shell.dispatch("cluster.invite")
                 }
@@ -211,6 +243,7 @@ Rectangle {
                 ShellButton {
                     objectName: "clusterInviteTailscale"
                     enabled: page.canChange
+                    disabledReason: page.lockedReason
                     text: qsTr("Invite over Tailscale")
                     onClicked: Shell.dispatch("cluster.invite", {
                         tailscale: true
@@ -259,6 +292,7 @@ Rectangle {
                     id: join
                     objectName: "clusterJoin"
                     enabled: page.canChange
+                    disabledReason: page.lockedReason
                     text: qsTr("Join")
                     onClicked: {
                         Shell.dispatch("cluster.join", {

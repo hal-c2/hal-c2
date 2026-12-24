@@ -74,6 +74,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.abandon/5" => ~w(refuse fail)
     },
     abstracts: %{
+      "HalC2.Orchestration.Handoff.conversation?/2" =>
+        "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
       "HalC2.Orchestration.Handoff.fresh_session/6" =>
         "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",

@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → General's text generation model (TextGenerationController's
 // `textGeneration`): the model that writes thread titles and other generated
 // text on the selected environments, or why none can be chosen.
-RowLayout {
+GridLayout {
     id: row
 
     required property var spec
@@ -16,21 +17,18 @@ RowLayout {
 
     objectName: "settingsRow:" + spec.id
     Layout.fillWidth: true
-    spacing: Theme.space.md
+    columns: Pages.stacks(width, chosen.implicitWidth, Theme.type.body.size) ? 1 : 2
+    columnSpacing: Theme.space.md
+    rowSpacing: Theme.space.xs
 
     ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.space.xxs
 
-        RowLayout {
-            spacing: Theme.space.xs
-
-            Label {
-                text: row.spec.title
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
+        SettingsTitle {
+            Layout.fillWidth: true
+            text: row.spec.title
+            color: Theme.palette.color("ink", "#e4e4e7")
 
             ShellButton {
                 objectName: "reset"
@@ -57,12 +55,15 @@ RowLayout {
     Label {
         objectName: "unavailable"
         visible: row.unavailable.length > 0
+        Layout.maximumWidth: row.columns === 1 ? row.width : row.width / 2
+        wrapMode: Text.Wrap
         text: row.unavailable
         color: Theme.palette.color("inkTertiary", "#a1a1aa")
         font.pixelSize: Theme.type.meta.size
     }
 
     ShellComboBox {
+        id: chosen
         objectName: "control"
         visible: row.unavailable.length === 0
         enabled: Shell.state.settingsScope?.editable ?? false

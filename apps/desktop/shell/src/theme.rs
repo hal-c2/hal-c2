@@ -14,7 +14,8 @@
 //! `fontUi` is the application's font ([`set_application_font`]), set from
 //! the saved theme before the root is made and again whenever it changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -80,7 +81,7 @@ pub struct ThemeStore {
     type_ramp: Option<ObjectId>,
     #[qml(constant, readonly, object = "ThemeSpace")]
     space: Option<ObjectId>,
-    #[qml(constant, readonly, object = "ThemeSizes")]
+    #[qml(constant, readonly, object = "ThemeControls")]
     control: Option<ObjectId>,
     #[qml(constant, readonly, object = "ThemeSizes")]
     icon: Option<ObjectId>,
@@ -196,10 +197,19 @@ impl ThemeStore {
 /// theme's ([`roles::resolve`]). `None` where neither has one.
 pub fn drawn_color(engine: &Engine, role: &str) -> Option<Color> {
     let state = ThemeState::of(engine);
+    if let Some(&solved) = state.legible.borrow().get(role) {
+        return Some(solved);
+    }
     let file = state.file.borrow();
     let base = state.base.borrow();
     let light = Derived::of(&file, &base).appearance == "light";
-    roles::resolve(&file.resolved, &base.colors, light, role)
+    let color = roles::resolve(&file.resolved, &base.colors, light, role);
+    if let Some(color) = color
+        && roles::legible_ratio(role).is_some()
+    {
+        state.legible.borrow_mut().insert(role.to_owned(), color);
+    }
+    color
 }
 
 /// A role's colour as the bricks would draw it were `colors` the theme.
@@ -274,6 +284,11 @@ struct ThemeState {
     watcher: RefCell<Option<RecommendedWatcher>>,
     tokens: RefCell<Option<tokens::Tokens>>,
     design_overrides: RefCell<Vec<(ObjectId, PropIndex, OverrideId)>>,
+    /// The roles solved for contrast ([`roles::legible_ratio`]), which every
+    /// field and button asks for, until the theme changes.
+    legible: RefCell<HashMap<String, Color>>,
+    /// How many times the theme was shown ([`show`]).
+    shows: Cell<u64>,
     changes: Arc<Changes>,
 }
 
@@ -337,6 +352,7 @@ pub fn install(engine: &Engine, config_dir: Option<PathBuf>) {
     *state.path.borrow_mut() = path;
     Bridge::of(engine).watch(engine, "theme", apply_base_theme);
     platform_window::on_reduced_transparency(engine, show);
+    platform_window::on_text_scale(engine, show);
     if let Some(theme) = Bridge::of(engine).published(engine, "theme") {
         apply_base_theme(engine, &theme);
     }
@@ -804,18 +820,24 @@ fn fixed_width(family: String, installed: &[String]) -> String {
 /// Sets every property from the file and the base, and tells `palette`'s
 /// readers the colours may have changed.
 fn show(engine: &Engine) {
+    let state = ThemeState::of(engine);
+    state.legible.borrow_mut().clear();
     let Ok(obj) = engine.singleton::<ThemeStore>() else {
         return;
     };
-    let state = ThemeState::of(engine);
-    let file = state.file.borrow();
-    let base = state.base.borrow();
-    let d = Derived::of(&file, &base);
-    let cx = Cx::new(engine, obj);
-    let atom = |s: &str| Atom::from(s);
-    // Reduce Transparency: the window is solid, whatever the file asks.
-    let see_through = file.loaded && !platform_window::reduced_transparency(engine);
-    engine.batch(|| {
+    let turn = state.shows.get() + 1;
+    state.shows.set(turn);
+    // The end of the batch runs what waits on the properties, and on the
+    // system's settings when one of those is why this runs. That may choose
+    // another theme, so nothing of this one is borrowed by then.
+    let (loaded, dark, link, (transparent, blur, glass), follows_system) = engine.batch(|| {
+        let file = state.file.borrow();
+        let base = state.base.borrow();
+        let d = Derived::of(&file, &base);
+        let cx = Cx::new(engine, obj);
+        let atom = |s: &str| Atom::from(s);
+        // Reduce Transparency: the window is solid, whatever the file asks.
+        let see_through = file.loaded && !platform_window::reduced_transparency(engine);
         let _ = cx.set(ThemeStore::LOADED, file.loaded);
         let _ = cx.set(ThemeStore::BASE_LOADED, !base.theme.is_null());
         let _ = cx.set(ThemeStore::ID, atom(&file.id));
@@ -836,7 +858,8 @@ fn show(engine: &Engine) {
         let monospace = is_monospace(&d.font_ui);
         let _ = cx.set(ThemeStore::MONOSPACE, monospace);
         if let Some(tokens) = &*state.tokens.borrow() {
-            tokens.apply_type(engine, d.font_scale, monospace);
+            let system = platform_window::text_scale(engine);
+            tokens.apply_type(engine, d.font_scale, system, monospace);
         }
         let _ = cx.set(ThemeStore::FONT_UI, atom(&d.font_ui));
         let _ = cx.set(ThemeStore::FONT_MONO, atom(&d.font_mono));
@@ -866,18 +889,24 @@ fn show(engine: &Engine) {
         let _ = cx.set(ThemeStore::FRAMELESS, !file.loaded || file.frameless);
         let _ = cx.set(ThemeStore::WINDOW_MENU_BAR, file.window_menu_bar);
         let _ = cx.notify(ThemeStore::PALETTE.index);
+        (
+            file.loaded,
+            d.appearance != "light",
+            d.link,
+            (
+                file.window_transparent,
+                file.window_blur,
+                file.window_liquid_glass,
+            ),
+            file.follows_system_appearance,
+        )
     });
+    // The theme chosen meanwhile is shown already.
+    if state.shows.get() != turn {
+        return;
+    }
     // ShellRuntime::applyWindowTheme: what the window and the application
-    // take from the theme. After the borrows: the platform's answer can run
-    // bindings.
-    let (loaded, dark, link) = (file.loaded, d.appearance != "light", d.link);
-    let (transparent, blur, glass) = (
-        file.window_transparent,
-        file.window_blur,
-        file.window_liquid_glass,
-    );
-    let follows_system = file.follows_system_appearance;
-    drop((d, base, file));
+    // take from the theme.
     sync_design_colors(engine, dark, link);
     set_application_font(engine);
     platform_window::apply_window_theme(

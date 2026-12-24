@@ -20,6 +20,8 @@ defmodule HalC2.SourceControl.Forgejo do
   @redirects 5
   @missing "Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`tea` 0.16 or later) and retry."
   @no_login "No matching Forgejo login. Use `fj auth login`, `fj auth add-token`, or `tea login add` for this server; choose a default when multiple tea accounts match."
+  @no_subpath_login "No matching Forgejo login. Run `tea login add` for this server: it is mounted under a path, which `fj` cannot serve."
+  @odd_answer "Forgejo returned an oversized or invalid response."
   @whoami_ttl 30_000
   @authenticated {__MODULE__, :authenticated}
 
@@ -504,14 +506,14 @@ defmodule HalC2.SourceControl.Forgejo do
       case tea_logins(cwd) do
         {:ok, logins} ->
           case select.(logins) do
-            nil -> {:error, {:unauthenticated, @no_login}}
+            nil -> {:error, {:unauthenticated, no_login(remote)}}
             login -> {:ok, :tea, login}
           end
 
         # fj there without a login for the server is a sign-in to make, not a CLI to install.
         {:error, {:missing, _}} = missing ->
           case Cli.run("fj", ["version"], cd: cwd, timeout: 10_000) do
-            {:ok, _, _} -> {:error, {:unauthenticated, @no_login}}
+            {:ok, _, _} -> {:error, {:unauthenticated, no_login(remote)}}
             _ -> missing
           end
 
@@ -519,6 +521,15 @@ defmodule HalC2.SourceControl.Forgejo do
           error
       end
   end
+
+  # What to sign in with. A web address with more than `owner/name` before any pull
+  # request is on a server mounted under a path, which only tea can sign in to.
+  defp no_login(%{ssh: false, path: path}) do
+    repository = String.replace(path, ~r/\/pulls\/\d+.*$/, "")
+    if length(String.split(repository, "/")) > 2, do: @no_subpath_login, else: @no_login
+  end
+
+  defp no_login(_remote), do: @no_login
 
   defp target(cwd, command, login, opts, reference_remote, remote, host_only) do
     base_url = String.trim_trailing(login["url"], "/")
@@ -685,7 +696,8 @@ defmodule HalC2.SourceControl.Forgejo do
     verb = method |> String.downcase() |> String.to_existing_atom()
 
     case Http.request(verb, URI.to_string(url), [{"authorization", "token " <> token}],
-           body: body
+           body: body,
+           timeout: request_timeout()
          ) do
       {:ok, status, headers, _} when status in [301, 302, 307, 308] ->
         next = headers["location"] && URI.merge(url, headers["location"])
@@ -705,26 +717,38 @@ defmodule HalC2.SourceControl.Forgejo do
             send_request(base, next, token, method, body, redirects - 1)
         end
 
-      {:ok, status, headers, text} when status in 200..299 ->
-        {:ok, text,
-         %{status: status, link: headers["link"], total: total(headers["x-total-count"])}}
-
       {:ok, 404, _, _} ->
         {:error, {:not_found, "Forgejo repository or pull request was not found."}}
 
-      {:ok, status, _, text} ->
-        detail =
-          if text != "",
-            do: "Forgejo API request failed (HTTP #{status}): #{text}",
-            else:
-              "Forgejo API request failed (HTTP #{status}). Check this server's fj credentials and permissions."
+      {:ok, status, headers, text} ->
+        cond do
+          not String.valid?(text) ->
+            {:error, {:failed, @odd_answer}}
 
-        {:error, {http_reason(status), detail}}
+          status in 200..299 ->
+            {:ok, text,
+             %{status: status, link: headers["link"], total: total(headers["x-total-count"])}}
+
+          text != "" ->
+            {:error,
+             {http_reason(status), "Forgejo API request failed (HTTP #{status}): #{text}"}}
+
+          true ->
+            {:error,
+             {http_reason(status),
+              "Forgejo API request failed (HTTP #{status}). Check this server's fj credentials and permissions."}}
+        end
+
+      {:error, :too_large} ->
+        {:error, {:failed, @odd_answer}}
 
       {:error, _} ->
         {:error, {:failed, "Forgejo API request failed or timed out."}}
     end
   end
+
+  @doc "How long a Forgejo server may take for its whole answer (ms): 30 seconds."
+  def request_timeout, do: Application.get_env(:hal_c2, :forgejo_timeout, 30_000)
 
   # tea answers HTTP failures with exit 0; the status line it prints decides.
   defp tea_request(cwd, target, path, method, body) do

@@ -24,8 +24,15 @@ Rectangle {
 
     objectName: "threadNotice"
     visible: current !== null && inFront
-    implicitHeight: visible ? row.implicitHeight + 16 : 0
+    implicitHeight: visible ? row.implicitHeight + 2 * Theme.space.sm : 0
     color: Qt.alpha(info, 0.1)
+
+    HoverHandler {
+        id: hover
+    }
+    ToolTip.visible: hover.hovered && (title.truncated || description.truncated)
+    ToolTip.delay: 400
+    ToolTip.text: title.Accessible.name
 
     RowLayout {
         id: row
@@ -33,26 +40,41 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 8
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
-        spacing: 8
+        anchors.margins: Theme.space.sm
+        anchors.leftMargin: Theme.space.lg
+        anchors.rightMargin: Theme.space.lg
+        spacing: Theme.space.sm
 
-        ShellIcon {
+        // Work left running turns; the rest waits on the user, or is over.
+        StatusIcon {
             name: notice.unanswered ? "triangle-alert" : notice.stop ? "square" : notice.background ? "circle-dashed" : "circle-check"
-            size: 14
+            motion: notice.background ? "spin" : "none"
+            size: Theme.icon.sm
             color: notice.info
         }
+        // The description gives way first, then the title: the action always fits.
         Label {
+            id: title
+
             objectName: "threadNoticeTitle"
+            Layout.fillWidth: true
+            Layout.maximumWidth: Math.ceil(implicitWidth)
+            Accessible.role: Accessible.StatusBar
+            Accessible.name: description.text.length > 0 ? text + ". " + description.text : text
             text: notice.current?.title ?? ""
+            elide: Text.ElideRight
             color: notice.info
             font.pixelSize: Theme.type.body.size
             font.weight: Font.Medium
         }
         Label {
+            id: description
+
             objectName: "threadNoticeDescription"
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            // Read with the title, whole however little of it shows.
+            Accessible.ignored: true
             text: notice.current?.description ?? ""
             color: Theme.palette.color("textMuted", "#a1a1aa")
             font.pixelSize: Theme.type.meta.size

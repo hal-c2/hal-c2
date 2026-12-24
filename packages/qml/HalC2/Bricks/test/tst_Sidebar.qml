@@ -55,6 +55,7 @@ Item {
         when: windowShown
 
         function cleanup() {
+            Theme.fontScale = 1;
             Shell.state = Object.assign({}, Shell.state, {
                 sidebar: null
             });
@@ -89,6 +90,43 @@ Item {
             verify(row !== null, "the open thread has no row in the list");
             verify(row.y >= list.contentY - 0.5, "the row is cut at the top");
             verify(row.y + row.height <= list.contentY + list.height + 0.5, "the row is cut at the bottom");
+        }
+
+        function test_every_button_is_in_the_sidebar_data() {
+            return [
+                {
+                    tag: "default",
+                    scale: 1,
+                    width: 256
+                },
+                {
+                    tag: "double text",
+                    scale: 2,
+                    width: 256
+                },
+                {
+                    tag: "double text, narrowest",
+                    scale: 2,
+                    width: 0
+                }
+            ];
+        }
+
+        function test_every_button_is_in_the_sidebar(data) {
+            Theme.fontScale = data.scale;
+            const sidebar = createTemporaryObject(sidebarComponent, test, {
+                height: 700,
+                model: Object.assign(test.sidebarState(null), {
+                    mode: "list",
+                    active: []
+                })
+            });
+            sidebar.width = data.width || sidebar.minimumWidth;
+            for (const name of ["newThread", "sidebarMenuButton", "addProject", "footerSettingsButton", "footerPullRequestsButton", "footerUsageButton", "spaceButton", "flowsButton"]) {
+                const button = findChild(sidebar, name);
+                verify(button !== null, name);
+                tryVerify(() => button.mapToItem(sidebar, button.width, 0).x <= sidebar.width, 1000, name + " ends inside");
+            }
         }
     }
 }

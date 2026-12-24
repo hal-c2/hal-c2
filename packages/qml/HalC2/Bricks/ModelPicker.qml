@@ -462,7 +462,7 @@ AbstractButton {
             accentColor: control.activeInstance ? control.activeInstance.accentColor : null
             iconUrl: control.activeInstance ? control.activeInstance.iconUrl : null
             showBadge: control.activeInstance ? control.activeInstance.showBadge : false
-            indicatorBackground: Theme.palette.color("input", "#27272a")
+            indicatorBackground: Theme.palette.color("inputSurface", "#27272a")
         }
 
         Text {

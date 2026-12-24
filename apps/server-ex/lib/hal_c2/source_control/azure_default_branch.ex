@@ -11,8 +11,7 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
   says; the ask goes on past that for the next caller, one at a time per repository.
   """
 
-  alias HalC2.PullRequests.Identities
-  alias HalC2.SourceControl.Cli
+  alias HalC2.SourceControl.{Cli, HeldAsk}
 
   @timeout 10_000
 
@@ -31,54 +30,10 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
   end
 
   @doc """
-  What `read` answers for the repository `key`, held for ten minutes: a held answer at
-  once, whatever the wait; else `read` is started, unless one is already running for
-  `key`, and waited on for `wait` ms. nil when no answer came within the wait.
+  What `read` answers for the repository `key`, waited on for `wait` ms
+  (`HalC2.SourceControl.HeldAsk`).
   """
-  def ask(key, read, wait) do
-    # A held answer is given here and now: a task would answer it only once scheduled,
-    # which a wait of 0 does not allow for.
-    case Identities.held("azure-default-branch", "azure-devops", key) do
-      {:ok, branch} -> branch
-      :miss -> start(key, read, wait)
-    end
-  end
-
-  # Let go of once the wait is over: the ask outlives this caller, and its late answer
-  # is dropped (the reply's alias is gone) rather than left in the caller's mailbox.
-  defp start(key, read, wait) do
-    task =
-      Task.async(fn ->
-        ask_once(key, fn ->
-          Identities.believed("azure-default-branch", "azure-devops", key, fn ->
-            {:ok, read.()}
-          end)
-        end)
-      end)
-
-    case Task.yield(task, wait) do
-      {:ok, branch} ->
-        branch
-
-      _ ->
-        Task.ignore(task)
-        nil
-    end
-  end
-
-  # An ask already running for the repository is not started again: this one answers nil.
-  defp ask_once(key, ask) do
-    lock = {{__MODULE__, key}, self()}
-
-    if :global.set_lock(lock, [node()], 0) do
-      try do
-        {:ok, branch} = ask.()
-        branch
-      after
-        :global.del_lock(lock, [node()])
-      end
-    end
-  end
+  def ask(key, read, wait), do: HeldAsk.ask("azure-default-branch", key, read, wait)
 
   @doc """
   The Azure DevOps repository `url` (a clone or web address) names, as

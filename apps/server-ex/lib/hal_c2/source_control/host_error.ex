@@ -26,7 +26,7 @@ defmodule HalC2.SourceControl.HostError do
 
   @patterns [
     authentication:
-      ~r/authentication failed|not logged in|gh auth login|glab auth login|no oauth token|unauthorized/i,
+      ~r/authentication failed|not logged in|gh auth login|glab auth login|no oauth token|invalid_grant|unauthorized/i,
     rate_limited:
       ~r/api rate limit|rate limit exceeded|secondary rate limit|too many requests|http 429/i,
     merge_request_not_found: ~r/merge request not found|404 merge request/i,

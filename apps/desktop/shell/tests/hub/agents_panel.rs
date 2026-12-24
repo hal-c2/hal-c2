@@ -18,7 +18,7 @@ AgentsPanel {
     source: ListModel {
         ListElement {
             agentId: "a1"; kind: "subagent"; title: "Tax tests"; status: "running"
-            statusLabel: "Working"; elapsed: "12s"; detail: ""; modelName: "opus"
+            statusLabel: "Working"; agentState: "working"; elapsed: "12s"; detail: ""; modelName: "opus"
             childThreadKey: ""; ended: ""; section: "active"
         }
     }
