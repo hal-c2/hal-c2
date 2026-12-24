@@ -988,8 +988,10 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   step ~r/^the continuation of "(?<thread>[^"]+)" failed before its provider accepted the prompt, because (?<reason>.+)$/,
        %{args: [thread, reason]} = context do
-    refuse = fn variable, text ->
+    # With a code that rules nothing out, or JSON-RPC's invalid request.
+    refuse = fn variable, text, code ->
       fn home ->
+        World.put_env("FAKE_CODEX_REFUSE_CODE", "#{code}")
         World.put_env(variable, Path.join(home, "codex-refuse"))
         File.write!(Path.join(home, "codex-refuse"), text)
       end
@@ -998,18 +1000,19 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     {refusal, shown} =
       case reason do
         "the provider's usage limit was reached" ->
-          {refuse.("FAKE_CODEX_REFUSE_START", "You've hit your usage limit."),
+          {refuse.("FAKE_CODEX_REFUSE_START", "You've hit your usage limit.", -32_603),
            "You've hit your usage limit."}
 
         "the provider refused it for lack of permission" ->
           {refuse.(
              "FAKE_CODEX_REFUSE_OPEN",
              "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set " <>
-               "[ReadOnly] (set by /etc/codex/requirements.toml)"
+               "[ReadOnly] (set by /etc/codex/requirements.toml)",
+             -32_603
            ), "Switch the thread to an access mode the policy allows."}
 
         "the provider found the request invalid" ->
-          {refuse.("FAKE_CODEX_REFUSE_OPEN", "Invalid request: unknown variant `x`"),
+          {refuse.("FAKE_CODEX_REFUSE_OPEN", "Invalid request: unknown variant `x`", -32_600),
            "Invalid request: unknown variant `x`"}
 
         "the user stopped " <> _ ->
