@@ -1671,6 +1671,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     assert {:ok, %{"threadId" => _}} = context.reply
     earlier = await_launched(fn -> List.first(task_threads(context, name)) end)
     context = run_by_agent(context, name)
+    assert {:ok, %{"lastRunStatus" => "succeeded"}} = context.reply
     started = await_launched(fn -> List.first(task_threads(context, name) -- [earlier]) end)
     put_in(context, [Access.key(:threads, %{}), thread], started)
   end
