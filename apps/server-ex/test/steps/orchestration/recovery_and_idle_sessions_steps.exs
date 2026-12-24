@@ -1013,7 +1013,8 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
            "Invalid request: unknown variant `x`"}
 
         "the user stopped " <> _ ->
-          {fn _home -> World.put_env("FAKE_CODEX_RESUME_SILENT", "1") end, "Codex"}
+          {fn _home -> World.put_env("FAKE_CODEX_RESUME_SILENT", "1") end,
+           "The provider conversation could not be resumed."}
       end
 
     context = context |> continued_turn(thread) |> fail_continuation(refusal)

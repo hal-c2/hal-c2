@@ -225,6 +225,18 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
     assert task()["status"] == "cancelled"
   end
 
+  test "is given up when its caller was stopped and the MC stopped before its task was" do
+    parent_of("t1")
+    fail(2)
+    due = due_in("t1", 1)
+    commit("parent", [{"subagent", "task", %{"stopRequestedAt" => now()}}])
+
+    assert %{sent: []} = ContinuationRetry.sweep(due)
+    assert_given_up("r2")
+    assert runs_after(2) == []
+    assert task()["status"] == "cancelled"
+  end
+
   # --- helpers ------------------------------------------------------------------------
 
   defp boot do
@@ -263,7 +275,8 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
          "childThreadId" => child,
          "status" => "running",
          "startedAt" => now()
-       }}
+       }},
+      {"node", "task", %{"id" => "task", "kind" => "subagent", "status" => "running"}}
     ])
 
     patch(child, %{
