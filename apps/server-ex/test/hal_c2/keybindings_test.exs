@@ -411,6 +411,28 @@ defmodule HalC2.KeybindingsTest do
       end
     end
 
+    # An MC from before the server held the rules had told its clients what the record says.
+    test "goes by the rules clients were told once the MC is updated in place", %{path: path} do
+      {:ok, _} = HalC2.Keybindings.upsert(@toggle)
+      assert_received {:hal_c2_keybindings, _, [@toggle]}
+      File.write!(path, JSON.encode!([@palette]))
+
+      :ok = :sys.suspend(HalC2.Settings)
+
+      :sys.replace_state(HalC2.Settings, fn state ->
+        :ets.delete(HalC2.Settings, :keybindings)
+        Map.delete(state, :keybindings)
+      end)
+
+      :ok = :sys.change_code(HalC2.Settings, HalC2.Settings, nil, [])
+      :ok = :sys.resume(HalC2.Settings)
+
+      assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
+      check()
+      assert_received {:hal_c2_keybindings, _, [@palette]}
+      assert HalC2.Keybindings.config() == %{rules: [@palette], issues: []}
+    end
+
     test "is what a client connecting is given once those connected were told", %{path: path} do
       File.write!(path, JSON.encode!([@toggle]))
       assert HalC2.Keybindings.rules() == []
