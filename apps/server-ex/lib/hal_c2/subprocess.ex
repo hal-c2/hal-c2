@@ -1225,7 +1225,8 @@ defmodule HalC2.Subprocess do
   end
 
   # When lines are asked for, one the cut falls in goes; of the only one, just the word it
-  # falls in, as it can be a sign-in address or code (`HalC2.Acp.Auth.last_words/2`).
+  # falls in, as it can be a sign-in address or code (`HalC2.Acp.Auth.last_words/2`). A word
+  # longer than those are may be most of what was said, and shows its end.
   defp last_bytes(text, lines) when byte_size(text) > @tail_bytes do
     last = binary_part(text, byte_size(text) - @tail_bytes, @tail_bytes)
     # The rest of a character the cut fell in.
@@ -1234,7 +1235,7 @@ defmodule HalC2.Subprocess do
     cond do
       lines == :all -> last
       last =~ ~r/\n\s*\S/ -> Regex.replace(~r/\A[^\n]*\n/, last, "")
-      true -> Regex.replace(~r/\A\S+\s+(?=\S)/, last, "")
+      true -> Regex.replace(~r/\A\S{1,1024}\s+(?=\S)/, last, "")
     end
   end
 

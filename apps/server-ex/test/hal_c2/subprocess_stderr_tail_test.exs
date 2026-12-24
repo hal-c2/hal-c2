@@ -149,6 +149,13 @@ defmodule HalC2.SubprocessStderrTailTest do
     end
   end
 
+  # The property of `HalC2.AcpEndingPropTest` found only "failed" shown.
+  test "a very long word before the last one shows its end" do
+    for {way, tail} <- tails(String.duplicate("w", 5_000) <> " failed") do
+      assert tail == String.duplicate("w", @kept - 7) <> " failed", inspect(way)
+    end
+  end
+
   test "one very long line shows its last 4,096 bytes at most, and nearly that" do
     for {way, tail} <- tails(filler(100_000) <> " it failed") do
       assert String.ends_with?(tail, "word it failed"), inspect(way)
