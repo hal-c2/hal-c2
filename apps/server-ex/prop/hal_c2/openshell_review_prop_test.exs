@@ -14,7 +14,10 @@ defmodule HalC2.OpenShellReviewPropTest do
     * a review whose setup calls the gateway answered too late, a provider or sandbox
       made before its answer was lost among them, still opens once tried again
       (#1900), as does one whose sandbox Podman refused as busy, its record kept
-      (#2543);
+      (#2543), or whose checkout's upload was dropped (#3924);
+    * a review whose sandbox was lost before its agent could start is refused as one a
+      new sandbox may get through, and leaves nothing, also when the gateway refuses to
+      delete the sandbox at first; its thread can open again (#3924);
     * a review whose caller ends while its sandbox is made leaves no sandbox, provider
       or token, and its thread ends as a close ends it, so no later opening of it is
       taken by that deletion (#2007);
@@ -59,13 +62,22 @@ defmodule HalC2.OpenShellReviewPropTest do
   @threads ~w(T1 T2 T3)
   @owners ~w(code-review other)
   # Setup calls whose answers come too late, fewer for each than `Review` tries it, and
-  # creates Podman refuses as busy (`:busy`, each keeping the gateway's record).
+  # creates Podman refuses as busy (`:busy`, each keeping the gateway's record), and
+  # uploads of the checkout dropped once they were written (`:dropped`).
   @losses [
     [],
     ["CreateProvider"],
     ~w(GetProviderProfile CreateProvider CreateProvider),
     ["CreateSandbox"],
-    [:busy, :busy]
+    [:busy, :busy],
+    [:dropped, :dropped],
+    ["CreateSandbox", :dropped]
+  ]
+  # What the gateway answers each upload of a checkout whose sandbox is lost.
+  @lost [
+    [{5, "sandbox not found"}],
+    [{9, "sandbox is not ready"}],
+    List.duplicate({14, "relay channel dropped"}, 3)
   ]
 
   property "a review sandbox is open exactly while its review is, and ends once",
@@ -179,6 +191,9 @@ defmodule HalC2.OpenShellReviewPropTest do
         {1, {:call, __MODULE__, :open_ended, [oneof(@threads), oneof(@owners)]}},
         {1, {:call, __MODULE__, :open_restarted, [oneof(@threads), oneof(@owners)]}},
         {1, {:call, __MODULE__, :open_unlimited, [oneof(@threads), oneof(@owners)]}},
+        {2,
+         {:call, __MODULE__, :open_lost,
+          [oneof(@threads), oneof(@owners), oneof(@lost), range(0, 2)]}},
         {3,
          {:call, __MODULE__, :close,
           [oneof(@threads), oneof(["stopped", "discarded"]), oneof(@owners)]}},
@@ -209,8 +224,9 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # A provider the gateway kept takes its name: a review of that thread cannot open
   # until it goes (`CreateProvider` refuses it).
-  def precondition(state, {:call, _, op, [t, _owner | _]}) when op in [:open, :open_unlimited],
-    do: not open?(state, t) and Review.name(t) not in state.pending
+  def precondition(state, {:call, _, op, [t, _owner | _]})
+      when op in [:open, :open_unlimited, :open_lost],
+      do: not open?(state, t) and Review.name(t) not in state.pending
 
   # Only an open that gets as far as the checkout can end there.
   def precondition(state, {:call, _, :open_ended, [t, owner]}),
@@ -258,6 +274,9 @@ defmodule HalC2.OpenShellReviewPropTest do
       true -> kept(claimed(state, t, owner), [Review.name(t)])
     end
   end
+
+  defp model(state, {:call, _, :open_lost, [t, owner, _answers, _times]}),
+    do: model(state, {:call, __MODULE__, :open_unlimited, [t, owner]})
 
   # The thread ends as a close ends it, its owner claimed, and its provider is asked
   # to go.
@@ -412,6 +431,12 @@ defmodule HalC2.OpenShellReviewPropTest do
     end
   end
 
+  defp result_ok(state, {:call, _, :open_lost, [t, owner, _answers, _times]}, result) do
+    if theirs?(state, t, owner) or state.threads[t] != nil,
+      do: result_ok(state, {:call, __MODULE__, :open_unlimited, [t, owner]}, result),
+      else: match?({:error, %{"lost" => true}}, result)
+  end
+
   defp result_ok(state, {:call, _, :close, [t, _reason, owner]}, result),
     do: result == if(theirs?(state, t, owner), do: {:error, theirs(t)}, else: :ok)
 
@@ -458,8 +483,10 @@ defmodule HalC2.OpenShellReviewPropTest do
   def open(t, owner, lost) do
     g = Process.get(:review_prop).gateway
     {busy, lost} = Enum.split_with(lost, &(&1 == :busy))
+    {dropped, lost} = Enum.split_with(lost, &(&1 == :dropped))
     FakeOpenShell.lose(g, lost)
     FakeOpenShell.busy(g, length(busy))
+    FakeOpenShell.answer_pieces(g, Enum.map(dropped, fn _ -> {14, "relay channel dropped"} end))
 
     observe(
       fn ->
@@ -468,6 +495,7 @@ defmodule HalC2.OpenShellReviewPropTest do
         after
           FakeOpenShell.lose(g, [])
           FakeOpenShell.busy(g, 0)
+          FakeOpenShell.answer_pieces(g, [])
         end
       end,
       []
@@ -503,6 +531,26 @@ defmodule HalC2.OpenShellReviewPropTest do
 
       made = match?({:error, "The review sandbox's CPU and memory" <> _}, result)
       {result, if(made, do: [Review.name(t)], else: [])}
+    end)
+  end
+
+  # An open whose sandbox the gateway loses as the checkout is put in it, answering
+  # `answers`, and refuses to delete `times` over.
+  def open_lost(t, owner, answers, times) do
+    g = Process.get(:review_prop).gateway
+    FakeOpenShell.answer_pieces(g, answers)
+    FakeOpenShell.refuse_delete(g, times)
+
+    observe(fn ->
+      result =
+        try do
+          Review.open(Map.put(spec(t), :owner, owner))
+        after
+          FakeOpenShell.answer_pieces(g, [])
+          FakeOpenShell.refuse_delete(g, 0)
+        end
+
+      {result, if(match?({:error, %{"lost" => true}}, result), do: [Review.name(t)], else: [])}
     end)
   end
 

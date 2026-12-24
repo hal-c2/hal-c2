@@ -382,6 +382,7 @@ defmodule HalC2.Orchestration do
               HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
+        |> Map.delete("context")
         |> Map.merge(origin_fields)
         |> Map.merge(inherited)
         |> Map.put("notification", %{
@@ -419,7 +420,8 @@ defmodule HalC2.Orchestration do
     ref = command["sourcePlanRef"]
     plan = unless ref == nil or delivered?(thread_id, command["messageId"]), do: ref
 
-    with :ok <- claim_plan(thread_id, command["messageId"], plan) do
+    with :ok <- new_context(command),
+         :ok <- claim_plan(thread_id, command["messageId"], plan) do
       case send_claimed(thread_id, command) do
         # A message refused for good gives its plan back. One refused only for now (the
         # same message is still being sent) leaves it with the send under way.
@@ -754,7 +756,8 @@ defmodule HalC2.Orchestration do
     # context, when given, replaces its context records.
     state = HalC2.Streams.state(thread_id)
 
-    with :ok <- users_run(state, run_id, "edited"),
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- users_run(state, run_id, "edited"),
          :ok <- not_emptied(state, run_id, command),
          {:ok, claimed_command, candidates} <-
            edit_claims(thread_id, state, run_id, command) do
@@ -808,6 +811,9 @@ defmodule HalC2.Orchestration do
   # `accessRefused` when the host refused it until its watch ended (absent clears it). A
   # merged pull request stays merged, and keeps its merge time once it has one: a read
   # that answers otherwise started before the merge, or before the host timed it.
+  # `expectedLinkedAt` is the `linkedAt` of the link that was read: an answer for a link
+  # removed since writes nothing, though the pull request was linked again meanwhile, and
+  # neither does one for a thread that has left for another machine with its links.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
@@ -821,7 +827,8 @@ defmodule HalC2.Orchestration do
         was["state"] == "merged" and
           (now["state"] != "merged" or (was["mergedAt"] != nil and now["mergedAt"] == nil))
 
-      if existing != nil and not unmerges? do
+      if existing != nil and thread["movedTo"] == nil and not unmerges? and
+           Map.get(command, "expectedLinkedAt", existing["linkedAt"]) == existing["linkedAt"] do
         links
         |> Enum.map(fn link ->
           if PullRequests.key(link) == key,
@@ -1222,7 +1229,8 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "runtime-request.respond", "threadId" => thread_id} = command) do
     request = HalC2.Streams.get(thread_id, "runtime-request", command["requestId"])
 
-    with :ok <- answerable(thread_id, request, command) do
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- answerable(thread_id, request, command) do
       command = plain_answers(command)
 
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
@@ -2612,9 +2620,9 @@ defmodule HalC2.Orchestration do
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
   # to continue and no history handed over. A thread whose conversation is another
-  # agent's has one, which goes over with the next message (a bare `/compact` hands
-  # nothing over, #1342); its own fails as empty. The error item is titled from the
-  # code (`TurnWriter`).
+  # agent's, or was imported, has one, which goes over with the next message (a bare
+  # `/compact` hands nothing over, #1342); its own fails as empty. The error item is
+  # titled from the code (`TurnWriter`).
   defp compact_refusal(state, ordinal, command, provider_thread, handoff) do
     fresh =
       provider_thread == nil or get_in(provider_thread, ["nativeThreadRef", "nativeId"]) == nil
@@ -2624,7 +2632,7 @@ defmodule HalC2.Orchestration do
           handoff.context not in [nil, ""] ->
         nil
 
-      HalC2.Orchestration.Handoff.transcript(state, ordinal) in [nil, ""] ->
+      not HalC2.Orchestration.Handoff.conversation?(state, ordinal) ->
         %{
           "class" => "provider_error",
           "code" => "compact_empty_thread",
@@ -3249,6 +3257,7 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- HalC2.ComposerContext.check(input["initialMessage"]["context"]),
              :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
@@ -5619,6 +5628,11 @@ defmodule HalC2.Orchestration do
     )
   end
 
+  # A resumed message carries what is stored, which is not checked again. Only the MC
+  # sets `resumedRunId` (`@internal_command_fields`).
+  defp new_context(%{"resumedRunId" => _}), do: :ok
+  defp new_context(command), do: HalC2.ComposerContext.check(command["context"])
+
   # Uploads claimed into the thread, with the context records that name them, and a
   # text too long to send whole folded into a file (`HalC2.Attachments.fold_long_text/3`).
   # A text that cannot be folded gives the copies back.
@@ -6083,33 +6097,35 @@ defmodule HalC2.Orchestration do
   # A thread's pull requests are keyed by host, repository and number. Linking again
   # changes nothing, except that a user or agent brings back a stack layer they unlinked;
   # a link the MC made on its own (`"automatic"`, `HalC2.PullRequests.Opened`, a finished
-  # task's child handing its links to its caller) never does. A link handed over arrives
-  # with what its last owner heard and read of it. A first manual link keeps the
-  # branch's pull request beside it. A command with `notify` (`subscribe_pull_request`)
-  # subscribes the new link in the same write.
+  # task's child handing its links to its caller) never does. One brought back is a new
+  # link: what the last one showed is gone, and it is read afresh. A link handed over
+  # arrives with what its last owner heard and read of it. A layer of a stack
+  # (`"layerOf"`, the link whose read listed it) is linked only while that link is there.
+  # A first manual link keeps the branch's pull request beside it. A command with
+  # `notify` (`subscribe_pull_request`) subscribes the new link in the same write.
   defp thread_fields("thread.pull-request.link", command, thread, at) do
     links = PullRequests.of(thread)
     key = PullRequests.key(command)
     existing = Enum.find(links, &(PullRequests.key(&1) == key))
     source = command["source"]
 
-    if existing &&
-         (existing["source"] != "stack-dismissed" or source in ["stack", "stack-dismissed"] or
-            command["automatic"] == true) do
+    kept? =
+      existing != nil and
+        (existing["source"] != "stack-dismissed" or source in ["stack", "stack-dismissed"] or
+           command["automatic"] == true)
+
+    if kept? or not layer_linked?(command["layerOf"], links) do
       %{}
     else
       link =
-        if existing,
-          do: %{existing | "source" => source, "url" => command["url"]},
-          else:
-            PullRequests.normalize(command)
-            |> new_link(command["url"], source, at)
-            |> Map.merge(
-              if(command["automatic"] == true,
-                do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
-                else: %{}
-              )
-            )
+        PullRequests.normalize(command)
+        |> new_link(command["url"], source, at)
+        |> Map.merge(
+          if(command["automatic"] == true,
+            do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
+            else: %{}
+          )
+        )
 
       link =
         case Map.has_key?(command, "notify") and
@@ -6852,16 +6868,8 @@ defmodule HalC2.Orchestration do
     }
   end
 
-  defp link_reply("thread.pull-request.link", command, thread, _changes, at) do
-    key = PullRequests.key(command)
-    existing = Enum.find(PullRequests.of(thread), &(PullRequests.key(&1) == key))
-
-    %{
-      "alreadyLinked" => false,
-      "linked" => true,
-      "linkedAt" => (existing && existing["linkedAt"]) || at
-    }
-  end
+  defp link_reply("thread.pull-request.link", _command, _thread, _changes, at),
+    do: %{"alreadyLinked" => false, "linked" => true, "linkedAt" => at}
 
   defp link_reply("thread.pull-request.unlink", _command, _thread, changes, _at),
     do: %{"wasLinked" => changes != []}
@@ -7207,6 +7215,19 @@ defmodule HalC2.Orchestration do
       else: %{}
   end
 
+  # Whether the link that `layer_of` names (nil: none is needed) is still the thread's,
+  # not one made since for the same pull request.
+  defp layer_linked?(nil, _links), do: true
+
+  defp layer_linked?(layer_of, links),
+    do:
+      Enum.any?(
+        PullRequests.visible(links),
+        &(PullRequests.key(&1) == PullRequests.key(layer_of) and
+            &1["linkedAt"] == layer_of["linkedAt"])
+      )
+
+  # `linkedAt` also tells a link from an earlier one to the same pull request.
   defp new_link(key, url, source, at),
     do:
       Map.merge(Map.take(key, ~w(host repository number)), %{

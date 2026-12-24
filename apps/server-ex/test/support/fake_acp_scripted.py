@@ -17,7 +17,8 @@
 #   sessionModels      session/new's `models` (currentModelId, availableModels), as Grok reports them
 #   rejectUnknownModels  session/set_config_option refuses a model configOptions lacks
 #   modelOptions       {model: [configOption]} options that belong to a model (OpenCode's
-#                      variants): setting the model swaps them in, at their currentValue
+#                      variants): setting the model swaps them in, at their currentValue,
+#                      and drops those only other models have
 #   rejectUnknownValues  session/set_config_option refuses a value its option does not offer
 #   keepModelOptions   a model's own options keep what was set on them across model
 #                      switches (back on a model, its variant is the one set there last)
@@ -26,6 +27,8 @@
 #                      HAL-C2's instructions, else the whole prompt), never the
 #                      instructions themselves
 #   sessionId          session/new's sessionId (default: a fake one)
+#   deleteError        session/delete fails with this error object (it is answered at all
+#                      only when `capabilities` offers it)
 #   hangMethods        methods the agent never answers (it reads on regardless)
 #   die                methods the agent dies on: it writes dieStderr to its error
 #                      output and exits with dieExitCode (default 1)
@@ -358,8 +361,11 @@ kept = {}  # model -> {configId: value} its own options were left at (keepModelO
 
 def current_options(cfg):
     options = cfg.get("configOptions", default_options())
-    owned = {o["id"]: o for o in (cfg.get("modelOptions") or {}).get(chosen.get("model"), [])}
-    options = [owned.get(o.get("id"), o) for o in options]
+    models = cfg.get("modelOptions") or {}
+    if chosen.get("model") in models:
+        owned = {o["id"]: o for o in models[chosen["model"]]}
+        gone = {o["id"] for of in models.values() for o in of} - set(owned)
+        options = [owned.get(o.get("id"), o) for o in options if o.get("id") not in gone]
     return [dict(o, currentValue=chosen[o["id"]]) if o.get("id") in chosen else o for o in options]
 
 
@@ -500,5 +506,9 @@ while True:
     elif method == "session/prompt":
         text = "\n".join(b.get("text", "") for b in params.get("prompt") or [])
         run_turn(mid, params.get("sessionId"), text)
+    elif method == "session/delete" and "delete" in (
+            (cfg.get("capabilities") or {}).get("sessionCapabilities") or {}):
+        send({"id": mid, "error": cfg["deleteError"]} if cfg.get("deleteError") else
+             {"id": mid, "result": {}})
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": method}})

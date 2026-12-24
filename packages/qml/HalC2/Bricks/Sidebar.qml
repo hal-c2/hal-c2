@@ -421,6 +421,9 @@ Rectangle {
                 size: Theme.type.caption.size
                 dev: sidebar.stage !== null && sidebar.stage.artwork === "dev"
                 anchors.verticalCenter: parent.verticalCenter
+                // Whole at larger text too: as large as the band has room for.
+                transformOrigin: Item.Left
+                scale: Math.min(1, (Math.max(sidebar.width, sidebar.minimumWidth) - x - Theme.space.sm) / implicitWidth)
             }
 
             StagePill {
@@ -603,7 +606,7 @@ Rectangle {
                                 // the thread's, so "Limited" is not read as the project's.
                                 readonly property string statusWord: ({
                                         approval: qsTr("a thread needs approval"),
-                                        input: qsTr("a thread needs input"),
+                                        input: qsTr("a thread needs an answer"),
                                         working: qsTr("a thread is working"),
                                         waiting: qsTr("a thread is waiting"),
                                         limited: qsTr("a thread hit a usage limit"),
@@ -1224,6 +1227,7 @@ Rectangle {
 
                     sourceComponent: SidebarThreadRow {
                         objectName: "threadRow:" + entry.modelData.rowKey
+                        listRow: entry
                         // Shelves and drafts are one line, and every row in a narrow window.
                         slim: entry.kind !== "thread" || sidebar.density !== "full" || sidebar.model?.mode === "tree"
                         section: entry.modelData.section
@@ -1231,8 +1235,7 @@ Rectangle {
                         touch: sidebar.touchRows
                         item: entry.kind === "draft" ? {
                             title: entry.thread.label,
-                            status: "ready",
-                            statusLabel: null,
+                            state: "",
                             unread: false,
                             branch: null,
                             updatedAt: null
@@ -1326,7 +1329,8 @@ Rectangle {
                     id: emptyText
                     objectName: "emptyText"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: sidebar.model === null ? qsTr("Waiting for the app…") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
+                    // With no connection the window's status says so, once.
+                    text: sidebar.model === null ? (Shell.state.connection?.phase === "connected" ? qsTr("Loading threads…") : "") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
                     color: sidebar.muted
                     font.pixelSize: Theme.type.meta.size
                 }
@@ -1461,10 +1465,14 @@ Rectangle {
     }
 
     // An icon button of the sidebar's frame. Quieter than the rows, whose
-    // project marks have the accent: it lights up under the pointer.
+    // project marks have the accent: it lights up under the pointer. Larger
+    // text makes it taller, as the buttons beside it, but no wider: the glyph
+    // stays its size, and five square ones would not fit the footer.
     component FrameButton: ShellButton {
         subtle: true
         implicitHeight: Theme.control.lg
+        leftPadding: Theme.space.sm
+        rightPadding: Theme.space.sm
         iconSize: Theme.icon.md
         iconTint: hovered || visualFocus ? sidebar.foreground : sidebar.muted
     }

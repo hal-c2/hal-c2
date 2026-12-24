@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use hal_c2_shell::controllers::preview_automation;
 use hal_c2_shell::preview_automation::{
-    AutomationPage, BACKSTOP_MS, Changed, PreviewAutomationHost, ScriptDone,
+    AutomationPage, BACKSTOP_MS, Changed, IDLE_FADE_MS, PreviewAutomationHost, ScriptDone,
 };
 use ljos::prelude::Engine;
 use serde_json::{Value as Json, json};
@@ -766,6 +766,53 @@ pub fn register(steps: &mut Steps) {
                 "the wait was answered before the page changed"
             );
             Ok(())
+        },
+    );
+    // What the user sees of the agent in the tab: BrowserPanel's AgentCue.
+    steps.step(
+        "an agent is acting in one of the thread's browser tabs",
+        |world, _, _| {
+            drive_tab(world, "/later", "Later", "<p id=status>Not yet</p>")?;
+            let tab = world.part::<Automation>().driven.clone();
+            ask(
+                world,
+                "waitFor",
+                json!({"selector": "#ready", "timeoutMs": 10_000}),
+                40_000,
+                &tab,
+            )?;
+            Ok(())
+        },
+    );
+    steps.step(
+        "that tab shows that the agent is using it",
+        |world, _, _| {
+            let brick = super::browser::panel(world)?;
+            world.wait_for("the tab's mark that an agent is using it", move |w| {
+                super::browser::find(w, brick, "agentCueBadge").is_some()
+            })
+        },
+    );
+    steps.step(
+        "the mark goes once the agent's action ends",
+        |world, _, _| {
+            let last = world.part::<Automation>().last.clone();
+            expect!(
+                answered(world, &last).is_none(),
+                "the agent's action ended before its page changed"
+            );
+            super::browser::evaluate(
+                world,
+                "var p = document.createElement('p'); p.id = 'ready'; \
+             document.body.appendChild(p); true",
+            )?;
+            let waited = answer(world, &last)?;
+            expect!(waited["ok"] == true, "the wait was answered {waited}");
+            world.advance(IDLE_FADE_MS as u64)?;
+            let brick = super::browser::panel(world)?;
+            world.wait_for("the tab's mark to go", move |w| {
+                super::browser::find(w, brick, "agentCueBadge").is_none()
+            })
         },
     );
     steps.step("the agent's wait succeeds", |world, _, _| {

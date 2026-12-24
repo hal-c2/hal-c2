@@ -51,15 +51,15 @@ Feature: Unread and status in the thread list
     Then the row for "Build search" reads "<word>"
 
     Examples:
-      | state                                  | word     |
-      | has an agent working                   | Working  |
-      | has a queued turn waiting to start     | Waiting  |
-      | is waiting for an approval             | Approval |
-      | is waiting for an answer to a question | Input    |
-      | has hit a usage limit                  | Limited  |
-      | had its last run fail                  | Failed   |
-      | woke early from a snooze               | Woke     |
-      | finished work the user has not seen    | Done     |
+      | state                                  | word           |
+      | has an agent working                   | Working        |
+      | has a queued turn waiting to start     | Queued         |
+      | is waiting for an approval             | Needs approval |
+      | is waiting for an answer to a question | Needs answer   |
+      | has hit a usage limit                  | Limited        |
+      | had its last run fail                  | Failed         |
+      | woke early from a snooze               | Woke           |
+      | finished work the user has not seen    | Done           |
 
   # Upstream #21394: the phone's rows name the same states as the desktop's.
   @backlog @mobile @priority-high
@@ -71,7 +71,7 @@ Feature: Unread and status in the thread list
     Examples:
       | state                               | word    |
       | has an agent working                | Working |
-      | has a queued turn waiting to start  | Waiting |
+      | has a queued turn waiting to start  | Queued  |
       | woke early from a snooze            | Woke    |
 
   # Upstream #21394: Working counts from when the run started, Waiting from when the last
@@ -123,7 +123,7 @@ Feature: Unread and status in the thread list
   Scenario: The most urgent state wins
     Given "Build search" has an agent working and is waiting for an approval
     When the user looks at the thread list
-    Then the row for "Build search" reads "Approval"
+    Then the row for "Build search" reads "Needs approval"
 
   # Upstream #21500: a turn blocked only on another thread showed Working.
   @shared @mobile @mc
@@ -178,9 +178,9 @@ Feature: Unread and status in the thread list
     And "Build search" cannot be snoozed, and wakes if it was snoozed
 
     Examples:
-      | waits                                  | word     | title           |
-      | is waiting for an approval             | Approval | Approval needed |
-      | is waiting for an answer to a question | Input    | Input needed    |
+      | waits                                  | word           | title           |
+      | is waiting for an approval             | Needs approval | Approval needed |
+      | is waiting for an answer to a question | Needs answer   | Input needed    |
 
   @desktop @mobile @backlog-mobile
   Scenario: A working thread shows how long it has been working
@@ -507,3 +507,19 @@ Feature: Unread and status in the thread list
     When the user opens the failed thread
     Then the Failed badge clears and stays cleared across renames or branch changes
     And if a later run on that thread fails, the Failed badge appears again
+
+  # The contract carries a goal's status (`OrchestrationV2ProviderThreadGoal`), but no client
+  # shows it: a thread whose goal is paused, blocked or out of budget reads as if at rest.
+  @backlog @shared
+  Scenario Outline: A thread at rest says why its goal stopped
+    Given no run is active and the thread's goal is <status>
+    When the user looks at the thread's row and the thread itself
+    Then both read "<word>"
+    And nothing about it moves
+
+    Examples:
+      | status         | word    |
+      | paused         | Paused  |
+      | blocked        | Blocked |
+      | usage_limited  | Limited |
+      | budget_limited | Limited |

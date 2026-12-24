@@ -246,7 +246,10 @@ defmodule HalC2.Checkpoint.TurnStart do
 
     pairs = [{head_before, previous}, {head_now, tree}, {previous, tree}]
     switched = switched |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
-    [dirty_before, dirty_now, changed | switched] = diffs!(cwd, pairs ++ switched, opts)
+    # Without the MC's own files: `previous` may be from before checkpoints left them out,
+    # and a start that took them over would keep them.
+    paths = HalC2.Workspace.git_scope(cwd).all
+    [dirty_before, dirty_now, changed | switched] = diffs!(cwd, pairs ++ switched, opts, paths)
 
     # Each of the turn's own files, with the first place in the turn it was changed.
     own =
@@ -376,12 +379,14 @@ defmodule HalC2.Checkpoint.TurnStart do
   defp touched(_other, _acc), do: throw(:unsure)
 
   # The files that differ between the two trees of each pair, `%{path => {from, to}}`,
-  # each side as `{mode, object}` (a mode of zeros for no file).
-  defp diffs!(cwd, pairs, opts) do
+  # each side as `{mode, object}` (a mode of zeros for no file); of all the files, or the
+  # ones the pathspecs `paths` name.
+  defp diffs!(cwd, pairs, opts, paths \\ []) do
     out =
       git!(
         cwd,
-        ~w(-c diff.relative=false diff-tree --stdin -r -z --raw --no-abbrev --no-renames --ignore-submodules=none),
+        ~w(-c diff.relative=false diff-tree --stdin -r -z --raw --no-abbrev --no-renames --ignore-submodules=none --) ++
+          paths,
         [input: input(for {from, to} <- pairs, do: "#{from} #{to}")] ++ opts
       )
 

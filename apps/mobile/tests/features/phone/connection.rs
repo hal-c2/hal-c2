@@ -8,15 +8,20 @@ use std::time::{Duration, Instant};
 
 use hal_c2_mc::{PROTOCOL, Phase};
 use hal_c2_mobile::resume::ResumeConnection;
+use ljos::prelude::Value;
 
-use crate::expect;
 use crate::harness::{Outcome, Steps, show};
 use crate::phone::notifications::{background, foreground};
 use crate::phone::offline::{open_connection_notice, past_grace};
 use crate::phone::pairing::{await_popup, pair_with_environment};
+use crate::phone::thread::be_in_thread;
 use crate::phone::{Phone, PhoneWorld};
 use crate::steps::connection_health::set_protocol;
 use crate::world::World;
+use crate::{expect, fail};
+
+/// The bar's height (MobileBar).
+const BAR: f64 = 52.0;
 
 /// What the scenario watches.
 #[derive(Default)]
@@ -224,6 +229,8 @@ const LATER: Duration = Duration::from_secs(600);
 #[derive(Default)]
 struct Lost {
     connections: usize,
+    /// What the scenario watches the size of, and where it was.
+    screen: (&'static str, [f64; 4]),
 }
 
 fn screen(world: &World) -> String {
@@ -239,6 +246,13 @@ fn shown_text(world: &World, object_name: &str) -> Outcome<String> {
 /// trying for now; its connection notice says why.
 fn lose_connection(world: &mut World) -> Outcome {
     pair_with_environment(world, true)?;
+    drop_connection(world)?;
+    open_connection_notice(world)?;
+    world.item("connectionNoticeTitle").map(drop)
+}
+
+/// The paired phone loses the MC, gives up trying for now, and says so.
+fn drop_connection(world: &mut World) -> Outcome {
     world
         .client()
         .set_retry_delays(vec![Duration::from_millis(20), LATER]);
@@ -257,12 +271,97 @@ fn lose_connection(world: &mut World) -> Outcome {
         },
     )?;
     // Its icon, once the reconnect is past its grace; its panel says why.
-    past_grace(world)?;
-    open_connection_notice(world)?;
-    world.item("connectionNoticeTitle").map(drop)
+    past_grace(world)
+}
+
+/// Where the item named `object_name` is on the screen, and its size.
+fn place_of(world: &World, object_name: &str) -> Outcome<[f64; 4]> {
+    let engine = world.engine();
+    let item = world.item(object_name)?;
+    let Ok(Value::Point(at)) = engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[Value::Null, Value::Real(0.0), Value::Real(0.0)],
+    ) else {
+        fail!("no place for {object_name}");
+    };
+    let number = |name| engine.read_by_name(item, name).to_number();
+    Ok([at.x, at.y, number("width"), number("height")])
 }
 
 fn register_lost(steps: &mut Steps) {
+    steps.surface_step(
+        "the user is looking at (the thread list|a thread)",
+        |world, c, _| {
+            pair_with_environment(world, true)?;
+            let shown = if c[0] == "a thread" {
+                be_in_thread(world, "Fix checkout")?;
+                "threadTimeline"
+            } else {
+                "threadList"
+            };
+            world.part::<Lost>().screen = (shown, place_of(world, shown)?);
+            Ok(())
+        },
+    );
+    steps.surface_step("the environment loses its connection", |world, _, _| {
+        drop_connection(world)
+    });
+    steps.surface_step(
+        "the user is told so without leaving (the thread list|a thread)",
+        |world, c, _| {
+            let notice = world.item("connectionNotice")?;
+            // A thread's bar can have too many buttons for the word: then
+            // the icon says it, and a tap names it.
+            let shown = if c[0] == "a thread" && world.flag(notice, "bare") {
+                "connectionNoticeIcon"
+            } else {
+                let word = world.state("connection")["status"].clone();
+                expect!(
+                    word == shown_text(world, "connectionNoticeStatus")?.as_str(),
+                    "the notice does not say {word}; the screen says: {}",
+                    screen(world)
+                );
+                "connectionNoticeStatus"
+            };
+            let (title, says) = (place_of(world, "title")?, place_of(world, shown)?);
+            expect!(
+                says[1] >= title[1] + title[3] && says[1] + says[3] <= BAR,
+                "the title is at {title:?} and the status at {says:?}, in a bar {BAR} high"
+            );
+            world.touch_item(notice)?;
+            world.wait_until(
+                |world| {
+                    world
+                        .find("connectionNotice")
+                        .is_some_and(|n| world.flag(n, "open"))
+                },
+                |world| {
+                    format!(
+                        "a tap to open the notice; the screen says: {}",
+                        screen(world)
+                    )
+                },
+            )?;
+            let named = world.state("connection")["title"].clone();
+            expect!(
+                named == shown_text(world, "connectionNoticeTitle")?.as_str(),
+                "the opened notice does not say {named}; the screen says: {}",
+                screen(world)
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "(?:the thread list|a thread) is as large as before",
+        |world, _, _| {
+            let (shown, before) = world.part::<Lost>().screen;
+            let now = place_of(world, shown)?;
+            expect!(now == before, "{shown} was at {before:?} and is at {now:?}");
+            Ok(())
+        },
+    );
+
     // It is back by the time the user looks, which nothing tells the phone.
     steps.surface_step("an environment has lost its connection", |world, _, _| {
         lose_connection(world)?;

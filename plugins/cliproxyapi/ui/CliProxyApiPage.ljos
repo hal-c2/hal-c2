@@ -47,8 +47,9 @@ Rectangle {
     // on PATH is the user's.
     readonly property bool ownsRelease: status !== null && status?.mode !== "connect" && status?.source !== "setting" && status?.source !== "path"
     readonly property bool untested: status?.source === "download" && (status?.version ?? "") !== "" && status.version !== status.pinned
-    readonly property bool wide: width >= 760
-    readonly property bool narrow: width < 560
+    // Larger text needs the wider page sooner.
+    readonly property bool wide: width >= grown(760)
+    readonly property bool narrow: width < grown(560)
     readonly property string monoFont: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
 
     readonly property unknown routingStrategies: ["round-robin", "weighted-round-robin", "fill-first"]
@@ -212,6 +213,11 @@ Rectangle {
         if (needle.length === 0)
             return source.join("\n");
         return source.filter(line => String(line).toLowerCase().indexOf(needle) >= 0).join("\n");
+    }
+
+    // A length that holds text, grown with the app's text size and never under its own.
+    function grown(length) {
+        return Math.round(length * Math.max(1, Theme.fontScale));
     }
 
     function follow() {
@@ -615,24 +621,227 @@ Rectangle {
         }
     }
 
-    component KpiStat: Stat {
-        readonly property string sub: description
-        size: "xs"
-        padding: 10
+    // Ljos.Components' controls at the app's text size: each one's own sizes are fixed
+    // numbers. A use must not set another `font` property, or the size stops following
+    // (hal-c2/ljos-ui#1647).
+    component PageButton: Button {
+        id: pageButton
+
+        // The widest it may be: its text wraps past that.
+        property real room: Infinity
+
+        width: Math.min(implicitWidth, room)
+        implicitWidth: Math.max(implicitHeight, Math.ceil(buttonText.implicitWidth) + leftPadding + rightPadding)
+        implicitHeight: Math.max(page.grown(size === "xs" ? 24 : size === "sm" ? 32 : 40), buttonText.implicitHeight + topPadding + bottomPadding)
+        topPadding: 3
+        bottomPadding: 3
+        font.pixelSize: size === "xs" ? Theme.type.caption.size : size === "sm" ? Theme.type.meta.size : Theme.type.prose.size
+
+        contentItem: Text {
+            id: buttonText
+
+            text: pageButton.text
+            color: pageButton.ink
+            wrap: Text.Wrap
+            align: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.family: pageButton.font.family
+            font.pixelSize: pageButton.font.pixelSize
+            font.weight: pageButton.font.weight
+        }
     }
 
-    // `note` is a card's description in the page's 12 px body type; Card's own
-    // `description` is set at 14, as large as these cards' titles.
+    component Picker: Select {
+        size: "sm"
+        font.pixelSize: Theme.type.meta.size
+        box.implicitHeight: page.grown(32)
+    }
+
+    component Field: Input {
+        size: "sm"
+        font.pixelSize: Theme.type.meta.size
+        field.implicitHeight: page.grown(32)
+    }
+
+    // Badge, Alert and Stat draw text that a page can neither wrap nor, in part, size, so
+    // these three are drawn here, in their colours.
+    component Tag: Rectangle {
+        id: tag
+
+        property string text: ""
+        property string color: "base"
+        property string variant: "soft"
+        property real inset: 7
+        readonly property color ink: variant === "ghost" ? Look.baseContent : Look.ink(color, 4.5)
+
+        width: Math.min(implicitWidth, parent?.width ?? implicitWidth)
+        implicitWidth: Math.ceil(tagText.implicitWidth) + 2 * inset
+        implicitHeight: tagText.implicitHeight + 2
+        radius: Math.min(Look.radiusSelector * 2, page.grown(8))
+        fill: variant === "soft" ? Look.soft(color) : variant === "ghost" ? Look.base200 : rgba(0, 0, 0, 0)
+        border.width: variant === "outline" ? Math.max(Look.border, 1) : 0
+        border.color: ink
+
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+
+        Text {
+            id: tagText
+
+            x: tag.inset
+            y: 1
+            width: tag.width - 2 * tag.inset
+            text: tag.text
+            color: tag.ink
+            wrap: Text.Wrap
+            font.size: Theme.type.caption.size
+            font.weight: Font.Medium
+            Accessible.ignored: true
+        }
+    }
+
+    // A message, with what to do about it beside its text, or under it where there is
+    // too little room.
+    component Notice: Rectangle {
+        id: notice
+
+        property string text: ""
+        property string color: "base"
+        // The widest an action may be.
+        readonly property real room: noticeLine.width
+        default property alias actions: noticeActions.data
+
+        width: parent.width
+        implicitHeight: noticeLine.height + 20
+        visible: text.length > 0
+        radius: Look.radiusBox
+        fill: Look.soft(color)
+        border.width: Look.border
+        border.color: Look.mix(Look.base300, Look.fill(color), 0.5)
+
+        Accessible.role: color === "error" || color === "warning" ? Accessible.AlertMessage : Accessible.StaticText
+        Accessible.name: text
+
+        Glyph {
+            id: noticeGlyph
+
+            // On the first line of the text, wherever that is.
+            x: 10
+            y: noticeLine.y + noticeText.y + (noticeText.height / Math.max(1, noticeText.lineCount) - height) / 2
+            name: notice.color === "warning" ? "triangle-alert" : notice.color === "error" ? "circle-x" : "info"
+            size: page.grown(20)
+            color: Look.ink(notice.color, 3)
+            Accessible.ignored: true
+        }
+
+        Line {
+            id: noticeLine
+
+            x: noticeGlyph.width + 22
+            y: 10
+            width: notice.width - x - 10
+            spacing: 12
+            others: noticeActions.width > 0 ? noticeActions.width + 12 : 0
+
+            Text {
+                id: noticeText
+
+                width: noticeLine.room
+                Layout.alignment: Align.VCenter
+                text: notice.text
+                color: Look.baseContent
+                wrap: Text.Wrap
+                font.size: Theme.type.prose.size
+                Accessible.ignored: true
+            }
+
+            Row {
+                id: noticeActions
+
+                Layout.alignment: Align.VCenter
+            }
+        }
+    }
+
+    component KpiStat: Item {
+        id: kpi
+
+        property string title: ""
+        property string value: ""
+        property string description: ""
+        property string color: "base"
+        readonly property string sub: description
+
+        Layout.fillWidth: true
+        implicitWidth: page.grown(120)
+        implicitHeight: kpiColumn.height + 20
+
+        Accessible.role: Accessible.Grouping
+        Accessible.name: title
+
+        Column {
+            id: kpiColumn
+
+            x: 10
+            y: 10
+            width: kpi.width - 20
+            spacing: 4
+
+            Text {
+                width: parent.width
+                text: kpi.title
+                color: Look.muted
+                wrap: Text.Wrap
+                font.size: Theme.type.caption.size
+                Accessible.ignored: true
+            }
+
+            Text {
+                width: parent.width
+                text: kpi.value
+                color: Look.ink(kpi.color, 4.5)
+                wrap: Text.Wrap
+                font.size: Theme.type.display.size
+                font.weight: Font.Bold
+            }
+
+            Text {
+                width: parent.width
+                text: kpi.description
+                color: Look.muted
+                wrap: Text.Wrap
+                font.size: Theme.type.caption.size
+            }
+        }
+    }
+
+    // One item that takes the room (`room` is its width) and what stands beside it. Where
+    // the others leave it less than `least`, they stand under each other instead.
+    component Line: Box {
+        // The width of the other items, with the spaces between.
+        property real others: 0
+        property real least: page.grown(140)
+        readonly property bool stacked: others > 0 && width - others < least
+        readonly property real room: stacked ? width : width - others
+
+        width: parent.width
+        spacing: 6
+        direction: stacked ? Box.Column : Box.Row
+    }
+
+    // `note` is a card's description in the page's body type; Card's own `description`
+    // has a fixed size.
     component SectionCard: Card {
         id: sectionCard
 
         property string note: ""
 
+        width: parent.width
         size: "sm"
         padding: 12
         ground: Look.base100
         line: Look.base300
-        font.pixelSize: 14
+        font.pixelSize: Theme.type.prose.size
 
         Text {
             visible: text.length > 0
@@ -640,7 +849,122 @@ Rectangle {
             text: sectionCard.note
             color: Look.muted
             wrap: Text.Wrap
-            font.size: 12
+            font.size: Theme.type.meta.size
+        }
+    }
+
+    // A field under its label, for a dialog: Input's own label has a fixed size.
+    component LabelledField: Column {
+        id: labelled
+
+        property string caption: ""
+        property alias text: labelledInput.text
+        property alias placeholder: labelledInput.placeholder
+        property alias echoMode: labelledInput.echoMode
+
+        signal accepted
+
+        width: parent.width
+        spacing: 4
+
+        Text {
+            width: parent.width
+            text: labelled.caption
+            color: Look.baseContent
+            wrap: Text.Wrap
+            font.size: Theme.type.meta.size
+            Accessible.ignored: true
+        }
+
+        Field {
+            id: labelledInput
+
+            width: parent.width
+            onAccepted: labelled.accepted()
+
+            Component.onCompleted: field.Accessible.name = bind(() => labelled.caption)
+        }
+    }
+
+    // A dialog as wide as its text needs, up to the window. Dialog's own title breaks only
+    // between words and its description has a fixed size, so both are drawn here.
+    component PageDialog: Dialog {
+        id: pageDialog
+
+        property string heading: ""
+        property string note: ""
+        property string confirmText: ""
+        property string confirmColor: "primary"
+        property bool complete: true
+        default property alias fields: dialogBody.data
+
+        size: "sm"
+        width: Math.min(page.grown(384), (parent?.width ?? page.width) - 32)
+        // A Dialog's weight is its title's, and its fields would take it too.
+        font.weight: Font.Normal
+        Accessible.name: heading
+        Accessible.description: note
+
+        // Scrolls where large text makes it taller than the window, so that the buttons
+        // under it stay in reach.
+        content: Flickable {
+            width: parent.width
+            height: Math.min(contentHeight, Math.max(page.grown(80), (pageDialog.parent?.height ?? page.height) - dialogActions.height - 2 * pageDialog.padding - 72))
+            contentWidth: width
+            contentHeight: dialogBody.height
+            clip: contentHeight > height
+
+            Column {
+                id: dialogBody
+
+                width: parent.width
+                spacing: 12
+
+                Text {
+                    width: parent.width
+                    text: pageDialog.heading
+                    color: Look.baseContent
+                    wrap: Text.Wrap
+                    font.size: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                    Accessible.ignored: true
+                }
+
+                Text {
+                    width: parent.width
+                    text: pageDialog.note
+                    color: Look.muted
+                    wrap: Text.Wrap
+                    font.size: Theme.type.prose.size
+                    Accessible.ignored: true
+                }
+            }
+        }
+
+        actions: Flow {
+            id: dialogActions
+
+            readonly property real wanted: cancelButton.width + spacing + confirmButton.width
+
+            width: Math.min(wanted, pageDialog.width - 2 * pageDialog.padding)
+            spacing: 8
+
+            PageButton {
+                id: cancelButton
+                objectName: pageDialog.objectName.replace("Dialog", "Cancel")
+                variant: "ghost"
+                text: qsTr("Cancel")
+                onClicked: pageDialog.reject()
+            }
+
+            PageButton {
+                id: confirmButton
+                objectName: pageDialog.objectName.replace("Dialog", "Confirm")
+                color: pageDialog.confirmColor
+                enabled: pageDialog.complete
+                text: pageDialog.confirmText
+                onClicked: pageDialog.accept()
+            }
         }
     }
 
@@ -664,40 +988,54 @@ Rectangle {
             spacing: 10
 
             // --- Header bar ---
-            Row {
-                width: content.width
+            Line {
+                id: header
+
                 spacing: 8
-
-                Status {
-                    Layout.alignment: Align.VCenter
-                    color: page.phaseStatusColor()
-                    pulse: page.phase === "downloading" || page.phase === "starting" || page.phase === "restarting"
-                    size: "sm"
-                }
-
-                Text {
-                    id: stateText
-                    objectName: "cliproxyapiState"
-                    Layout.alignment: Align.VCenter
-                    width: Math.max(120, parent.width - 18 - headerActions.width - 16)
-                    text: page.stateLine()
-                    color: page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable" ? Look.ink("error", 4.5) : Look.baseContent
-                    wrap: Text.Wrap
-                    font.size: 15
-                    font.weight: Font.DemiBold
-                }
+                least: page.grown(200)
+                others: headerActions.wanted > 0 ? headerActions.wanted + spacing : 0
 
                 Row {
-                    id: headerActions
                     Layout.alignment: Align.VCenter
+                    width: header.room
+                    spacing: 8
+
+                    Status {
+                        id: stateDot
+                        Layout.alignment: Align.VCenter
+                        color: page.phaseStatusColor()
+                        pulse: page.phase === "downloading" || page.phase === "starting" || page.phase === "restarting"
+                        size: "sm"
+                    }
+
+                    Text {
+                        objectName: "cliproxyapiState"
+                        Layout.alignment: Align.VCenter
+                        width: parent.width - stateDot.width - 8
+                        text: page.stateLine()
+                        color: page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable" ? Look.ink("error", 4.5) : Look.baseContent
+                        wrap: Text.Wrap
+                        font.size: Theme.type.title.size
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                Flow {
+                    id: headerActions
+
+                    // Rounded up: a hair too little would wrap the last button.
+                    readonly property real wanted: Math.ceil(Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing))
+
+                    Layout.alignment: Align.VCenter
+                    width: Math.min(Math.max(0, wanted), header.width)
                     spacing: 6
 
-                    Select {
+                    Picker {
                         id: envSelect
                         objectName: "cliproxyapiEnvironmentSelect"
                         visible: (page.plugin?.environments?.length ?? 0) > 1
-                        size: "sm"
-                        implicitWidth: 140
+                        // As wide as the machine's name, so two of them can be told apart.
+                        width: Math.min(header.width, Math.max(page.grown(140), Math.ceil(contentItem.implicitWidth) + 2 * padding + 18))
                         model: (page.plugin?.environments ?? []).map(env => page.environmentLabel(env))
                         onModelChanged: page.syncEnvironmentSelect()
                         onActivated: idx => {
@@ -706,7 +1044,7 @@ Rectangle {
                         }
                     }
 
-                    Button {
+                    PageButton {
                         objectName: "cliproxyapiRetry"
                         visible: page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable"
                         color: "primary"
@@ -715,7 +1053,7 @@ Rectangle {
                         onClicked: page.start("retry", {}, result => page.take(result))
                     }
 
-                    Button {
+                    PageButton {
                         objectName: "cliproxyapiRefresh"
                         variant: "outline"
                         size: "sm"
@@ -727,74 +1065,60 @@ Rectangle {
             }
 
             // --- Diagnostic alerts & metadata ---
-            Alert {
+            Notice {
                 objectName: "cliproxyapiMessage"
-                width: content.width
-                visible: text.length > 0
-                padding: 10
                 color: page.phase === "restarting" || page.phase === "starting" ? "info" : "error"
                 text: page.status?.message ?? ""
             }
 
-            Alert {
+            Notice {
                 objectName: "cliproxyapiError"
-                width: content.width
-                visible: text.length > 0
-                padding: 10
                 color: "warning"
                 text: page.status?.error ?? ""
             }
 
-            Alert {
+            Notice {
                 objectName: "cliproxyapiProblem"
-                width: content.width
-                visible: text.length > 0
-                padding: 10
                 color: "warning"
                 text: page.refusal
             }
 
-            Alert {
+            Notice {
+                id: updateNotice
                 objectName: "cliproxyapiUpdate"
-                width: content.width
-                visible: text.length > 0
-                padding: 10
                 color: "info"
                 text: page.updateLine()
 
-                Button {
+                PageButton {
                     objectName: "cliproxyapiUpdateButton"
                     visible: page.ownsRelease && (page.status?.latest ?? "") !== ""
                     enabled: page.update?.state !== "downloading"
                     color: "primary"
                     size: "sm"
+                    room: updateNotice.room
                     text: qsTr("Update to %1").arg(page.status?.latest ?? "")
                     onClicked: page.useRelease(page.status.latest)
                 }
             }
 
-            Alert {
+            Notice {
                 objectName: "cliproxyapiUpdateProgress"
-                width: content.width
-                visible: text.length > 0
-                padding: 10
                 color: page.update?.state === "failed" ? "error" : "info"
                 text: page.updateProgressLine()
             }
 
-            Alert {
+            Notice {
+                id: untestedNotice
                 objectName: "cliproxyapiUntested"
-                width: content.width
-                visible: page.untested
-                padding: 10
                 color: "base"
                 text: page.untested ? qsTr("Running CLIProxyAPI %1, newer than %2, the release this plugin was tested with.").arg(page.status.version).arg(page.status.pinned) : ""
 
-                Button {
+                PageButton {
                     objectName: "cliproxyapiBackToTested"
                     enabled: page.update?.state !== "downloading"
                     variant: "outline"
                     size: "sm"
+                    room: untestedNotice.room
                     text: qsTr("Back to %1 (tested)").arg(page.status?.pinned ?? "")
                     onClicked: page.useRelease(page.status.pinned)
                 }
@@ -812,7 +1136,7 @@ Rectangle {
                         : qsTr("downloaded")
                 })[page.status.source] ?? page.status.source) : ""
                 color: Look.muted
-                font.size: 11
+                font.size: Theme.type.caption.size
                 wrap: Text.Wrap
             }
 
@@ -871,18 +1195,21 @@ Rectangle {
 
                     // --- Proxy routing & local provider takeover ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Routing & providers")
 
-                        Row {
+                        Flow {
+                            id: routingLine
+
                             width: parent.width
                             spacing: 8
 
                             Switch {
                                 id: takeOverSwitch
                                 objectName: "cliproxyapiTakeOverSwitch"
-                                Layout.alignment: Align.VCenter
+                                width: Math.min(Math.ceil(implicitWidth), parent.width)
+                                implicitHeight: Math.max(page.grown(32), contentItem.implicitHeight)
                                 size: "sm"
+                                font.pixelSize: Theme.type.meta.size
                                 color: "primary"
                                 text: qsTr("Take over local providers")
                                 checked: false
@@ -891,14 +1218,22 @@ Rectangle {
                                 }, result => page.take(result), () => {
                                     takeOverSwitch.checked = Boolean(page.status?.takeOverLocalProviders);
                                 })
+
+                                // Its text is cut where it does not fit; here it goes on to a second line.
+                                Binding {
+                                    target: takeOverSwitch.contentItem
+                                    property: "wrap"
+                                    value: Text.Wrap
+                                }
                             }
 
-                            Select {
+                            Picker {
                                 id: routingSelect
                                 objectName: "cliproxyapiRoutingStrategy"
-                                Layout.alignment: Align.VCenter
-                                size: "sm"
-                                implicitWidth: Math.min(180, Math.max(120, parent.width - takeOverSwitch.implicitWidth - 8))
+                                // Beside the switch where there is room for it, else under it.
+                                readonly property real beside: Math.floor(parent.width - takeOverSwitch.width - 8)
+
+                                width: Math.min(page.grown(180), beside >= page.grown(120) ? beside : parent.width)
                                 model: page.routingStrategyLabels
                                 currentIndex: page.routingStrategyIndex
                                 onActivated: idx => page.start("setRouting", {
@@ -912,21 +1247,19 @@ Rectangle {
                         Repeater {
                             model: page.status?.instances ?? []
 
-                            delegate: Row {
+                            delegate: Line {
                                 id: instanceRow
 
                                 required property unknown modelData
 
                                 objectName: "cliproxyapiInstance:" + modelData.name
-                                width: parent.width
-                                spacing: 6
+                                least: page.grown(160)
+                                others: instanceBadge.width + 6 + (addBackBtn.visible ? addBackBtn.width + 6 : 0)
 
-                                Badge {
+                                Tag {
                                     id: instanceBadge
                                     objectName: "cliproxyapiInstanceBadge:" + instanceRow.modelData.name
                                     Layout.alignment: Align.VCenter
-                                    size: "sm"
-                                    variant: "soft"
                                     color: page.instanceBadgeColor(instanceRow.modelData)
                                     text: page.instanceBadgeText(instanceRow.modelData)
                                 }
@@ -934,14 +1267,14 @@ Rectangle {
                                 Text {
                                     objectName: "cliproxyapiInstanceText:" + instanceRow.modelData.name
                                     Layout.alignment: Align.VCenter
-                                    width: Math.max(60, parent.width - instanceBadge.width - (addBackBtn.visible ? addBackBtn.width + 6 : 0) - 6)
+                                    width: instanceRow.room
                                     text: page.instanceLine(instanceRow.modelData)
                                     color: instanceRow.modelData.state === "added" || instanceRow.modelData.state === "routed" ? Look.baseContent : Look.muted
                                     wrap: Text.Wrap
-                                    font.size: 12
+                                    font.size: Theme.type.meta.size
                                 }
 
-                                Button {
+                                PageButton {
                                     id: addBackBtn
                                     objectName: "cliproxyapiAddBack:" + instanceRow.modelData.name
                                     Layout.alignment: Align.VCenter
@@ -969,14 +1302,14 @@ Rectangle {
                                 text: qsTr("Take over")
                                 color: Look.muted
                                 verticalAlignment: Text.AlignVCenter
-                                font.size: 12
+                                font.size: Theme.type.meta.size
                             }
 
                             Repeater {
                                 id: takeOverChips
                                 model: page.localProviders
 
-                                delegate: Button {
+                                delegate: PageButton {
                                     id: takeOverChip
 
                                     required property string modelData
@@ -995,25 +1328,25 @@ Rectangle {
                             }
                         }
 
-                        Row {
+                        Flow {
                             visible: page.addableProviders.length > 0
                             width: parent.width
                             spacing: 6
 
-                            Select {
+                            Picker {
                                 id: standaloneSelect
                                 objectName: "cliproxyapiStandaloneProvider"
-                                size: "sm"
-                                implicitWidth: 160
+                                width: Math.min(page.grown(160), parent.width)
                                 model: page.addableProviders.map(name => page.providerLabel(name))
                                 currentIndex: page.standaloneIndex
                                 placeholder: qsTr("Choose a provider")
                                 onActivated: idx => page.standaloneProvider = page.addableProviders[idx] ?? ""
                             }
 
-                            Button {
+                            PageButton {
                                 objectName: "cliproxyapiAddStandalone"
                                 size: "sm"
+                                room: parent.width
                                 variant: "outline"
                                 enabled: page.status !== null && standaloneSelect.currentIndex >= 0
                                     && standaloneSelect.currentIndex < page.addableProviders.length
@@ -1027,7 +1360,6 @@ Rectangle {
 
                     // --- Accounts & multi-provider OAuth ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Accounts")
 
                         Flow {
@@ -1037,10 +1369,11 @@ Rectangle {
                             Repeater {
                                 model: page.oauthProviderList
 
-                                delegate: Button {
+                                delegate: PageButton {
                                     required property unknown modelData
                                     objectName: "cliproxyapiSignIn:" + modelData.id
                                     size: "xs"
+                                    room: parent.width
                                     variant: "soft"
                                     color: "primary"
                                     enabled: page.running && page.signIn?.status !== "wait"
@@ -1077,7 +1410,7 @@ Rectangle {
                                     visible: text.length > 0
                                     color: Look.baseContent
                                     wrap: Text.Wrap
-                                    font.size: 12
+                                    font.size: Theme.type.meta.size
                                     text: {
                                         if (page.signIn?.status !== "wait")
                                             return "";
@@ -1091,22 +1424,22 @@ Rectangle {
                                 }
 
                                 // Device-code banner
-                                Row {
+                                Flow {
                                     width: parent.width
                                     visible: page.signIn?.status === "wait" && page.signIn?.flow === "device"
                                     spacing: 8
 
                                     InlineCode {
+                                        id: deviceCode
                                         objectName: "cliproxyapiDeviceCode"
-                                        Layout.alignment: Align.VCenter
                                         text: page.signIn?.userCode ?? ""
-                                        font.pixelSize: 16
+                                        font.pixelSize: Theme.type.title.size
                                         padding: 8
                                     }
 
-                                    Button {
+                                    PageButton {
                                         objectName: "cliproxyapiCopyDeviceCode"
-                                        Layout.alignment: Align.VCenter
+                                        height: Math.max(implicitHeight, deviceCode.height)
                                         size: "xs"
                                         color: "primary"
                                         text: qsTr("Copy code")
@@ -1115,28 +1448,30 @@ Rectangle {
 
                                     Text {
                                         objectName: "cliproxyapiDeviceHint"
-                                        Layout.alignment: Align.VCenter
+                                        width: Math.min(Math.ceil(implicitWidth), parent.width)
+                                        height: Math.max(implicitHeight, deviceCode.height)
+                                        verticalAlignment: Text.AlignVCenter
+                                        wrap: Text.Wrap
                                         text: page.signIn?.expiresIn !== undefined && page.signIn?.expiresIn !== null ? qsTr("Code valid for %1").arg(page.formatCountdown(page.signIn.expiresIn)) : qsTr("Waiting for browser confirmation…")
                                         color: Look.muted
-                                        font.size: 11
+                                        font.size: Theme.type.caption.size
                                     }
                                 }
 
                                 // Sign-in URL row
-                                Row {
-                                    width: parent.width
+                                Line {
+                                    id: signInUrlLine
                                     visible: page.signIn?.status === "wait"
-                                    spacing: 6
+                                    others: openSignInBtn.width + 6
 
-                                    Input {
+                                    Field {
                                         objectName: "cliproxyapiSignInUrl"
-                                        size: "sm"
-                                        width: Math.max(80, parent.width - openSignInBtn.width - 6)
+                                        width: signInUrlLine.room
                                         readOnly: true
                                         text: page.signIn?.url ?? ""
                                     }
 
-                                    Button {
+                                    PageButton {
                                         id: openSignInBtn
                                         objectName: "cliproxyapiOpenSignIn"
                                         size: "sm"
@@ -1147,21 +1482,20 @@ Rectangle {
                                 }
 
                                 // Callback paste row (hidden during device-code flow)
-                                Row {
-                                    width: parent.width
+                                Line {
+                                    id: addressLine
                                     visible: page.signIn?.status === "wait" && page.signIn?.flow !== "device"
-                                    spacing: 6
+                                    others: finishBtn.width + 6
 
-                                    Input {
+                                    Field {
                                         id: address
                                         objectName: "cliproxyapiSignInAddress"
-                                        size: "sm"
-                                        width: Math.max(80, parent.width - finishBtn.width - 6)
-                                        placeholder: qsTr("http://localhost:…/callback?code=…")
+                                        width: addressLine.room
+                                        placeholder: page.narrow ? qsTr("http://localhost:…") : qsTr("http://localhost:…/callback?code=…")
                                         onAccepted: finishBtn.clicked()
                                     }
 
-                                    Button {
+                                    PageButton {
                                         id: finishBtn
                                         objectName: "cliproxyapiFinishSignIn"
                                         size: "sm"
@@ -1175,22 +1509,23 @@ Rectangle {
                                 }
 
                                 // Error / cancel row
-                                Row {
-                                    width: parent.width
+                                Line {
+                                    id: signInErrorLine
                                     spacing: 8
+                                    others: cancelSignInBtn.width + 8
 
                                     Text {
                                         objectName: "cliproxyapiSignInError"
                                         Layout.alignment: Align.VCenter
-                                        width: Math.max(60, parent.width - cancelSignInBtn.width - 8)
+                                        width: signInErrorLine.room
                                         visible: text.length > 0
                                         text: page.signIn?.status === "error" ? qsTr("The sign-in failed: %1").arg(page.signIn.error) : ""
                                         color: Look.ink("error", 4.5)
                                         wrap: Text.Wrap
-                                        font.size: 12
+                                        font.size: Theme.type.meta.size
                                     }
 
-                                    Button {
+                                    PageButton {
                                         id: cancelSignInBtn
                                         objectName: "cliproxyapiCancelSignIn"
                                         Layout.alignment: Align.VCenter
@@ -1208,7 +1543,7 @@ Rectangle {
                             visible: page.accounts.length === 0 && page.signIn === null
                             text: page.running ? qsTr("No accounts yet. Sign in to a provider above, or add an API key.") : ""
                             color: Look.muted
-                            font.size: 12
+                            font.size: Theme.type.meta.size
                             wrap: Text.Wrap
                         }
 
@@ -1250,8 +1585,9 @@ Rectangle {
                                             width: Math.max(60, parent.width - 14)
                                             text: qsTr("%1 · %2").arg(page.providerLabel(accountCard.modelData.provider)).arg(accountCard.modelData.email || accountCard.modelData.name)
                                             color: accountCard.modelData.disabled ? Look.muted : Look.baseContent
+                                            wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                             elide: Text.ElideRight
-                                            font.size: 13
+                                            font.size: Theme.type.body.size
                                             font.weight: Font.Medium
                                         }
                                     }
@@ -1268,7 +1604,7 @@ Rectangle {
                                             accountCard.modelData.note ?? ""
                                         ].filter(part => String(part).length > 0).join(" · ")
                                         color: Look.muted
-                                        font.size: 11
+                                        font.size: Theme.type.caption.size
                                         wrap: Text.Wrap
                                     }
 
@@ -1286,59 +1622,47 @@ Rectangle {
                                             || Boolean(accountCard.modelData.inferenceVerified)
                                             || page.quotaLine(accountCard.modelData.quota).length > 0
 
-                                        Badge {
+                                        Tag {
                                             objectName: "cliproxyapiNeedsSignIn:" + accountCard.modelData.name
                                             visible: Boolean(accountCard.modelData.requiresSignIn)
-                                            size: "xs"
-                                            variant: "soft"
                                             color: "error"
                                             text: qsTr("Needs sign-in")
                                         }
-                                        Badge {
+                                        Tag {
                                             objectName: "cliproxyapiVerified:" + accountCard.modelData.name
                                             visible: Boolean(accountCard.modelData.inferenceVerified)
-                                            size: "xs"
-                                            variant: "soft"
                                             color: "success"
                                             text: qsTr("Verified")
                                         }
 
-                                        Badge {
+                                        Tag {
                                             visible: accountCard.modelData.priority !== undefined && accountCard.modelData.priority !== null
-                                            size: "xs"
                                             variant: "outline"
                                             text: qsTr("P%1").arg(accountCard.modelData.priority ?? 0)
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: accountCard.modelData.weight !== undefined && accountCard.modelData.weight !== null
-                                            size: "xs"
                                             variant: "outline"
                                             text: qsTr("W%1").arg(accountCard.modelData.weight ?? 1)
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: (accountCard.modelData.success ?? 0) > 0 || (accountCard.modelData.failed ?? 0) > 0
-                                            size: "xs"
-                                            variant: "soft"
                                             color: (accountCard.modelData.failed ?? 0) > 0 ? "warning" : "success"
                                             text: qsTr("%1 ok / %2 err").arg(accountCard.modelData.success ?? 0).arg(accountCard.modelData.failed ?? 0)
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: (accountCard.modelData.nextRetryAfter ?? 0) > 0
-                                            size: "xs"
-                                            variant: "soft"
                                             color: "warning"
                                             text: qsTr("Retry %1").arg(page.formatCountdown(accountCard.modelData.nextRetryAfter ?? 0))
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: (accountCard.modelData.recentRequests ?? 0) > 0
-                                            size: "xs"
                                             variant: "outline"
                                             text: qsTr("%1 recent").arg(accountCard.modelData.recentRequests ?? 0)
                                         }
-                                        Badge {
+                                        Tag {
                                             objectName: "cliproxyapiQuota:" + accountCard.modelData.name
                                             visible: text.length > 0
-                                            size: "xs"
                                             variant: "outline"
                                             text: page.quotaLine(accountCard.modelData.quota)
                                         }
@@ -1348,7 +1672,7 @@ Rectangle {
                                         width: parent.width
                                         spacing: 4
 
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiVerify:" + accountCard.modelData.name
                                             size: "xs"
                                             variant: "ghost"
@@ -1361,7 +1685,7 @@ Rectangle {
                                             }
                                         }
 
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiRefreshAccount:" + accountCard.modelData.name
                                             size: "xs"
                                             variant: "ghost"
@@ -1374,7 +1698,7 @@ Rectangle {
                                             }
                                         }
 
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiResetCooldown:" + accountCard.modelData.name
                                             visible: Boolean(accountCard.modelData.unavailable || (accountCard.modelData.nextRetryAfter ?? 0) > 0)
                                             size: "xs"
@@ -1390,7 +1714,7 @@ Rectangle {
                                         }
 
                                         // Signs this credential in again, in place, rather than adding another.
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiSignInAgain:" + accountCard.modelData.name
                                             size: "xs"
                                             variant: accountCard.modelData.requiresSignIn ? "soft" : "ghost"
@@ -1408,7 +1732,7 @@ Rectangle {
                                             }
                                         }
 
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiToggle:" + accountCard.modelData.name
                                             size: "xs"
                                             variant: "ghost"
@@ -1419,7 +1743,7 @@ Rectangle {
                                             })
                                         }
 
-                                        Button {
+                                        PageButton {
                                             objectName: "cliproxyapiRemove:" + accountCard.modelData.name
                                             size: "xs"
                                             variant: "ghost"
@@ -1437,11 +1761,10 @@ Rectangle {
 
                     // --- Usage limit hubs ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Usage limit hubs")
                         note: qsTr("Pools remote accounts into Limits on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
 
-                        Button {
+                        PageButton {
                             objectName: "cliproxyapiAddHub"
                             size: "xs"
                             variant: "soft"
@@ -1456,24 +1779,25 @@ Rectangle {
                             visible: page.hubs.length === 0
                             text: qsTr("No usage providers configured.")
                             color: Look.muted
-                            font.size: 12
+                            wrap: Text.Wrap
+                            font.size: Theme.type.meta.size
                         }
 
                         Repeater {
                             model: page.hubs
 
-                            delegate: Row {
+                            delegate: Line {
                                 id: hubRow
 
                                 required property unknown modelData
 
                                 objectName: "cliproxyapiHub:" + modelData.id
-                                width: parent.width
-                                spacing: 6
+                                least: page.grown(160)
+                                others: hubActions.width + 6
 
                                 Column {
                                     Layout.alignment: Align.VCenter
-                                    width: Math.max(80, parent.width - hubToggleBtn.width - hubRemoveBtn.width - 12)
+                                    width: hubRow.room
                                     spacing: 2
 
                                     Text {
@@ -1481,8 +1805,9 @@ Rectangle {
                                         width: parent.width
                                         text: hubRow.modelData.label
                                         color: Look.baseContent
+                                        wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                         elide: Text.ElideRight
-                                        font.size: 13
+                                        font.size: Theme.type.body.size
                                         font.weight: Font.Medium
                                     }
 
@@ -1490,36 +1815,39 @@ Rectangle {
                                         width: parent.width
                                         text: page.hubLine(hubRow.modelData)
                                         color: Look.muted
+                                        wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                         elide: Text.ElideRight
-                                        font.size: 11
+                                        font.size: Theme.type.caption.size
                                     }
                                 }
 
-                                Button {
-                                    id: hubToggleBtn
-                                    objectName: "cliproxyapiHubToggle:" + hubRow.modelData.id
+                                Row {
+                                    id: hubActions
                                     Layout.alignment: Align.VCenter
-                                    size: "xs"
-                                    variant: "ghost"
-                                    text: hubRow.modelData.enabled ? qsTr("Switch off") : qsTr("Switch on")
-                                    onClicked: page.start("toggleHub", {
-                                        id: hubRow.modelData.id,
-                                        enabled: !hubRow.modelData.enabled
-                                    }, result => page.take(result))
-                                }
+                                    spacing: 6
 
-                                Button {
-                                    id: hubRemoveBtn
-                                    objectName: "cliproxyapiHubRemove:" + hubRow.modelData.id
-                                    Layout.alignment: Align.VCenter
-                                    size: "xs"
-                                    variant: "ghost"
-                                    color: "error"
-                                    text: qsTr("Remove")
-                                    onClicked: {
-                                        removeHubDialog.hubId = hubRow.modelData.id;
-                                        removeHubDialog.label = hubRow.modelData.label;
-                                        removeHubDialog.open();
+                                    PageButton {
+                                        objectName: "cliproxyapiHubToggle:" + hubRow.modelData.id
+                                        size: "xs"
+                                        variant: "ghost"
+                                        text: hubRow.modelData.enabled ? qsTr("Switch off") : qsTr("Switch on")
+                                        onClicked: page.start("toggleHub", {
+                                            id: hubRow.modelData.id,
+                                            enabled: !hubRow.modelData.enabled
+                                        }, result => page.take(result))
+                                    }
+
+                                    PageButton {
+                                        objectName: "cliproxyapiHubRemove:" + hubRow.modelData.id
+                                        size: "xs"
+                                        variant: "ghost"
+                                        color: "error"
+                                        text: qsTr("Remove")
+                                        onClicked: {
+                                            removeHubDialog.hubId = hubRow.modelData.id;
+                                            removeHubDialog.label = hubRow.modelData.label;
+                                            removeHubDialog.open();
+                                        }
                                     }
                                 }
                             }
@@ -1534,7 +1862,6 @@ Rectangle {
 
                     // --- Usage, last 7 days + Ljos.Charts ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Usage, last 7 days")
 
                         Charts.Chart {
@@ -1590,7 +1917,7 @@ Rectangle {
                             visible: page.usage.length === 0 && page.usageNote.length === 0
                             text: qsTr("Nothing used yet.")
                             color: Look.muted
-                            font.size: 12
+                            font.size: Theme.type.meta.size
                         }
 
                         // A proxy without a usage queue (statistics off, an older release) says why.
@@ -1601,7 +1928,7 @@ Rectangle {
                             text: qsTr("The proxy gives no usage: %1").arg(page.usageNote)
                             color: Look.muted
                             wrap: Text.Wrap
-                            font.size: 12
+                            font.size: Theme.type.meta.size
                         }
 
                         Repeater {
@@ -1628,21 +1955,20 @@ Rectangle {
                                 }
                                 color: Look.baseContent
                                 wrap: Text.Wrap
-                                font.size: 12
+                                font.size: Theme.type.meta.size
                             }
                         }
                     }
 
                     // --- Recent requests ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Recent requests")
 
                         Row {
                             width: parent.width
                             spacing: 6
 
-                            Button {
+                            PageButton {
                                 objectName: "cliproxyapiRequestsFailed"
                                 Layout.alignment: Align.VCenter
                                 size: "xs"
@@ -1656,7 +1982,7 @@ Rectangle {
                                 Layout.alignment: Align.VCenter
                                 text: qsTr("%1 shown").arg(page.filteredRequests.length)
                                 color: Look.muted
-                                font.size: 11
+                                font.size: Theme.type.caption.size
                             }
                         }
 
@@ -1666,7 +1992,7 @@ Rectangle {
                             text: page.requestsOnlyFailed ? qsTr("No failed requests.") : qsTr("No recent requests recorded.")
                             color: Look.muted
                             wrap: Text.Wrap
-                            font.size: 12
+                            font.size: Theme.type.meta.size
                         }
 
                         Repeater {
@@ -1701,11 +2027,9 @@ Rectangle {
                                         width: parent.width
                                         spacing: 6
 
-                                        Badge {
+                                        Tag {
                                             id: requestCodeBadge
                                             Layout.alignment: Align.VCenter
-                                            size: "xs"
-                                            variant: "soft"
                                             color: reqRow.modelData.failed ? "error" : "success"
                                             text: String(reqRow.modelData.statusCode ?? (reqRow.modelData.failed ? "ERR" : "200"))
                                         }
@@ -1719,8 +2043,9 @@ Rectangle {
                                                 reqRow.modelData.account ?? ""
                                             ].filter(p => String(p).length > 0).join(" · ")
                                             color: Look.baseContent
+                                            wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                             elide: Text.ElideRight
-                                            font.size: 12
+                                            font.size: Theme.type.meta.size
                                             font.weight: Font.Medium
                                         }
                                     }
@@ -1729,42 +2054,36 @@ Rectangle {
                                         width: parent.width
                                         spacing: 4
 
-                                        Badge {
+                                        Tag {
                                             visible: (reqRow.modelData.latencyMs ?? 0) > 0
-                                            size: "xs"
                                             variant: "ghost"
                                             text: qsTr("%1 ms").arg(Math.round(reqRow.modelData.latencyMs ?? 0))
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: reqRow.modelData.ttftMs !== undefined && reqRow.modelData.ttftMs !== null
-                                            size: "xs"
                                             variant: "ghost"
                                             text: qsTr("TTFT %1 ms").arg(Math.round(reqRow.modelData.ttftMs ?? 0))
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: (reqRow.modelData.tokens ?? 0) > 0
-                                            size: "xs"
                                             variant: "ghost"
                                             text: qsTr("%1 tok").arg(page.tokens(reqRow.modelData.tokens ?? 0))
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: String(reqRow.modelData.reasoningEffort ?? "").length > 0
-                                            size: "xs"
                                             variant: "outline"
                                             color: "info"
                                             text: String(reqRow.modelData.reasoningEffort ?? "")
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: String(reqRow.modelData.serviceTier ?? "").length > 0
-                                            size: "xs"
                                             variant: "outline"
                                             color: "primary"
                                             text: String(reqRow.modelData.serviceTier ?? "")
                                         }
-                                        Badge {
+                                        Tag {
                                             objectName: "cliproxyapiRequestCode:" + reqRow.modelData.id
                                             visible: String(reqRow.modelData.errorCode ?? "").length > 0
-                                            size: "xs"
                                             variant: "outline"
                                             color: "error"
                                             text: String(reqRow.modelData.errorCode ?? "")
@@ -1776,8 +2095,9 @@ Rectangle {
                                         visible: text.length > 0
                                         text: page.singleLine(reqRow.modelData.error ?? "")
                                         color: Look.ink("error", 4.5)
+                                        wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                         elide: Text.ElideRight
-                                        font.size: 11
+                                        font.size: Theme.type.caption.size
                                     }
                                 }
                             }
@@ -1786,18 +2106,20 @@ Rectangle {
 
                     // --- Upstream API keys ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("API keys")
                         note: qsTr("Upstream keys kept in the proxy's config on this machine and shown masked.")
 
                         Repeater {
                             model: page.keys
 
-                            delegate: Row {
+                            delegate: Flow {
                                 id: keyRow
 
                                 required property unknown modelData
                                 required property int index
+                                // Whether Remove stands beside the headline; else it goes under it.
+                                readonly property real room: width - keyDot.width - 6
+                                readonly property bool stacked: room - removeKeyBtn.width - 6 < page.grown(140)
 
                                 objectName: "cliproxyapiKey:" + modelData.provider + ":" + index
                                 width: parent.width
@@ -1822,17 +2144,18 @@ Rectangle {
                                 }
 
                                 Column {
-                                    width: Math.max(80, parent.width - removeKeyBtn.width - keyDot.width - 12)
+                                    width: Math.floor(keyRow.stacked ? keyRow.room : keyRow.room - removeKeyBtn.width - 6)
                                     spacing: 3
 
                                     Text {
                                         width: parent.width
-                                        height: removeKeyBtn.height
+                                        height: Math.max(implicitHeight, removeKeyBtn.height)
                                         verticalAlignment: Text.AlignVCenter
                                         text: page.keyHeadline(keyRow.modelData)
                                         color: keyRow.modelData.disabled ? Look.muted : Look.baseContent
+                                        wrap: page.narrow ? Text.Wrap : Text.NoWrap
                                         elide: Text.ElideRight
-                                        font.size: 12
+                                        font.size: Theme.type.meta.size
                                     }
 
                                     Flow {
@@ -1843,32 +2166,26 @@ Rectangle {
                                             || Boolean(keyRow.modelData.disabled)
                                             || (Array.isArray(keyRow.modelData.models) && keyRow.modelData.models.length > 0)
 
-                                        Badge {
+                                        Tag {
                                             visible: String(keyRow.modelData.groupName ?? "").length > 0
-                                            size: "xs"
-                                            variant: "soft"
                                             color: "info"
                                             text: String(keyRow.modelData.groupName ?? "")
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: keyRow.modelData.priority !== undefined && keyRow.modelData.priority !== null
-                                            size: "xs"
                                             variant: "outline"
                                             text: qsTr("P%1").arg(keyRow.modelData.priority ?? 0)
                                         }
-                                        Badge {
+                                        Tag {
                                             visible: Boolean(keyRow.modelData.disabled)
-                                            size: "xs"
-                                            variant: "soft"
                                             color: "neutral"
                                             text: qsTr("Disabled")
                                         }
                                         Repeater {
                                             model: Array.isArray(keyRow.modelData.models) ? keyRow.modelData.models : []
 
-                                            delegate: Badge {
+                                            delegate: Tag {
                                                 required property unknown modelData
-                                                size: "xs"
                                                 variant: "ghost"
                                                 text: modelData.alias ? (modelData.alias + " › " + modelData.name) : String(modelData.name ?? "")
                                             }
@@ -1876,7 +2193,7 @@ Rectangle {
                                     }
                                 }
 
-                                Button {
+                                PageButton {
                                     id: removeKeyBtn
                                     objectName: "cliproxyapiRemoveKey:" + keyRow.modelData.provider + ":" + keyRow.modelData.id
                                     size: "xs"
@@ -1891,8 +2208,9 @@ Rectangle {
                             }
                         }
 
-                        // Three rows that end at the card's right edge, whatever its width: the
-                        // provider and the base URL, the group's own fields, then the key and its button.
+                        // Lines that end at the card's right edge, whatever its width: the provider
+                        // and the base URL, the group's own fields, then the key and its button.
+                        // Fields too narrow for their hints stand under each other.
                         Column {
                             id: addKeyForm
 
@@ -1901,72 +2219,68 @@ Rectangle {
                             width: parent.width
                             spacing: gap
 
-                            Row {
-                                width: parent.width
-                                spacing: addKeyForm.gap
+                            Line {
+                                id: keyBaseLine
+                                least: page.grown(180)
+                                others: page.grown(160) + addKeyForm.gap
 
-                                Select {
+                                Picker {
                                     id: keyProviderSelect
                                     objectName: "cliproxyapiKeyProvider"
-                                    size: "sm"
-                                    width: Math.min(160, Math.floor(parent.width * 0.4))
+                                    width: Math.min(page.grown(160), parent.width)
                                     model: page.keyProviderList.map(p => p.label || page.providerLabel(p.id))
                                     currentIndex: 0
                                 }
 
-                                Input {
+                                Field {
                                     id: baseUrl
                                     objectName: "cliproxyapiKeyBase"
-                                    size: "sm"
-                                    width: parent.width - keyProviderSelect.width - addKeyForm.gap
+                                    width: keyBaseLine.room
                                     placeholder: qsTr("Base URL (optional)")
                                 }
                             }
 
-                            Row {
+                            Line {
+                                id: keyGroupLine
                                 visible: page.selectedKeyProviderId === "openai-compatibility"
-                                width: parent.width
-                                spacing: addKeyForm.gap
+                                least: page.grown(180)
+                                others: page.grown(100) + page.grown(70) + 2 * addKeyForm.gap
 
-                                Input {
+                                Field {
                                     id: keyGroup
                                     objectName: "cliproxyapiKeyGroup"
-                                    size: "sm"
-                                    width: Math.floor((parent.width - 3 * addKeyForm.gap) * 0.25)
+                                    width: keyGroupLine.stacked ? parent.width : page.grown(100)
                                     placeholder: qsTr("Group name")
                                 }
 
-                                Input {
+                                Field {
                                     id: keyPriority
                                     objectName: "cliproxyapiKeyPriority"
-                                    size: "sm"
-                                    width: Math.floor((parent.width - 3 * addKeyForm.gap) * 0.2)
+                                    width: keyGroupLine.stacked ? parent.width : page.grown(70)
                                     placeholder: qsTr("Priority")
                                 }
 
-                                Input {
+                                Field {
                                     id: keyModels
                                     objectName: "cliproxyapiKeyModels"
-                                    size: "sm"
-                                    width: parent.width - keyGroup.width - keyPriority.width - 2 * addKeyForm.gap
+                                    width: keyGroupLine.room
                                     placeholder: qsTr("Models (gpt-5=alias, …)")
                                 }
                             }
 
-                            Row {
-                                width: parent.width
-                                spacing: addKeyForm.gap
+                            Line {
+                                id: keyValueLine
+                                others: addKeyBtn.width + addKeyForm.gap
 
-                                Input {
+                                Field {
                                     id: apiKey
                                     objectName: "cliproxyapiKeyValue"
-                                    size: "sm"
-                                    width: parent.width - addKeyBtn.width - addKeyForm.gap
+                                    width: keyValueLine.room
                                     echoMode: TextInput.Password
                                     placeholder: qsTr("API key")
                                 }
 
-                                Button {
+                                PageButton {
                                     id: addKeyBtn
                                     objectName: "cliproxyapiAddKey"
                                     size: "sm"
@@ -2004,22 +2318,20 @@ Rectangle {
 
                     // --- Live log console ---
                     SectionCard {
-                        width: parent.width
                         title: qsTr("Log")
 
-                        Row {
-                            width: parent.width
-                            spacing: 6
+                        Line {
+                            id: logFilterLine
+                            others: clearLogsBtn.width + 6
 
-                            Input {
+                            Field {
                                 id: logFilterInput
                                 objectName: "cliproxyapiLogFilter"
-                                size: "sm"
-                                width: Math.max(100, parent.width - clearLogsBtn.width - 6)
+                                width: logFilterLine.room
                                 placeholder: qsTr("Filter log lines…")
                             }
 
-                            Button {
+                            PageButton {
                                 id: clearLogsBtn
                                 objectName: "cliproxyapiClearLogs"
                                 size: "sm"
@@ -2048,7 +2360,7 @@ Rectangle {
                                 color: Look.muted
                                 wrap: Text.WrapAnywhere
                                 font.family: page.monoFont
-                                font.size: 11
+                                font.size: Theme.type.caption.size
                             }
                         }
                     }
@@ -2058,15 +2370,14 @@ Rectangle {
     }
 
     // --- Add hub dialog ---
-    Dialog {
+    PageDialog {
         id: addHubDialog
 
-        readonly property bool complete: hubUrl.text.trim().length > 0 && hubKey.text.trim().length > 0
-
         objectName: "cliproxyapiAddHubDialog"
-        size: "sm"
-        title: qsTr("Add a CLIProxyAPI hub")
-        description: qsTr("Shows the quota of every account the hub pools, next to the providers on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
+        heading: qsTr("Add a CLIProxyAPI hub")
+        note: qsTr("Shows the quota of every account the hub pools, next to the providers on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
+        confirmText: qsTr("Add hub")
+        complete: hubUrl.text.trim().length > 0 && hubKey.text.trim().length > 0
         onAboutToShow: {
             hubUrl.text = "";
             hubKey.text = "";
@@ -2078,82 +2389,49 @@ Rectangle {
             label: hubLabel.text.trim()
         }, result => page.take(result))
 
-        Input {
+        LabelledField {
             id: hubUrl
             objectName: "cliproxyapiHubUrl"
-            width: parent.width
-            label: qsTr("Hub URL")
-            placeholder: "https://hub.example.ts.net:8318"
+            caption: qsTr("Hub URL")
+            placeholder: page.narrow ? "https://…" : "https://hub.example.ts.net:8318"
             onAccepted: if (addHubDialog.complete)
                 addHubDialog.accept()
         }
 
-        Input {
+        LabelledField {
             id: hubKey
             objectName: "cliproxyapiHubKey"
-            width: parent.width
-            label: qsTr("Management key")
+            caption: qsTr("Management key")
             echoMode: TextInput.Password
             onAccepted: if (addHubDialog.complete)
                 addHubDialog.accept()
         }
 
-        Input {
+        LabelledField {
             id: hubLabel
             objectName: "cliproxyapiHubLabel"
-            width: parent.width
-            label: qsTr("Label (optional)")
-            placeholder: qsTr("Defaults to the hub's host name")
+            caption: qsTr("Label (optional)")
+            placeholder: page.narrow ? qsTr("The hub's host name") : qsTr("Defaults to the hub's host name")
             onAccepted: if (addHubDialog.complete)
                 addHubDialog.accept()
         }
-
-        actions: [
-            Button {
-                objectName: "cliproxyapiAddHubCancel"
-                variant: "ghost"
-                text: qsTr("Cancel")
-                onClicked: addHubDialog.reject()
-            },
-            Button {
-                objectName: "cliproxyapiAddHubConfirm"
-                color: "primary"
-                enabled: addHubDialog.complete
-                text: qsTr("Add hub")
-                onClicked: addHubDialog.accept()
-            }
-        ]
     }
 
     // --- Remove hub confirmation dialog ---
-    Dialog {
+    PageDialog {
         id: removeHubDialog
 
         property string hubId: ""
         property string label: ""
 
         objectName: "cliproxyapiRemoveHubDialog"
-        size: "sm"
         alert: true
-        title: qsTr("Remove %1?").arg(label)
-        description: qsTr("Its management key is deleted from this machine. Its accounts leave Limits; the hub itself is untouched. Add it again with the URL and key to bring them back.")
+        heading: qsTr("Remove %1?").arg(label)
+        note: qsTr("Its management key is deleted from this machine. Its accounts leave Limits; the hub itself is untouched. Add it again with the URL and key to bring them back.")
+        confirmText: qsTr("Remove hub")
+        confirmColor: "error"
         onAccepted: page.start("removeHub", {
             id: hubId
         }, result => page.take(result))
-
-        actions: [
-            Button {
-                objectName: "cliproxyapiRemoveHubCancel"
-                variant: "ghost"
-                text: qsTr("Cancel")
-                onClicked: removeHubDialog.reject()
-            },
-            Button {
-                objectName: "cliproxyapiRemoveHubConfirm"
-                color: "error"
-                text: qsTr("Remove hub")
-                onClicked: removeHubDialog.accept()
-            }
-        ]
     }
 }

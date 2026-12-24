@@ -15,7 +15,7 @@ RowLayout {
     readonly property string shown: model === null ? "" : model.settling ? "ready" : model.state
 
     objectName: "connectionStatusRow"
-    spacing: 8
+    spacing: Theme.space.sm
 
     Label {
         Layout.fillWidth: true
@@ -25,7 +25,7 @@ RowLayout {
         elide: Text.ElideRight
     }
 
-    ShellIcon {
+    StatusIcon {
         name: ({
                 connecting: "circle-dashed",
                 ready: "circle-check",
@@ -33,7 +33,9 @@ RowLayout {
                 offline: "cloud",
                 needsPairing: "lock",
                 blocked: "octagon-alert"
-            })[row.shown] ?? "circle-dashed"
+            })[row.shown] ?? "circle"
+        // Breathing while it waits on a connection that should come by itself.
+        motion: row.shown === "connecting" || row.shown === "retrying" ? "pulse" : "none"
         size: Theme.icon.md
         color: row.shown === "ready" ? Theme.palette.color("success", "#22c55e") : row.shown === "retrying" ? Theme.palette.color("warning", "#f59e0b") : row.shown === "needsPairing" || row.shown === "blocked" ? Theme.palette.color("error", "#ef4444") : Theme.palette.color("textMuted", "#a1a1aa")
     }
@@ -41,6 +43,9 @@ RowLayout {
     Label {
         objectName: "connectionStatus"
         text: row.model === null ? "" : row.model.settling ? qsTr("Connected") : row.model.status
+        // Read out as it changes.
+        Accessible.role: Accessible.StatusBar
+        Accessible.name: text
         color: Theme.palette.color("textMuted", "#a1a1aa")
         font.pixelSize: Theme.type.meta.size
 

@@ -112,17 +112,56 @@ defmodule HalC2.PullRequests.CheckWaitsTest do
   defp answers(host, extra), do: Agent.update(host, fn {_, n} -> {summary(extra), n} end)
   defp reads(host), do: Agent.get(host, &elem(&1, 1))
 
-  defp link,
+  defp link(extra \\ %{}),
     do:
+      Orchestration.dispatch(
+        Map.merge(
+          %{
+            "type" => "thread.pull-request.link",
+            "threadId" => @id,
+            "host" => "github.com",
+            "repository" => "acme/widgets",
+            "number" => 5,
+            "url" => "https://github.com/acme/widgets/pull/5",
+            "source" => "agent"
+          },
+          extra
+        )
+      )
+
+  defp unlink do
+    {:ok, %{"wasLinked" => true}} =
       Orchestration.dispatch(%{
-        "type" => "thread.pull-request.link",
+        "type" => "thread.pull-request.unlink",
         "threadId" => @id,
         "host" => "github.com",
         "repository" => "acme/widgets",
-        "number" => 5,
-        "url" => "https://github.com/acme/widgets/pull/5",
-        "source" => "agent"
+        "number" => 5
       })
+  end
+
+  # A sweep whose read is out while `meanwhile` runs, and then answers `extra`. Every read
+  # from then on waits to be told its answer too.
+  defp late_answer(extra, meanwhile) do
+    test = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test, {:reading, self()})
+
+      receive do
+        {:answer, answer} -> Map.new(refs, &{&1, answer})
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    row_shows()
+    sweep = Task.async(&Sync.sweep/0)
+    assert_receive {:reading, reader}, 30_000
+    meanwhile.()
+    send(reader, {:answer, summary(extra)})
+    :ok = Task.await(sweep, :infinity)
+  end
 
   defp state, do: HalC2.Streams.state(@id)
   defp thread, do: StreamState.get(state(), "thread")[@id]
@@ -318,6 +357,44 @@ defmodule HalC2.PullRequests.CheckWaitsTest do
     # One that failed before it started was the user's too.
     refute Wakes.stopped?(thread(), %{"startedAt" => nil, "requestedAt" => from_now(1_000)})
     assert Wakes.stopped?(thread(), %{"startedAt" => nil, "requestedAt" => from_now(-60_000)})
+  end
+
+  test "a link added back waits by its own reads, not by a late one for the link before" do
+    :ok = sweep()
+    assert waits() == @held
+
+    for checks <- ["pending", "failing"] do
+      late_answer(%{"checksState" => checks}, fn ->
+        unlink()
+        assert waits() == []
+        {:ok, _} = link()
+      end)
+
+      assert %{"snapshot" => nil} = link = the_link()
+      refute Map.has_key?(link, "heard")
+      assert waits() == []
+      assert Wakes.check(@id) == :quiet
+
+      # The read of its own that follows.
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, summary(%{})})
+      row_shows()
+      assert waits() == @held
+    end
+  end
+
+  test "a late answer for the link before leaves the push to one handed over since" do
+    :ok = sweep()
+    pushed = from_now(-11_000)
+    passed = %{"checksState" => "passing"}
+
+    late_answer(passed, fn ->
+      unlink()
+      {:ok, _} = link(%{"automatic" => true, "snapshot" => summary(passed), "pushedAt" => pushed})
+    end)
+
+    assert the_link()["pushedAt"] == pushed
+    assert waits() == @held
   end
 
   test "the commands that push, and only those", %{} do
