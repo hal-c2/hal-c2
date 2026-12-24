@@ -269,7 +269,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
         visible: live > 0 && !view.draft
-        height: visible ? 32 : 0
+        height: visible ? Theme.control.lg : 0
         color: Theme.palette.color("surface", "#141417")
 
         RowLayout {

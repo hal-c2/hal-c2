@@ -37,7 +37,7 @@
   {"lib/hal_c2/stream_state/legacy.ex", [hot: :wait]},
   {"lib/hal_c2/streams/relay.ex", [loop: :loop, loop: :wait]},
   {"lib/hal_c2/streams/server.ex", [await_cold: :wait]},
-  {"lib/hal_c2/subprocess/durable.ex", [detach: :wait, shell: :wait, sweep: :wait]},
+  {"lib/hal_c2/subprocess/durable.ex", [detach: :wait, shell: :wait]},
   {"lib/hal_c2/subprocess/orphans.ex", [ps_process_result: :wait]},
   {"lib/hal_c2/subprocess/sandboxed.ex", [start: :wait, stop: :wait]},
   {"lib/hal_c2/text_generation.ex", [acp_collect: :wait, pi_settled: :wait]},

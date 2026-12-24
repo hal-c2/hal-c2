@@ -24,6 +24,7 @@ SettingsPage {
     readonly property var machine: machines.find(entry => entry.id === chosenMachine) ?? machines[0] ?? null
     readonly property var notice: model ? model.notice : null
     readonly property bool busy: model !== null && model.busy
+    readonly property string busyReason: qsTr("Wait for the last change to finish")
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color danger: Theme.palette.color("errorForeground", "#f87171")
     // What a pairing link may grant (packages/contracts auth scopes); the
@@ -75,7 +76,7 @@ SettingsPage {
         wrapMode: Text.Wrap
     }
 
-    component EntryRow: RowLayout {
+    component EntryRow: Item {
         id: row
 
         required property string label
@@ -86,31 +87,45 @@ SettingsPage {
         signal activated
 
         Layout.fillWidth: true
-        spacing: Theme.space.sm
+        implicitWidth: line.implicitWidth
+        implicitHeight: line.implicitHeight
 
-        Label {
-            Layout.fillWidth: true
-            text: row.label
-            color: page.foreground
-            font.pixelSize: Theme.type.body.size
-            elide: Text.ElideRight
-        }
+        RowLayout {
+            id: line
 
-        Label {
-            Layout.maximumWidth: 320
-            text: row.detail
-            color: page.muted
-            font.pixelSize: Theme.type.meta.size
-            elide: Text.ElideRight
-        }
+            anchors.fill: parent
+            spacing: Theme.space.sm
 
-        ShellButton {
-            visible: row.action.length > 0
-            subtle: true
-            enabled: !page.busy
-            text: row.action
-            Accessible.name: row.actionName
-            onClicked: row.activated()
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
+
+                Label {
+                    Layout.fillWidth: true
+                    text: row.label
+                    color: page.foreground
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: row.detail
+                    color: page.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            ShellButton {
+                visible: row.action.length > 0
+                subtle: true
+                enabled: !page.busy
+                disabledReason: page.busyReason
+                text: row.action
+                Accessible.name: row.actionName
+                onClicked: row.activated()
+            }
         }
     }
 
@@ -270,6 +285,7 @@ SettingsPage {
                     objectName: "connectionsCreateLink"
                     primary: true
                     enabled: !page.busy
+                    disabledReason: page.busyReason
                     text: qsTr("Create pairing link")
                     onClicked: page.createLink(false)
                 }
@@ -277,6 +293,7 @@ SettingsPage {
                 ShellButton {
                     objectName: "connectionsCreateLinkTailscale"
                     enabled: !page.busy
+                    disabledReason: page.busyReason
                     text: qsTr("Create over Tailscale")
                     onClicked: page.createLink(true)
                 }
@@ -333,36 +350,45 @@ SettingsPage {
                     Accessible.name: qsTr("QR code of the pairing link")
                 }
 
-                ColumnLayout {
+                Item {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
-                    spacing: Theme.space.sm
+                    implicitWidth: notes.implicitWidth
+                    implicitHeight: notes.implicitHeight
 
-                    Note {
-                        objectName: "connectionsQrHint"
-                        visible: page.created !== null && !!page.created.qr
-                        text: page.created ? qsTr("Scan this with the HAL-C2 app on a phone, or with the phone's camera. Pairs with: %1.").arg(page.created.machine) : ""
-                    }
+                    ColumnLayout {
+                        id: notes
 
-                    // No QR code for an address no other device can open.
-                    Note {
-                        objectName: "connectionsLocalOnly"
-                        visible: page.created !== null && page.created.localOnly === true
-                        text: page.created ? qsTr("No QR code: a phone cannot open this link. Pairs with: %1, whose MC listens only on its own loopback address. Create the link over Tailscale instead, or start that MC with HAL_C2_MC_HOST set to its LAN or tailnet address.").arg(page.created.machine) : ""
-                        color: page.danger
-                    }
+                        width: parent.width
+                        spacing: Theme.space.sm
 
-                    // A link on another machine is not in the list below.
-                    ShellButton {
-                        objectName: "connectionsRevokeCreated"
-                        visible: page.created !== null && page.created.elsewhere === true
-                        subtle: true
-                        enabled: !page.busy
-                        text: qsTr("Revoke this link")
-                        Accessible.name: page.created ? qsTr("Revoke the pairing link on %1").arg(page.created.machine) : ""
-                        onClicked: Shell.dispatch("connections.pairingLink.revoke", {
-                            id: page.created.id
-                        })
+                        Note {
+                            objectName: "connectionsQrHint"
+                            visible: page.created !== null && !!page.created.qr
+                            text: page.created ? qsTr("Scan this with the HAL-C2 app on a phone, or with the phone's camera. Pairs with: %1.").arg(page.created.machine) : ""
+                        }
+
+                        // No QR code for an address no other device can open.
+                        Note {
+                            objectName: "connectionsLocalOnly"
+                            visible: page.created !== null && page.created.localOnly === true
+                            text: page.created ? qsTr("No QR code: a phone cannot open this link. Pairs with: %1, whose MC listens only on its own loopback address. Create the link over Tailscale instead, or start that MC with HAL_C2_MC_HOST set to its LAN or tailnet address.").arg(page.created.machine) : ""
+                            color: page.danger
+                        }
+
+                        // A link on another machine is not in the list below.
+                        ShellButton {
+                            objectName: "connectionsRevokeCreated"
+                            visible: page.created !== null && page.created.elsewhere === true
+                            subtle: true
+                            enabled: !page.busy
+                            disabledReason: page.busyReason
+                            text: qsTr("Revoke this link")
+                            Accessible.name: page.created ? qsTr("Revoke the pairing link on %1").arg(page.created.machine) : ""
+                            onClicked: Shell.dispatch("connections.pairingLink.revoke", {
+                                id: page.created.id
+                            })
+                        }
                     }
                 }
             }
@@ -407,6 +433,7 @@ SettingsPage {
             ShellButton {
                 visible: page.access !== null && page.access.clients.some(client => !client.current)
                 enabled: !page.busy
+                disabledReason: page.busyReason
                 text: qsTr("Revoke every other client")
                 onClicked: Shell.dispatch("connections.clients.revokeOthers")
             }

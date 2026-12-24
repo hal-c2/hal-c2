@@ -17,6 +17,10 @@ ToolBar {
     property bool saysConnection: true
     default property alias actions: actions.data
 
+    // The width its actions can take with the start of the title still to be
+    // read. A screen with more actions than that offers the rest elsewhere.
+    readonly property real actionsRoom: width - 8 - (canGoBack ? 48 + 4 : 12) - Math.round(48 * Theme.fontScale)
+
     signal backRequested
 
     // Over the screen under it, whatever that draws past its own top edge.

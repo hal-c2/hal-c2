@@ -838,6 +838,30 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert Claude.key(%{"type" => "max"}, %{"ANTHROPIC_API_KEY" => "sk-ant-one"}) == nil
   end
 
+  # Upstream #29855: a key Claude reads by itself pays, whatever subscription is signed in.
+  test "a Claude account names the login that pays" do
+    label = fn account, env -> Claude.account(account, env)["label"] end
+    max = %{"subscriptionType" => "max"}
+    subscription = label.(max, %{})
+
+    for none <- [nil, "", "none"] do
+      assert label.(Map.put(max, "apiKeySource", none), %{}) == subscription
+    end
+
+    for source <- ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"] do
+      keyed = Map.put(max, "apiKeySource", source)
+      assert label.(keyed, %{}) == "Claude API Key"
+
+      assert label.(keyed, %{"ANTHROPIC_BASE_URL" => "https://proxy.test"}) ==
+               "Custom API endpoint"
+
+      assert label.(keyed, %{"CLAUDE_CODE_USE_BEDROCK" => "1"}) == "Amazon Bedrock"
+      assert label.(Map.put(keyed, "apiProvider", "vertex"), %{}) == "Google Vertex AI"
+    end
+
+    assert subscription not in [nil, "Claude API Key"]
+  end
+
   describe "with_command/2" do
     @limits %{"windows" => []}
 

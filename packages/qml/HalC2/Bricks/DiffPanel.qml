@@ -1247,7 +1247,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 3 * Theme.control.md
                     radius: Theme.radiusMd
-                    color: Theme.palette.color("input", "#141416")
+                    color: Theme.palette.color("inputSurface", "#141416")
                     border.color: commentNote.activeFocus ? Theme.palette.color("focus", "#3b82f6") : root.borderColor
 
                     ScrollView {

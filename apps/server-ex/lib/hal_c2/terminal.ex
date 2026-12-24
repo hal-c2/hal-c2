@@ -892,7 +892,7 @@ defmodule HalC2.Terminal do
       :monitor,
       {:winsz, {state.rows, state.cols}},
       {:cd, String.to_charlist(state.cwd)},
-      {:env, [:clear | spawn_env(state.env)]},
+      {:env, [:clear | spawn_env(state.env) ++ [started_for(state)]]},
       {:kill_timeout, 1}
     ]
 
@@ -929,6 +929,10 @@ defmodule HalC2.Terminal do
         end
     end
   end
+
+  # What runs in the terminal names it by this (`HalC2.LocalServers.Owner`).
+  defp started_for(state),
+    do: HalC2.LocalServers.Owner.env(state.thread_id, state.terminal_id)
 
   defp failed(state, message) do
     Logger.warning("terminal #{state.terminal_id}: #{message}")

@@ -651,6 +651,44 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     context
   end
 
+  # A thread's title is written from its message, and its links are looked up for it: the
+  # only place the MC reads a link nobody asked it to open. Every tool is signed in and
+  # would answer.
+  step "the user pastes a link to a pull request on a host that is not github.com or gitlab.com",
+       context do
+    context =
+      context
+      |> World.create_project("shop")
+      |> github([%{"stdout" => %{"title" => "Private work"}}])
+
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "signed-in-tools")
+
+    for tool <- ~w(glab az fj tea) do
+      File.ln_s!(@fake_gh, Path.join(dir, tool))
+      World.put_app_env(:"#{tool}_command", Path.join(dir, tool))
+    end
+
+    links = [
+      "https://github.example.com/hal-c2/code/pull/7",
+      "https://github.com.example.com/hal-c2/code/pull/7",
+      "https://gitlab.example.com/hal-c2/code/-/merge_requests/7",
+      "https://codeberg.org/hal-c2/code/pulls/7",
+      "https://bitbucket.org/hal-c2/code/pull-requests/7",
+      "https://dev.azure.com/hal-c2/code/_git/code/pullrequest/7",
+      "https://github.com@example.com/hal-c2/code/pull/7"
+    ]
+
+    # Two links are looked up at most, so each is pasted in a message of its own.
+    Enum.reduce(links, context, &title(&2, "Review #{&1}"))
+  end
+
+  step "the link is not looked up with the signed-in tools' credentials", context do
+    assert {:ok, _} = context.reply
+    assert File.read!(context.gh_log) == ""
+    refute Enum.any?(calls(context), &(&1["prompt"] =~ "Private work"))
+    context
+  end
+
   # --- images --------------------------------------------------------------------------
 
   step "a title is generated for a message with an image attachment", context do
@@ -1884,7 +1922,7 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
       |> World.update_settings(%{"textGenerationModelSelection" => selection("cursor")})
 
     key = {HalC2.Acp, "cursor", :unauthenticated}
-    :persistent_term.put(key, true)
+    HalC2.PersistentTerm.put(key, true)
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
     context
   end

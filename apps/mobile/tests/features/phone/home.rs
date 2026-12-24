@@ -3,6 +3,8 @@
 //! reads, the thread list narrowed to a project and back, and the archive,
 //! reached from the home screen's bar as the user reaches it.
 
+use std::cell::RefCell;
+
 use chrono::{DateTime, Duration, Utc};
 use ljos::prelude::ObjectId;
 use serde_json::{Value as Json, json};
@@ -355,13 +357,9 @@ pub fn home_more(world: &mut World, id: &str) -> Outcome {
     world.touch(&row)
 }
 
-/// The user opens archived threads: home's More, then Settings' sections.
-fn open_archive(world: &mut World) -> Outcome {
-    if world.state("connection")["phase"] != "connected" {
-        pair_with_environment(world, true)?;
-    } else if !world.is_open() {
-        // Connected by the scenario's background, which may have opened
-        // a thread: the app opens, and the user goes back home.
+/// The user opens Settings from home's More: its list of sections.
+fn open_settings_list(world: &mut World) -> Outcome {
+    if !world.is_open() {
         world.open()?;
     }
     back_home(world)?;
@@ -369,7 +367,32 @@ fn open_archive(world: &mut World) -> Outcome {
     world.wait_until(
         |world| world.find("settingsSections").is_some(),
         |world| format!("the settings; the screen says: {}", screen_texts(world)),
-    )?;
+    )
+}
+
+/// Every section's row on screen, with its name.
+fn settings_rows(world: &World) -> Vec<(String, ObjectId)> {
+    let rows = RefCell::new(Vec::new());
+    world.find_where(|engine, item| {
+        let name = engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string();
+        if name.starts_with("settingsRow") {
+            rows.borrow_mut().push((name, item));
+        }
+        false
+    });
+    rows.into_inner()
+}
+
+/// The user opens archived threads: home's More, then Settings' sections.
+fn open_archive(world: &mut World) -> Outcome {
+    if world.state("connection")["phase"] != "connected" {
+        pair_with_environment(world, true)?;
+    }
+    // Connected by the scenario's background, which may have opened a
+    // thread: the app opens, and the user goes back home.
+    open_settings_list(world)?;
     let section = settings_row(world, "/settings/archived", "the archive")?;
     world.touch_item(section)?;
     world.wait_until(
@@ -422,6 +445,43 @@ fn back_home(world: &mut World) -> Outcome {
 }
 
 pub fn register(steps: &mut Steps) {
+    // The list of settings.
+    steps.surface_step("the user opens the list of settings", |world, _, _| {
+        open_settings_list(world)
+    });
+    steps.surface_step(
+        "its rows, its search and its way back are at least (\\d+) pixels high",
+        |world, c, _| {
+            let least: f64 = c[0]
+                .parse()
+                .map_err(|e| Failure(format!("{}: {e}", c[0])))?;
+            let mut pressed = settings_rows(world);
+            expect!(pressed.len() > 3, "only {} rows are made", pressed.len());
+            for name in ["search", "settingsBack"] {
+                let list = world.item("settingsSections")?;
+                let item = world.find_under(list, |engine, item| {
+                    engine.to_js_string(&engine.read_by_name(item, "objectName")) == name
+                });
+                let item = item.ok_or_else(|| Failure(format!("no {name} in the list")))?;
+                pressed.push((name.into(), item));
+            }
+            for (name, item) in pressed {
+                let height = world.read(item, "height").to_number();
+                expect!(height >= least, "{name} is {height} high");
+            }
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "no section is marked, as none is open beside the list",
+        |world, _, _| {
+            for (name, row) in settings_rows(world) {
+                expect!(!world.flag(row, "current"), "{name} is marked");
+            }
+            Ok(())
+        },
+    );
+
     steps.surface_step(
         "a thread (waits for the user to approve a command|asks the user a question|has a turn running|has a queued turn waiting to start|ended its last turn with an error|hit a provider usage limit|finished work the user has not looked at)",
         |world, c, _| put_state(world, &c[0]),
