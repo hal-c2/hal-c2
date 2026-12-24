@@ -1930,6 +1930,16 @@ Feature: Viewing and editing files
       When a client asks for metadata on that path
       Then the MC returns nothing for it
 
+    # hal-c2#3163: git named the MC's own state files, and stored and committed them, when
+    # the MC's directories sat inside a project's repository.
+    @mc @priority-high
+    Scenario: Git status, diffs, commits and checkpoints leave out the MC's own state files
+      Given the MC keeps its state in a folder of the repository of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then the MC names, shows and commits none of its state files
+      And the user's own files of the same names are listed, shown and committed
+      And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
+
   Rule: Viewing attachments
 
     # Upstream #33125: Back identifies the media it closes to screen reader users.

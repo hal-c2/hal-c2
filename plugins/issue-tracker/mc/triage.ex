@@ -315,7 +315,7 @@ defmodule HalC2Plugins.IssueTracker.Triage do
   def branch(number, title) do
     slug =
       (title || "")
-      |> String.downcase()
+      |> HalC2.TextFold.fold_name()
       |> String.replace(~r/[^a-z0-9]+/, "-")
       |> String.trim("-")
       |> String.slice(0, 40)

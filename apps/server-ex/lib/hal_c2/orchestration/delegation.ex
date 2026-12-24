@@ -1854,8 +1854,6 @@ defmodule HalC2.Orchestration.Delegation do
     at = at || Entities.now()
     status = if status in @terminal, do: status, else: "completed"
     item_id = "turn-item:subagent:#{task["id"]}"
-    # Its wake may start the queue's first run, as `Orchestration.start_next/1` does.
-    if wake?, do: drop_stale_notices(parent_id)
 
     parent_id
     |> HalC2.Streams.transact(:thread, fn state ->
@@ -1960,6 +1958,11 @@ defmodule HalC2.Orchestration.Delegation do
 
       true ->
         command = wake_command(state, parent_id, thread, [task])
+        # The wake may start the queue, whose notices of this task its end makes stale.
+        ended =
+          Orchestration.upsert(state, "subagent", task["id"], &Map.put(&1, "status", status))
+
+        state = StreamState.with_changes(state, Enum.filter([ended], &is_tuple/1))
 
         case Orchestration.decide_dispatch(state, parent_id, command) do
           {changes, {:ok, _} = sent} -> {"delivered", changes, {sent, command}}
@@ -2197,8 +2200,6 @@ defmodule HalC2.Orchestration.Delegation do
                 "completionDelivery" => %{"state" => "disposed", "observedByRunId" => nil}
               })
       else
-        drop_stale_notices(parent_id)
-
         decided =
           HalC2.Streams.transact(parent_id, :thread, fn fresh ->
             still =
@@ -2691,37 +2692,48 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Cancels the queued notices of `thread_id` about a child's request nobody waits on
-  any more: answered or closed, or its task cancelled or gone (Upstream #25680). A
-  question the child's turn closed as it finished is one of those. Called before the
-  thread's queue starts its next run, and before a finished task's wake that may start
-  it first, so a notice whose reason is gone is dropped, not run.
+  The queued runs of the caller's `state` that would tell it of a child's request nobody
+  waits on any more: answered or closed, or its task ended or gone (Upstream #25680). A
+  question answered with a message stays open past its child's turn, for the user, but
+  the caller has the child's result by then (#3175). The caller's queue drops them as it
+  starts, inside its stream, so a child that does not say in time keeps its notice
+  rather than holding the stream.
   """
-  def drop_stale_notices(thread_id) do
-    state = stream(thread_id)
+  def stale_notices(state) do
     messages = StreamState.get(state, "message")
     tasks = StreamState.get(state, "subagent")
 
-    for run <- StreamState.list(state, "run"),
-        run["status"] == "queued",
-        %{"notification" => notice} <- [messages[run["userMessageId"]]],
-        %{"source" => %{"kind" => "delegated_task", "taskIds" => [task_id]}} <- [notice],
-        is_binary(notice["requestId"]) and is_binary(notice["workerThreadId"]),
-        stale_notice?(tasks[task_id], notice["workerThreadId"], notice["requestId"]) do
-      Orchestration.dispatch(%{
-        "type" => "queued-run.cancel",
-        "threadId" => thread_id,
-        "runId" => run["id"]
-      })
-    end
+    notices =
+      for run <- StreamState.list(state, "run"),
+          run["status"] == "queued",
+          %{"notification" => notice} <- [messages[run["userMessageId"]]],
+          %{"source" => %{"kind" => "delegated_task", "taskIds" => [task_id]}} <- [notice],
+          is_binary(notice["requestId"]) and is_binary(notice["workerThreadId"]),
+          do: {run["id"], tasks[task_id], notice["workerThreadId"], notice["requestId"]}
 
-    :ok
+    {ended, open} =
+      Enum.split_with(notices, fn {_run, task, _child, _request} ->
+        task == nil or task["status"] in @terminal
+      end)
+
+    Enum.map(ended, &elem(&1, 0)) ++ answered(open)
   end
 
-  defp stale_notice?(task, child, request_id) do
-    task == nil or task["status"] == "cancelled" or
-      get_in(StreamState.get(stream(child), "runtime-request"), [request_id, "status"]) !=
-        "pending"
+  defp answered([]), do: []
+
+  defp answered(notices) do
+    timeout = Application.get_env(:hal_c2, :delegation_origin_timeout, 1_000)
+
+    read = fn ->
+      for {run_id, _task, child, request_id} <- notices,
+          HalC2.Streams.get(child, "runtime-request", request_id)["status"] != "pending",
+          do: run_id
+    end
+
+    case HalC2.Flows.within_time(read, timeout) do
+      run_ids when is_list(run_ids) -> run_ids
+      _no_answer -> []
+    end
   end
 
   # Claude asks again under an answered request's id: each ask is its own message.

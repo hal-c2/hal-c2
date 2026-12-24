@@ -87,6 +87,8 @@ defmodule HalC2.Application do
       HalC2.Streams.Migrations,
       HalC2.Streams,
       HalC2.Shell,
+      # What an older version left to be put in the settings, before a provider starts.
+      %{id: :settings_carry_over, start: {HalC2.Settings.CarryOver, :start_link, []}},
       # The other members' files, as folders on this machine.
       HalC2.MachineFiles,
       # Turns this MC was running when it stopped end as interrupted.
