@@ -1865,20 +1865,25 @@ defmodule HalC2.Steps.Platform.EventStore do
 
   # It lasts until the scenario ends, so longer than any wait of the MC's.
   step "a database write takes longer than 15 seconds", context do
-    client = Mc.connect(context.mc)
-    Map.merge(context, %{client: client, saving: SlowSave.hold()})
+    access = Mc.pair()
+    client = Mc.connect_as(context.mc, access)
+    Map.merge(context, %{client: client, access: access, saving: SlowSave.hold()})
   end
 
   step "a connected client checks the connection during the write", context do
-    # One that comes while the MC saves is a connected client too.
-    clients = for client <- [context.client, Mc.connect(context.mc)], do: ping(client)
-    Map.put(context, :checking, clients)
+    # Those that come while the MC saves are connected clients too, and the second finds
+    # the MC with the first one's connection still to be noted in the store.
+    new = for _ <- 1..2, do: Mc.connect_as(context.mc, context.access)
+    Map.put(context, :checking, Enum.map([context.client | new], &ping/1))
   end
 
   # The desktop drops a connection whose check has no answer for 20 seconds.
   step "the MC answers in time to keep the client connected", context do
     for client <- context.checking,
         do: assert({%{"t" => "pong"}, _, _} = WsClient.recv_until(client, &pong?/1, 5_000))
+
+    # The MC still counts their device as connected, and says so without waiting.
+    assert [%{"connected" => true}] = HalC2.Auth.clients()
 
     # The write was still under way.
     assert {:current_function, {SlowSave, :wait, 3}} =
