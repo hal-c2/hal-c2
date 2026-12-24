@@ -138,6 +138,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3362 (an agent that died mid-request said only :closed)
 #   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
 #   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
+#   https://github.com/hal-c2/hal-c2/issues/3781 (a key the length limit cut in half showed its rest)
 #   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-acp-registry @mc @priority-low

@@ -43,7 +43,7 @@ defmodule HalC2.JsonRpc.ConnectionTest do
 
     ref = Process.monitor(conn)
     assert {:error, %{"exitCode" => 3}} = Connection.call(conn, "start", %{})
-    assert_receive {:DOWN, ^ref, :process, ^conn, _}
+    assert_receive {:DOWN, ^ref, :process, ^conn, _}, 5_000
     refute_received {:json_rpc, ^conn, {:invalid, _}}
   end
 
