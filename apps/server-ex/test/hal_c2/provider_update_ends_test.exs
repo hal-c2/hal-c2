@@ -20,13 +20,12 @@ defmodule HalC2.ProviderUpdateEndsTest do
     context = context |> World.agents() |> World.providers()
     World.put_app_env(:provider_compatibility, [])
     World.put_app_env(:provider_update_checks, false)
+    # What an earlier test was offered would have every update here refused before its npm runs.
+    forget()
     latest = {"9.9.9", System.monotonic_time(:millisecond)}
     :persistent_term.put({ProviderUpdates, "codex"}, latest)
 
-    on_exit(fn ->
-      for key <- [{ProviderUpdates, "codex"}, @state, {ProviderUpdates, "codex", :offered}],
-          do: :persistent_term.erase(key)
-    end)
+    on_exit(&forget/0)
 
     test = self()
     handler = {__MODULE__, make_ref()}
@@ -42,6 +41,11 @@ defmodule HalC2.ProviderUpdateEndsTest do
 
     on_exit(fn -> :telemetry.detach(handler) end)
     {:ok, context: context}
+  end
+
+  defp forget do
+    for key <- [{ProviderUpdates, "codex"}, @state, {ProviderUpdates, "codex", :offered}],
+        do: :persistent_term.erase(key)
   end
 
   # A global npm install of Codex 0.1.0 whose npm runs `script`.
