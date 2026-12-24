@@ -15,6 +15,11 @@ defmodule HalC2.ProviderUpdatesTest do
     on_exit(fn ->
       for driver <- ["codex", "claudeAgent"],
           do: :persistent_term.erase({HalC2.ProviderUpdates, driver})
+
+      # What `advisory` offered here: a later test's update of another install would be
+      # refused for it.
+      for driver <- ["codex", "claudeAgent", "opencode", "grok", "pi"],
+          do: :persistent_term.erase({HalC2.ProviderUpdates, driver, :offered})
     end)
   end
 
@@ -537,7 +542,10 @@ defmodule HalC2.ProviderUpdatesTest do
 
   test "a CLI MacPorts installed is updated by hand, with its port's command shown",
        %{tmp_dir: dir} do
-    macports(dir, ~s(echo "$2 is provided by: agent-cli"))
+    # MacPorts answers once it is told to.
+    gate = Path.join(dir, "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    macports(dir, ~s(read go < "#{gate}"; echo "$2 is provided by: agent-cli"))
     codex = by_macports(dir, "codex", "lib/node_modules/@openai/codex/bin/codex.js")
     grok = by_macports(dir, "grok", "share/grok/grok")
 
@@ -546,6 +554,7 @@ defmodule HalC2.ProviderUpdatesTest do
       assert %{"canUpdate" => false, "updateCommand" => nil} =
                HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
 
+      {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo go > "#{gate}")])
       assert_receive {:hal_c2_providers_changed, _}, 15_000
 
       assert %{"canUpdate" => false, "updateCommand" => "sudo port upgrade agent-cli"} =
