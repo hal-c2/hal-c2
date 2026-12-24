@@ -4091,7 +4091,7 @@ defmodule HalC2.Orchestration.DelegationTest do
           trusted: true
         )
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, HalC2.Test.Wait.ms()
 
       %{
         repo: repo,

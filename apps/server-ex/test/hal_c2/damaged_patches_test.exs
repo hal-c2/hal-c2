@@ -181,7 +181,7 @@ defmodule HalC2.DamagedPatchesTest do
         message("m2", "the visible otter")
       ])
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"t1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"t1", _}]}}, HalC2.Test.Wait.ms()
     assert found("walrus") == ["t1"]
 
     damage(path, 2, ~s({"s":{"id":"m1","te))
@@ -343,7 +343,7 @@ defmodule HalC2.DamagedPatchesTest do
         message("m2", "the visible otter")
       ])
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"t1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"t1", _}]}}, HalC2.Test.Wait.ms()
     assert found("walrus") == ["t1"]
     [_, m1, _] = events(path)
     damage(path, 2, ~s({"s":{"id":"m1","te))

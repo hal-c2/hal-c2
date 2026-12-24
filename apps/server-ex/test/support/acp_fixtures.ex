@@ -520,7 +520,7 @@ defmodule HalC2.Test.AcpFixtures do
   def stream(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
 
   @doc "Waits until `fun.(state)` is truthy on the thread's stream; returns its value."
-  def await_stream(thread_id, fun, timeout \\ 5_000) do
+  def await_stream(thread_id, fun, timeout \\ HalC2.Test.Wait.ms()) do
     case fun.(stream(thread_id)) do
       result when result not in [nil, false] ->
         result
