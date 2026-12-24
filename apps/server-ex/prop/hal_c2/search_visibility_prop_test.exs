@@ -12,6 +12,9 @@ defmodule HalC2.SearchVisibilityPropTest do
   The reference says of each message what the user did to it. The transcript
   (`HalC2.Projection.Timeline.visible_items/2`) is asked the same, so the two agree on what
   hidden means, and finding in the thread (`HalC2.ThreadFind`) finds what the transcript has.
+  A find also starts at any message, shown or not, with a match or without, and moves from
+  there: the reference lists every match in the order the messages were shown, and says itself
+  which one that comes to.
   """
 
   use ExUnit.Case, async: false
@@ -40,7 +43,7 @@ defmodule HalC2.SearchVisibilityPropTest do
   property "search finds exactly the messages the thread shows",
     numtests: HalC2.Prop.numtests(150),
     max_size: 30 do
-    forall steps <- steps() do
+    forall {steps, places} <- {steps(), places()} do
       HalC2.Prop.explain(
         fn ->
           HalC2.Prop.scratch_home("search-visibility")
@@ -49,12 +52,12 @@ defmodule HalC2.SearchVisibilityPropTest do
           try do
             commit([{"thread", @thread, %{"s" => thread()}}])
             :ok = Search.backfill()
-            holds?(steps)
+            holds?(steps, places)
           after
             HalC2.Prop.stop_services()
           end
         end,
-        fn -> %{steps: steps} end
+        fn -> %{steps: steps, places: places} end
       )
     end
   end
@@ -87,7 +90,11 @@ defmodule HalC2.SearchVisibilityPropTest do
     )
   end
 
-  defp holds?(steps) do
+  # Where finds start: the `n`th message, or one there never was, an occurrence in it, and how
+  # far to move from there.
+  defp places, do: resize(10, list({nat(), range(0, 3), range(-4, 4)}))
+
+  defp holds?(steps, places) do
     model = Enum.reduce(steps, %{}, &step/2)
     words = for {_, %{words: words}} <- model, word <- words, do: word
     shown = for {_, m} <- model, not m.hidden, do: List.last(m.words)
@@ -98,11 +105,70 @@ defmodule HalC2.SearchVisibilityPropTest do
     transcript = transcript(model, queued())
 
     in_thread = for word <- words, count = find(word), count > 0, do: {word, count}
-    in_transcript = for word <- transcript(model, []), do: {word, 1}
+
+    in_transcript =
+      for word <- transcript(model, []),
+          %{words: words} = m <- Map.values(model),
+          word in words,
+          do: {word, m.times}
 
     law(:search, Enum.sort(found), Enum.sort(shown)) and
       law(:transcript, Enum.sort(transcript), Enum.sort(shown)) and
-      law(:find, Enum.sort(in_thread), Enum.sort(in_transcript))
+      law(:find, Enum.sort(in_thread), Enum.sort(in_transcript)) and
+      Enum.all?(places, fn place ->
+        {start, offset} = place(place, model)
+        law({:start, start, offset}, selected(start, offset), expected(start, offset, model))
+      end)
+  end
+
+  defp place({n, occurrence, offset}, model) do
+    ids = Enum.sort(Map.keys(model)) ++ ["none"]
+    {{Enum.at(ids, rem(n, length(ids))), occurrence}, offset}
+  end
+
+  # Most messages have the word "word", some more than once.
+  defp selected({id, occurrence}, offset) do
+    {:ok, found} =
+      HalC2.ThreadFind.find(%{
+        "threadId" => @thread,
+        "query" => "word",
+        "start" => %{"entryId" => id, "occurrence" => occurrence},
+        "offset" => offset
+      })
+
+    {found["totalMatches"], found["activeIndex"], found["match"]}
+  end
+
+  # The first match at the place or past it, in the list of all the thread shows, and from it
+  # one step at a time.
+  defp expected({id, occurrence}, offset, model) do
+    shown = for {id, %{at: at, hidden: false} = m} when at != nil <- model, do: {at, id, m}
+
+    matches =
+      for {at, id, m} <- Enum.sort(shown),
+          String.starts_with?(List.last(m.words), "word"),
+          nth <- 0..(m.times - 1),
+          do: {{at, nth}, %{"entryId" => id, "runId" => m.run, "occurrence" => nth}}
+
+    first =
+      case List.keyfind(shown, id, 1) do
+        {at, _, _} -> Enum.find_index(matches, fn {place, _} -> place >= {at, occurrence} end)
+        nil -> nil
+      end
+
+    last = length(matches) - 1
+
+    step =
+      if offset < 0,
+        do: &if(&1 == 0, do: last, else: &1 - 1),
+        else: &if(&1 == last, do: 0, else: &1 + 1)
+
+    if matches == [] do
+      {0, 0, nil}
+    else
+      index = Enum.reduce(List.duplicate(step, abs(offset)), first || 0, & &1.(&2))
+      {length(matches), index, matches |> Enum.at(index) |> elem(1)}
+    end
   end
 
   defp search(word), do: Search.threads(%{"query" => word})
@@ -131,8 +197,9 @@ defmodule HalC2.SearchVisibilityPropTest do
   end
 
   # --- the steps -----------------------------------------------------------------
-  # model: message id => %{n, run, state, words, hidden}, `n` the order it was said in and
-  # the ordinal of the run made for it, `words` all it ever said, the last being what it says.
+  # model: message id => %{n, run, state, words, times, at, hidden}, `n` the order it was said
+  # in and the ordinal of the run made for it, `words` all it ever said, the last being what it
+  # says, `times` over, and `at` its place among the messages the transcript was given.
 
   defp step(:send, model), do: say(model, "completed", "turn_start")
   defp step(:queue, model), do: say(model, "queued", nil)
@@ -140,7 +207,7 @@ defmodule HalC2.SearchVisibilityPropTest do
   defp step({:start, n}, model) do
     change(model, n, :queued, fn id, m ->
       commit([run(m.run, %{"status" => "running"}), item(id, m.run, "queued_turn")])
-      %{m | state: :started_queued}
+      %{m | state: :started_queued, at: given(model)}
     end)
   end
 
@@ -160,7 +227,7 @@ defmodule HalC2.SearchVisibilityPropTest do
             item(id, target, "steer")
           ])
 
-          %{m | run: target, state: :steered}
+          %{m | run: target, state: :steered, at: given(model)}
         end)
     end
   end
@@ -168,7 +235,7 @@ defmodule HalC2.SearchVisibilityPropTest do
   defp step({:edit, n}, model) do
     change(model, n, :queued, fn id, m ->
       word = "edit#{pad(m.n)}n#{length(m.words)}z"
-      commit([{"message", id, %{"s" => %{"text" => word}}}])
+      commit([{"message", id, %{"s" => %{"text" => text(word, m.times)}}}])
       %{m | words: m.words ++ [word]}
     end)
   end
@@ -264,9 +331,17 @@ defmodule HalC2.SearchVisibilityPropTest do
     # One the thread kept no message of still had its number.
     n = map_size(model) + 1
     {id, run} = {"m#{pad(n)}", "r#{pad(n)}"}
-    word = "word#{pad(n)}"
+    # Every third does not have the word a find starts from (`selected/2`), nor has an edited one.
+    word = if(rem(n, 3) == 0, do: "still", else: "word") <> pad(n)
+    times = 1 + rem(n, 2)
 
-    message = %{"id" => id, "role" => "user", "text" => word, "runId" => run, "createdAt" => @at}
+    message = %{
+      "id" => id,
+      "role" => "user",
+      "text" => text(word, times),
+      "runId" => run,
+      "createdAt" => @at
+    }
 
     commit(
       [
@@ -275,9 +350,21 @@ defmodule HalC2.SearchVisibilityPropTest do
       ] ++ if(intent, do: [item(id, run, intent)], else: [])
     )
 
-    state = if intent, do: :sent, else: :queued
-    Map.put(model, id, %{n: n, run: run, state: state, words: [word], hidden: false})
+    said = %{
+      n: n,
+      run: run,
+      state: if(intent, do: :sent, else: :queued),
+      words: [word],
+      times: times,
+      at: if(intent, do: given(model)),
+      hidden: false
+    }
+
+    Map.put(model, id, said)
   end
+
+  defp text(word, times), do: word |> List.duplicate(times) |> Enum.join(" ")
+  defp given(model), do: Enum.count(model, fn {_, m} -> m.at != nil end)
 
   defp change(model, n, state, fun) do
     case model |> Enum.filter(&(elem(&1, 1).state == state)) |> Enum.sort() do

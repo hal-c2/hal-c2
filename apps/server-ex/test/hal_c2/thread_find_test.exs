@@ -54,6 +54,54 @@ defmodule HalC2.ThreadFindTest do
     assert from.("m1", 7, 0) == {2, "m2", 0}
   end
 
+  test "a find starts at an entry without a match, and selects the first one after it" do
+    run("r1", "completed")
+    run("undone", "rolled_back")
+    said("above", "r1", "nothing")
+    said("m1", "r1", "deploy deploy")
+    item("command", "r1", %{"type" => "command_execution", "output" => "deploy"})
+    item("thought", "r1", %{"type" => "reasoning", "text" => "deploy"})
+    said("empty", "r1", "")
+    said("hidden", "undone", "deploy")
+    item("plan", "r1", %{"type" => "proposed_plan", "markdown" => "deploy it"})
+    said("below", "r1", "nothing")
+
+    from = fn id, occurrence, offset ->
+      place = %{"start" => %{"entryId" => id, "occurrence" => occurrence}, "offset" => offset}
+      at(find("deploy", place))
+    end
+
+    assert from.("above", 0, 0) == {0, "m1", 0}
+    # What a command printed or the agent thought is not looked in, and is still a place to
+    # start at.
+    assert from.("command", 0, 0) == {2, "plan", 0}
+    assert from.("thought", 0, 0) == {2, "plan", 0}
+    assert from.("empty", 0, 0) == {2, "plan", 0}
+    # None left below: around to the first.
+    assert from.("below", 0, 0) == {0, "m1", 0}
+    # Not any of its matches either: an occurrence is one of the entry's own.
+    assert from.("empty", 5, 0) == {2, "plan", 0}
+    assert from.("m1", 2, 0) == {2, "plan", 0}
+    assert from.("plan", 1, 0) == {0, "m1", 0}
+
+    # The next and the previous are the selected match's.
+    assert from.("empty", 0, 1) == {0, "m1", 0}
+    assert from.("empty", 0, -1) == {1, "m1", 1}
+    assert from.("below", 0, 1) == {1, "m1", 1}
+    assert from.("below", 0, -1) == {2, "plan", 0}
+
+    # A rollback took the entry away: from the top, not from where it was.
+    assert from.("hidden", 0, 0) == {0, "m1", 0}
+
+    # `index` is a match's own number, wherever the client is.
+    start = %{"start" => %{"entryId" => "empty", "occurrence" => 0}}
+    assert at(find("deploy", Map.put(start, "index", 1))) == {1, "m1", 1}
+    # The entry it starts at is no match.
+    assert %{"totalMatches" => 3} = find("deploy", start)
+
+    assert %{"totalMatches" => 0, "activeIndex" => 0, "match" => nil} = find("nowhere", start)
+  end
+
   test "text matches as it reads: letters of any case or accent, whitespace, quotes, Markdown" do
     run("r1", "completed")
     said("m1", "r1", "The CAFÉ is\n  open 🎉 don’t knock")
@@ -130,6 +178,7 @@ defmodule HalC2.ThreadFindTest do
     for n <- 1..450 do
       run("r#{n}", if(rem(n, 3) == 0, do: "rolled_back", else: "completed"), n)
       said("m#{n}", "r#{n}", "needle #{n}")
+      if n == 100, do: said("read", "r#{n}", "nothing to find")
     end
 
     # Not read back until it is started again.
@@ -139,6 +188,13 @@ defmodule HalC2.ThreadFindTest do
 
     assert total("needle") == 300
     assert at(find("needle", %{"index" => 299})) == {299, "m449", 0}
+
+    from = &at(find("needle", %{"start" => %{"entryId" => &1, "occurrence" => 0}}))
+    assert Streams.state("t1").entities["turn-item"]["item-read"] == nil
+    # Two of three count: "m100" is the 67th, and "m101" the next.
+    assert from.("read") == {67, "m101", 0}
+    # One a rollback hid is a place no more.
+    assert from.("m99") == {0, "m1", 0}
   end
 
   test "a find that cannot be made says why" do

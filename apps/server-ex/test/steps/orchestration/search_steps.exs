@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Orchestration.Search do
   import ExUnit.Assertions
 
   alias HalC2.{Checkpoint, StreamState}
+  alias HalC2.Projection.Timeline
   alias HalC2.Test.Mc.World
 
   # --- threads and messages ------------------------------------------------------------
@@ -254,6 +255,40 @@ defmodule HalC2.Steps.Orchestration.Search do
        %{args: [query, thread]} = context do
     {reply, context} = find(context, thread, query)
     Map.put(context, :reply, reply)
+  end
+
+  # The reply is one the thread shows, beside the app: clients draw it as "(empty response)".
+  step "a turn has an empty assistant text reply alongside an inline HTML render or MCP app",
+       context do
+    context = context |> World.providers() |> World.named_thread("rendered")
+    prompt = "show the mcp app without a word"
+
+    assert %{"status" => "completed", "id" => run} =
+             World.finish_turn(context, "rendered", prompt)
+
+    state = World.state(context, "rendered")
+
+    shown =
+      for item <- Timeline.visible_items(state, fn _ -> nil end), item["runId"] == run, do: item
+
+    assert Enum.any?(shown, &match?(%{"mcpApp" => %{"attachmentId" => _}}, &1))
+    assert [%{"messageId" => reply}] = Enum.filter(shown, &(&1["type"] == "assistant_message"))
+    assert %{"text" => "", "streaming" => false} = StreamState.fetch(state, "message", reply)
+    Map.merge(context, %{rendered_run: run, prompt: prompt})
+  end
+
+  step "the user searches the thread for {string}", %{args: [query]} = context do
+    {reply, context} = find(context, context.thread, query)
+    Map.put(context, :reply, reply)
+  end
+
+  step "that turn is not matched as {string}", %{args: [placeholder]} = context do
+    assert {:ok, %{"totalMatches" => 0, "match" => nil}} = context.reply
+    # Nor by the placeholder as it is drawn, in a turn a find does look in.
+    assert {{:ok, %{"totalMatches" => 0}}, context} = find(context, context.thread, placeholder)
+    assert {{:ok, %{"match" => match}}, context} = find(context, context.thread, context.prompt)
+    assert match["runId"] == context.rendered_run
+    context
   end
 
   # --- searching -----------------------------------------------------------------------

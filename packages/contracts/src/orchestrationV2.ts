@@ -3342,7 +3342,15 @@ export class OrchestrationGetWorkflowScriptError extends Schema.TaggedError<Orch
   }
 }
 
-/** Finds `query` in one thread. The match selected is number `index`, or `start`'s moved by `offset`. */
+/**
+ * Finds `query` in one thread. The match selected is number `index`, or `start`'s moved by
+ * `offset`, around the ends.
+ *
+ * `start` can name any entry the thread shows, with a match or without, such as the first one
+ * on screen: the match is number `occurrence` in it, or with fewer there the first one after
+ * it, and past the last match the first. An entry the thread no longer shows starts at the
+ * first match.
+ */
 export const OrchestrationV2SearchThreadInput = Schema.Struct({
   threadId: ThreadId,
   query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),

@@ -10,7 +10,8 @@ defmodule HalC2.ThreadFind do
   entry (the message's id, or the turn item's for a plan or a question) and its place among
   that entry's matches, never by an offset, which only the client's drawing of the text has.
 
-  The thread is read a page at a time in the caller's process, and only counts are kept.
+  The thread is read a page at a time in the caller's process, and only the counts of the
+  entries with a match are kept, and the place of the one a find starts at.
   """
 
   alias HalC2.{ComposerContext, StreamState, TextFold}
@@ -22,12 +23,16 @@ defmodule HalC2.ThreadFind do
   # How many items' messages are read together.
   @page 200
 
-  @typep entry :: {id :: String.t(), run_id :: String.t() | nil, count :: pos_integer}
+  @typep entry :: {id :: String.t(), run_id :: String.t() | nil, count :: non_neg_integer}
 
   @doc """
   Finds `query` (1 to 200 characters) in `threadId`. The selected match is number `index`,
-  at most the last; without one it is `start`'s (an entry and an occurrence in it, the first
-  match when that is gone) moved by `offset`, around the ends.
+  at most the last; without one it is `start`'s moved by `offset`, around the ends.
+
+  `start` is an entry and an occurrence in it. The entry is any the thread shows, a command
+  or an empty reply too, as a client knows what is on screen and not what has a match. With
+  fewer matches in it than that, or none, the first one after it is selected. Past the last
+  match that is the first of all, as it is for an entry the thread does not show any more.
   """
   @spec find(map) :: {:ok, map} | {:error, String.t()}
   def find(%{"threadId" => thread_id} = input) do
@@ -40,8 +45,8 @@ defmodule HalC2.ThreadFind do
             {:error, "This thread was deleted."}
 
           %{} ->
-            {:ok,
-             state |> entries(query |> comparable() |> String.trim()) |> select(input, state.seq)}
+            query = query |> comparable() |> String.trim()
+            {:ok, state |> entries(query, input["start"]["entryId"]) |> select(input, state.seq)}
 
           nil ->
             {:error, "This thread is not on this MC."}
@@ -64,17 +69,19 @@ defmodule HalC2.ThreadFind do
       end
   end
 
-  # The entries with a match, in the transcript's order.
-  @spec entries(StreamState.t(), String.t()) :: [entry]
+  # The entries with a match, and entry `start` with or without one, in the transcript's order.
+  @spec entries(StreamState.t(), String.t(), String.t() | nil) :: [entry]
   # Accent marks alone are nothing to look for.
-  defp entries(_state, ""), do: []
+  defp entries(_state, "", _start), do: []
 
-  defp entries(state, query) do
+  defp entries(state, query, start) do
     index = Timeline.index(StreamState.list(state, "run"), [], [])
 
     state
     |> StreamState.all("turn-item")
-    |> Stream.filter(&(&1["type"] in @found and Timeline.visible?(index, &1)))
+    |> Stream.filter(
+      &((&1["type"] in @found or id(&1) == start) and Timeline.visible?(index, &1))
+    )
     |> Stream.chunk_every(@page)
     |> Stream.transform(MapSet.new(), fn items, answered ->
       messages =
@@ -90,13 +97,18 @@ defmodule HalC2.ThreadFind do
         for item <- items,
             {item["messageId"], item["runId"]} not in answered,
             count = item |> said(messages) |> count(query),
-            count > 0,
-            do: {get(item, "messageId") || item["id"], get(item, "runId"), count}
+            count > 0 or id(item) == start,
+            do: {id(item), get(item, "runId"), count}
 
       {found, answered}
     end)
     |> Enum.to_list()
   end
+
+  defp id(item), do: get(item, "messageId") || item["id"]
+
+  # What is not looked in: only the place it has counts.
+  defp said(%{"type" => type}, _messages) when type not in @found, do: []
 
   defp said(%{"type" => "user_input_request"} = item, _messages) do
     answers = item |> get("questionAnswer") |> get("answers")
@@ -165,6 +177,7 @@ defmodule HalC2.ThreadFind do
     }
   end
 
+  # The number of the match a find starts at, one past the last when none is left.
   defp start(_entries, nil), do: 0
 
   defp start(entries, %{"entryId" => id, "occurrence" => occurrence}) do
