@@ -766,7 +766,10 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   # Runs at 01:30 before the change and at 02:30 after it, two hours later.
   step "the clocks go back an hour between two runs", context do
-    context |> pin(~U[2026-11-01 05:30:00.000Z]) |> run_due("a")
+    context = pin(context, ~U[2026-11-01 05:30:00.000Z])
+    tick()
+    await_task(context, "a", &(&1["runCount"] == 1))
+    context
   end
 
   step "the next run is two hours after the last one", context do
@@ -1763,7 +1766,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
       context
       |> task(bound, %{"threadId" => id, "schedule" => %{"type" => "webhook"}})
       |> task(unbound, %{"threadId" => id})
-      |> edit(unbound, %{"threadId" => nil})
+      |> edit(unbound, %{"threadId" => nil, "threadMode" => "new_thread"})
 
     assert {:ok, %{"task" => %{"threadId" => nil}}} = context.reply
     {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => task_id(context, bound)})
@@ -2235,11 +2238,17 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     {context, World.thread(context, thread)}
   end
 
+  # The sidebar can list a run's thread a moment after the run is answered.
   defp await_launched(find) do
+    :ok = HalC2.Shell.subscribe(self())
+    await_listed(find)
+  end
+
+  defp await_listed(find) do
     case find.() do
       nil ->
         receive do
-          {:hal_c2_shell, _} -> await_launched(find)
+          {:hal_c2_shell, _} -> await_listed(find)
         after
           5_000 -> flunk("no thread was launched")
         end

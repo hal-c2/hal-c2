@@ -193,7 +193,7 @@ Feature: Scheduled tasks
     Then the agent is told "Webhook tasks run when their URL receives a request."
 
   # Upstream #29620: Run now replaced the reason a run was refused with "Could not run schedule task."
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: Running a task now that is <state> says so
     Given task "a" is <state>
     When the user runs task "a" now
@@ -207,7 +207,7 @@ Feature: Scheduled tasks
 
   # Upstream #17458: run_scheduled_task_now answered with the task's binding, so a run that
   # started a new thread answered with none.
-  @backlog @mc
+  @mc
   Scenario Outline: An agent running a task now is told the thread the run went to
     Given task "a" <binding>
     When an agent runs task "a" now and <result>
@@ -266,7 +266,7 @@ Feature: Scheduled tasks
     Then task "a" runs
 
   # Upstream #15768: interval tasks count elapsed time across daylight saving changes.
-  @backlog @mc
+  @mc
   Scenario: An interval task keeps its interval across a clock change
     Given a task runs every two hours in New York
     When the clocks go back an hour between two runs
@@ -293,7 +293,7 @@ Feature: Scheduled tasks
 
   # Upstream #27098: idle servers stopped polling every few seconds; in review, a task whose next
   # run was beyond the year 9999 stalled every other task. The once-a-minute check above stays.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A task due thousands of years from now does not hold up the others
     Given task "a" is next due in the year 11533
     And task "b" is due now
@@ -453,7 +453,7 @@ Feature: Scheduled tasks
       | no remote or local branch is named "main" or "master"            | "main"             |
 
   # Upstream #22070: tasks bound to a deleted thread were left behind with their webhook deliveries.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread deletes the tasks bound to it
     Given "Check CI" is bound to thread "caller" and "Nightly" was unbound from it
     When the user deletes thread "caller"

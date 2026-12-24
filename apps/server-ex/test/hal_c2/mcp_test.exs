@@ -1887,7 +1887,15 @@ defmodule HalC2.McpTest do
 
   # Runs `fun` in a traced process: its result, and what it saved a scheduled task with.
   defp traced_upsert(fun) do
-    task = Task.async(fn -> receive(do: (:go -> fun.())) end)
+    task =
+      Task.async(fn ->
+        receive do
+          :go -> fun.()
+        after
+          5_000 -> flunk("The trace never started.")
+        end
+      end)
+
     HalC2.Test.CallTrace.calls({HalC2.ScheduledTasks, :upsert, 1}, [[:_]], task.pid)
     send(task.pid, :go)
     result = Task.await(task, 10_000)

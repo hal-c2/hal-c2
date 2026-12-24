@@ -149,7 +149,7 @@ defmodule HalC2.ScheduledTasksDestinationsTest do
   # An effects hook that holds a deleted thread's task clean-up until its worker stops.
   def hold(test, :execute, %{"type" => "scheduled-tasks.cleanup"}) do
     send(test, :holding)
-    Process.sleep(:infinity)
+    Process.sleep(60_000)
   end
 
   def hold(_test, _stage, _effect), do: :ok
