@@ -784,6 +784,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
         args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
       })
 
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
     local = &:peer.call(peer, :calendar, :universal_time_to_local_time, [{{2026, 11, 1}, &1}])
 
     assert {local.({5, 30, 0}), local.({7, 30, 0})} ==
@@ -1664,13 +1665,14 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context |> Map.put(:bound, bound) |> task(name, %{"threadId" => bound})
   end
 
-  # An earlier run has a thread of its own, which the answer must not name.
+  # An earlier run has a thread of its own, which the answer must not name. The clock is
+  # pinned, and a run is known by the time it started, so the agent's comes a second later.
   step ~r/^an agent runs task "(?<name>[^"]+)" now and the run starts "(?<thread>[^"]+)"$/,
        %{args: [name, thread]} = context do
     context = run_now(context, name)
     assert {:ok, %{"threadId" => _}} = context.reply
     earlier = await_launched(fn -> List.first(task_threads(context, name)) end)
-    context = run_by_agent(context, name)
+    context = context |> advance(1_000) |> run_by_agent(name)
     assert {:ok, %{"lastRunStatus" => "succeeded"}} = context.reply
     started = await_launched(fn -> List.first(task_threads(context, name) -- [earlier]) end)
     put_in(context, [Access.key(:threads, %{}), thread], started)
