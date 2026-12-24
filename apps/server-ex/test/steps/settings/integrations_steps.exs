@@ -22,7 +22,7 @@ defmodule HalC2.Steps.Settings.Integrations do
   @secret "hunter2-registry"
 
   step "the user has opened the Integrations settings", context do
-    context = World.fake_device_tools(context)
+    context = context |> World.fake_device_tools() |> fake_node()
     World.put_client(context, "default", World.client(context))
   end
 
@@ -169,7 +169,7 @@ defmodule HalC2.Steps.Settings.Integrations do
 
     %{"hub" => hub, "agent" => agent} = local_tools(context.reply)
     assert {hub["runningVersion"], agent["runningVersion"]} == {nil, nil}
-    assert_started(false, false)
+    assert_started(context, false, false)
     context
   end
 
@@ -223,19 +223,19 @@ defmodule HalC2.Steps.Settings.Integrations do
 
   step "nothing starts", context do
     assert {:ok, %{"hostStatus" => "disabled"}} = context.reply
-    assert_started(false, false)
+    assert_started(context, false, false)
     context
   end
 
   step "the hub starts and agent tools do not", context do
     assert {:ok, %{"hostStatus" => "ready"}} = context.reply
-    assert_started(true, false)
+    assert_started(context, true, false)
     context
   end
 
   step "the hub and the agent tools start", context do
     assert {:ok, %{"hostStatus" => "ready"}} = context.reply
-    assert_started(true, true)
+    assert_started(context, true, true)
     context
   end
 
@@ -265,7 +265,7 @@ defmodule HalC2.Steps.Settings.Integrations do
 
   step "the device hub stays off", context do
     assert {:ok, %{"hostStatus" => "disabled"}} = context.reply
-    assert_started(false, false)
+    assert_started(context, false, false)
     context
   end
 
@@ -392,12 +392,13 @@ defmodule HalC2.Steps.Settings.Integrations do
         do: plant(context, version, day)
 
     dir = Mc.tmp_dir(context.mc, "prunes")
-    for fifo <- ~w(held gate), do: {_, 0} = System.cmd("mkfifo", [Path.join(dir, fifo)])
+    for fifo <- ~w(held gate go), do: {_, 0} = System.cmd("mkfifo", [Path.join(dir, fifo)])
     in_dir = &sh(Path.join(dir, &1))
 
     ExUnit.Callbacks.on_exit(fn ->
       # Lets a `ps` that outlived its MC go.
-      System.cmd("sh", ["-c", "for f; do : 3<>\"$f\"; done", "sh", Path.join(dir, "gate")])
+      gates = for fifo <- ~w(gate go), do: Path.join(dir, fifo)
+      System.cmd("sh", ["-c", "for f; do : 3<>\"$f\"; done", "sh" | gates])
     end)
 
     fake_ps(context, """
@@ -405,6 +406,9 @@ defmodule HalC2.Steps.Settings.Integrations do
       rm #{in_dir.("die")}; echo held > #{in_dir.("held")}; read _ < #{in_dir.("gate")}; exit 1
     fi
     echo start >> #{in_dir.("log")}
+    if [ -e #{in_dir.("first")} ]; then
+      rm #{in_dir.("first")}; echo held > #{in_dir.("held")}; read _ < #{in_dir.("go")}
+    fi
     sleep 0.5
     echo end >> #{in_dir.("log")}
     echo "1 0 S /sbin/init"
@@ -419,12 +423,7 @@ defmodule HalC2.Steps.Settings.Integrations do
     mc = OtherMc.sharing(context.mc.home)
     {os_pid, _} = monitored = OtherMc.monitored(mc)
 
-    held =
-      Port.open({:spawn_executable, System.find_executable("cat")}, [
-        :binary,
-        args: [Path.join(context.prunes, "held")]
-      ])
-
+    held = prune_held(context)
     :peer.cast(mc, HalC2.Devices, :prune_tool, ["hub"])
     assert_receive {^held, {:data, "held\n"}}, 30_000
     assert {:error, :held} = HalC2.HomeLock.with_lock(prune_lock(context), fn -> :taken end)
@@ -436,14 +435,33 @@ defmodule HalC2.Steps.Settings.Integrations do
     context
   end
 
+  # The other MC's prune goes on only once this one's was refused the lock, so they do meet.
   step "both prune at the same time", context do
+    File.write!(Path.join(context.prunes, "first"), "")
+    held = prune_held(context)
+
     other =
       Task.async(fn ->
         :peer.call(context.other_mc, HalC2.Devices, :prune_tool, ["hub"], 60_000)
       end)
 
-    mine = HalC2.Devices.prune_tool("hub")
-    Map.put(context, :prunes_done, [mine, Task.await(other, 60_000)])
+    assert_receive {^held, {:data, "held\n"}}, 30_000
+
+    %{pid: pid} =
+      mine =
+      Task.async(fn ->
+        receive do: (:go -> HalC2.Devices.prune_tool("hub"))
+      end)
+
+    lock = {HalC2.HomeLock, :with_lock, 2}
+    1 = :erlang.trace_pattern(lock, [{:_, [], [{:return_trace}]}])
+    1 = :erlang.trace(pid, true, [:call])
+    send(pid, :go)
+    assert_receive {:trace, ^pid, :return_from, ^lock, {:error, :held}}, 30_000
+    :erlang.trace_pattern(lock, false)
+
+    {_, 0} = System.cmd("sh", ["-c", ": > \"$1\"", "sh", Path.join(context.prunes, "go")])
+    Map.put(context, :prunes_done, Task.await_many([mine, other], 60_000))
   end
 
   step "the dead holder's lock is reclaimed", context do
@@ -546,7 +564,10 @@ defmodule HalC2.Steps.Settings.Integrations do
   end
 
   # The hub answers on its port, and agent-device leaves its daemon's address, once started.
-  defp assert_started(hub?, agent?) do
+  # One that was started and stopped again shows only in what `node` ran.
+  defp assert_started(context, hub?, agent?) do
+    ran = File.read!(node_log(context))
+    assert {ran =~ "/expo-device-hub/", ran =~ "/agent-device/"} == {hub?, agent?}
     assert is_binary(HalC2.Devices.hub_origin()) == hub?
     daemon = Path.join(HalC2.Devices.agent_state_dir(), "daemon.json")
     assert File.exists?(daemon) == agent?
@@ -554,6 +575,13 @@ defmodule HalC2.Steps.Settings.Integrations do
 
   defp tool_folder(context, package), do: Path.join([context.mc.home, "tools", package])
   defp uninstall(context, package), do: File.rm_rf!(tool_folder(context, package))
+
+  # A port that says "held" once a prune has the lock and lists the processes.
+  defp prune_held(context) do
+    held = Path.join(context.prunes, "held")
+    Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, args: [held]])
+  end
+
   defp prune_lock(context), do: Path.join(tool_folder(context, "expo-device-hub"), ".prune.lock")
 
   defp entry_path(context, package, version),
@@ -648,6 +676,16 @@ defmodule HalC2.Steps.Settings.Integrations do
 
     fake_command(context, "npm", "echo \"$@\" >> #{sh(npm_log(context))}\n" <> body)
   end
+
+  # The real `node`, which notes what it is asked to run.
+  defp fake_node(context) do
+    node = System.find_executable("node")
+    File.write!(node_log(context), "")
+    log = "echo \"$@\" >> #{sh(node_log(context))}\n"
+    fake_command(context, "node", log <> "exec #{sh(node)} \"$@\"\n")
+  end
+
+  defp node_log(context), do: Path.join(context.mc.home, "node.log")
 
   defp fake_ps(context, body), do: fake_command(context, "ps", body)
 

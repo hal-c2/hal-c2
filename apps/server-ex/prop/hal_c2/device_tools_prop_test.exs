@@ -2,10 +2,10 @@ defmodule HalC2.DeviceToolsPropTest do
   @moduledoc """
   The device hub's versions on disk, through `HalC2.Devices`' updates and prunes, against a
   model of which are complete, when each was installed, and which run. Commands plant what
-  other installs left (complete versions, ones that stopped midway, staging folders, a
-  removal cut off, a symlink out of the folder), start and stop processes, hide the process
-  list, and update or prune with an npm that works, fails, dies half way or forgets the
-  tool's entry.
+  other installs left (complete versions, ones that stopped midway, are marked as another
+  version or lack the tool, staging folders, a removal cut off, a symlink out of the
+  folder), start and stop processes, hide the process list, and update or prune with an npm
+  that works, fails, dies half way or forgets the tool's entry.
 
   After each command the folder holds exactly what the model says: a prune takes no version
   that is required, previous, running or incomplete, and none at all while the required one
@@ -117,7 +117,7 @@ defmodule HalC2.DeviceToolsPropTest do
 
     frequency([
       {8, {:call, __MODULE__, :installed, [oneof([@required | @versions]), state.day]}},
-      {2, {:call, __MODULE__, :half_installed, [oneof([@required | @versions])]}},
+      {2, {:call, __MODULE__, :half_installed, half_installed()}},
       {1, {:call, __MODULE__, :staged, [range(1, 3)]}},
       {1, {:call, __MODULE__, :linked, [version]}},
       {1, {:call, __MODULE__, :cut_off, [version]}},
@@ -129,6 +129,9 @@ defmodule HalC2.DeviceToolsPropTest do
     ])
   end
 
+  defp half_installed,
+    do: [oneof([@required | @versions]), oneof([:unmarked, :marked_as_another, :no_entry])]
+
   # Planting replaces nothing.
   def precondition(state, {:call, _, command, [version | _]})
       when command in [:installed, :half_installed, :linked],
@@ -139,7 +142,7 @@ defmodule HalC2.DeviceToolsPropTest do
   def next_state(state, _, {:call, _, :installed, [version, day]}),
     do: %{state | complete: Map.put(state.complete, version, day), day: state.day + 1}
 
-  def next_state(state, _, {:call, _, command, [version]})
+  def next_state(state, _, {:call, _, command, [version | _]})
       when command in [:half_installed, :linked],
       do: %{state | kept: MapSet.put(state.kept, version)}
 
@@ -223,8 +226,16 @@ defmodule HalC2.DeviceToolsPropTest do
     seen(:ok)
   end
 
-  def half_installed(version) do
-    File.mkdir_p!(Path.join([root(), version, "node_modules"]))
+  def half_installed(version, what) do
+    dir = Path.join(root(), version)
+    plant(root(), version, 28)
+
+    case what do
+      :unmarked -> File.rm!(Path.join(dir, ".install-complete"))
+      :marked_as_another -> File.write!(Path.join(dir, ".install-complete"), "0.0.1\n")
+      :no_entry -> File.rm!(Path.join(dir, @entry))
+    end
+
     seen(:ok)
   end
 

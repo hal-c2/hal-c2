@@ -66,11 +66,16 @@ defmodule HalC2.Devices.ToolVersionsTest do
     plant(Path.join(dir, "tools/other"), "1.0.0", 1)
     File.mkdir_p!(Path.join(root, ".removing-notes"))
     File.write!(Path.join(root, "1.0.9"), "a file")
+    # Marked complete, but as another version, or without the tool in it.
+    for version <- ~w(1.0.7 1.0.8), do: plant(root, version, 1)
+    :ok = ToolVersions.mark_complete(Path.join(root, "1.0.7"), "1.0.6")
+    File.rm!(Path.join([root, "1.0.8", @entry]))
 
     assert {:ok, [_ | _]} = ToolVersions.prune(root, @entry, "2.0.0")
 
     kept =
-      ~w(.prune.lock .removing-1.1.2 .removing-notes .staging-abc 1.0.9 1.1.1 1.2.0 2.0.0 latest)
+      ~w(.prune.lock .removing-1.1.2 .removing-notes .staging-abc 1.0.7 1.0.8 1.0.9 1.1.1
+         1.2.0 2.0.0 latest)
 
     assert Enum.sort(File.ls!(root)) == kept
     assert ToolVersions.complete?(outside, @entry, "1.1.1")
