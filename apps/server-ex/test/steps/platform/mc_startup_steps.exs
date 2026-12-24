@@ -2199,6 +2199,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   step "an MC already serves the selected home", context do
     home = Mc.tmp_dir(context.mc, "served-home")
     {lock, holder} = recorded_live_mc(context, {:mc, home})
+    # An MC that has recorded itself has made its store.
+    assert HalC2.Auth.pairing_links(Path.join(Path.dirname(lock), "hal-c2.sqlite")) == []
     Map.merge(context, %{served_home: home, lock: lock, holder: holder})
   end
 

@@ -114,6 +114,27 @@ defmodule HalC2.StoreGuardTest do
     end
   end
 
+  # An MC takes the home's lock before it makes the store of a new home.
+  test "beside an MC that has not made its store yet, a command makes none",
+       %{tmp_dir: dir} do
+    home = Path.join(dir, "starting")
+    File.mkdir_p!(home)
+    Application.put_env(:hal_c2, :home, home)
+
+    HomeLock.with_lock(HomeLock.path(home), fn ->
+      export = ["Cart", Path.join(dir, "cart.thread")]
+
+      for {command, args} <- [{HalC2.Pair, []}, {Mix.Tasks.HalC2.Thread.Export, export}] do
+        assert {:error, message} = run(command, args)
+        assert message =~ home
+        assert message =~ "once it has started"
+        refute message =~ "another HAL-C2 version"
+      end
+    end)
+
+    refute File.exists?(Path.join(home, "hal-c2.sqlite"))
+  end
+
   describe "with no MC running" do
     test "a command brings an older store to this format and does its work",
          %{store: store, tmp_dir: dir} do

@@ -15,11 +15,11 @@ defmodule HalC2.Test.ForeignMc do
   @spec start(Path.t(), Path.t()) :: [port]
   def start(dir, store) do
     sqlite3 = System.find_executable("sqlite3") || flunk("another MC is stood in by sqlite3")
-    lock = Port.open({:spawn_executable, sqlite3}, [:binary, args: [HomeLock.path(dir)]])
+    lock = open(sqlite3, HomeLock.path(dir))
     Port.command(lock, "BEGIN EXCLUSIVE;\nSELECT 'held';\n")
     assert_receive {^lock, {:data, "held" <> _}}, 5_000
 
-    log = Port.open({:spawn_executable, sqlite3}, [:binary, args: [store]])
+    log = open(sqlite3, store)
 
     Port.command(log, """
     .output /dev/null
@@ -34,9 +34,19 @@ defmodule HalC2.Test.ForeignMc do
     [lock, log]
   end
 
-  @doc "Ends it, as its input does."
+  defp open(sqlite3, file),
+    do: Port.open({:spawn_executable, sqlite3}, [:binary, :exit_status, args: [file]])
+
+  @doc "Ends it. Its processes are gone, and with them its hold on the home, once this returns."
   @spec stop([port]) :: :ok
-  def stop(ports), do: Enum.each(ports, &Port.close/1)
+  def stop(ports) do
+    for port <- ports do
+      Port.command(port, ".quit\n")
+      assert_receive {^port, {:exit_status, _}}, 5_000
+    end
+
+    :ok
+  end
 
   @doc "The bytes of the store and of its `-wal`."
   @spec files(Path.t()) :: %{Path.t() => binary}

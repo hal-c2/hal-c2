@@ -1749,8 +1749,14 @@ defmodule HalC2.Store do
     {:noreply, state}
   end
 
+  # A connection with a live statement stays open, and locks the file as it closes, until
+  # the statement is collected: a moment after this process is gone, or longer on a slow
+  # disk. (A store opened to read has none.)
   @impl true
-  def terminate(_reason, state), do: Sqlite3.close(state.db)
+  def terminate(_reason, state) do
+    for {_name, stmt} <- Map.get(state, :stmts, %{}), do: Sqlite3.release(state.db, stmt)
+    Sqlite3.close(state.db)
+  end
 
   # A store updated in place by a release upgrade does not run `init/1` again, and one from
   # before it trapped exits does not trap them yet: callers already retry a

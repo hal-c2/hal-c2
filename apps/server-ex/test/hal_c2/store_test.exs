@@ -87,10 +87,24 @@ defmodule HalC2.StoreTest do
 
     # The test's supervisor starts it again.
     :ok = GenServer.stop(store, {:shutdown, :moved})
-    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}
+    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}, 5_000
 
     assert {:ok, 1} = Task.await(write)
     assert [%{id: "t1"}] = Store.list_streams(path)
+  end
+
+  # The last connection to close takes the WAL away. The state is held here, so a statement
+  # the store left would never be collected, and would keep its connection open.
+  test "a store that has stopped has closed its file", %{path: path} do
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    state = :sys.get_state(Store)
+    checkpointer = Process.monitor(state.checkpointer)
+
+    :ok = stop_supervised(Store)
+    assert_receive {:DOWN, ^checkpointer, :process, _, _}, 5_000
+
+    refute File.exists?(path <> "-wal")
+    assert %{path: ^path} = state
   end
 
   # Without the trap the stop would kill the store inside the call: before its COMMIT
@@ -266,7 +280,7 @@ defmodule HalC2.StoreTest do
     {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
 
     Process.exit(:sys.get_state(store).checkpointer, :boom)
-    assert_receive {:DOWN, ^ref, :process, ^store, :boom}
+    assert_receive {:DOWN, ^ref, :process, ^store, :boom}, 5_000
 
     # The test's supervisor starts it again, and the write waits for it.
     assert {:ok, 2} = Store.append([{:thread, "t2", [change("t2")]}])

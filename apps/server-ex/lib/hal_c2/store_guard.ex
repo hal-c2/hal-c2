@@ -30,7 +30,7 @@ defmodule HalC2.StoreGuard do
   """
   @spec rows(Path.t(), (reference -> any), (-> result)) :: result | refused when result: any
   def rows(path, make, fun) do
-    if pending?(path, make), do: alone(path, &other_release/1, fun), else: fun.()
+    if pending?(path, make), do: alone(path, &not_ours/2, fun), else: fun.()
   end
 
   @doc """
@@ -41,7 +41,7 @@ defmodule HalC2.StoreGuard do
   def reading(path, fun) do
     with :start <- running(path, fun) do
       if pending?(path, &Store.ensure_schema/1),
-        do: alone(path, &other_release/1, fn -> started([path: path], fun) end),
+        do: alone(path, &not_ours/2, fn -> started([path: path], fun) end),
         else: started([path: path, read_only: true], fun)
     end
   end
@@ -50,7 +50,7 @@ defmodule HalC2.StoreGuard do
   @spec writing(Path.t(), (-> result)) :: result | refused when result: any
   def writing(path, fun) do
     with :start <- running(path, fun),
-         do: alone(path, &stop_it/1, fn -> started([path: path], fun) end)
+         do: alone(path, &stop_it/2, fn -> started([path: path], fun) end)
   end
 
   @doc """
@@ -143,7 +143,7 @@ defmodule HalC2.StoreGuard do
     # Tagged, as `fun` may answer an error of its own.
     case HomeLock.with_lock(lock, fn -> {:ran, fun.()} end) do
       {:ran, result} -> result
-      {:error, :held} -> {:refused, advice.(in_use(dir, HomeLock.holder(lock)))}
+      {:error, :held} -> {:refused, advice.(in_use(dir, HomeLock.holder(lock)), path)}
     end
   end
 
@@ -152,14 +152,21 @@ defmodule HalC2.StoreGuard do
     "The HAL-C2 home #{dir} is in use by a running MC or by the doctor#{process}"
   end
 
-  defp other_release(in_use) do
-    in_use <>
-      ", and its store is in the format of another HAL-C2 version, which this command would " <>
-      "change. Nothing was changed. Run the command of the version that MC runs, " <>
-      "or stop the MC first and run this one again."
+  # sobelow_skip ["Traversal.FileModule"]
+  defp not_ours(in_use, path) do
+    if File.exists?(path) do
+      in_use <>
+        ", and its store is in the format of another HAL-C2 version, which this command would " <>
+        "change. Nothing was changed. Run the command of the version that MC runs, " <>
+        "or stop the MC first and run this one again."
+    else
+      in_use <>
+        " that has not made its store yet. Nothing was changed. " <>
+        "Run this command again once it has started."
+    end
   end
 
-  defp stop_it(in_use) do
+  defp stop_it(in_use, _path) do
     in_use <>
       ", and this command writes threads to its store. Nothing was changed. " <>
       "Stop the MC first and run this command again."

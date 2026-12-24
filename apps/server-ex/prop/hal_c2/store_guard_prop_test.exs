@@ -68,7 +68,9 @@ defmodule HalC2.StoreGuardPropTest do
         {:thread, "cart", [{"thread", "cart", %{"s" => thread}}]}
       ])
 
+    watch_store(store)
     GenServer.stop(store)
+    store_closed()
     Auth.pairing_links(path)
     ForeignMc.older(path)
     template = File.read!(path)
@@ -170,26 +172,13 @@ defmodule HalC2.StoreGuardPropTest do
   end
 
   def mc_stops do
-    ports = Process.get(:mc) || []
-    pids = for port <- ports, {:os_pid, pid} <- [Port.info(port, :os_pid)], do: pid
-    ForeignMc.stop(ports)
-    Process.put(:mc, nil)
-    # The store and the lock are free once its processes are gone.
-    if pids != [], do: gone(pids, 2_000)
+    if mc = Process.put(:mc, nil), do: ForeignMc.stop(mc)
     :ok
-  end
-
-  defp gone(pids, tries) do
-    cond do
-      not Enum.any?(pids, &File.dir?("/proc/#{&1}")) and free?() -> :ok
-      tries == 0 -> raise "sqlite3 #{inspect(pids)} did not exit"
-      true -> receive(after: (5 -> gone(pids, tries - 1)))
-    end
   end
 
   # The older copy a user puts back, as from a backup.
   def put_back do
-    for suffix <- ["-wal", "-shm"], do: File.rm(store() <> suffix)
+    for suffix <- ["", "-wal", "-shm"], do: File.rm(store() <> suffix)
     File.write!(store(), Process.get(:template))
     :ok
   end
@@ -215,6 +204,7 @@ defmodule HalC2.StoreGuardPropTest do
   def reading do
     observed(fn ->
       StoreGuard.reading(store(), fn ->
+        watch_store()
         2 = length(Store.list_streams(store()))
         {:done, meanwhile()}
       end)
@@ -225,6 +215,7 @@ defmodule HalC2.StoreGuardPropTest do
   def writing do
     observed(fn ->
       StoreGuard.writing(store(), fn ->
+        watch_store()
         title = %{"s" => %{"title" => "again"}}
         {:ok, _} = Store.append([{:thread, "cart", [{"thread", "cart", title}]}])
         {:done, meanwhile()}
@@ -248,7 +239,25 @@ defmodule HalC2.StoreGuardPropTest do
   defp observed(fun) do
     before = files()
     answer = fun.()
+    store_closed()
     {answer, files() == before, found()}
+  end
+
+  # A store's checkpointer closes its own connection a moment after the store stopped, and
+  # locks the file while it does.
+  defp watch_store(store \\ Store) do
+    %{checkpointer: checkpointer} = :sys.get_state(store)
+    if checkpointer, do: Process.put(:closing, Process.monitor(checkpointer))
+  end
+
+  defp store_closed do
+    if ref = Process.delete(:closing) do
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        10_000 -> raise "the store's checkpointer did not close it"
+      end
+    end
   end
 
   defp files, do: Map.new([store(), store() <> "-wal"], &{&1, File.read(&1)})
