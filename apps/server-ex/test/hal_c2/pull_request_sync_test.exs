@@ -1463,6 +1463,8 @@ defmodule HalC2.PullRequestSyncTest do
     rules!(dir, [stack_rule(404)])
     id = thread!("t-crash")
     {:ok, _} = link(id, 5, "manual")
+    # A link whose row comes after the sync started is read at once, sweep or not.
+    :ok = HalC2.Streams.flush_shell(id)
     start_supervised!({Sync, interval: nil})
 
     for crash <- [fn -> raise "no" end, fn -> exit(:no) end] do

@@ -256,15 +256,23 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # Two sweeps, the second by the rows from before the first, on a pull request that has a
-  # new comment each time and the mergeability GitHub gives then.
+  # new comment each time and the mergeability GitHub gives then: mostly one the link did
+  # not have, then unknown, which is when the older value could come back (hal-c2#3987).
   defp sweeps_behind(state) do
-    case for {{_, n}, :open} <- state.shown, n in @github, do: n do
+    case for {{_, n} = link, :open} <- state.shown, n in @github, do: {n, state.merges[link]} do
       [] ->
         []
 
       open ->
-        answers = [oneof(open), oneof(~w(MERGEABLE CONFLICTING)), oneof(@mergeable)]
-        [{8, {:call, __MODULE__, :sweep_behind, answers}}]
+        [
+          {16,
+           let {n, had} <- oneof(open) do
+             other = if had == "mergeable", do: "CONFLICTING", else: "MERGEABLE"
+             first = frequency([{3, other}, {1, oneof(~w(MERGEABLE CONFLICTING))}])
+             second = frequency([{3, "UNKNOWN"}, {1, oneof(@mergeable)}])
+             {:call, __MODULE__, :sweep_behind, [n, first, second]}
+           end}
+        ]
     end
   end
 
@@ -328,10 +336,10 @@ defmodule HalC2.PullRequestSyncPropTest do
   # Rows put back as they were tell the sync nothing new only when each link was read
   # before.
   def precondition(state, {:call, _, :sweep_behind, _args}) do
-    Enum.all?(Map.values(state.host), &(&1 not in [:refused, :missing])) and
-      Enum.all?(state.linked, fn {n, threads} ->
+    Enum.all?(state.linked, fn {n, threads} ->
+      state.host[n] not in [:refused, :missing] and
         Enum.all?(threads, &(state.shown[{&1, n}] != nil))
-      end)
+    end)
   end
 
   def precondition(state, {:call, _, :relink_late, [thread, n, _out, _later]}),
