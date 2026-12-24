@@ -13,4 +13,11 @@ defmodule HalC2.TextFold do
     |> String.downcase()
     |> String.replace(["’", "‘", "ʼ"], "'")
   end
+
+  @doc """
+  `text` folded for a plain ASCII name, such as a branch: a Latin letter with no plain
+  form (`ß`) is left out, so it does not split its word.
+  """
+  @spec fold_name(String.t()) :: String.t()
+  def fold_name(text), do: text |> fold() |> String.replace(~r/(?![a-z])\p{Latin}/u, "")
 end
