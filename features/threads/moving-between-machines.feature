@@ -15,6 +15,8 @@
 #     every other member says, a switched-off one once it is back)
 #   apps/server-ex/lib/hal_c2/thread_archive.ex (what the destination writes of a thread: a plugin's
 #     mark stays behind)
+#   apps/server-ex/lib/hal_c2/portable_sessions.ex (a session the destination already has is its own:
+#     an import leaves it as it is, also where OpenCode wrongly says it is not there)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (threadsStay read from the package on disk; an install
 #     cut off at any point leaves the package installed or aside, never missing)
 #   apps/server-ex/lib/hal_c2/project_environment.ex (a session loads the environment of the project it
@@ -1037,6 +1039,21 @@ Feature: Moving a thread and its agent to another machine
       And the attachments and terminal scrollback the import copied are removed
       And the checkpoints and the agent's session the import placed are removed
       And "desktop" lists no thread "Alpha"
+
+    @mc @plugin-opencode
+    Scenario Outline: An import never changes an OpenCode session the destination already has
+      Given "laptop" has OpenCode <version> and "desktop" has OpenCode <version>
+      And "Alpha" runs on OpenCode with a native session on "laptop"
+      And OpenCode on "desktop" has an older copy of the session, in another folder
+      But OpenCode on "desktop" wrongly says it has no such session, and fails to import one
+      When the user imports "alpha.hal-c2-thread" on "desktop" into the project "shop"
+      Then OpenCode on "desktop" still has its own copy of the session, as it was
+      And on the next message a new OpenCode session starts on "desktop" with the handoff
+
+      Examples:
+        | version |
+        | 1       |
+        | 2       |
 
     @mc
     Scenario: An import of the previous server's file that fails part way leaves the destination as it was

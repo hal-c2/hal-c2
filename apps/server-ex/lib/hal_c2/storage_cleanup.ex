@@ -903,8 +903,15 @@ defmodule HalC2.StorageCleanup do
   # staged files, untracked ones (whatever the repository's own status settings
   # hide) unless only tracked edits count, and, for "any-local-files", ignored
   # files besides installed dependencies, which can be secrets or local data. Nil
-  # when it has none.
+  # when it has none. One that holds the MC's own files always does, and is asked no
+  # more: the reasons below name files.
   defp local_changes(path, keep_when) do
+    if HalC2.Workspace.git_scope(path).held == [],
+      do: other_changes(path, keep_when),
+      else: "Holds the MC's own files"
+  end
+
+  defp other_changes(path, keep_when) do
     untracked = if keep_when == "tracked-changes", do: "no", else: "all"
     status = ~w(status --porcelain=v1 -z --ignore-submodules=none --untracked-files=#{untracked})
 
