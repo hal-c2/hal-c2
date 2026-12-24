@@ -98,6 +98,10 @@ defmodule HalC2.ScheduledTasks do
   @max_refresh_attempts 10
   # What a run changes on a task; a flow's timer record holds them.
   @run_fields ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount)
+  # What a refused run says, the same to the user and to an agent.
+  @not_found "Schedule task not found."
+  @already_running "Schedule task is already running."
+  @not_kept "This request could not be saved, so it was not run. Send it again later."
   @webhook_runs "Webhook tasks run when their URL receives a request."
   @keeps_webhook "This task runs on a webhook, which this app cannot edit. Update the app to change its schedule."
   @url_changed "This task's webhook URL changed since it was shown. Check the URL shown now, then rotate it again if you still want to."
@@ -191,7 +195,7 @@ defmodule HalC2.ScheduledTasks do
 
     cond do
       input["requireExisting"] == true and parts == nil ->
-        error("Schedule task not found.", input["id"])
+        error(@not_found, input["id"])
 
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
         error("The schedule is not valid.", input["id"])
@@ -440,6 +444,47 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  @doc """
+  Deletes the tasks bound to the deleted thread `thread_id`, each as `delete/1` does:
+  its run ends, and its webhook's URL and secret go. One a plugin ships stays with its
+  plugin, and those of a thread that moved to another MC stay when the record it left
+  here is deleted: the thread itself lives on. Answers `{:retry, reason}` when one
+  could not be deleted, for the thread's recorded clean-up
+  (`HalC2.Orchestration.Effects`) to ask again.
+  """
+  def delete_bound(thread_id) do
+    if deleted?(thread_id), do: delete_tasks_of(thread_id), else: :ok
+  end
+
+  defp deleted?(thread_id) do
+    thread = HalC2.StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
+    thread["deletedAt"] != nil and thread["movedTo"] == nil
+  end
+
+  defp delete_tasks_of(thread_id) do
+    kept =
+      for %{"id" => id, "threadId" => ^thread_id} <- view_tasks(),
+          # Read again under the task's lock: a save may have just unbound it.
+          {:error, %{"message" => message}} <- [locked(id, fn -> delete_if(id, thread_id) end)],
+          message != @not_found,
+          do: message
+
+    case kept do
+      [] -> :ok
+      [message | _] -> {:retry, message}
+    end
+  end
+
+  defp delete_if(id, thread_id) do
+    with %{flow: flow, send: send} <- task_parts(id),
+         false <- match?(%{"type" => "plugin"}, flow["owner"]),
+         ^thread_id <- AgentSend.thread(send["config"]) do
+      delete(%{"id" => id})
+    else
+      _ -> :ok
+    end
+  end
+
   defp delete_flow(id) do
     case Flows.delete(id) do
       {:ok, _} ->
@@ -476,7 +521,13 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
-  @doc "Runs a task now and replies once its message is sent."
+  @doc "What a request for a task that is not there is told."
+  def not_found, do: @not_found
+
+  @doc """
+  Runs a task now and replies once its message is sent, with the task and the
+  `threadId` the run sent it to (none for a run that failed).
+  """
   # The call waits as long as a run may take (the cap below, plus slack for the
   # timer to record the timeout and answer), so a caller whose run wedges
   # is answered with the timed-out task instead of a call timeout long before.
@@ -485,7 +536,9 @@ defmodule HalC2.ScheduledTasks do
   def run_now(%{"id" => id}) do
     case task_parts(id) do
       nil ->
-        GenServer.call(__MODULE__, {:run_now, id}, run_timeout_ms() + 5_000)
+        __MODULE__
+        |> GenServer.call({:run_now, id}, run_timeout_ms() + 5_000)
+        |> run_answer(nil)
 
       parts ->
         if webhook_task?(parts) do
@@ -494,6 +547,7 @@ defmodule HalC2.ScheduledTasks do
           parts
           |> ensure_timer()
           |> then(&GenServer.call(__MODULE__, {:run_now, &1}, run_timeout_ms() + 5_000))
+          |> run_answer(parts)
           |> task_answer(parts, id)
         end
     end
@@ -600,7 +654,8 @@ defmodule HalC2.ScheduledTasks do
   key (202, logged as a duplicate; 429 when it holds as many keys as it keeps), and
   its run still going (503, the key not kept, so a retry runs). One that passes
   starts a run, which fills its prompt in from the request, and answers
-  `{:accepted, delivery_id}` at once.
+  `{:accepted, delivery_id}` at once. When its duplicate key cannot be saved it does
+  not run (500, the key not kept): a restart would forget it and run its retry again.
 
   The token, the task and its settings are read under the task's save lock, as a
   rotation and a save change them, so a request is never let in on a URL or
@@ -650,7 +705,7 @@ defmodule HalC2.ScheduledTasks do
   def webhook_deliveries(%{"id" => id}) do
     case task_parts(id) do
       nil ->
-        error("Schedule task not found.", id)
+        error(@not_found, id)
 
       parts ->
         timer = parts.timer || %{}
@@ -704,7 +759,7 @@ defmodule HalC2.ScheduledTasks do
     locked(id, fn ->
       case task_parts(id) do
         nil ->
-          error("Schedule task not found.", id)
+          error(@not_found, id)
 
         parts ->
           if webhook_task?(parts),
@@ -717,7 +772,7 @@ defmodule HalC2.ScheduledTasks do
   defp url_answer(id) do
     case webhook_secrets(id) do
       %{"token" => token} -> {:ok, with_url("/hooks/scheduled-tasks/#{id}/#{token}")}
-      _ -> error("Schedule task not found.", id)
+      _ -> error(@not_found, id)
     end
   end
 
@@ -748,11 +803,27 @@ defmodule HalC2.ScheduledTasks do
   # carries, not a later read of it: a start answers `running` even when
   # the run has already finished by the time the reply is built, and a run
   # waited on answers with that run's result, not a later one's.
-  defp task_answer({:ok, %{"task" => record}}, parts, _id),
-    do: {:ok, %{"task" => task_view(%{parts | timer: record})}}
+  defp task_answer({:ok, %{"task" => record} = reply}, parts, _id),
+    do: {:ok, %{reply | "task" => task_view(%{parts | timer: record})}}
 
   defp task_answer({:error, %{} = e}, _parts, id), do: {:error, Map.put(e, "taskId", id)}
   defp task_answer(other, _parts, _id), do: other
+
+  # Which thread a run's prompt went to is on the run itself, not the task: a task that
+  # starts a thread each run names none, and one bound since names another.
+  defp run_answer({:ok, %{"runId" => run_id} = reply}, parts) do
+    reply = Map.delete(reply, "runId")
+
+    with %{} <- parts,
+         %{"value" => %{"threadId" => thread_id}} <-
+           HalC2.Flows.State.output(parts.flow["id"], run_id, parts.send["id"], "thread") do
+      {:ok, Map.put(reply, "threadId", thread_id)}
+    else
+      _ -> {:ok, reply}
+    end
+  end
+
+  defp run_answer(reply, _parts), do: reply
 
   @doc "The tasks that keep a page up to date."
   def page_tasks, do: GenServer.call(__MODULE__, :page_tasks)
@@ -1088,7 +1159,7 @@ defmodule HalC2.ScheduledTasks do
     # goes through), made now when its flow was never armed. A flow deleted
     # while its save was in flight is simply not there any more.
     case task_parts(id) do
-      nil -> error("Schedule task not found.", id)
+      nil -> error(@not_found, id)
       latest -> ensure_timer(latest) && :ok
     end
   end
@@ -1442,7 +1513,7 @@ defmodule HalC2.ScheduledTasks do
         {:reply, not_found(state, id), state}
 
       running?(state, id) ->
-        {:reply, error("Schedule task is already running.", id), state}
+        {:reply, error(@already_running, id), state}
 
       true ->
         state = state |> heard(state.tasks[id]) |> start_run(state.tasks[id], "manual", nil)
@@ -1497,7 +1568,7 @@ defmodule HalC2.ScheduledTasks do
   def handle_call({:prune_disable, id}, _from, state) do
     case state.tasks[id] do
       nil ->
-        {:reply, error("Schedule task not found.", id), state}
+        {:reply, error(@not_found, id), state}
 
       %{"enabled" => true, "flowEnablePending" => true} = task ->
         {:reply, {:ok, %{"task" => task}}, state}
@@ -1511,6 +1582,8 @@ defmodule HalC2.ScheduledTasks do
   end
 
   def handle_call({:deliver, id, info}, _from, state) do
+    # Keys in a file that can be read again are taken in before this one is looked up.
+    state = if info.key && state.file_error, do: rechecked(state), else: state
     at = now()
     ms = DateTime.to_unix(at, :millisecond)
     task = state.tasks[id]
@@ -1572,23 +1645,22 @@ defmodule HalC2.ScheduledTasks do
           |> Map.put("webhookKeys", keys)
           |> logged(delivery, "webhook", at)
 
-        state =
-          %{state | webhook_hits: Map.put(state.webhook_hits, id, [ms | hits])}
-          |> put(task)
-          |> start_run(task, "webhook", nil, %{
-            prompt: info.prompt,
-            delivery: delivery,
-            key: info.key
-          })
+        state = put_in(state.webhook_hits[id], [ms | hits])
+        extras = %{prompt: info.prompt, delivery: delivery, key: info.key}
+        started = start_run(state, task, "webhook", nil, extras)
 
-        {:reply, {:accepted, delivery}, state}
+        if running?(started, id),
+          do: {:reply, {:accepted, delivery}, started},
+          else:
+            {:reply, {:refused, 500, @not_kept},
+             announced(%{state | file_error: started.file_error})}
     end
   end
 
   def handle_call({:run_now, id}, from, state) do
     cond do
       state.tasks[id] == nil -> {:reply, not_found(state, id), state}
-      running?(state, id) -> {:reply, error("Schedule task is already running.", id), state}
+      running?(state, id) -> {:reply, error(@already_running, id), state}
       true -> {:noreply, start_run(state, state.tasks[id], "manual", from)}
     end
   end
@@ -1778,6 +1850,8 @@ defmodule HalC2.ScheduledTasks do
 
   # --- runs --------------------------------------------------------------------
 
+  # Starts a run, saved before it does anything. A webhook request whose duplicate key
+  # cannot be saved starts none (`deliver/3`).
   # `extras` are a webhook run's: the prompt its request filled in, which goes to
   # the run and not the record, and the delivery and duplicate key it ran for.
   # A timed or manual run logs itself here (a webhook's delivery already did).
@@ -1806,25 +1880,7 @@ defmodule HalC2.ScheduledTasks do
       task["threadId"] || view_thread(state, task) ||
         if(!task["page"] and !task["flow"], do: HalC2.Environment.uuid4())
 
-    # Linked, so a scheduler that dies takes its runs with it, and monitored, so a run
-    # that exits fails its task.
-    parent = self()
-
-    {pid, ref} =
-      :erlang.spawn_opt(
-        fn ->
-          result =
-            if waiting?(trigger, running, thread_id),
-              do: :waiting,
-              else: fire_run(running, extras, fire_key, thread_id)
-
-          send(parent, {:run_done, self(), result})
-        end,
-        [:link, :monitor]
-      )
-
     run = %{
-      ref: ref,
       id: task["id"],
       started: at,
       from: from,
@@ -1840,14 +1896,36 @@ defmodule HalC2.ScheduledTasks do
       log: log,
       key: extras[:key],
       # What the record showed before the run, for a run flows were down for.
-      before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]},
-      timer: arm_timeout(pid)
+      before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]}
     }
 
-    state
-    |> put(running)
-    |> Map.update!(:runs, &Map.put(&1, pid, run))
-    |> changed()
+    state = state |> put(running) |> save()
+
+    if run.key && state.file_error,
+      do: state,
+      else: state |> spawn_run(run, running, extras) |> announced()
+  end
+
+  # Linked, so a scheduler that dies takes its runs with it, and monitored, so a run
+  # that exits fails its task.
+  defp spawn_run(state, %{fire_key: fire_key, thread_id: thread_id} = run, task, extras) do
+    parent = self()
+
+    {pid, ref} =
+      :erlang.spawn_opt(
+        fn ->
+          result =
+            if waiting?(run.trigger, task, thread_id),
+              do: :waiting,
+              else: fire_run(task, extras, fire_key, thread_id)
+
+          send(parent, {:run_done, self(), result})
+        end,
+        [:link, :monitor]
+      )
+
+    run = Map.merge(run, %{ref: ref, timer: arm_timeout(pid)})
+    Map.update!(state, :runs, &Map.put(&1, pid, run))
   end
 
   # A webhook run fills its prompt in from its request here, in the run, so a
@@ -2199,13 +2277,20 @@ defmodule HalC2.ScheduledTasks do
       Process.exit(pid, :kill)
       interrupt_turn(pid, run)
       cancel_flow_run(pid, run)
-      if from, do: GenServer.reply(from, error("Schedule task not found.", id))
+      if from, do: GenServer.reply(from, error(@not_found, id))
     end
 
     %{state | runs: Map.new(runs)}
   end
 
   defp complete(state, pid, result) do
+    # A completed run comes with the id of the flow's run it was.
+    {result, run_id} =
+      case result do
+        {:ok, run_id} -> {:ok, run_id}
+        result -> {result, nil}
+      end
+
     {%{id: id, started: started, from: from} = run, runs} = Map.pop(state.runs, pid)
     if run[:timer], do: Process.cancel_timer(run.timer)
     state = %{state | runs: runs}
@@ -2218,7 +2303,7 @@ defmodule HalC2.ScheduledTasks do
     case state.tasks[id] do
       # Deleted while it ran.
       nil ->
-        if from, do: GenServer.reply(from, error("Schedule task not found.", id))
+        if from, do: GenServer.reply(from, error(@not_found, id))
         {state, nil}
 
       # Flows were down as a scheduled run went to start: it never began, so the
@@ -2255,7 +2340,8 @@ defmodule HalC2.ScheduledTasks do
           |> delivered(run[:log] || run[:delivery], result)
           |> Map.put("lastRunSentAfter", run[:sent_after])
 
-        if from, do: GenServer.reply(from, {:ok, %{"task" => task}})
+        answer = if run_id, do: %{"task" => task, "runId" => run_id}, else: %{"task" => task}
+        if from, do: GenServer.reply(from, {:ok, answer})
         {put(state, task), task}
     end
   end
@@ -2448,6 +2534,7 @@ defmodule HalC2.ScheduledTasks do
       end
 
     case result do
+      {:ok, run_id} when is_binary(run_id) -> {:ok, run_id}
       {:ok, _} -> :ok
       # Flows are down: the run never began (`complete/3` holds it).
       {:error, :not_started} -> :held
@@ -3099,7 +3186,7 @@ defmodule HalC2.ScheduledTasks do
   defp flow_record?(state, id), do: match?(%{"flow" => %{}}, state.tasks[id])
 
   # A task not among those held, which while the file cannot be read may be in it.
-  defp not_found(state, id), do: error(unread(state) || "Schedule task not found.", id)
+  defp not_found(state, id), do: error(unread(state) || @not_found, id)
 
   defp unread(state), do: if(!state.loaded, do: state.file_error)
 

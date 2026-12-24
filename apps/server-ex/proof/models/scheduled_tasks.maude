@@ -176,6 +176,7 @@ mod SCHEDULED-TASKS is
     up cmds(s K) now(N) known(I) flag(E) tsk(I, En, Nx, St, J)
     => up cmds(K) now(N) known(I) flag(E) tsk(I, E, aim(E, En, Nx, N), St, J) armed .
 
+  --- delete/1, and delete_bound/1 for each task bound to a thread that was deleted.
   rl [delete] :
     { up cmds(s K) known(I) tsk(I, En, Nx, St, J) C } => { up cmds(K) known(I) armed stop(I, C) } .
 
