@@ -181,16 +181,17 @@ defmodule HalC2.OrchestrationSettleTest do
       {:DOWN, ^ref, _, _, {:done, reply}} ->
         Application.delete_env(:hal_c2, :store_hook)
         reply
+    after
+      HalC2.Test.Wait.ms() ->
+        Application.delete_env(:hal_c2, :store_hook)
+        flunk("#{command["type"]} neither reached the store's append nor replied")
     end
   end
 
   @doc false
   def hold_append(thread_id, test, :append_change, thread_id) do
     send(test, {:appending, self()})
-
-    receive do
-      :go -> :ok
-    end
+    HalC2.Test.Hold.until(:go, test)
   end
 
   def hold_append(_thread_id, _test, _stage, _stream), do: :ok

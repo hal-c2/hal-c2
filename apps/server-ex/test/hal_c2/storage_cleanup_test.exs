@@ -86,7 +86,7 @@ defmodule HalC2.StorageCleanupTest do
          }}
       ])
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 2_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
     path
   end
 

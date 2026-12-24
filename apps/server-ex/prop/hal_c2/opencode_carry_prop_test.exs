@@ -7,8 +7,10 @@ defmodule HalC2.OpenCodeCarryPropTest do
   The model is what each machine keeps of the session: its messages, or nothing. A move
   carries it exactly where the destination has the same version, lacks the session and
   does not break; then it is there whole, in that machine's project. Every other move
-  says it carried nothing and changes nothing on any machine. Neither leaves a file of
-  the conversation behind.
+  says it carried nothing and changes nothing on any machine, also where the destination
+  wrongly says it lacks the session it has. The one exception is an OpenCode 2 that stores
+  an import and fails before saying so: whose the session is cannot be told, so it stays.
+  No move leaves a file of the conversation behind.
   """
 
   use ExUnit.Case, async: false
@@ -54,25 +56,38 @@ defmodule HalC2.OpenCodeCarryPropTest do
   def command(state) do
     holder = oneof(Map.keys(state.held))
 
+    # Mostly between machines of one version, or most moves would only hand over.
+    moves =
+      for from <- Map.keys(state.held), to <- @machines, from != to do
+        {if(two?(from) == two?(to), do: 4, else: 1),
+         {:call, __MODULE__, :carry, [from, to, fault(to)]}}
+      end
+
     frequency([
-      {6, {:call, __MODULE__, :carry, [holder, oneof(@machines), fault()]}},
+      {6, frequency(moves)},
       {3, {:call, __MODULE__, :say, [holder, state.next]}},
       {2, {:call, __MODULE__, :forget, [holder]}}
-    ])
-  end
-
-  defp fault do
-    frequency([
-      {4, nil},
-      {1, oneof(["half", "locked", "forgets", "taken", "elsewhere", "short"])}
     ])
   end
 
   # Only OpenCode 2 answers an import wrongly with exit 0, so only its answer is checked.
   @only_two ["taken", "elsewhere", "short"]
 
+  # A machine that wrongly says it lacks the session is as likely as a sound one: the move
+  # then goes on to an import, which is where the machine's own copy could be lost.
+  defp fault(to) do
+    frequency([
+      {4, nil},
+      {4, oneof(["forgets", "forgets,half", "forgets,late"])},
+      {2, oneof(["half", "late", "locked"] ++ if(two?(to), do: @only_two, else: []))}
+    ])
+  end
+
+  # A session of one message is whole in a "short" import.
   def precondition(state, {:call, _, :carry, [from, to, fault]}),
-    do: from != to and Map.has_key?(state.held, from) and (fault not in @only_two or two?(to))
+    do:
+      from != to and Map.has_key?(state.held, from) and (fault not in @only_two or two?(to)) and
+        (fault != "short" or length(state.held[from]) > 1)
 
   # The last copy stays, or there would be nothing left to move.
   def precondition(state, {:call, _, :forget, [machine]}),
@@ -87,7 +102,7 @@ defmodule HalC2.OpenCodeCarryPropTest do
     do: %{state | held: Map.delete(state.held, machine)}
 
   def next_state(state, _result, {:call, _, :carry, [from, to, _fault]} = call) do
-    if carries?(state, call),
+    if carries?(state, call) or stays?(state, call),
       do: %{state | held: Map.put(state.held, to, state.held[from])},
       else: state
   end
@@ -105,7 +120,14 @@ defmodule HalC2.OpenCodeCarryPropTest do
   end
 
   defp carries?(state, {:call, _, :carry, [from, to, fault]}),
-    do: two?(from) == two?(to) and fault == nil and not Map.has_key?(state.held, to)
+    do: imports?(state, from, to) and fault in [nil, "forgets"]
+
+  # The session is there, but nobody can say that this move brought it.
+  defp stays?(state, {:call, _, :carry, [from, to, fault]}),
+    do: imports?(state, from, to) and two?(to) and fault in ["late", "forgets,late"]
+
+  defp imports?(state, from, to),
+    do: two?(from) == two?(to) and not Map.has_key?(state.held, to)
 
   defp two?(machine), do: String.starts_with?(@versions[machine], "2.")
 
