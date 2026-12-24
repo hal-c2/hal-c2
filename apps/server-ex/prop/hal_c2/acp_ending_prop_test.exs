@@ -20,7 +20,9 @@ defmodule HalC2.AcpEndingPropTest do
   @tid "ending-thread"
   @registry "acpRegistry_ending"
   @fake Path.expand("../../test/support/fake_acme_agent.py", __DIR__)
-  @wait_ms 20_000
+  # A turn's end is recorded once git has captured its checkpoint, which a busy disk can
+  # hold up for longer than any call of the MC's own (`HalC2.Vcs.worktree_timeout/0`).
+  @wait_ms 120_000
 
   for {instance, agent} <- [{@registry, "a registry agent"}, {"grok", "a built-in agent"}] do
     property "#{agent} that ends by itself fails its turn alone, and shows no part of a key",
@@ -208,8 +210,18 @@ defmodule HalC2.AcpEndingPropTest do
       receive do
         {:hal_c2_stream, @tid, _} -> await(find)
       after
-        @wait_ms -> raise "the turn got no further"
+        @wait_ms -> raise "the turn got no further: #{runtime_stack()}"
       end
+  end
+
+  # Where the thread's runtime stands, so a turn that never ends says what holds it.
+  defp runtime_stack do
+    with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid),
+         {:current_stacktrace, stack} <- Process.info(pid, :current_stacktrace) do
+      "its runtime is at\n" <> Exception.format_stacktrace(stack)
+    else
+      _ -> "its runtime is gone"
+    end
   end
 
   defp start_case(instance) do
