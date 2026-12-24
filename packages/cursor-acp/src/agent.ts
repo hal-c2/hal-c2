@@ -403,6 +403,11 @@ export function makeCursorAcp(input: {
     const first = await catalog(key, stored);
     const { models, catalogError } =
       probe && first.catalogError === "timeout" ? await catalog(key, stored) : first;
+    // The newest list replaces the last whole: Cursor can give an alias to another model.
+    if (catalogError === undefined) {
+      variantsByModel.clear();
+      modelByAlias.clear();
+    }
     for (const model of models) {
       variantsByModel.set(model.id, model.variants ?? []);
       for (const alias of model.aliases ?? [])

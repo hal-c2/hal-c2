@@ -1038,4 +1038,35 @@ describe("the model a Cursor run is sent", () => {
     expect((await selected("composer-3")).model).toEqual({ id: "composer-3" });
     expect((await selected("default")).model).toEqual({ id: "default" });
   });
+
+  it("is the model the newest catalog gives an alias to", async () => {
+    const { sdk, sent } = fakeSdk([]);
+    await sdk.store.save(credentials);
+    const catalogs = [
+      [{ id: "gpt-9", displayName: "GPT 9", aliases: ["gpt"] }],
+      [
+        { id: "gpt-9", displayName: "GPT 9" },
+        { id: "gpt-10", displayName: "GPT 10", aliases: ["gpt"] },
+      ],
+    ];
+    const { call } = client({
+      ...sdk,
+      listModels: async () => {
+        const next = catalogs.shift();
+        if (next === undefined) throw new Error("no answer");
+        return next;
+      },
+    });
+    const run = async () => {
+      const { result } = await call("session/new", { cwd: "/work" });
+      const { sessionId } = result;
+      await call("session/set_config_option", { sessionId, configId: "model", value: "gpt" });
+      await call("session/prompt", { sessionId, prompt: [{ type: "text", text: "hi" }] });
+      return sent.at(-1)?.options.model;
+    };
+    expect(await run()).toEqual({ id: "gpt-9" });
+    expect(await run()).toEqual({ id: "gpt-10" });
+    // A list that could not be read leaves the last one standing.
+    expect(await run()).toEqual({ id: "gpt-10" });
+  });
 });
