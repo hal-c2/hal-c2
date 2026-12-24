@@ -46,6 +46,7 @@ navigation/windows.feature:Actual size undoes the zoom
 navigation/windows.feature:Every window follows the app's zoom
 navigation/windows.feature:The window controls act on the window*
 navigation/windows.feature:Maximize restores a maximized window
+navigation/windows.feature:Tab passes the window controls by
 navigation/windows.feature:A theme can make the window translucent
 navigation/windows.feature:Holding the quit shortcut quits
 navigation/windows.feature:Pressing the quit shortcut twice quits
@@ -89,6 +90,9 @@ navigation/appearance.feature:Composer context*
 navigation/appearance.feature:Word wrap*
 navigation/appearance.feature:Font preferences*
 navigation/appearance.feature:A new interface font reaches*
+navigation/appearance.feature:Controls grow with larger text*
+navigation/appearance.feature:A settings page fits a small window*
+navigation/appearance.feature:Text fields can be made out*
 navigation/appearance.feature:The environment can be identified*
 navigation/appearance.feature:A development build is identified as Dev*
 navigation/appearance.feature:The app's name carries its stage*
@@ -645,6 +649,7 @@ threads/sidebar-list.feature:The Working section *
 threads/sidebar-list.feature:Working threads keep their order*
 threads/sidebar-list.feature:A thread that stops working waits*
 threads/sidebar-list.feature:A thread's status has a spoken name
+threads/sidebar-list.feature:A thread row's time keeps clear*
 threads/snooze.feature
 threads/settle.feature
 threads/unread-and-status.feature:A thread row names its state*
@@ -779,6 +784,7 @@ files/project-scripts-and-actions.feature
 navigation/keybindings.feature
 navigation/keybinding-customisation.feature
 navigation/keybinding-settings.feature:Every command is listed*
+navigation/keybinding-settings.feature:The list of bindings is one Tab stop
 navigation/keybinding-settings.feature:Searching filters bindings*
 navigation/keybinding-settings.feature:Commands have readable names*
 navigation/keybinding-settings.feature:Recording a new shortcut*

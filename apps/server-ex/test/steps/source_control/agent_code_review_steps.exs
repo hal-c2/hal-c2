@@ -1588,6 +1588,25 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # Each time once the piece was written, as a gateway that lost only its answer (#3924).
+  step "OpenShell drops the second piece of the review's checkout, twice", context do
+    World.put_app_env(:openshell_setup_backoff, 0)
+    dropped = {14, "relay channel dropped"}
+    FakeOpenShell.answer_pieces(context.gateway, [:ok, dropped, :ok, dropped])
+    context
+  end
+
+  step "OpenShell loses each review sandbox while the checkout is put in it", context do
+    lost = {9, "sandbox is not ready"}
+    FakeOpenShell.answer_pieces(context.gateway, List.duplicate(lost, 4))
+    context
+  end
+
+  step "the review of \#{int} waits in the queue after three lost sandboxes",
+       %{args: [number]} = context do
+    await_review!(context, number, &(&1["status"] == "queued" and &1["turnRetries"] == 3))
+  end
+
   step "the sandboxed agent works until it is stopped", context do
     sandbox(context, hang: true)
   end

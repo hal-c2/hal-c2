@@ -343,6 +343,43 @@ fn the_title_menu_is_the_threads_and_a_drafts_own() {
     assert_eq!(menu["items"].as_array().unwrap().len(), 1);
 }
 
+/// The phone's bar names the panels it has no room for: the thread's menu
+/// opens those, and only those.
+#[test]
+fn the_title_menu_opens_the_panels_the_bar_has_no_room_for() {
+    let ids = |menu: &Json| -> Vec<String> {
+        menu["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .filter(|id| id.starts_with("panel-"))
+            .collect()
+    };
+    let hub = on_thread("main", None);
+    hub.dispatch("workspace.titleMenu", json!({"x": 4, "y": 8}));
+    let menu = hub.published("menu");
+    assert_eq!(ids(&menu), Vec::<String>::new());
+    hub.dispatch(
+        "menu.select",
+        json!({"requestId": menu["requestId"], "id": null}),
+    );
+
+    hub.dispatch(
+        "workspace.titleMenu",
+        json!({"x": 4, "y": 8, "panels": ["files", "pull-requests"]}),
+    );
+    let menu = hub.published("menu");
+    assert_eq!(ids(&menu), ["panel-files", "panel-pull-requests"]);
+    assert_eq!(menu["items"][0]["id"], "panel-files");
+    hub.dispatch(
+        "menu.select",
+        json!({"requestId": menu["requestId"], "id": "panel-files"}),
+    );
+    let panel = hub.published("panel");
+    assert_eq!(panel["tabs"][0]["kind"], "files", "{panel}");
+}
+
 #[test]
 fn a_worktree_threads_branch_starts_a_draft_in_that_worktree() {
     let hub = on_thread("feature", Some("/w/p-feature"));

@@ -66,7 +66,7 @@ defmodule HalC2.Acp.CursorSkills do
   leaves a partial skill list behind.
   """
   def refresh_workspace(id, cwd, home \\ nil) do
-    epoch = HalC2.Acp.workspaces_epoch(id)
+    read = HalC2.Acp.workspace_read(id)
 
     case probe(cwd, home || home(id)) do
       {:ok, found} ->
@@ -77,10 +77,11 @@ defmodule HalC2.Acp.CursorSkills do
         }
 
         # The scan and the notification stay outside the instance's lock.
-        with :ok <- HalC2.Acp.put_workspace(id, cwd, snapshot, epoch) do
+        with :ok <- HalC2.Acp.put_workspace(id, cwd, snapshot, read) do
           HalC2.Settings.notify_providers()
           :ok
         else
+          :superseded -> :ok
           :dropped -> {:error, "The instance was removed while its skills were read."}
         end
 

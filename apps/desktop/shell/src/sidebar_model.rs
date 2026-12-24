@@ -789,29 +789,49 @@ pub fn unread(thread: &Thread) -> bool {
     }
 }
 
-pub fn status_label(thread: &Thread) -> Nullable {
-    if thread.has_pending_approvals {
-        return Some("Pending Approval".into());
+/// The row's key in `AgentState.qml`, which names its word, icon, tone and
+/// motion: "offline" and "moving" first (nothing else the row says can be
+/// acted on then), next what [`status`] says with a run that has not started
+/// split into "preparing", "queued" and "starting", then "plan", "woke",
+/// and "stopped" or "done" for an end the user has not seen. Empty at rest.
+/// A `parked` thread (snoozed or settled) no longer offers its plan.
+pub fn state(thread: &Thread, offline: bool, parked: bool, now_ms: i64) -> &'static str {
+    if offline {
+        return "offline";
     }
-    if thread.has_pending_user_input {
-        return Some("Awaiting Input".into());
+    if thread.moving_to.as_deref().is_some_and(|to| !to.is_empty()) {
+        return "moving";
     }
     let runtime = thread.runtime.as_ref().map_or("", |r| r.status.as_str());
-    let label = match runtime {
-        "running" | "waiting" => "Working",
-        "preparing" | "starting" | "queued" => "Connecting",
-        // A run stopped on a usage limit needs the user, not its background work.
-        _ if thread.pending_background_tasks > 0 && status(thread) != "limited" => "Waiting",
-        _ if thread.interaction_mode == "plan"
-            && latest_run_settled(thread)
-            && thread.has_actionable_proposed_plan =>
-        {
-            "Plan Ready"
+    match status(thread) {
+        "working" => {
+            return match runtime {
+                "preparing" => "preparing",
+                "queued" => "queued",
+                "starting" => "starting",
+                _ => "working",
+            };
         }
-        _ if unread(thread) => "Completed",
-        _ => return None,
-    };
-    Some(label.into())
+        // An older MC's "idle" run with nothing left open is a finished one.
+        "waiting" if thread.pending_background_tasks == 0 => {}
+        "ready" => {}
+        status => return status,
+    }
+    if !parked
+        && thread.interaction_mode == "plan"
+        && thread.has_actionable_proposed_plan
+        && latest_run_settled(thread)
+    {
+        return "plan";
+    }
+    if visible_woke_at(thread, now_ms).is_some() {
+        return "woke";
+    }
+    match (unread(thread), runtime) {
+        (true, "interrupted" | "cancelled") => "stopped",
+        (true, _) => "done",
+        _ => "",
+    }
 }
 
 pub fn visible_woke_at(thread: &Thread, now_ms: i64) -> Nullable {
@@ -1827,11 +1847,6 @@ pub fn build(
                 .map_or(physical.clone(), |k| (*k).to_owned());
             let capabilities = capabilities_for(&thread.environment_id);
             let offline = input.offline_environments.contains(&thread.environment_id);
-            let label = status_label(thread);
-            let activity = match &label {
-                Some(label) => format!("{label} · {}", ago(&thread.updated_at, now_ms)),
-                None => format!("Active {}", ago(&thread.updated_at, now_ms)),
-            };
             let time_at = if parked && !snoozed {
                 settled_timestamp(thread).map_or(Value::Null, Value::from)
             } else {
@@ -1850,7 +1865,7 @@ pub fn build(
                 "projectKey": project_key,
                 "title": thread.title,
                 "status": status(thread),
-                "statusLabel": nullable(&label),
+                "state": state(thread, offline, parked, now_ms),
                 "unread": unread(thread),
                 "branch": nullable(&thread.branch),
                 "createdAt": thread.created_at,
@@ -1879,7 +1894,7 @@ pub fn build(
                 "preview": {
                     "project": project_names.get(project_key.as_str()).copied().unwrap_or(""),
                     "branch": nullable(&thread.branch),
-                    "activity": activity,
+                    "activity": format!("Active {}", ago(&thread.updated_at, now_ms)),
                 },
                 "wokeAt": nullable(&visible_woke_at(thread, now_ms)),
                 "offline": offline,

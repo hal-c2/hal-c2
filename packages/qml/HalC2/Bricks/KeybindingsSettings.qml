@@ -20,6 +20,13 @@ Rectangle {
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color warning: Theme.palette.color("warningForeground", "#f59e0b")
 
+    readonly property string savingReason: qsTr("A change is still being saved")
+
+    // Why a binding with these cannot be saved, or "".
+    function unsavable(key, problem) {
+        return Keybindings.saving ? savingReason : key.length === 0 ? qsTr("Press a shortcut first") : problem.length > 0 ? qsTr("Fix the condition first") : "";
+    }
+
     function conflictText(labels) {
         if (labels.length === 0)
             return "";
@@ -73,12 +80,13 @@ Rectangle {
         property bool recording: false
         signal recorded(string key)
 
-        implicitWidth: 150
+        // Wide enough for the longest chord it shows, at any text size.
+        implicitWidth: Math.max(150, Math.ceil(chord.implicitWidth) + 2 * Theme.space.sm)
         implicitHeight: Theme.control.md
         radius: Theme.radiusMd
-        color: Theme.palette.color("input", "#18181b")
+        color: Theme.palette.color("inputSurface", "#18181b")
         border.width: 1
-        border.color: recording || activeFocus ? Theme.palette.color("focus", "#3b82f6") : Theme.palette.color("border", "#27272a")
+        border.color: recording || activeFocus ? Theme.palette.color("focus", "#3b82f6") : Theme.palette.color("input", "#27272a")
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: bindingName.length > 0 ? qsTr("Shortcut for %1").arg(bindingName) : qsTr("Shortcut")
@@ -87,6 +95,8 @@ Rectangle {
             recording = false
 
         Label {
+            id: chord
+
             anchors.fill: parent
             anchors.leftMargin: Theme.space.sm
             anchors.rightMargin: Theme.space.sm
@@ -135,6 +145,9 @@ Rectangle {
         id: whenField
 
         property alias text: input.text
+        // Whether Tab stops at it, and whether it has the keyboard.
+        property alias tabStop: input.activeFocusOnTab
+        readonly property alias focused: input.activeFocus
         readonly property string problem: Keybindings.whenError(input.text)
         readonly property var unknown: problem.length === 0 ? Keybindings.unknownVariables(input.text) : []
         signal accepted
@@ -203,17 +216,14 @@ Rectangle {
         height: page.height - 2 * Theme.space.xl
         spacing: Theme.space.sm
 
-        RowLayout {
+        SettingsBreadcrumb {
             Layout.fillWidth: true
-            spacing: Theme.space.sm
-
-            SettingsBreadcrumb {
-                Layout.fillWidth: true
-                section: qsTr("Keybindings")
-            }
+            section: qsTr("Keybindings")
 
             Label {
                 objectName: "keybindingCount"
+                height: Theme.control.md
+                verticalAlignment: Text.AlignVCenter
                 text: page.count === 1 ? qsTr("1 binding") : qsTr("%1 bindings").arg(page.count)
                 color: page.muted
                 font.pixelSize: Theme.type.caption.size
@@ -224,6 +234,7 @@ Rectangle {
                 subtle: true
                 text: qsTr("Open keybindings.json")
                 enabled: Keybindings.filePath.length > 0
+                disabledReason: qsTr("The environment has not said where its keybindings.json is")
                 onClicked: Keybindings.openFile()
             }
 
@@ -232,6 +243,7 @@ Rectangle {
                 subtle: true
                 text: qsTr("Reset all")
                 enabled: Keybindings.customCount > 0 && !Keybindings.saving
+                disabledReason: Keybindings.saving ? page.savingReason : qsTr("Every keybinding is at its default")
                 onClicked: Keybindings.resetAll()
             }
 
@@ -240,6 +252,7 @@ Rectangle {
                 subtle: true
                 text: qsTr("Add keybinding")
                 enabled: !page.adding
+                disabledReason: qsTr("Save or cancel the new keybinding first")
                 onClicked: page.adding = true
             }
         }
@@ -304,7 +317,6 @@ Rectangle {
                         objectName: "command"
                         Layout.fillWidth: true
                         outline: true
-                        font.pixelSize: Theme.type.body.size
                         model: page.adding ? Keybindings.commandOptions() : []
                         currentIndex: -1
                         displayText: currentIndex < 0 ? qsTr("Command") : Keybindings.commandLabel(currentValue)
@@ -348,7 +360,8 @@ Rectangle {
                     ShellButton {
                         objectName: "save"
                         primary: true
-                        enabled: !Keybindings.saving && command.currentIndex >= 0 && draft.key.length > 0 && draftWhen.problem.length === 0
+                        enabled: disabledReason.length === 0
+                        disabledReason: command.currentIndex < 0 && !Keybindings.saving ? qsTr("Choose a command first") : page.unsavable(draft.key, draftWhen.problem)
                         text: Keybindings.saving ? qsTr("Saving") : qsTr("Save")
                         onClicked: {
                             Keybindings.save(command.currentValue, draft.key, draftWhen.text);
@@ -389,12 +402,31 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             model: page.rows
             reuseItems: false
+            // One Tab stop: Up and Down move between the bindings, Return goes
+            // into one, where Tab moves between its controls, and Escape back.
+            activeFocusOnTab: true
+            keyNavigationEnabled: true
+            Keys.onReturnPressed: event => goInto(event)
+            Keys.onEnterPressed: event => goInto(event)
+            // Tabbed out of a binding: the next Tab here lands on the list again.
+            // Another window taking the keyboard keeps the place.
+            onActiveFocusChanged: if (!activeFocus && Window.active && currentItem !== null)
+                currentItem.leave()
+
+            function goInto(event) {
+                event.accepted = currentItem !== null && !currentItem.inside;
+                if (event.accepted)
+                    currentItem.goInside();
+            }
+            Accessible.role: Accessible.List
+            Accessible.name: qsTr("Keybindings")
 
             delegate: Rectangle {
                 id: row
                 objectName: "keybindingRow"
 
                 required property var modelData
+                required property int index
                 property string keyDraft: modelData.key
                 property string labelDraft: modelData.keyLabel
                 readonly property bool dirty: keyDraft !== modelData.key || rowWhen.text.trim() !== modelData.when
@@ -410,9 +442,35 @@ Rectangle {
                     return when.length > 0 ? qsTr("%1, %2").arg(named).arg(Keybindings.whenLabel(when)) : named;
                 }
 
+                // The keyboard is on one of its controls, which then are Tab stops.
+                readonly property bool inside: keyField.activeFocus || save.activeFocus || reset.activeFocus || remove.activeFocus || editWhen.activeFocus || rowWhen.focused
+                readonly property bool cursor: ListView.isCurrentItem && ListView.view.activeFocus && !inside
+
+                function goInside() {
+                    keyField.forceActiveFocus();
+                }
+                // Gives the keyboard back to the list, a focus scope: the row
+                // takes it from the control that has it, then lets go of it.
+                function leave() {
+                    focus = true;
+                    focus = false;
+                }
+                onInsideChanged: if (inside)
+                    ListView.view.currentIndex = index
+                Keys.onEscapePressed: event => {
+                    event.accepted = inside;
+                    if (inside)
+                        leave();
+                }
+                Accessible.role: Accessible.ListItem
+                Accessible.name: binding
+                Accessible.description: qsTr("Press Return to change it")
+
                 width: ListView.view.width
                 implicitHeight: rowColumn.implicitHeight + 2 * Theme.space.md
                 height: implicitHeight
+                border.width: cursor ? 1 : 0
+                border.color: Theme.palette.color("focus", "#3b82f6")
                 color: hover.hovered ? Qt.alpha(Theme.palette.color("accentSurface", "#27272a"), 0.4) : "transparent"
 
                 Rectangle {
@@ -433,9 +491,13 @@ Rectangle {
                     width: parent.width - 2 * Theme.space.sm
                     spacing: Theme.space.xs
 
-                    RowLayout {
+                    GridLayout {
+                        id: mainLine
+
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        columns: Pages.stacks(rowColumn.width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+                        columnSpacing: Theme.space.sm
+                        rowSpacing: Theme.space.xs
 
                         Item {
                             Layout.fillWidth: true
@@ -449,14 +511,16 @@ Rectangle {
                                 spacing: 0
 
                                 RowLayout {
+                                    Layout.fillWidth: true
                                     spacing: Theme.space.sm
 
                                     Label {
                                         objectName: "label"
+                                        Layout.maximumWidth: rowTextCol.width
                                         text: row.modelData.label
                                         color: page.foreground
                                         font.pixelSize: Theme.type.body.size
-                                        elide: Text.ElideRight
+                                        wrapMode: Text.Wrap
                                     }
 
                                     Label {
@@ -474,6 +538,8 @@ Rectangle {
                                             border.color: Theme.palette.color("border", "#27272a")
                                         }
                                     }
+
+                                    Item { Layout.fillWidth: true }
                                 }
 
                                 Label {
@@ -487,42 +553,62 @@ Rectangle {
                             }
                         }
 
-                        KeyRecorder {
-                            objectName: "keyField"
-                            bindingName: row.binding
-                            key: row.keyDraft
-                            label: row.labelDraft
-                            onRecorded: next => {
-                                row.keyDraft = next;
-                                row.labelDraft = Keybindings.keyLabel(next);
+                        SettingsControls {
+                            id: controls
+
+                            Layout.fillWidth: mainLine.columns === 1
+                            Layout.preferredWidth: lineWidth
+
+                            KeyRecorder {
+                                id: keyField
+                                objectName: "keyField"
+                                activeFocusOnTab: row.inside
+                                // Before the first control is the list again.
+                                Keys.onBacktabPressed: row.leave()
+                                bindingName: row.binding
+                                key: row.keyDraft
+                                label: row.labelDraft
+                                onRecorded: next => {
+                                    row.keyDraft = next;
+                                    row.labelDraft = Keybindings.keyLabel(next);
+                                }
                             }
-                        }
 
-                        ShellButton {
-                            objectName: "save"
-                            visible: row.dirty
-                            primary: true
-                            enabled: !Keybindings.saving && row.keyDraft.length > 0 && rowWhen.problem.length === 0
-                            text: Keybindings.saving ? qsTr("Saving") : qsTr("Save")
-                            onClicked: Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
-                        }
+                            ShellButton {
+                                id: save
+                                objectName: "save"
+                                activeFocusOnTab: row.inside
+                                visible: row.dirty
+                                primary: true
+                                enabled: disabledReason.length === 0
+                                disabledReason: page.unsavable(row.keyDraft, rowWhen.problem)
+                                text: Keybindings.saving ? qsTr("Saving") : qsTr("Save")
+                                onClicked: Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
+                            }
 
-                        ShellButton {
-                            objectName: "reset"
-                            visible: row.modelData.canReset
-                            subtle: true
-                            enabled: !Keybindings.saving
-                            text: qsTr("Reset to default")
-                            onClicked: Keybindings.reset(row.modelData)
-                        }
+                            ShellButton {
+                                id: reset
+                                objectName: "reset"
+                                activeFocusOnTab: row.inside
+                                visible: row.modelData.canReset
+                                subtle: true
+                                enabled: !Keybindings.saving
+                                disabledReason: page.savingReason
+                                text: qsTr("Reset to default")
+                                onClicked: Keybindings.reset(row.modelData)
+                            }
 
-                        ShellButton {
-                            objectName: "remove"
-                            visible: row.modelData.canRemove
-                            subtle: true
-                            enabled: !Keybindings.saving
-                            text: qsTr("Remove")
-                            onClicked: Keybindings.remove(row.modelData)
+                            ShellButton {
+                                id: remove
+                                objectName: "remove"
+                                activeFocusOnTab: row.inside
+                                visible: row.modelData.canRemove
+                                subtle: true
+                                enabled: !Keybindings.saving
+                                disabledReason: page.savingReason
+                                text: qsTr("Remove")
+                                onClicked: Keybindings.remove(row.modelData)
+                            }
                         }
                     }
 
@@ -530,18 +616,37 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.space.sm
 
-                        Label {
-                            objectName: "whenLabel"
-                            Layout.fillWidth: !rowWhen.visible
-                            visible: !rowWhen.visible
-                            text: row.modelData.whenLabel
-                            color: page.muted
-                            font.pixelSize: Theme.type.meta.size
-                            elide: Text.ElideRight
+                        // The condition in words, or the field that changes it.
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: rowWhen.visible ? rowWhen.implicitHeight : whenLabel.implicitHeight
+
+                            Label {
+                                id: whenLabel
+                                objectName: "whenLabel"
+                                width: parent.width
+                                visible: !rowWhen.visible
+                                text: row.modelData.whenLabel
+                                color: page.muted
+                                font.pixelSize: Theme.type.meta.size
+                                wrapMode: Text.Wrap
+                            }
+
+                            WhenField {
+                                id: rowWhen
+                                width: parent.width
+                                tabStop: row.inside
+                                visible: row.editingWhen || row.dirty
+                                text: row.modelData.when
+                                onAccepted: if (row.dirty && rowWhen.problem.length === 0 && row.keyDraft.length > 0)
+                                    Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
+                            }
                         }
 
                         ShellButton {
+                            id: editWhen
                             objectName: "editWhen"
+                            activeFocusOnTab: row.inside
                             visible: !rowWhen.visible
                             subtle: true
                             text: qsTr("Edit condition")
@@ -550,15 +655,6 @@ Rectangle {
                                 row.editingWhen = true;
                                 rowWhen.edit();
                             }
-                        }
-
-                        WhenField {
-                            id: rowWhen
-                            Layout.fillWidth: true
-                            visible: row.editingWhen || row.dirty
-                            text: row.modelData.when
-                            onAccepted: if (row.dirty && rowWhen.problem.length === 0 && row.keyDraft.length > 0)
-                                Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
                         }
                     }
 

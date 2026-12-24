@@ -292,6 +292,7 @@ SettingsPage {
             subtle: true
             text: qsTr("Discard changes")
             enabled: page.dirty && page.saving < 0
+            disabledReason: page.saving >= 0 ? qsTr("Wait for the last change to finish") : qsTr("Nothing has changed")
             onClicked: page.reset()
         }
 
@@ -300,6 +301,7 @@ SettingsPage {
             primary: true
             text: qsTr("Save")
             enabled: page.dirty && page.saving < 0 && page.unparsed.length === 0
+            disabledReason: page.saving >= 0 ? qsTr("Wait for the last change to finish") : page.dirty ? qsTr("A field holds a value that cannot be read") : qsTr("Nothing has changed")
             onClicked: {
                 page.refusal = "";
                 page.saving = McPlugins.saveSettings(page.environment, page.pluginId, page.values);

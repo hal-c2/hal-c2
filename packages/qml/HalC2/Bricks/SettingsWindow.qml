@@ -18,7 +18,7 @@ Window {
     readonly property var page: Pages.find(section)
 
     objectName: "settingsWindow"
-    title: page !== null ? qsTr(page.label) : qsTr("Settings")
+    title: page !== null ? page.label : qsTr("Settings")
     // No minimize or zoom, and a fixed width: only the height follows the user.
     flags: Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
     width: 880
@@ -47,7 +47,7 @@ Window {
         id: nav
 
         backButton: false
-        width: 240
+        width: nav.implicitWidth
         height: parent.height
     }
 

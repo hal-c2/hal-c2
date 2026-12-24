@@ -190,6 +190,20 @@ fn listed(world: &World, label: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits for the last save's answer: until then the page's edit and remove
+/// buttons are off.
+fn saved_all(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| secrets(w)["busy"] == json!(false),
+        |w| {
+            format!(
+                "the last save to be answered; the page is {}",
+                show(&secrets(w))
+            )
+        },
+    )
+}
+
 fn saved_providers(world: &mut World) -> Map<String, Value> {
     fake_config(&mut world.mc)
         .settings
@@ -439,6 +453,7 @@ pub fn register(steps: &mut Steps) {
         &format!("the user can edit or remove {Q}"),
         |world, c, _| {
             let id = text(&listed(world, &c[0])["id"]);
+            saved_all(world)?;
             let brick = page(world)?;
             // Editing keeps the id and changes the account.
             click_when_enabled(world, &brick, &format!("editSecretProvider_{id}"))?;
@@ -462,6 +477,7 @@ pub fn register(steps: &mut Steps) {
                 },
                 |w| format!("the edit to be saved; the page is {}", show(&secrets(w))),
             )?;
+            saved_all(world)?;
             let brick = page(world)?;
             click_when_enabled(world, &brick, &format!("removeSecretProvider_{id}"))?;
             let label = c[0].clone();

@@ -562,6 +562,23 @@ defmodule HalC2.Steps.Orchestration.Migration do
     context
   end
 
+  # `imported_history/1` takes one turn only, so the "/compact" was never sent as one.
+  step "the user's next message carries the imported conversation", context do
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "carry on")
+    World.await_runs(context, "Legacy work", ["failed", "completed"])
+
+    assert [_header | said] = context |> imported_history() |> String.split("\n\n")
+
+    assert said == [
+             "User:\nFix the cart",
+             "Assistant:\nFixed the cart total",
+             "User:\nNow the discount",
+             "Assistant:\nThe discount applies after tax"
+           ]
+
+    context
+  end
+
   step "the newest message that no longer fits whole keeps its end, cut at a word, and is marked as cut",
        context do
     summary = imported_history(context)

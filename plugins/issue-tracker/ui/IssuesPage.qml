@@ -783,6 +783,7 @@ Item {
                                 StatusIcon {
                                     visible: run.modelData.status === "running" || run.modelData.status === "applying"
                                     agentState: "working"
+                                    listRow: run
                                     size: Theme.icon.sm
                                 }
 
