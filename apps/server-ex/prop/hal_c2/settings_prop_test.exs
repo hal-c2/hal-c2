@@ -223,14 +223,24 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :bind_unwritable, [rule_key()]}},
             {2, {:call, __MODULE__, :bind_held, [rule_key(), range(0, 25)]}},
             {2, {:call, __MODULE__, :unbind, [rule_key()]}},
-            {6, {:call, __MODULE__, :edit_rules, [rules_file(), boolean()]}},
+            {10, {:call, __MODULE__, :edit_rules, [rules_file(), boolean()]}},
             {4, {:call, __MODULE__, :look, []}},
             {3, {:call, __MODULE__, :drain_rules, []}},
             {3, {:call, __MODULE__, :rules, []}}
-          ]
+          ] ++ after_hand_edit(state)
         end
     )
   end
+
+  # A hand edit is mostly found by a check or a member's rules before the next one is made
+  # over it, or what either makes of it would hardly ever be seen.
+  defp after_hand_edit(%{rules_file: file, taken: file}), do: []
+
+  defp after_hand_edit(_state),
+    do: [
+      {30, {:call, __MODULE__, :look, []}},
+      {20, {:call, __MODULE__, :gossip, [incoming_rules()]}}
+    ]
 
   # Versions only grow while a server runs, so -1 is stale whatever races with it.
   defp stale_version(%{parallel: true}), do: -1
@@ -580,7 +590,9 @@ defmodule HalC2.SettingsPropTest do
   defp advance(state, _result, {:call, _, :edit_rules, [file, _in_place?]}),
     do: %{state | rules_file: with({:garbage, _text} <- file, do: :garbage)}
 
-  defp advance(state, _result, {:call, _, :look, []}), do: followed(state, :check)
+  defp advance(state, _result, {:call, _, :look, []}),
+    do: %{followed(state, :check) | rules_pending: []}
+
   defp advance(state, _result, {:call, _, :drain_rules, []}), do: %{state | rules_pending: []}
 
   defp advance(%{held: true} = state, _result, {:call, _, :gossip, _}), do: state
@@ -1065,20 +1077,20 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(state, {:call, _, :drain, _}, result),
     do: result == Enum.reverse(state.pending)
 
-  # A local stamp is this MC's clock: only its writer and value are known.
-  def postcondition(state, {:call, _, :records, _}, result) do
-    Map.keys(result) == Map.keys(state.records) and
-      Enum.all?(state.records, fn
-        {key, %{"at" => :local} = record} ->
-          %{"at" => at, "by" => by} = result[key]
+  def postcondition(state, {:call, _, :records, _}, result), do: recorded?(result, state)
 
-          is_integer(at) and at < @future and by == @own and
-            Map.fetch(result[key], "value") == Map.fetch(record, "value")
-
-        {key, record} ->
-          result[key] == record
-      end)
+  # What a check made of the rules file: the watcher's mail, and the record.
+  def postcondition(state, {:call, _, :look, _}, {told, records}) do
+    state = followed(state, :check)
+    told == Enum.reverse(state.rules_pending) and recorded?(records, state)
   end
+
+  # What a member's records leave in the rules file.
+  def postcondition(%{held: true} = state, {:call, _, :gossip, _}, file),
+    do: file == state.rules_file
+
+  def postcondition(state, {:call, _, :gossip, [incoming]}, file),
+    do: file == gossiped(state, incoming).rules_file
 
   # In the gap readers read the settings last published. The rules a restart sends: once
   # to a watcher it kept (or added while down), nothing else, and none of a file that
@@ -1110,6 +1122,21 @@ defmodule HalC2.SettingsPropTest do
     do: result == {true, state.rules_file}
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
+
+  # A local stamp is this MC's clock: only its writer and value are known.
+  defp recorded?(records, state) do
+    Map.keys(records) == Map.keys(state.records) and
+      Enum.all?(state.records, fn
+        {key, %{"at" => :local} = record} ->
+          %{"at" => at, "by" => by} = records[key]
+
+          is_integer(at) and at < @future and by == @own and
+            Map.fetch(records[key], "value") == Map.fetch(record, "value")
+
+        {key, record} ->
+          records[key] == record
+      end)
+  end
 
   defp watching_after_crash(watching, :keep), do: watching
   defp watching_after_crash(_watching, :watch), do: true
@@ -1352,8 +1379,11 @@ defmodule HalC2.SettingsPropTest do
     write_file(text, in_place?, "keybindings.json")
   end
 
-  # The MC's own look at its files.
-  def look, do: check()
+  # The MC's own look at its files, what it told of the rules, and its records after.
+  def look do
+    :ok = check()
+    {rules_sent(), Settings.shared_records()}
+  end
 
   def drain_rules, do: rules_sent()
 
@@ -1507,6 +1537,11 @@ defmodule HalC2.SettingsPropTest do
 
   # What `HalC2.Cluster` hands on from a member, waited for.
   def gossip(records) do
+    :ok = merge_shared(records)
+    rules_on_disk()
+  end
+
+  defp merge_shared(records) do
     Settings.merge_shared(records)
     :sys.get_state(Settings)
     :ok
@@ -1521,7 +1556,7 @@ defmodule HalC2.SettingsPropTest do
     File.mkdir_p!(tmp)
     theirs = if file == "keybindings.json", do: tmp_beside("settings.json")
     if theirs, do: File.write!(theirs, "the user's")
-    {result, _log} = ExUnit.CaptureLog.with_log(fn -> gossip(records) end)
+    {result, _log} = ExUnit.CaptureLog.with_log(fn -> merge_shared(records) end)
     {result, theirs == nil or File.read(theirs) == {:ok, "the user's"}}
   after
     File.rm_rf!(tmp_beside(file))

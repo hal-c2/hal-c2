@@ -329,7 +329,8 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
 
   # The settings server is held until both edits wait for it, so neither saw the other's.
   step "both add a different keybinding rule at the same moment", context do
-    server = Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.Settings)
+    server = Process.whereis(HalC2.Settings)
 
     edits = [
       {"first", 71, rule("mod+shift+t", "terminal.new")},
