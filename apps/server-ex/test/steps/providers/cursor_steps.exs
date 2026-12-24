@@ -1058,8 +1058,9 @@ defmodule HalC2.Steps.Providers.Cursor do
 
   step "the turn item is stored and inspected through the timeline or hal_c2_thread_read",
        context do
-    thread = %{"threadId" => context.threads["Cursor"]}
-    assert {:ok, read} = World.mcp_tool(context, "Cursor", "hal_c2_thread_read", thread)
+    # A read shows only the messages unless it asks for the tool calls too.
+    args = %{"threadId" => context.threads["Cursor"], "view" => "activity"}
+    assert {:ok, read} = World.mcp_tool(context, "Cursor", "hal_c2_thread_read", args)
     Map.put(context, :read_items, read["items"])
   end
 
