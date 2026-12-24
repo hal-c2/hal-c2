@@ -657,7 +657,7 @@ defmodule HalC2.Steps.Providers.Cursor do
     {Enum.count(events, &(&1 == "launch")), Enum.count(events, &(&1 == "http1"))}
   end
 
-  step "the Cursor runtime is configured to use HTTP/1.1 transport", context do
+  step ~r{^the Cursor runtime is configured to use HTTP/1.1 transport$}, context do
     assert {agents, agents} = transports(context)
     assert agents >= 2
     context
