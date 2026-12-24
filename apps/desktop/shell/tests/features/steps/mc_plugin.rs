@@ -1364,6 +1364,21 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
+    steps.step("the mark is under the thread's title", |world, _, _| {
+        let brick = shell(world)?;
+        // The title's bottom edge and the mark's top one.
+        let edges = move |w: &World| -> Option<(f64, f64)> {
+            let mark = review_mark(w, &brick)?;
+            let title = named(w, brick, "cardTitle")?;
+            let (_, bottom) = brick.at(w, title, 0.0, 1.0).ok()?;
+            let (_, top) = brick.at(w, mark, 0.0, 0.0).ok()?;
+            Some((bottom, top))
+        };
+        world.wait_for_with(
+            move |w| edges(w).is_some_and(|(bottom, top)| top >= bottom),
+            move |w| format!("the mark under the title: {:?}", edges(w)),
+        )
+    });
     steps.step("the user opens that thread", |world, _, _| {
         open_thread(world, REVIEW_THREAD)
     });

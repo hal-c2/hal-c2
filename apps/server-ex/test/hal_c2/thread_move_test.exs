@@ -591,6 +591,32 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["desktop"]
   end
 
+  # The user is told their changes stay behind. The MC's own files, when it keeps them in
+  # the project's repository, are not theirs (hal-c2#3163).
+  test "a move asks about the user's uncommitted changes and not the MC's own files", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    root = World.project(context, "shop").root
+    home = Path.join(root, "mc-home")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    World.put_app_env(:home, home)
+    mine = Path.join(root, "mine.txt")
+    File.write!(mine, "mine\n")
+
+    assert {:ok, %{"status" => "confirm", "notes" => [note]}} =
+             HalC2.ThreadMove.move(id, "desktop")
+
+    assert note =~ "The uncommitted changes in shop stay on laptop"
+    refute note =~ "mc-home"
+
+    # With nothing of the user's to tell them about, it moves without asking.
+    File.rm!(mine)
+    assert World.git!(root, ~w(status --porcelain)) =~ "mc-home/"
+    assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
+  end
+
   # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.
   # Each of `others` joins the cluster with a project "shop"; `prepare` is given the
   # thread before the move begins.
@@ -600,6 +626,19 @@ defmodule HalC2.ThreadMoveTest do
          others \\ ["desktop"],
          prepare \\ fn _id -> :ok end
        ) do
+    {context, id} = plan(context, others)
+    prepare.(id)
+
+    Application.put_env(:hal_c2, :thread_move_hook, {Machines, :hold_move, [self(), stage]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :thread_move_hook) end)
+    test = self()
+    spawn(fn -> send(test, {:moved, HalC2.ThreadMove.move(id, "desktop", confirmed: true)}) end)
+    assert_receive {:move_held, mover, ^stage, ^id}, 30_000
+    {context, id, mover}
+  end
+
+  # A thread "Plan" in the project "shop" of "laptop", which each of `others` has too.
+  defp plan(context, others) do
     context = Machines.cluster(context, "laptop", others)
     Mc.ensure(HalC2.ThreadMove)
     root = Path.join(context.mc.home, "shop")
@@ -613,15 +652,7 @@ defmodule HalC2.ThreadMoveTest do
     end
 
     context = World.create_thread(context, "Plan", "shop")
-    id = World.thread_id(context, "Plan")
-    prepare.(id)
-
-    Application.put_env(:hal_c2, :thread_move_hook, {Machines, :hold_move, [self(), stage]})
-    on_exit(fn -> Application.delete_env(:hal_c2, :thread_move_hook) end)
-    test = self()
-    spawn(fn -> send(test, {:moved, HalC2.ThreadMove.move(id, "desktop", confirmed: true)}) end)
-    assert_receive {:move_held, mover, ^stage, ^id}, 30_000
-    {context, id, mover}
+    {context, World.thread_id(context, "Plan")}
   end
 
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])

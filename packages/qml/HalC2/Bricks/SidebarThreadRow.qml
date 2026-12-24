@@ -6,10 +6,12 @@ import HalC2.Shell
 
 // One thread (or draft) row of the Sidebar brick: the project's mark, the
 // title, and under it "project · branch"; `slim` keeps the title alone (the
-// shelves, and every row in a narrow window). The fixed slot on the right
-// shows one thing: the section's actions while hovered or focused (unpin or
-// snooze, and settle; wake; un-settle), else the jump key while its modifier
-// is held, else the status icon, else the age.
+// shelves, and every row in a narrow window). A plugin's mark sits beside the
+// lines, or on the second one when the row is short of room, which a slim row
+// then grows for. The fixed slot on the right shows one thing: the section's
+// actions while hovered or focused (unpin or snooze, and settle; wake;
+// un-settle), else the jump key while its modifier is held, else the status
+// icon, else the age.
 Item {
     id: row
 
@@ -114,8 +116,20 @@ Item {
     readonly property string ageLabel: item.wakeLabel ? item.wakeLabel : relativeAge(item.timeAt ?? item.updatedAt, ageNow)
     // Line 2: "project · branch", either alone when the other is missing.
     readonly property string branchName: item.branch ?? ""
-    readonly property string detailProject: projectInDetail ? projectName : ""
+    // On a line shared with a plugin's mark there is room for one of them: the
+    // branch, as the project also has its icon.
+    readonly property string detailProject: projectInDetail && !(markBelow && branchName.length > 0) ? projectName : ""
     readonly property bool hasDetail: detailProject.length > 0 || branchName.length > 0
+    // How much larger the system asks for text to be drawn. The theme's sizes
+    // leave it out, as text grows by it on its own.
+    property real systemTextScale: Qt.styleHints.accessibility.fontScale
+    // Too narrow, for the size of its text, to hold a plugin's mark beside the
+    // title. Only the row's width and the text size say so, never the mark,
+    // the state or the hover, so no change of those moves the mark. At the
+    // normal size that is under 208px: the default list's rows are wider, the
+    // narrowest list's are not.
+    readonly property bool shortOfRoom: width > 0 && width < 16 * Theme.type.body.size * systemTextScale
+    readonly property bool markBelow: shortOfRoom && lineMark.drawn
     // DIRECTION's 44px slot: two 20px actions and the gap between them.
     readonly property int slotWidth: Theme.icon.lg * 2 + Theme.space.xs
     // The slot holding only the age or the state: 28px, or the age's own
@@ -164,7 +178,7 @@ Item {
     // Two lines and their padding (52 at the default type), or one sidebar
     // row's height, which large text outgrows.
     // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-    implicitHeight: slim ? Math.max(Theme.control.md, Theme.type.body.lineHeight + Theme.space.xs) : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
+    implicitHeight: slim && !markBelow ? Math.max(Theme.control.md, Theme.type.body.lineHeight + Theme.space.xs) : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
     Accessible.role: Accessible.ListItem
     Accessible.name: item.title
     Accessible.description: [statusWord, unsentDraft ? qsTr("Unsent draft") : "", projectName, branchName].filter(part => part.length > 0).join(", ")
@@ -387,19 +401,37 @@ Item {
             }
 
             // "project · branch": the project keeps at most half the line,
-            // the branch takes the rest and loses its middle.
+            // the branch takes the rest and loses its middle. A plugin's mark
+            // that found no room beside the title comes first, where the
+            // actions of a hovered row do not push it.
             Item {
+                id: detail
+
+                // Where the text starts, and whether the mark leaves it enough
+                // to say anything.
+                readonly property real textX: row.markBelow ? lineMark.width + Theme.space.sm : 0
+                readonly property bool textShown: !row.slim && (!row.markBelow || width - textX >= 2 * Theme.type.meta.size)
+
                 objectName: "rowDetail"
                 Layout.fillWidth: true
                 implicitHeight: Theme.type.meta.lineHeight
-                visible: !row.slim && row.hasDetail
+                visible: !row.slim && row.hasDetail || row.markBelow
+
+                PluginMark {
+                    id: lineMark
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, parent.width)
+                    wanted: row.shortOfRoom
+                }
 
                 Text {
                     id: projectText
                     objectName: "rowDetailProject"
+                    x: detail.textX
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, row.branchName.length > 0 ? parent.width / 2 : parent.width)
-                    visible: row.detailProject.length > 0
+                    width: Math.min(implicitWidth, row.branchName.length > 0 ? parent.width / 2 : parent.width - x)
+                    visible: detail.textShown && row.detailProject.length > 0
                     text: row.detailProject
                     color: row.emphasized ? row.selectedForeground : row.projectColor
                     font.pixelSize: Theme.type.meta.size
@@ -408,7 +440,7 @@ Item {
 
                 Text {
                     id: detailSeparator
-                    anchors.left: projectText.visible ? projectText.right : parent.left
+                    anchors.left: projectText.visible ? projectText.right : projectText.left
                     anchors.verticalCenter: parent.verticalCenter
                     visible: projectText.visible && row.branchName.length > 0
                     width: visible ? implicitWidth : 0
@@ -422,7 +454,7 @@ Item {
                     anchors.left: detailSeparator.right
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: row.branchName.length > 0
+                    visible: detail.textShown && row.branchName.length > 0
                     text: row.branchName
                     color: row.emphasized ? row.selectedForeground : row.branchColor
                     font.pixelSize: Theme.type.meta.size
@@ -433,6 +465,7 @@ Item {
 
         PluginMark {
             Layout.alignment: Qt.AlignVCenter
+            wanted: !row.shortOfRoom
         }
 
         ShellIcon {
@@ -596,15 +629,17 @@ Item {
     }
 
     // The mark of a thread an MC plugin started, while the plugin runs; made
-    // only for such threads.
+    // only for such threads, in the one of its two places that is `wanted`.
     component PluginMark: Loader {
-        Layout.alignment: Qt.AlignVCenter
-        implicitWidth: visible ? item.implicitWidth : 0
-        implicitHeight: visible ? item.implicitHeight : 0
-        active: !!row.item.plugin
+        property bool wanted: true
         // Whether the plugin drew a mark; not item.visible, which is false
         // while this Loader is hidden.
-        visible: item !== null && item.item !== null
+        readonly property bool drawn: item !== null && item.item !== null
+
+        implicitWidth: drawn ? item.implicitWidth : 0
+        implicitHeight: drawn ? item.implicitHeight : 0
+        active: wanted && !!row.item.plugin
+        visible: drawn
         sourceComponent: PluginThreadPart {
             objectName: "pluginRowMark"
             thread: row.item.plugin ? { id: row.item.threadId, title: row.item.title, environmentId: row.item.environmentId, plugin: row.item.plugin } : null

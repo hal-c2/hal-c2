@@ -1079,6 +1079,84 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task that finishes while Claude's runtimes are down" do
+    # A settled Claude child's process is given back, looked up where it may not be.
+    test "settles as it would with them up" do
+      :ok = delegate("completed")
+      :ok = stop_supervised(HalC2.Claude.Registry)
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+  end
+
+  describe "a finished task's Claude process" do
+    # The monitor belongs to an old run, whose items a long child keeps out of memory.
+    test "stays while a monitor of a run long over still runs in it" do
+      finish_with_old_monitor("running")
+      refute_received :released
+    end
+
+    test "goes once that monitor is over too" do
+      finish_with_old_monitor("completed")
+      assert_received :released
+    end
+
+    defp finish_with_old_monitor(status) do
+      HalC2.Test.Env.put_app(:stream_hot_items, 1)
+      start_supervised!(HalC2.Mcp)
+      :ok = delegate("completed")
+
+      item = fn id, run, ordinal, fields ->
+        {"turn-item", id,
+         %{"s" => Map.merge(%{"id" => id, "runId" => run, "ordinal" => ordinal}, fields)}}
+      end
+
+      monitor = %{
+        "type" => "dynamic_tool",
+        "toolName" => "Monitor",
+        "title" => "Monitor",
+        "status" => status
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          item.("monitor", "cr", 1, monitor),
+          run("cr2", 2, "completed", completed("completed"))
+          | for(n <- 2..5, do: item.("i#{n}", "cr2", n, %{"status" => "completed"}))
+        ])
+
+      state = HalC2.Streams.Server.state(HalC2.Streams.ensure("c"))
+      refute Map.has_key?(StreamState.get(state, "turn-item"), "monitor")
+      assert %{"status" => ^status} = StreamState.fetch(state, "turn-item", "monitor")
+
+      runtime_stand_in("c")
+      assert :ok = Delegation.finished("c", "cr2", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+
+    # In the registry as the child's Claude runtime; says when it is told to stop.
+    defp runtime_stand_in(thread_id) do
+      test = self()
+
+      start_supervised!(
+        {Task,
+         fn ->
+           {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+           send(test, :registered)
+
+           receive do
+             {:"$gen_call", from, :release} ->
+               send(test, :released)
+               GenServer.reply(from, :ok)
+           end
+         end}
+      )
+
+      assert_receive :registered, HalC2.Test.Wait.ms()
+    end
+  end
+
   describe "a task whose child failed with a plain-text failure" do
     # An adapter that ends a run with a string failure leaves no error item, only the
     # failure on the run itself (`TurnWriter`): the result still says why.
@@ -1900,14 +1978,22 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "a queued notice of a child's question (Upstream #25680)" do
-    # The caller's queue holds a notice of the child's request `req` in `status`.
-    defp queue_notice(status) do
+    # The caller's queue holds a notice of the child's request `req` in `status`, one
+    # the child's turn stops on, or with `capability` "message" one it works on past.
+    defp queue_notice(status, capability \\ "live") do
       delegate("running")
 
       {:ok, _} =
         HalC2.Streams.commit("c", :thread, [
           {"runtime-request", "req",
-           %{"s" => %{"id" => "req", "kind" => "user_input", "status" => status}}}
+           %{
+             "s" => %{
+               "id" => "req",
+               "kind" => "user_input",
+               "status" => status,
+               "responseCapability" => %{"type" => capability}
+             }
+           }}
         ])
 
       {:ok, _} =
@@ -1973,6 +2059,167 @@ defmodule HalC2.Orchestration.DelegationTest do
       queue_notice("pending")
       HalC2.Orchestration.start_next("p")
       assert notice_status() == "queued"
+    end
+
+    # Takes each turn the MC starts and never drives it, so the queue stays behind it.
+    defmodule HeldTurns do
+      use GenServer
+
+      def start_link(_),
+        do: GenServer.start_link(__MODULE__, nil, name: HalC2.Orchestration.Effects)
+
+      @impl true
+      def init(nil), do: {:ok, nil}
+
+      # No rewind is left to finish (`Rollback.finish_left/1`).
+      @impl true
+      def handle_call({:unfinished, _thread_id}, _from, state), do: {:reply, [], state}
+      def handle_call(_request, _from, state), do: {:reply, :ok, state}
+    end
+
+    defp end_caller_turn do
+      start_supervised!(HeldTurns)
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"run", "pr", %{"s" => %{"status" => "completed", "completedAt" => @at}}}
+        ])
+
+      :ok
+    end
+
+    defp send_to_caller(id) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "commandId" => "command:" <> id,
+          "threadId" => "p",
+          "messageId" => id,
+          "text" => id,
+          "attachments" => [],
+          "dispatchMode" => %{"type" => "queue_after_active"},
+          "createdBy" => "user",
+          "creationSource" => "web"
+        })
+
+      :ok
+    end
+
+    # The run of message `id`.
+    defp run_of(id) do
+      "p"
+      |> HalC2.Streams.state()
+      |> StreamState.list("run")
+      |> Enum.find(&(&1["userMessageId"] == id))
+    end
+
+    for status <- ["resolved", "cancelled"] do
+      test "is dropped when the question, answered with a message, was #{status} (#3175)" do
+        queue_notice(unquote(status), "message")
+        HalC2.Orchestration.start_next("p")
+        assert notice_status() == "cancelled"
+      end
+    end
+
+    # A question answered with a message outlives the child's turn, for the user.
+    test "is dropped when its child finished with the question open (#3175)" do
+      queue_notice("pending", "message")
+      end_child("completed")
+      :ok = Delegation.finished("c", "cr", "completed")
+      end_caller_turn()
+      HalC2.Orchestration.start_next("p")
+      assert notice_status() == "cancelled"
+      assert run_of("message:delegate-result:task")["status"] == "starting"
+    end
+
+    # Its end and its wake are one transaction, so the wake must not start the notice.
+    test "is dropped when the end of its child starts the queue (#3175)" do
+      queue_notice("pending", "message")
+      end_caller_turn()
+      end_child("completed")
+      :ok = Delegation.finished("c", "cr", "completed")
+      assert notice_status() == "cancelled"
+      assert run_of("message:delegate-result:task")["status"] == "starting"
+    end
+
+    test "starts while its child works on and the question, answered with a message, is open" do
+      queue_notice("pending", "message")
+      end_caller_turn()
+      HalC2.Orchestration.start_next("p")
+      assert notice_status() == "starting"
+    end
+
+    # The send lands after the run ended and before the queue moved on (`start_next/1`).
+    test "is dropped by a send as the caller's turn ends, and what waited behind it starts (#3720)" do
+      queue_notice("resolved")
+      send_to_caller("first")
+      end_caller_turn()
+      send_to_caller("second")
+
+      assert notice_status() == "cancelled"
+      assert run_of("first")["status"] == "starting"
+      assert %{"status" => "queued", "queuePosition" => 1} = run_of("second")
+      assert HalC2.Streams.get("p", "run", "notice")["queuePosition"] == nil
+    end
+
+    test "is started by a send as the caller's turn ends while its question is open" do
+      queue_notice("pending")
+      end_caller_turn()
+      send_to_caller("second")
+      assert notice_status() == "starting"
+      assert %{"status" => "queued", "queuePosition" => 1} = run_of("second")
+    end
+
+    test "is dropped when the user resumes the queue it is held in (#3720)" do
+      queue_notice("resolved")
+      send_to_caller("first")
+
+      {:ok, _} =
+        HalC2.Streams.commit(
+          "p",
+          :thread,
+          for(
+            id <- ["notice", run_of("first")["id"]],
+            do: {"run", id, %{"s" => %{"queueHeld" => true}}}
+          )
+        )
+
+      end_caller_turn()
+      {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "queue.resume", "threadId" => "p"})
+      assert notice_status() == "cancelled"
+      assert run_of("first")["status"] == "starting"
+    end
+
+    # A child's stream that is slow to answer holds the caller's no longer than its limit,
+    # and a question that may still be open is not dropped.
+    test "starts when its child does not say in time whether the question is open" do
+      queue_notice("resolved")
+      end_caller_turn()
+      HalC2.Test.Env.put_app(:delegation_origin_timeout, 50)
+      child = HalC2.Streams.ensure("c")
+      :sys.suspend(child)
+
+      try do
+        HalC2.Orchestration.start_next("p")
+        assert notice_status() == "starting"
+      after
+        :sys.resume(child)
+      end
+    end
+
+    # A read of a stream asks for its server (`HalC2.Streams.with_server/3`).
+    def note_read(test, :ensured, id), do: send(test, {:read, id})
+    def note_read(_test, _stage, _id), do: :ok
+
+    test "is not looked at by a send that starts no queue (#3720)" do
+      queue_notice("resolved")
+      Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :note_read, [self()]})
+      on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+      send_to_caller("behind")
+      assert_received {:read, "p"}
+      refute_received {:read, "c"}
+      assert run_of("behind")["status"] == "queued"
     end
   end
 
@@ -3844,7 +4091,7 @@ defmodule HalC2.Orchestration.DelegationTest do
           trusted: true
         )
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, HalC2.Test.Wait.ms()
 
       %{
         repo: repo,

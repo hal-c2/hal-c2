@@ -454,7 +454,7 @@ defmodule HalC2.AttachmentsTest do
         "workspaceRoot" => checkout
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
 
     {:ok, _} =
       HalC2.Projects.mutate(%{
@@ -463,7 +463,8 @@ defmodule HalC2.AttachmentsTest do
         "faviconPath" => link
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {_, %{"faviconPath" => ^link}}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {_, %{"faviconPath" => ^link}}}]}},
+                   HalC2.Test.Wait.ms()
 
     assert {:error, %{"_tag" => "AssetPreviewTypeValidationError"}} =
              Attachments.create_url(%{
