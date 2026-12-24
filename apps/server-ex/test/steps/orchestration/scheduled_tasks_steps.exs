@@ -2250,7 +2250,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
         receive do
           {:hal_c2_shell, _} -> await_listed(find)
         after
-          5_000 -> flunk("no thread was launched")
+          HalC2.Test.Wait.ms() -> flunk("no thread was launched")
         end
 
       id ->
