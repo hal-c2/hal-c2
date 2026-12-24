@@ -459,6 +459,117 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # The scenario's MC runs on; its directories are now a folder of the project's
+  # repository. The user has files of the same names in a folder of their own.
+  step "the MC keeps its state in a folder of the repository of {string}",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    names = ~w(access-token secrets/key hal-c2.sqlite settings.json)
+
+    for name <- names, {folder, text} <- [{"mc-home", "mc secret"}, {"docs", "the user's"}] do
+      path = Path.join([root, folder, name])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "#{text} #{name}\n")
+    end
+
+    World.put_app_env(:home, Path.join(root, "mc-home"))
+    # `src/app.ts` is the feature's background.
+    users = Enum.sort(["src/app.ts" | Enum.map(names, &("docs/" <> &1))])
+    Map.merge(context, %{mc_state: names, users: users})
+  end
+
+  step "a client reviews the changes of {string} and commits everything",
+       %{args: [project]} = context do
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    root = World.project(context, project).root
+    cwd = %{"cwd" => root}
+    :ok = HalC2.Checkpoint.capture(root, "refs/hal-c2/test/mc-state")
+
+    {status, context} = World.call!(context, "vcs.refreshStatus", cwd)
+    {review, context} = World.call!(context, "review.getDiffPreview", cwd)
+
+    # A client that asks for one by name.
+    {contents, context} =
+      World.call(
+        context,
+        "review.getDiffFileContents",
+        Map.merge(cwd, %{
+          "sourceKind" => "working-tree",
+          "changeType" => "new",
+          "oldPath" => "mc-home/access-token",
+          "newPath" => "mc-home/access-token"
+        })
+      )
+
+    {events, context} =
+      World.git_action(context, root, "commit", %{"commitMessage" => "Everything"})
+
+    assert %{"kind" => "action_finished"} = List.last(events)
+    {after_commit, context} = World.call!(context, "vcs.refreshStatus", cwd)
+
+    Map.merge(context, %{
+      status: status,
+      review: review,
+      contents: contents,
+      answers: [status, review, contents, events, after_commit],
+      after_commit: after_commit,
+      committed: tree(root, "HEAD") -- ["README.md"]
+    })
+  end
+
+  step "the MC names, shows and commits none of its state files", context do
+    # The path a client asked for itself is all the refusal repeats.
+    assert {:error, message, _} = context.contents
+    assert message =~ "resolves outside the review workspace"
+
+    for answer <- context.answers -- [context.contents] do
+      text = inspect(answer, limit: :infinity, printable_limit: :infinity)
+      refute text =~ "mc-home/"
+      refute text =~ "mc secret"
+    end
+
+    refute inspect(context.contents) =~ "mc secret"
+    refute Enum.any?(context.committed, &String.starts_with?(&1, "mc-home"))
+    refute context.after_commit["hasWorkingTreeChanges"]
+    context
+  end
+
+  step "the user's own files of the same names are listed, shown and committed", context do
+    users = context.users
+    assert Enum.sort(Enum.map(context.status["workingTree"]["files"], & &1["path"])) == users
+    assert context.status["workingTree"]["insertions"] == length(users)
+
+    dirty = Enum.find(context.review["sources"], &(&1["kind"] == "working-tree"))
+    assert Enum.sort(Enum.map(dirty["files"], & &1["path"])) == users
+    for name <- context.mc_state, do: assert(dirty["diff"] =~ "+the user's #{name}")
+
+    assert Enum.sort(context.committed) == users
+    context
+  end
+
+  step "a checkpoint of {string} holds none of the MC's state files, and restoring it leaves them as they are",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    ref = "refs/hal-c2/test/mc-state"
+    assert Enum.sort(tree(root, ref)) == Enum.sort(["README.md" | context.users])
+
+    # The user's file is put back; what the MC wrote since stays.
+    File.write!(Path.join(root, "docs/access-token"), "changed\n")
+    File.write!(Path.join(root, "mc-home/access-token"), "mc secret, a newer one\n")
+    File.write!(Path.join(root, "mc-home/cluster"), "mc secret of later\n")
+    :ok = HalC2.Checkpoint.restore(root, ref)
+
+    assert File.read!(Path.join(root, "docs/access-token")) == "the user's access-token\n"
+    assert File.read!(Path.join(root, "mc-home/access-token")) == "mc secret, a newer one\n"
+    assert File.read!(Path.join(root, "mc-home/cluster")) == "mc secret of later\n"
+
+    for name <- context.mc_state -- ["access-token"],
+        do: assert(File.read!(Path.join([root, "mc-home", name])) == "mc secret #{name}\n")
+
+    context
+  end
+
   # --- opening in an editor --------------------------------------------------------------
   # Every editor here is a fake on a PATH the scenario owns, reporting over TCP the display
   # it was given and its arguments.
@@ -632,6 +743,10 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
 
     context
   end
+
+  defp tree(root, ref),
+    do:
+      root |> World.git!(["ls-tree", "-r", "--name-only", ref]) |> String.split("\n", trim: true)
 
   # OpenZFS's event daemon, on the PATH after what is there already: in an `sbin` folder,
   # or in any other beside `zpool`.
