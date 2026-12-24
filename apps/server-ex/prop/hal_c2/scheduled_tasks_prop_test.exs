@@ -67,6 +67,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   the user cancelled what waited in it (`cancel_queued/1`), the next due run sends
   again.
 
+  A thread can go away with tasks bound to it (`thread_gone/2`): deleted, it takes them
+  with it, and no other. Archived, or deleted here after it moved to another MC, it
+  leaves them.
+
   A run can end as it begins (`cut_short/3`): killed, it fails its task, which is
   free to run again. Ended by the MC's stop, flows first, it fails its task, and
   the next start aims a task the MC was down past from the start, never running
@@ -351,6 +355,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         {3, {:call, __MODULE__, :hold, [threads]}},
         {1, {:call, __MODULE__, :release, [threads]}},
         {1, {:call, __MODULE__, :cancel_queued, [threads]}},
+        {1, {:call, __MODULE__, :thread_gone, [threads, gone()]}},
         {1, {:call, __MODULE__, :restart_after, [oneof([0, 1_800_000])]}}
       ] ++
         if(known == [],
@@ -399,7 +404,8 @@ defmodule HalC2.ScheduledTasksPropTest do
         {2, {:call, __MODULE__, :absent_removal, []}},
         {3, {:call, __MODULE__, :hold, [oneof(["th1", "th2"])]}},
         {1, {:call, __MODULE__, :release, [oneof(["th1", "th2"])]}},
-        {1, {:call, __MODULE__, :cancel_queued, [oneof(["th1", "th2"])]}}
+        {1, {:call, __MODULE__, :cancel_queued, [oneof(["th1", "th2"])]}},
+        {3, {:call, __MODULE__, :thread_gone, [oneof(["th1", "th2"]), gone()]}}
       ] ++
         if(known == [],
           do: [],
@@ -419,6 +425,8 @@ defmodule HalC2.ScheduledTasksPropTest do
         )
     )
   end
+
+  defp gone, do: frequency([{3, :deleted}, {1, :archived}, {1, :moved}])
 
   # The change a user makes as the file has just stopped taking writes.
   defp found_by(state, ids) do
@@ -651,6 +659,9 @@ defmodule HalC2.ScheduledTasksPropTest do
     do: %{gone(state, thread) | held: MapSet.delete(state.held, thread)}
 
   def next_state(state, _result, {:call, _, :cancel_queued, [thread]}), do: gone(state, thread)
+
+  def next_state(state, _result, {:call, _, :thread_gone, [thread, :deleted]}),
+    do: %{state | tasks: Map.reject(state.tasks, fn {_, task} -> task.thread == thread end)}
 
   def next_state(state, _result, _call), do: state
 
@@ -1440,6 +1451,30 @@ defmodule HalC2.ScheduledTasksPropTest do
   def cancel_queued(thread) do
     flush()
     thread |> settle_queued("cancelled") |> wrap() |> finish()
+  end
+
+  # The thread is deleted (one that had moved away too) or archived, and its clean-up
+  # asks for its tasks. It is back afterwards, for later commands to bind tasks to.
+  def thread_gone(thread, how) do
+    flush()
+    at = HalC2.Orchestration.Entities.now()
+
+    fields =
+      case how do
+        :deleted -> %{"deletedAt" => at}
+        :archived -> %{"archivedAt" => at}
+        :moved -> %{"deletedAt" => at, "movedTo" => %{"mc" => "elsewhere"}}
+      end
+
+    set = fn fields ->
+      fields = Map.merge(%{"id" => thread, "projectId" => "p1"}, fields)
+      {:ok, _} = HalC2.Streams.commit(thread, :thread, [{"thread", thread, %{"s" => fields}}])
+    end
+
+    set.(fields)
+    result = ScheduledTasks.delete_bound(thread)
+    set.(Map.new(fields, fn {key, _} -> {key, nil} end))
+    result |> wrap() |> finish()
   end
 
   defp settle_queued(thread, status) do

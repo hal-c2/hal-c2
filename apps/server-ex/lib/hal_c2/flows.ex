@@ -1678,7 +1678,8 @@ defmodule HalC2.Flows do
 
   @doc """
   Fires a flow's schedule trigger from its timer record (`HalC2.ScheduledTasks`) and
-  answers once the run ends: `{:ok, flow_id}` for a completed run, else why not (the
+  answers once the run ends: `{:ok, run_id}` for a completed run (nil when another MC of
+  the cluster has it), else why not (the
   timer records any other answer as a failed run, so a scheduled task's history says
   how its prompt fared, not merely that its run queued). The timer only fires a
   schedule it armed, which arming only a flow that is on does; a timer run someone
@@ -1721,16 +1722,16 @@ defmodule HalC2.Flows do
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
-         {:ok, %{"status" => "completed"}, _answer} <-
+         {:ok, %{"status" => "completed"} = run, _answer} <-
            take_claimed(claim_key, flow_id, node_id, trigger) do
-      {:ok, flow_id}
+      {:ok, run["id"]}
     else
       :already_claimed ->
-        {:ok, flow_id}
+        {:ok, nil}
 
       # The key already started its run: a fire delivered twice answers that run.
       {:ok, run_id} when is_binary(run_id) ->
-        {:ok, flow_id}
+        {:ok, run_id}
 
       {:ok, run, _answer} ->
         {:error, node_error(run) || "The flow's run #{run["status"]}."}

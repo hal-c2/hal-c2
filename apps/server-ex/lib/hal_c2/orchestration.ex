@@ -1056,6 +1056,8 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
+        # On its own lane: ending a task's run waits on that run's thread.
+        HalC2.Orchestration.Effects.enqueue(thread_id, "scheduled-tasks.cleanup", %{}, "tasks")
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -4878,6 +4880,16 @@ defmodule HalC2.Orchestration do
             {:error, error} -> {:retry, "#{error["message"]} (#{error["cause"]})"}
           end
         end
+
+      # The tasks bound to a deleted thread go with it (upstream #22070). One a boot runs
+      # again waits for the boot to end: the scheduler and the flows start after effects.
+      "scheduled-tasks.cleanup" ->
+        if effect["interrupted"] && Process.whereis(HalC2.Supervisor),
+          do: Supervisor.count_children(HalC2.Supervisor)
+
+        if Process.whereis(HalC2.ScheduledTasks),
+          do: HalC2.ScheduledTasks.delete_bound(thread_id),
+          else: :ok
 
       "thread-title.generate" ->
         title_effect(effect, will_retry)

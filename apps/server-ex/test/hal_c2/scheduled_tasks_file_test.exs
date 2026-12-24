@@ -333,6 +333,87 @@ defmodule HalC2.ScheduledTasksFileTest do
     assert {:ok, _} = interval_task("t2")
   end
 
+  # Upstream #18820: a request that could not be accepted kept its duplicate key, so
+  # the sender's retry was answered as a duplicate and never ran.
+  test "a webhook request whose key cannot be saved is not run, and its retry runs once", ctx do
+    request = webhook(%{"dedupe" => %{"replayKey" => "{{headers.x-id}}"}})
+    unwritable(ctx.path)
+
+    # The first finds the file cannot be written, the second knows it already.
+    for _ <- 1..2 do
+      assert {:refused, 500, message} = request.("abc")
+      assert message == "This request could not be saved, so it was not run. Send it again later."
+      assert %{"runCount" => 0, "lastRunStatus" => "never"} = task("hook")
+      assert {:ok, %{"deliveries" => []}} = ScheduledTasks.webhook_deliveries(%{"id" => "hook"})
+    end
+
+    refute_received {:fired, _}
+    writable(ctx.path)
+
+    # Two retries at once: one runs, and the other is told to come back or that it ran.
+    answers =
+      1..2 |> Enum.map(fn _ -> Task.async(fn -> request.("abc") end) end) |> Task.await_many()
+
+    assert [_] = for({:accepted, id} <- answers, do: id)
+
+    assert Enum.all?(answers, fn
+             {:accepted, _} -> true
+             {:refused, 503, _} -> true
+             {:ignored, "duplicate", _} -> true
+             _ -> false
+           end)
+
+    ran("hook", 1)
+    assert {:ignored, "duplicate", _} = request.("abc")
+
+    restart(ctx.path, fn _ -> :ok end)
+    await("hook", & &1["enabled"])
+    assert {:ignored, "duplicate", _} = request.("abc")
+    ran("hook", 1)
+    assert_received {:fired, _}
+    refute_received {:fired, _}
+  end
+
+  test "a webhook request without a duplicate key runs while the file cannot be written", ctx do
+    request = webhook(%{})
+    unwritable(ctx.path)
+    assert {:accepted, _} = request.("abc")
+    ran("hook", 1)
+    assert_received {:fired, _}
+  end
+
+  # A request sender for a webhook task saved with `schedule`, given the request's id;
+  # each run tells the test.
+  defp webhook(schedule) do
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, key ->
+      send(test, {:fired, key})
+      {:ok, %{}}
+    end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "hook",
+        "title" => "hook",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => Map.put(schedule, "type", "webhook"),
+        "projectId" => "p1"
+      })
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+    token = path |> String.split("/") |> List.last()
+
+    fn id ->
+      ScheduledTasks.deliver(
+        "hook",
+        token,
+        ScheduledTasks.Webhook.request([{"x-id", id}], "", "{}")
+      )
+    end
+  end
+
   test "a page's update is not changed while the file cannot be written", ctx do
     {:ok, space} = Space.create("Work")
     {:ok, page} = Space.create_page(space["id"], "Status")

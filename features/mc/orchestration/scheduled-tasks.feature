@@ -437,7 +437,7 @@ Feature: Scheduled tasks
 
   # Upstream #27983: unbound tasks hardcoded main, so every run on a repository whose default
   # branch is anything else failed with ref_not_found before the prompt started.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: An agent's unbound task starts from the project's default branch
     Given "demo" is a repository where <repository>
     When an agent schedules a task in "demo" that is not bound to its thread
@@ -480,7 +480,7 @@ Feature: Scheduled tasks
 
   # Upstream #32494: an agent update that passed "not bound" to an unbound task reset the
   # task's saved workspace to a new worktree.
-  @backlog @mc
+  @mc
   Scenario: Updating an unbound task keeps the workspace it was saved with
     Given task "a" is not bound to a thread and the user set it to use the project checkout
     When an agent updates task "a" and says it is not bound to its thread

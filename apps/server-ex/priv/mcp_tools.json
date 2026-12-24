@@ -1705,7 +1705,7 @@
   },
   {
     "name": "run_scheduled_task_now",
-    "description": "Run a scheduled task in the calling project now through the existing scheduler. Requires a full-access/default caller. Each call is a new manual run; completion means dispatch/bookkeeping completed, not that the provider turn finished.",
+    "description": "Run a scheduled task in the calling project now through the existing scheduler. Requires a full-access/default caller. Each call is a new manual run. The answer's threadId and threadLink name the thread this run went to, null when the run failed to start. Completion means dispatch/bookkeeping completed, not that the provider turn finished.",
     "inputSchema": {
       "type": "object",
       "properties": {

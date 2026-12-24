@@ -755,7 +755,11 @@ defmodule HalC2.Mcp.Tools do
           "schedule" => args["schedule"],
           "projectId" => me["projectId"],
           "threadId" => if(args["bindToCurrentThread"] == false, do: nil, else: me["id"]),
-          "workspaceStrategy" => %{"type" => "root"},
+          "workspaceStrategy" =>
+            if(args["bindToCurrentThread"] == false,
+              do: fresh_worktree(),
+              else: %{"type" => "root"}
+            ),
           "modelSelection" => me["modelSelection"],
           "runtimeMode" => me["runtimeMode"],
           "interactionMode" => me["interactionMode"],
@@ -788,32 +792,20 @@ defmodule HalC2.Mcp.Tools do
               "Scheduled task #{id} was not found in the calling project."},
          bound? = if(bind == nil, do: task["threadId"] != nil, else: bind),
          :ok <- fresh_needs_thread(args["freshSession"], bound?) do
-      # Unbound runs launch a fresh worktree each time; bound ones post into the thread.
-      # Binding or unbinding says where runs go anew (`HalC2.ScheduledTasks.upsert/1`).
+      # Only what the call passes: the user may have the rest of the task open.
+      passed =
+        for key <- ~w(title prompt enabled), args[key] != nil, into: %{}, do: {key, args[key]}
+
+      schedule = schedule(args["schedule"])
+
       input =
-        task
-        |> then(&if(bind == nil, do: &1, else: Map.delete(&1, "threadMode")))
-        |> Map.merge(%{
-          "title" => args["title"] || task["title"],
-          "prompt" => args["prompt"] || task["prompt"],
-          "enabled" =>
-            if(is_boolean(args["enabled"]), do: args["enabled"], else: task["enabled"]),
-          "schedule" => schedule(args["schedule"]) || task["schedule"],
-          # An agent that names a schedule means it, a webhook's included.
-          "replaceWebhook" => schedule(args["schedule"]) != nil,
-          "threadId" =>
-            case bind do
-              nil -> task["threadId"]
-              true -> me["id"]
-              false -> nil
-            end,
-          "workspaceStrategy" =>
-            case bind do
-              nil -> task["workspaceStrategy"]
-              true -> %{"type" => "root"}
-              false -> %{"type" => "worktree", "baseRef" => "main", "startFromOrigin" => true}
-            end
-        })
+        %{"id" => id, "requireExisting" => true}
+        |> Map.merge(passed)
+        # An agent that names a schedule means it, a webhook's included.
+        |> Map.merge(
+          if(schedule, do: %{"schedule" => schedule, "replaceWebhook" => true}, else: %{})
+        )
+        |> Map.merge(binding(bind, me["id"], task))
         # A bound task's runs start a new conversation each (`freshSession`) or go on
         # in the thread's (upstream #34801).
         |> then(
@@ -845,16 +837,14 @@ defmodule HalC2.Mcp.Tools do
     with :ok <- live(caller),
          :ok <- own_task(me, id) do
       case HalC2.ScheduledTasks.run_now(%{"id" => id}) do
-        {:ok, %{"task" => task}} ->
+        {:ok, %{"task" => task} = ran} ->
+          # The run's thread, not the task's: a task that starts a thread each run has none.
+          thread = ran["threadId"]
+
           {:ok,
-           Map.take(task, ~w(threadId lastRunStatus runCount nextRunAt))
-           |> Map.put("taskId", id)
-           |> then(
-             &if(is_binary(&1["threadId"]),
-               do: Map.put(&1, "threadLink", link_to(&1["threadId"])),
-               else: &1
-             )
-           )}
+           Map.take(task, ~w(lastRunStatus runCount nextRunAt))
+           |> Map.merge(%{"taskId" => id, "threadId" => thread})
+           |> then(&if(thread, do: Map.put(&1, "threadLink", link_to(thread)), else: &1))}
 
         {:error, %{"message" => message}} ->
           {:error, "orchestration_error", message}
@@ -1150,7 +1140,14 @@ defmodule HalC2.Mcp.Tools do
   defp own_task(me, id) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
 
-    if Enum.any?(tasks, &(&1["id"] == id and &1["projectId"] == me["projectId"])),
+    case Enum.find(tasks, &(&1["id"] == id)) do
+      nil -> {:error, "invalid_request", HalC2.ScheduledTasks.not_found()}
+      task -> own_project(task, me)
+    end
+  end
+
+  defp own_project(task, me) do
+    if task["projectId"] == me["projectId"],
       do: :ok,
       else: {:error, "invalid_request", "The task was not found in the calling project."}
   end
@@ -2039,6 +2036,26 @@ defmodule HalC2.Mcp.Tools do
       "nextRunAt" => task["nextRunAt"],
       "lastRunStatus" => task["lastRunStatus"],
       "freshSession" => task["threadMode"] == "fresh_session"
+    }
+
+  # Where an update's `bindToCurrentThread` sends a task's runs
+  # (`HalC2.ScheduledTasks.upsert/1`): left out, nothing about it changes. A task let
+  # go of its thread gets a new worktree each run; one that had none keeps the
+  # workspace it was saved with (upstream #32494).
+  defp binding(nil, _thread_id, _task), do: %{"unbindThread" => false}
+  defp binding(true, thread_id, _task), do: %{"threadId" => thread_id}
+
+  defp binding(false, _thread_id, %{"threadId" => bound}) when is_binary(bound),
+    do: %{"threadMode" => "new_thread", "workspaceStrategy" => fresh_worktree()}
+
+  defp binding(false, _thread_id, _task), do: %{"threadMode" => "new_thread"}
+
+  # A new worktree each run, from whichever branch is the project's default then.
+  defp fresh_worktree,
+    do: %{
+      "type" => "worktree",
+      "baseRef" => HalC2.WorktreeSetup.default_base(),
+      "startFromOrigin" => true
     }
 
   # A fresh session starts in the task's thread: a task posting into none has no

@@ -757,6 +757,58 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # New York's clocks go back at 06:00 UTC on 1 November 2026.
+  step "a task runs every two hours in New York", context do
+    context
+    |> pin(~U[2026-11-01 03:30:00.000Z])
+    |> task("a", %{"schedule" => every(2)})
+  end
+
+  # Runs at 01:30 before the change and at 02:30 after it, two hours later.
+  step "the clocks go back an hour between two runs", context do
+    context |> pin(~U[2026-11-01 05:30:00.000Z]) |> run_due("a")
+  end
+
+  step "the next run is two hours after the last one", context do
+    %{"lastRunAt" => last, "nextRunAt" => next, "schedule" => schedule} = current(context, "a")
+    assert {last, next} == {"2026-11-01T05:30:00.000Z", "2026-11-01T07:30:00.000Z"}
+
+    # The time zone is the machine's, fixed as its VM starts: one in New York says the same.
+    {:ok, peer, _} =
+      :peer.start_link(%{
+        connection: :standard_io,
+        env: [{~c"TZ", ~c"America/New_York"}],
+        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      })
+
+    local = &:peer.call(peer, :calendar, :universal_time_to_local_time, [{{2026, 11, 1}, &1}])
+
+    assert {local.({5, 30, 0}), local.({7, 30, 0})} ==
+             {{{2026, 11, 1}, {1, 30, 0}}, {{2026, 11, 1}, {2, 30, 0}}}
+
+    args = [schedule, ~U[2026-11-01 05:30:00.000Z]]
+    assert :peer.call(peer, ScheduledTasks, :next_run, args) == next
+    :peer.stop(peer)
+    context
+  end
+
+  # An interval of 300 trillion milliseconds, the only way there: a one-time run's date
+  # has a four-digit year.
+  step "task {string} is next due in the year {int}", %{args: [name, year]} = context do
+    context = pin(context, ~U[2026-11-01 08:00:00.000Z])
+    every = DateTime.diff(%{context.now | year: year}, context.now, :millisecond)
+    schedule = %{"type" => "interval", "everyMs" => every}
+    context = task(context, name, %{"schedule" => schedule})
+    assert current(context, name)["nextRunAt"] =~ "#{year}-11-01T08:00:00"
+    context
+  end
+
+  step "task {string} is due now", %{args: [name]} = context do
+    context = task(context, name)
+    {:ok, due, _} = DateTime.from_iso8601(current(context, name)["nextRunAt"])
+    pin(context, due)
+  end
+
   step "the MC checks its schedule again within a minute", context do
     %{timer: timer} = :sys.get_state(ScheduledTasks)
     left = Process.read_timer(timer)
@@ -1433,13 +1485,63 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # The base is read as a run starts, so a remote added since the task was saved counts.
   step "each run launches a new worktree from origin's main", context do
-    task = current(context, "bound")
-    assert task["threadId"] == nil
+    assert current(context, "bound")["threadId"] == nil
+    repository(~s(origin's default branch is "main"), context)
+    launches_from(context, "bound", "origin/main")
+  end
 
-    assert task["workspaceStrategy"] ==
-             %{"type" => "worktree", "baseRef" => "main", "startFromOrigin" => true}
+  step ~r/^"demo" is a repository where (?<repository>.+)$/, %{args: [repository]} = context do
+    repository(repository, context)
+    context
+  end
 
+  step "an agent schedules a task in {string} that is not bound to its thread",
+       %{args: [project]} = context do
+    context = caller(context, "caller", project)
+
+    assert {:ok, %{"task" => %{"id" => id, "threadId" => nil}}} =
+             tool(context, "caller", "schedule_task", %{
+               "title" => "Nightly",
+               "prompt" => "Check CI.",
+               "schedule" => every(1),
+               "bindToCurrentThread" => false
+             })
+
+    put_in(context, [:tasks, "unbound"], id)
+  end
+
+  step "each run launches a new worktree from {string}", %{args: [base]} = context do
+    launches_from(context, "unbound", base)
+  end
+
+  step "task {string} is not bound to a thread and the user set it to use the project checkout",
+       %{args: [name]} = context do
+    task(context, name, %{"threadId" => nil, "workspaceStrategy" => %{"type" => "root"}})
+  end
+
+  step "an agent updates task {string} and says it is not bound to its thread",
+       %{args: [name]} = context do
+    context = caller(context, "caller", "demo")
+
+    args = %{
+      "scheduledTaskId" => task_id(context, name),
+      "title" => "Renamed",
+      "bindToCurrentThread" => false
+    }
+
+    assert {:ok, %{"title" => "Renamed", "boundThreadId" => nil}} =
+             tool(context, "caller", "update_scheduled_task", args)
+
+    context
+  end
+
+  step "task {string} still uses the project checkout", %{args: [name]} = context do
+    task = current(context, name)
+    assert %{"threadId" => nil, "workspaceStrategy" => %{"type" => "root"}} = task
+    {context, thread} = context |> run_due(name) |> launched(task)
+    assert thread["worktreePath"] == nil
     context
   end
 
@@ -1512,6 +1614,106 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     Map.put(context, :tool_result, result)
   end
 
+  # --- running a task now ------------------------------------------------------------------
+
+  step "task {string} is still dispatching its run", %{args: [name]} = context do
+    running(context, name)
+  end
+
+  # The client still lists it: its request names a task the MC no longer has.
+  step "task {string} is deleted just before it starts", %{args: [name]} = context do
+    context = task(context, name)
+
+    {reply, context} =
+      World.call(context, "scheduledTasks.delete", %{"id" => task_id(context, name)})
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "the user runs task {string} now", %{args: [name]} = context do
+    run_now(context, name)
+  end
+
+  step "the run is refused with {string}", %{args: [reason]} = context do
+    assert {:error, ^reason, _} = context.reply
+    Map.put(context, :refusal, reason)
+  end
+
+  step "an agent running it now with run_scheduled_task_now is told the same", context do
+    context = caller(context, "caller", "demo")
+    args = %{"taskId" => task_id(context, only_task(context))}
+    assert {:error, failure} = tool(context, "caller", "run_scheduled_task_now", args)
+    assert JSON.decode!(failure)["message"] == context.refusal
+    if context[:suspended], do: :sys.resume(context.suspended)
+    context
+  end
+
+  # Another provider than its caller's, so a scenario can turn it off for the run alone.
+  step "task {string} starts a new thread each time", %{args: [name]} = context do
+    task(context, name, %{"threadId" => nil, "modelSelection" => selection("claudeAgent")})
+  end
+
+  # Its thread has a turn running, for a run to queue behind.
+  step "task {string} is bound to the thread {string}", %{args: [name, thread]} = context do
+    context = World.running_turn(context, thread)
+    bound = World.thread_id(context, thread)
+    context |> Map.put(:bound, bound) |> task(name, %{"threadId" => bound})
+  end
+
+  # An earlier run has a thread of its own, which the answer must not name.
+  step ~r/^an agent runs task "(?<name>[^"]+)" now and the run starts "(?<thread>[^"]+)"$/,
+       %{args: [name, thread]} = context do
+    context = run_now(context, name)
+    assert {:ok, %{"threadId" => _}} = context.reply
+    earlier = await_launched(fn -> List.first(task_threads(context, name)) end)
+    context = run_by_agent(context, name)
+    started = await_launched(fn -> List.first(task_threads(context, name) -- [earlier]) end)
+    put_in(context, [Access.key(:threads, %{}), thread], started)
+  end
+
+  step ~r/^an agent runs task "(?<name>[^"]+)" now and the run is queued there$/,
+       %{args: [name]} = context do
+    context = run_by_agent(context, name)
+    assert [_] = queued_copies(context, context.bound, name)
+    context
+  end
+
+  step ~r/^an agent runs task "(?<name>[^"]+)" now and the run fails to start$/,
+       %{args: [name]} = context do
+    World.merge_settings(%{"providers" => %{"claudeAgent" => %{"enabled" => false}}})
+    context = run_by_agent(context, name)
+    assert {:ok, %{"lastRunStatus" => "failed"}} = context.reply
+    assert task_threads(context, name) == []
+    context
+  end
+
+  step "the answer names no thread", context do
+    assert {:ok, %{"threadId" => nil} = answer} = context.reply
+    refute Map.has_key?(answer, "threadLink")
+    context
+  end
+
+  step "the answer names {string}", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    assert {:ok, %{"threadId" => ^id, "threadLink" => link}} = context.reply
+    assert link =~ ~r/\]\(hal-c2:\/\/thread\/[^\/]+\/#{id}\)$/
+    context
+  end
+
+  step "task {string} keeps starts a new thread each time", %{args: [name]} = context do
+    assert %{"threadId" => nil, "workspaceStrategy" => %{"type" => "root"}} =
+             current(context, name)
+
+    context
+  end
+
+  step "task {string} keeps is bound to the thread {string}",
+       %{args: [name, thread]} = context do
+    assert current(context, name)["threadId"] == World.thread_id(context, thread)
+    context
+  end
+
   step "a scheduled task has a webhook trigger", context do
     context =
       context
@@ -1548,6 +1750,53 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
     assert path == context.hook
     context
+  end
+
+  # --- tasks of a deleted thread ---------------------------------------------------------------
+
+  step "{string} is bound to thread {string} and {string} was unbound from it",
+       %{args: [bound, thread, unbound]} = context do
+    context = World.named_thread(context, thread)
+    id = World.thread_id(context, thread)
+
+    context =
+      context
+      |> task(bound, %{"threadId" => id, "schedule" => %{"type" => "webhook"}})
+      |> task(unbound, %{"threadId" => id})
+      |> edit(unbound, %{"threadId" => nil})
+
+    assert {:ok, %{"task" => %{"threadId" => nil}}} = context.reply
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => task_id(context, bound)})
+    assert {202, _, _} = Mc.request(context.mc, :post, path, json: %{"n" => 1})
+    await_task(context, bound, &(&1["lastRunStatus"] == "succeeded"))
+    assert [_] = log(context, bound)
+    Map.put(context, :hook, path)
+  end
+
+  step "the user deletes thread {string}", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    command = %{"type" => "thread.delete", "threadId" => id}
+    {{:ok, _}, context} = World.dispatch(context, command)
+    # Its clean-up is recorded with the delete and done once the thread's effects are.
+    :ok = HalC2.Orchestration.Effects.drain(id)
+    context
+  end
+
+  step "{string} and its webhook deliveries are deleted", %{args: [name]} = context do
+    id = task_id(context, name)
+    refute Enum.any?(tasks(), &(&1["id"] == id))
+    assert stored(context, name) == []
+    assert {:error, %{"message" => reason}} = ScheduledTasks.webhook_deliveries(%{"id" => id})
+    assert reason == ScheduledTasks.not_found()
+    # Nor is its URL or the token kept for it.
+    assert {404, _, _} = Mc.request(context.mc, :post, context.hook, json: %{"n" => 2})
+    assert HalC2.Secrets.get("scheduled-task-webhook-" <> id) == nil
+    context
+  end
+
+  step ~r/^"(?<name>Nightly)" is kept$/, %{args: [name]} = context do
+    assert %{"enabled" => true, "threadId" => nil} = current(context, name)
+    run_due(context, name)
   end
 
   # --- legacy tasks ------------------------------------------------------------------------------
@@ -1998,6 +2247,99 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
       id ->
         id
     end
+  end
+
+  # Makes "demo", a repository on its local "main", the one a scenario describes. Each
+  # branch has a commit of its own, so where a worktree starts tells which it came from.
+  defp repository(described, context) do
+    root = World.project(context, "demo").root
+
+    case described do
+      ~s(origin's default branch is ") <> branch ->
+        remote_branch(context, root, "origin", unquoted(branch))
+        World.git!(root, ["remote", "set-head", "origin", unquoted(branch)])
+
+      ~s(origin has "master" but records no default branch) ->
+        remote_branch(context, root, "origin", "master")
+
+      ~s(the only remote is "upstream", whose default branch is "develop") ->
+        remote_branch(context, root, "upstream", "develop")
+        World.git!(root, ~w(remote set-head upstream develop))
+
+      ~s(there is no remote and the local branch is "master") ->
+        World.git!(root, ~w(branch -m main master))
+
+      ~s(origin has "main" and a stale local "master" exists) ->
+        World.git!(root, ~w(branch -m main master))
+        remote_branch(context, root, "origin", "main")
+
+      ~s(no remote or local branch is named "main" or "master") ->
+        World.git!(root, ~w(branch -m main trunk))
+    end
+  end
+
+  # A remote whose one branch is a commit ahead of the checkout, with no default recorded.
+  defp remote_branch(context, root, remote, branch) do
+    url = Mc.tmp_dir(context.mc, remote)
+    World.git!(url, ~w(init -q --bare -b none))
+    World.git!(root, ["remote", "add", remote, url])
+    advance_remote(root, remote, branch)
+    refute File.exists?(Path.join(root, ".git/refs/remotes/#{remote}/HEAD"))
+  end
+
+  defp advance_remote(root, remote, branch) do
+    tree = World.git!(root, ["rev-parse", "HEAD^{tree}"])
+    message = "#{branch} #{System.unique_integer([:positive])}"
+    commit = World.git!(root, ["commit-tree", tree, "-p", "HEAD", "-m", message])
+    World.git!(root, ["push", "-q", "-f", remote, "#{commit}:refs/heads/#{branch}"])
+    World.git!(root, ["fetch", "-q", remote])
+  end
+
+  # Runs task `name` twice, each in a worktree of its own from where `base` is by then.
+  # A `base` the repository lacks is the checkout's commit.
+  defp launches_from(context, name, base) do
+    root = World.project(context, "demo").root
+
+    Enum.reduce(1..2, World.worktree_setup(context), fn _run, context ->
+      with [remote, branch] <- String.split(base, "/"), do: advance_remote(root, remote, branch)
+      {context, thread} = launched_anew(context, name)
+      path = World.await_row(thread, &is_binary(&1["worktreePath"]))["worktreePath"]
+      refute path in Map.get(context, :worktrees, [])
+
+      from =
+        Enum.find_value(["refs/remotes/#{base}", "refs/heads/#{base}", "HEAD"], fn ref ->
+          case System.cmd("git", ["rev-parse", "--verify", "-q", ref], cd: root) do
+            {sha, 0} -> String.trim(sha)
+            _ -> nil
+          end
+        end)
+
+      assert World.git!(path, ~w(rev-parse HEAD)) == from
+      Map.update(context, :worktrees, [path], &[path | &1])
+    end)
+  end
+
+  # Runs task `name` when it is due and answers the thread that run started.
+  defp launched_anew(context, name) do
+    started = fn -> task_threads(context, name) end
+    before = started.()
+    context = run_due(context, name)
+    assert %{"lastRunStatus" => "succeeded"} = current(context, name)
+    {context, await_launched(fn -> List.first(started.() -- before) end)}
+  end
+
+  # The threads titled like task `name`, which its runs started.
+  defp task_threads(context, name) do
+    for {{_, id}, {"thread", %{"title" => title}}} <- HalC2.Shell.rows(),
+        title == current(context, name)["title"],
+        do: id
+  end
+
+  # The agent of "caller" runs task `name` now; its answer is the reply.
+  defp run_by_agent(context, name) do
+    context = caller(context, "caller", "demo")
+    args = %{"taskId" => task_id(context, name)}
+    Map.put(context, :reply, tool(context, "caller", "run_scheduled_task_now", args))
   end
 
   # A thread of `project` with a turn running, whose agent calls the MCP tools.
