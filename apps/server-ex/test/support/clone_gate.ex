@@ -63,7 +63,7 @@ defmodule HalC2.Test.CloneGate do
   def smudge(port, token), do: "python3 #{@script} #{port} #{token}"
 
   @doc "The socket of gate `token` once git reaches it."
-  def await(token, timeout \\ 10_000) do
+  def await(token, timeout \\ HalC2.Test.Wait.ms()) do
     receive do
       {:clone_gate, ^token, socket} -> socket
     after
@@ -85,7 +85,7 @@ defmodule HalC2.Test.CloneGate do
   def hold(socket), do: :ok = :gen_tcp.send(socket, "hold\n")
 
   @doc "Waits until the git a held gate holds is gone."
-  def await_gone(socket, timeout \\ 10_000),
+  def await_gone(socket, timeout \\ HalC2.Test.Wait.ms()),
     do: {:ok, "gone\n"} = :gen_tcp.recv(socket, 0, timeout)
 
   @doc """

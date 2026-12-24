@@ -145,8 +145,9 @@ defmodule HalC2.PortableSessions do
   end
 
   # What the instance's OpenCode says of session `id`: `{:found, its export as printed,
-  # decoded}`, `{:missing, dialect}` when it says it has none, or `:unknown`, which must
-  # never be taken for missing: an import could then write over the machine's own copy.
+  # decoded}`, `{:missing, dialect}` when it says it has none, or `:unknown`. OpenCode 1
+  # says "not found" for any session it cannot read, so `opencode_lacks?/4` has the last
+  # word on a missing one.
   defp opencode_export(instance, id, cwd, dialects \\ @opencode_dialects) do
     Enum.reduce_while(dialects, :unknown, fn dialect, unknown ->
       case opencode(instance, dialect ++ ["export", id], cwd) do
@@ -168,6 +169,24 @@ defmodule HalC2.PortableSessions do
     end)
   end
 
+  # Whether it is certain that the machine has no session `id`, so that an import cannot
+  # change one of its own. OpenCode 1 needs asking: its import moves a session it already
+  # has to this project and adds the messages it lacks. Its store answers with no rows, or
+  # fails, where its export calls every failure "not found". OpenCode 2 needs no asking:
+  # its import leaves a session it already has as it is.
+  defp opencode_lacks?(instance, [], id, root) do
+    # The id comes from another machine and is put into a query.
+    with true <- id =~ ~r/\A[\w-]+\z/,
+         query = "SELECT id FROM session WHERE id = '#{id}'",
+         {0, out, _err} <- opencode(instance, ["db", query, "--format", "json"], root) do
+      JSON.decode(out) == {:ok, []}
+    else
+      _ -> false
+    end
+  end
+
+  defp opencode_lacks?(_instance, ["session"], _id, _root), do: true
+
   # OpenCode keeps sessions in a store of its own, so its own import puts the copy
   # there, run in the destination project so the session belongs to it. A session the
   # destination already has is its own copy: it stays, and nothing is carried.
@@ -178,6 +197,7 @@ defmodule HalC2.PortableSessions do
     with {:ok, data} <- bytes(file),
          {:ok, %{"info" => %{"id" => ^id}} = export} <- JSON.decode(data),
          {:missing, dialect} <- opencode_export(instance, id, root),
+         true <- opencode_lacks?(instance, dialect, id, root),
          export = rehome(export, session["cwd"], root),
          :ok <- opencode_import(instance, dialect, export, root) do
       {%{
@@ -196,18 +216,22 @@ defmodule HalC2.PortableSessions do
   end
 
   # An import that exits 0 may have done nothing (OpenCode 2 answers so for a session
-  # that "already exists"), so only one that says it imported this session counts.
+  # that "already exists"), so only one that says it imported this session counts. What a
+  # failed one left is removed only where this import certainly made it:
+  #
+  #   * OpenCode 1 stores a session piece by piece, so a failed import can leave a part.
+  #     It is only run where the store had no such session, so the part is the import's.
+  #   * OpenCode 2 stores all of it or nothing, and says "Imported session" only of one it
+  #     made. When it fails instead, a session found there may be the machine's own, which
+  #     its export missed, or this one, stored before the answer was lost: it stays.
   defp opencode_import(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
-    case opencode(instance, dialect ++ ["import"], root, JSON.encode!(export)) do
-      {0, out, _err} ->
-        cond do
-          not String.contains?(out, "Imported session: #{id}") -> :error
-          opencode_arrived?(instance, dialect, export, root) -> :ok
-          true -> opencode_take_back(instance, dialect, export, root)
-        end
+    result = opencode(instance, dialect ++ ["import"], root, JSON.encode!(export))
+    said_made? = match?({0, _, _}, result) and elem(result, 1) =~ "Imported session: #{id}"
 
-      _ ->
-        opencode_take_back(instance, dialect, export, root)
+    cond do
+      said_made? and opencode_arrived?(instance, dialect, export, root) -> :ok
+      match?({0, _, _}, result) and not said_made? and dialect != [] -> :error
+      true -> opencode_take_back(instance, dialect, export, root, said_made? or dialect == [])
     end
   end
 
@@ -225,25 +249,28 @@ defmodule HalC2.PortableSessions do
     end
   end
 
-  # Removes what an import that failed left of the session, which OpenCode 1 stores piece
-  # by piece. The machine said it had none, but may have been unable to tell: a session
-  # with a message that was not carried is its own, and stays.
-  defp opencode_take_back(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
+  # Removes what a failed import left of the session if the import `made?` it, and logs
+  # whatever stays. One with a message that was not carried has been worked in since: it
+  # stays too.
+  defp opencode_take_back(instance, dialect, %{"info" => %{"id" => id}} = export, root, made?) do
     gone? =
       case opencode_export(instance, id, root, [dialect]) do
         {:missing, _dialect} ->
-          true
+          opencode_lacks?(instance, dialect, id, root)
 
         {:found, _text, held} ->
-          not MapSet.subset?(opencode_messages(held), opencode_messages(export)) or
+          made? and MapSet.subset?(opencode_messages(held), opencode_messages(export)) and
             match?({0, _, _}, opencode(instance, ["session", "delete", id], root))
 
         :unknown ->
           false
       end
 
-    unless gone?,
-      do: Logger.warning("OpenCode may keep part of session #{id}, which it could not import")
+    unless gone? do
+      Logger.warning(
+        "OpenCode could not import session #{id}. What this machine has of it may be left over"
+      )
+    end
 
     :error
   end

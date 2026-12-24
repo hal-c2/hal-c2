@@ -50,7 +50,7 @@ defmodule HalC2.WorktreeSetupTest do
         trusted: trusted
       )
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
 
     if scripts != [] do
       {:ok, _} =
@@ -954,7 +954,8 @@ defmodule HalC2.WorktreeSetupTest do
         "scripts" => []
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"scripts" => []}}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"scripts" => []}}}]}},
+                   HalC2.Test.Wait.ms()
 
     assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
     assert %{"setupScript" => nil} = await_phase(thread_id, "done")

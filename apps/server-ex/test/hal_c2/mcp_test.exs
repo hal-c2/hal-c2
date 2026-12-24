@@ -1967,7 +1967,7 @@ defmodule HalC2.McpTest do
       receive do
         {:hal_c2_shell, _} -> await_row(id)
       after
-        5_000 -> flunk("no sidebar row for #{id}")
+        HalC2.Test.Wait.ms() -> flunk("no sidebar row for #{id}")
       end
     end
   end

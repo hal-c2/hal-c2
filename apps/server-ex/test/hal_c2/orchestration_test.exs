@@ -6098,7 +6098,7 @@ defmodule HalC2.OrchestrationTest do
           scope.(%{"a" => %{"name" => "!"}})
         ])
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, HalC2.Test.Wait.ms()
 
       # The first is no patch, and the second leaves the append no text to add to.
       for patch <- [~s({"s":"text"}), ~s({"s":{"name":1}})] do
