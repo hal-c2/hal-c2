@@ -67,6 +67,7 @@ defmodule HalC2.ThreadMove do
     with {:ok, id} <- thread_id(ref),
          thread = thread(id),
          :ok <- movable(state(id), thread),
+         :ok <- unawaited(state(id), thread, awaited?(thread)),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread),
          # What a rewind left to record stays on this machine.
@@ -289,6 +290,30 @@ defmodule HalC2.ThreadMove do
     end
   end
 
+  # A subagent whose task waits for its usage limit to reset (`LimitRecovery.will_resume?/1`)
+  # stays, as one still running does: its caller would hear of its end from nobody.
+  defp unawaited(state, thread, true) do
+    if Orchestration.LimitRecovery.will_resume?(state) do
+      error(
+        :thread_not_movable,
+        "#{thread["title"]} goes on with its task once its usage limit resets. Stop it before moving it."
+      )
+    else
+      :ok
+    end
+  end
+
+  defp unawaited(_state, _thread, false), do: :ok
+
+  defp awaited?(%{
+         "id" => id,
+         "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+       })
+       when is_binary(caller),
+       do: Orchestration.Delegation.working_task?(caller, id)
+
+  defp awaited?(_thread), do: false
+
   defp online(dest, thread) do
     if dest.mc in Node.list(),
       do: :ok,
@@ -391,26 +416,27 @@ defmodule HalC2.ThreadMove do
     # until the destination comes back. Watched before the thread is marked, so a settle
     # that finds the move finds its mover too (`mover?/1`).
     watch(id, move)
+    # Read first: the thread's stream does not wait on its caller's.
+    awaited? = awaited?(thread(id))
 
     marked =
       Streams.transact(id, :thread, fn state ->
         thread = StreamState.get(state, "thread")[id]
 
-        case movable(state, thread) do
-          :ok ->
-            moving = %{
-              "id" => move,
-              "label" => dest.label,
-              "environmentId" => dest.environment,
-              "mc" => Atom.to_string(dest.mc),
-              "at" => at
-            }
+        with :ok <- movable(state, thread),
+             :ok <- unawaited(state, thread, awaited?) do
+          moving = %{
+            "id" => move,
+            "label" => dest.label,
+            "environmentId" => dest.environment,
+            "mc" => Atom.to_string(dest.mc),
+            "at" => at
+          }
 
-            {[Orchestration.upsert(state, "thread", id, &Map.put(&1, "moving", moving))],
-             {:ok, state.updated_at == archive["updatedAt"], moving}}
-
-          error ->
-            {[], error}
+          {[Orchestration.upsert(state, "thread", id, &Map.put(&1, "moving", moving))],
+           {:ok, state.updated_at == archive["updatedAt"], moving}}
+        else
+          error -> {[], error}
         end
       end)
 
