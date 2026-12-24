@@ -48,6 +48,18 @@ defmodule HalC2.KeybindingsTest do
       HalC2.Keybindings.remove(%{"key" => "mod+shift+j", "command" => "terminal.toggle"})
   end
 
+  test "a change that leaves the rules as they are is answered, and nobody is told" do
+    {:ok, _} = HalC2.Keybindings.upsert(@toggle)
+    :ok = HalC2.Settings.watch(self())
+
+    assert {:ok, %{"rules" => [@toggle]}} = HalC2.Keybindings.remove(@palette)
+    assert {:ok, %{"rules" => [@toggle]}} = HalC2.Keybindings.upsert(@toggle)
+    refute_received {:hal_c2_keybindings, _, _}
+
+    assert {:ok, %{"rules" => []}} = HalC2.Keybindings.remove(@toggle)
+    assert_received {:hal_c2_keybindings, _, []}
+  end
+
   # keybindings.json kept in a dotfiles repository and linked into place stays a link:
   # an edit writes where the link leads, as a save of settings.json does.
   test "a linked rules file stays a link through an upsert and a remove", %{
@@ -124,6 +136,7 @@ defmodule HalC2.KeybindingsTest do
 
   test "entries that are not rules are skipped", %{path: path} do
     File.write!(path, ~s([{"key": "mod+k", "command": "commandPalette.toggle"}, 3, {"key": 1}]))
+    check()
 
     assert HalC2.Keybindings.rules() == [
              %{"key" => "mod+k", "command" => "commandPalette.toggle"}
@@ -132,10 +145,21 @@ defmodule HalC2.KeybindingsTest do
 
   test "a file that starts with a byte order mark is read like any other", %{path: path} do
     File.write!(path, ["\uFEFF", JSON.encode!([@toggle])])
+    check()
 
     assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
     assert {:ok, %{"rules" => [@toggle, @palette]}} = HalC2.Keybindings.upsert(@palette)
     assert JSON.decode!(File.read!(path)) == [@toggle, @palette]
+  end
+
+  test "a byte in the message is the byte in the file, a byte order mark counted", %{path: path} do
+    for {mark, byte} <- [{"", 3}, {"\uFEFF", 6}] do
+      text = mark <> "[1,]"
+      File.write!(path, text)
+      assert binary_part(text, byte, 1) == "]"
+      assert {:error, message} = HalC2.Keybindings.upsert(@toggle)
+      assert message =~ "the JSON is invalid at byte #{byte}."
+    end
   end
 
   test "what cannot be used is told by its place in the file", %{path: path} do
@@ -143,6 +167,8 @@ defmodule HalC2.KeybindingsTest do
       path,
       JSON.encode!([@toggle, %{"key" => "mod+k"}, "mod+k", Map.put(@palette, "when", 7)])
     )
+
+    check()
 
     assert %{rules: [@toggle], issues: issues} = HalC2.Keybindings.config()
 
@@ -192,6 +218,7 @@ defmodule HalC2.KeybindingsTest do
           assert File.read!(path) == @text
         end
 
+        ExUnit.CaptureLog.capture_log(fn -> for _ <- 1..2, do: check() end)
         assert %{rules: [], issues: [issue]} = HalC2.Keybindings.config()
         assert %{"kind" => "keybindings.malformed-config", "message" => message} = issue
         assert message =~ @reason
@@ -207,6 +234,8 @@ defmodule HalC2.KeybindingsTest do
         assert {:error, message} = change.(@toggle)
         assert message =~ "keybindings.json cannot be read"
       end
+
+      ExUnit.CaptureLog.capture_log(fn -> for _ <- 1..2, do: check() end)
 
       assert %{issues: [%{"kind" => "keybindings.malformed-config"}]} =
                HalC2.Keybindings.config()
@@ -225,6 +254,7 @@ defmodule HalC2.KeybindingsTest do
   test "an empty file is one with no rules", %{path: path} do
     for text <- ["", " \n", "\uFEFF"] do
       File.write!(path, text)
+      for _ <- 1..2, do: check()
       assert HalC2.Keybindings.config() == %{rules: [], issues: []}
       assert {:ok, %{"rules" => [@toggle]}} = HalC2.Keybindings.upsert(@toggle)
       assert JSON.decode!(File.read!(path)) == [@toggle]
@@ -324,7 +354,10 @@ defmodule HalC2.KeybindingsTest do
       end
     end
 
-    test "says nothing while it cannot be used, and what it holds once repaired", %{path: path} do
+    # Half a list is no JSON, so a check can find an editor's save half done.
+    test "means no rules once two checks find it cannot be used, until it is repaired", %{
+      path: path
+    } do
       {:ok, _} = HalC2.Keybindings.upsert(@toggle)
       assert_received {:hal_c2_keybindings, _, [@toggle]}
       shared = HalC2.Settings.shared_records()
@@ -332,17 +365,58 @@ defmodule HalC2.KeybindingsTest do
       ExUnit.CaptureLog.capture_log(fn ->
         File.write!(path, "[{")
         check()
+        refute_received {:hal_c2_keybindings, _, _}
+        assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
+
+        # Still being written, so not what the last check found.
+        File.write!(path, ~s([{"key"))
         check()
+        assert_received {:hal_c2_keybindings, _, []}
+        assert %{rules: [], issues: [issue]} = HalC2.Keybindings.config()
+        assert issue["kind"] == "keybindings.malformed-config"
+
+        check()
+        refute_received {:hal_c2_keybindings, _, _}
       end)
 
-      refute_received {:hal_c2_keybindings, _, _}
+      # The members keep the rules this MC last read, and are told nothing.
       assert HalC2.Settings.shared_records() == shared
 
-      # The same rules again: a client that connected meanwhile was given none.
+      # Back to what it held before.
       File.write!(path, JSON.encode!([@toggle]))
       check()
       assert_received {:hal_c2_keybindings, _, [@toggle]}
+      assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
       assert HalC2.Settings.shared_records() == shared
+    end
+
+    for {name, text} <- [{"emptied", ""}, {"removed", nil}, {"half written", "[{"}] do
+      @text text
+
+      test "gives a client connecting while it is #{name} the rules the others have", %{
+        path: path
+      } do
+        {:ok, _} = HalC2.Keybindings.upsert(@toggle)
+        assert_received {:hal_c2_keybindings, _, [@toggle]}
+
+        # The same content is back before anyone could be told it had gone, so a client
+        # that connects now is told nothing more.
+        if @text, do: File.write!(path, @text), else: File.rm!(path)
+        assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
+        check()
+        assert HalC2.Keybindings.config() == %{rules: [@toggle], issues: []}
+        File.write!(path, JSON.encode!([@toggle]))
+        check()
+        refute_received {:hal_c2_keybindings, _, _}
+      end
+    end
+
+    test "is what a client connecting is given once those connected were told", %{path: path} do
+      File.write!(path, JSON.encode!([@toggle]))
+      assert HalC2.Keybindings.rules() == []
+      check()
+      assert_received {:hal_c2_keybindings, _, [@toggle]}
+      assert HalC2.Keybindings.rules() == [@toggle]
     end
 
     # An editor can empty or remove the file before it writes the new one.

@@ -128,6 +128,24 @@ Feature: Customising keybindings
       When the MC revalidates keybindings.json and its resolved rules have not changed
       Then no redundant keybindings change event is broadcast to clients
 
+    @mc
+    Scenario: A client connecting halfway through a save is given the rules the others have
+      Given keybindings.json has already been loaded by connected clients
+      When the MC finds keybindings.json half written by an editor
+      And a client reads the MC's keybindings
+      Then it is given the rules the connected clients have, and told of nothing wrong
+      When the editor finishes the save with one more rule
+      Then every client is sent both rules, and nothing before them
+
+    @mc
+    Scenario: A keybindings file left unusable means no custom rules for any client until it is repaired
+      Given keybindings.json has already been loaded by connected clients
+      When the user leaves keybindings.json as something that is not a list of rules
+      Then the connected clients are sent no custom rules
+      And a client that connects now is given none either, and told the file is malformed
+      When the user puts keybindings.json back as it was
+      Then every client is sent the earlier rules again
+
   Rule: Clients merge custom rules with the defaults
 
     @desktop

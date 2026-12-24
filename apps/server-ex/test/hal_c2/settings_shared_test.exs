@@ -3,6 +3,7 @@ defmodule HalC2.SettingsSharedTest do
 
   alias HalC2.Settings
   alias HalC2.Settings.Shared
+  alias HalC2.Test.AfterRead
 
   @moduletag :tmp_dir
 
@@ -566,6 +567,59 @@ defmodule HalC2.SettingsSharedTest do
       _ = :sys.get_state(Settings)
       assert HalC2.Keybindings.rules() == theirs
       assert Settings.shared_records() == incoming
+    end
+
+    test "a hand edit made while a member's rules are taken up lets the whole merge go", %{
+      path: path,
+      records: records,
+      id: id
+    } do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      hand = %{"key" => "mod+p", "command" => "diff.toggle"}
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()
+      :ok = Settings.watch(self())
+      file = HalC2.Keybindings.path()
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      incoming = %{
+        "keybindings" => record(ahead, "zz", theirs),
+        "defaultRuntimeMode" => record(ahead, "zz", "full-access")
+      }
+
+      # Saved by hand after the merge read the file and before it writes.
+      edited = JSON.encode!([ours, hand])
+      edit = AfterRead.write(Process.whereis(Settings), file, edited)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+      end)
+
+      assert AfterRead.made?(edit)
+      assert File.read!(file) == edited
+      refute File.exists?(path)
+      assert Settings.shared_records() == held
+      assert JSON.decode!(File.read!(records)) == held
+      assert {%{}, 0} = Settings.get()
+      assert Path.wildcard(Path.join(Path.dirname(file), "*.tmp"), match_dot: true) == []
+      refute_received {:hal_c2_keybindings, _, _}
+      refute_received {:hal_c2_settings, _, _}
+
+      # The edit is taken up as any other, and the member's next gossip weighed against it.
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert_received {:hal_c2_keybindings, _, [^ours, ^hand]}
+
+      assert %{"keybindings" => %{"by" => ^id, "value" => [^ours, ^hand]}} =
+               Settings.shared_records()
+
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      assert HalC2.Keybindings.rules() == theirs
+      assert Settings.shared_records() == incoming
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
     end
 
     test "a member's rules are not written over a rules file an editor just emptied" do

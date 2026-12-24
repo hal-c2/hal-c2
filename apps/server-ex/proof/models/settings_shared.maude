@@ -250,7 +250,9 @@ mod SETTINGS-SHARED is
     { mc(N, false, H, D, R) breaks(s G) C } => { mc(N, false, H, garbled, R) breaks(G) C } .
 
   --- keybindings.json broken by hand while its MC runs: every edit and every member's
-  --- record reads the file first, so it is held from then on, its record as it was.
+  --- record reads the file first, so it is held from then on, its record as it was. One
+  --- saved by hand between that read and the write lets the member's record go, as if it
+  --- had not arrived: the member's next gossip brings it again.
   rl [edit] :
     { mc(N, true, H, D, R) breaks(s G) C } => { mc(N, true, true, garbled, R) breaks(G) C } .
 

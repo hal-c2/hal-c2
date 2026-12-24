@@ -241,6 +241,71 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
     context
   end
 
+  # One check finds the file so; the next finds the save done.
+  step "the MC finds keybindings.json half written by an editor", context do
+    text = File.read!(file(context))
+    edit_file(context, binary_part(text, 0, div(byte_size(text), 2)))
+    context
+  end
+
+  step "it is given the rules the connected clients have, and told of nothing wrong", context do
+    assert context.read_config["keybindingRules"] == [context.rule]
+    assert context.read_config["issues"] == []
+    context
+  end
+
+  step "the editor finishes the save with one more rule", context do
+    both = [context.rule, rule("mod+shift+e", "editor.openFavorite")]
+    edit_file(context, JSON.encode!(both))
+    Map.put(context, :both, both)
+  end
+
+  step "every client is sent both rules, and nothing before them", context do
+    for name <- ["first", "second", "default"], reduce: context do
+      context -> sent(context, name, context.both)
+    end
+  end
+
+  # Left so: two checks in a row find it.
+  step "the user leaves keybindings.json as something that is not a list of rules", context do
+    text = File.read!(file(context))
+    edit_file(context, ~s({"mod+j": "terminal.toggle"}\n))
+    check()
+    Map.put(context, :text, text)
+  end
+
+  step "the connected clients are sent no custom rules", context do
+    for name <- ["first", "second"], reduce: context do
+      context -> sent(context, name, [])
+    end
+  end
+
+  step "a client that connects now is given none either, and told the file is malformed",
+       context do
+    client =
+      Mc.sub(World.client(context, "late"), 1, %{
+        "type" => "config",
+        "mc" => Atom.to_string(node())
+      })
+
+    {%{"config" => config}, client} = Mc.await(client, &(&1["t"] == "config"))
+    assert config["keybindingRules"] == []
+    assert [%{"kind" => "keybindings.malformed-config", "message" => message}] = config["issues"]
+    assert message =~ "keybindings.json is malformed"
+    World.put_client(context, "late", client)
+  end
+
+  step "the user puts keybindings.json back as it was", context do
+    edit_file(context, context.text)
+    context
+  end
+
+  step "every client is sent the earlier rules again", context do
+    for name <- ["first", "second", "late"], reduce: context do
+      context -> sent(context, name, [context.rule])
+    end
+  end
+
   step "the user binds a command to {string} in keybindings.json", %{args: [key]} = context do
     Mc.ensure(HalC2.Settings)
     client = Mc.config(World.client(context, "subscriber"))
@@ -485,6 +550,15 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
       World.call(context, "server.upsertKeybinding", Map.merge(rule, extra), client)
 
     Map.merge(context, %{rule: rule, reply: reply})
+  end
+
+  # The next rules the named client is sent are `rules`.
+  defp sent(context, name, rules) do
+    {frame, client} =
+      Mc.await(World.client(context, name), &(&1["t"] == "config.keybindings"))
+
+    assert frame["rules"] == rules
+    World.put_client(context, name, client)
   end
 
   # An editor's save, and the MC's next look at its files.

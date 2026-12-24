@@ -74,7 +74,7 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings state :stamp" =>
         "the file's hash, which the check compares; put stands for the check adopting an edit",
       "HalC2.Settings state :keybindings" =>
-        "keybindings.json's hash and the rules last told, which the check compares; the model's one document and its hold stand for that file too",
+        "what was last taken up of keybindings.json: its hash, which the check compares, the rules and issues clients are given, and whether the last check found it unusable or empty; the model's one document and its hold stand for that file too",
       "HalC2.Settings state :document_at" =>
         "the settings file's time when this MC started, at which start_shared stamps an offline edit; the model's edit carries its own time into restart",
       "HalC2.Cluster handle_call :status" => @reads,

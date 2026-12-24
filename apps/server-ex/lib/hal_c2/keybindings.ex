@@ -15,8 +15,9 @@ defmodule HalC2.Keybindings do
   @max_script_id 24
 
   @doc """
-  The stored rules, skipping entries that are not rules; a null `when` is left out. None
-  while the file cannot be used, which `parse/1` tells apart from a file with no rules.
+  The rules clients go by (`config/0`), skipping entries that are not rules; a null `when` is
+  left out. None once the file cannot be used, which its issues tell apart from a file with
+  no rules.
   """
   def rules, do: config().rules
 
@@ -24,15 +25,19 @@ defmodule HalC2.Keybindings do
   def rules(entries), do: for(entry <- entries, rule = as_rule(entry), do: rule)
 
   @doc """
-  The rules, and what is wrong with the file as `issues` in @hal-c2/contracts' server
-  config has it: that it cannot be used, or the position (from 0) of each entry skipped.
+  What clients go by: the rules and, as `issues` in @hal-c2/contracts' server config has it,
+  what is wrong with the file. That is what `HalC2.Settings` last took up of the file, the
+  same for a client connecting now as for those connected; the file itself is read only
+  where no settings server runs.
   """
-  def config do
-    case parse(File.read(path())) do
-      {:ok, entries} -> %{rules: rules(entries), issues: entry_issues(entries)}
-      {:error, message} -> %{rules: [], issues: [malformed(message)]}
-    end
-  end
+  def config, do: HalC2.Settings.keybindings() || path() |> File.read() |> parse() |> config()
+
+  @doc """
+  The same of a file `parse/1` read. The issues are that it cannot be used, or the position
+  (from 0) of each entry skipped.
+  """
+  def config({:ok, entries}), do: %{rules: rules(entries), issues: entry_issues(entries)}
+  def config({:error, message}), do: %{rules: [], issues: [malformed(message)]}
 
   defp malformed(message), do: %{"kind" => "keybindings.malformed-config", "message" => message}
 
@@ -75,10 +80,19 @@ defmodule HalC2.Keybindings do
   defp unmarked(text), do: String.replace_prefix(text, "\uFEFF", "")
 
   defp decode(text) do
-    case text |> unmarked() |> JSON.decode() do
-      {:ok, value} -> {:ok, value}
-      {:error, {:unexpected_end, _at}} -> {:malformed, "the JSON ends too early"}
-      {:error, reason} -> {:malformed, "the JSON is invalid at byte #{elem(reason, 1)}"}
+    json = unmarked(text)
+
+    case JSON.decode(json) do
+      {:ok, value} ->
+        {:ok, value}
+
+      {:error, {:unexpected_end, _at}} ->
+        {:malformed, "the JSON ends too early"}
+
+      {:error, reason} ->
+        # Counted from the start of the file, a byte order mark included.
+        at = byte_size(text) - byte_size(json) + elem(reason, 1)
+        {:malformed, "the JSON is invalid at byte #{at}"}
     end
   end
 
