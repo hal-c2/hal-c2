@@ -350,12 +350,6 @@ defmodule HalC2.Steps.Navigation.EnvironmentThemes do
     Map.put(context, :earlier, File.read!(Path.join(themes_dir(context), "#{id}.json")))
   end
 
-  # A folder where the MC writes its next settings.json.
-  step "the MC's settings cannot be written", context do
-    File.mkdir_p!(Path.join(context.mc.home, "settings.json.hal-c2.tmp"))
-    context
-  end
-
   step ~r/^the server operator runs "hal-c2 theme (?<args>[^"]+)" with new colors$/,
        %{args: [args]} = context do
     context = operator_home(context)
