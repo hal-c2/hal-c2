@@ -1399,9 +1399,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   # whether GitLab was asked.
   defp gl_read(context, at, method \\ "pullRequests.activity") do
     Agent.update(context.gl_clock, fn _ -> at end)
-    before = length(World.cli_calls(context))
-    {reply, context} = World.call(context, method, context.gitlab.ref)
-    {reply, length(World.cli_calls(context)) > before}
+    # `glab config get` reads this machine's own file.
+    asked = fn -> context |> World.cli_calls("api ") |> length() end
+    before = asked.()
+    {reply, _context} = World.call(context, method, context.gitlab.ref)
+    {reply, asked.() > before}
   end
 
   # How many seconds from now a refused read says GitLab is asked again.
