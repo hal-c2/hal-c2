@@ -150,7 +150,9 @@ defmodule HalC2.Attachments.DocumentText do
   end
 
   defp parts(".rtf", "{\\rtf" <> _ = bytes), do: {:ok, [rtf(bytes)]}
-  defp parts(".ipynb", bytes), do: with({:ok, book} <- JSON.decode(bytes), do: notebook(book))
+
+  defp parts(".ipynb", bytes),
+    do: with({:ok, book} <- HalC2.TextJSON.decode_file(bytes), do: notebook(book))
 
   defp parts(ext, bytes) when ext in ~w(.docx .xlsx .pptx .odt .ods .odp .epub) do
     with {:ok, files} <- archive(bytes), do: document(ext, files)

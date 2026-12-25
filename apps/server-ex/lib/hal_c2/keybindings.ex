@@ -73,16 +73,13 @@ defmodule HalC2.Keybindings do
   end
 
   @doc "Whether `file`, a `File.read/1` of `path/0`, is missing or empty."
-  def blank?({:ok, text}), do: text |> unmarked() |> String.trim() == ""
+  def blank?({:ok, text}), do: text |> HalC2.TextJSON.drop_bom() |> String.trim() == ""
   def blank?({:error, reason}), do: reason == :enoent
 
-  # Windows editors can start a file with a byte order mark, which is no part of the JSON.
-  defp unmarked(text), do: String.replace_prefix(text, "\uFEFF", "")
-
+  # A byte order mark the file starts with is let go: an edit writes the list without one, as
+  # a save of settings.json does.
   defp decode(text) do
-    json = unmarked(text)
-
-    case JSON.decode(json) do
+    case HalC2.TextJSON.decode_file(text) do
       {:ok, value} ->
         {:ok, value}
 
@@ -91,7 +88,8 @@ defmodule HalC2.Keybindings do
 
       {:error, reason} ->
         # Counted from the start of the file, a byte order mark included.
-        at = byte_size(text) - byte_size(json) + elem(reason, 1)
+        mark = byte_size(text) - byte_size(HalC2.TextJSON.drop_bom(text))
+        at = mark + elem(reason, 1)
         {:malformed, "the JSON is invalid at byte #{at}"}
     end
   end

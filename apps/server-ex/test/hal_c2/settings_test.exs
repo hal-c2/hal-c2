@@ -31,6 +31,14 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a settings.json saved with a byte-order mark is read, not set aside", %{path: path} do
+    :ok = stop_supervised(Settings)
+    File.write!(path, "\uFEFF" <> ~s({"enableAssistantStreaming": false}))
+    start_supervised!(Settings)
+
+    assert {%{"enableAssistantStreaming" => false}, 0} = Settings.get()
+  end
+
   # A project's new model over a hand edit the MC has not noticed: the model it replaces
   # keeps none of its options, and the edit stays.
   test "a changed model selection takes no option from the file's", %{path: path} do

@@ -60,6 +60,19 @@ defmodule HalC2.KeybindingsTest do
     assert_received {:hal_c2_keybindings, _, []}
   end
 
+  test "a file saved with a byte-order mark keeps its rules through an edit", %{path: path} do
+    File.write!(path, "\uFEFF" <> ~s([{"key": "mod+j", "command": "terminal.toggle"}]))
+    check()
+    assert [%{"key" => "mod+j"}] = HalC2.Keybindings.rules()
+
+    {:ok, %{"rules" => rules}} =
+      HalC2.Keybindings.upsert(%{"key" => "mod+k", "command" => "commandPalette.toggle"})
+
+    assert ["mod+j", "mod+k"] = rules |> Enum.map(& &1["key"]) |> Enum.sort()
+    # Written without the mark, as settings.json is.
+    assert "[" <> _ = File.read!(path)
+  end
+
   # keybindings.json kept in a dotfiles repository and linked into place stays a link:
   # an edit writes where the link leads, as a save of settings.json does.
   test "a linked rules file stays a link through an upsert and a remove", %{

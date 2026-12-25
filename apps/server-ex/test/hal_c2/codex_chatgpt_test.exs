@@ -487,6 +487,23 @@ defmodule HalC2.Codex.ChatGptTest do
       assert %{"email" => "moved@example.com", "signedIn" => true} = ChatGpt.record("codex")
     end
 
+    # The login was in place, but the environment it came from was told the move failed and
+    # kept its own copy, when this one's limits were busy (a reset credit being used).
+    test "a login moved here is reported as taken while the limits are busy" do
+      start_supervised!(HalC2.ProviderUsageLimits)
+      :ok = HalC2.ProviderUsageLimits.refresh([])
+      Application.put_env(:hal_c2, :limits_refresh_wait_ms, 20)
+      on_exit(fn -> Application.delete_env(:hal_c2, :limits_refresh_wait_ms) end)
+      moved = ~s({"fake_account":{"email":"moved@example.com"}})
+
+      :ok = :sys.suspend(HalC2.ProviderUsageLimits)
+      assert :ok = ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+      :ok = :sys.resume(HalC2.ProviderUsageLimits)
+
+      assert File.read!(login_file()) == moved
+      assert %{"email" => "moved@example.com", "signedIn" => true} = ChatGpt.record("codex")
+    end
+
     # #3619: a login that cannot be read is not the sign-in's to remove, nor to write over.
     test "a sign-in whose login cannot be put in place ends failed and changes nothing",
          %{port: port} do

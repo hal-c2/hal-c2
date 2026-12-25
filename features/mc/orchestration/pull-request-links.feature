@@ -498,7 +498,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #18854: sync read a pull request linked in several projects through the first
   # project's checkout; reads are now per project and each failed project retries on its own.
-  @backlog @mc
+  @mc
   Scenario: A pull request linked in two projects is read through each of them
     Given pull request "acme/app#12" is linked to "t1" in project "app" and to "t2" in project "app-fork"
     And "acme/app#12" changed state on the host
@@ -663,7 +663,7 @@ Feature: Pull requests linked to a thread
       | merged | by checking out "acme/app#12"       | is     |
 
   # Upstream #17800: a pull request the host said was missing was read on every one-minute sweep.
-  @backlog @mc
+  @mc
   Scenario: A pull request the host says is missing is read again only every 15 minutes
     Given pull request "acme/app#12" is linked to an active thread and its last read said it is missing
     When the sync sweep runs a minute after the last read
@@ -693,7 +693,7 @@ Feature: Pull requests linked to a thread
     Then the new branch's open pull request appears without waiting for a periodic refresh
 
   # Upstream #36901: PR sync backs off links on hosts it cannot read.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: An unreadable pull request waits for the slower refresh interval
     Given the host reported a linked pull request as unavailable
     When another routine sync runs within 15 minutes
