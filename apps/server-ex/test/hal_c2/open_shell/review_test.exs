@@ -831,6 +831,27 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert FakeOpenShell.sandboxes(g) == %{}
   end
 
+  # One that outlived the review process asked its closed connection again for a minute.
+  test "a deletion still asked for ends with the review process, and the next one makes it",
+       %{gateway: g, repo: repo} do
+    {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    FakeOpenShell.refuse_delete(g, 1)
+    review = Process.whereis(Review)
+    :ok = Review.close(@thread, "stopped")
+    assert_receive {:openshell_request, "DeleteProvider", %{name: ^name}}, 5_000
+
+    # Refused, it waits to ask again.
+    assert [deletion] = FakeOpenShell.tasks_of(review)
+    ref = Process.monitor(deletion)
+    stop_supervised!(Review)
+    assert_receive {:DOWN, ^ref, :process, ^deletion, _}, 1_000
+    assert Map.has_key?(FakeOpenShell.sandboxes(g), name)
+
+    start_supervised!(Review)
+    assert_receive {:openshell_request, "DeleteSandbox", %{name: ^name}}, 5_000
+    assert FakeOpenShell.sandboxes(g) == %{}
+  end
+
   test "a lease is reaped once it has ended, with or without the MC", %{gateway: g} do
     now = System.os_time(:second)
     FakeOpenShell.put_sandbox(g, "review-old", owned(Review.labels("old", now - 1)))

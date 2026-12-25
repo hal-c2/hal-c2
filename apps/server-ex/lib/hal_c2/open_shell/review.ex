@@ -1275,14 +1275,16 @@ defmodule HalC2.OpenShell.Review do
     end
   end
 
-  # Deletes off the server. The connection is the review process's: one that goes
-  # with it ends the deletion, and what is left is the reaper's or the next boot's.
+  # Deletes off the server, linked to it: the connection is the review process's, so a
+  # deletion ends with it, and what is left is the reaper's or the next boot's. It ends
+  # normally whatever its calls did, as any other end reads as the connection going.
   defp later(fun) do
-    Task.start(fn ->
+    Task.start_link(fn ->
       try do
         fun.()
       catch
-        :exit, reason -> Logger.info("openshell: a deletion ended early: #{inspect(reason)}")
+        kind, reason ->
+          Logger.info("openshell: a deletion ended early: #{inspect({kind, reason})}")
       end
     end)
   end
