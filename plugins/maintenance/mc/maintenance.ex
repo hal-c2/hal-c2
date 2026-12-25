@@ -664,7 +664,7 @@ defmodule HalC2Plugins.Maintenance do
         do: "origin/#{run["base"]}",
         else: run["base"]
 
-    case git(path, ["rev-list", "--count", "#{base}..#{commit}"]) do
+    case git(path, ["rev-list", "--count", "--end-of-options", "#{base}..#{commit}"]) do
       {:ok, "0"} -> {:error, "#{run["branch"]} has no commits on #{run["base"]}."}
       {:ok, _count} -> {:ok, base}
       error -> error

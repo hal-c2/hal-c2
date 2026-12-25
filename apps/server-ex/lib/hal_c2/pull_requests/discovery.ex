@@ -391,7 +391,8 @@ defmodule HalC2.PullRequests.Discovery do
         false
 
       parsed ->
-        parsed.host == p.remote.host and parsed.repository == String.downcase(p.remote.repository)
+        parsed.host == p.remote.host and
+          parsed.repository == HalC2.RepositoryKey.path(p.remote.repository)
     end
   end
 
@@ -696,7 +697,7 @@ defmodule HalC2.PullRequests.Discovery do
   @doc "The remote of the checkout at `root`, as `HalC2.PullRequests.parse_remote/1` reads it, or nil."
   def remote(root) do
     with remote when is_binary(remote) <- HalC2.Git.primary_remote(root),
-         {:ok, url} <- HalC2.Git.ok(root, ["remote", "get-url", remote]),
+         {:ok, url} <- HalC2.Git.ok(root, ["remote", "get-url", "--", remote]),
          do: HalC2.PullRequests.parse_remote(url),
          else: (_ -> nil)
   end

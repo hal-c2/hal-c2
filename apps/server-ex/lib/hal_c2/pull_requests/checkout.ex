@@ -341,7 +341,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   # Whether two addresses name one Azure DevOps repository: the organization, project and
   # name compared without case, a space spelled either way, and a trailing `.git` kept as
-  # part of the name (which `HalC2.AgentSessions.remote_key/1` strips).
+  # part of the name.
   defp azure_same?(a, b) when is_binary(a) and is_binary(b) do
     key = fn url ->
       with %{organization: org, project: project, name: name} <-

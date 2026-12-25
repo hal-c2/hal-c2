@@ -1027,7 +1027,7 @@ defmodule HalC2.GitActions do
       # (push.default simple). The branch keeps tracking its upstream.
       upstream && upstream.remote && same? ->
         {remote, name} = push_destination(cwd, branch, upstream)
-        push!(cwd, ["push", remote, "HEAD:refs/heads/#{name}"], remote)
+        push!(cwd, ["push", "--", remote, "HEAD:refs/heads/#{name}"], remote)
         %{"status" => "pushed", "branch" => branch, "upstreamBranch" => "#{remote}/#{name}"}
 
       # Cut from another branch: the upstream is its base, not its publish
@@ -1141,7 +1141,7 @@ defmodule HalC2.GitActions do
   # remote's branch loses the remote's prefix) and tracks it there.
   defp publish(cwd, branch, remote) do
     name = String.replace_prefix(branch, "#{remote}/", "")
-    push!(cwd, ["push", "-u", remote, "HEAD:refs/heads/#{name}"], remote)
+    push!(cwd, ["push", "-u", "--", remote, "HEAD:refs/heads/#{name}"], remote)
 
     %{
       "status" => "pushed",
@@ -1614,18 +1614,25 @@ defmodule HalC2.GitActions do
 
     # A user's `log.showSignature` would put gpg's lines among the commits.
     {:ok, commits} =
-      Git.ok(cwd, ~w(log --oneline --no-decorate --no-show-signature) ++ ["#{base_ref}..HEAD"])
+      Git.ok(
+        cwd,
+        ~w(log --oneline --no-decorate --no-show-signature --end-of-options) ++
+          ["#{base_ref}..HEAD"]
+      )
 
     scope = Workspace.git_scope(cwd).all
 
     {:ok, %{out: stat}} =
-      Git.run(cwd, @whole_diff ++ ["--stat", range, "--" | scope], max_bytes: 100_000)
+      Git.run(cwd, @whole_diff ++ ["--stat", "--end-of-options", range, "--" | scope],
+        max_bytes: 100_000
+      )
 
     {:ok, %{out: patch}} =
       Git.run(
         cwd,
         @whole_diff ++
-          ~w(--no-ext-diff --no-textconv --patch --minimal) ++ [range, "--" | scope],
+          ~w(--no-ext-diff --no-textconv --patch --minimal --end-of-options) ++
+          [range, "--" | scope],
         max_bytes: 200_000
       )
 
@@ -1661,7 +1668,16 @@ defmodule HalC2.GitActions do
     remote = Git.primary_remote(cwd)
 
     if remote &&
-         match?({:ok, _}, Git.ok(cwd, ["rev-parse", "--verify", "--quiet", "#{remote}/#{base}"])),
+         match?(
+           {:ok, _},
+           Git.ok(cwd, [
+             "rev-parse",
+             "--verify",
+             "--quiet",
+             "--end-of-options",
+             "#{remote}/#{base}"
+           ])
+         ),
        do: "#{remote}/#{base}",
        else: base
   end
@@ -1797,7 +1813,7 @@ defmodule HalC2.GitActions do
 
   # The GitHub `owner/name` the remote pushes to, or nil.
   defp remote_repository(cwd, remote) do
-    with {:ok, url} <- Git.ok(cwd, ["remote", "get-url", "--push", remote]),
+    with {:ok, url} <- Git.ok(cwd, ["remote", "get-url", "--push", "--", remote]),
          %{kind: "github", repository: repository} <- HalC2.PullRequests.parse_remote(url),
          do: repository,
          else: (_ -> nil)

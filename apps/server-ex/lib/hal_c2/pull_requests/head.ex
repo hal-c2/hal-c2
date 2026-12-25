@@ -90,7 +90,7 @@ defmodule HalC2.PullRequests.Head do
   end
 
   defp url(cwd, remote) do
-    case Git.ok(cwd, ["remote", "get-url", remote]) do
+    case Git.ok(cwd, ["remote", "get-url", "--", remote]) do
       {:ok, url} -> String.trim(url)
       _ -> nil
     end

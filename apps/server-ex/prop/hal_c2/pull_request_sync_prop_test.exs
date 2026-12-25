@@ -58,7 +58,9 @@ defmodule HalC2.PullRequestSyncPropTest do
     (hal-c2#3987);
   - a request finds the finished link a thread's row leaves out, also when it took the
     place of another one left out and the row stayed as it was (hal-c2#3808), and one
-    made before the thread had the link reads it once it does.
+    made before the thread had the link reads it once it does;
+  - all of it holds however a request, a read elsewhere and a thread's stored links write
+    the repository's name: links that come to write it another way are read no more.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -221,12 +223,26 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
           {3, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
           {1, {:call, __MODULE__, :damage, [oneof(@threads)]}},
+          {3, {:call, __MODULE__, :respell, [oneof([@busy | @threads])]}},
           {2, {:call, __MODULE__, :busy, [oneof(@left_out)]}},
           {2, {:call, __MODULE__, :request_left_out, [oneof(@left_out)]}},
           {2, left_out_replaced()}
         ] ++
+        seen_differently(state) ++
         requests_twice(state) ++ refused_apart(state) ++ sweeps_behind(state) ++ unknown
     )
+  end
+
+  # A read that saw another state than a link in use shows, which has to find that link.
+  defp seen_differently(state) do
+    differing =
+      for {n, _} <- state.linked,
+          active(state, n) != [],
+          seen <- ~w(open merged closed),
+          seen_differs?(state, n, seen),
+          do: {n, seen}
+
+    for {n, seen} <- differing, do: {2, {:call, __MODULE__, :seen, [n, seen]}}
   end
 
   # Two requests in a row for a linked pull request, each with what the host answers it.
@@ -443,8 +459,10 @@ defmodule HalC2.PullRequestSyncPropTest do
         absent: MapSet.new()
     }
 
-  # A link that is not an object leaves the thread's other links as they were.
-  def next_state(state, _result, {:call, _, :damage, [_thread]}), do: state
+  # A link that is not an object leaves the thread's other links as they were, and one
+  # whose repository is written another way is the same link.
+  def next_state(state, _result, {:call, _, name, [_thread]}) when name in [:damage, :respell],
+    do: state
 
   def next_state(state, _result, {:call, _, :settle, [thread]}),
     do: %{state | settled: MapSet.put(state.settled, thread)}
@@ -792,7 +810,7 @@ defmodule HalC2.PullRequestSyncPropTest do
 
     result =
       asked(fn ->
-        HalC2.PullRequests.Sync.request(ref(n))
+        HalC2.PullRequests.Sync.request(spelled(n))
 
         receive do
           {:read_out, reader} ->
@@ -907,7 +925,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.request(ref(n))
+      HalC2.PullRequests.Sync.request(spelled(n))
 
       flush_sync()
     end)
@@ -922,7 +940,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       for {answer, mergeable} <- [first, second] do
         if n in @github, do: mergeable_says(n, mergeable)
         host_says(n, answer)
-        HalC2.PullRequests.Sync.request(ref(n))
+        HalC2.PullRequests.Sync.request(spelled(n))
         flush_sync()
       end
     end)
@@ -1003,7 +1021,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.seen([Map.put(ref(n), "state", seen)])
+      HalC2.PullRequests.Sync.seen([Map.put(spelled(n), "state", seen)])
 
       flush_sync()
     end)
@@ -1078,6 +1096,30 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
+  # The thread's links are stored with their repository written another way, as an MC from
+  # before `HalC2.RepositoryKey` did: each is the link it was, the same as another
+  # thread's, so nothing is read for it.
+  def respell(thread) do
+    ensure_thread(thread)
+    settle()
+
+    asked(fn ->
+      links =
+        for link <- links(thread) do
+          if is_map(link), do: Map.put(link, "repository", respelled(link)), else: link
+        end
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread, :thread, [
+          {"thread", thread, %{"s" => %{"pullRequests" => links}}}
+        ])
+
+      settle()
+    end)
+  end
+
+  defp respelled(%{"number" => n}), do: spelled(n)["repository"]
+
   defp ref(n) when n in @github or n in @left_out or n in @carried,
     do: %{"host" => "github.com", "repository" => "acme/app", "number" => n}
 
@@ -1085,6 +1127,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{"host" => "gitlab.com", "repository" => "acme/lab", "number" => @gitlab}
 
   defp ref(n), do: %{"host" => "bitbucket.org", "repository" => "acme/shop", "number" => n}
+
+  # The same pull request, its repository written as a page or a remote may have it.
+  defp spelled(n),
+    do: Map.update!(ref(n), "repository", &String.replace(&1, "acme/", "Acm%65/"))
 
   defp url(n) when n in @github or n in @left_out or n in @carried,
     do: "https://github.com/acme/app/pull/#{n}"

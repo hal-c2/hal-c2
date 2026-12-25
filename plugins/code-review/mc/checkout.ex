@@ -250,6 +250,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           "-q",
           "--no-tags",
           "--no-write-fetch-head",
+          "--",
           url,
           "+#{head}:refs/head",
           "+refs/heads/#{base}:refs/base"
@@ -1159,7 +1160,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # The address git fetches `url` from, after the `insteadOf` rewrites in the config it
   # is given: the server a token's helper is for.
   defp fetched_url(clone, url) do
-    case git(clone, ["ls-remote", "--get-url", url]) do
+    case git(clone, ["ls-remote", "--get-url", "--", url]) do
       {:ok, fetched} when fetched != "" -> fetched
       _ -> url
     end

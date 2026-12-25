@@ -3908,7 +3908,13 @@ defmodule HalC2.Orchestration.Delegation do
     Enum.any?(if(from_origin, do: [ref, "origin/" <> ref], else: [ref]), fn candidate ->
       match?(
         {:ok, _},
-        HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", candidate <> "^{commit}"])
+        HalC2.Git.ok(root, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "--end-of-options",
+          candidate <> "^{commit}"
+        ])
       )
     end)
   end

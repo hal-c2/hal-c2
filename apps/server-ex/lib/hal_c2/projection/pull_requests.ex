@@ -300,7 +300,7 @@ defmodule HalC2.Projection.PullRequests do
   """
   @spec normalize(map) :: map
   def normalize(link) do
-    repository = link |> get("repository") |> trim() |> String.downcase()
+    repository = link |> get("repository") |> trim() |> HalC2.RepositoryKey.path()
     number = number(get(link, "number"))
     parsed = parse_change_request_url(get(link, "url"))
 
@@ -334,9 +334,10 @@ defmodule HalC2.Projection.PullRequests do
     with %{repository: repository} <- parse_change_request_url(url),
          true <- is_integer(number) and number > 0,
          {:ok, uri} <- URI.new(url),
-         rest = String.slice(uri.path || "", (String.length(repository) + 1)..-1//1),
+         depth = length(String.split(repository, "/")),
+         rest = uri.path |> String.split("/") |> Enum.drop(depth + 1) |> Enum.join("/"),
          [_, route] <-
-           Regex.run(~r{^/(-/merge_requests|pulls?|pull-requests|pullrequest)/\d+(?:/|\z)}u, rest) do
+           Regex.run(~r{^(-/merge_requests|pulls?|pull-requests|pullrequest)/\d+(?:/|\z)}u, rest) do
       URI.to_string(%{uri | path: "/#{repository}/#{route}/#{number}", query: nil, fragment: nil})
     else
       _ -> nil
@@ -390,14 +391,14 @@ defmodule HalC2.Projection.PullRequests do
 
   # A legacy link without a repository string stays unreadable (`link?/1`).
   defp legacy_repository(repository) when is_binary(repository),
-    do: repository |> trim() |> String.downcase()
+    do: repository |> trim() |> HalC2.RepositoryKey.path()
 
   defp legacy_repository(_repository), do: nil
 
   defp normalize_key(key) do
     canonical =
       canonical_repository_key(
-        "#{(key[:authority] || key.host) |> trim() |> String.downcase()}/#{key.repository |> trim() |> String.downcase()}"
+        "#{(key[:authority] || key.host) |> trim() |> String.downcase()}/#{key.repository |> trim() |> HalC2.RepositoryKey.path()}"
       )
 
     [host, repository] = String.split(canonical, "/", parts: 2)
@@ -470,7 +471,7 @@ defmodule HalC2.Projection.PullRequests do
     number = String.to_integer(digits)
 
     if repository != "" and number > 0 and number <= 9_007_199_254_740_991,
-      do: %{host: host, repository: String.downcase(repository), number: number}
+      do: %{host: host, repository: HalC2.RepositoryKey.path(repository), number: number}
   end
 
   defp claim(_host, nil), do: nil

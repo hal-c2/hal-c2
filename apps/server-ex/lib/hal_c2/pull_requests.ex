@@ -2330,7 +2330,7 @@ defmodule HalC2.PullRequests do
         host =
           ref["host"] && ref["host"] |> String.trim() |> String.downcase() |> azure_host()
 
-        if String.downcase(repository) == selector && host in [nil, canonical["host"]],
+        if HalC2.RepositoryKey.path(repository) == selector && host in [nil, canonical["host"]],
           do: canonical
 
       true ->

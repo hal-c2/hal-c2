@@ -96,6 +96,255 @@ defmodule HalC2.ProjectClonesTest do
              HalC2.SourceControl.clone(%{"remoteUrl" => url, "destinationPath" => other})
   end
 
+  test "a filter of the clone sees the user's locale, and git's own words stay English",
+       %{origin: origin, dir: dir} do
+    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=locale\n")
+    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
+    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m f), cd: origin)
+    seen = Path.join(dir, "locale")
+
+    on_exit(
+      HalC2.Test.CloneGate.git_config(%{
+        "filter.locale.smudge" =>
+          ~s(cat; printf '%s|%s|%s' "$LC_ALL" "$LANG" "$LANGUAGE" > "#{seen}"),
+        "filter.locale.required" => "true"
+      })
+    )
+
+    for {name, value} <- [{"LC_ALL", "C.UTF-8"}, {"LANG", "de_DE.UTF-8"}, {"LANGUAGE", "de"}] do
+      previous = System.get_env(name)
+      System.put_env(name, value)
+
+      on_exit(fn ->
+        if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+      end)
+    end
+
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, _} = start("project-13", origin, Path.join(dir, "shop"))
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done"}]}, 10_000
+    assert File.read!(seen) == "C.UTF-8|de_DE.UTF-8|C"
+  end
+
+  # Upstream #33439
+  test "a clone into the empty folder a forgotten clone left is its project's",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"projectId" => "left"}} = start("left", Path.join(dir, "nowhere"), dest)
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed"}]}, 10_000
+
+    # While the MC knows the failed clone, it is retried, not started over.
+    assert {:error, "A clone into this destination is already in progress."} =
+             start("again", origin, dest)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "left",
+        "trusted" => true
+      })
+
+    :ok = stop_supervised(HalC2.ProjectClones)
+    start_supervised!(HalC2.ProjectClones)
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left", "cwd" => ^dest}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "projectId" => "left"}]},
+                   10_000
+
+    assert File.exists?(Path.join(dest, "README.md"))
+    assert HalC2.ProjectClones.thread_block("again") == HalC2.ProjectClones.thread_block("left")
+
+    # The new files were never trusted.
+    assert [%{"id" => "left", "title" => "left", "trusted" => false}] = HalC2.Projects.stored()
+
+    # A folder with files stays its project's.
+    :ok = stop_supervised(HalC2.ProjectClones)
+    start_supervised!(HalC2.ProjectClones)
+
+    assert {:error, "Destination path already exists and is not empty."} =
+             start("again", origin, dest)
+  end
+
+  test "a clone whose folder's project is deleted just then is refused, and others go on",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    clones = Process.whereis(HalC2.ProjectClones)
+    project!("left", dest)
+
+    {delete, clone} =
+      overtaken(
+        %{"type" => "project.delete", "projectId" => "left"},
+        fn -> start("again", origin, dest) end
+      )
+
+    assert {:ok, _} = delete
+    assert clone == {:error, "unknown project left"}
+    assert phases() == []
+    assert Process.whereis(HalC2.ProjectClones) == clones
+
+    # The folder is free now.
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"projectId" => "again"}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "projectId" => "again"}]},
+                   10_000
+  end
+
+  test "a clone whose folder's project moves just then is refused, and the project left as it was",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    moved = Path.join(dir, "moved")
+    File.mkdir_p!(moved)
+    project!("left", dest)
+
+    {move, clone} =
+      overtaken(
+        %{"type" => "project.update", "projectId" => "left", "workspaceRoot" => moved},
+        fn -> start("again", origin, dest) end
+      )
+
+    assert {:ok, _} = move
+    assert {:error, "Project left has just moved to another folder." <> _} = clone
+    assert [%{"id" => "left", "workspaceRoot" => ^moved, "trusted" => true}] = stored()
+    assert phases() == []
+    assert HalC2.ProjectClones.thread_block("left") == :ok
+    assert File.ls!(dest) == []
+
+    # The folder is free now.
+    assert {:ok, %{"projectId" => "again"}} = start("again", origin, dest)
+  end
+
+  test "a clone into a project's folder that is gone, its parent too, makes it again",
+       %{origin: origin, dir: dir} do
+    dest = Path.join([dir, "work", "shop"])
+    project!("left", dest)
+    File.rm_rf!(Path.dirname(dest))
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left"}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => phase} = ended]}
+                   when phase in ["done", "failed"],
+                   10_000
+
+    assert ended["phase"] == "done", inspect(ended)
+    assert ".git" in File.ls!(dest)
+  end
+
+  test "a clone that fails leaves the folder of the project it was given to, also one that was gone",
+       %{dir: dir} do
+    dest = Path.join(dir, "shop")
+    project!("left", dest)
+    File.rm_rf!(dest)
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left"}} = start("again", Path.join(dir, "no-such"), dest)
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed"}]}, 10_000
+    assert File.ls(dest) == {:ok, []}
+  end
+
+  test "a clone into the folder a project moved to leaves the clone it still runs alone",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    moved = Path.join(dir, "moved")
+    File.mkdir_p!(moved)
+    gate = gated_clone(origin, "first", origin, dest)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "first",
+        "workspaceRoot" => moved,
+        "trusted" => true
+      })
+
+    before = {stored(), phases(), :sys.get_state(HalC2.ProjectClones)}
+
+    assert {:error, %{"_tag" => "WorkspaceInUse", "projectId" => "first"}} =
+             start("again", origin, moved)
+
+    assert {stored(), phases(), :sys.get_state(HalC2.ProjectClones)} == before
+    assert File.ls!(moved) == []
+
+    # It is still the project's to cancel.
+    assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.cancel(%{"projectId" => "first"})
+    assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
+    assert File.ls!(dest) == []
+
+    # A cancelled one is retried or its project removed first, too.
+    before = {stored(), phases()}
+
+    assert {:error, %{"_tag" => "WorkspaceInUse", "projectId" => "first"}} =
+             start("again", origin, moved)
+
+    assert {stored(), phases()} == before
+  end
+
+  test "a clone into the empty folder of a project with threads is refused, and changes nothing",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    moved = Path.join(dir, "moved")
+    File.mkdir_p!(moved)
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, _} = start("first", origin, dest)
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done"}]}, 10_000
+    thread!("first", "thread-1")
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "first",
+        "workspaceRoot" => moved,
+        "trusted" => true
+      })
+
+    # Also while the MC still shows the clone that finished.
+    before = stored()
+    assert phases() == [{"first", "done"}]
+
+    assert {:error, %{"_tag" => "WorkspaceInUse", "projectId" => "first"}} =
+             start("again", origin, moved)
+
+    assert {stored(), phases()} == {before, [{"first", "done"}]}
+
+    :ok = stop_supervised(HalC2.ProjectClones)
+    start_supervised!(HalC2.ProjectClones)
+
+    assert {:error, %{"_tag" => "WorkspaceInUse", "projectId" => "first"}} =
+             start("again", origin, moved)
+
+    assert {stored(), phases()} == {before, []}
+    assert File.ls!(moved) == []
+    thread!("first", "thread-2")
+
+    # Without its threads it is a project whose clone never finished, as any other.
+    for id <- ["thread-1", "thread-2"] do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.delete",
+          "threadId" => id,
+          "commandId" => "delete-#{id}"
+        })
+
+      HalC2.Streams.flush_shell(id)
+    end
+
+    assert {:ok, %{"projectId" => "first"}} = start("again", origin, moved)
+  end
+
+  test "an address and a folder that start with a dash are not git's options", %{dir: dir} do
+    dest = Path.join(dir, "-checkout")
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert {:ok, %{"cwd" => ^dest}} = start("dash", "-x:acme/shop", dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed", "error" => error}]}, 10_000
+    # git got as far as the host, and refuses to hand it to ssh.
+    assert error =~ "strange hostname '-x' blocked"
+  end
+
   test "a finished clone's project has its repository's identity", %{origin: origin, dir: dir} do
     hosted = Path.join(dir, "hosted")
     File.mkdir_p!(Path.join(hosted, "acme"))
@@ -322,8 +571,8 @@ defmodule HalC2.ProjectClonesTest do
     test "holds up no cancelled clone when it cannot be read", %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gated_clone(origin, "project-16", origin, dest)
-      mark = :sys.get_state(HalC2.ProjectClones).runs["project-16"].mark
-      {agent, pid} = unreadable([{"HAL_C2_PROGRAM_ID", mark}])
+      real = :sys.get_state(HalC2.ProjectClones).runs["project-16"].real
+      {agent, pid} = unreadable([{"HAL_C2_CLONE_FOLDER", real}])
 
       assert {:ok, %{"applied" => true}} =
                HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
@@ -338,6 +587,112 @@ defmodule HalC2.ProjectClonesTest do
       kill(agent)
     end
 
+    # A fetch that fails has git empty the folder, so nothing in it says a helper is there.
+    test "keeps a new clone out of the folder of a forgotten or deleted project",
+         %{origin: origin, dir: dir} do
+      for {id, forget} <- [
+            {"project-23", fn _ -> restart() end},
+            {"project-24", &(:ok = HalC2.ProjectClones.discard(&1))}
+          ] do
+        dest = Path.join(dir, id)
+        port = CloneGate.listen()
+        on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+        url = CloneGate.transport_url(port, id, origin)
+        assert {:ok, _} = start(id, url, dest)
+        gate = CloneGate.await(id)
+        helper = CloneGate.leave_helper(gate, dest)
+        fail(gate, id)
+        assert File.ls!(dest) == []
+        forget.(id)
+
+        # An agent's clone, and one of a client's that is its project's again.
+        writing = "may still be writing to this folder (process #{helper.pid})"
+        input = %{"remoteUrl" => origin, "destinationPath" => dest}
+        assert {:error, %{"detail" => detail}} = HalC2.SourceControl.clone(input)
+        assert detail =~ writing
+
+        {:ok, _} =
+          HalC2.Projects.mutate(%{
+            "type" => "project.update",
+            "projectId" => id,
+            "trusted" => true
+          })
+
+        before = {stored(), phases()}
+        assert {:error, error} = start("again", origin, dest)
+        assert error =~ writing
+        assert {stored(), phases()} == before
+        assert HalC2.ProjectClones.thread_block(id) == :ok
+        assert File.ls!(dest) == []
+        CloneGate.order(helper, "write #{dest}/late")
+        assert File.ls!(dest) == ["late"]
+        File.rm!(Path.join(dest, "late"))
+
+        CloneGate.end_helper(helper)
+        {:ok, _} = HalC2.ProjectClones.subscribe(self())
+        assert {:ok, %{"projectId" => ^id}} = start("again", origin, dest)
+
+        assert_receive {:hal_c2_project_clones, _, [%{"projectId" => ^id, "phase" => "done"}]},
+                       10_000
+
+        :ok = HalC2.ProjectClones.discard(id)
+      end
+    end
+
+    test "adds no project for a new clone it keeps out", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "gone", origin, dest)
+      helper = CloneGate.leave_helper(gate, dest)
+      fail(gate, "gone")
+      {:ok, _} = HalC2.Projects.mutate(%{"type" => "project.delete", "projectId" => "gone"})
+      for name <- File.ls!(dest), do: File.rm_rf!(Path.join(dest, name))
+
+      assert {:error, error} = start("again", origin, dest)
+      assert error =~ "may still be writing to this folder (process #{helper.pid})"
+      assert {stored(), phases()} == {[], []}
+      CloneGate.end_helper(helper)
+    end
+
+    # What `docs/user/source-control.md` says of a cancel that left files.
+    test "leaves a cancelled clone to be retried, not cloned anew, until its project goes",
+         %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      helper = CloneGate.leave_helper(gated_clone(origin, "first", origin, dest), dest)
+      {:ok, %{"applied" => true}} = HalC2.ProjectClones.cancel(%{"projectId" => "first"})
+      CloneGate.end_helper(helper)
+
+      assert {:error, "A clone into this destination is already in progress."} =
+               start("again", origin, dest)
+
+      assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => "first"})
+      CloneGate.release(CloneGate.await("shop"), "ok")
+    end
+
+    # An agent's clone, or a client's that waits for it (`HalC2.SourceControl.clone/2`).
+    test "keeps the files of an untracked clone that failed", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "untracked")
+      gates(origin)
+      input = %{"remoteUrl" => origin, "destinationPath" => dest}
+      clone = Task.async(fn -> HalC2.SourceControl.clone(input) end)
+      gate = CloneGate.await("untracked")
+      helper = CloneGate.leave_helper(gate, dest)
+      CloneGate.release(gate, "denied")
+
+      assert {:error, _} = Task.await(clone, 20_000)
+      assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.order(helper, "write #{dest}/late")
+
+      assert {:error, %{"detail" => detail}} = HalC2.SourceControl.clone(input)
+      assert detail =~ "may still be writing to this folder (process #{helper.pid})"
+      assert File.exists?(Path.join(dest, "late"))
+      CloneGate.end_helper(helper)
+    end
+
+    defp restart do
+      :ok = stop_supervised(HalC2.ProjectClones)
+      start_supervised!(HalC2.ProjectClones)
+    end
+
     defp fail(gate, id) do
       {:ok, _} = HalC2.ProjectClones.subscribe(self())
       CloneGate.release(gate, "denied")
@@ -347,14 +702,12 @@ defmodule HalC2.ProjectClonesTest do
     end
   end
 
-  # As on macOS, and for a clone from before an upgrade, which has no mark.
-  test "a cancel that cannot look for a helper removes the files", %{origin: origin, dir: dir} do
+  # As on macOS, and for a clone from before an upgrade, which names its folder to nobody.
+  test "a cancel that cannot tell a helper removes the files", %{origin: origin, dir: dir} do
     dest = Path.join(dir, "shop")
-    helper = CloneGate.leave_helper(gated_clone(origin, "project-19", origin, dest), dest)
-
-    :sys.replace_state(HalC2.ProjectClones, fn state ->
-      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since]))
-    end)
+    unnamed = &"env -u HAL_C2_CLONE_FOLDER #{&1}"
+    gate = gated_clone(origin, "project-19", origin, dest, unnamed)
+    helper = CloneGate.leave_helper(gate, dest)
 
     assert {:ok, %{"applied" => true}} =
              HalC2.ProjectClones.cancel(%{"projectId" => "project-19"})
@@ -453,21 +806,64 @@ defmodule HalC2.ProjectClonesTest do
       do: past(started)
   end
 
+  # A project the user trusts at the folder `root`, which is made.
+  defp project!(id, root) do
+    File.mkdir_p!(root)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(
+        %{"type" => "project.create", "projectId" => id, "title" => id, "workspaceRoot" => root},
+        trusted: true
+      )
+  end
+
+  defp thread!(project, id) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "commandId" => "create-#{id}",
+        "threadId" => id,
+        "projectId" => project,
+        "title" => id
+      })
+
+    HalC2.Streams.flush_shell(id)
+  end
+
+  defp stored, do: Enum.sort_by(HalC2.Projects.stored(), & &1["id"])
+  defp phases, do: Enum.sort(:ets.tab2list(HalC2.ProjectClones))
+
+  # What `mutation` of a project and `clone`, whose folder is that project's, are answered
+  # when the clone was decided first and the project's stream takes the mutation first:
+  # held, it gets the mutation and then the clone's update.
+  defp overtaken(%{"projectId" => id} = mutation, clone) do
+    clones = Process.whereis(HalC2.ProjectClones)
+    stream = HalC2.Streams.ensure(id)
+    :ok = :sys.suspend(stream)
+    1 = :erlang.trace(stream, true, [:receive])
+    mutation = Task.async(fn -> HalC2.Projects.mutate(mutation) end)
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", _, _}}, 10_000
+    clone = Task.async(clone)
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^clones, _}, _}}, 10_000
+    :erlang.trace(stream, false, [:receive])
+    :ok = :sys.resume(stream)
+    {Task.await(mutation), Task.await(clone)}
+  end
+
+  defp start(id, url, dest) do
+    HalC2.ProjectClones.start(%{
+      "projectId" => id,
+      "title" => id,
+      "createdAt" => "2026-09-23T00:00:00.000Z",
+      "remoteUrl" => url,
+      "destinationPath" => dest
+    })
+  end
+
   # Starts cloning `url` into `dest` as project `id`, held at the checkout of
   # README.md (a smudge filter gate, run as `filter.(gate)`); returns the gate.
   defp gated_clone(origin, id, url, dest, filter \\ & &1) do
-    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
-    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
-    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
-    port = CloneGate.listen()
-
-    on_exit(
-      CloneGate.git_config(%{
-        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
-        "filter.gate.required" => "true"
-      })
-    )
-
+    gates(origin, filter)
     File.mkdir_p!(dest)
 
     assert {:ok, _} =
@@ -482,6 +878,22 @@ defmodule HalC2.ProjectClonesTest do
     gate = CloneGate.await(Path.basename(dest))
     assert File.exists?(Path.join(dest, ".git/config"))
     gate
+  end
+
+  # Has every clone of `origin` hold at the checkout of README.md, at a gate named after
+  # its folder.
+  defp gates(origin, filter \\ & &1) do
+    File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
+    {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
+    {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
+    port = CloneGate.listen()
+
+    on_exit(
+      CloneGate.git_config(%{
+        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
+        "filter.gate.required" => "true"
+      })
+    )
   end
 
   describe "taking a clone's files away" do
