@@ -166,14 +166,7 @@ defmodule HalC2.SearchBackfillTest do
   # The backfill reads what changed in a thread and then the thread, which may have rewound
   # past that and moved it to disk in between.
   test "a message is indexed again as hidden when only the disk still has it" do
-    previous = Application.get_env(:hal_c2, :stream_hot_items)
-    Application.put_env(:hal_c2, :stream_hot_items, 1)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:hal_c2, :stream_hot_items, previous),
-        else: Application.delete_env(:hal_c2, :stream_hot_items)
-    end)
+    keep_in_memory(1)
 
     {:ok, _} = HalC2.Streams.commit("th-1", :thread, [{"thread", "th-1", %{"s" => %{}}}])
 
@@ -201,6 +194,16 @@ defmodule HalC2.SearchBackfillTest do
       _ = :sys.get_state(Store)
       refute "needle 1" in texts("needle"), "still found after its #{changed.kind} changed"
     end
+  end
+
+  test "a message cancelled and moved to disk while the backfill reads what changed stays hidden" do
+    keep_in_memory(1)
+    {word, changed, state} = cancelled_between(1)
+
+    assert changed == [{"message", "m1"}]
+    refute is_map_key(HalC2.StreamState.get(state, "message"), "m1")
+    refute is_map_key(HalC2.StreamState.get(state, "turn-item"), "i1")
+    assert texts(word) == []
   end
 
   # The index follows commits, so a stop between the two leaves it behind the log, as an
@@ -312,29 +315,65 @@ defmodule HalC2.SearchBackfillTest do
     sql("UPDATE streams SET searched = NULL")
   end
 
+  # A thread's queued message, changed since it was indexed, that is cancelled and moved to
+  # disk after the backfill found it changed and before it read the thread: the word the
+  # message says, what was found changed and the thread as read. Tried on another thread when
+  # the backfill read this one before it was held.
+  defp cancelled_between(try) when try <= 50 do
+    {thread, word} = {"th-#{try}", "needle-#{try}-"}
+
+    turn = fn n, status, text ->
+      [
+        {"run", "r#{n}", %{"s" => %{"id" => "r#{n}", "ordinal" => n, "status" => status}}},
+        said("m#{n}", "r#{n}", text),
+        {"turn-item", "i#{n}",
+         %{
+           "s" => %{
+             "type" => "user_message",
+             "inputIntent" => "queued_turn",
+             "messageId" => "m#{n}",
+             "runId" => "r#{n}"
+           }
+         }}
+      ]
+    end
+
+    commit = &({:ok, _} = HalC2.Streams.commit(thread, :thread, &1))
+    commit.([{"thread", thread, %{"s" => %{"id" => thread}}}])
+    commit.(turn.(1, "queued", word) ++ turn.(2, "completed", "another"))
+    refusing(fn -> commit.([said("m1", "r1", "#{word} changed")]) end)
+
+    backfill = backfill_task()
+    held? = hold_at(backfill, {HalC2.StreamState, :load_read, 3})
+
+    # The third turn is one more than memory keeps, so the first goes to disk.
+    commit.([status("r1", "cancelled") | turn.(3, "completed", "another")])
+    _ = :sys.get_state(Store)
+
+    :erlang.trace_pattern({Search, :reindex, 5}, true, [:local])
+    if held?, do: :erlang.resume_process(backfill.pid)
+    :ok = Task.await(backfill, 60_000)
+    :erlang.trace_pattern({Search, :reindex, 5}, false, [:local])
+
+    receive do
+      {:trace, _, :call, {Search, :reindex, [^thread, changed, state | _]}} ->
+        if HalC2.StreamState.get(state, "run")["r1"]["status"] == "cancelled",
+          do: {word, Enum.map(changed, &{&1.kind, &1.entity}), state},
+          else: cancelled_between(try + 1)
+    after
+      0 -> cancelled_between(try + 1)
+    end
+  end
+
   # A backfill stopped with `thread` read and none of its messages `ids` indexed yet.
   defp held_backfill(thread, ids) do
     unread()
-
-    backfill =
-      Task.async(fn ->
-        receive do
-          :go -> Search.backfill()
-        after
-          30_000 -> :never_started
-        end
-      end)
-
-    :erlang.trace_pattern({Search, :index_thread, 3}, true, [:local])
-    :erlang.trace(backfill.pid, true, [:call, :arity])
-    send(backfill.pid, :go)
-    assert_receive {:trace, _, :call, {Search, :index_thread, 3}}, 30_000
-    held? = hold(backfill.pid)
-    :erlang.trace_pattern({Search, :index_thread, 3}, false, [:local])
+    backfill = backfill_task()
+    held? = hold_at(backfill, {Search, :index_thread, 3})
     _ = :sys.get_state(Store)
 
     if held? and texts("needle") == [] do
-      :erlang.trace(backfill.pid, false, [:call, :arity])
+      :erlang.trace(backfill.pid, false, [:call])
       backfill
     else
       # It was quicker than the hold, or done before it.
@@ -343,6 +382,42 @@ defmodule HalC2.SearchBackfillTest do
       Store.index_messages(thread, for(id <- ids, do: {id, :deleted}))
       held_backfill(thread, ids)
     end
+  end
+
+  # A backfill that starts once it is sent `:go`.
+  defp backfill_task do
+    Task.async(fn ->
+      receive do
+        :go -> Search.backfill()
+      after
+        30_000 -> :never_started
+      end
+    end)
+  end
+
+  # Starts `backfill` and suspends it when it calls `function`, or soon after: whether it was
+  # still there to suspend. Its calls stay traced. A module not loaded yet has none to trace.
+  defp hold_at(backfill, {module, name, arity} = function) do
+    Code.ensure_loaded!(module)
+    :erlang.trace_pattern(function, true, [:local])
+    :erlang.trace(backfill.pid, true, [:call])
+    send(backfill.pid, :go)
+    assert_receive {:trace, _, :call, {^module, ^name, args}} when length(args) == arity, 30_000
+    held? = hold(backfill.pid)
+    :erlang.trace_pattern(function, false, [:local])
+    held?
+  end
+
+  # Turn items a stream keeps in memory.
+  defp keep_in_memory(items) do
+    previous = Application.get_env(:hal_c2, :stream_hot_items)
+    Application.put_env(:hal_c2, :stream_hot_items, items)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+        else: Application.delete_env(:hal_c2, :stream_hot_items)
+    end)
   end
 
   # Whether `pid` was there to suspend.
