@@ -772,13 +772,14 @@ defmodule HalC2.Steps.Platform.EventStore do
       """)
     end
 
-    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, corrupt) end)
-    context = %{context | mc: mc, clients: %{}}
+    # Whatever reads the thread first logs the row: the start, or the queue after it.
+    context = World.capture_log(context)
+    context = %{context | mc: Mc.restart(context.mc, corrupt), clients: %{}}
 
     {:ok, queue} =
       World.mcp_tool(context, "main", "hal_c2_queue_list", %{"threadId" => context.stream})
 
-    Map.merge(context, %{queue: queue, log: log})
+    Map.put(context, :queue, queue)
   end
 
   step "it reports one queued message", context do
@@ -790,8 +791,9 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert state.seq >= context.malformed
     assert StreamState.get(state, "message")["msg-queued"]["text"] == "the queued message"
     refute StreamState.get(state, "message")["msg-malformed"]
-    assert context.log =~ "#{context.malformed}"
-    assert context.log =~ "msg-malformed"
+    log = World.logged(context)
+    assert log =~ "unreadable patch at seq #{context.malformed} "
+    assert log =~ "msg-malformed"
     context
   end
 
@@ -824,8 +826,10 @@ defmodule HalC2.Steps.Platform.EventStore do
       """)
     end
 
-    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, damage) end)
-    Map.merge(context, %{mc: mc, clients: %{}, log: log})
+    # A start leaves a thread the search index is up to date with unread, so the change is
+    # read, and logged, when the thread is opened.
+    context = World.capture_log(context)
+    %{context | mc: Mc.restart(context.mc, damage), clients: %{}}
   end
 
   step "the thread opens without that message and search does not find it", context do
@@ -834,8 +838,10 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert {[_], context} = searched(context, "kept walrus")
     assert indexed(context, "walrus") == ["msg-kept"]
 
-    # The log names the change, once.
-    assert [_] = Regex.scan(~r/unreadable patch at seq #{context.lost.seq} /, context.log)
+    # The log names the change, once, however often it was read since the start.
+    assert [_] =
+             Regex.scan(~r/unreadable patch at seq #{context.lost.seq} /, World.logged(context))
+
     context
   end
 
