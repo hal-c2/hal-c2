@@ -1310,6 +1310,21 @@ Feature: Agent code review
       When the changes of the checkout of #12 are read
       Then that program does not run
 
+    # A client reads the skills of a thread's folder as the thread is opened, and OpenCode
+    # and Pi run what a folder's configuration names. test/hal_c2/opencode_workspace_test.exs
+    @mc @backlog-mc
+    Scenario Outline: Opening the thread of a sandboxed review starts no provider in its folder
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And the agent of #12 made the project configuration of <provider> name a program
+      When a client asks for the skills <provider> offers in the checkout of #12
+      Then <provider> is not started
+      And that program does not run
+
+      Examples:
+        | provider |
+        | OpenCode |
+        | Pi       |
+
     # Tried on a Mac, its Seatbelt profile does not hold an agent that works for whoever
     # wrote the pull request. test/hal_c2/review_sandbox_test.exs
     @mc @backlog-mc

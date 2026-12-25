@@ -175,6 +175,11 @@ defmodule HalC2.Environment do
       # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
         cond do
+          # A client asks for this by itself as the thread is opened, and Pi and OpenCode
+          # run what the folder's configuration names.
+          HalC2.Projects.sandboxed_review?(cwd) ->
+            :ok
+
           HalC2.Acp.driver(id) == "cursor" ->
             case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
               :ok ->
