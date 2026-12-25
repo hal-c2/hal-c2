@@ -1947,8 +1947,20 @@ Feature: Viewing and editing files
       And an older version saved the files of a turn in "shop"
       When the updated MC looks through old checkpoints
       Then git finds none of the MC's state files from the checkpoints of "shop"
-      And restoring the turn brings back the user's own files of the same names
-      And the thread says once that old checkpoints of "shop" held the access token, and how to replace it
+
+    @mc @priority-high
+    Scenario: A checkpoint that lost the MC's own state files still restores the user's
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then restoring the turn brings back the user's own files of the same names
+
+    @mc @priority-high
+    Scenario: The user is told once that old checkpoints held the access token
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then the thread says once that old checkpoints of "shop" held the access token, and how to replace it
 
     @mc
     Scenario: Checkpoints an older version made without the MC's state files stay as they are

@@ -239,49 +239,136 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
   end
 
   describe "a checkpoint git cannot write again" do
-    test "is deleted, and its thread says why", %{dir: dir, repo: repo} do
+    test "stays, holds up no other, and is counted to the user until a later start cleans it",
+         %{dir: dir, repo: repo} do
       thread("t1", repo)
       thread("fork", repo, %{"lineage" => lineage("t1", "fork")})
-      thread("child", repo, %{"lineage" => lineage("t1", "subagent")})
-      ref = by_hand(repo, "t1", 3)
-      record("t1", 3)
-      record("fork", "t1", 3)
-      git_command(dir, ~s(case "$*" in *mktree*\) echo "cannot make a tree" >&2; exit 128;; esac))
 
+      [first, second, third] =
+        refs =
+        for n <- 1..3 do
+          write!(repo, "a.txt", "turn #{n}\n")
+          by_hand(repo, "t1", n)
+        end
+
+      record("t1", 2)
+      record("fork", "t1", 2)
+      entities = [checkpoint("t1", 2), checkpoint("fork", "t1", 2)]
+      before = sha(repo, second)
+      tried = Path.join(dir, "tried")
+
+      git_command(dir, """
+      case "$*" in *"ls-tree -z --full-tree #{sha(repo, second <> "^{tree}")}"*)
+        echo x >> #{sh(tried)}; echo "cannot read the tree" >&2; exit 128;;
+      esac
+      """)
+
+      log = capture_log(fn -> :ok = OldSecrets.run() end)
+      assert log =~ "1 not cleaned: cannot read the tree"
+
+      assert refs(repo) == refs
+      assert sha(repo, second) == before
+      assert [checkpoint("t1", 2), checkpoint("fork", "t1", 2)] == entities
+      for ref <- [first, third], do: refute("mc-home/access-token" in files(repo, ref))
+      # Once with the others, and once more as those were read again.
+      assert File.read!(tried) == "x\nx\n"
+
+      # The next start changes nothing while it still cannot.
+      capture_log(fn -> :ok = OldSecrets.run() end)
+      assert File.read!(tried) == "x\nx\nx\n"
+      assert [%{"id" => id, "message" => message}] = notices("t1") ++ notices("fork")
+      assert message =~ "could not clean 1 checkpoint, which still holds them"
+      assert message =~ "replace the token"
+
+      Application.delete_env(:hal_c2, :git_command)
       :ok = OldSecrets.run()
-
-      assert {_, 1} = git(repo, ["show-ref", "--verify", "--quiet", ref])
-
-      for id <- ["t1", "fork"] do
-        assert %{"status" => "missing", "files" => []} = checkpoint(id, "t1", 3)
-
-        assert %{"message" => message} =
-                 Enum.find(notices(id), &(&1["title"] == "Checkpoint deleted"))
-
-        assert message =~ "after turn 3"
-        assert message =~ "cannot make a tree"
-      end
-
-      told = notices("t1") ++ notices("fork")
-      assert [_] = Enum.filter(told, &(&1["title"] =~ "Access token"))
-      refute Enum.any?(notices("child"), &(&1["title"] == "Checkpoint deleted"))
+      refute reachable(repo) =~ @secret
+      assert refs(repo) == refs
+      assert [%{"id" => ^id, "message" => message}] = notices("t1") ++ notices("fork")
+      assert message =~ "removed those files from the checkpoints"
+      refute message =~ "could not clean"
     end
 
-    test "stays for the next start while nothing can be written", %{dir: dir, repo: repo} do
+    test "stays when nothing can be written at all", %{dir: dir, repo: repo} do
       thread("t1", repo)
-      ref = by_hand(repo, "t1", 0)
+      refs = for n <- 0..1, do: by_hand(repo, "t1", n)
       record("t1", 0)
-      before = sha(repo, ref)
+      before = for ref <- refs, do: sha(repo, ref)
 
       git_command(dir, """
       case "$*" in *mktree*|*hash-object*|*update-ref*) echo "No space left" >&2; exit 128;; esac
       """)
 
-      log = capture_log(fn -> :ok = OldSecrets.run() end)
-
-      assert log =~ "No space left"
-      assert sha(repo, ref) == before
+      assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "2 not cleaned: No space left"
+      assert for(ref <- refs, do: sha(repo, ref)) == before
       assert %{"status" => "ready"} = checkpoint("t1", 0)
+      assert [%{"message" => message}] = notices("t1")
+      assert message =~ "could not clean 2 checkpoints, which still hold them"
+    end
+
+    # As in a partial clone, or a repository that is damaged.
+    for object <- ~w(commit tree) do
+      test "stays when its #{object} is not there, and holds up no other", %{repo: repo} do
+        thread("t1", repo)
+
+        [first, second, third] =
+          for n <- 1..3 do
+            write!(repo, "a.txt", "turn #{n}\n")
+            by_hand(repo, "t1", n)
+          end
+
+        before = sha(repo, second)
+        <<folder::binary-size(2), name::binary>> = sha(repo, "#{second}^{#{unquote(object)}}")
+        File.rm!(Path.join([repo, ".git/objects", folder, name]))
+
+        assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "1 not cleaned"
+
+        assert git!(repo, ~w(for-each-ref --format=%\(objectname\)) ++ [second]) == before <> "\n"
+        for ref <- [first, third], do: refute("mc-home/access-token" in files(repo, ref))
+        assert [_] = notices("t1")
+      end
+    end
+
+    # The one around it names the submodule's commit, which only the ref there keeps.
+    for {where, bad} <- [{"in a submodule", 1}, {"around a submodule's", 0}] do
+      test "#{where} stays together with the other of the two", %{dir: dir} do
+        {outer, lib} = submodule(dir)
+
+        [first, second, third] =
+          refs =
+          for n <- 1..3 do
+            write!(outer, "a.txt", "turn #{n}\n")
+            write!(lib, "a.txt", "turn #{n}\n")
+            old_capture(outer, "t1", n)
+          end
+
+        before = for repo <- [outer, lib], do: sha(repo, second)
+        bad = sha(Enum.at([outer, lib], unquote(bad)), "#{second}^{tree}")
+
+        # For a moment: the other is written later.
+        failed = sh(Path.join(dir, "failed"))
+
+        git_command(dir, """
+        case "$*" in *"ls-tree -z --full-tree #{bad}"*)
+          [ "$(wc -l < #{failed} 2>/dev/null || echo 0)" -lt 2 ] &&
+            { echo x >> #{failed}; echo "cannot read the tree" >&2; exit 128; };;
+        esac
+        """)
+
+        assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "cannot read the tree"
+
+        for repo <- [outer, lib], do: assert(refs(repo) == refs)
+        assert for(repo <- [outer, lib], do: sha(repo, second)) == before
+        for ref <- [first, third], do: refute("mc-home/access-token" in files(lib, ref))
+        for ref <- refs, do: assert(sha(outer, "#{ref}:lib") == sha(lib, ref))
+        for n <- 1..3, do: assert(%{"status" => "ready"} = checkpoint("t1", n))
+        assert [%{"message" => message}] = notices("t1")
+        assert message =~ "could not clean 1 checkpoint,"
+
+        :ok = OldSecrets.run()
+        refute reachable(lib) =~ @secret
+        for ref <- refs, do: assert(sha(outer, "#{ref}:lib") == sha(lib, ref))
+      end
     end
   end
 
@@ -292,14 +379,7 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
       put_env(:worktree_timeout, 2_000)
 
       # Only the notice asks what HEAD holds.
-      git_command(dir, """
-      case "$*" in *--batch-check*)
-        names=$(cat)
-        case "$names" in HEAD:*) exec sleep 60;; esac
-        printf '%s\\n' "$names" | $REAL "$@"
-        exit;;
-      esac
-      """)
+      git_command(dir, ~s(case "$*" in *"--full-tree HEAD "*\) exec sleep 60;; esac))
 
       told_at_the_next_start(repo)
     end
@@ -371,54 +451,81 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     end
   end
 
-  # The checkpoint around it would name a commit no ref keeps. Git may fail for the
-  # submodule's own alone, or again when the one around it is read.
-  for {how, times} <- [{"for a moment", 2}, {"at all", 99}] do
-    test "a submodule's checkpoint git cannot write #{how} takes the one around it along", %{
-      dir: dir
-    } do
-      {outer, lib} = submodule(dir)
+  test "a notice there is no turn to show with any more is left to the next start", context do
+    %{dir: dir, repo: repo} = context
+    thread("t1", repo)
+    by_hand(repo, "t1", 0)
+    [asked, answer] = for name <- ~w(asked answer), do: Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [asked, answer])
 
-      [first, second, third] =
-        for n <- 1..3 do
-          write!(lib, "a.txt", "turn #{n}\n")
-          old_capture(outer, "t1", n)
-        end
+    # The turn is rewound once its thread is chosen, as the notice is worded.
+    git_command(dir, """
+    case "$*" in *"--full-tree HEAD "*) echo > #{sh(asked)}; cat #{sh(answer)} >&2;; esac
+    """)
 
-      # Commits and branches of the user's own beside them.
-      for repo <- [outer, lib] do
-        git!(repo, ~w(checkout -q -b topic))
-        write!(repo, "b.txt", "theirs\n")
-        git!(repo, ~w(add b.txt))
-        git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m theirs))
-      end
+    cleaning = Task.async(fn -> capture_log(fn -> :ok = OldSecrets.run() end) end)
+    {_, 0} = System.cmd("cat", [asked])
+    run = StreamState.fetch(Streams.state("t1"), "run", "run-t1")
+    commit("t1", "run", "run-t1", %{run | "status" => "rolled_back"})
+    {_, 0} = System.cmd("sh", ["-c", "echo > #{sh(answer)}"])
 
-      before = for repo <- [outer, lib], do: users(repo)
-      failed = sh(Path.join(dir, "failed"))
-      bad = sha(lib, "#{second}^{tree}")
+    assert Task.await(cleaning, 30_000) =~ "was rolled back"
+    refute reachable(repo) =~ @secret
+    assert notices("t1") == []
 
-      git_command(dir, """
-      case "$*" in *ls-tree*#{bad}*)
-        [ "$(wc -l < #{failed} 2>/dev/null || echo 0)" -lt #{unquote(times)} ] &&
-          { echo x >> #{failed}; echo "cannot read the tree" >&2; exit 128; };;
-      esac
-      """)
+    Application.delete_env(:hal_c2, :git_command)
+    commit("t1", "run", "run-2", %{run | "id" => "run-2", "ordinal" => 2})
+    :ok = OldSecrets.run()
+    assert [%{"runId" => "run-2"}] = notices("t1")
+  end
+
+  test "a line break in a folder's name breaks neither the cleaning nor the notice", context do
+    repo = repo!(Path.join(context.dir, "re\npo"))
+    home = Path.join(repo, "mc\nhome")
+    put_env(:home, home)
+    write!(home, "access-token", @secret <> "\n")
+    project("p1", "The app", repo)
+    git!(repo, ~w(add -A))
+    git!(repo, ~w(commit -q -m all))
+    thread("t1", repo)
+    ref = by_hand(repo, "t1", 0)
+
+    :ok = OldSecrets.run()
+
+    assert files(repo, ref) == ["a.txt"]
+    assert [%{"message" => message}] = notices("t1")
+    assert message =~ "own commits hold some of these files too"
+    # The command is one line that names the folder.
+    assert [command] = for("    git -C " <> _ = line <- String.split(message, "\n"), do: line)
+    command = String.replace(command, "gc --prune=now", "rev-parse --show-toplevel")
+    assert {top, 0} = System.cmd("bash", ["-c", command])
+    assert top == repo <> "\n"
+  end
+
+  describe "a checkpoint ref that is a branch's by another name" do
+    setup %{repo: repo} do
+      thread("t1", repo)
+      git!(repo, ["branch", "topic", sha(repo, by_hand(repo, "t1", 0))])
+      %{topic: sha(repo, "topic")}
+    end
+
+    test "is left alone, and the branch with it", %{repo: repo, topic: topic} do
+      git!(repo, ["symbolic-ref", ref("t1", 0), "refs/heads/topic"])
 
       :ok = OldSecrets.run()
 
-      for repo <- [outer, lib], do: assert(refs(repo) == [first, third])
-      refute reachable(lib) =~ @secret
-      for ref <- [first, third], do: assert(sha(outer, "#{ref}:lib") == sha(lib, ref))
-      assert %{"status" => "missing", "files" => []} = checkpoint("t1", 2)
-      for n <- [1, 3], do: assert(%{"status" => "ready"} = checkpoint("t1", n))
+      assert git!(repo, ["symbolic-ref", ref("t1", 0)]) == "refs/heads/topic\n"
+      assert sha(repo, "topic") == topic
+      assert notices("t1") == []
+    end
 
-      # Said once that it is gone, beside the notice of what was found.
-      assert [found, deleted] = Enum.sort_by(notices("t1"), & &1["title"])
-      assert found["title"] == "Access token found in old checkpoints"
-      assert deleted["title"] == "Checkpoint deleted"
-      assert deleted["message"] =~ "after turn 2"
-      assert deleted["message"] =~ "cannot read the tree"
-      assert for(repo <- [outer, lib], do: users(repo)) == before
+    test "only as it is moved leaves the branch where it is", context do
+      %{dir: dir, repo: repo, topic: topic} = context
+      race(dir, "$REAL symbolic-ref #{ref("t1", 0)} refs/heads/topic")
+
+      :ok = OldSecrets.run()
+
+      assert sha(repo, "topic") == topic
     end
   end
 
@@ -504,16 +611,99 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     assert sha(repo, "leak") == leak
   end
 
-  test "a log git kept of a checkpoint's ref no longer names the old one", %{repo: repo} do
+  # Its checkpoints have the user's commit for a parent.
+  describe "an import" do
+    setup %{repo: repo} do
+      thread("t1", repo)
+
+      %{
+        import: fn parent ->
+          clean = sha(repo, "main^{tree}")
+          commit = put(repo, ["commit-tree", clean, "-p", parent, "-m", "t3 checkpoint"], "")
+          git!(repo, ["update-ref", ref("t1", 0), commit])
+          commit
+        end
+      }
+    end
+
+    test "that led to the files only through that commit's history is told", context do
+      %{repo: repo, import: import} = context
+      git!(repo, ~w(checkout -q -b leak))
+      git!(repo, ~w(add -A))
+      git!(repo, ~w(commit -q -m leak))
+      git!(repo, ~w(rm -q -r --cached mc-home))
+      git!(repo, ~w(commit -q -m out))
+      import.(sha(repo, "leak"))
+      git!(repo, ~w(checkout -q main))
+      assert reachable(repo) =~ @secret
+
+      :ok = OldSecrets.run()
+
+      refute reachable(repo) =~ @secret
+      assert [_] = notices("t1")
+    end
+
+    test "that never led to them stays as it is, unsaid", %{repo: repo, import: import} do
+      commit = import.(sha(repo, "main"))
+
+      :ok = OldSecrets.run()
+
+      assert sha(repo, ref("t1", 0)) == commit
+      assert notices("t1") == []
+    end
+
+    test "that comes later is looked at by the next start", %{repo: repo} do
+      by_hand(repo, "t1", 0)
+      :ok = OldSecrets.run()
+      by_hand(repo, "t1", 1)
+      :ok = OldSecrets.look_again()
+
+      :ok = OldSecrets.run()
+
+      refute reachable(repo) =~ @secret
+      assert [_] = notices("t1")
+    end
+  end
+
+  {init, _} = System.cmd("git", ~w(init -h), stderr_to_stdout: true)
+
+  for {how, format, script} <- [
+        {"", "files", ""},
+        {", in a reftable repository", "reftable", ""},
+        {", with a git that cannot list the logs", "files",
+         ~s(case "$*" in *"reflog list"*\) echo usage >&2; exit 129;; esac)}
+      ] do
+    @tag skip: format != "files" and not (init =~ "--ref-format")
+    test "a log git kept of a checkpoint's ref no longer names the old one#{how}", context do
+      %{dir: dir} = context
+      init = if unquote(format) == "files", do: [], else: ["--ref-format=#{unquote(format)}"]
+      repo = repo!(Path.join(dir, "logged"), init)
+      home = Path.join(repo, "mc-home")
+      write!(home, "access-token", @secret <> "\n")
+      put_env(:home, home)
+      project("p1", "The app", repo)
+      thread("t1", repo)
+      git!(repo, ~w(config core.logAllRefUpdates always))
+      ref = by_hand(repo, "t1", 0)
+      assert git!(repo, ["reflog", "show", ref]) != ""
+      git_command(dir, unquote(script))
+
+      :ok = OldSecrets.run()
+
+      assert git!(repo, ["reflog", "show", ref]) == ""
+      refute reachable(repo) =~ @secret
+    end
+  end
+
+  test "git is asked for the logs of all checkpoints at once", %{dir: dir, repo: repo} do
     thread("t1", repo)
-    ref = ref("t1", 0)
-    git!(repo, ~w(config core.logAllRefUpdates always))
-    by_hand(repo, "t1", 0)
-    assert git!(repo, ["reflog", "show", ref]) != ""
+    for n <- 0..4, do: by_hand(repo, "t1", n)
+    ran = Path.join(dir, "ran")
+    git_command(dir, "echo \"$@\" >> #{sh(ran)}")
 
     :ok = OldSecrets.run()
 
-    assert git!(repo, ["reflog", "show", ref]) == ""
+    assert [_] = for(line <- String.split(File.read!(ran), "\n"), line =~ "reflog", do: line)
   end
 
   # The thread `t1` in a repository whose submodule `lib` the MC's directory is in.
@@ -697,9 +887,9 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     if hd(args) == "cat-file", do: out, else: String.trim(out)
   end
 
-  defp repo!(path) do
+  defp repo!(path, init \\ []) do
     File.mkdir_p!(path)
-    git!(path, ~w(init -q -b main))
+    git!(path, ~w(init -q -b main) ++ init)
     git!(path, ~w(config user.name t))
     git!(path, ~w(config user.email t@t))
     # Where the MC marks each git it runs.

@@ -7,10 +7,10 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
   the new trees of.
 
   Whatever came before, one more cleaning leaves every checkpoint with the user's files as
-  they were captured and nothing that leads to the MC's, or, once git refused, without its
-  ref and marked missing. A deleted one stays gone, one with nothing to remove keeps its
-  commit, nothing of the user's moves, and the user is told once if there was something to
-  tell, and only then.
+  they were captured and nothing that leads to the MC's. No cleaning loses one: a
+  checkpoint git refused keeps its commit, and the user is told how many those are. A
+  deleted one stays gone, one with nothing to remove keeps its commit, nothing of the
+  user's moves, and the user is told once if there was something to tell, and only then.
 
   Each command is a few git processes, so the cases stay few.
   """
@@ -54,9 +54,10 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
 
   ## The model: the checkpoints by their number, with the user's files each was captured
   ## with and, for one nothing is to be taken out of, its commit; which of them may still
-  ## hold the MC's files; which git may have refused; and whether the user was told.
+  ## hold the MC's files; whether the user was told; and how many the notice says are left,
+  ## nil when a cleaning that did not come to its end may have said it or not.
 
-  def initial_state, do: %{refs: %{}, old: [], refused: [], told: :no}
+  def initial_state, do: %{refs: %{}, old: [], told: :no, left: 0}
 
   def command(_state) do
     frequency([
@@ -95,30 +96,29 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     if how == :old, do: %{state | old: [n | state.old]}, else: state
   end
 
-  defp pruned(state, n) do
-    %{
-      state
-      | refs: Map.delete(state.refs, n),
-        old: List.delete(state.old, n),
-        refused: List.delete(state.refused, n)
-    }
-  end
+  defp pruned(state, n),
+    do: %{state | refs: Map.delete(state.refs, n), old: List.delete(state.old, n)}
 
   # A stopped one may have told of what it found or not yet; the next one does.
   defp settled(state, {:stopped, _step}) do
     told = if state.old != [] and state.told == :no, do: :maybe, else: state.told
-    %{state | told: told}
+    %{state | told: told, left: nil}
+  end
+
+  defp settled(state, :refused) do
+    if state.old == [],
+      do: settled(state, :none),
+      else: %{state | told: :yes, left: length(state.old)}
   end
 
   defp settled(state, meanwhile) do
     told = if state.old != [], do: :yes, else: state.told
-    refused = if meanwhile == :refused, do: state.old ++ state.refused, else: state.refused
-    state = %{state | told: told, old: [], refused: refused}
+    state = %{state | told: told, old: [], left: 0}
 
     case meanwhile do
       {:captured, n, how, files} -> captured(state, n, how, files, nil)
       {:pruned, n} -> pruned(state, n)
-      _ -> state
+      :none -> state
     end
   end
 
@@ -142,6 +142,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     List.flatten([
       if(result.users_kept, do: [], else: :users_moved),
       if(result.told in told, do: [], else: {:told, result.told, state.told}),
+      if(result.left in [nil, state.left], do: [], else: {:left, result.left, state.left}),
       if(state.old == [] and result.leaks, do: :leaks, else: []),
       for(n <- 0..2, wrong = wrong(state, n, result.refs[n]), do: {n, wrong, result.refs[n]})
     ])
@@ -155,15 +156,13 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
       {nil, _} ->
         :came_back
 
-      {_, %{commit: nil, status: "missing"}} ->
-        if n not in state.refused, do: :refused
-
       {_, %{commit: nil}} ->
         :lost
 
       {{files, commit}, got} ->
         cond do
           got.status != "ready" -> :marked_missing
+          n in state.old and not Map.has_key?(got.files, "mc-home/access-token") -> :half_done
           n in state.old -> nil
           got.files != Map.new(Enum.zip(["a.txt", "docs/access-token"], files)) -> :other_files
           commit != nil and got.commit != commit -> :rewritten
@@ -184,7 +183,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     if how == :old, do: Application.put_env(:hal_c2, :home, Process.get(:elsewhere))
     :ok = Checkpoint.capture(repo, ref)
     Application.put_env(:hal_c2, :home, home)
-    if how == :old, do: look_again()
+    if how == :old, do: OldSecrets.look_again()
     record(n)
     %{commit: commit(ref)}
   end
@@ -230,7 +229,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     commit = by_hand(ref(n), how, files)
 
     race(n, "update-ref #{ref(n)} #{commit}", fn ->
-      if how == :old, do: look_again()
+      if how == :old, do: OldSecrets.look_again()
       record(n)
     end)
   end
@@ -278,14 +277,6 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     String.trim(git!(["commit-tree", tree, "-m", "hal-c2 checkpoint ref=#{ref}"]))
   end
 
-  # An MC from before the update ran once more: the next start looks again.
-  defp look_again do
-    key = "checkpoint-secrets:" <> repo()
-
-    with json when is_binary(json) <- Store.meta(Store.path(), key),
-         do: :ok = Store.put_meta(key, JSON.encode!(%{JSON.decode!(json) | "done" => false}))
-  end
-
   ## What is there
 
   defp observe(users_kept) do
@@ -299,8 +290,18 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
         {n, %{commit: commit, status: status, files: commit && files(commit)}}
       end
 
-    told = Enum.count(StreamState.list(state, "turn-item"), &(&1["title"] == @title))
-    %{refs: refs, leaks: leaks?(), users_kept: users_kept, told: told}
+    told = Enum.filter(StreamState.list(state, "turn-item"), &(&1["title"] == @title))
+
+    left =
+      for %{"message" => message} <- told do
+        case Regex.run(~r/could not clean (\d+)/, message) do
+          [_, left] -> String.to_integer(left)
+          nil -> 0
+        end
+      end
+
+    told = %{told: length(told), left: List.first(left)}
+    Map.merge(%{refs: refs, leaks: leaks?(), users_kept: users_kept}, told)
   end
 
   defp files(commit) do

@@ -16,13 +16,16 @@ defmodule HalC2.Checkpoint.OldSecrets do
   so an MC stopped half way, or two at once, end up at the same refs. Nothing but
   checkpoint refs moves, and what git keeps of the old ones is the user's to clear.
 
+  No checkpoint is deleted. One git cannot write again stays as it is, the others are
+  cleaned all the same, and the next start tries it again.
+
   A ref is left alone when its thread only ever worked in another checkout, a linked
   worktree say: what lies at that path there is the user's.
 
-  The user is told once, on the thread of the project used last. What was done is in the
-  store's meta under the checkout's path: a checkout is `"done"` for the directories it
-  `"held"`; until then the next start goes on from there, with the folders files were
-  `"found"` in and the `"thread"` being told.
+  The user is told once, on the thread of the project used last, and how many still hold
+  the files; the notice is brought up to date when a later start cleans those. What was
+  done is in the store's meta under the checkout's path: what a checkout was `"done"` for,
+  the folders files were `"found"` in, the `"thread"` being told and the number `"told"`.
   """
 
   alias HalC2.{Checkpoint, Git, Orchestration, Projects, Store, StreamState, Streams, Workspace}
@@ -40,10 +43,18 @@ defmodule HalC2.Checkpoint.OldSecrets do
   @listing_max_bytes 256 * 1024 * 1024
   # How often the refs are read again after some moved, before the next start goes on.
   @passes 5
+  @arrived "checkpoint-refs-arrived"
 
   @doc "Cleans the checkpoints of every checkout that needs it and is not done yet."
   @spec run() :: :ok
   def run, do: HalC2.CommandTurns.background(fn -> Enum.each(checkouts(), &checkout/1) end)
+
+  @doc """
+  For what brings checkpoint refs in from elsewhere, once they are there: they may be from
+  before, so the next start looks at the checkouts again.
+  """
+  @spec look_again() :: :ok
+  def look_again, do: Store.put_meta(@arrived, HalC2.Environment.uuid4())
 
   defp checkouts do
     for dir <- Enum.uniq(Projects.roots()),
@@ -65,14 +76,18 @@ defmodule HalC2.Checkpoint.OldSecrets do
   # One that fails is left for the next start, and holds up no other.
   defp checkout(top) do
     held = held(top)
-    mark = mark(top)
+    # Read before the refs are: what arrives from here on is for the next start.
+    looked_at = [held, Store.meta(Store.path(), @arrived)]
 
-    if held != [] and not (mark["done"] == true and mark["held"] == held) do
-      put_mark(top, %{"held" => held, "done" => false})
-      ctx = context(top, held, nil)
-      bounded(fn -> clean(ctx) end)
-      tell(ctx)
-      put_mark(top, %{"done" => true})
+    if held != [] and mark(top)["done"] != looked_at do
+      ctx = context([top], held, owners())
+      left = bounded(fn -> clean(ctx, %{}) ++ empty_logs(ctx) end)
+      tell(ctx, length(for {ref, true, _reason} <- left, uniq: true, do: ref))
+
+      case left do
+        [] -> put_mark(top, %{"done" => looked_at})
+        [{_, _, reason} | _] -> later(top, "#{length(left)} not cleaned: #{reason_text(reason)}")
+      end
     end
 
     :ok
@@ -122,10 +137,11 @@ defmodule HalC2.Checkpoint.OldSecrets do
   ## A checkout
 
   # `held` are the MC's directories in the repository and `kept` the projects registered
-  # inside those, both from its top; `outer` is the context of the repository it is a
-  # submodule of, and `subs` are those of its own submodules with such a directory, by
-  # their folder. `owners` are this MC's threads by the folder of their refs.
-  defp context(top, held, outer) do
+  # inside those, both from its top; `tops` are its own and those of the repositories it is
+  # a submodule of, up to `root`; and `subs` are the contexts of its own submodules with
+  # such a directory, by their folder. `owners` are this MC's threads by the folder of
+  # their refs.
+  defp context([top | _] = tops, held, owners) do
     kept =
       for dir <- Projects.roots(),
           path = below(top, real(dir)),
@@ -135,11 +151,11 @@ defmodule HalC2.Checkpoint.OldSecrets do
 
     ctx = %{
       top: top,
-      root: if(outer, do: outer.root, else: top),
+      tops: tops,
+      root: List.last(tops),
       held: held,
       kept: kept,
-      outer: outer,
-      owners: if(outer, do: outer.owners, else: owners())
+      owners: owners
     }
 
     Map.put(ctx, :subs, subs(ctx))
@@ -157,7 +173,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
         held = held(sub),
         held != [],
         into: %{},
-        do: {name, context(sub, held, ctx)}
+        do: {name, context([sub | ctx.tops], held, ctx.owners)}
   end
 
   defp held(top), do: for(":(top,literal)" <> path <- Workspace.git_scope(top).held, do: path)
@@ -179,78 +195,81 @@ defmodule HalC2.Checkpoint.OldSecrets do
 
   ## The refs of a repository
 
-  # A submodule's first: the checkpoints around it name its commits.
-  defp clean(ctx) do
-    for {_name, sub} <- ctx.subs, do: clean(sub)
-    clean(ctx, @passes)
-    empty_logs(ctx)
+  # The checkpoints left as they were, as `{ref, holds?, reason}`: whether it is known to
+  # hold the MC's files, and why it was not cleaned. `kept` are the reasons of those around
+  # it, by ref: one of a submodule stays while the one that names its commit does.
+  defp clean(ctx, kept) do
+    left = clean(ctx, kept, @passes)
+    kept = for {ref, _holds?, reason} <- left, into: kept, do: {ref, reason}
+    left ++ Enum.flat_map(ctx.subs, fn {_name, sub} -> clean(sub, kept) end)
   end
 
-  defp clean(ctx, passes) do
-    again =
-      for {ref, commit} <- suspects(ctx),
-          {:again, reason} <- [clean_ref(ctx, ref, commit)],
-          do: reason
+  defp clean(ctx, kept, passes) do
+    results = for {ref, commit} <- suspects(ctx), do: clean_ref(ctx, ref, commit, kept[ref])
 
-    cond do
-      again == [] -> :ok
-      passes == 1 -> throw({:git, List.last(again) || "they kept changing meanwhile"})
-      true -> clean(ctx, passes - 1)
-    end
+    if passes > 1 and List.keymember?(results, :again, 0),
+      do: clean(ctx, kept, passes - 1),
+      else: for({_, left} <- results, do: left)
   end
 
   # The checkpoint refs that may need a new commit, as `{ref, commit}`. One git tells,
-  # however many refs there are, unless a path is one it cannot be asked for that way: in
-  # a submodule, or with a newline in it. Then all of them may.
+  # however many refs there are, unless a path is one it cannot be asked for that way (in
+  # a submodule, or with a newline in it) or it stops at a broken one. Then all of them may.
   defp suspects(ctx) do
     refs = refs(ctx)
+    ask? = ctx.subs == %{} and not Enum.any?(ctx.held, &String.contains?(&1, "\n"))
+    there = if ask?, do: there(ctx, for({_ref, commit} <- refs, do: commit))
+    refs = if there, do: Enum.filter(refs, &suspect?(ctx, there, elem(&1, 1))), else: refs
 
-    refs =
-      if ctx.subs == %{} and not Enum.any?(ctx.held, &String.contains?(&1, "\n")) do
-        there = there(ctx, Enum.flat_map(refs, &(held_names(ctx, &1) ++ state_names(&1))))
-
-        Enum.filter(refs, fn ref ->
-          Enum.any?(held_names(ctx, ref), &(&1 in there)) or
-            not Enum.all?(state_names(ref), &(&1 in there))
-        end)
-      else
-        refs
-      end
-
-    for {owner, refs} <- Enum.group_by(refs, fn {ref, _, _} -> ctx.owners[scope(ref)] end),
+    for {owner, refs} <- Enum.group_by(refs, fn {ref, _} -> ctx.owners[scope(ref)] end),
         owner == nil or not elsewhere?(ctx, owner),
-        {ref, commit, _parents} <- refs,
-        do: {ref, commit}
+        ref <- refs,
+        do: ref
   end
 
+  # A symbolic one is another ref's, a branch's maybe. No object is read here: git gives
+  # up on all refs at the first whose commit is gone.
   defp refs(ctx) do
-    format = "--format=%(objectname) %(objecttype) %(refname) %(parent)"
+    format = "--format=%(if)%(symref)%(then)%(else)%(objectname) %(refname)%(end)"
 
-    for line <- lines(git!(ctx, ["for-each-ref", format | @refs])),
-        [commit, "commit", ref | parents] <- [String.split(line, " ", trim: true)],
-        do: {ref, commit, parents}
+    for line <- lines(git!(ctx, ["for-each-ref", format | @refs])) do
+      [commit, ref] = String.split(line, " ")
+      {ref, commit}
+    end
   end
 
-  defp held_names(ctx, {_ref, commit, parents}) do
-    for path <- ctx.held,
-        name <- ["#{commit}:#{path}" | Enum.map(parents, &"#{&1}:#{@turn_start}/#{path}")],
-        do: name
+  # Whether it holds a directory of the MC's, or has a parent `HalC2.Checkpoint` made not,
+  # or cannot be read, which looks the same as holding none.
+  defp suspect?(ctx, there, commit) do
+    [tree, parent, state, second | held] = names(ctx, commit)
+
+    tree not in there or Enum.any?([second | held], &(&1 in there)) or
+      (parent in there and state not in there)
   end
 
-  defp state_names({_ref, _commit, parents}), do: for(p <- parents, do: "#{p}:#{@state}")
+  defp names(ctx, commit) do
+    held = for dir <- [":", "^1:#{@turn_start}/"], path <- ctx.held, do: commit <> dir <> path
+    ["#{commit}^{tree}", commit <> "^1", "#{commit}^1:#{@state}", commit <> "^2" | held]
+  end
 
-  # Those of `names` that git finds an object at.
-  defp there(_ctx, []), do: MapSet.new()
-
-  defp there(ctx, names) do
+  # Those of the commits' `names/2` that git finds an object at.
+  defp there(ctx, commits) do
+    names = Enum.flat_map(commits, &names(ctx, &1))
     input = Enum.map_join(names, &(&1 <> "\n"))
-    found = lines(git!(ctx, ["cat-file", "--batch-check=%(objecttype)"], input: input))
-    if length(found) != length(names), do: throw({:git, "git did not answer for every one"})
 
-    for {name, type} <- Enum.zip(names, found),
-        type in ~w(blob tree),
-        into: MapSet.new(),
-        do: name
+    case ok(ctx, ["cat-file", "--batch-check=%(objecttype)"], input: input) do
+      {:ok, out} ->
+        for {name, type} <- Enum.zip(names, lines(out)),
+            type in ~w(blob tree commit),
+            into: MapSet.new(),
+            do: name
+
+      {:error, {_status, _err}} ->
+        nil
+
+      {:error, reason} ->
+        throw({:git, reason})
+    end
   end
 
   ## Whose refs they are
@@ -275,13 +294,12 @@ defmodule HalC2.Checkpoint.OldSecrets do
   # that is gone counts as one only when it was a worktree: a project's may have moved.
   defp elsewhere?(ctx, thread) do
     cwds = cwds(thread["id"])
-    tops = ctx |> Stream.iterate(& &1.outer) |> Enum.take_while(& &1) |> Enum.map(& &1.top)
     worktrees = [thread["worktreePath"] | HalC2.WorktreeLocation.roots()]
 
     cwds != [] and
       Enum.all?(cwds, fn cwd ->
         if File.dir?(cwd),
-          do: top(cwd) not in [nil | tops],
+          do: top(cwd) not in [nil | ctx.tops],
           else: Enum.any?(worktrees, &(is_binary(&1) and within?(real(&1), real(cwd))))
       end)
   end
@@ -309,60 +327,52 @@ defmodule HalC2.Checkpoint.OldSecrets do
 
   ## One checkpoint
 
-  # `:clean` when it needs nothing, else `{:again, reason}`: it is read once more.
-  defp clean_ref(ctx, ref, commit) do
-    case rewritten(ctx, commit) do
-      {:ok, {^commit, _}} ->
+  # `:clean` when it needs nothing, else what is left of it (`clean/1`) if this was the
+  # last time: `:again` for one to read once more, `:left` for one git can do nothing with.
+  defp clean_ref(ctx, ref, commit, kept) do
+    if kept, do: throw({:git, kept})
+
+    case without(ctx, commit) do
+      ^commit ->
         :clean
 
-      {:ok, {new, held?}} ->
-        if held?, do: found(ctx)
-        move(ctx, [ref, new, commit])
-
-      {:error, reason} ->
+      new ->
         found(ctx)
-        give_up(ctx, ref, commit, reason)
+        {:again, {ref, true, move(ctx, ref, new, commit)}}
     end
+  catch
+    {:git, {_status, _err} = reason} ->
+      holds? = holds?(ctx, commit) or holds?(ctx, "#{commit}^1:#{@turn_start}")
+      if holds?, do: found(ctx)
+      {:left, {ref, holds?, reason}}
   end
 
-  defp move(ctx, args) do
-    write!(ctx, ~w(-c core.logAllRefUpdates=true update-ref) ++ args)
-    {:again, nil}
+  # Why it may not be there yet. A ref that turned symbolic meanwhile is itself replaced,
+  # and not the branch it names.
+  defp move(ctx, ref, new, commit) do
+    write!(ctx, ~w(-c core.logAllRefUpdates=true update-ref --no-deref) ++ [ref, new, commit])
+    {0, "it kept changing"}
   catch
     {:git, {_status, err} = reason} ->
       if Checkpoint.transient?(err),
         do: Process.sleep(Application.get_env(:hal_c2, :checkpoint_retry_ms, 100))
 
-      {:again, reason}
+      reason
   end
 
-  # The error is for a commit git can do nothing with. One that fails while nothing can
-  # be written (a full disk) is no fault of the commit's.
-  defp rewritten(ctx, commit, tries \\ 2) do
-    {:ok, without(ctx, commit)}
-  catch
-    {:git, {status, _err} = reason} when status in 1..128 ->
-      if tries > 1 do
-        rewritten(ctx, commit, tries - 1)
-      else
-        write!(ctx, ~w(hash-object -w --stdin), input: "hal-c2 #{HalC2.Environment.uuid4()}\n")
-        {:error, reason}
-      end
+  # Whether a directory of the MC's is in `tree`.
+  defp holds?(ctx, tree) do
+    listed = ok(ctx, ["ls-tree", "--full-tree", tree, "--" | ctx.held])
+    match?({:ok, out} when out != "", listed)
   end
 
-  # The commit to have in the place of `commit`, itself when it needs none, and whether
-  # files were taken out for it. A parent that is the user's, which an imported checkpoint
-  # may have, is left out: nothing reads it, and all of its history hangs on it.
+  # The commit to have in the place of `commit`, itself when it holds none of the files.
   defp without(ctx, commit), do: without(ctx, commit, git!(ctx, ["cat-file", "commit", commit]))
 
   defp without(ctx, commit, raw) do
     {[tree], parents, _rest} = headers(raw)
-    new = tree(ctx, tree, "")
-    kept = for parent <- parents, state = state(ctx, parent), do: {parent, state}
-    now = Enum.map(kept, &elem(&1, 1))
-
-    {if({new, now} == {tree, parents}, do: commit, else: commit(ctx, raw, new, now)),
-     new != tree or Enum.any?(kept, fn {before, now} -> before != now end)}
+    new = {tree(ctx, tree, ""), Enum.flat_map(parents, &parent(ctx, &1))}
+    if new == {tree, parents}, do: commit, else: commit(ctx, raw, new)
   end
 
   defp headers(raw) do
@@ -374,36 +384,42 @@ defmodule HalC2.Checkpoint.OldSecrets do
     {named.("tree"), named.("parent"), {rest, message}}
   end
 
-  defp commit(ctx, raw, tree, parents) do
+  defp commit(ctx, raw, {tree, parents}) do
     {_tree, _parents, {rest, message}} = headers(raw)
     lines = ["tree #{tree}"] ++ Enum.map(parents, &"parent #{&1}") ++ rest
     input = Enum.join(lines, "\n") <> "\n\n" <> message
     String.trim(write!(ctx, ~w(hash-object -t commit -w --stdin), input: input))
   end
 
-  # What a checkpoint's parent keeps for the turn after it, without the files; nil for a
-  # commit that keeps nothing.
-  defp state(ctx, parent) do
-    case ok(ctx, ["ls-tree", "-z", "--full-tree", parent]) do
-      {:ok, listing} ->
-        entries = entries(listing)
+  # The parents to have in the place of `parent`: what it keeps for the turn after the
+  # checkpoint, without the files. One that keeps nothing is the user's, which an imported
+  # checkpoint may have, and is left out when they are anywhere in its history: nothing
+  # reads it.
+  defp parent(ctx, parent) do
+    entries = entries(git!(ctx, ["ls-tree", "-z", "--full-tree", parent]))
 
-        if List.keymember?(entries, @state, 3) do
-          new =
-            for {mode, type, id, name} <- entries,
-                do: {mode, type, if(name == @turn_start, do: tree(ctx, id, ""), else: id), name}
+    new =
+      for {mode, type, id, name} <- entries,
+          do: {mode, type, if(name == @turn_start, do: tree(ctx, id, ""), else: id), name}
 
-          if new == entries,
-            do: parent,
-            else: commit(ctx, git!(ctx, ["cat-file", "commit", parent]), mktree(ctx, new), [])
-        end
+    cond do
+      not List.keymember?(entries, @state, 3) ->
+        if(ever_held?(ctx, parent), do: [], else: [parent])
 
-      {:error, {_status, _err}} ->
-        nil
+      new == entries ->
+        [parent]
 
-      {:error, reason} ->
-        throw({:git, reason})
+      true ->
+        [commit(ctx, git!(ctx, ["cat-file", "commit", parent]), {mktree(ctx, new), []})]
     end
+  end
+
+  defp ever_held?(ctx, commit) do
+    paths =
+      Enum.map(ctx.held, &":(top,literal)#{&1}") ++
+        Enum.map(ctx.kept, &":(top,literal,exclude)#{&1}")
+
+    git!(ctx, ["rev-list", "-1", "--full-history", commit, "--" | paths]) != ""
   end
 
   # The tree `id`, which is at `at` in the repository, without the MC's files and the
@@ -444,7 +460,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
         {_tree, _parents, {_rest, message}} = headers(raw)
 
         if String.starts_with?(message, "hal-c2 checkpoint"),
-          do: elem(without(sub, commit, raw), 0),
+          do: without(sub, commit, raw),
           else: commit
 
       {:error, {_status, _err}} ->
@@ -471,113 +487,55 @@ defmodule HalC2.Checkpoint.OldSecrets do
     String.trim(write!(ctx, ~w(mktree -z --missing), input: input))
   end
 
-  ## A checkpoint that cannot be cleaned
-
-  # It goes, and its threads say why. They say it first: an MC stopped in between finds
-  # the ref again. A checkpoint captured again meanwhile is neither marked nor deleted.
-  defp give_up(ctx, ref, commit, reason) do
-    held = checkpoints(ctx, ref)
-    outer = ctx |> Stream.iterate(& &1.outer) |> Enum.take_while(& &1) |> tl()
-    outer = for ctx <- outer, id = current(ctx, ref), do: {ctx, id}
-
-    if current(ctx, ref) == commit do
-      for {thread_id, checkpoint} <- held, do: lost(thread_id, checkpoint, reason_text(reason))
-      again = move(ctx, ["-d", ref, commit])
-      # The checkpoint around a submodule's is no longer whole.
-      if again == {:again, nil}, do: for({ctx, id} <- outer, do: move(ctx, ["-d", ref, id]))
-      again
-    else
-      {:again, nil}
-    end
-  end
-
-  defp current(ctx, ref) do
-    case ok(ctx, ["rev-parse", "--verify", "--quiet", ref]) do
-      {:ok, id} -> String.trim(id)
-      {:error, {_status, _err}} -> nil
-      {:error, reason} -> throw({:git, reason})
-    end
-  end
-
-  # The checkpoint at `ref` in its thread and in the forks that read it from there.
-  defp checkpoints(ctx, ref) do
-    scope = scope(ref)
-
-    for id <- readers(ctx.owners, scope && ctx.owners[scope]["id"]),
-        checkpoint <- StreamState.list(Streams.state(id), "checkpoint"),
-        is_binary(checkpoint["ref"]) and scope(checkpoint["ref"]) == scope,
-        Path.basename(checkpoint["ref"]) == Path.basename(ref),
-        do: {id, checkpoint}
-  end
-
-  defp readers(_owners, nil), do: []
-
-  defp readers(owners, thread_id) do
-    forks =
-      for {_scope, %{"lineage" => %{"parentThreadId" => ^thread_id} = lineage} = row} <- owners,
-          lineage["relationshipToParent"] != "subagent" and row["id"] != thread_id,
-          id <- readers(owners, row["id"]),
-          do: id
-
-    Enum.uniq([thread_id | forks])
-  end
-
-  defp lost(thread_id, checkpoint, reason) do
-    message =
-      "The files saved after #{turn(checkpoint)} also held HAL-C2's own files, and git could " <>
-        "not take those out (#{reason}). HAL-C2 deleted that checkpoint, so its files can no " <>
-        "longer be restored or compared."
-
-    Streams.transact(thread_id, :thread, fn state ->
-      if StreamState.fetch(state, "checkpoint", checkpoint["id"]) == checkpoint do
-        lost = Map.merge(checkpoint, %{"status" => "missing", "files" => []})
-        change = Orchestration.upsert(state, "checkpoint", checkpoint["id"], fn _ -> lost end)
-        id = "turn-item:checkpoint-secrets:" <> checkpoint["id"]
-        {List.wrap(change) ++ notice(state, id, "Checkpoint deleted", message), :ok}
-      else
-        {[], :ok}
-      end
-    end)
-  end
-
-  defp turn(%{"appRunOrdinal" => n}) when is_integer(n), do: "turn #{n}"
-  defp turn(_baseline), do: "an earlier turn"
-
   # A log git kept of a ref (`core.logAllRefUpdates=always`) names the commits it moved
   # from, which keeps them.
   defp empty_logs(ctx) do
-    common =
-      Path.expand(String.trim_trailing(git!(ctx, ~w(rev-parse --git-common-dir)), "\n"), ctx.top)
+    logged? =
+      case ok(ctx, ~w(reflog list)) do
+        {:ok, out} -> &(&1 in lines(out))
+        # Git before 2.45 cannot list them.
+        {:error, _reason} -> &match?({:ok, _}, ok(ctx, ["reflog", "exists", &1]))
+      end
 
-    for {ref, _commit, _parents} <- refs(ctx),
-        File.exists?(Path.join([common, "logs", ref])),
-        do: git!(ctx, ~w(reflog expire --expire=all --expire-unreachable=all) ++ [ref])
+    expire = ~w(reflog expire --expire=all --expire-unreachable=all)
 
-    :ok
+    left =
+      for {ref, _commit} <- refs(ctx),
+          logged?.(ref),
+          {:error, reason} <- [ok(ctx, expire ++ [ref])],
+          do: {ref, true, reason}
+
+    left ++ Enum.flat_map(ctx.subs, fn {_name, sub} -> empty_logs(sub) end)
   end
 
   ## Telling the user
 
-  defp tell(ctx) do
-    case mark(ctx.root) do
-      %{"found" => [_ | _] = found} = mark ->
-        # Only what asks git is under its time limit, which then never ends the write below.
-        {thread_id, message} =
-          bounded(fn ->
-            {thread_id, title} = told(ctx, mark["thread"])
-            {thread_id, message(ctx, title, found)}
-          end)
+  # `left` is how many checkpoints still hold the files.
+  defp tell(ctx, left) do
+    mark = mark(ctx.root)
 
-        # On record first, so a start after a crash here tells it on the same one.
-        put_mark(ctx.root, %{"thread" => thread_id})
-        id = "turn-item:checkpoint-secrets:" <> digest(ctx.root)
-
-        Streams.transact(thread_id, :thread, fn state ->
-          {notice(state, id, "Access token found in old checkpoints", message), :ok}
+    if mark["found"] && mark["told"] != left do
+      # Only what asks git is under its time limit, which then never ends the write below.
+      {thread_id, message} =
+        bounded(fn ->
+          {thread_id, title} = told(ctx, mark["thread"])
+          {thread_id, message(ctx, title, mark["found"], left)}
         end)
 
-      _ ->
-        :ok
+      # On record first, so a start after a crash here tells it on the same one.
+      put_mark(ctx.root, %{"thread" => thread_id})
+      id = "turn-item:checkpoint-secrets:" <> digest(ctx.root)
+      first? = mark["told"] == nil
+
+      told? =
+        Streams.transact(thread_id, :thread, fn state ->
+          change = notice(state, id, message, first?)
+          there? = change != nil or StreamState.fetch(state, "turn-item", id) != nil
+          {List.wrap(change), there? or not first?}
+        end)
+
+      if told? != true, do: throw({:git, "the thread to say it on was rolled back"})
+      put_mark(ctx.root, %{"told" => left})
     end
   end
 
@@ -611,48 +569,68 @@ defmodule HalC2.Checkpoint.OldSecrets do
     end
   end
 
-  defp message(ctx, title, found) do
+  defp message(ctx, title, found, left) do
     project = if title, do: "#{title} (#{ctx.top})", else: ctx.top
     clear = Enum.map_join(found, "\n", &"    git -C #{quoted(&1)} gc --prune=now")
 
     own =
-      if there(ctx, Enum.map(ctx.held, &"HEAD:#{&1}")) == MapSet.new(),
-        do: "",
-        else:
+      if holds?(ctx, "HEAD"),
+        do:
           "\n\nThe repository's own commits hold some of these files too. HAL-C2 did not " <>
-            "change those."
+            "change those.",
+        else: ""
+
+    cleaned =
+      case left do
+        0 ->
+          "HAL-C2 has removed those files from the checkpoints."
+
+        1 ->
+          "HAL-C2 could not clean 1 checkpoint, which still holds them. It tries again each time it starts."
+
+        _ ->
+          "HAL-C2 could not clean #{left} checkpoints, which still hold them. It tries again each time it starts."
+      end
 
     "Checkpoints that older versions of HAL-C2 made in #{project} held HAL-C2's own files, " <>
-      "its access token and secrets with them. HAL-C2 has removed those files from the " <>
-      "checkpoints.\n\nIf this repository was ever copied or shared, replace the token: stop " <>
+      "its access token and secrets with them. #{cleaned}\n\n" <>
+      "If this repository was ever copied or shared, replace the token: stop " <>
       "HAL-C2, delete #{HalC2.Web.token_path()} and start HAL-C2 again. Replace any keys you " <>
       "saved in HAL-C2 too.#{own}\n\nGit keeps the old copies for a while. To clear them at " <>
       "once, run this while no agent works there:\n\n#{clear}"
   end
 
-  defp quoted(path), do: "'" <> String.replace(path, "'", "'\\''") <> "'"
+  # For a shell, on one line.
+  defp quoted(path) do
+    path = path |> String.replace("'", "'\\''") |> String.replace("\n", "'$'\\n''")
+    "'#{path}'"
+  end
 
-  # On the thread's latest run, once.
-  defp notice(state, id, title, message) do
+  # On the thread's latest run the first time; from then on only its words change.
+  defp notice(state, id, message, first?) do
     run = run(state)
 
-    if run == nil or StreamState.fetch(state, "turn-item", id) != nil do
-      []
-    else
-      ids = %{
-        thread: run["threadId"],
-        run: run["id"],
-        root_node: run["rootNodeId"],
-        provider_thread: run["providerThreadId"]
-      }
+    Orchestration.upsert(state, "turn-item", id, fn
+      nil when first? and run != nil ->
+        ids = %{
+          thread: run["threadId"],
+          run: run["id"],
+          root_node: run["rootNodeId"],
+          provider_thread: run["providerThreadId"]
+        }
 
-      # An error stays in view when the turn folds.
-      fields = %{"title" => title, "message" => message, "level" => "error"}
-      ordinal = Orchestration.next_ordinal(state)
-      at = Entities.now()
-      item = Entities.turn_item(ids, id, "system_notice", ordinal, "completed", at, fields)
-      [Orchestration.create("turn-item", id, item)]
-    end
+        # An error stays in view when the turn folds.
+        title = "Access token found in old checkpoints"
+        fields = %{"title" => title, "message" => message, "level" => "error"}
+        ordinal = Orchestration.next_ordinal(state)
+        Entities.turn_item(ids, id, "system_notice", ordinal, "completed", Entities.now(), fields)
+
+      nil ->
+        nil
+
+      item ->
+        %{item | "message" => message}
+    end)
   end
 
   defp run(state) do
@@ -691,7 +669,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
   defp ok(ctx, args, opts \\ []) do
     case Git.run(ctx.top, args, [env: @env, max_bytes: @listing_max_bytes] ++ opts) do
       {:ok, %{status: 0, truncated: false, out: out}} -> {:ok, out}
-      {:ok, %{status: 0}} -> {:error, "git #{hd(args)} listed more than fits"}
+      {:ok, %{status: 0}} -> {:error, {0, "git #{hd(args)} listed more than fits"}}
       {:ok, %{status: status, err: err}} -> {:error, {status, String.trim(err)}}
       {:error, reason} -> {:error, reason}
     end

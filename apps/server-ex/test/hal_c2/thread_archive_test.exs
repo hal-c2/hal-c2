@@ -5,6 +5,7 @@ defmodule HalC2.ThreadArchiveTest do
   import Plug.Test, only: [conn: 2]
 
   alias HalC2.{Attachments, Orchestration, ThreadArchive}
+  alias HalC2.Checkpoint.OldSecrets
   alias HalC2.Test.{Env, FakeBwrap, Machines, Mc, OpenCodeArchive}
   alias HalC2.Test.Mc.World
 
@@ -93,6 +94,46 @@ defmodule HalC2.ThreadArchiveTest do
     refute File.exists?(Path.join(codex, "sessions"))
     assert File.read!(Path.join(codex, "session_index.jsonl")) == "mine\n"
     assert ThreadArchive.local_thread("th-cart") == nil
+  end
+
+  # The checkpoints of an older version hold the MC's own files (hal-c2#3833).
+  test "the next start looks at the checkpoints an import brought", %{
+    context: context,
+    root: root
+  } do
+    home = Path.join(root, "mc-home")
+    previous = Application.get_env(:hal_c2, :home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+    Application.put_env(:hal_c2, :home, home)
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    :ok = OldSecrets.run()
+
+    source = World.git_repo(context, "laptop-shop")
+    File.mkdir_p!(Path.join(source, "mc-home"))
+    File.write!(Path.join(source, "mc-home/access-token"), "secret\n")
+    World.git!(source, ~w(add -A))
+    tree = World.git!(source, ~w(write-tree))
+    commit = World.git!(source, ["commit-tree", tree, "-m", "hal-c2 checkpoint"])
+    World.git!(source, ["update-ref", "#{@checkpoints}/1", commit])
+    bundle = Path.join(context.mc.home, "checkpoints.bundle")
+    World.git!(source, ["bundle", "create", "-q", bundle, "#{@checkpoints}/1"])
+
+    archive =
+      archive(root, %{
+        "checkpoints" => %{
+          "refs" => ["#{@checkpoints}/1"],
+          "bundle" => file("checkpoints.bundle", File.read!(bundle))
+        }
+      })
+
+    assert {:ok, _} = ThreadArchive.import_archive(archive, project: "shop")
+    assert World.git!(root, ["rev-parse", "#{@checkpoints}/1"]) == commit
+
+    ExUnit.CaptureLog.capture_log(fn -> :ok = OldSecrets.run() end)
+
+    files = World.git!(root, ["ls-tree", "-r", "--name-only", "#{@checkpoints}/1"])
+    assert files == "README.md"
   end
 
   # A review thread from before code-review's manifest said its threads stay carries a
