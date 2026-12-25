@@ -70,7 +70,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
     holds(__MODULE__, "2.2.0")
   end
 
-  property "an OpenCode 1 child that asks for permission is refused, and its turn ends",
+  property "an OpenCode 1 child's ask is granted in Full access and else refused, and its turn ends",
     numtests: HalC2.Prop.numtests(20),
     max_size: 12 do
     holds(__MODULE__.Asks, "1.19.0")
@@ -858,13 +858,15 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
   (hal-c2#3139). A subagent asks for one thing or several at once, while the event stream
   is up or just after it broke, of a server that answers or fails a request first. The main
   agent asks too, and the user answers it. The user stops a turn, and changes the runtime
-  mode, which relaunches the agent into the thread's session or a new one.
+  mode to any other, which relaunches the agent into the thread's session or a new one.
 
-  The promise: every turn ends by itself, or by the user's stop. Each ask of a subagent is
-  rejected, the first of a turn with a message, and the user is told of each one refused
-  with one. None of the main agent's asks is answered but by the user, or by Full access. Work
-  outside the project is not asked about in Full access. A failing server is told of at
-  most once a turn, and only when it failed.
+  The promise: every turn ends by itself, or by the user's stop. In Full access each ask of
+  a subagent is granted for that one time, and the user is told nothing of it. In any other
+  mode, whatever the modes before it, none is granted: each is rejected, the first of a turn
+  with a message, and the user is told of each one refused with one. None of the main
+  agent's asks is answered but by the user, or by Full access. Work outside the project is
+  not asked about in Full access. A failing server is told of at most once a turn, and only
+  when it failed. A replaced agent leaves no watcher behind, and the one that runs has one.
   """
 
   use PropCheck
@@ -875,12 +877,18 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
 
   @tid "opencode-children-thread"
   @wait_ms 10_000
+  @modes ~w(approval-required auto-accept-edits auto full-access)
 
   # mode: the thread's runtime mode; turns: how each turn ended, in order.
   def initial_state, do: %{mode: "full-access", turns: []}
 
   def command(%{mode: mode}) do
-    other = if mode == "full-access", do: "approval-required", else: "full-access"
+    # Half of the changes from another mode are to Full access.
+    others = if mode == "full-access", do: @modes -- [mode], else: @modes -- [mode, "full-access"]
+
+    other =
+      if mode == "full-access", do: oneof(others), else: oneof(["full-access", oneof(others)])
+
     ask = [rule(), integer(1, 3), oneof([:heard, :missed])]
 
     frequency([
@@ -914,9 +922,9 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
 
     seen.turns == state.turns and
       length(replies) == asks and
-      Enum.all?(replies, &match?(%{"session" => "ses_child", "reply" => "reject"}, &1)) and
-      Enum.all?(replies, &(&1["permission"] == rule)) and
-      match?([%{"message" => "HAL-C2 refused" <> _} | _], replies) == asks > 0 and
+      Enum.all?(replies, &match?(%{"session" => "ses_child", "permission" => ^rule}, &1)) and
+      answered?(state.mode, replies) and
+      watched?(command, seen.watchers) and
       length(seen.refused) == length(told) and
       Enum.all?(seen.refused, &(&1 =~ ~s("#{rule}"))) and
       length(seen.failed) <= if(command == :server_fails, do: 1, else: 0) and
@@ -924,6 +932,19 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
   end
 
   def postcondition(_state, _call, _timeout), do: false
+
+  # Whether a turn's answers to its subagent are those of `mode`.
+  defp answered?("full-access", replies),
+    do: Enum.all?(replies, &match?(%{"reply" => "once", "message" => nil}, &1))
+
+  defp answered?(_mode, [%{"message" => "HAL-C2 refused" <> _} | _] = replies),
+    do: Enum.all?(replies, &(&1["reply"] == "reject"))
+
+  defp answered?(_mode, _replies), do: false
+
+  # One watcher at a time: a stop may end the agent, and its watcher with it.
+  defp watched?(:stop, {now, left}), do: now <= 1 and left == 0
+  defp watched?(_command, watchers), do: watchers == {1, 0}
 
   # What the subagent asked for in the command's turn, and how often.
   defp asked(:child_asks, [rule, count, _]), do: {rule, count}
@@ -1023,6 +1044,7 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
     lines = length(log())
     shown = MapSet.new(notices(), & &1["id"])
     deadline = System.monotonic_time(:millisecond) + @wait_ms
+    before = Map.new(watchers(), &{Process.monitor(&1), &1})
 
     {:ok, _} = Thread.start_turn(steps, Map.put(extra, "version", "1.19.0"))
 
@@ -1051,11 +1073,46 @@ defmodule HalC2.OpencodeChildrenPropTest.Asks do
         replies: replies,
         own: for(%{"recv" => %{"result" => %{"outcome" => o}}} <- since, do: o["optionId"]),
         refused: refused(shown),
+        watchers: {length(watchers()), left(before, deadline)},
         failed: for(m <- messages(shown), m =~ "keeps trying", do: m)
       }
     else
       _ -> {:timeout, Enum.drop(log(), lines)}
     end
+  end
+
+  # The processes of the thread's runtime that watch its agent's connection.
+  defp watchers do
+    with [{pid, _}] <- Registry.lookup(HalC2.Acp.Registry, @tid),
+         %{conn: conn} when conn != nil <- :sys.get_state(pid),
+         {:links, links} <- Process.info(pid, :links) do
+      for link <- links,
+          is_pid(link),
+          {:monitors, monitors} <- [Process.info(link, :monitors)],
+          {:process, conn} in monitors,
+          do: link
+    else
+      _ -> []
+    end
+  end
+
+  # How many of the watchers `before` the turn (by monitor) still run, although their agent
+  # was replaced in it.
+  defp left(before, deadline) do
+    now = watchers()
+
+    Enum.count(before, fn {ref, watcher} ->
+      if watcher in now do
+        Process.demonitor(ref, [:flush])
+        false
+      else
+        receive do
+          {:DOWN, ^ref, _, _, _} -> false
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) -> true
+        end
+      end
+    end)
   end
 
   defp ended?(call) do

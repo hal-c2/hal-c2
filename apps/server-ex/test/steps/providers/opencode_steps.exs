@@ -4546,14 +4546,23 @@ defmodule HalC2.Steps.Providers.Opencode do
     |> Map.put(:opencode, 2)
   end
 
-  # A new subagent's read outside the project, inside the call that starts it. OpenCode asks
-  # about it only when its own `external_directory` rule says ask: OpenCode 1 on the
-  # subagent's session, which its ACP never forwards, OpenCode 2 on the thread's own session.
   step "a new subagent reads a folder outside the project", context do
+    child_read(context, @outside, "external_directory", Path.dirname(@outside) <> "/*")
+  end
+
+  # The rule of the user's own OpenCode for it is OpenCode's default, ask.
+  step "a new subagent reads the project's .env file", context do
+    child_read(context, ".env", "read", ".env")
+  end
+
+  # A new subagent's read of `path`, inside the call that starts it. OpenCode asks about it,
+  # and about `pattern`, only when its own `rule` says ask: OpenCode 1 on the subagent's
+  # session, which its ACP never forwards, OpenCode 2 on the thread's own session.
+  defp child_read(context, path, rule, pattern) do
     ask = %{
-      "permission" => outside_read(),
-      "rule" => "external_directory",
-      "patterns" => [Path.dirname(@outside) <> "/*"],
+      "permission" => read_call(path),
+      "rule" => rule,
+      "patterns" => [pattern],
       "child" => true
     }
 
@@ -4564,23 +4573,23 @@ defmodule HalC2.Steps.Providers.Opencode do
       end
 
     turn = %{
-      "match" => "read outside",
+      "match" => "read it",
       "steps" => opened ++ [ask | ended] ++ [%{"text" => "Done."}]
     }
 
     context
     |> FakeAcp.configure(&Map.update(&1, "turns", [turn], fn turns -> [turn | turns] end))
-    |> FakeAcp.send_message("read outside")
+    |> FakeAcp.send_message("read it")
   end
 
-  defp outside_read do
+  defp read_call(path) do
     child_permission(%{
-      "toolCallId" => "read-outside",
+      "toolCallId" => "child-read",
       "name" => "read",
-      "title" => "read #{@outside}",
+      "title" => "read #{path}",
       "kind" => "read",
-      "locations" => [%{"path" => @outside}],
-      "rawInput" => %{"filePath" => @outside}
+      "locations" => [%{"path" => path}],
+      "rawInput" => %{"filePath" => path}
     })
   end
 
@@ -4602,6 +4611,22 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     # With a message OpenCode lets the subagent go on, and without one it stops it.
     assert %{"reply" => "reject", "message" => "HAL-C2 refused this" <> _} = reply
+    context
+  end
+
+  # Once: OpenCode keeps no rule of it, and asks again the next time.
+  step "the read is granted that one time", context do
+    FakeAcp.await_run(context, "completed")
+
+    assert [%{"session" => "ses_child", "permission" => "read", "reply" => "once"}] =
+             for(%{"reply" => r} <- FakeAcp.log(context), do: r)
+
+    context
+  end
+
+  step "the parent thread shows no refusal", context do
+    state = FakeAcp.await_run(context, "completed")
+    refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "system_notice"))
     context
   end
 
