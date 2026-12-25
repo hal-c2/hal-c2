@@ -1089,4 +1089,24 @@ defmodule HalC2.GitTest do
 
     assert Enum.map(HalC2.Git.remote_urls(dir), &elem(&1, 0)) == HalC2.Git.remotes(dir)
   end
+
+  # Upstream #34324: the address was cut at its first space.
+  test "a remote's address is listed whole, spaces and all", %{tmp_dir: dir} do
+    git = fn args -> {_, 0} = System.cmd("git", args, cd: dir) end
+    git.(~w(init -q))
+    assert HalC2.Git.listed_remotes(dir) == []
+
+    git.(["remote", "add", "origin", "/srv/my repos/shop (old).git"])
+    git.(["remote", "set-url", "--push", "origin", "gh:acme/my shop"])
+    git.(~w(config url.git@github.com:.insteadOf gh:))
+    git.(~w(remote add partial https://git.test/acme/shop.git))
+    git.(~w(config remote.partial.partialclonefilter blob:none))
+
+    assert HalC2.Git.listed_remotes(dir) == [
+             {"origin", "/srv/my repos/shop (old).git", "fetch"},
+             {"origin", "git@github.com:acme/my shop", "push"},
+             {"partial", "https://git.test/acme/shop.git", "fetch"},
+             {"partial", "https://git.test/acme/shop.git", "push"}
+           ]
+  end
 end

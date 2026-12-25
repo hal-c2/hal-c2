@@ -11,6 +11,8 @@
 #   authRequired       session/new and session/resume fail with -32000
 #   sessionError       session/new fails with this error object
 #   sessionErrorOnce   the same, for the next session/new only (then removed)
+#   sessionNewFirst    what the next session/new calls answer instead, one each and then
+#                      gone: {"error": object} or {"configOptions": [...]}
 #   resumeError        session/resume and session/load fail with this error object
 #   configOptions      session/new's configOptions (default: one model "fake/one")
 #   modes              session/new's modes
@@ -222,6 +224,13 @@ def default_options():
              "options": [{"value": "fake/one", "name": "Fake/One"}]}]
 
 
+def take_first(cfg):
+    answer = cfg["sessionNewFirst"].pop(0)
+    with open(CONFIG, "w") as f:
+        json.dump(cfg, f)
+    return answer
+
+
 def user_request(text):
     """What the prompt asks of the agent: inside `<user_request>` when HAL-C2's
     injected instructions wrap it, else the whole prompt."""
@@ -235,6 +244,7 @@ def user_request(text):
 def run_turn(mid, sid, text):
     global cancelled
     cancelled = False
+    answered = False
     cfg = config()
     steps = None
     # Turn scripts match what the user asked, never the injected instructions:
@@ -313,6 +323,11 @@ def run_turn(mid, sid, text):
             open(base + ".db", "w").close()
         elif "send" in step:
             send(dict(step["send"]))
+        elif "answer" in step:
+            # Answers the prompt; the steps after it are what a turn the agent wakes
+            # itself for sends.
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+            answered = True
         elif "echoOptions" in step:
             now = {o["id"]: o.get("currentValue") for o in current_options(cfg)}
             update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "msg-%s" % mid,
@@ -332,7 +347,8 @@ def run_turn(mid, sid, text):
         elif "stop" in step:
             send({"id": mid, "result": {"stopReason": step["stop"]}})
             return
-    send({"id": mid, "result": {"stopReason": "cancelled" if cancelled else "end_turn"}})
+    if not answered:
+        send({"id": mid, "result": {"stopReason": "cancelled" if cancelled else "end_turn"}})
 
 
 SESSIONS = os.path.join(DIR, "sessions.json")
@@ -432,6 +448,9 @@ while True:
         with open(CONFIG, "w") as f:
             json.dump(cfg, f)
         send({"id": mid, "error": error})
+    elif (method == "session/new" and cfg.get("sessionNewFirst")
+          and "error" in cfg["sessionNewFirst"][0]):
+        send({"id": mid, "error": take_first(cfg)["error"]})
     elif method == "session/list" and opencode_two():
         send({"id": mid, "result": {"sessions": [
             {"sessionId": sid, "cwd": cwd} for sid, cwd in folders().items()
@@ -456,6 +475,8 @@ while True:
             chosen = {}
             kept = {}
         result = {"configOptions": cfg.get("configOptions", default_options())}
+        if method == "session/new" and cfg.get("sessionNewFirst"):
+            result.update(take_first(cfg))
         if cfg.get("modes") is not None:
             result["modes"] = cfg["modes"]
         if cfg.get("sessionModels") is not None:

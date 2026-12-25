@@ -41,7 +41,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
       change_request(number, mr["title"], mr["web_url"], mr["target_branch"], mr["source_branch"],
         state: gitlab_state(mr["state"]),
         draft: mr["draft"] == true or mr["work_in_progress"] == true,
-        updated_at: mr["updated_at"]
+        updated_at: mr["updated_at"],
+        head_sha: mr["sha"]
       )
     else
       {:error, {:rate_limited, _}} -> :unknown
@@ -67,7 +68,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
         branch_name(pr["sourceRefName"]),
         state: azure_state(pr["status"]),
         draft: pr["isDraft"] == true,
-        updated_at: pr["closedDate"] || pr["creationDate"]
+        updated_at: pr["closedDate"] || pr["creationDate"],
+        head_sha: get_in(pr, ["lastMergeSourceCommit", "commitId"])
       )
     else
       _ -> nil
@@ -113,7 +115,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
         get_in(pr, ["source", "branch", "name"]),
         state: bitbucket_state(pr["state"]),
         draft: pr["draft"] == true,
-        updated_at: pr["updated_on"]
+        updated_at: pr["updated_on"],
+        head_sha: get_in(pr, ["source", "commit", "hash"])
       )
     else
       _ -> nil
@@ -325,7 +328,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
       Forgejo.head_branch(pr),
       state: state,
       draft: draft == true,
-      updated_at: pr["updated_at"]
+      updated_at: pr["updated_at"],
+      head_sha: get_in(pr, ["head", "sha"])
     )
   end
 
@@ -343,6 +347,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
       "isDraft" => opts[:draft],
       "updatedAt" => opts[:updated_at]
     }
+    |> then(&if(sha = opts[:head_sha], do: Map.put(&1, "headSha", sha), else: &1))
   end
 
   defp change_request(_number, _title, _url, _base, _head, _opts), do: nil

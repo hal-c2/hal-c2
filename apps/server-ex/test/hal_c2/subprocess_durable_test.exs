@@ -1018,6 +1018,20 @@ defmodule HalC2.SubprocessDurableTest do
              :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
   end
 
+  test "an adopted turn waiting on a provider's retry gets a deadline of this VM", %{home: home} do
+    dir = Path.join(home, "retrying")
+    File.mkdir_p!(dir)
+    snapshot = %{dir: dir, offset: 0, channel: %{}, runtime: __MODULE__, mcp: []}
+    window = %{native: "opencode/retry", token: make_ref(), timer: make_ref()}
+    state = %{thread_id: "t1", buffer: %{}, turn: %{retry_window: window, ids: %{run: "run:1"}}}
+
+    %{turn: turn} = Durable.restored(state, :conn, self(), snapshot)
+    assert %{native: "opencode/retry", token: token, timer: timer} = turn.retry_window
+    assert token != window.token
+    assert is_integer(Process.cancel_timer(timer))
+    assert turn.ids == %{run: "run:1"}
+  end
+
   # Marks are read from `/proc`, as for a program a boot finds gone (`Orphans`).
   @tag skip: not File.dir?("/proc/self")
   test "what a program left in its group goes with it, under a stop and a kill" do
