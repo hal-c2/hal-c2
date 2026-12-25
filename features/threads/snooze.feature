@@ -483,7 +483,7 @@ Feature: Snoozing threads
       | the agent session fails                  |
 
   # Upstream #35661: snooze no longer waits two minutes after a steered queued message.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Steering with queued input leaves Snooze ready at turn end
     Given the user steered a running turn with a queued message
     When the turn finishes
