@@ -1061,6 +1061,20 @@ export const OrchestrationV2CheckpointFileSummary = Schema.Struct({
 });
 export type OrchestrationV2CheckpointFileSummary = typeof OrchestrationV2CheckpointFileSummary.Type;
 
+/**
+ * What git does not ignore and the checkpoint still left out, as its rewind leaves it alone:
+ * untracked build caches (folders) and untracked files over the MC's size bound. The first
+ * few, and how many there are; both absent when it left nothing out.
+ */
+const OrchestrationV2CheckpointLeftOutFields = {
+  leftOut: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ path: Schema.NonEmptyString, reason: Schema.Literals(["cache", "large"]) }),
+    ),
+  ),
+  leftOutTotal: Schema.optionalKey(PositiveInt),
+};
+
 export const OrchestrationV2Checkpoint = Schema.Struct({
   id: CheckpointId,
   threadId: ThreadId,
@@ -1074,6 +1088,7 @@ export const OrchestrationV2Checkpoint = Schema.Struct({
   status: Schema.Literals(["ready", "missing", "error", "stale"]),
   files: Schema.Array(OrchestrationV2CheckpointFileSummary),
   filesTotal: Schema.optionalKey(OrchestrationCheckpointFilesTotal),
+  ...OrchestrationV2CheckpointLeftOutFields,
   capturedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2Checkpoint = typeof OrchestrationV2Checkpoint.Type;
@@ -1333,6 +1348,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     scopeId: CheckpointScopeId,
     files: Schema.Array(OrchestrationV2CheckpointFileSummary),
     filesTotal: Schema.optionalKey(OrchestrationCheckpointFilesTotal),
+    ...OrchestrationV2CheckpointLeftOutFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2139,6 +2155,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     scopeId: CheckpointScopeId,
     files: Schema.Array(OrchestrationV2CheckpointFileSummary),
     filesTotal: Schema.optionalKey(OrchestrationCheckpointFilesTotal),
+    ...OrchestrationV2CheckpointLeftOutFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
