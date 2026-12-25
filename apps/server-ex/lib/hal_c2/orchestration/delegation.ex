@@ -610,7 +610,8 @@ defmodule HalC2.Orchestration.Delegation do
   (a usage limit, a stop, a restart held it): nothing will start it and its task does
   not end, so the caller resumes or cancels it. A run of the child that ends asks
   (`finished/3`); Recovery asks for a child it held whose turn it does not continue. A
-  queue that a usage limit's reset resumes needs neither, and a task being cancelled tells
+  queue that a usage limit's reset resumes needs neither, nor does a child that waits to
+  continue again (`ContinuationRetry`) while it does, and a task being cancelled tells
   nobody. A caller that takes no message now is told by the next `flush_pending/1`, if the
   queue is still held then.
   """
@@ -623,6 +624,7 @@ defmodule HalC2.Orchestration.Delegation do
 
     with [_ | _] <- held,
          true <- Enum.all?(held, &(&1["queueHeld"] == true)) and settled?(child),
+         false <- ContinuationRetry.waiting?(child),
          "subagent" <- lineage["relationshipToParent"],
          true <- is_binary(parent_id),
          parent = stream(parent_id),
@@ -1210,17 +1212,16 @@ defmodule HalC2.Orchestration.Delegation do
 
   # A continuation a restart asked of the child (`Recovery.continue/0`) whose message is
   # not in yet: the run the restart interrupted is not how the task ends. Once the message
-  # is in, its run is work `quiet?/1` sees. One that failed for good leaves the task to
-  # the periodic check (`IdleSessions`); one that is tried again keeps it open.
+  # is in, its run is work `quiet?/1` sees, as is the wait of one that is tried again. One
+  # that failed for good leaves the task to the periodic check (`IdleSessions`).
   defp continuing?(child, continuations) do
     messages = StreamState.get(child, "message")
 
-    ContinuationRetry.waiting?(child) or
-      Enum.any?(
-        continuations,
-        &(&1["status"] in ~w(pending running) and
-            messages[get_in(&1, ["args", "command", "messageId"])] == nil)
-      )
+    Enum.any?(
+      continuations,
+      &(&1["status"] in ~w(pending running) and
+          messages[get_in(&1, ["args", "command", "messageId"])] == nil)
+    )
   end
 
   # The child's restart continuations (`provider-runtime.continue` effects), then its
@@ -1280,9 +1281,10 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc """
   Whether a child's stream `child` is quiet: no run active or queued (a wake held for
-  the user aside), no background work owed, and no resume due at a usage limit's reset
-  (`LimitRecovery.resumes_at/1`), which is when its task ends. Persistent monitors never finish, so they
-  are not owed (`BackgroundWork`).
+  the user aside), no background work owed, no resume due at a usage limit's reset
+  (`LimitRecovery.resumes_at/1`) and no continuation about to be tried again
+  (`ContinuationRetry.waiting?/1`), which is when its task ends. Persistent monitors never
+  finish, so they are not owed (`BackgroundWork`).
   """
   def quiet?(child), do: quiet?(child, :quiet)
 
@@ -1294,14 +1296,16 @@ defmodule HalC2.Orchestration.Delegation do
   provider's roster still lists, a result still to reach the child.
   """
   def quiet?(child, :quiet),
-    do:
-      not working?(owed_runs(child)) and owed(child) == [] and
-        LimitRecovery.resumes_at(child) == nil
+    do: not working?(owed_runs(child)) and owed(child) == [] and not goes_on?(child)
 
   def quiet?(child, :stop),
     do:
       not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == [] and
-        LimitRecovery.resumes_at(child) == nil
+        not goes_on?(child)
+
+  # Whether the child, idle now, goes on by itself later.
+  defp goes_on?(child),
+    do: LimitRecovery.resumes_at(child) != nil or ContinuationRetry.waiting?(child)
 
   # A provider's subagent turn item still running (`BackgroundWork` names it `subagent`;
   # a provider roster's task keeps the provider's own type).

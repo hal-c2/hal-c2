@@ -71,9 +71,11 @@ defmodule HalC2.SourceControl.Publish do
 
   # --- creating -----------------------------------------------------------------------
 
-  # `{:ok, repository}` as the host described it, nil when its answer does not say.
+  # `{:ok, repository}` as the host described it, nil when its answer does not say. The
+  # user asked for it, so it goes out while a rate limit pauses background reads.
   defp create(provider, cwd, name, visibility) do
-    with {:error, {_reason, detail}} <- ask(provider, cwd, name, visibility) do
+    with {:error, {_reason, detail}} <-
+           GitHub.asked(fn -> ask(provider, cwd, name, visibility) end) do
       if detail =~ @unanswered,
         do:
           {:error,
@@ -84,8 +86,7 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   defp ask("github", cwd, name, visibility) do
-    with {:ok, out} <-
-           GitHub.asked(fn -> GitHub.gh(cwd, ["repo", "create", name, "--" <> visibility]) end),
+    with {:ok, out} <- GitHub.gh(cwd, ["repo", "create", name, "--" <> visibility]),
          do: {:ok, printed(out)}
   end
 

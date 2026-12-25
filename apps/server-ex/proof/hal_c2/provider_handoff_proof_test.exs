@@ -85,6 +85,10 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.ahead/2" => @handoff,
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.goes_on/2" =>
+        "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.source_held/3" =>
+        "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.latest_run?/2" =>

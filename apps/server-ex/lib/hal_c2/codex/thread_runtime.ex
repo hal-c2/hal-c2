@@ -1621,11 +1621,12 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "provider-thread",
           ids.provider_thread,
-          &Map.merge(&1, %{
-            "status" => "active",
-            "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
-            "updatedAt" => at
-          })
+          &(Map.merge(&1, %{
+              "status" => "active",
+              "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+              "updatedAt" => at
+            })
+            |> took(turn))
         ),
         Orchestration.upsert(
           stream,
@@ -1658,6 +1659,12 @@ defmodule HalC2.Codex.ThreadRuntime do
               "run",
               ids.run,
               &(&1 && Map.update(&1, "startedAt", at, fn started -> started || at end))
+            ),
+            Orchestration.upsert(
+              stream,
+              "provider-thread",
+              ids.provider_thread,
+              &(&1 && took(&1, turn))
             )
           ] ++ Orchestration.run_taken(stream, ids.run)
         end)
@@ -1668,7 +1675,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         })
 
         # A conversation the turn opened holds its prompt under an id the MC never
-        # learnt, which no handoff counts: the next turn opens its own instead.
+        # learnt, which no handoff counts: the next turn opens its own instead. A fork's
+        # it did learn (`forked/2`): the next turn resumes that one by it.
         native = if state.native_thread_id == turn.native_thread_id, do: turn.native_thread_id
 
         {:ok, %{state | turn: nil, native_thread_id: native}}
@@ -2364,6 +2372,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
       {:error, reason} -> {:error, reason, state}
     end
+    |> forked(turn)
     |> opened_with(opened)
   end
 
@@ -2421,6 +2430,38 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     Connection.call(state.conn, "thread/start", params)
   end
+
+  # The conversation a fork's first turn opened holds the thread up to the fork point
+  # whatever becomes of the turn: kept at once, so the run after one Codex refused, or
+  # exited before, goes on in it (#3812). Codex starting the turn moves it on (`took/2`).
+  # A session carried from another machine is no fork of a thread, and a later run decided
+  # meanwhile, as this one ended, was handed the thread already.
+  defp forked({:ok, state}, %{fork: fork, ids: ids, run_ordinal: ordinal})
+       when not is_map_key(fork, :carried) do
+    opened = %{
+      "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+      "lastRunOrdinal" => ordinal - 1,
+      "forkedRunId" => ids.run
+    }
+
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn row ->
+          if row && (row["lastRunOrdinal"] || 0) <= ordinal, do: Map.merge(row, opened)
+        end)
+      ]
+    end)
+
+    {:ok, state}
+  end
+
+  defp forked(result, _turn), do: result
+
+  # The provider thread once Codex took `turn`: a fork's first is no longer owed.
+  defp took(%{"forkedRunId" => run} = provider_thread, %{ids: %{run: run}} = turn),
+    do: Map.update!(provider_thread, "lastRunOrdinal", &max(&1 || 0, turn.run_ordinal))
+
+  defp took(provider_thread, _turn), do: provider_thread
 
   defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
   defp opened_with(failed, _params), do: failed
@@ -4345,11 +4386,12 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "provider-thread",
           ids.provider_thread,
-          &Map.merge(&1, %{
-            "status" => "active",
-            "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
-            "updatedAt" => at
-          })
+          &(Map.merge(&1, %{
+              "status" => "active",
+              "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+              "updatedAt" => at
+            })
+            |> took(turn))
         ),
         Orchestration.upsert(
           stream,

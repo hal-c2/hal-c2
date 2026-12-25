@@ -163,9 +163,18 @@ defmodule HalC2.Store do
       shutdown: @shutdown
     }
 
+  @doc """
+  Starts the store of the file at `path:`, registered as `name:` (this module otherwise).
+  With `read_only: true` the file is never written: reads find it by the store's name as
+  they do any other, and every write answers `{:error, :read_only}`. That is for a tool
+  beside a running MC (`HalC2.StoreGuard.reading/2`), and the file must be in this
+  release's format already.
+  """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :path),
+    path = Keyword.fetch!(opts, :path)
+
+    GenServer.start_link(__MODULE__, if(opts[:read_only], do: {:read_only, path}, else: path),
       name: Keyword.get(opts, :name, __MODULE__)
     )
   end
@@ -1082,6 +1091,26 @@ defmodule HalC2.Store do
   # --- server ------------------------------------------------------------------
 
   @impl true
+  def init({:read_only, path}) do
+    HalC2.PersistentTerm.put(path_key(self()), path)
+    {:ok, db} = Sqlite3.open(path, mode: :readonly)
+    :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
+
+    case stored_version(db) do
+      found when found > @schema_version ->
+        Sqlite3.close(db)
+        {:stop, newer_schema(path, found)}
+
+      _ ->
+        case stored_id(db) do
+          nil -> :ok
+          id -> HalC2.PersistentTerm.put({:id, path_key(self())}, id)
+        end
+
+        {:ok, %{path: path, db: db, checkpointer: nil, read_only: true}}
+    end
+  end
+
   # `path` is the store's configured location (`HalC2.Paths`), never client input.
   # sobelow_skip ["Traversal.FileModule"]
   def init(path) do
@@ -1120,21 +1149,33 @@ defmodule HalC2.Store do
     case stored_version(db) do
       found when found > @schema_version ->
         Sqlite3.close(db)
-
-        {:stop,
-         {:newer_schema,
-          "#{path} was written with store schema version #{found}; " <>
-            "this MC reads up to version #{@schema_version}. Upgrade the MC to open it."}}
+        {:stop, newer_schema(path, found)}
 
       _ ->
         open(path, db)
     end
   end
 
-  defp open(path, db) do
+  defp newer_schema(path, found) do
+    {:newer_schema,
+     "#{path} was written with store schema version #{found}; " <>
+       "this MC reads up to version #{@schema_version}. Upgrade the MC to open it."}
+  end
+
+  @doc """
+  Creates in `db` every table, index, trigger and column of this release's store that it
+  lacks. `HalC2.StoreGuard` asks it what that format is.
+  """
+  @spec ensure_schema(reference) :: :ok
+  def ensure_schema(db) do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
     add_typed(db)
     add_folded(db)
+    :ok
+  end
+
+  defp open(path, db) do
+    ensure_schema(db)
 
     :ok =
       Sqlite3.execute(
@@ -1230,11 +1271,16 @@ defmodule HalC2.Store do
         "INSERT OR IGNORE INTO meta VALUES ('store_id', lower(hex(randomblob(8))))"
       )
 
-    {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = 'store_id'")
-    {:row, [id]} = Sqlite3.step(db, stmt)
-    :ok = Sqlite3.release(db, stmt)
+    id = stored_id(db)
     HalC2.PersistentTerm.put({:id, path_key(self())}, id)
     id
+  end
+
+  defp stored_id(db) do
+    {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = 'store_id'")
+    row = Sqlite3.step(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+    with {:row, [id]} <- row, do: id, else: (:done -> nil)
   end
 
   # A column an older MC ignores, so the schema version stays and it can still open this
@@ -1368,6 +1414,9 @@ defmodule HalC2.Store do
   # Every call is timed into `busy_ms/1`, the one way a caller can tell the
   # store's share of a wait from the rest of it (`HalC2.RuntimeStop`).
   @impl true
+  def handle_call(_request, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
   def handle_call(request, from, state), do: busy(fn -> handle_write(request, from, state) end)
 
   defp handle_write({:append, batches, at}, from, state),
@@ -1731,8 +1780,14 @@ defmodule HalC2.Store do
     {:noreply, state}
   end
 
+  # A connection with a live statement stays open, and locks the file as it closes, until
+  # the statement is collected: a moment after this process is gone, or longer on a slow
+  # disk. (A store opened to read has none.)
   @impl true
-  def terminate(_reason, state), do: Sqlite3.close(state.db)
+  def terminate(_reason, state) do
+    for {_name, stmt} <- Map.get(state, :stmts, %{}), do: Sqlite3.release(state.db, stmt)
+    Sqlite3.close(state.db)
+  end
 
   # A store updated in place by a release upgrade does not run `init/1` again, and one from
   # before it trapped exits does not trap them yet: callers already retry a

@@ -355,23 +355,30 @@ defmodule HalC2.StoreSpace do
   @doc false
   def gib(bytes), do: :erlang.float_to_binary(bytes / @gib, decimals: 1) <> " GiB"
 
-  # VACUUM copies the live pages to a temporary file, then writes them again through
-  # the WAL next to the store: `{needed, free}` when a disk has less room than that.
+  # `{needed, free}` when a disk has less room than a reclaim needs.
   defp shortfall(path, live, env) do
+    Enum.find_value(room(path, live, env), fn {_dir, needed, free} ->
+      if free < needed, do: {needed, free}
+    end)
+  end
+
+  @doc """
+  The free disk space rewriting a store of `live` bytes needs, as `{dir, needed, free}`
+  for each disk it needs some on. VACUUM copies the live pages to a temporary file,
+  then writes them again through the WAL next to the store. `free` is 0 when the
+  system cannot tell. `env` may give `:free_disk`, asked for a directory's free bytes.
+  """
+  @spec room(String.t(), non_neg_integer, map) ::
+          [{String.t(), non_neg_integer, non_neg_integer}]
+  def room(path, live, env \\ %{}) do
     free_disk = Map.get(env, :free_disk, &free_disk/1)
     copy = ceil(live * 1.1)
     dir = Path.dirname(path)
     temp = sqlite_temp_dir()
 
-    if same_disk?(dir, temp) do
-      free = free_disk.(dir)
-      if free < 2 * copy, do: {2 * copy, free}
-    else
-      Enum.find_value([dir, temp], fn d ->
-        free = free_disk.(d)
-        if free < copy, do: {copy, free}
-      end)
-    end
+    if same_disk?(dir, temp),
+      do: [{dir, 2 * copy, free_disk.(dir)}],
+      else: for(d <- [dir, temp], do: {d, copy, free_disk.(d)})
   end
 
   # SQLite's search order for its temporary files (unixTempFileDir in os_unix.c).
