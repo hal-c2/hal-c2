@@ -5,9 +5,13 @@ defmodule HalC2.Search do
   what the user wrote. Messages are indexed in `HalC2.Store` as they finish, with whether
   a person typed them and whether the transcript shows them (`HalC2.Projection.Timeline`):
   a rollback or a cancelled queued message hides what was said, and changes only its run.
-  Quotes are indexed as the words the reader sees, not as the link. What did not pass
-  through a stream is read whole: an import's thread when it lands (`index_thread/2`), and
-  at startup what an older MC or an import with no MC running wrote (`backfill/0`).
+  Quotes are indexed as the words the reader sees, not as the link.
+
+  The index is written after the commit, so it can miss one: the MC is killed between the
+  two, the store refuses a batch, or an older MC or an import with no MC running wrote the
+  log. Each batch says which changes it is, and the store keeps how far into its log each
+  thread has got (`HalC2.Store.index_messages/4`). A start reads on from there in the threads
+  that are behind, and no others (`backfill/0`).
   """
 
   alias HalC2.{Store, StreamState}
@@ -15,22 +19,26 @@ defmodule HalC2.Search do
 
   @roles ["user", "assistant"]
   @snippet 240
+  # How many turn items are read together.
+  @page 200
   @not_typed ~w(senderThreadId scheduledTaskId notification delegatedCompletion providerWake)
-  # Bumped when what is indexed changes, so every thread is read again: last for hidden
-  # messages and quotes. The mark before it goes then, so an older MC run on this store reads
-  # every thread too, and the rows it writes drop this one (`HalC2.Store`).
-  @read "messages_typed_3"
-  @older "messages_typed_2"
-
-  @doc "The mark of a store whose every thread this version has read."
-  def mark, do: @read
+  # What a run's change can hide or show, and what the index is made from.
+  @kinds ~w(message turn-item run)
 
   @doc """
   Indexes what `events` changed, from the stream `before` them and once they are committed:
   the messages they finished or deleted, and whether those of a run they rolled back or
-  cancelled, or brought back from that, are still shown.
+  cancelled, or brought back from that, are still shown. `searched` is how far the last call
+  got, and this answers how far it did: most commits have nothing to index and leave it
+  (`caught_up/3`).
+
+  A run rolled back or brought back has its messages read here, from disk for an older run,
+  while the stream waits: a rewind past many turns takes that long. Read after the commit was
+  answered and told to the clients, what they were told is gone would be found until then.
   """
-  def index(stream_id, events, before, stream) do
+  @spec index(String.t(), [map], StreamState.t(), StreamState.t(), non_neg_integer) ::
+          non_neg_integer
+  def index(stream_id, events, before, stream, searched) do
     messages = StreamState.get(stream, "message")
     thread = StreamState.get(stream, "thread")[stream_id]
 
@@ -48,11 +56,29 @@ defmodule HalC2.Search do
           Timeline.hides?(was[id]) or Timeline.hides?(runs[id]),
           do: id
 
-    case entries ++ shown(stream, changed ++ hiding(events, stream)) do
-      [] -> :ok
-      entries -> Store.index_messages(stream_id, entries)
+    touched =
+      for %{kind: kind, entity: id} when kind in ["message", "turn-item"] <- events,
+          do: {kind, StreamState.get(stream, kind)[id]}
+
+    case entries ++ shown(stream, changed ++ hiding(touched, stream)) do
+      [] ->
+        searched
+
+      entries ->
+        Store.index_messages(Store, stream_id, entries, {searched, stream.seq})
+        stream.seq
     end
   end
+
+  @doc """
+  Says that what a stream committed after `searched` had nothing to index, as it stops, so the
+  next start does not look for it.
+  """
+  @spec caught_up(String.t(), StreamState.t(), non_neg_integer) :: :ok
+  def caught_up(_stream_id, %{seq: seq}, seq), do: :ok
+
+  def caught_up(stream_id, stream, searched),
+    do: Store.index_messages(Store, stream_id, [], {searched, stream.seq})
 
   # Whether the messages of `runs` are shown, for the index.
   defp shown(state, runs) do
@@ -60,13 +86,12 @@ defmodule HalC2.Search do
         do: {id, :hidden, not visible?}
   end
 
-  # The runs that hide messages, among those the messages of `changed` and the turn items
-  # that show them are in.
-  defp hiding(changed, state) do
+  # The runs that hide messages, among those of `entities` (`{kind, entity}`): messages, and
+  # the turn items that show them.
+  defp hiding(entities, state) do
     runs = StreamState.get(state, "run")
 
-    for %{kind: kind, entity: id} when kind in ["message", "turn-item"] <- changed,
-        %{"runId" => run} = entity <- [StreamState.get(state, kind)[id]],
+    for {kind, %{"runId" => run} = entity} <- entities,
         kind == "message" or entity["type"] == "user_message",
         Timeline.hides?(runs[run]),
         do: run
@@ -75,10 +100,17 @@ defmodule HalC2.Search do
   @doc """
   Indexes the messages among `changed` (`%{kind: kind, entity: id}`) and of its runs as
   `state` has them, and forgets those it has no finished text of: for a stream that lost
-  changes the index was made with (`HalC2.StreamState.load/3`).
+  changes the index was made with (`HalC2.StreamState.load/3`), and for one that has more than
+  the index (`backfill/0`), whose `range` of the log `changed` is.
   """
-  @spec reindex(String.t(), [map], StreamState.t(), GenServer.server()) :: :ok
-  def reindex(stream_id, changed, state, store) do
+  @spec reindex(
+          String.t(),
+          [map],
+          StreamState.t(),
+          GenServer.server(),
+          nil | {non_neg_integer, non_neg_integer}
+        ) :: :ok
+  def reindex(stream_id, changed, state, store, range \\ nil) do
     ids = for %{kind: "message", entity: id} <- changed, uniq: true, do: id
     messages = StreamState.lookup(state, Enum.map(ids, &{"message", &1}))
     thread = StreamState.get(state, "thread")[stream_id]
@@ -86,31 +118,54 @@ defmodule HalC2.Search do
     entries = for id <- ids, do: entry(id, messages[{"message", id}], thread) || {id, :deleted}
     runs = for %{kind: "run", entity: id} <- changed, do: id
 
-    case entries ++ shown(state, runs ++ hiding(changed, state)) do
-      [] -> :ok
-      entries -> Store.index_messages(store, stream_id, entries)
-    end
+    # What changed can be on disk by now. A page at a time, as an item can hold a lot.
+    items = for %{kind: "turn-item", entity: id} <- changed, uniq: true, do: {"turn-item", id}
+
+    hiding =
+      items
+      |> Enum.chunk_every(@page)
+      |> Enum.flat_map(&hiding(entities(StreamState.lookup(state, &1)), state))
+
+    entries = entries ++ shown(state, runs ++ hiding(entities(messages), state) ++ hiding)
+    if entries != [] or range, do: Store.index_messages(store, stream_id, entries, range)
+    :ok
   end
 
-  @doc "Indexes every thread's messages, for what an older MC or an offline import wrote."
+  defp entities(found), do: for({{kind, _id}, entity} <- found, do: {kind, entity})
+
+  @doc """
+  Indexes what the index does not have yet: every message of the threads this version never
+  read, and what changed since in those it is behind on.
+  """
   def backfill do
     path = Store.path()
 
-    if not read?() do
-      # A thread an import has not finished is left to it: the import indexes it when
-      # it lands, and a stream opened on it now would miss the rest it then writes.
-      unfinished = HalC2.Import.PreviousInstall.unfinished(path)
-      long = MapSet.new(Store.legacy_streams(path, StreamState.max_legacy()))
+    case unread(path) do
+      [] ->
+        :ok
 
-      for %{id: id, kind: "thread"} <- Store.list_streams(path),
-          id not in unfinished,
-          do: index_stored(path, id, id in long)
+      threads ->
+        long = MapSet.new(Store.legacy_streams(path, StreamState.max_legacy()))
 
-      :ok = Store.forget_untyped_messages()
-      :ok = Store.change_metas([{@read, "1"}, {@older, nil}])
+        for {id, seq} <- threads do
+          long? = id in long
+          # Nothing indexed yet is all to index, and whole takes one read of the log, not two.
+          if seq in [nil, 0],
+            do: index_stored(path, id, long?),
+            else: catch_up(path, id, seq, long?)
+        end
+
+        :ok
     end
+  end
 
-    :ok
+  # A thread an import has not finished is left to it: the import indexes it when it lands,
+  # and a stream opened on it now would miss the rest it then writes.
+  defp unread(path) do
+    with [_ | _] = threads <- Store.unread_threads(path) do
+      unfinished = HalC2.Import.PreviousInstall.unfinished(path)
+      Enum.reject(threads, fn {id, _seq} -> id in unfinished end)
+    end
   end
 
   # What a thread's stream commits while it is read here may be indexed first and then
@@ -121,42 +176,15 @@ defmodule HalC2.Search do
   end
 
   defp catch_up(path, id, seq, long?) do
-    opts = [kinds: ["message", "turn-item", "run"]]
+    changed = &[Map.take(&1, [:kind, :entity]) | &2]
 
-    case Store.reduce_stream(path, id, seq, [], &[&1 | &2], opts) do
+    case Store.reduce_stream(path, id, seq, [], changed, kinds: @kinds) do
       [] ->
         :ok
 
       changed ->
-        seq = read(path, id, long?, &{reindex(id, changed, &1, Store), &1.seq}) |> elem(1)
-        catch_up(path, id, seq, long?)
-    end
-  end
-
-  @doc "Has the next start read every thread again, after an import with no MC running."
-  def read_again, do: Store.delete_meta(@read)
-
-  @doc """
-  Runs `write`, which stores the thread `id` with no stream to index it, and indexes what
-  the thread then holds, even if `write` raises. What `write` may drop is forgotten first:
-  should this be cut off before indexing, the next start reads every thread again, and that
-  only adds. The mark comes back only if every thread had been read at the start.
-  """
-  def storing_thread(id, write) do
-    read? = read?()
-    :ok = read_again()
-
-    gone =
-      for message <- StreamState.all(load(id), "message"),
-          do: {message["id"], :deleted}
-
-    if gone != [], do: Store.index_messages(id, gone)
-
-    try do
-      write.()
-    after
-      :ok = index_thread(id, load(id))
-      if read?, do: Store.put_meta(@read, "1")
+        index = &{reindex(id, changed, &1, Store, {seq, &1.seq}), &1.seq}
+        catch_up(path, id, read(path, id, long?, index) |> elem(1), long?)
     end
   end
 
@@ -170,16 +198,10 @@ defmodule HalC2.Search do
       else: StreamState.load_read(path, id, fun)
   end
 
-  # The thread as `storing_thread/2` finds it. With no streams running nothing else
-  # writes it, so it is loaded as its stream would load it, the older runs written to
-  # disk, instead of folding a long log whole.
-  defp load(id) do
-    if Process.whereis(HalC2.Streams),
-      do: StreamState.load(Store.path(), id),
-      else: StreamState.load(Store.path(), id, store: Store, max_legacy: :infinity)
-  end
-
-  @doc "Indexes all of a thread's messages from its loaded `state`, as an import needs."
+  @doc """
+  Indexes all of a thread's messages from its loaded `state`, in place of what the index had
+  of it, as an import needs.
+  """
   def index_thread(id, state, store \\ Store) do
     thread = StreamState.get(state, "thread")[id]
 
@@ -189,19 +211,14 @@ defmodule HalC2.Search do
           do: entry
 
     hiding = for run <- StreamState.list(state, "run"), Timeline.hides?(run), do: run["id"]
-    if entries != [], do: Store.index_messages(store, id, entries ++ shown(state, hiding))
-    :ok
+    Store.index_messages(store, id, entries ++ shown(state, hiding), {nil, state.seq})
   end
 
   @doc """
-  Whether the index says who typed every message, so turns can be counted from it, and which
-  are hidden. An older MC run on this store since it was read leaves messages that do not say,
-  so it is read again.
+  Whether the index says who typed every message, so turns can be counted from it. What an
+  older MC wrote does not say until it is read (`backfill/0`).
   """
-  def read? do
-    path = Store.path()
-    Store.meta(path, @read) == "1" and not Store.untyped_messages?(path)
-  end
+  def read?, do: not Enum.any?(unread(Store.path()), &match?({_id, nil}, &1))
 
   defp entry(id, nil, _thread), do: {id, :deleted}
 

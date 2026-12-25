@@ -146,6 +146,17 @@ defmodule HalC2.Projection.Timeline do
   # What is in memory, and an index that knows of the cold interrupt requests too.
   defp counting(state) do
     items = StreamState.list(state, "turn-item")
+    {items, index(state, items)}
+  end
+
+  @doc """
+  The `t:index/0` of every item of `state`, for a reader that asks of them a page at a time:
+  made of what is in memory and the tally of what is not, without reading older runs' items.
+  """
+  @spec index(StreamState.t()) :: index
+  def index(%StreamState{} = state), do: index(state, StreamState.list(state, "turn-item"))
+
+  defp index(state, items) do
     index = index(StreamState.list(state, "run"), StreamState.list(state, "run-attempt"), items)
 
     requested =
@@ -153,7 +164,7 @@ defmodule HalC2.Projection.Timeline do
           into: index.interrupted_runs,
           do: run_id
 
-    {items, %{index | interrupted_runs: requested}}
+    %{index | interrupted_runs: requested}
   end
 
   # `visible?/2` of a cold item by its `HalC2.StreamState` tag.

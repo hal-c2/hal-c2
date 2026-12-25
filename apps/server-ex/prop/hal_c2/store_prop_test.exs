@@ -7,8 +7,9 @@ defmodule HalC2.StorePropTest do
   and the next `seq`. Commands append batches (some of which fail and must leave no
   trace), read streams back in every way the MC reads them, put the derived rows,
   search the indexed messages, hold an append up at a store too slow to take it (it
-  waits, however long, and lands once), store a thread with no stream to index it
-  (`HalC2.Search.storing_thread/2`, whose write may fail), damage a stored event's patch
+  waits, however long, and lands once), index messages with and without saying what of the
+  log they are, in any order and some refused (what is left to read of each thread is what
+  no batch in order brought), write what an older MC does, damage a stored event's patch
   behind the store's back (it reads back as the void patch, changing nothing, and the
   rest of its stream as it was), and restart the store, which must lose nothing it
   acknowledged. The time the store reports busy (`Store.busy_ms/0`)
@@ -59,7 +60,8 @@ defmodule HalC2.StorePropTest do
   # shell: id => {kind, row, the seq it was made at}
   # messages: stream id => %{message id => {role, text, created_at, typed?}}, typed? nil
   # on one only an older MC wrote.
-  # imported: stream id => %{message id => row}, the messages `storing_thread/2` stored.
+  # searched: stream id => how far into its log it is indexed, nil for what this version
+  # has not read or an older MC wrote over.
   # unfolded: {stream id, message id} => the folded text the store holds for a message
   # when it is not its text's (nil for none): an older MC's writes, until a restart
   # fills them from the text.
@@ -73,7 +75,7 @@ defmodule HalC2.StorePropTest do
       meta: %{},
       shell: %{},
       messages: %{},
-      imported: %{},
+      searched: %{},
       unfolded: %{},
       hidden: MapSet.new(),
       clock: 0,
@@ -119,7 +121,7 @@ defmodule HalC2.StorePropTest do
         {2, {:call, __MODULE__, :stale_shell, []}},
         {3, {:call, __MODULE__, :search_messages, [needle(), integer(1, 6)]}},
         {2, {:call, __MODULE__, :typed_messages_since, []}},
-        {1, {:call, __MODULE__, :untyped_messages?, []}}
+        {2, {:call, __MODULE__, :unread_threads, []}}
       ] ++
         if(mode == :restarting,
           do: [],
@@ -127,7 +129,12 @@ defmodule HalC2.StorePropTest do
             [
               {1, {:call, __MODULE__, :store_id, []}},
               {1, {:call, __MODULE__, :store_path, []}},
-              {3, {:call, __MODULE__, :index_messages, [indexed_id(), messages(), state.clock]}}
+              {5,
+               {:call, __MODULE__, :index_messages,
+                [stream_id(), messages(), indexed_range(state), state.clock]}},
+              {1,
+               {:call, __MODULE__, :refused_messages,
+                [stream_id(), messages(), indexed_range(state), state.clock]}}
             ] ++ refolded(state)
         ) ++
         if(mode == :sequential,
@@ -147,16 +154,12 @@ defmodule HalC2.StorePropTest do
               [stream_id(), integer(0, max(state.seq, 1)), oneof(["thread", "project"]), entity()]}},
             {1,
              {:call, __MODULE__, :older_mc_indexes,
-              [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
+              [stream_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
             {1,
              {:call, __MODULE__, :older_mc_replaces,
-              [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
-            {1, {:call, __MODULE__, :forget_untyped_messages, []}},
-            {3,
-             {:call, __MODULE__, :storing_thread,
-              [imported_id(), message_ids(), text(), oneof([:ok, :before, :after]), state.clock]}},
-            {1, {:call, __MODULE__, :mark_read, []}},
-            {2, {:call, __MODULE__, :read?, []}},
+              [stream_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
+            {1, {:call, __MODULE__, :older_mc_creates, [stream_id()]}},
+            {1, {:call, __MODULE__, :read?, []}},
             {3, {:call, __MODULE__, :corrupt, [integer(1, max(state.seq, 1)), damage()]}}
           ],
           else: []
@@ -206,10 +209,6 @@ defmodule HalC2.StorePropTest do
     ])
   end
 
-  @message_ids ["m1", "m2", "m3"]
-  @read_mark "messages_typed_3"
-  @stored_at 1_750_000_000_000
-
   # Texts are built from words that exercise LIKE's wildcards and escape, and mixed case.
   @words ["alpha", "Beta", "a%b", "c_d", "bang!", " ", "Éclair", "naïve", "don’t", "ОШИБКА"]
   defp messages do
@@ -223,6 +222,13 @@ defmodule HalC2.StorePropTest do
         ])
       )
     )
+  end
+
+  # What of the log a batch says it is, from anywhere in it, or that it is all of a stream.
+  defp indexed_range(state) do
+    let [a <- integer(0, state.seq), b <- integer(0, state.seq)] do
+      oneof([nil, {min(a, b), max(a, b)}, {0, max(a, b)}, {nil, a}])
+    end
   end
 
   # An indexed message again, its text changed only in case or accents: the MC's own
@@ -240,7 +246,7 @@ defmodule HalC2.StorePropTest do
              variant <- oneof([:upcase, :downcase, :accented])
            ] do
              {:call, __MODULE__, :index_messages,
-              [id, [{mid, role, respelled(variant, text), typed? == true}], state.clock]}
+              [id, [{mid, role, respelled(variant, text), typed? == true}], nil, state.clock]}
            end}
         ]
     end
@@ -250,11 +256,6 @@ defmodule HalC2.StorePropTest do
   defp respelled(:upcase, text), do: String.upcase(text)
   defp respelled(:downcase, text), do: String.downcase(text)
   defp respelled(:accented, text), do: String.replace(text, Map.keys(@accents), &@accents[&1])
-
-  # Streams only `storing_thread/2` appends to, so what they hold stays messages.
-  defp imported_id, do: oneof(["imported-1", "imported-2"])
-  defp indexed_id, do: oneof([stream_id(), imported_id()])
-  defp message_ids, do: let(ids <- resize(3, list(oneof(@message_ids))), do: Enum.uniq(ids))
 
   defp text, do: let(words <- resize(3, list(oneof(@words))), do: Enum.join(words))
 
@@ -302,7 +303,13 @@ defmodule HalC2.StorePropTest do
 
       # The store creates a stream on first use, even for an empty batch.
       stream = %{stream | events: stream.events ++ events}
-      %{state | seq: seq, streams: Map.put(state.streams, id, stream)}
+
+      %{
+        state
+        | seq: seq,
+          streams: Map.put(state.streams, id, stream),
+          searched: Map.put_new(state.searched, id, 0)
+      }
     end)
   end
 
@@ -313,7 +320,29 @@ defmodule HalC2.StorePropTest do
   def next_state(state, _result, {:call, _, :put_shell, [id, seq, kind, row]}),
     do: if(known?(state, id), do: put_in(state.shell[id], {kind, row, seq}), else: state)
 
-  def next_state(state, _result, {:call, _, :index_messages, [id, messages, clock]}) do
+  # All of a stream replaces what was indexed of it. How far it is indexed follows a batch
+  # only from where it is.
+  def next_state(state, result, {:call, mod, :index_messages, [id, messages, {nil, to}, clock]}) do
+    state =
+      if known?(state, id),
+        do: %{
+          state
+          | messages: Map.delete(state.messages, id),
+            hidden: MapSet.reject(state.hidden, &(elem(&1, 0) == id)),
+            searched: Map.put(state.searched, id, to)
+        },
+        else: state
+
+    next_state(state, result, {:call, mod, :index_messages, [id, messages, nil, clock]})
+  end
+
+  def next_state(state, result, {:call, mod, :index_messages, [id, messages, {from, to}, clock]}) do
+    at = state.searched[id]
+    state = if at != nil and at >= from, do: put_in(state.searched[id], to), else: state
+    next_state(state, result, {:call, mod, :index_messages, [id, messages, nil, clock]})
+  end
+
+  def next_state(state, _result, {:call, _, :index_messages, [id, messages, nil, clock]}) do
     if known?(state, id) do
       {indexed, unfolded, hidden} =
         messages
@@ -343,11 +372,10 @@ defmodule HalC2.StorePropTest do
     end
   end
 
-  # An older MC's row says nothing of whether it is hidden, so this version's mark that
-  # every thread was read goes with it.
+  # An older MC's row says nothing of whether it is hidden, so its thread is read again.
   def next_state(state, _result, {:call, _, :older_mc_replaces, [id, mid, text, clock]}) do
-    indexed = {:call, __MODULE__, :index_messages, [id, [{mid, "user", text, true}], clock]}
-    unmarked(next_state(state, :ok, indexed), id)
+    indexed = {:call, __MODULE__, :index_messages, [id, [{mid, "user", text, true}], nil, clock]}
+    unread(next_state(state, :ok, indexed), id)
   end
 
   # One older still upserts, and does not name `typed`: what a row said of it stays.
@@ -375,7 +403,7 @@ defmodule HalC2.StorePropTest do
 
       hidden = if messages[mid], do: state.hidden, else: MapSet.delete(state.hidden, {id, mid})
 
-      unmarked(
+      unread(
         %{
           state
           | messages: Map.put(state.messages, id, Map.put(messages, mid, row)),
@@ -389,58 +417,11 @@ defmodule HalC2.StorePropTest do
     end
   end
 
-  def next_state(state, _result, {:call, _, :forget_untyped_messages, []}) do
-    kept =
-      Map.new(state.messages, fn {id, messages} ->
-        {id, Map.reject(messages, fn {_, row} -> elem(row, 3) == nil end)}
-      end)
-
-    %{state | messages: kept}
-  end
-
-  # What the thread held is forgotten and what it holds is indexed, whether the write
-  # stored it (:ok), failed before storing (:before) or failed after (:after). The mark
-  # comes back only if it held at the start.
-  def next_state(state, _result, {:call, mod, :storing_thread, [id, ids, text, outcome, clock]}) do
-    prior = Map.get(state.imported, id, %{})
-    read? = model_read?(state)
-
-    {state, stored} =
-      if outcome == :before do
-        {state, prior}
-      else
-        appended =
-          next_state(
-            state,
-            :ok,
-            {:call, mod, :append, [[stored(id, ids, text, clock)], @stored_at]}
-          )
-
-        {appended,
-         for {mid, n} <- Enum.with_index(ids, clock), into: %{} do
-           {mid, {"user", text, created_at(n, id, mid), true}}
-         end}
-      end
-
-    kept = state.messages |> Map.get(id, %{}) |> Map.drop(Map.keys(prior))
-    rows = Map.merge(kept, stored)
-
-    unfolded = Map.drop(state.unfolded, for(mid <- Map.keys(stored), do: {id, mid}))
-    hidden = MapSet.reject(state.hidden, fn {of, mid} -> of == id and stored[mid] != nil end)
-
-    %{
-      state
-      | messages: Map.put(state.messages, id, rows),
-        unfolded: unfolded,
-        hidden: hidden,
-        imported: Map.put(state.imported, id, stored),
-        meta:
-          if(read?,
-            do: Map.put(state.meta, @read_mark, "1"),
-            else: Map.delete(state.meta, @read_mark)
-          ),
-        clock: clock + length(@message_ids)
-    }
+  # An older MC leaves out how far a stream it makes is indexed.
+  def next_state(state, _result, {:call, _, :older_mc_creates, [id]}) do
+    if known?(state, id),
+      do: state,
+      else: unread(put_in(state.streams[id], %{kind: "thread", events: []}), id)
   end
 
   # Opening the store fills every folded text it lacks.
@@ -459,9 +440,6 @@ defmodule HalC2.StorePropTest do
           Map.new(state.streams, fn {id, s} -> {id, %{s | events: Enum.map(s.events, void)}} end)
     }
   end
-
-  def next_state(state, _result, {:call, _, :mark_read, []}),
-    do: put_in(state.meta[@read_mark], "1")
 
   def next_state(state, _result, {:call, _, :put_meta, [key, value]}),
     do: put_in(state.meta[key], value)
@@ -594,14 +572,13 @@ defmodule HalC2.StorePropTest do
       length(result) == map_size(expected)
   end
 
-  def postcondition(state, {:call, _, :untyped_messages?, []}, result) do
-    result ==
-      Enum.any?(state.messages, fn {_, messages} ->
-        Enum.any?(messages, fn {_, row} -> elem(row, 3) == nil end)
-      end)
-  end
+  # Left to read is a thread this version has not, and one with changes to messages past
+  # how far it is indexed.
+  def postcondition(state, {:call, _, :unread_threads, []}, result),
+    do: Enum.sort(result) == Enum.sort(model_unread(state))
 
-  def postcondition(state, {:call, _, :read?, []}, result), do: result == model_read?(state)
+  def postcondition(state, {:call, _, :read?, []}, result),
+    do: result == not Enum.any?(model_unread(state), &match?({_, nil}, &1))
 
   def postcondition(state, {:call, _, :meta, [key]}, result), do: result == state.meta[key]
 
@@ -658,43 +635,15 @@ defmodule HalC2.StorePropTest do
 
   defp known?(state, id), do: Map.has_key?(state.streams, id)
 
-  defp unmarked(state, id) do
-    if known?(state, id),
-      do: %{state | meta: Map.delete(state.meta, @read_mark)},
-      else: state
-  end
+  defp unread(state, id),
+    do: if(known?(state, id), do: put_in(state.searched[id], nil), else: state)
 
-  defp model_read?(state) do
-    state.meta[@read_mark] == "1" and
-      not Enum.any?(state.messages, fn {_, messages} ->
-        Enum.any?(messages, fn {_, row} -> elem(row, 3) == nil end)
-      end)
-  end
-
-  # The write of a thread holding just the messages `ids`.
-  defp stored(id, ids, text, clock) do
-    times = ids |> Enum.with_index(clock) |> Map.new()
-
-    changes =
-      for mid <- @message_ids do
-        patch =
-          if times[mid] do
-            %{
-              "s" => %{
-                "id" => mid,
-                "role" => "user",
-                "text" => text,
-                "createdAt" => created_at(times[mid], id, mid)
-              }
-            }
-          else
-            HalC2.Patch.delete()
-          end
-
-        {"message", mid, patch}
-      end
-
-    {:thread, id, changes}
+  defp model_unread(state) do
+    for {id, %{kind: "thread", events: events}} <- state.streams,
+        {:ok, at} <- [Map.fetch(state.searched, id)],
+        at == nil or
+          Enum.any?(events, &(&1.seq > at and &1.kind in ["message", "turn-item", "run"])),
+        do: {id, at}
   end
 
   defp with_time({kind, entity, patch}, at), do: {kind, entity, patch, at}
@@ -897,7 +846,7 @@ defmodule HalC2.StorePropTest do
   def stale_shell, do: Store.stale_shell(Store.home_path())
 
   # Indexing is a cast; a call to the store from the same process returns after it.
-  def index_messages(id, messages, clock) do
+  def index_messages(id, messages, range, clock) do
     indexed =
       messages
       |> Enum.with_index(clock)
@@ -907,10 +856,14 @@ defmodule HalC2.StorePropTest do
         {{mid, role, text, typed?}, n} -> {mid, role, text, created_at(n, id, mid), typed?}
       end)
 
-    Store.index_messages(id, indexed)
+    Store.index_messages(Store, id, indexed, range)
     _ = :sys.get_state(Store)
     :ok
   end
+
+  # A batch whose last message the store cannot write: none of it lands.
+  def refused_messages(id, messages, range, clock),
+    do: index_messages(id, messages ++ [{"m1", "user", nil, true}], range, clock)
 
   def search_messages(needle, limit) do
     escaped = String.replace(HalC2.TextFold.fold(needle), ["!", "%", "_"], &("!" <> &1))
@@ -918,8 +871,7 @@ defmodule HalC2.StorePropTest do
   end
 
   def typed_messages_since, do: Store.typed_messages_since(Store.home_path(), "2026")
-  def untyped_messages?, do: Store.untyped_messages?(Store.home_path())
-  def forget_untyped_messages, do: Store.forget_untyped_messages()
+  def unread_threads, do: Store.unread_threads(Store.home_path())
 
   def older_mc_indexes(id, mid, text, clock) do
     older_mc_writes(
@@ -943,6 +895,9 @@ defmodule HalC2.StorePropTest do
     )
   end
 
+  def older_mc_creates(id),
+    do: older_mc_writes("INSERT OR IGNORE INTO streams (kind, id) VALUES ('thread', ?1)", [id])
+
   # Another connection, as an older MC would be, writing what it writes.
   defp older_mc_writes(sql, args) do
     {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
@@ -954,23 +909,6 @@ defmodule HalC2.StorePropTest do
     :ok = Exqlite.Sqlite3.close(db)
   end
 
-  # A failing write raises on one side of the append or the other.
-  def storing_thread(id, ids, text, outcome, clock) do
-    try do
-      HalC2.Search.storing_thread(id, fn ->
-        if outcome == :before, do: raise("before")
-        {:ok, _} = Store.append(Store, [stored(id, ids, text, clock)], @stored_at)
-        if outcome == :after, do: raise("after")
-      end)
-    rescue
-      RuntimeError -> :ok
-    end
-
-    _ = :sys.get_state(Store)
-    :ok
-  end
-
-  def mark_read, do: Store.put_meta(@read_mark, "1")
   def read?, do: HalC2.Search.read?()
 
   def put_meta(key, value), do: Store.put_meta(key, value)

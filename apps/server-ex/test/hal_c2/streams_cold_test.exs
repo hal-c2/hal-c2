@@ -327,7 +327,7 @@ defmodule HalC2.StreamsColdTest do
     sql!(path, "DELETE FROM hot_snapshots")
     sql!(path, "DELETE FROM cold")
     put_legacy(path, "th", legacy.seq, legacy)
-    :ok = HalC2.Search.read_again()
+    sql!(path, "UPDATE streams SET searched = NULL")
 
     :ok = HalC2.Search.backfill()
 

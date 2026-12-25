@@ -27,8 +27,8 @@ defmodule HalC2.SearchBackfillTest do
 
   # Entities come back from JSON, so a typed message can carry explicit nulls
   # (`:null`) for the fields that would make it not typed. It still indexes as
-  # typed, and a store read under the old mark (`messages_typed`) is read again.
-  test "a typed message with stored nulls indexes as typed, and the old mark re-reads" do
+  # typed.
+  test "a typed message with stored nulls indexes as typed" do
     # As `:json.decode` gives a stored entity: explicit nulls are `:null`.
     message =
       :json.decode("""
@@ -62,11 +62,8 @@ defmodule HalC2.SearchBackfillTest do
 
     assert [{"th-null", "2026-11-01", 1}] = Store.typed_messages_since(Store.path(), "2000-01-01")
 
-    # Control: the current mark alone counts as read; the old one does not.
-    :ok = Store.put_meta("messages_typed_3", "1")
     assert Search.read?()
-    :ok = Store.delete_meta("messages_typed_3")
-    :ok = Store.put_meta("messages_typed", "1")
+    unread()
     refute Search.read?()
   end
 
@@ -101,7 +98,7 @@ defmodule HalC2.SearchBackfillTest do
           do: {id, "user", text, "2026-11-01", true}
 
     Store.index_messages("th-old", old)
-    :ok = Store.put_meta("messages_typed_2", "1")
+    unread()
     refute Search.read?()
 
     :ok = Search.backfill()
@@ -112,8 +109,6 @@ defmodule HalC2.SearchBackfillTest do
     for hidden <- ~w(zebra giraffe citation assistant), do: assert(texts(hidden) == [])
 
     assert Search.read?()
-    # An older MC run on this store next must read every thread too.
-    assert Store.meta(Store.path(), "messages_typed_2") == nil
   end
 
   # A rewind of a thread nobody has open, whose runs are on disk by then.
@@ -168,9 +163,158 @@ defmodule HalC2.SearchBackfillTest do
     assert texts("needle") == []
   end
 
+  # The backfill reads what changed in a thread and then the thread, which may have rewound
+  # past that and moved it to disk in between.
+  test "a message is indexed again as hidden when only the disk still has it" do
+    previous = Application.get_env(:hal_c2, :stream_hot_items)
+    Application.put_env(:hal_c2, :stream_hot_items, 1)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+        else: Application.delete_env(:hal_c2, :stream_hot_items)
+    end)
+
+    {:ok, _} = HalC2.Streams.commit("th-1", :thread, [{"thread", "th-1", %{"s" => %{}}}])
+
+    for n <- 1..6 do
+      {:ok, _} =
+        HalC2.Streams.commit("th-1", :thread, [
+          {"run", "r#{n}", %{"s" => %{"id" => "r#{n}", "ordinal" => n, "status" => "completed"}}},
+          said("m#{n}", "r#{n}", "needle #{n}"),
+          {"turn-item", "i#{n}",
+           %{"s" => %{"type" => "user_message", "messageId" => "m#{n}", "runId" => "r#{n}"}}}
+        ])
+    end
+
+    {:ok, _} = HalC2.Streams.commit("th-1", :thread, [status("r1", "rolled_back")])
+    stop_supervised!(HalC2.Streams)
+
+    for changed <- [%{kind: "message", entity: "m1"}, %{kind: "turn-item", entity: "i1"}] do
+      Store.index_messages("th-1", [{"m1", "user", "needle 1", "2026-11-01", true}])
+
+      HalC2.StreamState.load_read(Store.path(), "th-1", fn state ->
+        refute is_map_key(HalC2.StreamState.get(state, "message"), "m1")
+        :ok = Search.reindex("th-1", [changed], state, Store)
+      end)
+
+      _ = :sys.get_state(Store)
+      refute "needle 1" in texts("needle"), "still found after its #{changed.kind} changed"
+    end
+  end
+
+  # The index follows commits, so a stop between the two leaves it behind the log, as an
+  # older MC does that hides a run: it writes no message then.
+  test "the next start indexes what was committed and never indexed" do
+    asked("th-1", "r1")
+    asked("th-2", "r2")
+    :ok = Search.backfill()
+    assert length(texts("needle")) == 2
+
+    stop_supervised!(HalC2.Streams)
+    {:ok, _} = Store.append([{:thread, "th-1", [status("r1", "rolled_back")]}])
+    {:ok, _} = Store.append([{:thread, "th-2", [said("m2", "r2", "needle more")]}])
+    restart()
+
+    assert Enum.sort(texts("needle")) == ["needle in th-2", "needle more"]
+  end
+
+  test "what the store refused to index is indexed by the next start" do
+    asked("th-1", "r1")
+    :ok = Search.backfill()
+
+    refusing(fn ->
+      {:ok, _} = HalC2.Streams.commit("th-1", :thread, [status("r1", "rolled_back")])
+    end)
+
+    # A later batch that is taken does not make up for it.
+    {:ok, _} = HalC2.Streams.commit("th-1", :thread, [said("m2", nil, "needle after")])
+    restart()
+
+    assert texts("needle") == ["needle after"]
+  end
+
+  test "a start whose reading the store refused is made up for by the next" do
+    asked("th-1", "r1")
+    refusing(&Search.backfill/0)
+    assert texts("needle") == []
+
+    restart()
+    assert texts("needle") == ["needle in th-1"]
+  end
+
+  # A stream that stops says what it committed had nothing to index, so a start after a clean
+  # stop reads no thread's log.
+  test "a clean stop leaves no thread for the next start to read" do
+    asked("th-1", "r1")
+    asked("th-2", "r2")
+    :ok = Search.backfill()
+
+    # A run's start shows no message and hides none.
+    {:ok, _} = HalC2.Streams.commit("th-1", :thread, [said("m2", "r1", "needle two")])
+    {:ok, _} = HalC2.Streams.commit("th-1", :thread, [status("r1", "running")])
+    _ = :sys.get_state(Store)
+    assert [{"th-1", _}] = Store.unread_threads(Store.path())
+
+    stop_supervised!(HalC2.Streams)
+    _ = :sys.get_state(Store)
+    assert Store.unread_threads(Store.path()) == []
+  end
+
+  defp asked(thread, run) do
+    {:ok, _} =
+      Store.append([
+        {:thread, thread,
+         [
+           {"thread", thread, %{"s" => %{"id" => thread}}},
+           {"run", run, %{"s" => %{"id" => run, "ordinal" => 1, "status" => "completed"}}},
+           said("m-#{thread}", run, "needle in #{thread}")
+         ]}
+      ])
+  end
+
+  defp status(run, status), do: {"run", run, %{"s" => %{"status" => status}}}
+
+  # The MC again, over the same store.
+  defp restart do
+    path = Store.path()
+    for child <- [HalC2.Streams, Store], do: stop_supervised(child)
+    start_supervised!({Store, path: path})
+    start_supervised!(HalC2.Streams)
+    :ok = Search.backfill()
+    _ = :sys.get_state(Store)
+  end
+
+  # `fun` with every new message, and every change to one, refused by the store.
+  defp refusing(fun) do
+    for {name, on} <- [refuse_new: "INSERT", refuse_change: "UPDATE"] do
+      sql("""
+      CREATE TRIGGER #{name} BEFORE #{on} ON messages
+      BEGIN SELECT RAISE(ABORT, 'refused'); END
+      """)
+    end
+
+    fun.()
+    _ = :sys.get_state(Store)
+    for name <- ~w(refuse_new refuse_change), do: sql("DROP TRIGGER #{name}")
+  end
+
+  defp sql(sql) do
+    {:ok, db} = Exqlite.Sqlite3.open(Store.path())
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+  end
+
+  # As an older MC leaves every thread.
+  defp unread do
+    _ = :sys.get_state(Store)
+    sql("UPDATE streams SET searched = NULL")
+  end
+
   # A backfill stopped with `thread` read and none of its messages `ids` indexed yet.
   defp held_backfill(thread, ids) do
-    :ok = Search.read_again()
+    unread()
 
     backfill =
       Task.async(fn ->
@@ -185,20 +329,27 @@ defmodule HalC2.SearchBackfillTest do
     :erlang.trace(backfill.pid, true, [:call, :arity])
     send(backfill.pid, :go)
     assert_receive {:trace, _, :call, {Search, :index_thread, 3}}, 30_000
-    true = :erlang.suspend_process(backfill.pid)
-    :erlang.trace(backfill.pid, false, [:call, :arity])
+    held? = hold(backfill.pid)
     :erlang.trace_pattern({Search, :index_thread, 3}, false, [:local])
     _ = :sys.get_state(Store)
 
-    if texts("needle") == [] do
+    if held? and texts("needle") == [] do
+      :erlang.trace(backfill.pid, false, [:call, :arity])
       backfill
     else
-      # It was quicker than the hold.
-      true = :erlang.resume_process(backfill.pid)
+      # It was quicker than the hold, or done before it.
+      if held?, do: :erlang.resume_process(backfill.pid)
       :ok = Task.await(backfill, 60_000)
       Store.index_messages(thread, for(id <- ids, do: {id, :deleted}))
       held_backfill(thread, ids)
     end
+  end
+
+  # Whether `pid` was there to suspend.
+  defp hold(pid) do
+    :erlang.suspend_process(pid)
+  rescue
+    ArgumentError -> false
   end
 
   defp said(id, run, text) do
@@ -224,7 +375,6 @@ defmodule HalC2.SearchBackfillTest do
     thread("th-done")
     thread("th-importing")
     :ok = Store.put_meta("import.thread.th-importing", "events:project-1")
-    :ok = Search.read_again()
 
     :ok = Search.backfill()
 

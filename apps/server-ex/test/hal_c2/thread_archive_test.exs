@@ -601,6 +601,40 @@ defmodule HalC2.ThreadArchiveTest do
     assert ThreadArchive.local_thread("th-legacy") == nil
   end
 
+  # As the import command stores one with no MC running: no stream indexes what it says.
+  test "a thread imported with no streams running can be searched, and holds what came last",
+       %{root: root} do
+    stop_supervised!(HalC2.Streams)
+    path = HalC2.Store.path()
+
+    found = fn ->
+      Enum.sort(for {_, id, _, _, _} <- HalC2.Store.search_messages(path, "%cart%", 10), do: id)
+    end
+
+    thread = ["thread", "th-cart", %{"id" => "th-cart", "title" => "Cart", "projectId" => "shop"}]
+
+    [m1, m2] =
+      for id <- ~w(m1 m2),
+          do: ["message", id, %{"id" => id, "role" => "user", "text" => "the cart, #{id}"}]
+
+    import = &ThreadArchive.import_archive(archive(root, %{"entities" => &1}), project: "shop")
+
+    assert {:ok, _} = import.([thread, m1, m2])
+    assert found.() == ~w(m1 m2)
+    assert HalC2.Store.unread_threads(path) == []
+
+    # It moved on, lost a message there, and comes back.
+    {:ok, _} =
+      HalC2.Store.append([
+        {:thread, "th-cart",
+         [{"thread", "th-cart", %{"s" => %{"movedTo" => %{"label" => "laptop"}}}}]}
+      ])
+
+    assert {:ok, _} = import.([thread, m2])
+    assert found.() == ~w(m2)
+    assert HalC2.Store.unread_threads(path) == []
+  end
+
   # A bundle of the branch `feature` of a laptop's clone of `root`, a commit ahead of it,
   # and that commit.
   defp feature_bundle(context, root) do

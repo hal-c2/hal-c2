@@ -6,7 +6,9 @@ defmodule HalC2.SearchVisibilityPropTest do
   A case sends and queues messages, starts, steers, edits, cancels, cuts off and deletes them,
   rewinds past turns and brings those back, and among it starts the MC again, reads every
   thread again, does that beside the commits, or hands the store to an older MC, which knows
-  nothing of hidden messages. Threads keep almost nothing in memory, so most of what a rewind
+  nothing of hidden messages. The MC is also killed after a commit and before what it says of
+  the index is written, and its store refuses to index what it committed or read: the next
+  start makes up for each. Threads keep almost nothing in memory, so most of what a rewind
   hides is on disk.
 
   The reference says of each message what the user did to it. The transcript
@@ -79,15 +81,19 @@ defmodule HalC2.SearchVisibilityPropTest do
           {2, :unrewind},
           {1, :restart},
           {1, :read_again},
-          {1,
-           {:read_beside,
-            resize(5, list(oneof([:send, :queue, {:cancel, nat()}, {:rewind, nat()}])))}},
-          {1,
-           {:older_mc,
-            resize(4, list(oneof([:send, :queue, {:cancel, nat()}, {:rewind, nat()}])))}}
+          {1, {:read_beside, some_steps()}},
+          {1, {:older_mc, some_steps(), boolean()}},
+          {1, {:killed, some_steps()}},
+          {1, {:refused, some_steps(), some_steps()}},
+          {1, {:refused_read, some_steps()}}
         ])
       )
     )
+  end
+
+  defp some_steps do
+    kinds = [:send, :queue, {:start, nat()}, {:edit, nat()}, {:cancel, nat()}, {:cut_off, nat()}]
+    resize(4, list(oneof(kinds ++ [{:delete, nat()}, {:rewind, nat()}, :unrewind])))
   end
 
   # Where finds start: the `n`th message, or one there never was, an occurrence in it, and how
@@ -292,39 +298,73 @@ defmodule HalC2.SearchVisibilityPropTest do
   end
 
   defp step(:restart, model) do
-    restart(fn -> :ok end)
-    model
+    restart(fn -> model end)
   end
 
   defp step(:read_again, model) do
-    :ok = Search.read_again()
+    unread()
     :ok = Search.backfill()
     model
   end
 
   # A backfill reads the thread while its stream commits.
   defp step({:read_beside, steps}, model) do
-    :ok = Search.read_again()
+    unread()
     backfill = Task.async(&Search.backfill/0)
     model = Enum.reduce(steps, model, &step/2)
     :ok = Task.await(backfill, :infinity)
     model
   end
 
-  # An older MC runs on the store: it indexes as it did, and never says what is hidden. Its
-  # last write is after what it hides, and the next start of this one is told by it.
-  defp step({:older_mc, steps}, model) do
-    model = Enum.reduce(steps ++ [:send], model, &step/2)
-    _ = :sys.get_state(Store)
-
+  # An older MC runs on the store: it indexes what is said as it did, tells the index nothing
+  # of what it hides, and when `reads?` starts with writing every message again.
+  defp step({:older_mc, steps, reads?}, model) do
     restart(fn ->
-      sql("""
-      INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)
-      SELECT stream, id, role, text, created_at, typed, folded FROM messages
-      """)
-    end)
+      if reads?,
+        do:
+          sql("""
+          INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)
+          SELECT stream, id, role, text, created_at, typed, folded FROM messages
+          """)
 
-    model
+      later = to_the_log(steps, model)
+
+      for {id, %{state: state} = m} when state != :deleted <- later,
+          m.words != model[id][:words],
+          text = text(List.last(m.words), m.times) do
+        sql("""
+        INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)
+        SELECT key, '#{id}', 'user', '#{text}', '#{@at}', 1, '#{text}'
+        FROM streams WHERE id = '#{@thread}'
+        """)
+      end
+
+      later
+    end)
+  end
+
+  # The MC is killed with the steps in the log and none of them in the index yet.
+  defp step({:killed, steps}, model), do: restart(fn -> to_the_log(steps, model) end)
+
+  # The store commits the first steps and refuses to index them, as with a full disk, and
+  # takes what comes after. The next start has it all.
+  defp step({:refused, refused, taken}, model) do
+    model = refusing(fn -> Enum.reduce(refused, model, &step/2) end)
+    model = Enum.reduce(taken, model, &step/2)
+    restart(fn -> model end)
+  end
+
+  # The same as a start reads every thread, and what no index has heard of with them.
+  defp step({:refused_read, steps}, model) do
+    unread()
+    model = refusing(fn -> restart(fn -> to_the_log(steps, model) end) end)
+    restart(fn -> model end)
+  end
+
+  # As a store this version never read: the next start reads every thread.
+  defp unread do
+    _ = :sys.get_state(Store)
+    sql("UPDATE streams SET searched = NULL")
   end
 
   defp say(model, status, intent) do
@@ -408,18 +448,50 @@ defmodule HalC2.SearchVisibilityPropTest do
   defp item_id(message), do: "turn-item:user:#{message}"
   defp pad(n), do: String.pad_leading("#{n}", 4, "0")
 
-  defp commit(changes), do: {:ok, _} = Streams.commit(@thread, :thread, changes)
+  defp commit(changes) do
+    {:ok, _} =
+      if Process.get(:to_the_log),
+        do: Store.append([{:thread, @thread, changes}]),
+        else: Streams.commit(@thread, :thread, changes)
+  end
 
-  # The backfill an MC runs as it starts (`HalC2.Application`) included.
-  defp restart(while_stopped) do
-    Enum.each([HalC2.Shell, Streams, Store], &HalC2.Prop.stop_service/1)
-    while_stopped.()
+  # The steps as commits nothing indexes. No stream is running.
+  defp to_the_log(steps, model) do
+    Process.put(:to_the_log, true)
+    model = Enum.reduce(steps, model, &step/2)
+    Process.delete(:to_the_log)
+    model
+  end
+
+  # The backfill an MC runs as it starts (`HalC2.Application`) included. Answers what
+  # `between` does, which has only the store.
+  defp restart(between) do
+    Enum.each([HalC2.Shell, Streams], &HalC2.Prop.stop_service/1)
+    result = between.()
+    HalC2.Prop.stop_service(Store)
     Enum.each([Store, Streams, HalC2.Shell], &HalC2.Prop.start_service/1)
     :ok = Search.backfill()
+    result
+  end
+
+  # `fun` with every write of a message refused, whoever writes it.
+  defp refusing(fun) do
+    for {name, on} <- [refuse_new: "INSERT", refuse_change: "UPDATE", refuse_gone: "DELETE"] do
+      sql("""
+      CREATE TRIGGER #{name} BEFORE #{on} ON messages
+      BEGIN SELECT RAISE(ABORT, 'refused'); END
+      """)
+    end
+
+    result = fun.()
+    _ = :sys.get_state(Store)
+    for name <- ~w(refuse_new refuse_change refuse_gone), do: sql("DROP TRIGGER #{name}")
+    result
   end
 
   defp sql(sql) do
     {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
     :ok = Exqlite.Sqlite3.execute(db, sql)
     :ok = Exqlite.Sqlite3.close(db)
   end

@@ -107,9 +107,10 @@ defmodule HalC2.Application do
       HalC2.Orchestration.Effects,
       # Wakes threads for work their provider finished in the background.
       HalC2.Orchestration.Wake,
-      # Named by its mark, so a release upgrade that reads every thread again does it at once.
+      # Named by the column that says what is read, so a release upgrade that reads every
+      # thread again does it at once.
       Supervisor.child_spec({Task, &HalC2.Search.backfill/0},
-        id: {:search_backfill, HalC2.Search.mark()}
+        id: {:search_backfill, :searched}
       ),
       {Registry, keys: :duplicate, name: HalC2.Traces.Registry},
       # Again here, so a release upgrade that brings them installs them too (`observe/0`).

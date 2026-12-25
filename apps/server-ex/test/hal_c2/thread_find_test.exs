@@ -102,6 +102,28 @@ defmodule HalC2.ThreadFindTest do
     assert %{"totalMatches" => 0, "activeIndex" => 0, "match" => nil} = find("nowhere", start)
   end
 
+  # A steer restarts the attempt, and leaves an interrupt result nobody asked for behind.
+  test "a find starts at an interrupt result only where the transcript shows it" do
+    for {run, n} <- [{"r1", 1}, {"r2", 2}] do
+      run(run, "completed", n)
+
+      commit([
+        {"run-attempt", "a-#{run}",
+         %{"s" => %{"runId" => run, "rootNodeId" => "node", "status" => "superseded"}}}
+      ])
+    end
+
+    said("m1", "r1", "deploy")
+    item("left", "r1", %{"type" => "run_interrupt_result", "nodeId" => "node"})
+    item("stop", "r2", %{"type" => "run_interrupt_request"})
+    item("stopped", "r2", %{"type" => "run_interrupt_result", "nodeId" => "node"})
+    said("m2", "r2", "deploy")
+
+    from = &at(find("deploy", %{"start" => %{"entryId" => &1, "occurrence" => 0}}))
+    assert from.("stopped") == {1, "m2", 0}
+    assert from.("left") == {0, "m1", 0}
+  end
+
   test "text matches as it reads: letters of any case or accent, whitespace, quotes, Markdown" do
     run("r1", "completed")
     said("m1", "r1", "The CAFÉ is\n  open 🎉 don’t knock")
@@ -144,6 +166,17 @@ defmodule HalC2.ThreadFindTest do
     said("async-answer:q-card2", "r2", "When?\nMonday, Tuesday")
     assert total("monday") == 2
     assert total("sunday") == 1
+    # Several to one question read as one text, and each question's on its own.
+    assert total("monday, tuesday") == 2
+    assert total("tuesday sunday") == 0
+
+    # Context sent with an answer is its label there, not the link.
+    card.("card4", "r1", %{
+      "0" => "See [PR comment](hal-c2-context://v1/review-comment/ctx_1) **first**"
+    })
+
+    assert total("see pr comment **first**") == 1
+    assert total("review-comment") == 0
 
     # A question nobody answered has none.
     item("card3", "r1", %{

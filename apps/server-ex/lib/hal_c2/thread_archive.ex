@@ -962,10 +962,11 @@ defmodule HalC2.ThreadArchive do
       {:ok, _} = Streams.commit(id, :thread, changes)
       Streams.flush_shell(id)
     else
-      HalC2.Search.storing_thread(id, fn ->
-        {:ok, _} = Store.append([{:thread, id, changes}])
-      end)
-
+      {:ok, _} = Store.append([{:thread, id, changes}])
+      # Nothing else writes the thread, so it is loaded as its stream would load it, the older
+      # runs written to disk. Cut off here, the next start indexes it (`Search.backfill/0`).
+      state = StreamState.load(Store.path(), id, store: Store, max_legacy: :infinity)
+      :ok = HalC2.Search.index_thread(id, state)
       HalC2.Projection.rebuild(id)
     end
 

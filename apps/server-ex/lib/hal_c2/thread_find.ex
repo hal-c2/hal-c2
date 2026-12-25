@@ -20,6 +20,8 @@ defmodule HalC2.ThreadFind do
   import HalC2.Projection.JS, only: [get: 2]
 
   @found ~w(user_message assistant_message proposed_plan user_input_request)
+  # A link to context sent with an answer.
+  @context ~r/!?\[([^\]]*)\]\((?:hal-c2|t3)-context:\/\/[^)]*\)/
   # How many items' messages are read together.
   @page 200
 
@@ -75,7 +77,7 @@ defmodule HalC2.ThreadFind do
   defp entries(_state, "", _start), do: []
 
   defp entries(state, query, start) do
-    index = Timeline.index(StreamState.list(state, "run"), [], [])
+    index = Timeline.index(state)
 
     state
     |> StreamState.all("turn-item")
@@ -113,11 +115,16 @@ defmodule HalC2.ThreadFind do
   defp said(%{"type" => "user_input_request"} = item, _messages) do
     answers = item |> get("questionAnswer") |> get("answers")
 
-    # One answer, several, or several in Codex's own shape, one text for each.
-    for {_question, answer} <- if(is_map(answers), do: answers, else: %{}),
-        answer = if(is_map(answer), do: answer["answers"], else: answer),
-        text when is_binary(text) <- List.wrap(answer),
-        do: text
+    # One answer, several, or several in Codex's own shape: the card draws each question's as
+    # one text, and context sent with it as its label.
+    for {_question, answer} <- if(is_map(answers), do: answers, else: %{}) do
+      answer = if(is_map(answer), do: answer["answers"], else: answer)
+
+      answer
+      |> List.wrap()
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.map_join(", ", &String.replace(&1, @context, "\\1"))
+    end
   end
 
   defp said(%{"type" => "proposed_plan"} = item, _messages), do: [drawn(item["markdown"])]
