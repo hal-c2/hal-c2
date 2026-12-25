@@ -179,7 +179,9 @@ pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 **Review trusted pull requests on this machine** opts out for the pull requests
 HAL-C2 trusts: those opened by a member or collaborator of the repository, or by one
 of your **Trusted logins**, unless their commits come from someone else's fork or are
-unsigned on any fork. With
+unsigned on any fork. A collaborator or organization member counts whatever their access, so on GitHub and
+Forgejo someone who can only read the repository is trusted too. Leave this off where
+you would not run such a person's code yourself. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
