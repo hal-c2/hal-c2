@@ -1464,7 +1464,7 @@ defmodule HalC2.PullRequests.GitHub do
   open one before the rest. Every reader of this answer asks it through
   `HalC2.PullRequests.Branches`.
 
-  A branch no remote holds (`:unpublished`, `:cut_from_default`) is still asked by its
+  A branch no remote holds (`:unpublished`, `:cut_from_base`) is still asked by its
   own name: a merged pull request's branch the host deleted is one, and discovery and
   merged-worktree cleanup need its answer. Branch status skips them (`HalC2.Vcs`).
   """

@@ -72,9 +72,27 @@ defmodule HalC2.PullRequests.Checkout do
         do: HalC2.Vcs.CheckoutLock.run(cwd, "git.preparePullRequestThread", prepare),
         else: prepare.()
 
+    with {:ok, %{"branch" => branch, "pullRequest" => %{"url" => url}}} when is_binary(url) <-
+           result,
+         do: HalC2.Vcs.write_config(cwd, ["config", checked_out_key(branch), url])
+
     HalC2.Vcs.Watch.refresh(cwd)
     result
   end
+
+  @doc """
+  Whether the pull request at `url` is the one HAL-C2 last checked out onto `branch` of
+  checkout `cwd` (`prepare/1`), which ties it to threads made on the branch after it was
+  merged or closed. Kept in the repository's git config, so it goes with the branch.
+  """
+  def checked_out?(cwd, branch, url) do
+    case Git.ok(cwd, ["config", "--get", checked_out_key(branch)]) do
+      {:ok, checked_out} -> String.trim(checked_out) == url
+      _ -> false
+    end
+  end
+
+  defp checked_out_key(branch), do: "branch.#{branch}.hal-c2-pull-request"
 
   # --- reading -------------------------------------------------------------------------
 
