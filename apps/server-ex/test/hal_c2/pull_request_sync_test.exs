@@ -1794,6 +1794,51 @@ defmodule HalC2.PullRequestSyncTest do
     assert %{"settledOverride" => "settled"} = thread(id)
   end
 
+  # A shell merge's re-check, of a thread whose newest change the sidebar has yet to show.
+  test "a thread refused as it settles still has its branch read afresh at the next check",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [%{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature")]}])
+    id = thread!("t-refused", %{"branch" => "feature"})
+    start_supervised!(HalC2.PullRequests.Branches)
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+
+    assert {:ok, %{"number" => 5, "state" => "open"}} =
+             Discovery.branch_pull_request(project, Discovery.remote(root), root, "feature")
+
+    merged = %{
+      "number" => 5,
+      "url" => "#{@url}5",
+      "state" => "MERGED",
+      "headRefName" => "feature",
+      "mergedAt" => "2030-01-01T00:00:00Z"
+    }
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature"], "stdout" => [merged]}
+    ])
+
+    :atomics.put(clock, 1, 1_000_001)
+    start_supervised!({Settlement, interval: nil})
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"title" => "New"}}}])
+    :ok = Settlement.recheck(id)
+    # The re-check, then the check it had the service send itself.
+    _ = :sys.get_state(Settlement)
+    _ = :sys.get_state(Settlement)
+
+    :ok = HalC2.Streams.flush_shell(id)
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    _ = :sys.get_state(Settlement)
+    _ = :sys.get_state(Settlement)
+    assert %{"settledOverride" => "settled"} = thread(id)
+  end
+
   test "an MC without automatic actions does not poll, and asks when they come back", %{
     dir: dir
   } do

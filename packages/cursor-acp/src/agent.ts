@@ -3,6 +3,7 @@ import type {
   InteractionUpdate,
   McpServerConfig,
   ModelParameterDefinition,
+  ModelParameterValue,
   ModelSelection,
   ModelVariant,
   SdkCredentialStore,
@@ -10,6 +11,8 @@ import type {
   SendOptions,
   ToolCall,
 } from "@cursor/sdk";
+
+import { cliUsesHttp1, type Host, makeEditorVariables } from "./host.ts";
 
 /**
  * Cursor as an Agent Client Protocol agent, so a HAL-C2 MC runs it like any other ACP
@@ -40,6 +43,8 @@ export interface CursorSdk {
     ReadonlyArray<{
       readonly id: string;
       readonly displayName: string;
+      /** Other names Cursor takes for the model. */
+      readonly aliases?: ReadonlyArray<string>;
       /** The model's own options (reasoning, context size, ...) and its default variant. */
       readonly parameters?: ReadonlyArray<ModelParameterDefinition>;
       readonly variants?: ReadonlyArray<ModelVariant>;
@@ -55,6 +60,8 @@ export interface CursorSdk {
     readonly signal: AbortSignal;
     readonly onLoginUrl: (url: string) => void;
   }) => Promise<unknown>;
+  /** Runs every agent of this process over HTTP/1.1 instead of HTTP/2. */
+  readonly useHttp1: () => void;
   /** Whether an SDK failure means the credentials were refused. */
   readonly isAuthError: (cause: unknown) => boolean;
 }
@@ -196,6 +203,8 @@ export function makeCursorAcp(input: {
   readonly sdk: CursorSdk;
   readonly mode: RuntimeMode;
   readonly write: (message: object) => void;
+  /** The process the SDK runs in, whose environment it reads. */
+  readonly host: Host;
   /** The platform the MC runs on (`process.platform`); Cursor's sandbox is not on Windows. */
   readonly platform?: string;
   /** Whether HAL-C2 trusts the workspace's repository-local settings. */
@@ -204,6 +213,8 @@ export function makeCursorAcp(input: {
   readonly catalogTimeoutMs?: number;
 }) {
   const { sdk, write } = input;
+  if (cliUsesHttp1(input.host.env)) sdk.useHttp1();
+  const editorVariables = makeEditorVariables(input.host);
   const sessions = new Map<string, Session>();
   const pending = new Map<JsonRpcId, (result: unknown) => void>();
   let nextRequest = 0;
@@ -312,6 +323,9 @@ export function makeCursorAcp(input: {
     windows && input.mode === "auto-accept-edits"
       ? "Cursor cannot sandbox on Windows, so auto-accept edits cannot run on a Windows MC."
       : undefined;
+  // Project settings, rules and MCP servers stay deferred until HAL-C2 trusts the
+  // workspace; text generation never loads setting sources.
+  const loadsProject = !text && input.trusted !== false;
   const agentOptions = (
     cwd: string,
     key: string,
@@ -335,23 +349,69 @@ export function makeCursorAcp(input: {
           input.mode !== "full-access" && input.mode !== "text-generation-unsandboxed" && !windows,
       },
       enableAgentRetries: true,
-      // Project settings, rules and MCP servers stay deferred until HAL-C2
-      // trusts the workspace; text generation never loads setting sources.
       settingSources: text
         ? []
-        : input.trusted === false
-          ? ["user", "team", "mdm", "plugins"]
-          : ["project", "user", "team", "mdm", "plugins"],
+        : [...(loadsProject ? ["project" as const] : []), "user", "team", "mdm", "plugins"],
     },
   });
 
-  // Each model's catalog variants, for Max Mode when a model is picked.
+  // Each model's catalog variants, for its default parameters and Max Mode when it is
+  // picked, and the model each alias names.
   const variantsByModel = new Map<string, ReadonlyArray<ModelVariant>>();
+  const modelByAlias = new Map<string, string>();
 
-  const modelOption = async (key: string, current: string, stored = false) => {
-    const { models, catalogError } = await catalog(key, stored);
+  /**
+   * The model to run: the picked parameters, and the catalog's default for every one
+   * left unset, since some Cursor plans refuse a run that leaves one out (upstream
+   * #28722). Defaults that make no variant of the catalog's with the picks are left to
+   * Cursor.
+   */
+  const selection = (asked: string, picked: ReadonlyArray<ModelParameterValue>): ModelSelection => {
+    const known = asked === "default" || variantsByModel.has(asked);
+    const id = known ? asked : (modelByAlias.get(asked) ?? asked);
+    const variants = variantsByModel.get(id) ?? [];
+    const matching = (params: ReadonlyArray<ModelParameterValue>) =>
+      variants.filter((variant) =>
+        params.every((param) =>
+          variant.params.some((entry) => entry.id === param.id && entry.value === param.value),
+        ),
+      );
+    const defaults = variants.find((variant) => variant.isDefault === true)?.params ?? [];
+    const complete = [
+      ...picked,
+      ...defaults.filter((entry) => !picked.some((pick) => pick.id === entry.id)),
+    ];
+    const params =
+      matching(complete).length === 0 && matching(picked).length > 0 ? picked : complete;
+    // A variant that only runs in Max Mode must ask for it, or Cursor refuses the
+    // run's parameters (upstream #21074).
+    const consistent = matching(params);
+    const maxMode =
+      consistent.length > 0 && consistent.every((variant) => variant.isMaxMode === true);
+    return {
+      id,
+      ...(params.length === 0 ? {} : { params: [...params] }),
+      ...(maxMode ? { maxMode: true } : {}),
+    };
+  };
+
+  /**
+   * The model picker's options. A `probe` asks for a list that timed out once more, since
+   * one slow answer is no outage (upstream #34553); a thread's session never waits twice.
+   */
+  const modelOption = async (key: string, current: string, stored: boolean, probe: boolean) => {
+    const first = await catalog(key, stored);
+    const { models, catalogError } =
+      probe && first.catalogError === "timeout" ? await catalog(key, stored) : first;
+    // The newest list replaces the last whole: Cursor can give an alias to another model.
+    if (catalogError === undefined) {
+      variantsByModel.clear();
+      modelByAlias.clear();
+    }
     for (const model of models) {
-      if (model.variants !== undefined) variantsByModel.set(model.id, model.variants);
+      variantsByModel.set(model.id, model.variants ?? []);
+      for (const alias of model.aliases ?? [])
+        if (!modelByAlias.has(alias)) modelByAlias.set(alias, model.id);
     }
     return {
       catalogError,
@@ -363,14 +423,19 @@ export function makeCursorAcp(input: {
           currentValue: current,
           options: [
             { value: "default", name: "Auto" },
-            // Each model's parameters ride along, for the client's model options.
-            ...models.map((model) => ({
-              value: model.id,
-              name: model.displayName,
-              ...(model.parameters === undefined || model.parameters.length === 0
-                ? {}
-                : { _meta: { parameters: model.parameters, variants: model.variants ?? [] } }),
-            })),
+            // Each model's aliases and parameters ride along, for the client's model
+            // list and options.
+            ...models.map(({ id, displayName, aliases = [], parameters = [], variants = [] }) => {
+              const meta = {
+                ...(aliases.length === 0 ? {} : { aliases }),
+                ...(parameters.length === 0 ? {} : { parameters, variants }),
+              };
+              return {
+                value: id,
+                name: displayName,
+                ...(Object.keys(meta).length === 0 ? {} : { _meta: meta }),
+              };
+            }),
           ],
         },
         // Cursor's own plan mode, which the client's plan toggle chooses.
@@ -398,18 +463,19 @@ export function makeCursorAcp(input: {
     const { key, stored } = await requireKey();
     const cwd = String(params.cwd ?? process.cwd());
     const model: ModelSelection = { id: "default" };
-    // Everything that can refuse the session runs before an agent exists, so
-    // a refused open never orphans one. The account read is the probe's alone.
-    const { options, catalogError } = await modelOption(key, model.id, stored);
     const meta = params._meta as
       | { readonly probe?: unknown; readonly sessionCwd?: unknown }
       | undefined;
     const probe = meta?.probe === true;
+    // Everything that can refuse the session runs before an agent exists, so
+    // a refused open never orphans one. The account read is the probe's alone.
+    const { options, catalogError } = await modelOption(key, model.id, stored, probe);
     // Where the session was started, when its thread has moved since (a worktree).
     const storeCwd =
       typeof meta?.sessionCwd === "string" && meta.sessionCwd !== cwd ? meta.sessionCwd : undefined;
     const who = probe ? await account(key, stored) : undefined;
     const servers = mcpServers(params.mcpServers);
+    if (loadsProject) editorVariables(cwd);
     const agent = await guard(
       agentId === undefined
         ? sdk.createAgent(agentOptions(cwd, key, model, servers))
@@ -495,7 +561,7 @@ export function makeCursorAcp(input: {
     const updates = makeUpdateTranslator(
       (update) => notify(sessionId, update),
       (childSession, update) => notify(childSession, update),
-      { suppressText: compacting },
+      { suppressText: compacting, stopped: () => current.stopped },
     );
     const used: TurnUsage[] = [];
     const send = () =>
@@ -627,23 +693,7 @@ export function makeCursorAcp(input: {
                 : [],
             )
           : [];
-        // A variant that only runs in Max Mode must ask for it, or Cursor
-        // refuses the run's parameters (upstream #21074): when every catalog
-        // variant consistent with the picked parameters is a Max Mode one,
-        // the run is a Max Mode run.
-        const variants = variantsByModel.get(params.value) ?? [];
-        const consistent = variants.filter((variant) =>
-          picked.every((pick) =>
-            variant.params.some((entry) => entry.id === pick.id && entry.value === pick.value),
-          ),
-        );
-        const maxMode =
-          consistent.length > 0 && consistent.every((variant) => variant.isMaxMode === true);
-        current.model = {
-          id: params.value,
-          ...(picked.length === 0 ? {} : { params: picked }),
-          ...(maxMode ? { maxMode: true } : {}),
-        };
+        current.model = selection(params.value, picked);
       }
       if (params.configId === "mode") {
         current.mode = params.value === "plan" ? "plan" : "agent";
@@ -695,7 +745,11 @@ export function makeCursorAcp(input: {
 export function makeUpdateTranslator(
   emit: (update: object) => void,
   emitChild: (sessionId: string, update: object) => void = () => {},
-  options: { readonly suppressText?: boolean } = {},
+  options: {
+    readonly suppressText?: boolean;
+    /** Whether the user stopped the run, which ends its shells with a non-zero exit. */
+    readonly stopped?: () => boolean;
+  } = {},
 ) {
   let segment = 0;
   let last: "text" | "thinking" | "tool" | undefined;
@@ -862,10 +916,14 @@ export function makeUpdateTranslator(
         childTranslators.delete(update.callId);
         const output = toolOutput(update.toolCall);
         const rawOutput = toolRawOutput(update.toolCall);
+        const failed = toolFailed(update.toolCall);
+        const interrupted =
+          failed && update.toolCall.type === "shell" && options.stopped?.() === true;
         emit({
           sessionUpdate: "tool_call_update",
           toolCallId: update.callId,
-          status: toolFailed(update.toolCall) ? "failed" : "completed",
+          status: failed ? "failed" : "completed",
+          ...(interrupted ? { _meta: { interrupted: true } } : {}),
           ...toolFields(update.toolCall),
           ...(output === ""
             ? {}
@@ -898,8 +956,10 @@ export function makeUpdateTranslator(
         // subagent's child session, which the MC shows as its child thread.
         let child = childTranslators.get(update.callId);
         if (child === undefined) {
-          child = makeUpdateTranslator((childUpdate) =>
-            emitChild(`cursor-task-${update.callId}`, childUpdate),
+          child = makeUpdateTranslator(
+            (childUpdate) => emitChild(`cursor-task-${update.callId}`, childUpdate),
+            undefined,
+            options.stopped === undefined ? {} : { stopped: options.stopped },
           );
           childTranslators.set(update.callId, child);
         }
@@ -1039,6 +1099,9 @@ function toolFields(toolCall: ToolCall) {
 
 function toolFailed(toolCall: ToolCall): boolean {
   if (toolCall.result?.status === "error") return true;
+  // Cursor calls a shell that ran a success, whatever its command exited with.
+  if (toolCall.type === "shell" && toolCall.result?.status === "success")
+    return (toolCall.result.value.exitCode ?? 0) !== 0;
   return (
     toolCall.type === "mcp" &&
     toolCall.result?.status === "success" &&

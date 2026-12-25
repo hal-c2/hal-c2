@@ -916,12 +916,20 @@ mod CODE-REVIEW-CLAIMS is
 
   --- ... or its sandbox was made and then lost before its agent started (#3924): the
   --- review is queued again, its claim given back, and starts in a new one. Past its
-  --- retries it fails as sandbox-failed or start-ended does.
+  --- retries it fails as sandbox-failed or start-ended does. So goes a run whose call
+  --- to its plugin's server ran out after its claim, that server held up (#4029) ...
   rl [sandbox-lost] :
     { mc(X, true, N, rv(running, true, Rd, Hd, E, Ho)) losses(s F) C }
     => { pump(X, note(X, shareOf(X, rv(running, true, Rd, Hd, E, Ho), C),
            mc(X, true, N, queued(rv(running, true, Rd, Hd, E, Ho)))
            giveBack(X, Rd, losses(F) C))) } .
+
+  --- ... and one whose call ran out before its claim, at any step to it, the locks it
+  --- held going with it, is queued again with no claim to give back.
+  rl [start-stalled] :
+    { run(X, Ph) mc(X, true, N, rv(running, false, Rd, Hd, E, Ho)) losses(s F) C }
+    => { pump(X, note(X, shareOf(X, rv(running, false, Rd, Hd, E, Ho), C),
+           mc(X, true, N, queued(rv(running, false, Rd, Hd, E, Ho))) losses(F) C)) } .
 
   --- handle_info {:nodeup, ...}: a review that failed here for want of a sandbox, at the
   --- head it claimed, is queued again, its claim given back, and offered to the machines
@@ -1448,7 +1456,8 @@ mod CODE-REVIEW-CLAIMS is
          run(a, fetch) run(b, fetch) link(a, b) gh(h1) periodic(Bu) turn(a)
          budget(0, 0, 0, Bo, 0, 0) } .
 
-  --- The same, F of the sandboxes made for the runs lost before their agents start.
+  --- The same, F of the runs cut off before their agents start: their sandbox lost, or
+  --- their call to their plugin's server run out.
   op losing : Nat Sys -> Sys .
   eq losing(F, { C }) = { losses(F) C } .
 

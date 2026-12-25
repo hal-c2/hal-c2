@@ -371,7 +371,8 @@ defmodule HalC2.OpenCodeCarryTest do
     from = dir |> machine("laptop", "1.19.0") |> keep()
     to = machine(dir, "desktop", "1.19.0", fault: "late")
 
-    assert capture_log(fn -> assert carry(from, to) == {nil, []} end) == ""
+    # Another test's leftovers can log meanwhile.
+    refute capture_log(fn -> assert carry(from, to) == {nil, []} end) =~ @id
     assert held(to) == nil
   end
 

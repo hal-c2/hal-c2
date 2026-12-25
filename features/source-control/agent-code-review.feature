@@ -9,6 +9,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
 #   https://github.com/hal-c2/hal-c2/issues/3618 (a review running when the plugin or the MC restarts runs on, or again)
 #   https://github.com/hal-c2/hal-c2/issues/3924 (a review whose checkout's upload is dropped, or whose sandbox is lost, before its agent starts)
+#   https://github.com/hal-c2/hal-c2/issues/4029 (a review whose start the plugin's own server held up runs again)
 #   https://github.com/hal-c2/hal-c2/issues/3756 (a review whose turn ended around a restart settles by how it ended)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
@@ -1413,6 +1414,19 @@ Feature: Agent code review
       And the review of #12 is running again
       And the agent's turn fails with "API Error: The socket connection was closed unexpectedly."
       Then the review of #12 is failed saying "The socket connection was closed unexpectedly."
+
+    # The plugin's server was held up for over 30 s as four reviews started, and each was
+    # failed though nothing was wrong with it (#4029).
+    @mc
+    Scenario: A review whose start code review itself held up runs again, a few times
+      Given each fetch of a review's checkout waits for code review to be held up
+      When the user starts a review of #12
+      And the start of the review of #12 is cut off 3 times as code review is held up
+      Then the review of #12 is running again
+      And "code-review" does not say reviews are paused
+      When the start of the review of #12 is cut off 1 times as code review is held up
+      Then the review of #12 is failed saying "Code review on this machine was held up as this review started, and running it again did not help. Retry it."
+      And "code-review" does not say reviews are paused
 
     @mc
     Scenario: A review stopped by the agent's usage limit waits instead of failing

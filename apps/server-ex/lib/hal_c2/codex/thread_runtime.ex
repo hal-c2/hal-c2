@@ -30,6 +30,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Orchestration.{
     AppliedModel,
+    ContinuationRetry,
     Entities,
     TurnWatch,
     UnreadSteers,
@@ -76,6 +77,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
   @leftover_running UserFacingErrors.turn_failure(:previous_turn_active)
+  # How `managed_refusal/1` begins, by which `unsent/1` knows it.
+  @managed_policy "its managed requirements policy"
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -1456,7 +1459,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # The turn's start, as `begin_turn/2` went: started, or failed before Codex took it.
   defp turn_begun(result) do
-    case result do
+    case unsent(result) do
       {:ok, state} ->
         state
 
@@ -1506,6 +1509,27 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Marks a turn that failed with Codex not asked to start it yet, so that a restart's
+  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`). Not one
+  # that would only fail the same way: a Codex that does not work with this release, a
+  # managed policy that forbids the access mode, or a request Codex calls invalid.
+  defp unsent({:error, {:broken_version, _message}, _state} = result), do: result
+
+  defp unsent({:error, {_step, %{"message" => @managed_policy <> _}}, _state} = result),
+    do: result
+
+  defp unsent({:error, reason, %{turn: %{} = turn} = state}) when not is_map_key(turn, :asked) do
+    refusal = with {_step, refusal} <- reason, do: refusal
+    state = %{state | turn: Map.put(turn, :unsent, true)}
+    {:error, reason, ContinuationRetry.refused(state, refusal)}
+  end
+
+  defp unsent(result), do: result
+
+  # From here on Codex may have the turn's prompt, whatever it answers.
+  defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
+  defp asked(state), do: state
+
   # Codex may have started the held turn when the store refuses its start: replayed dry
   # (`Unrecorded`), it would start another. The runtime stops instead, Codex's turn with
   # it, as a `start_turn` call the store refuses does, and TurnWatch, which holds the
@@ -1534,12 +1558,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Its connect and native thread share one project environment load
   # (`HalC2.ProjectEnvironment.once/1`).
   defp begin_turn(state, turn) do
-    state = state |> Map.delete(:opened_model) |> goal_thread(turn)
+    state = state |> Map.drop([:opened_model, :summary]) |> goal_thread(turn)
 
     HalC2.ProjectEnvironment.once(fn ->
       case Goals.command(turn) do
         nil -> begin_native_turn(state, turn)
-        command -> begin_goal_turn(state, turn, command)
+        command -> begin_goal_turn(asked(state), turn, command)
       end
     end)
   end
@@ -2081,9 +2105,17 @@ defmodule HalC2.Codex.ThreadRuntime do
   # instance runs (upgraded, or another earlier on the PATH): Codex's backend serves
   # each client version its own models, so an old app-server refuses models the
   # picker, read from the new Codex, offers.
+  #
+  # One that has exited may not have been heard of here yet: its connection still winds
+  # down, or its end of output is on the way. So the open one is asked what the turn
+  # needs of it anyway, its reasoning summary, before anything is sent for the turn, and
+  # one that has gone is replaced as if its exit had come first.
   defp connect(state, %{ids: ids} = turn) do
     if keeps_conn?(state, turn) do
-      {:ok, state}
+      case reasoning_summary(state.conn, turn.cwd) do
+        :gone -> state |> conn_gone() |> connect(turn)
+        summary -> {:ok, Map.put(state, :summary, summary)}
+      end
     else
       if state.conn_instance == Entities.instance(ids), do: log_replaced(state)
 
@@ -2105,6 +2137,29 @@ defmodule HalC2.Codex.ThreadRuntime do
       stop_conn(state.conn)
       connect(%{state | conn: nil, native_thread_id: nil, compacted: false}, turn)
     end
+  end
+
+  # What the app-server's `:EXIT` does with no turn on it, for one found gone before that
+  # was handled: it is taken here, or ignored once it comes, being another connection's.
+  defp conn_gone(%{conn: conn} = state) do
+    stop_conn(conn)
+
+    reason =
+      receive do
+        {:EXIT, ^conn, reason} -> reason
+      after
+        # The link's exit is here once the connection has stopped: only a bound.
+        1_000 -> :noproc
+      end
+
+    ProviderEnding.log("codex", state.thread_id, false, reason)
+
+    state =
+      if HalC2.Orchestration.Recovery.stopping?(),
+        do: state,
+        else: state |> finish_subagents("failed") |> end_background("failed")
+
+    %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil, compacted: false}
   end
 
   # Whether `turn` runs on the open app-server (`connect/2`).
@@ -2466,7 +2521,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         %{
           reason
           | "message" =>
-              "its managed requirements policy does not allow `#{setting}` `#{value}`, " <>
+              @managed_policy <>
+                " does not allow `#{setting}` `#{value}`, " <>
                 "which this thread's access mode uses. Switch the thread to an access " <>
                 "mode the policy allows."
         }
@@ -2606,7 +2662,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       case configured(state.conn, turn.cwd, "mcp_optional_startup_grace_ms") do
         {:ok, ms} when is_integer(ms) -> %{"mcp_optional_startup_grace_ms" => ms}
         {:ok, _unset} -> %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
-        :error -> %{}
+        _unread -> %{}
       end
 
     config =
@@ -2674,6 +2730,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     plan? = Map.get(turn, :interaction_mode) == "plan"
     context = with_app_context(if(not plan?, do: context(state, turn)), state.thread_id)
 
+    # Read already when the turn found its app-server open (`connect/2`).
+    {summary, state} = Map.pop(state, :summary)
+    summary = summary || reasoning_summary(state.conn, turn.cwd)
+
     params = %{
       "threadId" => state.native_thread_id,
       "input" => input || codex_input(turn),
@@ -2682,7 +2742,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       "approvalPolicy" => approval,
       "approvalsReviewer" => reviewer,
       "sandboxPolicy" => %{"type" => sandbox},
-      "summary" => reasoning_summary(state.conn, turn.cwd),
+      "summary" => if(summary == :gone, do: "auto", else: summary),
       # Always explicit: Codex keeps the last collaboration mode on a resumed thread.
       # No `developer_instructions`: Codex brings its own text for the mode (a model
       # catalog's over its bundled one), so a default turn always leaves plan mode.
@@ -2696,6 +2756,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {options, state} = selected_options(state, turn)
     params = Map.merge(params, options)
+
+    state = asked(state)
 
     case Connection.call(state.conn, "turn/start", params) do
       # Codex answering a new run's start with an earlier run's turn has not
@@ -2714,26 +2776,39 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # The reasoning summary the workspace's Codex configuration asks for. The turn has to name
-  # one, and what it names wins over the configuration.
+  # one, and what it names wins over the configuration. `:gone` when the app-server is.
   defp reasoning_summary(conn, cwd) do
     case configured(conn, cwd, "model_reasoning_summary") do
       {:ok, summary} when is_binary(summary) -> summary
+      :gone -> :gone
       _ -> "auto"
     end
   end
 
   # What Codex's configuration, as it stands in `cwd`, sets `key` to: `{:ok, value}`, nil
-  # when it sets nothing, or `:error` when it could not be read.
+  # when it sets nothing, `:gone` when the app-server is, or `:error` when it could not be
+  # read.
   defp configured(conn, cwd, key) do
     params = %{"cwd" => cwd, "includeLayers" => false}
 
-    case Connection.call(conn, "config/read", params, @config_read_ms) do
+    case ask(conn, "config/read", params, @config_read_ms) do
       {:ok, %{"config" => %{} = config}} -> {:ok, config[key]}
+      :gone -> :gone
       _ -> :error
     end
+  end
+
+  # `Connection.call/4` on an app-server that may have exited unheard of, or be slow:
+  # `:gone` for the first, `{:error, exit}` for one that did not answer in time.
+  defp ask(conn, method, params, timeout) do
+    case Connection.call(conn, method, params, timeout) do
+      {:error, :closed} -> :gone
+      {:error, %{"ended" => true}} -> :gone
+      reply -> reply
+    end
   catch
-    # Too slow, or the app-server is gone, which the call after this one then says.
-    :exit, _ -> :error
+    :exit, {:timeout, _} = reason -> {:error, reason}
+    :exit, _ -> :gone
   end
 
   # HAL-C2's instructions for a default turn with the `hal-c2` server
@@ -3893,22 +3968,14 @@ defmodule HalC2.Codex.ThreadRuntime do
   # answer to the stop is not its end: the next turn is held until Codex reports the
   # left-over one ended (`turn/completed`), and fails if it has not by the stop's
   # deadline (`{:leftover_deadline, _}`), the turn still left over for the one after.
-  # One that cannot be stopped (the app-server does not answer) fails the next at once.
+  # One that cannot be stopped (the app-server does not answer) fails the next at once;
+  # one whose app-server is gone ended with it.
   defp stop_leftover(%{leftover: %{turn: turn_id, thread: thread}, conn: conn} = state)
        when conn != nil do
-    reply =
-      try do
-        Connection.call(
-          conn,
-          "turn/interrupt",
-          %{"threadId" => thread, "turnId" => turn_id},
-          5_000
-        )
-      catch
-        :exit, reason -> {:error, reason}
-      end
+    case ask(conn, "turn/interrupt", %{"threadId" => thread, "turnId" => turn_id}, 5_000) do
+      :gone ->
+        leftover_ended(state, "interrupted")
 
-    case reply do
       {:error, reason} when not is_map(reason) ->
         Logger.warning("codex left-over turn #{turn_id} did not stop: #{inspect(reason)}")
         {:leftover, @leftover_running, state}
@@ -5576,6 +5643,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           into: known do
         sub =
           HalC2.Orchestration.NativeSubagent.start(state.turn.ids, "#{id}:#{thread}", %{
+            "id" => thread,
             "prompt" => item["prompt"] || "",
             "title" => nil,
             "model" => if(item["model"] in [nil, ""], do: nil, else: item["model"]),

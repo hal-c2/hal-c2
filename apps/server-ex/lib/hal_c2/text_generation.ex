@@ -1174,7 +1174,11 @@ defmodule HalC2.TextGeneration do
   # session's. Antigravity refuses a model its account does not list.
   defp acp_model(conn, session_id, session, model, antigravity) do
     option = Enum.find(session["configOptions"] || [], &(&1["id"] == "model")) || %{}
-    offered = for %{"value" => value} <- option["options"] || [], do: value
+
+    offered =
+      for %{"value" => value} = choice <- option["options"] || [],
+          name <- [value | HalC2.Acp.model_aliases(choice)],
+          do: name
 
     cond do
       model in offered and model != option["currentValue"] ->

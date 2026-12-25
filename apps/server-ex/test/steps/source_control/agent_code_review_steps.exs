@@ -1385,13 +1385,66 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :held_fetch, dir)
   end
 
+  # As above for every fetch, which waits for as long as `hold` lasts and then goes on to
+  # the fake GitHub.
+  step "each fetch of a review's checkout waits for code review to be held up", context do
+    dir = Mc.tmp_dir(context.mc, "held-fetch")
+    ssh = Path.join(dir, "ssh")
+    File.write!(Path.join(dir, "hold"), "")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    echo $$ > #{sh(dir)}'/held.tmp' && mv #{sh(dir)}'/held.tmp' #{sh(dir)}'/held'
+    while [ -e #{sh(dir)}'/hold' ]; do sleep 0.05; done
+    exec #{sh(System.fetch_env!("GIT_SSH_COMMAND"))} "$@"
+    """)
+
+    File.chmod!(ssh, 0o755)
+    World.put_env("GIT_SSH_COMMAND", ssh)
+    Map.put(context, :held_fetch, dir)
+  end
+
+  # A run waits at its fetch until the plugin's server is suspended; the call it then
+  # makes to that server runs out, at once and not after the 30 s it waits otherwise. The
+  # next run waits at its own fetch.
+  step "the start of the review of \#{int} is cut off {int} times as code review is held up",
+       %{args: [number, times]} = context do
+    server = Process.whereis(HalC2Plugins.CodeReview)
+
+    cut =
+      for _ <- 1..times do
+        await_held(context.held_fetch)
+        %{reviews: reviews, runs: runs} = :sys.get_state(server)
+        review = reviews[key(context, number)]
+        [run] = for {pid, %{review: %{"key" => k}}} <- runs, k == review["key"], do: pid
+        ref = Process.monitor(run)
+
+        :sys.suspend(server)
+        World.put_app_env(:code_review_server_ms, 0)
+        File.rm!(Path.join(context.held_fetch, "hold"))
+        assert_receive {:DOWN, ^ref, :process, _, {:stalled, _}}, 15_000
+        Application.delete_env(:hal_c2, :code_review_server_ms)
+        File.rm!(Path.join(context.held_fetch, "held"))
+        File.write!(Path.join(context.held_fetch, "hold"), "")
+        :sys.resume(server)
+        review["threadId"]
+      end
+
+    Map.put(context, :thread, List.last(cut))
+  end
+
   step "the checkout of \#{int} is being fetched", context do
-    held = Path.join(context.held_fetch, "held")
+    Map.put(context, :fetching, await_held(context.held_fetch))
+  end
+
+  # The process of the fetch held in `dir`, once there is one.
+  defp await_held(dir) do
+    held = Path.join(dir, "held")
 
     {_, 0} =
       System.cmd("timeout", ["15", "sh", "-c", "until [ -e '#{held}' ]; do sleep 0.05; done"])
 
-    Map.put(context, :fetching, held |> File.read!() |> String.trim())
+    held |> File.read!() |> String.trim()
   end
 
   # The fetch's process is gone, or only waits to be reaped. Stop ends the run with an
@@ -2363,6 +2416,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {reply, context} = plugin(context, "resume", %{})
     assert {:ok, snapshot} = reply
     Map.put(context, :snapshot, snapshot)
+  end
+
+  step "{string} does not say reviews are paused", %{args: [@id]} = context do
+    {reply, context} = plugin(context, "reviews", %{})
+    assert {:ok, %{"problem" => nil, "pausedUntil" => nil}} = reply
+    context
   end
 
   step "the user picks another model for {string}", %{args: [@id]} = context do

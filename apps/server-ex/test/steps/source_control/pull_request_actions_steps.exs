@@ -202,13 +202,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
         %{"args" => ["--method POST", "issues/#{number}/labels"], "stdout" => "[]"},
         %{
           "args" => ["api graphql"],
-          "stdin" => ["labels(first: 100) { nodes { id name } }"],
+          "stdin" => ["labels(first: 100) { pageInfo { hasNextPage } nodes { id name } }"],
           "stdout" => %{
             "data" => %{
               "repository" => %{
                 "pullRequest" => %{
                   "id" => Shared.pr_node_id(),
-                  "labels" => %{"nodes" => [%{"id" => "LA_#{label}", "name" => label}]}
+                  "labels" => %{
+                    "pageInfo" => %{"hasNextPage" => false},
+                    "nodes" => [%{"id" => "LA_#{label}", "name" => label}]
+                  }
                 }
               }
             }

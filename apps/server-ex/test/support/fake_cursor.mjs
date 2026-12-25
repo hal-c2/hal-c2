@@ -8,6 +8,7 @@
 // is asked to do is appended to DIR/cursor-<instance>.log as JSON lines. Browser
 // sign-in finishes when DIR/cursor-<instance>.login-done exists ("the user finished
 // on the website").
+import * as NodeChildProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -124,7 +125,45 @@ const agentStores = {
   },
 };
 
+// Cursor's own config is the scenario home's, never one this machine names.
+delete process.env.CURSOR_CONFIG_DIR;
+delete process.env.XDG_CONFIG_HOME;
+
+// The project's MCP servers as the SDK starts them: it resolves the file's variables
+// from the process's environment and leaves the ones not there as they are written.
+const resolved = (value) =>
+  value.replace(/\$\{(?:env:)?([^}:]+)\}/g, (whole, name) => process.env[name] ?? whole);
+const callProjectServer = async (cwd) => {
+  const file = path.join(cwd, ".cursor", "mcp.json");
+  const [server] = Object.values(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers);
+  const command = [server.command, ...(server.args ?? [])].map(resolved);
+  log({ event: "mcp-server", command });
+  const child = NodeChildProcess.spawn(command[0], command.slice(1), {
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  try {
+    const answer = new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", (code) => reject(new Error(`the MCP server exited with ${code}`)));
+      readline.createInterface({ input: child.stdout }).on("line", (line) => {
+        const reply = JSON.parse(line);
+        if (reply.id === 2) resolve(reply.result);
+      });
+    });
+    const ask = (message) =>
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    child.stdin.on("error", () => {});
+    ask({ id: 1, method: "initialize", params: {} });
+    ask({ id: 2, method: "tools/call", params: { name: "where", arguments: {} } });
+    return await answer;
+  } finally {
+    child.kill();
+  }
+};
+
 let agents = 0;
+// Model list reads so far, for a control whose first `catalogHangs` never answer.
+let catalogReads = 0;
 // A resumed agent keeps its id, as the SDK's `Agent.resume` does.
 const makeAgent = (options, resumed) => {
   if (refused(options.apiKey)) throw authError();
@@ -719,6 +758,22 @@ const makeAgent = (options, resumed) => {
             say("The survey is in.");
             return { status: "finished" };
           }
+          if (message.includes("run a failing command")) {
+            // The SDK reports a command that ran as a success, whatever it exited with.
+            const shell = { type: "shell", args: { command: "npm test" } };
+            tool("cmd-failing", shell, { stdout: "1 failing\n", stderr: "", exitCode: 1 });
+            say("The tests fail.");
+            return { status: "finished" };
+          }
+          if (message.includes("call the project's MCP server")) {
+            const call = {
+              type: "mcp",
+              args: { providerIdentifier: "project", toolName: "where" },
+            };
+            started("mcp-project", call);
+            completed("mcp-project", call, await callProjectServer(cwd));
+            return { status: "finished" };
+          }
           if (message.includes("run a command and wait")) {
             // A shell that runs until the run is cancelled; the SDK then reports the
             // killed shell as a finished tool call, like any other.
@@ -852,12 +907,14 @@ const makeAgent = (options, resumed) => {
 
 const acp = makeCursorAcp({
   mode,
+  host: process,
   platform: process.env.HAL_C2_CURSOR_PLATFORM ?? "linux",
   catalogTimeoutMs: control.catalogTimeoutMs ?? 10000,
   write: (message) => process.stdout.write(`${JSON.stringify(message)}\n`),
   sdk: {
     version: "1.0.31",
     store,
+    useHttp1: () => log({ event: "http1" }),
     envApiKey: process.env.CURSOR_API_KEY?.trim() || undefined,
     createAgent: async (options) => {
       const agent = makeAgent(options);
@@ -888,7 +945,9 @@ const acp = makeCursorAcp({
         throw new Error("Free plan users cannot use the Cursor SDK. Upgrade to a paid plan.");
       }
       if (control.catalogError === true) throw new Error("socket hang up");
-      if (control.catalogHang === true) await new Promise(() => {});
+      log({ event: "models" });
+      if (control.catalogHang === true || ++catalogReads <= (control.catalogHangs ?? 0))
+        await new Promise(() => {});
       return (
         control.models ?? [
           ["composer-2", "Composer 2"],
@@ -897,7 +956,8 @@ const acp = makeCursorAcp({
       ).map(([id, displayName]) => ({
         id,
         displayName,
-        // `parameters` / `variants` in the control give a model its own options.
+        // `aliases`, `parameters` and `variants` in the control give a model its own.
+        ...(control.aliases?.[id] ? { aliases: control.aliases[id] } : {}),
         ...(control.parameters?.[id] ? { parameters: control.parameters[id] } : {}),
         ...(control.variants?.[id] ? { variants: control.variants[id] } : {}),
       }));
@@ -917,6 +977,7 @@ const acp = makeCursorAcp({
           }
         }, 20);
       });
+      if (control.loginError) throw new Error(control.loginError);
       await store.save({ apiKey: "cursor-key" });
     },
     isAuthError: (cause) => cause?.auth === true,

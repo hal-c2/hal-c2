@@ -1273,10 +1273,7 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
   defp remote_branches(context) do
     bare = Path.join(System.fetch_env!("HAL_C2_FAKE_REMOTES"), "#{context.repository}.git")
 
-    # Named outright: a scenario may have GIT_DIR name another repository.
-    args = ["--git-dir=#{bare}", "branch", "--list", "maintenance/*"]
-
-    World.git!(bare, args ++ ["--format=%(refname:short)"])
+    World.git!(bare, ~w(branch --list maintenance/* --format=%(refname:short\)))
     |> String.split("\n", trim: true)
   end
 

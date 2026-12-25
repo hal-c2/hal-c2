@@ -217,8 +217,83 @@ defmodule HalC2.Acp.CursorSkillsTest do
     skill!(Path.join([home, ".cursor", "skills", "deploy"]))
     File.mkdir_p!(project)
 
-    assert HalC2.Acp.cursor_skill_mentions("run $deploy now", "no-such-cursor", project, home) ==
+    assert HalC2.Acp.cursor_skill_mentions("run $deploy now", "no-such-cursor", project,
+             home: home
+           ) ==
              "run /deploy now"
+  end
+
+  describe "a skill only the user may invoke" do
+    setup %{tmp_dir: dir} do
+      home = Path.join(dir, "home")
+      only_user = "disable-model-invocation: true\n"
+
+      skill!(
+        Path.join([home, ".cursor", "skills", "release"]),
+        only_user,
+        "Tag it.\n---\nPush.\n"
+      )
+
+      skill!(Path.join([home, ".cursor", "skills", "review"]), "", "Read it.\n")
+
+      skill!(
+        Path.join([home, ".cursor", "skills", "off"]),
+        only_user <> "user-invocable: false\n",
+        "Never.\n"
+      )
+
+      skill!(Path.join([dir, "project", ".cursor", "skills", "ours"]), only_user, "Ours.\n")
+
+      %{
+        mentions: fn text, opts ->
+          opts = [home: home] ++ opts
+          HalC2.Acp.cursor_skill_mentions(text, "no-such-cursor", Path.join(dir, "project"), opts)
+        end
+      }
+    end
+
+    @release ~s(\n\n<skill name="release">\nTag it.\n---\nPush.\n</skill>)
+
+    test "sends its instructions, without the header, once", %{mentions: mentions} do
+      assert mentions.("run $release now", []) == "run /release now" <> @release
+      assert mentions.("/release now", []) == "/release now" <> @release
+
+      assert mentions.("/release then $release", []) ==
+               "/release then /release" <> @release
+    end
+
+    test "leaves out what Cursor's model already sees, or the user may not run",
+         %{mentions: mentions} do
+      assert mentions.("run $review", []) == "run /review"
+      assert mentions.("run $off", []) == "run /off"
+      assert mentions.("run $nothing", []) == "run $nothing"
+    end
+
+    test "is not invoked by a path, nor by words that are not the user's",
+         %{mentions: mentions} do
+      assert mentions.("look in /release for it", []) == "look in /release for it"
+      assert mentions.("/release/notes", []) == "/release/notes"
+
+      assert mentions.("Earlier: $release\n\ngo on", said: "go on") ==
+               "Earlier: /release\n\ngo on"
+
+      assert mentions.("Earlier: hi\n\n/release", said: "/release") ==
+               "Earlier: hi\n\n/release" <> @release
+    end
+
+    test "comes from a project only when the project is trusted", %{mentions: mentions} do
+      assert mentions.("run $ours", trusted: false) == "run /ours"
+      assert mentions.("run $ours", []) == "run /ours"
+
+      assert mentions.("run $ours", trusted: true) ==
+               ~s(run /ours\n\n<skill name="ours">\nOurs.\n</skill>)
+    end
+  end
+
+  test "a skill file that is gone or says nothing has no instructions", %{tmp_dir: dir} do
+    empty = skill!(Path.join(dir, "empty"), "name: Empty\n", "\n")
+    assert CursorSkills.instructions(%{"path" => Path.join(empty, "SKILL.md")}) == nil
+    assert CursorSkills.instructions(%{"path" => Path.join(dir, "gone")}) == nil
   end
 
   test "refreshing a workspace reads the home given", %{tmp_dir: dir} do

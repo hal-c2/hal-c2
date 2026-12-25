@@ -36,7 +36,9 @@ defmodule HalC2.OpenShellReviewPropTest do
     * spending is counted per key, its latest value, and only past the budget does
       the review end;
     * a reconcile deletes what was left from before and nothing that is open;
-    * a restart keeps no binding, and deletes every review sandbox there was;
+    * a restart keeps no binding, and deletes every review sandbox there was, one whose
+      deletion the gateway had refused so far among them; that deletion ends with the
+      review process that asked for it;
     * a provider whose deletion the gateway only accepted is not taken as gone: it is
       asked for again by the next reconcile, restart or reap, a reap reports it as
       left behind, and it goes once the gateway deletes again;
@@ -216,7 +218,8 @@ defmodule HalC2.OpenShellReviewPropTest do
           else: [
             {4, {:call, __MODULE__, :spent, [oneof(open), oneof(["m1", "m2"]), range(0, 70)]}},
             {1, {:call, __MODULE__, :deadline, [oneof(open)]}},
-            {2, {:call, __MODULE__, :close_refused, [oneof(open), oneof(@owners), range(1, 3)]}}
+            {2, {:call, __MODULE__, :close_refused, [oneof(open), oneof(@owners), range(1, 3)]}},
+            {2, {:call, __MODULE__, :close_restarted, [oneof(open), oneof(@owners)]}}
           ]
         )
     )
@@ -248,8 +251,9 @@ defmodule HalC2.OpenShellReviewPropTest do
     do: open?(state, t)
 
   # Only the owner's close of an open review deletes a sandbox to be refused.
-  def precondition(state, {:call, _, :close_refused, [t, owner, _times]}),
-    do: open?(state, t) and not theirs?(state, t, owner)
+  def precondition(state, {:call, _, op, [t, owner | _]})
+      when op in [:close_refused, :close_restarted],
+      do: open?(state, t) and not theirs?(state, t, owner)
 
   def precondition(state, {:call, _, :left_behind, []}), do: state.left < 2
   def precondition(state, {:call, _, :other_home_left, []}), do: state.others < 2
@@ -325,6 +329,13 @@ defmodule HalC2.OpenShellReviewPropTest do
   # The open is refused once its review process restarted, which is all it changes.
   defp model(state, {:call, _, :open_restarted, _}),
     do: model(state, {:call, __MODULE__, :restart, []})
+
+  # The close's own deletion never got the sandbox: the restart's reconcile does.
+  defp model(state, {:call, _, :close_restarted, [t, owner]}) do
+    state
+    |> model({:call, __MODULE__, :close, [t, "stopped", owner]})
+    |> model({:call, __MODULE__, :restart, []})
+  end
 
   # The review process's tables go with it: no binding, and no ending, is kept.
   defp model(state, {:call, _, :restart, []}) do
@@ -514,6 +525,51 @@ defmodule HalC2.OpenShellReviewPropTest do
       name = Review.binding(t).sandbox
       {Review.close(t, "stopped", owner), [name, {:sandbox, name}]}
     end)
+  end
+
+  # A close whose deletion still waits to ask the gateway again when the review process
+  # restarts: it ends with that process, and the new one's reconcile takes the sandbox.
+  def close_restarted(t, owner) do
+    %{gateway: g} = Process.get(:review_prop)
+    review = Process.whereis(Review)
+    name = Review.binding(t).sandbox
+    settle()
+    FakeOpenShell.refuse_delete(g, 1)
+    # Past the wait for its end below.
+    Application.put_env(:hal_c2, :openshell_setup_backoff, 10 * @wait)
+
+    refs =
+      try do
+        :ok = Review.close(t, "stopped", owner)
+        true = deleted?(name)
+        for task <- FakeOpenShell.tasks_of(review), do: Process.monitor(task)
+      after
+        Application.put_env(:hal_c2, :openshell_setup_backoff, 0)
+        FakeOpenShell.refuse_delete(g, 0)
+      end
+
+    deleting = mine()
+    forget_left()
+
+    observe(
+      fn ->
+        HalC2.Prop.restart_service(Review)
+        settle()
+
+        if refs != [] and Enum.all?(refs, &ended?/1),
+          do: :ok,
+          else: {:error, "a deletion outlived its review process"}
+      end,
+      deleting
+    )
+  end
+
+  defp ended?(ref) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> true
+    after
+      @wait -> false
+    end
   end
 
   # An open whose runtime starts the sandbox without CPU and memory limits. A refusal

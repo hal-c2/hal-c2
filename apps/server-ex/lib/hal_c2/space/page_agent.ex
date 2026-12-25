@@ -263,6 +263,7 @@ defmodule HalC2.Space.PageAgent do
       runs == [] -> {"failed", @never_started}
       stopping? and Enum.any?(runs, &run_to_end?/1) -> nil
       not stopping? and not Delegation.settled?(stream) -> nil
+      not stopping? and HalC2.Orchestration.ContinuationRetry.waiting?(stream) -> nil
       true -> run_end(thread_id, runs)
     end
   end

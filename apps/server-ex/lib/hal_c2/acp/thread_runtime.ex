@@ -35,7 +35,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
@@ -434,7 +434,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     else
       {:error, message} when is_binary(message) ->
-        finish(state, "failed", message)
+        finish(ContinuationRetry.refused(state), "failed", message)
         {:reply, :ok, %{state | turn: nil}}
 
       # Refused before the agent heard of it, in words that need no agent's name.
@@ -443,6 +443,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:reply, :ok, %{state | turn: nil}}
 
       {:error, reason, state} ->
+        state = ContinuationRetry.refused(state, reason)
         reason = Antigravity.failure(driver, reason)
         Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
         label = HalC2.Acp.label(driver)
@@ -540,7 +541,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_call({:steer, run_id, message}, _from, %{prompt: p} = state)
       when p != nil and not state.interrupted and state.turn.ids.run == run_id do
     if opencode?(state) do
-      {:ok, prompt} = acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil)
+      {:ok, prompt} =
+        acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil, state.trusted)
+
       params = %{"sessionId" => state.session_id, "prompt" => prompt}
       prompts = Connection.request(state.conn, "session/prompt", params, :steer, state.prompts)
       {:reply, :ok, %{state | prompts: prompts}}
@@ -3920,7 +3923,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           "interrupted"
 
         # OpenCode reports a shell command's non-zero exit in its metadata alone, on a
-        # call it completes; Cursor's plain `exitCode` is not a failed tool by itself.
+        # call it completes; Cursor's agent reports such a command failed itself.
         call["status"] == "completed" and kind == :command and
             match?(
               %{"metadata" => %{"exit" => code}} when is_integer(code) and code != 0,
@@ -4729,11 +4732,6 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp antigravity_turn?(_state), do: false
 
-  defp cursor_turn?(%{agent: agent}) when not is_nil(agent),
-    do: HalC2.Acp.driver(agent) == "cursor"
-
-  defp cursor_turn?(_state), do: false
-
   # Antigravity's `start_subagent` tool starts a batch of subagents. The
   # batch shows its own output, or else its detail, or else its title.
   defp subagent_shape(call) do
@@ -4906,9 +4904,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # the tool depends on who reported it. OpenCode reports a shell command's
     # exit in its metadata alone, where a non-zero one failed the command,
     # and other agents' plain non-zero `exitCode` with no failed status of
-    # their own failed it too. Antigravity and Cursor report a plain
-    # `exitCode` on a completed call: the command ran, and its exit code is
-    # not a failed tool by itself.
+    # their own failed it too. Antigravity reports a plain `exitCode` on a
+    # completed call: the command ran, and its exit code is not a failed tool
+    # by itself.
     exit_code = kind == :command && reported_exit(call["rawOutput"])
 
     failed_exit? =
@@ -4916,8 +4914,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{"metadata" => %{"exit" => code}} when is_integer(code) and code != 0,
         call["rawOutput"]
       ) or
-        (is_integer(exit_code) and exit_code != 0 and
-           not (antigravity_turn?(state) or cursor_turn?(state)))
+        (is_integer(exit_code) and exit_code != 0 and not antigravity_turn?(state))
 
     status =
       cond do
@@ -5516,23 +5513,27 @@ defmodule HalC2.Acp.ThreadRuntime do
     }
   end
 
-  @skill_mention ~r/(^|\s)\p{Sc}[a-zA-Z0-9]/u
+  # What may invoke a skill: a `$name`, or a `/name` the message starts with.
+  @skill_mention ~r/(^|\s)\p{Sc}[a-zA-Z0-9]|\A\s*\/[a-zA-Z0-9]/u
 
   # The message, with where its files are; images inline when the agent takes them.
   # Reads only this turn's own attachment files, already stored by the MC.
   # sobelow_skip ["Traversal.FileModule"]
-  defp acp_prompt(turn, capabilities, instructions) do
+  defp acp_prompt(turn, capabilities, instructions, trusted) do
     attachments = Map.get(turn, :attachments, [])
+    said = HalC2.Pi.said(turn.text, turn[:history]) || ""
     message = HalC2.Attachments.prompt_text(turn.text, attachments)
 
     # Cursor invokes a skill by its slash name; HAL-C2's composer mentions one as `$name`.
     message =
-      if turn.ids.driver == "cursor" and message =~ @skill_mention,
+      if turn.ids.driver == "cursor" and (message =~ @skill_mention or said =~ @skill_mention),
         do:
           HalC2.Acp.cursor_skill_mentions(
             message,
             HalC2.Orchestration.Entities.instance(turn.ids),
-            turn.cwd
+            turn.cwd,
+            said: said,
+            trusted: trusted
           ),
         else: message
 
@@ -5626,7 +5627,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: text <> HalC2.Mcp.workers_only_note(),
         else: text
 
-    case acp_prompt(turn, prompt_capabilities(state), text) do
+    case acp_prompt(turn, prompt_capabilities(state), text, state.trusted) do
       {:ok, prompt} ->
         # Grok's prompt carries an id of its own, which its completion notice
         # names when the prompt request itself is never answered. The
