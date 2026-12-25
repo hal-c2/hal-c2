@@ -825,6 +825,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, permission(conn, id, params, state)}
   end
 
+  # The code under review could have its agent ask for a sign-in page, which would show
+  # on every client as the provider's own: a sandboxed review is advertised none
+  # (`launch/4`) and refused all.
+  def handle_info(
+        {:json_rpc, conn, {:request, id, "elicitation/create", params}},
+        %{review: true} = state
+      ) do
+    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+    {:noreply, state}
+  end
+
   # Answered off this process: the user may take minutes to open the page.
   def handle_info(
         {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}},
@@ -1924,10 +1935,11 @@ defmodule HalC2.Acp.ThreadRuntime do
                     "writeTextFile" =>
                       Antigravity.antigravity?(instance) and not contained?(context)
                   },
-                  "terminal" => false,
-                  # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
-                  "elicitation" => %{"url" => %{}}
+                  "terminal" => false
                 }
+                # A sign-in page the agent asks for shows on the provider
+                # (`HalC2.Acp.UrlAuth`), except a sandboxed review's.
+                |> Map.merge(if(review?, do: %{}, else: %{"elicitation" => %{"url" => %{}}}))
                 |> Map.merge(own_capabilities(instance)),
               "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
             }), cli},
@@ -1954,7 +1966,8 @@ defmodule HalC2.Acp.ThreadRuntime do
              ),
            capabilities: init["agentCapabilities"] || %{}
        }
-       |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
+       |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
+       |> Map.put(:review, review?)}
     else
       # An OpenCode 1 taken for a 2 (its program was put back since) starts again, with
       # its server.

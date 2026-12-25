@@ -6,7 +6,8 @@ defmodule HalC2.AcpContainedFilesPropTest do
 
   The promise: a sandboxed agent gets the same refusal for every path, so it learns
   nothing of what is there, and nothing is written; an agent outside a sandbox never
-  reads or writes past the checkout.
+  reads or writes past the checkout. And a sandboxed review's agent is refused every
+  request for input, a sign-in page among them, during its turn and after it.
   """
 
   use ExUnit.Case, async: false
@@ -20,6 +21,30 @@ defmodule HalC2.AcpContainedFilesPropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall asks <- non_empty(list({sandbox(), agent(), method(), path()})) do
       HalC2.Prop.explain(fn -> run(asks) end, fn -> %{asks: asks} end)
+    end
+  end
+
+  property "a sandboxed review's agent never has a sign-in page shown",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {agent, turn, params} <- {agent(), oneof([nil, sandbox()]), elicitation()} do
+      message = {:json_rpc, self(), {:request, 1, "elicitation/create", params}}
+      state = %{agent: agent, turn: turn, review: true}
+      {:noreply, ^state} = ThreadRuntime.handle_info(message, state)
+
+      # The answer is there when the message is handled: no task went on to ask.
+      receive do
+        {:"$gen_cast", {:respond, 1, {:error, %{"code" => -32602}}}} -> true
+      after
+        0 -> false
+      end
+    end
+  end
+
+  defp elicitation do
+    let {mode, url, id} <-
+          {oneof(["url", "form", nil, 7]), oneof(["https://a.test/login", "file:///x", nil]),
+           oneof(["e1", " ", nil])} do
+      %{"mode" => mode, "url" => url, "elicitationId" => id, "message" => "Sign in"}
     end
   end
 
