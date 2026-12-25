@@ -2,7 +2,11 @@ defmodule HalC2.Acp.Sessions do
   @moduledoc """
   An ACP agent's own sessions and model providers, managed from a project: the
   `server.*AcpRegistry*` session, provider, and logout RPCs. Each request starts the
-  agent in the project's root (`HalC2.Acp.with_agent/3`), makes one call, and stops it.
+  agent in the project's root (`HalC2.Acp.with_agent/5`), makes one call, and stops it.
+  The start is contained as the project's threads are, and keeps an untrusted project's
+  configuration out; when the sandbox cannot be made, nothing starts and the request
+  fails with why. An agent whose sessions are outside the folders its sandbox shows then
+  lists none, as its threads there find none.
 
   Importing a session creates a thread whose provider thread points at the session,
   so the first message resumes or loads it; the history
@@ -310,7 +314,23 @@ defmodule HalC2.Acp.Sessions do
   # Tests shorten the minute with `:acp_session_timeout_ms`.
   defp timeout, do: Application.get_env(:hal_c2, :acp_session_timeout_ms, @timeout)
 
+  # Signing out belongs to no project: it starts in the temp folder, where there is no
+  # project's configuration to load.
+  defp start_opts(_instance, _cwd, :logout), do: {:ok, []}
+
+  defp start_opts(instance, cwd, _op) do
+    with {:ok, contain} <- HalC2.AgentSandbox.outside_turn(instance, cwd),
+         do: {:ok, contain: contain, trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))}
+  end
+
   defp call(instance, cwd, method, params, op) do
+    case start_opts(instance, cwd, op) do
+      {:ok, opts} -> call(instance, cwd, method, params, op, opts)
+      {:error, reason} -> error(elem(@needs[op], 2), reason)
+    end
+  end
+
+  defp call(instance, cwd, method, params, op, opts) do
     {path, {unsupported, unsupported_message}, failed, request, could_not} = @needs[op]
 
     # An agent that dies says why (hal-c2#3362): its exit and last lines are the cause.
@@ -329,7 +349,7 @@ defmodule HalC2.Acp.Sessions do
           end
         end,
         nil,
-        last_words: true
+        [last_words: true] ++ opts
       )
 
     case result do

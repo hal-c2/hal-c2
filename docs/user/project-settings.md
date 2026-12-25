@@ -254,3 +254,9 @@ A machine that cannot make the selected tier never runs the agent uncontained: t
 the thread says what is missing. Before you send, the prompt shows **Can't sandbox**, and the
 project's settings give the reason. A project on another machine of the cluster shows that machine's
 containment. Choose **Off** to run the project's agents without containment again.
+
+The sandbox also holds when HAL-C2 starts an agent in the project without a turn: to list or delete
+its sessions, read its skills, write a commit message, or move an OpenCode session to another
+machine. If the sandbox cannot be made, a moved thread continues from a summary instead of the
+agent's own session. An agent from the ACP Registry that keeps its sessions in your home folder
+lists none while the sandbox is on, because that folder is hidden from it.

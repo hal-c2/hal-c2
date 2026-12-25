@@ -747,6 +747,62 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     end
   end
 
+  # --- an ACP agent started outside a turn ------------------------------------------
+
+  # Its trace is in the checkout, the one folder it can write to in the sandbox.
+  step "the user lists an ACP agent's sessions in {string}", %{args: [title]} = context do
+    context = World.acp_registry_agent(context, "gemini", "Gemini CLI")
+    %{id: id, root: root} = World.project(context, title)
+    World.put_env("FAKE_ACP_TRACE", Path.join(root, "acp-trace.jsonl"))
+
+    {reply, context} =
+      World.call(context, "server.listAcpRegistrySessions", %{
+        "instanceId" => "gemini",
+        "projectId" => id
+      })
+
+    Map.merge(context, %{reply: reply, acp_root: root})
+  end
+
+  step "the agent's sessions are listed", context do
+    assert {:ok, %{"sessions" => sessions}} = context.reply
+    assert Enum.map(sessions, & &1["sessionId"]) == ["old-1", "old/2"]
+    context
+  end
+
+  step "the ACP agent ran in the sandbox", context do
+    assert [start] = acp_starts(context.acp_root)
+    assert is_binary(start["netns"])
+    refute start["netns"] == own_netns(), "the agent shares the MC's network"
+    context
+  end
+
+  step "the list fails saying the sandbox needs bubblewrap", context do
+    assert {:error, message, %{"_tag" => "AcpRegistryOperationError"}} = context.reply
+    assert message =~ "sandbox needs bubblewrap"
+    context
+  end
+
+  step "the ACP agent did not start in {string}", %{args: [title]} = context do
+    assert acp_starts(World.project(context, title).root) == []
+    context
+  end
+
+  # The starts in `root`: the MC also asks the agent what it can do, in a folder of its own.
+  # Outside the sandbox an agent names its folder with the links to it followed.
+  defp acp_starts(root) do
+    case File.read(System.get_env("FAKE_ACP_TRACE")) do
+      {:ok, text} ->
+        for line <- String.split(text, "\n", trim: true),
+            %{"argv" => _, "cwd" => cwd} = start <- [JSON.decode!(line)],
+            HalC2.AgentSandbox.Paths.real(cwd) == HalC2.AgentSandbox.Paths.real(root),
+            do: start
+
+      {:error, :enoent} ->
+        []
+    end
+  end
+
   # --- machines that cannot sandbox -------------------------------------------------
 
   step "this machine has no bubblewrap", context do

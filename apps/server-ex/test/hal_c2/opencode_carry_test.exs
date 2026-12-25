@@ -6,6 +6,7 @@ defmodule HalC2.OpenCodeCarryTest do
   import ExUnit.CaptureLog
 
   alias HalC2.{PortableSessions, StreamState}
+  alias HalC2.Test.FakeBwrap
 
   @moduletag :tmp_dir
   @fake Path.expand("../support/fake_acp.py", __DIR__)
@@ -414,6 +415,86 @@ defmodule HalC2.OpenCodeCarryTest do
 
     assert place(session, gone) == {nil, []}
     assert export(%{from | command: gone.command}) == nil
+  end
+
+  # hal-c2#3993: OpenCode runs in the project's folder, whose configuration it reads.
+  describe "in a project" do
+    setup %{tmp_dir: dir} do
+      HalC2.Test.Env.put_app(:home, dir)
+      start_supervised!(HalC2.Settings)
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+      start_supervised!(HalC2.Shell)
+      :ok = HalC2.Shell.subscribe(self())
+      :ok
+    end
+
+    for version <- ["1.19.0", "2.4.5"] do
+      @tag version: version
+      test "with a sandbox, OpenCode #{version} exports and imports contained", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep() |> logged()
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> logged()
+        for machine <- [from, to], do: project(machine)
+        FakeBwrap.sandbox(ctx.tmp_dir, ["laptop", "desktop"])
+
+        assert carry(from, to) == carried()
+        assert held(to) == {@messages, to.root}
+
+        for machine <- [from, to] do
+          assert [_ | _] = starts = FakeBwrap.starts(machine.log, machine.root)
+          assert Enum.all?(starts, & &1.contained)
+        end
+      end
+
+      @tag version: version
+      test "with a sandbox that cannot be made, OpenCode #{version} is not started", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep() |> logged()
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> logged()
+        for machine <- [from, to], do: project(machine)
+        session = export(from)
+        File.rm!(from.log)
+        FakeBwrap.sandbox(ctx.tmp_dir, ["laptop", "desktop"])
+        reason = FakeBwrap.missing()
+
+        # The thread moves with the handoff, and the user reads why.
+        assert {nil, [note]} = place(session, to)
+        assert note =~ reason
+        assert capture_log(fn -> assert export(from) == nil end) =~ reason
+        assert FakeBwrap.starts(from.log, from.root) ++ FakeBwrap.starts(to.log, to.root) == []
+      end
+
+      @tag version: version
+      test "an untrusted one's configuration is left out by OpenCode #{version}", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep() |> logged()
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> logged()
+        project(from, %{"trusted" => true})
+        project(to, %{"trusted" => false})
+
+        assert carry(from, to) == carried()
+        assert [_ | _] = starts = FakeBwrap.starts(from.log, from.root)
+        assert Enum.all?(starts, & &1.project_config)
+        assert [_ | _] = starts = FakeBwrap.starts(to.log, to.root)
+        refute Enum.any?(starts, & &1.project_config)
+      end
+    end
+  end
+
+  defp logged(machine) do
+    log = Path.join(machine.store, "starts")
+    Map.merge(machine, %{command: FakeBwrap.logged(machine.command, log), log: log})
+  end
+
+  # `machine`'s folder as a project named after it.
+  defp project(machine, more \\ %{}) do
+    id = machine.root |> Path.dirname() |> Path.basename()
+    project = %{"type" => "project.create", "projectId" => id, "workspaceRoot" => machine.root}
+    {:ok, _} = HalC2.Projects.mutate(project)
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
+
+    if more != %{},
+      do:
+        {:ok, _} =
+          HalC2.Projects.mutate(Map.merge(%{"type" => "project.update", "projectId" => id}, more))
   end
 
   defp long_text, do: String.duplicate("a long answer, ", 60_000) <> "to the end"

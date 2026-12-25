@@ -25,7 +25,9 @@ defmodule HalC2.PortableSessions do
     * OpenCode: a store of its own, read with `opencode export <id>` and written with
       `opencode import <file>` run in the destination project. OpenCode 2 calls them
       `session export` and `session import`, and neither version reads the other's
-      export: such a thread gets the handoff.
+      export: such a thread gets the handoff. Both run in the project's agent sandbox,
+      which shows OpenCode its store, and without an untrusted project's configuration;
+      where the sandbox cannot be made they do not run, and the thread gets the handoff.
     * A provider plugin that declares `native_sessions` says itself, with its
       `session_files/2` and `place_session/3` (`HalC2.Plugins.ProviderAdapter`).
 
@@ -140,14 +142,19 @@ defmodule HalC2.PortableSessions do
          {:found, text, _export} <- opencode_export(instance, id, cwd) do
       {id, [{@opencode_file, {:data, text}}]}
     else
-      _ -> nil
+      {:refused, reason} ->
+        Logger.warning("OpenCode's session was not exported from #{cwd}. #{reason}")
+        nil
+
+      _ ->
+        nil
     end
   end
 
   # What the instance's OpenCode says of session `id`: `{:found, its export as printed,
-  # decoded}`, `{:missing, dialect}` when it says it has none, or `:unknown`. OpenCode 1
-  # says "not found" for any session it cannot read, so `opencode_lacks?/4` has the last
-  # word on a missing one.
+  # decoded}`, `{:missing, dialect}` when it says it has none, `{:refused, reason}` when its
+  # sandbox cannot be made, or `:unknown`. OpenCode 1 says "not found" for any session it
+  # cannot read, so `opencode_lacks?/4` has the last word on a missing one.
   defp opencode_export(instance, id, cwd, dialects \\ @opencode_dialects) do
     Enum.reduce_while(dialects, :unknown, fn dialect, unknown ->
       case opencode(instance, dialect ++ ["export", id], cwd) do
@@ -161,6 +168,9 @@ defmodule HalC2.PortableSessions do
           if String.contains?(err, "Session not found: #{id}"),
             do: {:halt, {:missing, dialect}},
             else: {:cont, unknown}
+
+        {:refused, _reason} = refused ->
+          {:halt, refused}
 
         # It cannot be run or does not come back: the other command would not either.
         nil ->
@@ -211,6 +221,7 @@ defmodule HalC2.PortableSessions do
          }
        }, []}
     else
+      {:refused, reason} -> {nil, ["OpenCode's session was not carried. #{reason}"]}
       _ -> {nil, []}
     end
   end
@@ -262,7 +273,7 @@ defmodule HalC2.PortableSessions do
           made? and MapSet.subset?(opencode_messages(held), opencode_messages(export)) and
             match?({0, _, _}, opencode(instance, ["session", "delete", id], root))
 
-        :unknown ->
+        _unknown ->
           false
       end
 
@@ -313,13 +324,22 @@ defmodule HalC2.PortableSessions do
   defp rehome(export, _from, _to), do: export
 
   # Runs the instance's `opencode` with `args` in `cwd`, and `input` as a file it is given
-  # last: `{status, stdout, stderr}`, or nil when it cannot be run or does not come back
+  # last: `{status, stdout, stderr}`, `{:refused, reason}` when the agent sandbox of the
+  # project `cwd` is in cannot be made, or nil when it cannot be run or does not come back
   # (the thread then moves with the handoff). The conversation is in those files, so they
   # are the owner's alone from the start and gone when this returns.
   # The files are named here, in a new scratch folder.
   # sobelow_skip ["Traversal.FileModule"]
   defp opencode(instance, args, cwd, input \\ nil) do
-    [program | rest] =
+    case HalC2.AgentSandbox.outside_turn(instance, cwd) do
+      {:ok, contain} -> opencode(instance, args, cwd, input, contain)
+      {:error, reason} -> {:refused, reason}
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp opencode(instance, args, cwd, input, contain) do
+    command =
       case Application.get_env(:hal_c2, :acp_commands, %{})[instance] do
         [_ | _] = command -> command
         _ -> [HalC2.Acp.binary_path(instance)]
@@ -332,15 +352,28 @@ defmodule HalC2.PortableSessions do
       Enum.each(files, &HalC2.Paths.create_private!/1)
       if input, do: File.write!(file, input)
       args = if input, do: args ++ [file], else: args
-
-      # Output goes to files: OpenCode 1 exits before a pipe has taken all of a large
-      # export, and says 0. With nothing to read, so it never waits for input.
-      script = ~s(out=$1 err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err")
-      argv = ["-c", script, "sh", out, err, program | rest ++ args]
       env = HalC2.Acp.instance_env(instance)
 
-      case HalC2.Command.run("sh", argv, cd: cwd, env: env, timeout: 30_000) do
-        {:ok, %{code: code}} -> {code, File.read!(out), File.read!(err)}
+      env =
+        if HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
+          do: env,
+          else: HalC2.Acp.OpenCode.without_project_config(env)
+
+      # Output goes to files: OpenCode 1 exits before a pipe has taken all of a large
+      # export, and says 0. With nothing to read, so it never waits for input. The shell
+      # opens the files outside the sandbox, which shows only the one given as input.
+      script = ~s(out=$1 err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err")
+
+      # An Omarchy dispatcher finds the CLI it runs through its environment.
+      env = if contain, do: HalC2.ProviderCli.env(command, env), else: env
+
+      with {:ok, argv, env} <- HalC2.AgentSandbox.launch(command ++ args, env, contain),
+           argv = ["-c", script, "sh", out, err | argv],
+           {:ok, %{code: code}} <-
+             HalC2.Command.run("sh", argv, cd: cwd, env: env, timeout: 30_000) do
+        {code, File.read!(out), File.read!(err)}
+      else
+        {:error, reason} when is_binary(reason) -> {:refused, reason}
         {:error, _reason} -> nil
       end
     end)

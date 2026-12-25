@@ -2459,15 +2459,23 @@ defmodule HalC2.Acp do
   user is shown; the caller traps exits meanwhile, as the connection then stops with
   that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default),
   `launch:` takes the command and environment and answers those to start instead, and
-  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.for_turn/1`). An
-  agent that dies before it answers `initialize` gives way to another installed copy
-  (`failover/3`), but not in a sandbox.
+  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.outside_turn/2`).
+  `trusted: false` leaves the project's own configuration out where the agent can: Cursor,
+  Muse and OpenCode; the others have no switch for it. An agent that dies before it
+  answers `initialize` gives way to another installed copy (`failover/3`), but not in a
+  sandbox.
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
 
-    with {:ok, command, env} <- command(id, runtime_mode) do
+    with {:ok, command, env} <- command(id, runtime_mode, trusted: opts[:trusted]) do
       started = if(opts[:contain] == nil, do: starting(id, command))
+
+      env =
+        if opts[:trusted] == false and driver(id) == "opencode",
+          do: HalC2.Acp.OpenCode.without_project_config(env),
+          else: env
+
       launch = Keyword.get(opts, :launch, &{&1, &2})
       {command, env} = launch.(command, env)
 
