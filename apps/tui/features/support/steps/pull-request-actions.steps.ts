@@ -253,6 +253,39 @@ step(
   },
 );
 
+const READ_AT = "a".repeat(40);
+
+step(
+  "the author of pull request {int} pushes a commit after the terminal read it",
+  (ctx: World, _number: number) => {
+    const actions = world(ctx);
+    actions.detail = { ...actions.detail!, headSha: READ_AT } as PullRequestDetail;
+    actions.pushed = "b".repeat(40);
+  },
+);
+
+step(
+  /^the user chooses "(.*)" by squash from the actions of pull request 42$/,
+  async (ctx: World, choice: string) => {
+    await openActions(ctx);
+    await pick(ctx, choice);
+    await pick(ctx, "squash");
+  },
+);
+
+step(
+  /^the host is asked to (\S+) pull request 42 by squash at the commit the terminal read$/,
+  (ctx: World, action: string) => {
+    expect(world(ctx).ran).toHaveLength(1);
+    expect(world(ctx).ran[0]).toMatchObject({
+      number: 42,
+      action,
+      mergeMethod: "squash",
+      expectedHeadSha: READ_AT,
+    });
+  },
+);
+
 step("the user has only read access to {string}", (ctx: World) => {
   world(ctx).readOnly = true;
   world(ctx).viewerActions = [];
