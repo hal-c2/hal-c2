@@ -51,6 +51,8 @@ defmodule HalC2.HandoffHistoryProofTest do
       "HalC2.Orchestration.Handoff.left_busy/2" => @provider_handoff,
       "HalC2.Orchestration.Handoff.transcript/5" =>
         "gathers a thread's runs for history/2 and wraps what it gives",
+      "HalC2.Orchestration.Handoff.conversation?/2" =>
+        "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" =>
         "puts what history/2 gives ahead of the user's text",
       "HalC2.Orchestration.Handoff.legacy_summary/1" =>

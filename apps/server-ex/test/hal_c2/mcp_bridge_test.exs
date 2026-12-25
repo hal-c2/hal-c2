@@ -115,6 +115,51 @@ defmodule HalC2.McpBridgeTest do
     assert %{"id" => 7, "result" => %{}} = JSON.decode!(answer)
   end
 
+  # A client of MCP 2026-07-28 on stdio writes no headers, and the endpoint refuses its
+  # request without them.
+  test "the bridge says in headers what a 2026-07-28 client's request says" do
+    test = self()
+
+    post = fn _e, headers, _body, _emit ->
+      send(test, {:headers, headers})
+      {:ok, 200, %{}}
+    end
+
+    {bridge, _lines} = collect_bridge(post)
+
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities" => %{}
+    }
+
+    call = %{
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => "søk", "_meta" => meta}
+    }
+
+    Bridge.line(bridge, JSON.encode!(call))
+    Bridge.flush(bridge)
+
+    assert_received {:headers, headers}
+    assert %{"mcp-method" => "tools/call", "mcp-name" => "=?base64?" <> _} = headers
+    assert HalC2.Mcp.Protocol.check(call, headers) == :ok
+  end
+
+  test "the bridge passes on the endpoint's own refusal and adds none to it" do
+    refusal = %{"id" => 1, "error" => %{"code" => -32_022, "message" => "no"}}
+
+    post = fn _e, _h, _body, emit ->
+      emit.(refusal)
+      {:ok, 400, %{}}
+    end
+
+    {bridge, lines} = collect_bridge(post)
+    Bridge.line(bridge, JSON.encode!(%{"id" => 1, "method" => "server/discover"}))
+    Bridge.flush(bridge)
+    assert Enum.map(lines.(), &JSON.decode!/1) == [refusal]
+  end
+
   test "run_bridge feeds its input lines through the post hook and writes answers with out" do
     {:ok, seen} = Agent.start_link(fn -> [] end)
     {:ok, written} = Agent.start_link(fn -> [] end)
@@ -176,6 +221,52 @@ defmodule HalC2.McpBridgeTest do
 
     assert {:ok, %{"structuredContent" => %{"ok" => true}}} =
              Bridge.call_tool("http://mc.invalid/mcp", "Bearer t", "some_tool", %{}, post)
+  end
+
+  test "a terminal call prints a structured result once and keeps everything else" do
+    structured = %{"taskId" => "task-1", "status" => "failed"}
+    said = %{"type" => "text", "text" => "The command failed."}
+    image = %{"type" => "image", "data" => "aW1n", "mimeType" => "image/png"}
+    copy = %{"type" => "text", "text" => JSON.encode!(structured)}
+
+    printed = fn result ->
+      {base, _log} =
+        HalC2.Test.FakeHttp.start(%{
+          "/mcp" => fn conn ->
+            case JSON.decode!(conn.assigns.fake_http_body) do
+              %{"id" => id, "method" => "initialize"} ->
+                {200, %{"jsonrpc" => "2.0", "id" => id, "result" => %{}}}
+
+              %{"id" => id} ->
+                {200, %{"jsonrpc" => "2.0", "id" => id, "result" => result}}
+
+              _ ->
+                {202, %{}}
+            end
+          end
+        })
+
+      env = %{
+        "HAL_C2_ACP_MCP_ENDPOINT" => base <> "/mcp",
+        "HAL_C2_ACP_MCP_AUTHORIZATION" => "Bearer t"
+      }
+
+      assert {:ok, output} = BridgeCli.command("acp-mcp-call", ["task_status", "{}"], env)
+      JSON.decode!(output)
+    end
+
+    result = %{
+      "structuredContent" => structured,
+      "content" => [copy, said, image],
+      "isError" => true
+    }
+
+    assert printed.(result) == %{result | "content" => [said, image]}
+
+    # Text alone is the answer, whatever it looks like.
+    assert printed.(%{"content" => [copy]}) == %{"content" => [copy]}
+    other = %{"structuredContent" => %{"ok" => true}, "content" => [copy]}
+    assert printed.(other) == other
   end
 
   test "the server forms an ACP agent is given" do

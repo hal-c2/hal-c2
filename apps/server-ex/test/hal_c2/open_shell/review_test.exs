@@ -242,6 +242,99 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert Review.binding(@thread) == nil
   end
 
+  # #3924: a gateway stalled on its database dropped the command a piece went to. The
+  # piece is in the file already, so a try that went on from it would double it, and git
+  # would refuse the bundle.
+  test "an upload OpenShell dropped is tried again from its first piece, and opens", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    repo = large!(repo)
+    dropped = {14, "relay channel dropped"}
+    FakeOpenShell.answer_pieces(g, [:ok, dropped, :ok, {4, "relay open timed out"}])
+
+    assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    assert Map.keys(FakeOpenShell.sandboxes(g)) == [name]
+    assert Review.binding(@thread)
+    assert pieces() == ["cat >", "cat >>", "cat >", "cat >>", "cat >", "cat >>"]
+    assert_received {:openshell_request, "CreateSandbox", _}
+    refute_received {:openshell_request, "CreateSandbox", _}
+  end
+
+  test "a sandbox OpenShell keeps dropping the upload to is lost, and deleted", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.answer_pieces(g, List.duplicate({14, "relay channel dropped"}, 4))
+
+    assert {:error, %{"lost" => true, "message" => message}} = Review.open(spec(repo))
+    assert message =~ "OpenShell did not answer (relay channel dropped)"
+    assert pieces() == ["cat >", "cat >", "cat >"]
+    assert_gone(g)
+  end
+
+  # What 0.1.7 answers for a sandbox whose supervisor went, or that it no longer has.
+  test "a sandbox that went during its upload is lost at once, and deleted", %{
+    gateway: g,
+    repo: repo
+  } do
+    for gone <- [{9, "sandbox is not ready"}, {5, "sandbox not found"}] do
+      FakeOpenShell.answer_pieces(g, [gone])
+      thread_id = "gone-#{elem(gone, 0)}"
+
+      assert {:error, %{"lost" => true, "message" => message}} =
+               Review.open(%{spec(repo) | thread_id: thread_id})
+
+      assert message =~ elem(gone, 1)
+      assert pieces() == ["cat >"]
+      assert Review.binding(thread_id) == nil
+      assert_gone(g)
+    end
+  end
+
+  test "an upload OpenShell refuses for good is not tried again, nor its sandbox lost", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.answer_pieces(g, [{7, "exec is not allowed"}])
+
+    assert {:error, "OpenShell refused the review sandbox: exec is not allowed"} =
+             Review.open(spec(repo))
+
+    assert pieces() == ["cat >"]
+    assert_gone(g)
+  end
+
+  # The wait before the second try outlasts the review's second.
+  test "an upload tried again has only what is left of the review's time", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 1_100)
+    FakeOpenShell.answer_pieces(g, [{14, "relay channel dropped"}])
+
+    assert {:error, "The review's checkout did not reach its sandbox in time."} =
+             Review.open(%{spec(repo) | minutes: 1 / 60})
+
+    assert pieces() == ["cat >"]
+    assert_gone(g)
+  end
+
+  # The stall that lost the sandbox may refuse its deletion too.
+  test "a lost sandbox OpenShell will not delete just then is asked to go again", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.answer_pieces(g, [{9, "sandbox is not ready"}])
+    FakeOpenShell.refuse_delete(g, 1)
+
+    assert {:error, %{"lost" => true}} = Review.open(spec(repo))
+    assert_gone(g)
+  end
+
   # A provider by the review's name that this attempt did not make is not taken for its own.
   test "a provider by the review's name from before is not taken for its own on a retry", %{
     gateway: g,
@@ -1077,6 +1170,28 @@ defmodule HalC2.OpenShell.ReviewTest do
     git!(repo, ["update-ref", "refs/hal-c2/code-review/1/head", head])
     git!(repo, ["update-ref", "refs/hal-c2/code-review/1/base", base])
     %{dir: repo, head: head, base: base}
+  end
+
+  # `repo` with a head whose bundle takes two pieces.
+  defp large!(repo) do
+    bytes = :crypto.strong_rand_bytes(HalC2.OpenShell.Client.piece_bytes() + 1)
+    File.write!(Path.join(repo.dir, "large.bin"), bytes)
+    git!(repo.dir, ["add", "."])
+    git!(repo.dir, ["commit", "-q", "-m", "Large"])
+    head = git!(repo.dir, ["rev-parse", "HEAD"])
+    git!(repo.dir, ["update-ref", "refs/hal-c2/code-review/1/head", head])
+    %{repo | head: head}
+  end
+
+  # The commands that took the pieces of a checkout so far, in order.
+  defp pieces(taken \\ []) do
+    receive do
+      {:openshell_request, "ExecSandboxInteractive", %{command: ["sh", "-c", "cat " <> to | _]}} ->
+        [redirect, _path] = String.split(to, " ", parts: 2)
+        pieces(["cat " <> redirect | taken])
+    after
+      0 -> Enum.reverse(taken)
+    end
   end
 
   defp git!(dir, args) do

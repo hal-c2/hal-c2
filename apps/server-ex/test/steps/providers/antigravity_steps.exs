@@ -3334,6 +3334,11 @@ defmodule HalC2.Steps.Providers.Antigravity do
       context
     else
       case ending do
+        # Any agent's turn, held open by its scenario without a batch.
+        "is still running" when not is_map_key(context, :batch_pending) ->
+          assert List.last(World.runs(context, context.thread))["status"] == "running"
+          context
+
         "is still running" ->
           state =
             World.await_stream(World.thread_id(context, context.thread), fn state ->

@@ -208,7 +208,9 @@ defmodule HalC2.ProviderUsageLimits.Claude do
   @doc false
   # `auth` fields for the account `initialize` reports. `env` is the environment
   # the instance runs under: with a custom `ANTHROPIC_BASE_URL` an API-key login
-  # is a custom endpoint, not Anthropic's own API key.
+  # is a custom endpoint, not Anthropic's own API key. A key Claude read by itself (a
+  # helper's, the Console login's) is named by `apiKeySource` alone, and pays for the
+  # turns even beside a subscription (upstream #29855).
   def account(account, env \\ %{})
 
   def account(%{} = account, env) do
@@ -217,18 +219,22 @@ defmodule HalC2.ProviderUsageLimits.Claude do
 
     auth =
       cond do
-        method in ~w(apikey anthropicapikey anthropicauthtoken) ->
-          label = if custom_endpoint?(env), do: "Custom API endpoint", else: "Claude API Key"
-          %{"type" => "apiKey", "label" => label}
-
-        is_binary(subscription) and subscription != "" ->
-          %{"type" => subscription, "label" => subscription_label(subscription)}
+        cloud = HalC2.Claude.Provider.cloud_backend(env) ->
+          cloud
 
         account["apiProvider"] == "bedrock" ->
           %{"type" => "bedrock", "label" => "Amazon Bedrock"}
 
         account["apiProvider"] == "vertex" ->
           %{"type" => "vertex", "label" => "Google Vertex AI"}
+
+        method in ~w(apikey anthropicapikey anthropicauthtoken) or
+            account["apiKeySource"] not in [nil, "", "none"] ->
+          label = if custom_endpoint?(env), do: "Custom API endpoint", else: "Claude API Key"
+          %{"type" => "apiKey", "label" => label}
+
+        is_binary(subscription) and subscription != "" ->
+          %{"type" => subscription, "label" => subscription_label(subscription)}
 
         true ->
           %{}

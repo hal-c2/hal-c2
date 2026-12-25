@@ -789,29 +789,49 @@ pub fn unread(thread: &Thread) -> bool {
     }
 }
 
-pub fn status_label(thread: &Thread) -> Nullable {
-    if thread.has_pending_approvals {
-        return Some("Pending Approval".into());
+/// The row's key in `AgentState.qml`, which names its word, icon, tone and
+/// motion: "offline" and "moving" first (nothing else the row says can be
+/// acted on then), next what [`status`] says with a run that has not started
+/// split into "preparing", "queued" and "starting", then "plan", "woke",
+/// and "stopped" or "done" for an end the user has not seen. Empty at rest.
+/// A `parked` thread (snoozed or settled) no longer offers its plan.
+pub fn state(thread: &Thread, offline: bool, parked: bool, now_ms: i64) -> &'static str {
+    if offline {
+        return "offline";
     }
-    if thread.has_pending_user_input {
-        return Some("Awaiting Input".into());
+    if thread.moving_to.as_deref().is_some_and(|to| !to.is_empty()) {
+        return "moving";
     }
     let runtime = thread.runtime.as_ref().map_or("", |r| r.status.as_str());
-    let label = match runtime {
-        "running" | "waiting" => "Working",
-        "preparing" | "starting" | "queued" => "Connecting",
-        // A run stopped on a usage limit needs the user, not its background work.
-        _ if thread.pending_background_tasks > 0 && status(thread) != "limited" => "Waiting",
-        _ if thread.interaction_mode == "plan"
-            && latest_run_settled(thread)
-            && thread.has_actionable_proposed_plan =>
-        {
-            "Plan Ready"
+    match status(thread) {
+        "working" => {
+            return match runtime {
+                "preparing" => "preparing",
+                "queued" => "queued",
+                "starting" => "starting",
+                _ => "working",
+            };
         }
-        _ if unread(thread) => "Completed",
-        _ => return None,
-    };
-    Some(label.into())
+        // An older MC's "idle" run with nothing left open is a finished one.
+        "waiting" if thread.pending_background_tasks == 0 => {}
+        "ready" => {}
+        status => return status,
+    }
+    if !parked
+        && thread.interaction_mode == "plan"
+        && thread.has_actionable_proposed_plan
+        && latest_run_settled(thread)
+    {
+        return "plan";
+    }
+    if visible_woke_at(thread, now_ms).is_some() {
+        return "woke";
+    }
+    match (unread(thread), runtime) {
+        (true, "interrupted" | "cancelled") => "stopped",
+        (true, _) => "done",
+        _ => "",
+    }
 }
 
 pub fn visible_woke_at(thread: &Thread, now_ms: i64) -> Nullable {
@@ -1667,6 +1687,67 @@ fn ago(iso: &str, now_ms: i64) -> String {
     }
 }
 
+/// How many threads are working, how many need the user (an approval or an
+/// answer) and how many failed or hit a usage limit and were not put away,
+/// for a shell's status line. One that neither needs the user nor failed is
+/// working for as long as the Working section (`shelf`) keeps it, the moment
+/// after it stops included, so a shell showing both agrees with itself. Over
+/// every project, whichever the list is scoped to and however it
+/// is laid out; a thread on a machine that is out of reach counts for none,
+/// since what it last said may no longer hold.
+///
+/// `needsYouNext` and `failedNext` are the threads to go to from those two
+/// counts: the longest waiting, or the one after the open thread when that is
+/// among them, so going there again and again visits each. Null when the open
+/// thread is the only one.
+fn tally(
+    threads: &[Thread],
+    shelf: Option<&WorkingTracker>,
+    offline: &HashSet<String>,
+    open: &Nullable,
+    now_ms: i64,
+) -> Value {
+    let is_working =
+        |thread: &Thread| shelf.map_or_else(|| working(thread), |s| s.is_working(thread));
+    let mut at_work = 0;
+    let (mut needs_you, mut failed) = (Vec::new(), Vec::new());
+    for thread in threads
+        .iter()
+        .filter(|t| lists(t) && !offline.contains(&t.environment_id))
+    {
+        let entry = || (thread.updated_at.as_str(), thread.key());
+        match status(thread) {
+            "approval" | "input" => needs_you.push(entry()),
+            "failed" | "limited"
+                if thread.settled_override.as_deref() != Some("settled")
+                    && !effective_snoozed(thread, now_ms) =>
+            {
+                failed.push(entry());
+            }
+            _ if is_working(thread) => at_work += 1,
+            _ => {}
+        }
+    }
+    let next = |waiting: &mut Vec<(&str, String)>| {
+        waiting.sort();
+        let at = waiting
+            .iter()
+            .position(|(_, key)| Some(key.as_str()) == open.as_deref());
+        match at {
+            Some(_) if waiting.len() == 1 => None,
+            Some(at) => Some(waiting[(at + 1) % waiting.len()].1.clone()),
+            None => waiting.first().map(|(_, key)| key.clone()),
+        }
+    };
+    json!({
+        "working": at_work,
+        "needsYou": needs_you.len(),
+        "needsYouNext": next(&mut needs_you),
+        "failed": failed.len(),
+        "failedNext": next(&mut failed),
+    })
+}
+
 pub fn build(
     threads: &[Thread],
     input: &Input,
@@ -1766,11 +1847,6 @@ pub fn build(
                 .map_or(physical.clone(), |k| (*k).to_owned());
             let capabilities = capabilities_for(&thread.environment_id);
             let offline = input.offline_environments.contains(&thread.environment_id);
-            let label = status_label(thread);
-            let activity = match &label {
-                Some(label) => format!("{label} · {}", ago(&thread.updated_at, now_ms)),
-                None => format!("Active {}", ago(&thread.updated_at, now_ms)),
-            };
             let time_at = if parked && !snoozed {
                 settled_timestamp(thread).map_or(Value::Null, Value::from)
             } else {
@@ -1789,7 +1865,7 @@ pub fn build(
                 "projectKey": project_key,
                 "title": thread.title,
                 "status": status(thread),
-                "statusLabel": nullable(&label),
+                "state": state(thread, offline, parked, now_ms),
                 "unread": unread(thread),
                 "branch": nullable(&thread.branch),
                 "createdAt": thread.created_at,
@@ -1818,7 +1894,7 @@ pub fn build(
                 "preview": {
                     "project": project_names.get(project_key.as_str()).copied().unwrap_or(""),
                     "branch": nullable(&thread.branch),
-                    "activity": activity,
+                    "activity": format!("Active {}", ago(&thread.updated_at, now_ms)),
                 },
                 "wokeAt": nullable(&visible_woke_at(thread, now_ms)),
                 "offline": offline,
@@ -2064,6 +2140,17 @@ pub fn build(
     // While the Working section is on the inbox keeps its own order: no
     // arranging.
     field("workingShelf", working_shelf.is_some().into());
+    let open = &input.active_thread_key;
+    field(
+        "tally",
+        tally(
+            threads,
+            working_shelf,
+            &input.offline_environments,
+            open,
+            now_ms,
+        ),
+    );
     field("snoozed", snoozed);
     field("settled", settled);
     field("settledTotal", sections.settled.len().into());

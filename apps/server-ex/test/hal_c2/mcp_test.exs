@@ -1842,6 +1842,68 @@ defmodule HalC2.McpTest do
     on_exit(fn -> Application.delete_env(:hal_c2, key) end)
   end
 
+  # An update read the whole task and saved it all back, so it undid what the user
+  # changed in the meantime.
+  test "an agent's task update saves only what the call passes" do
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_fire) end)
+    start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
+    {thread_id, tool} = caller("wait for it")
+
+    {:ok, %{"task" => %{"id" => id}}} =
+      tool.("schedule_task", %{
+        "title" => "Nightly",
+        "prompt" => "go",
+        "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
+      })
+
+    every = %{"type" => "interval", "everyMs" => 7_200_000}
+    fresh = %{"type" => "worktree", "baseRef" => "origin/HEAD", "startFromOrigin" => true}
+
+    for {passed, saved} <- [
+          {%{"title" => "Weekly"}, %{"title" => "Weekly", "unbindThread" => false}},
+          {%{"enabled" => false, "schedule" => every},
+           %{
+             "enabled" => false,
+             "schedule" => every,
+             "replaceWebhook" => true,
+             "unbindThread" => false
+           }},
+          {%{"bindToCurrentThread" => false},
+           %{"threadMode" => "new_thread", "workspaceStrategy" => fresh}},
+          # Unbound already: its workspace is left as it is.
+          {%{"bindToCurrentThread" => false}, %{"threadMode" => "new_thread"}},
+          {%{"bindToCurrentThread" => true}, %{"threadId" => thread_id}}
+        ] do
+      args = Map.put(passed, "scheduledTaskId", id)
+
+      assert {{:ok, _}, input} =
+               traced_upsert(fn -> tool.("update_scheduled_task", args) end)
+
+      assert input == Map.merge(%{"id" => id, "requireExisting" => true}, saved)
+    end
+  end
+
+  # Runs `fun` in a traced process: its result, and what it saved a scheduled task with.
+  defp traced_upsert(fun) do
+    task =
+      Task.async(fn ->
+        receive do
+          :go -> fun.()
+        after
+          5_000 -> flunk("The trace never started.")
+        end
+      end)
+
+    HalC2.Test.CallTrace.calls({HalC2.ScheduledTasks, :upsert, 1}, [[:_]], task.pid)
+    send(task.pid, :go)
+    result = Task.await(task, 10_000)
+    pid = task.pid
+    assert_receive {:trace, ^pid, :call, {_, :upsert, [input]}}, 5_000
+    {result, input}
+  end
+
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
     await_statuses(thread_id, ["running"])
@@ -1905,7 +1967,7 @@ defmodule HalC2.McpTest do
       receive do
         {:hal_c2_shell, _} -> await_row(id)
       after
-        5_000 -> flunk("no sidebar row for #{id}")
+        HalC2.Test.Wait.ms() -> flunk("no sidebar row for #{id}")
       end
     end
   end
@@ -1931,7 +1993,7 @@ defmodule HalC2.McpTest do
       receive do
         {:hal_c2_stream, ^thread_id, _} -> statuses(thread_id, statuses)
       after
-        5_000 ->
+        HalC2.Test.Wait.ms() ->
           flunk(
             "runs never reached #{inspect(statuses)}: #{inspect(Enum.map(runs(state), & &1["status"]))}"
           )
@@ -1948,7 +2010,7 @@ defmodule HalC2.McpTest do
         receive do
           {:hal_c2_stream, ^thread_id, _} -> await_request(thread_id)
         after
-          5_000 -> flunk("no pending request")
+          HalC2.Test.Wait.ms() -> flunk("no pending request")
         end
     end
   end

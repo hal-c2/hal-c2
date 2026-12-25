@@ -13,15 +13,22 @@ defmodule HalC2.Secrets do
   end
 
   @doc "Writes a secret atomically."
+  # `name` is a caller's fixed or generated key, never a path from input.
+  # sobelow_skip ["Traversal.FileModule"]
   def put(name, value) when is_binary(value) do
     dir = dir()
     File.mkdir_p!(dir)
     File.chmod(dir, 0o700)
     tmp = Path.join(dir, ".#{name}.#{System.unique_integer([:positive])}.tmp")
-    File.write!(tmp, value)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path(name))
-    :ok
+
+    try do
+      File.write!(tmp, value)
+      File.chmod!(tmp, 0o600)
+      File.rename!(tmp, path(name))
+    after
+      # Gone once moved into place; a secret that could not be stored leaves no copy.
+      File.rm(tmp)
+    end
   end
 
   @doc """

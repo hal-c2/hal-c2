@@ -89,11 +89,10 @@ ColumnLayout {
         Layout.bottomMargin: 4
         spacing: 6
 
-        TextField {
+        MobileTextField {
             id: searchField
 
             objectName: "spaceSearchField"
-            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Search pages…")
             Accessible.name: qsTr("Search pages")

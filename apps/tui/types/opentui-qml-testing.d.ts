@@ -17,7 +17,13 @@ export interface TestQmlOptions extends Omit<RunQmlOptions, "renderer" | "render
   filename?: string;
   render?: boolean;
   /** Test renderer options (e.g. `kittyKeyboard` to tell Shift+Enter from Enter). */
-  renderer?: { kittyKeyboard?: boolean; otherModifiersMode?: boolean };
+  renderer?: {
+    kittyKeyboard?: boolean;
+    otherModifiersMode?: boolean;
+    /** Where the frames go: with `bufferedOutput: "stdout"`, the bytes a terminal would get. */
+    stdout?: NodeJS.WritableStream;
+    bufferedOutput?: "stdout" | "memory";
+  };
 }
 
 export interface QmlTestApp {

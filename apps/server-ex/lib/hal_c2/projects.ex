@@ -439,8 +439,9 @@ defmodule HalC2.Projects do
 
   @doc """
   `identify_repositories/0` for one project, whose checkout may just have got its remote:
-  a clone of it finished (`HalC2.ProjectClones`), or a turn in it ended. It is grouped
-  with its other checkouts, and offered on other machines, without waiting for a restart.
+  a clone of it finished (`HalC2.ProjectClones`), it was published
+  (`HalC2.SourceControl.Publish`), or a turn in it ended. It is grouped with its other
+  checkouts, and offered on other machines, without waiting for a restart.
   """
   @spec identify_repository(String.t()) :: :ok
   def identify_repository(id), do: identify_checkout(id, saved(id))

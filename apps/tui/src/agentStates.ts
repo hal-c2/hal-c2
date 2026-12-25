@@ -11,6 +11,7 @@ export const AGENT_STATES = {
   waiting: { word: "Waiting", motion: "none" },
   approval: { word: "Needs approval", motion: "none" },
   input: { word: "Needs answer", motion: "none" },
+  plan: { word: "Plan ready", motion: "none" },
   limited: { word: "Limited", motion: "none" },
   paused: { word: "Paused", motion: "none" },
   blocked: { word: "Blocked", motion: "none" },

@@ -176,6 +176,7 @@ import {
   PullRequestLinkedThreadsResult,
   PullRequestSummary,
   PullRequestReviewerCandidateList,
+  PullRequestReviewerCandidatesInput,
   PullRequestReviewerRequestInput,
   PullRequestLabelCandidateList,
   PullRequestLabelChangeInput,
@@ -253,6 +254,8 @@ import {
   PreviewForwardError,
   PreviewForwardInput,
   PreviewForwardResult,
+  PreviewStopLocalServerError,
+  PreviewStopLocalServerInput,
   PreviewListInput,
   PreviewListResult,
   PreviewNavigateInput,
@@ -576,6 +579,7 @@ export const WS_METHODS = {
   previewClose: "preview.close",
   previewList: "preview.list",
   previewForward: "preview.forward",
+  previewStopLocalServer: "preview.stopLocalServer",
   previewReportStatus: "preview.reportStatus",
   previewAutomationConnect: "previewAutomation.connect",
   previewAutomationRespond: "previewAutomation.respond",
@@ -1421,7 +1425,7 @@ const WsPullRequestsSubscribeRefreshesRpc = Rpc.make(WS_METHODS.pullRequestsSubs
  * per host on a list nobody looked at.
  */
 const WsPullRequestsReviewerCandidatesRpc = Rpc.make(WS_METHODS.pullRequestsReviewerCandidates, {
-  payload: PullRequestRef,
+  payload: PullRequestReviewerCandidatesInput,
   success: PullRequestReviewerCandidateList,
   error: PullRequestRpcError,
 });
@@ -1821,6 +1825,11 @@ const WsPreviewForwardRpc = Rpc.make(WS_METHODS.previewForward, {
   payload: PreviewForwardInput,
   success: PreviewForwardResult,
   error: Schema.Union([PreviewForwardError, EnvironmentAuthorizationError]),
+});
+
+const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, {
+  payload: PreviewStopLocalServerInput,
+  error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
 });
 
 const WsPreviewReportStatusRpc = Rpc.make(WS_METHODS.previewReportStatus, {
@@ -2901,6 +2910,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewCloseRpc,
   WsPreviewListRpc,
   WsPreviewForwardRpc,
+  WsPreviewStopLocalServerRpc,
   WsPreviewReportStatusRpc,
   WsPreviewAutomationConnectRpc,
   WsPreviewAutomationRespondRpc,

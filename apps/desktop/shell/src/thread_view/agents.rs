@@ -41,6 +41,7 @@ pub const ROLES: &[&str] = &[
     "kind",
     "title",
     "status",
+    "agentState",
     "statusLabel",
     "running",
     "elapsed",
@@ -70,31 +71,7 @@ fn text<'a>(entity: &'a Obj, field: &str) -> &'a str {
     entity.get(field).and_then(Json::as_str).unwrap_or("")
 }
 
-/// The label a lifecycle status reads as.
-fn status_label(status: &str) -> &'static str {
-    match status {
-        s if live(s) => "Working",
-        "idle" => "Idle · resumable",
-        "completed" => "Completed",
-        "failed" => "Failed",
-        "cancelled" | "interrupted" => "Stopped",
-        _ => "",
-    }
-}
-
-/// 12s, 3m 04s, 1h 02m.
-pub fn format_elapsed(total: i64) -> String {
-    let seconds = total.max(0);
-    let minutes = seconds / 60;
-    if minutes == 0 {
-        return format!("{seconds}s");
-    }
-    let hours = minutes / 60;
-    if hours == 0 {
-        return format!("{minutes}m {:02}s", seconds % 60);
-    }
-    format!("{hours}h {:02}m", minutes % 60)
-}
+pub use super::summary::format_elapsed;
 
 /// One row the tab wants: a subagent, a running command, or background work.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,9 +97,14 @@ pub fn wanted(
         kind,
         entity: entity.clone(),
     };
+    let subagents = summary::subagents_with_waits(subagents, items);
     let (mut working, mut settled): (Vec<Wanted>, Vec<Wanted>) = subagents
-        .iter()
-        .map(|(id, entity)| row(id, "subagent", entity))
+        .into_iter()
+        .map(|(id, entity)| Wanted {
+            id,
+            kind: "subagent",
+            entity,
+        })
         .partition(|w| live(text(&w.entity, "status")));
     // Spawn order, which a sibling settling does not change.
     working.sort_by(|a, b| {
@@ -210,7 +192,7 @@ struct Row {
 /// What the core tells its object besides its rows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
-    /// count, agentCount and liveAgentCount.
+    /// count, agentCount, liveAgentCount and blockedAgentCount.
     Count,
     /// Start (true) or stop the once-a-second tick.
     Ticking(bool),
@@ -226,8 +208,8 @@ pub struct Agents {
     timestamp_format: Option<String>,
     rows: Vec<Row>,
     next_key: RowKey,
-    /// `live_agent_count` as last told.
-    live_agents: usize,
+    /// `live_agent_count` and `blocked_agent_count` as last told.
+    live_agents: (usize, usize),
     active: bool,
     ticking: bool,
     /// The local midnight the end times are next redrawn at, while armed.
@@ -244,7 +226,7 @@ impl Agents {
             timestamp_format: None,
             rows: Vec::new(),
             next_key: 1,
-            live_agents: 0,
+            live_agents: (0, 0),
             active: false,
             ticking: false,
             next_day: None,
@@ -345,7 +327,7 @@ impl Agents {
                 roles: &[],
             });
         }
-        let live_agents = self.live_agent_count();
+        let live_agents = (self.live_agent_count(), self.blocked_agent_count());
         if counted || live_agents != self.live_agents {
             self.live_agents = live_agents;
             self.notes.push(Note::Count);
@@ -478,6 +460,14 @@ impl Agents {
             .count()
     }
 
+    /// Subagents that cannot go on before the user answers.
+    pub fn blocked_agent_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.kind == "subagent" && text(&r.entity, "status") == "waiting")
+            .count()
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.id == id)
     }
@@ -514,7 +504,16 @@ impl Agents {
                 Json::from(if first.is_empty() { "Subagent" } else { first })
             }
             "status" => Json::from(status),
-            "statusLabel" => Json::from(status_label(status)),
+            // A command or background work held here is still running: only a
+            // subagent waits on the user as a row of its own.
+            "agentState" if agent => {
+                Json::from(summary::agent_state(status, text(entity, "waitingOn")))
+            }
+            "agentState" => Json::from(if running { "working" } else { "" }),
+            "statusLabel" if agent => {
+                Json::from(summary::subagent_label(status, text(entity, "waitingOn")))
+            }
+            "statusLabel" => Json::from(if running { "Working" } else { "" }),
             "running" => Json::Bool(running),
             "elapsed" => {
                 let Some(started) = time::time_of(entity.get("startedAt"), zone) else {
@@ -589,7 +588,7 @@ impl Agents {
         let zone = self.clock.zone;
         let today = zone.local(ended).date() == zone.local(self.clock.now()).date();
         let when = if today { format!("at {at}") } else { at };
-        format!("{} {when}", status_label(status))
+        format!("{} {when}", summary::subagent_label(status, ""))
     }
 
     pub fn take_notes(&mut self) -> Vec<Note> {
@@ -653,9 +652,12 @@ pub struct AgentsModel {
     /// Subagents listed (commands aside).
     #[qml(readonly, notify)]
     agent_count: i32,
-    /// Subagents still working, for the agents-working banner.
+    /// Subagents still working or held, for the agents-working banner.
     #[qml(readonly, notify)]
     live_agent_count: i32,
+    /// Those of them that wait on the user.
+    #[qml(readonly, notify)]
+    blocked_agent_count: i32,
     #[qml(skip)]
     inner: Rc<Inner>,
 }
@@ -676,6 +678,7 @@ impl AgentsModel {
             count: 0,
             agent_count: 0,
             live_agent_count: 0,
+            blocked_agent_count: 0,
             inner: Rc::new(Inner {
                 rows: rows.clone(),
                 timeline: Cell::new(None),
@@ -814,12 +817,20 @@ fn warn(engine: &Engine, e: &EngineError) {
 fn tell(engine: &Engine, obj: ObjectId, inner: &Inner, note: Note) {
     match note {
         Note::Count => {
-            let (count, agents, live) = inner
-                .rows
-                .read(|a| (a.count(), a.agent_count(), a.live_agent_count()));
+            let (count, agents, live, blocked) = inner.rows.read(|a| {
+                (
+                    a.count(),
+                    a.agent_count(),
+                    a.live_agent_count(),
+                    a.blocked_agent_count(),
+                )
+            });
             let result = engine
                 .set_internal(obj, AgentsModel::COUNT, int(count))
                 .and_then(|()| engine.set_internal(obj, AgentsModel::AGENT_COUNT, int(agents)))
+                .and_then(|()| {
+                    engine.set_internal(obj, AgentsModel::BLOCKED_AGENT_COUNT, int(blocked))
+                })
                 .and_then(|()| engine.set_internal(obj, AgentsModel::LIVE_AGENT_COUNT, int(live)));
             if let Err(e) = result {
                 warn(engine, &e);

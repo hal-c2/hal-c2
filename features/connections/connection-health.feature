@@ -750,7 +750,7 @@ Feature: Connection health
     And the thread list asks only for the rows changed since
 
   # A thread's computer that is down is named by the window's status chip while the thread
-  # is open, not by a banner over the thread: a spinning icon while it reconnects, its
+  # is open, not by a banner over the thread: a pulsing icon while it reconnects, its
   # reconnect and disconnect in the chip's panel. "The thread's notice" below is that chip.
   @desktop
   Scenario: A thread on a computer that stays unavailable offers to disconnect it after 20 seconds

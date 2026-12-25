@@ -124,6 +124,15 @@ Feature: Forking a thread and merging work back
     When a client deletes "t1"
     Then "f1" still shows the copied history and its diffs
 
+  # Issue #3752: the imported messages belong to no run, so copying the runs left them out.
+  @mc
+  Scenario: A fork of an imported thread keeps its imported history
+    Given "t3" was imported with an earlier conversation and has completed run 1 on "codex"
+    And "f1" is a fork of "t3" at run 1
+    When the user sends "Try again" to "f1" on "claudeAgent"
+    Then "f1" shows the imported conversation ahead of the copied run
+    And the provider receives the imported conversation once, ahead of the copied run and the message
+
   # Upstream #16623: a fork keeps its pull request links but does not watch them.
   @mc
   Scenario: A fork keeps the pull request links but not their watches

@@ -627,6 +627,13 @@ defmodule HalC2.PlannerTest do
                "2026-10-15: API {{unknown}}"
     end
 
+    test "a branch keeps the plain letters of the task's title" do
+      assert Plan.branch_slug("Add Limits, please!") == "add-limits-please"
+      assert Plan.branch_slug("Leiðrétta innskráningu") == "leiretta-innskraningu"
+      assert Plan.branch_slug("Résumé für Zoë") == "resume-fur-zoe"
+      assert Plan.branch_slug("日本語") == "task"
+    end
+
     test "the outline has every task under its parent, with its dates, state and dependencies" do
       items =
         plan([

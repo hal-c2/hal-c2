@@ -35,8 +35,9 @@ transport, answered with plain JSON):
 http://127.0.0.1:<server-port>/mcp
 ```
 
-The provider-visible server key is `hal-c2`. Follow-up requests must send
-`mcp-protocol-version: 2025-06-18`.
+The provider-visible server key is `hal-c2`. A client that sent `initialize` sends
+`mcp-protocol-version: 2025-06-18` on its follow-up requests. A client on MCP 2026-07-28 sends no
+`initialize`: each request names its version in `_meta` and in the headers.
 
 When a provider session opens, `HalC2.Mcp.for_agent/2` hands the runtime a bearer credential for
 the HAL-C2 thread and the concrete provider instance, so every tool call acts as the thread that
@@ -103,6 +104,10 @@ Returns:
 - whether each provider can run a child task; and
 - feature flags for polling, cancellation, and batch thread creation.
 
+A provider with more than 25 models lists its first 8 current ones in the user's order, plus
+favourites, custom models and the caller's own; the counts say how many were left out, and any
+model of the catalog can still be delegated to.
+
 Unavailable providers include model-visible constraints such as disabled state, missing executable, or missing authentication.
 
 ### `delegate_task`
@@ -146,11 +151,14 @@ Reads a delegated task from the parent thread's durable projection. A task ID
 from another parent thread is rejected. `childRunId` identifies the original
 run. A task ends only once its child is quiet: no run active or queued and no
 background work owed (the child's sidebar Waiting pill), so a turn that left a
-command or task running is not its end. `status` is `queued` while a follow-up
-waits behind another turn of the child. `workState` is `preparing` while the
+command or task running is not its end. Nor is one a usage limit stopped, while its
+resume at the reset is armed (by the settings or the user): the task reports the
+resumed run's end, and ends with the limit once nothing resumes it. `status` is
+`queued` while a follow-up waits behind another turn of the child. `workState` is `preparing` while the
 child's first turn waits on its workspace, with `preparation` naming the stage and
 since when, `working` while the child has a run, `waiting_for_children` while it
-has none but still owes work, `result_available` once the task ended, and
+has none but still owes work, `waiting_for_usage_limit` while it waits for its limit
+to reset, with `resumesAt` saying when it goes on, `result_available` once the task ended, and
 `interrupted` when its child stopped before it finished, whose `summary` is then
 the child's last words rather than an answer. Reading an ended task acknowledges
 its result, so it does not wake the caller again. `hasPendingChildRuns` reports whether the

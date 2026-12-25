@@ -49,15 +49,12 @@ Dialog {
             text: qsTr("The folder's path on the environment's machine.")
         }
 
-        TextField {
+        MobileTextField {
             id: field
 
             objectName: "addProjectPath"
-            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("/home/you/code/project")
-            // Material's hint colour is too faint to read on the theme's fields.
-            placeholderTextColor: Theme.palette.color("placeholder", "#71717a")
             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly
             Accessible.name: qsTr("Folder path")
             onAccepted: dialog.accept()

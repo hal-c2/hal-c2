@@ -25,23 +25,19 @@ defmodule HalC2.Git do
 
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
-  # What git reads to find a repository, its work tree and its objects (`git rev-parse
-  # --local-env-vars`, less the `GIT_CONFIG*` settings, plus `GIT_NAMESPACE`). An MC
-  # started from a git hook, or under a shell that exports them, would otherwise point
-  # every project's git at that one repository.
-  @repository_vars ~w(GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE
-                      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-                      GIT_NAMESPACE GIT_PREFIX GIT_GRAFT_FILE GIT_SHALLOW_FILE
-                      GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE)
-
   @doc """
-  The repository-location variables the MC's own environment sets, less those a call
-  names in its `env` (`[{name, value}]`): the ones every git the MC runs must not see.
+  Those of `HalC2.Subprocess.Env.repository_vars/0` that the MC's own environment sets, less
+  those a call names in its `env` (`[{name, value}]`): the ones every git the MC runs must not
+  see.
   """
   @spec inherited_overrides([{String.t(), String.t()}]) :: [String.t()]
   def inherited_overrides(env \\ []) do
     given = MapSet.new(env, fn {name, _} -> to_string(name) end)
-    for name <- @repository_vars, System.get_env(name) != nil, name not in given, do: name
+
+    for name <- HalC2.Subprocess.Env.repository_vars(),
+        System.get_env(name) != nil,
+        name not in given,
+        do: name
   end
 
   @doc """
@@ -890,6 +886,30 @@ defmodule HalC2.Git do
     case ok(root, ["remote"]) do
       {:ok, out} -> String.split(out, "\n", trim: true)
       _ -> []
+    end
+  end
+
+  @doc """
+  The repository's remotes with the URL each is fetched from (`remote_url/2`; nil when it
+  has none), `[{name, url}]` in the order git lists them, or [] when git fails. Read from
+  the configuration, as `git remote -v` also prints a partial clone's filter after the
+  URL (upstream #16316) and applies `insteadOf`.
+  """
+  def remote_urls(root) do
+    case ok(root, ["config", "-z", "--get-regexp", "^remote\\..+\\.[^.]+$"]) do
+      {:ok, out} ->
+        out
+        |> String.split("\0", trim: true)
+        |> Enum.reduce(%{}, fn entry, remotes ->
+          [key | value] = String.split(entry, "\n", parts: 2)
+          [_, name, option] = Regex.run(~r/^remote\.(.+)\.([^.]+)$/s, key)
+          url = if option == "url", do: List.first(value)
+          Map.update(remotes, name, url, &(&1 || url))
+        end)
+        |> Enum.sort()
+
+      _ ->
+        []
     end
   end
 
