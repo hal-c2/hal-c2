@@ -700,7 +700,7 @@ Feature: Pull requests linked to a thread
     Then the MC skips that pull request
 
   # Upstream #24099: warm periodic PR sync re-read git state every minute for threads whose linked PR was already merged or closed with automatic settlement off.
-  @backlog @mc
+  @mc
   Scenario: Periodic PR sync does not re-read git state for already merged or closed pull requests
     Given a thread has a saved linked pull request that is already merged or closed
     And automatic merge settlement is disabled

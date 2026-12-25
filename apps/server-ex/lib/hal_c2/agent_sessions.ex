@@ -495,12 +495,20 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  @doc """
+  The folder that holds the checkout `dir`'s own HEAD and its reflog, by its git files
+  alone: its `.git`, or the one that file names in a linked worktree. Nil when `dir` is
+  not the top of a checkout.
+  """
+  def git_dir(dir) do
+    dot_git = Path.join(dir, ".git")
+    if File.dir?(dot_git), do: dot_git, else: gitdir(dot_git, dir)
+  end
+
   # The branch checked out in the linked worktree `real`, or nil when its HEAD is
   # detached or unreadable.
   defp worktree_branch(real) do
-    dot_git = Path.join(real, ".git")
-
-    with target when target != nil <- gitdir(dot_git, real),
+    with target when target != nil <- git_dir(real),
          {:ok, head} <- read_regular(Path.join(target, "HEAD")),
          [_, branch] <- Regex.run(~r{^ref:\s*refs/heads/(.+?)\s*$}m, head) do
       branch
@@ -509,12 +517,14 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # Only a regular file is opened: a FIFO, a socket or a device at `.git/config`
-  # would block the scan on its open.
+  @doc """
+  Reads the git file at `path`. Only a regular file is opened: a FIFO, a socket or a
+  device at `.git/config` would block the reader on its open.
+  """
   # `path` is a git file (`.git`, `commondir`, `config`) of a folder a session on this
   # machine ran in, only ever read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_regular(path) do
+  def read_regular(path) do
     case File.stat(path) do
       {:ok, %{type: :regular}} -> File.read(path)
       {:ok, _} -> {:error, :not_regular}

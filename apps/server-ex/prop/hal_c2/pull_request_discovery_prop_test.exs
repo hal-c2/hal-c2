@@ -10,7 +10,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   and coming back, and the minute sweep, with a client in the foreground or none. Some
   branches had a pull request that merged before the threads were made, which may be
   checked out onto a thread's branch; and a subagent's thread works on a branch of its
-  own. A pull request's summary names its head branch, or (for some) leaves it out. The
+  own. A pull request's summary names its head branch, or (for some) leaves it out. A
+  branch whose pull request merged may open another; and in the worktrees commits are
+  made, the checkout moves between two branches of its repository, and pull requests of
+  the commit checked out there are opened from a branch no thread is on, and closed. The
   model checks what the sweeps promise
   (`features/mc/orchestration/pull-request-links.feature`,
   `features/threads/pull-request-links.feature`,
@@ -20,6 +23,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     worktrees it has;
   - a branch is asked about on its own only when it shows no open pull request, and
     not at all once nothing has changed for two sweeps;
+  - a sweep runs no git once nothing has changed for two sweeps;
+  - a thread in a worktree whose branch shows no open pull request, a finished one
+    included, is linked at the next sweep to every open one headed by the commit checked
+    out there, and a thread is only ever linked to those of commits made in its worktree;
   - a thread on a branch with an open pull request records it;
   - a fork's pull request is never a thread's, though its branch has the same name;
   - a branch is looked up from the thread's worktree while that is a checkout, and from
@@ -40,9 +47,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   - a settled thread is looked at only when it changes, or until it could be decided;
   - once the MC has restarted, every unsettled thread shows exactly what its branch
     answers, and a settled one left undecided before it is still decided after;
-  - automatic settlement settles a thread from the merged pull request it records once
-    that pull request's summary can be read, unless its branch shows an open one, and
-    holds every thread while summaries cannot be read (or have no head to give).
+  - automatic settlement settles a thread without links from the merged pull request it
+    records once that pull request's summary can be read, unless its branch shows an open
+    one, and holds every thread while summaries cannot be read (or have no head to give).
   """
 
   use ExUnit.Case, async: false
@@ -109,6 +116,35 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
   end
 
+  # A thread whose pull request merged is still linked to a second one of a commit made
+  # since, and to its branch's next one.
+  test "a finished pull request stops no later one from being found" do
+    cmds =
+      [
+        open: ["a", 1, :known],
+        sweep: [],
+        merge: ["a"],
+        open_from: ["t1", 2],
+        sweep: [],
+        sweep: [],
+        commit: ["t1"],
+        open_from: ["t1", 3],
+        sweep: [],
+        move_head: ["t1"],
+        open_from: ["t1", 4],
+        sweep: [],
+        reopen: ["a", 5, :known],
+        sweep: [],
+        sweep: [],
+        sweep: []
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {{name, args}, n} -> {:set, {:var, n}, {:call, __MODULE__, name, args}} end)
+
+    {history, state, result} = run(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
   defp run(cmds) do
     home = HalC2.Prop.scratch_home("pull-request-discovery")
     world = :ets.new(:world, [:public])
@@ -123,6 +159,18 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     HalC2.Prop.put_system_env("FAKE_GH_RULES", Path.join(home, "rules.json"))
     HalC2.Prop.put_system_env("FAKE_GH_LOG", Path.join(home, "gh.jsonl"))
     summaries()
+
+    # Every git command the MC runs is logged.
+    git = Path.join(home, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo "$*" >> '#{home}/git.log'
+    exec '#{System.find_executable("git")}' "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    HalC2.Prop.put_env(:git_command, git)
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -199,9 +247,26 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     :ok = HalC2.Streams.flush_shell("p1")
 
     for id <- [@sub | @worktrees] do
-      File.mkdir_p!(worktree(home, id))
-      {_, 0} = System.cmd("git", ~w(init -q -b main), cd: worktree(home, id))
+      worktree = worktree(home, id)
+      File.mkdir_p!(worktree)
+      git!(worktree, ~w(init -q -b main))
+      git!(worktree, ~w(config user.name t))
+      git!(worktree, ~w(config user.email t@t))
+      git!(worktree, ["commit", "-q", "--allow-empty", "-m", "#{id} starts"])
+      git!(worktree, ~w(branch side))
     end
+  end
+
+  # Git as the threads' agents run it, with none of this machine's settings.
+  defp git!(cwd, args) do
+    {out, 0} =
+      System.cmd("git", args,
+        cd: cwd,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+        stderr_to_stdout: true
+      )
+
+    String.trim(out)
   end
 
   defp root(home), do: Path.join(home, "p1")
@@ -234,7 +299,12 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
           do: pull(number, branch, "open")
 
     forks = for {{:fork, branch}, number} <- :ets.tab2list(world), do: fork_pull(number, branch)
-    {:ok, %{pulls: forks ++ pulls, complete: true}}
+
+    from_commits =
+      for {{:from, number}, sha} <- :ets.tab2list(world),
+          do: number |> pull("from-#{number}", "open") |> Map.put("headSha", sha)
+
+    {:ok, %{pulls: forks ++ from_commits ++ pulls, complete: true}}
   end
 
   defp pull(number, branch, state),
@@ -253,14 +323,24 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   defp fork_pull(number, branch),
     do: number |> pull(branch, "open") |> Map.put("crossRepository", true)
 
-  # The summaries `gh` answers: every pull request of the repository, its head branch
+  # The summaries `gh` answers: every pull request a branch has or had, its head branch
   # left out where the world says it is unknown (GitHub's reading then has none).
   # While the world is failing, `gh` answers no summary read: it fails.
   defp summaries do
     {world, _, home} = :persistent_term.get({__MODULE__, :world})
 
+    pulls =
+      for(
+        {{:pr, branch}, {number, state, head}} <- :ets.tab2list(world),
+        do: {branch, number, state, head}
+      ) ++
+        for(
+          {{:past, number}, {branch, head}} <- :ets.tab2list(world),
+          do: {branch, number, "merged", head}
+        )
+
     nodes =
-      for {{:pr, branch}, {number, state, head}} <- :ets.tab2list(world), into: %{} do
+      for {branch, number, state, head} <- pulls, into: %{} do
         {"acme/widgets##{number}",
          %{
            "number" => number,
@@ -304,7 +384,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # request; old: branches whose pull request merged before the threads were made;
   # checked_out: {checkout, branch} pairs the branch's pull request was checked out
   # onto; sub: what the subagent's thread shows; sub_asked: what it showed when it last
-  # had its branch asked about alone, `:never` when no such answer is held; last: what the last sweep returned (known only as the commands run).
+  # had its branch asked about alone, `:never` when no such answer is held; last: what the
+  # last sweep returned (known only as the commands run); past: {branch, number, head} of the merged pull requests a branch had before the one
+  # in `world`; heads: worktree thread => the branch its checkout is on and the commit of
+  # each of its branches; commits: how many were made; from: number => {thread, commit,
+  # open?} of the pull requests opened from a worktree's commit.
   def initial_state,
     do: %{
       world: %{},
@@ -324,7 +408,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       checked_out: MapSet.new(),
       sub: nil,
       sub_asked: :never,
-      last: nil
+      last: nil,
+      past: MapSet.new(),
+      heads: Map.new(@worktrees, &{&1, %{on: "main", commits: %{"main" => 0, "side" => 0}}}),
+      commits: 0,
+      from: %{}
     }
 
   def command(state) do
@@ -337,6 +425,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     forkless = Enum.reject(@branches, &Map.has_key?(state.forks, &1))
     present = Enum.reject(@worktrees, &MapSet.member?(state.gone, &1))
     checkable = Enum.filter(@threads, &Map.has_key?(state.world, state.on[&1]))
+    merged = for {b, {_, "merged", _}} <- state.world, do: b
+    from = for {number, {_, _, true}} <- state.from, do: number
 
     frequency(
       [
@@ -371,9 +461,22 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
           else: []
         ) ++
         if(present != [],
-          do: [{1, {:call, __MODULE__, :remove_checkout, [oneof(present)]}}],
+          do: [
+            {1, {:call, __MODULE__, :remove_checkout, [oneof(present)]}},
+            {2, {:call, __MODULE__, :commit, [oneof(present)]}},
+            {1, {:call, __MODULE__, :move_head, [oneof(present)]}},
+            {3, {:call, __MODULE__, :open_from, [oneof(present), state.next]}}
+          ],
           else: []
         ) ++
+        if(merged != [],
+          do: [
+            {2,
+             {:call, __MODULE__, :reopen, [oneof(merged), state.next, oneof([:known, :unknown])]}}
+          ],
+          else: []
+        ) ++
+        if(from != [], do: [{1, {:call, __MODULE__, :close_from, [oneof(from)]}}], else: []) ++
         if(forkless != [],
           do: [{1, {:call, __MODULE__, :fork, [oneof(forkless), state.next]}}],
           else: []
@@ -399,8 +502,18 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def precondition(state, {:call, _, :check_out, [thread]}),
     do: Map.has_key?(state.world, state.on[thread])
 
-  def precondition(state, {:call, _, :remove_checkout, [thread]}),
-    do: thread in @worktrees and not MapSet.member?(state.gone, thread)
+  def precondition(state, {:call, _, :open_from, [thread, number]}),
+    do: place(state, thread) == thread and number == state.next
+
+  def precondition(state, {:call, _, :close_from, [number]}),
+    do: match?({_, _, true}, state.from[number])
+
+  def precondition(state, {:call, _, :reopen, [branch, number, _head]}),
+    do: match?({_, "merged", _}, state.world[branch]) and number == state.next
+
+  def precondition(state, {:call, _, in_worktree, [thread]})
+      when in_worktree in [:remove_checkout, :commit, :move_head],
+      do: place(state, thread) == thread
 
   def precondition(_state, {:call, _, organize, [thread]})
       when organize in [:user_settle, :user_unsettle],
@@ -424,6 +537,48 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         next: number + 1,
         quiet: 0
     }
+
+  # The branch's next pull request takes the place of its merged one.
+  def next_state(state, _result, {:call, _, :reopen, [branch, number, head]}) do
+    {merged, "merged", merged_head} = state.world[branch]
+
+    %{
+      state
+      | world: Map.put(state.world, branch, {number, "open", head}),
+        past: MapSet.put(state.past, {branch, merged, merged_head}),
+        old: MapSet.delete(state.old, branch),
+        forgotten: MapSet.delete(state.forgotten, branch),
+        checked_out: MapSet.reject(state.checked_out, &(elem(&1, 1) == branch)),
+        next: number + 1,
+        quiet: 0
+    }
+  end
+
+  def next_state(state, _result, {:call, _, :commit, [thread]}) do
+    commit = state.commits + 1
+    on = state.heads[thread].on
+
+    %{
+      state
+      | heads: put_in(state.heads, [thread, :commits, on], commit),
+        commits: commit,
+        quiet: 0
+    }
+  end
+
+  def next_state(state, _result, {:call, _, :move_head, [thread]}),
+    do: %{state | heads: update_in(state.heads, [thread, :on], &other_branch/1), quiet: 0}
+
+  def next_state(state, _result, {:call, _, :open_from, [thread, number]}),
+    do: %{
+      state
+      | from: Map.put(state.from, number, {thread, head(state, thread), true}),
+        next: number + 1,
+        quiet: 0
+    }
+
+  def next_state(state, _result, {:call, _, :close_from, [number]}),
+    do: %{state | from: Map.update!(state.from, number, &put_elem(&1, 2, false)), quiet: 0}
 
   def next_state(state, _result, {:call, _, :check_out, [thread]}),
     do: %{
@@ -503,7 +658,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :minute, [false]}, result),
-    do: result.asked == [] and result.open_reads == 0 and result.sub == state.sub
+    do:
+      result.asked == [] and result.open_reads == 0 and result.git == [] and
+        result.sub == state.sub
 
   def postcondition(state, {:call, module, :minute, [true]}, result),
     do: postcondition(state, {:call, module, :sweep, []}, result)
@@ -543,10 +700,31 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         Enum.any?(@threads, &(state.on[&1] == branch and cwd(state, &1) == cwd))
       end)
 
+    # A settled thread is not swept, so it may still show the merged one its branch had
+    # before.
     ours? =
       Enum.all?(@threads, fn t ->
         result.records[t] in [nil, number(state.world[state.on[t]])] or
-          (state.failing and MapSet.member?(state.stale, t))
+          (state.failing and MapSet.member?(state.stale, t)) or
+          (MapSet.member?(result.settled, t) and past?(state, state.on[t], result.records[t]))
+      end)
+
+    # Nothing changed for two sweeps: git has nothing new to say. While summaries fail a
+    # thread is decided again each sweep.
+    no_git? = state.quiet < 2 or state.failing or result.git == []
+
+    linked? =
+      Enum.all?(result.links, fn {t, links} ->
+        found =
+          for {number, {^t, commit, true}} <- state.from,
+              place(state, t) == t and commit == head(state, t),
+              do: number
+
+        ours = for {number, {^t, _, _}} <- state.from, do: number
+
+        links -- ours == [] and
+          (MapSet.member?(result.settled, t) or Map.has_key?(open, state.on[t]) or
+             found -- links == [])
       end)
 
     # What each thread that has not switched (or been unsettled) showed after the last
@@ -598,26 +776,41 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     subagent? = @sub_branch not in asked and result.sub == state.sub
 
     reads? and alone? and quiet? and recorded? and not_forks? and where? and ours? and kept? and
-      held? and exact? and theirs? and subagent?
+      held? and exact? and theirs? and subagent? and no_git? and linked?
   end
 
-  # A thread no one settled or kept active settles from the merged pull request it
-  # records exactly when its summary can be read (one leaving its head out is no summary)
-  # and its branch shows no open one.
+  # A thread no one settled or kept active, with no links, settles from the merged pull
+  # request it records exactly when its summary can be read (one leaving its head out is no
+  # summary) and its branch shows no open one. One recording a pull request its branch has
+  # had another since may be held by an open answer from before that one merged.
   def postcondition(state, {:call, _, :auto_settle, []}, result) do
     merged = for {_, {n, "merged", :known}} <- state.world, into: MapSet.new(), do: n
+    past = for {_, n, :known} <- state.past, into: MapSet.new(), do: n
 
     Enum.all?(result, fn {t, {before, settled?}} ->
       settles? =
-        before.override == nil and before.auto? and not state.failing and
-          MapSet.member?(merged, before.record) and
+        before.override == nil and before.auto? and not before.links? and not state.failing and
+          MapSet.member?(MapSet.union(merged, past), before.record) and
           not match?({_, "open", _}, state.world[state.on[t]])
 
-      settled? == (before.override == "settled" or settles?)
+      settled? == (before.override == "settled" or settles?) or
+        (settles? and MapSet.member?(past, before.record))
     end)
   end
 
   def postcondition(_state, _call, _result), do: true
+
+  defp past?(state, branch, number),
+    do: Enum.any?(state.past, &match?({^branch, ^number, _}, &1))
+
+  # The commit checked out in the thread's worktree.
+  defp head(state, t) do
+    %{on: on, commits: commits} = state.heads[t]
+    commits[on]
+  end
+
+  defp other_branch("main"), do: "side"
+  defp other_branch("side"), do: "main"
 
   defp number({n, _, _}), do: n
   defp number(nil), do: nil
@@ -701,6 +894,50 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     {world, _, _} = :persistent_term.get({__MODULE__, :world})
     :ets.insert(world, [{{:pr, branch}, {number, "merged", head}}, {{:old, branch}, true}])
     summaries()
+  end
+
+  # The branch, whose pull request merged, opens another.
+  def reopen(branch, number, head) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    [{_, {merged, _, was}}] = :ets.lookup(world, {:pr, branch})
+
+    :ets.insert(world, [
+      {{:past, merged}, {branch, was}},
+      {{:pr, branch}, {number, "open", head}}
+    ])
+
+    for mark <- [:old, :forgot], do: :ets.delete(world, {mark, branch})
+    summaries()
+  end
+
+  # The agent commits in its worktree.
+  def commit(thread) do
+    message = "commit #{System.unique_integer([:positive])}"
+    in_worktree(thread, ["commit", "-q", "--allow-empty", "-m", message])
+  end
+
+  # The agent switches its worktree to the other branch of its repository.
+  def move_head(thread) do
+    on = in_worktree(thread, ~w(symbolic-ref --short HEAD))
+    in_worktree(thread, ["switch", "-q", other_branch(on)])
+  end
+
+  # The commit checked out in the worktree is pushed under a name no thread is on, and a
+  # pull request opened from it.
+  def open_from(thread, number) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(world, {{:from, number}, in_worktree(thread, ~w(rev-parse HEAD))})
+  end
+
+  def close_from(number) do
+    {world, _, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.delete(world, {:from, number})
+  end
+
+  defp in_worktree(thread, args) do
+    {_, _, home} = :persistent_term.get({__MODULE__, :world})
+    settle()
+    git!(worktree(home, thread), args)
   end
 
   # The pull request of the thread's branch is checked out onto it, where the thread's
@@ -804,6 +1041,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       {t,
        {%{
           record: get_in(row, ["branchPullRequest", "number"]),
+          links?: (row["pullRequests"] || []) != [],
           override: row["settledOverride"],
           auto?: row["autoSettleDisabledAt"] == nil
         }, thread(t)["settledOverride"] == "settled"}}
@@ -861,9 +1099,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   defp swept(look) do
-    {world, clock, _} = :persistent_term.get({__MODULE__, :world})
+    {world, clock, home} = :persistent_term.get({__MODULE__, :world})
+    git_log = Path.join(home, "git.log")
     :atomics.add(clock, 1, 61_000)
     flush()
+    File.write!(git_log, "")
     :ets.insert(world, {:open_reads, 0})
     :ets.match_delete(world, {{:asked, :_}, :_})
     look.()
@@ -874,7 +1114,12 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       settled: MapSet.new(for t <- @threads, thread(t)["settledOverride"] == "settled", do: t),
       open_reads: :ets.lookup_element(world, :open_reads, 2),
       asked: for({{:asked, _}, asked} <- :ets.tab2list(world), do: asked),
+      git: git_log |> File.read!() |> String.split("\n", trim: true),
       records: Map.new(@threads, &{&1, record(&1)}),
+      links:
+        Map.new(@worktrees, fn t ->
+          {t, for(link <- thread(t)["pullRequests"] || [], do: link["number"])}
+        end),
       sub: record(@sub)
     }
   end

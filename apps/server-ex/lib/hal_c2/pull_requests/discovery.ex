@@ -33,6 +33,12 @@ defmodule HalC2.PullRequests.Discovery do
   whose head is the worktree's commit are linked as ones the thread created
   (`HalC2.PullRequests.Opened`), not as its branch pull request: a worktree split into
   several pull requests keeps each, and one the user unlinked stays unlinked.
+
+  A sweep of threads nothing happened to runs no git. What git said of a project's remote
+  and of a worktree's own commit is kept with a mark of the files it came from
+  (`HalC2.PullRequests.GitMarks`), and read again once they change. A finished pull
+  request never stops a thread from being looked at: its branch can open a second one, and
+  its next commit can be pushed under another name.
   """
 
   use GenServer
@@ -41,7 +47,7 @@ defmodule HalC2.PullRequests.Discovery do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.{Branches, Checkout, Opened}
+  alias HalC2.PullRequests.{Branches, Checkout, GitMarks, Opened}
 
   @interval 60_000
   @backfill_attempts 5
@@ -67,7 +73,8 @@ defmodule HalC2.PullRequests.Discovery do
        pending: %{},
        backfill: %{},
        retry: load_retry(),
-       asked: %{}
+       asked: %{},
+       reads: %{}
      }}
   end
 
@@ -113,9 +120,11 @@ defmodule HalC2.PullRequests.Discovery do
   def handle_info(_other, state), do: {:noreply, state}
 
   # A process from before the retry set (#2634) had no undecided threads to keep. The
-  # store is not read here: it may be suspended in the same release upgrade.
+  # store is not read here: it may be suspended in the same release upgrade. Nor had one
+  # from before #4023 kept what git answered.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :retry, MapSet.new())}
+  def code_change(_old, state, _extra),
+    do: {:ok, state |> Map.put_new(:retry, MapSet.new()) |> Map.put_new(:reads, %{})}
 
   defp sweep_unless_no_auto(state, backfill?) do
     if Application.get_env(:hal_c2, :auto_actions, true),
@@ -190,7 +199,8 @@ defmodule HalC2.PullRequests.Discovery do
       state
       | backfill: Map.take(backfill, ids),
         retry: MapSet.intersection(state.retry, MapSet.new(ids)),
-        asked: Map.take(state.asked, ids)
+        asked: Map.take(state.asked, ids),
+        reads: Map.take(state.reads, read_keys(rows))
     }
 
     rows
@@ -210,13 +220,27 @@ defmodule HalC2.PullRequests.Discovery do
       state
   end
 
+  # What git may have been asked for the threads still worked in: `reads` holds an answer
+  # for each project's remote and each worktree's commit, and drops it with the last of
+  # them settled, archived or deleted.
+  defp read_keys(rows) do
+    live = Enum.reject(rows, &(settled?(&1) or &1["archivedAt"] != nil))
+
+    remotes =
+      for id <- live |> Enum.map(& &1["projectId"]) |> Enum.uniq(),
+          %{"workspaceRoot" => root} <- [project(id)],
+          do: {:remote, root}
+
+    remotes ++ Enum.map(live, &{:head, &1["worktreePath"]})
+  end
+
   defp discover(groups, state) do
     since = Branches.now()
+    {projects, state} = projects(groups, state)
 
     {placed, state} =
       Enum.flat_map_reduce(groups, state, fn {[first | _] = group, fresh?}, state ->
-        with %{"workspaceRoot" => root} = project <- project(first["projectId"]),
-             remote = remote(root),
+        with {%{"workspaceRoot" => root} = project, remote} <- projects[first["projectId"]],
              true <- first["branch"] == nil or (remote != nil and remote.kind == "github") do
           worktree = first["worktreePath"]
           cwd = if worktree && checkout?(worktree), do: worktree, else: root
@@ -232,13 +256,12 @@ defmodule HalC2.PullRequests.Discovery do
     placed = Enum.map(placed, &source(&1, open, state))
     asked = branches(for %{source: :ask} = p <- placed, do: p)
 
-    placed =
-      Enum.map(placed, fn p ->
-        {answer, fetched?} =
-          if p.source == :ask, do: asked[{p.cwd, branch(p)}], else: {p.answer, p.fetched?}
-
-        p = Map.merge(p, %{detected: detected(p, answer), fetched?: fetched?})
-        Map.merge(p, %{heads: heads(p, open), found: found(p)})
+    {placed, state} =
+      Enum.map_reduce(placed, state, fn p, state ->
+        p = answered(p, asked, state)
+        p = Map.put(p, :detected, detected(p, p.answer))
+        {heads, state} = heads(p, open, state)
+        {Map.merge(p, %{heads: heads, found: found(p)}), state}
       end)
 
     summaries = previous_summaries(placed)
@@ -247,6 +270,18 @@ defmodule HalC2.PullRequests.Discovery do
     state = Enum.reduce(placed, state, &plan(&1, &2, summaries))
     Enum.each(placed, &link_heads/1)
     state
+  end
+
+  # Each live project the groups are of with its remote, looked at once for all of them:
+  # `%{id => {project, remote or nil}}`.
+  defp projects(groups, state) do
+    for id <- groups |> Enum.map(fn {[row | _], _} -> row["projectId"] end) |> Enum.uniq(),
+        project = project(id),
+        reduce: {%{}, state} do
+      {projects, state} ->
+        {remote, state} = known_remote(state, project)
+        {Map.put(projects, id, {project, remote}), state}
+    end
   end
 
   defp branch(p), do: hd(p.group)["branch"]
@@ -315,12 +350,39 @@ defmodule HalC2.PullRequests.Discovery do
     do: Map.take(row, ~w(branch worktreePath branchPullRequest linkedPullRequest))
 
   defp answered?(state, group),
-    do: Enum.all?(group, &(state.asked[&1["id"]] == asked_key(&1)))
+    do: Enum.all?(group, &match?({_, _}, asked_answer(state, &1)))
+
+  # `{:answer, answer}` a thread was decided from, while it is as it was then, else nil.
+  defp asked_answer(state, row) do
+    key = asked_key(row)
+    with {^key, answer} <- state.asked[row["id"]], do: {:answer, answer}, else: (_ -> nil)
+  end
+
+  # A group with the answer it asked for. In a repository with more open pull requests
+  # than are read at once its branch is asked about every sweep; told the same of a branch
+  # without an open one, its threads are decided already.
+  defp answered(%{source: :ask} = p, asked, state) do
+    {answer, fetched?} = asked[{p.cwd, branch(p)}]
+
+    same? =
+      not p.fresh? and not match?({:ok, %{"state" => "open"}}, answer) and
+        Enum.all?(p.group, &(asked_answer(state, &1) == {:answer, answer}))
+
+    if same?,
+      do: %{p | source: :skip},
+      else: %{p | answer: answer, fetched?: fetched?}
+  end
+
+  defp answered(p, _asked, _state), do: p
 
   # A branch asked about alone is not asked again until its threads change; one found
   # open is asked about again once its pull request leaves the open set.
   defp remember(%{source: :ask, detected: detected} = p, state) when detected != :error,
-    do: %{state | asked: Enum.reduce(p.group, state.asked, &Map.put(&2, &1["id"], asked_key(&1)))}
+    do: %{
+      state
+      | asked:
+          Enum.reduce(p.group, state.asked, &Map.put(&2, &1["id"], {asked_key(&1), p.answer}))
+    }
 
   defp remember(%{source: :open, detected: {:ok, _}} = p, state),
     do: %{state | asked: Map.drop(state.asked, Enum.map(p.group, & &1["id"]))}
@@ -344,14 +406,24 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   # The URLs of the repository's open pull requests whose head is the commit of the
-  # thread's own worktree (`head/1`).
-  defp heads(p, open) do
-    with {:head, sha} <- head(p),
-         {{:ok, %{pulls: pulls}}, _} <- open[repository(p)] do
-      for pr <- pulls, pr["headSha"] == sha, own?(p, pr["url"]), do: pr["url"]
+  # thread's own worktree (`head/2`), which is looked at only for one its threads do not
+  # all link already.
+  defp heads(p, open, state) do
+    with %{} <- p.remote,
+         {{:ok, %{pulls: pulls}}, _} <- open[repository(p)],
+         [_ | _] = unlinked <- Enum.reject(pulls, &linked?(p, &1)),
+         {{:head, sha}, state} <- head(p, state) do
+      {for(pr <- unlinked, pr["headSha"] == sha, own?(p, pr["url"]), do: pr["url"]), state}
     else
-      _ -> []
+      {nil, state} -> {[], state}
+      _ -> {[], state}
     end
+  end
+
+  defp linked?(p, pr) do
+    Enum.all?(p.group, fn row ->
+      Enum.any?(row["pullRequests"] || [], &(&1["url"] == pr["url"]))
+    end)
   end
 
   defp open?(%{"state" => "open"}), do: true
@@ -363,19 +435,63 @@ defmodule HalC2.PullRequests.Discovery do
   # the worktree only moved onto (where it started, a fast-forward, a reset), which is
   # someone else's, such as a stacked worktree's parent pull request. HEAD's reflog
   # tells them apart: a commit made here has an entry that created it.
-  defp head(%{group: [%{"worktreePath" => worktree} | _], detected: {:ok, found}} = p)
+  #
+  # `{answer, state}`: the answer is kept until HEAD or its reflog changes. One git could
+  # not give is not kept.
+  defp head(%{group: [%{"worktreePath" => worktree} | _], detected: {:ok, found}} = p, state)
        when is_binary(worktree) do
-    with false <- open?(found),
-         true <- own_worktree?(p),
-         %{kind: "github"} <- p.remote,
-         {:ok, log} <- HalC2.Git.ok(worktree, ["reflog", "show", "--format=%H %gs", "HEAD", "--"]),
-         [<<sha::binary-size(40), _::binary>> | _] = moves <- String.split(log, "\n", trim: true),
-         true <- Enum.any?(moves, &made?(&1, sha)),
-         do: {:head, sha},
-         else: (_ -> nil)
+    if not open?(found) and own_worktree?(p) and match?(%{kind: "github"}, p.remote) do
+      key = {:head, worktree}
+      mark = GitMarks.head(worktree)
+
+      case state.reads[key] do
+        {^mark, head} ->
+          {head, state}
+
+        _ ->
+          case read_head(worktree) do
+            {:ok, head} -> {head, keep(state, key, mark, head)}
+            _ -> {nil, state}
+          end
+      end
+    else
+      {nil, state}
+    end
   end
 
-  defp head(_p), do: nil
+  defp head(_p, state), do: {nil, state}
+
+  defp read_head(worktree) do
+    with {:ok, log} <-
+           HalC2.Git.ok(worktree, ["reflog", "show", "--format=%H %gs", "HEAD", "--"]) do
+      with [<<sha::binary-size(40), _::binary>> | _] = moves <-
+             String.split(log, "\n", trim: true),
+           true <- Enum.any?(moves, &made?(&1, sha)),
+           do: {:ok, {:head, sha}},
+           else: (_ -> {:ok, nil})
+    end
+  end
+
+  # An answer whose files could not be marked is not kept: git is asked again.
+  defp keep(state, key, nil, _answer), do: %{state | reads: Map.delete(state.reads, key)}
+
+  defp keep(state, key, mark, answer),
+    do: %{state | reads: Map.put(state.reads, key, {mark, answer})}
+
+  # `{remote, state}` of the project's folder (`remote/1`), kept until git's configuration
+  # there changes. None is not kept: git may have failed to say.
+  defp known_remote(state, %{"workspaceRoot" => root}) do
+    key = {:remote, root}
+
+    with {mark, remote} <- state.reads[key], true <- GitMarks.config?(root, mark) do
+      {remote, state}
+    else
+      _ ->
+        mark = GitMarks.config(root)
+        remote = remote(root)
+        {remote, keep(state, key, remote && mark, remote)}
+    end
+  end
 
   # Whether `worktree` is still a checkout: a worktree folder left without its `.git`
   # reads as no repository, or as whatever repository holds it.
@@ -628,12 +744,28 @@ defmodule HalC2.PullRequests.Discovery do
 
     case Orchestration.dispatch(command) do
       {:ok, _} ->
-        finish(state, row)
+        state |> wrote(row, branch_pr, replacement) |> finish(row)
 
       {:error, reason} ->
         Logger.warning("thread pull request update skipped for #{row["id"]}: #{inspect(reason)}")
         # Not written, so not answered: the next sweep asks again.
         fail(%{state | asked: Map.delete(state.asked, row["id"])}, row)
+    end
+  end
+
+  # The answer a thread was asked about holds for what was written from it.
+  defp wrote(state, row, branch_pr, replacement) do
+    case state.asked[row["id"]] do
+      {_key, answer} ->
+        written = Map.put(row, "branchPullRequest", branch_pr)
+
+        written =
+          if replacement, do: Map.put(written, "linkedPullRequest", replacement), else: written
+
+        %{state | asked: Map.put(state.asked, row["id"], {asked_key(written), answer})}
+
+      _ ->
+        state
     end
   end
 
