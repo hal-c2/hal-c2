@@ -314,6 +314,7 @@ defmodule HalC2.Orchestration.Rollback do
     Restores.claim(plan.cwd, fn others ->
       with :ok <- check_idle(plan, others.turns),
            :ok <- check_isolated(plan),
+           :ok <- check_placed(others.unplaced),
            :ok <- check_unclaimed(plan, others.holds),
            do: rewound(plan)
     end)
@@ -770,28 +771,46 @@ defmodule HalC2.Orchestration.Rollback do
   # No turn of `turns`, let go in an overlapping checkout, still works on this one's
   # files. This thread's own is one that began since the plan was made.
   defp check_idle(plan, turns) do
+    turns = Enum.sort_by(turns, &(&1.thread != plan.thread_id))
+
     turns
-    |> Enum.sort_by(&(&1.thread != plan.thread_id))
-    |> Enum.find(&(at_work?(&1) and standing(plan, &1.path) != :apart))
-    |> case do
-      nil -> :ok
-      %{thread: id} when id == plan.thread_id -> {:error, @own_turn}
-      turn -> {:error, running(plan, turn)}
-    end
+    |> Enum.zip(Restores.ask(turns, &at_work?/1))
+    |> Enum.find_value(:ok, fn {%{thread: id, path: path} = turn, work} ->
+      cond do
+        work == {:ok, false} or standing(plan, path) == :apart -> nil
+        work == :unread -> unsure("whether #{title(id)} is still running a turn in #{path}")
+        id == plan.thread_id -> {:error, @own_turn}
+        true -> {:error, running(plan, turn)}
+      end
+    end)
   end
 
   defp at_work?(%{thread: id, run: run}),
     do: Orchestration.run_under_way?(HalC2.Streams.get(id, "run", run))
 
+  # A turn whose folder could not be read may be at work anywhere, in this checkout too.
+  defp check_placed([]), do: :ok
+  defp check_placed([nil | _]), do: unsure("which turns are running")
+  defp check_placed([id | _]), do: unsure("where #{title(id)} is running its turn")
+
+  defp unsure(what) do
+    {:error,
+     "The files were not restored: HAL-C2 could not tell #{what}, and restoring files " <>
+       "could overwrite a turn's work. Wait a moment and try again, or rewind the " <>
+       "conversation without restoring files."}
+  end
+
+  # From the sidebar's row, as the thread itself may not answer.
+  defp title(id) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"title" => title}} when is_binary(title) and title != "" -> ~s("#{title}")
+      _ -> "Thread #{id}"
+    end
+  end
+
   # Waiting for the turn to end helps only where the workspace is not shared besides.
   defp running(plan, %{thread: id, path: path}) do
-    title =
-      case HalC2.Streams.get(id, "thread", id) do
-        %{"title" => title} when is_binary(title) and title != "" -> ~s("#{title}")
-        _ -> "Thread #{id}"
-      end
-
-    "The files were not restored: #{title} is running a turn in #{path}, and restoring " <>
+    "The files were not restored: #{title(id)} is running a turn in #{path}, and restoring " <>
       "files could overwrite its work. " <>
       if(isolated?(plan),
         do:
