@@ -34,16 +34,36 @@ defmodule HalC2.Test.FakeServer do
 
   @doc "The started server: its port and its `count` processes, a `--worker` last."
   def await(%{listen: listen} = server, count \\ 1) do
+    deadline = System.monotonic_time(:millisecond) + @timeout
+
     processes =
       1..count
-      |> Enum.map(fn _ ->
-        {:ok, socket} = :gen_tcp.accept(listen, @timeout)
-        assert %{"event" => "started", "pid" => pid, "port" => port} = said = next(socket)
-        %{pid: pid, port: port, worker: said["worker"], socket: socket}
-      end)
+      |> Enum.map(fn _ -> started(listen, deadline) end)
       |> Enum.sort_by(& &1.worker)
 
     Map.merge(server, %{port: hd(processes).port, processes: processes})
+  end
+
+  # The next process to say it started. The test's end is a listener of this VM, which no
+  # thread started, so a scan of the MC's may ask it for a page (`HalC2.LocalServers`):
+  # a connection that says anything else, or nothing, is let go.
+  defp started(listen, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    socket =
+      case :gen_tcp.accept(listen, left) do
+        {:ok, socket} -> socket
+        {:error, reason} -> flunk("no server said it started: #{inspect(reason)}")
+      end
+
+    with {:ok, line} <- :gen_tcp.recv(socket, 0, left),
+         {:ok, %{"event" => "started", "pid" => pid, "port" => port} = said} <- JSON.decode(line) do
+      %{pid: pid, port: port, worker: said["worker"], socket: socket}
+    else
+      _ ->
+        :gen_tcp.close(socket)
+        started(listen, deadline)
+    end
   end
 
   @doc """
