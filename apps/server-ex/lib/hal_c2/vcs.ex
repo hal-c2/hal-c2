@@ -378,8 +378,11 @@ defmodule HalC2.Vcs do
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`, which still waits out a failed read, or `pr: :hand`, for a refresh the
-  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z` output already
-  read, so git status is not read again.
+  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z`
+  output already read, so git status is not read again. `upstreamRef` names the upstream
+  the counts are against as git does ("main" for a local branch, "origin/main" for a
+  remote's); it is left out when the branch tracks nothing, or an upstream whose ref is
+  gone.
   """
   def remote_status(cwd, opts \\ []) do
     case bounded(fn -> read_remote(cwd, opts) end) do
@@ -397,11 +400,12 @@ defmodule HalC2.Vcs do
 
       branch =
         if opts[:fetch] && branch.upstream do
+          ref = upstream_ref(cwd, branch.head)
           fetch_upstream(cwd, branch.head, opts[:fetch_wait] || status_fetch_wait())
 
           # Only the counts can have moved: they are counted again, not the whole status
           # read again (upstream #29155).
-          ahead_behind(cwd, branch)
+          ahead_behind(cwd, branch, ref)
         else
           branch
         end
@@ -425,6 +429,7 @@ defmodule HalC2.Vcs do
             do: pull_request(cwd, branch.head, default?, fresh, true)
           )
       }
+      |> then(&if(branch.counted?, do: Map.put(&1, "upstreamRef", branch.upstream), else: &1))
     else
       _ -> nil
     end
@@ -471,15 +476,31 @@ defmodule HalC2.Vcs do
       else: :ok
   end
 
-  # The branch's ahead and behind counts against its upstream as the refs stand now.
-  defp ahead_behind(cwd, branch) do
-    with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
+  # The full name of the ref `branch` tracks, there or not. The short one git status shows
+  # is for reading: a branch called by 40 hex digits is a commit's id wherever git takes a
+  # revision. Empty when the branch tracks nothing.
+  defp upstream_ref(cwd, branch) do
+    case Git.ok(cwd, ["for-each-ref", "--format=%(upstream)", "refs/heads/#{branch}"]) do
+      {:ok, ref} -> String.trim(ref)
+      _ -> ""
+    end
+  end
+
+  # The branch's ahead and behind counts against `ref`, the upstream it was read with, as
+  # the refs stand now: by its name, so the counts are never another upstream's than the
+  # one named. The fetch can have pruned its ref, or made it.
+  defp ahead_behind(_cwd, branch, ""), do: %{branch | counted?: false}
+
+  defp ahead_behind(cwd, branch, ref) do
+    range = "HEAD...#{ref}"
+
+    with {:ok, counts} <- Git.ok(cwd, ["rev-list", "--left-right", "--count", range, "--"]),
          [ahead, behind] <- String.split(counts),
          {ahead, ""} <- Integer.parse(ahead),
          {behind, ""} <- Integer.parse(behind) do
-      %{branch | ahead: ahead, behind: behind}
+      %{branch | ahead: ahead, behind: behind, counted?: true}
     else
-      _ -> branch
+      _ -> %{branch | counted?: false}
     end
   end
 
@@ -648,8 +669,16 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp empty_remote,
-    do: %{"hasUpstream" => false, "aheadCount" => 0, "behindCount" => 0, "pr" => nil}
+  @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
+  def empty_remote do
+    %{
+      "hasUpstream" => false,
+      "aheadCount" => 0,
+      "behindCount" => 0,
+      "aheadOfDefaultCount" => 0,
+      "pr" => nil
+    }
+  end
 
   # With a tag of the same name git prints the branch as "heads/<name>" here.
   defp parse_branch(status, cwd) do
@@ -659,10 +688,11 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Git counts against an upstream (`branch.ab`) only while its ref exists: `counted?`.
   defp parse_branch(status) do
     status
     |> String.split(<<0>>)
-    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0}, fn
+    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0, counted?: false}, fn
       # Git writes exactly "(detached)" for a detached HEAD; "(fix)login" is a branch.
       "# branch.head " <> head, acc ->
         %{acc | head: if(head == "(detached)", do: nil, else: head)}
@@ -673,7 +703,12 @@ defmodule HalC2.Vcs do
       "# branch.ab " <> ab, acc ->
         case Regex.run(~r/^\+(\d+) -(\d+)$/, ab) do
           [_, ahead, behind] ->
-            %{acc | ahead: String.to_integer(ahead), behind: String.to_integer(behind)}
+            %{
+              acc
+              | ahead: String.to_integer(ahead),
+                behind: String.to_integer(behind),
+                counted?: true
+            }
 
           _ ->
             acc

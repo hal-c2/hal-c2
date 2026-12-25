@@ -2063,7 +2063,7 @@ impl Workspace {
                     map.get(key).and_then(Json::as_bool).unwrap_or(false)
                 };
                 let count = |key: &str| git.remote.get(key).and_then(Json::as_i64).unwrap_or(0);
-                json!({
+                let mut state = json!({
                     "isRepo": is_repo(&git.local),
                     "hasWorkingTreeChanges": flag(&git.local, "hasWorkingTreeChanges"),
                     // How many files the working tree changes, for a count
@@ -2078,7 +2078,12 @@ impl Workspace {
                     "behindCount": count("behindCount"),
                     "hasUpstream": flag(&git.remote, "hasUpstream"),
                     "pullRequest": pull_request,
-                })
+                });
+                // What the counts are against, from an MC that names it.
+                if let Some(name) = git.remote.get("upstreamRef") {
+                    state["upstreamRef"] = name.clone();
+                }
+                state
             }
             None => Json::Null,
         };
