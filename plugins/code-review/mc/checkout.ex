@@ -31,6 +31,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # application settings.
   @fetch_bytes 20 * 1024 * 1024 * 1024
   @checkout_bytes 20 * 1024 * 1024 * 1024
+  # A clone past this is made anew once nothing uses it (`renew/2`), as nothing in it is
+  # ever removed. A clone just made never is: one review writes no more. Tests name
+  # their own as `:code_review_clone_bytes`.
+  @clone_bytes @fetch_bytes + @checkout_bytes
   # A `.gitmodules` past this is not read to decide what may be fetched, so
   # nothing of it is.
   @gitmodules_bytes 1024 * 1024
@@ -42,6 +46,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @diff_bytes 8 * 1024 * 1024
   # The git commands that start programs of their own, which a deadline kills with them.
   @starting ~w(fetch submodule worktree)
+  # How much of a refused head's history is told (`bound_head/4`), within `@git_bytes`.
+  @refused_commits 100_000
   # `same_patch?/4` reads the whole change as one diff, bigger than `@git_bytes` covers.
   @patch_bytes 50_000_000
 
@@ -58,8 +64,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   head and base in the clone until `release/0`.
 
   `only` is the head the checkout must be at, or `:any`: a head fetched at another
-  commit answers `{:error, {:head, sha}}` before the worktree is made, with no ref
-  published and nothing checked out (`only` nil refuses every head). It may instead
+  commit answers `{:error, {:head, sha, history}}` before the worktree is made, with
+  nothing of it in the clone, no ref published and nothing checked out (`only` nil
+  refuses every head). `history` is the ids of its commits the base branch does not
+  have, `sha` included. It may instead
   bind the merge-base too, as `%{"headSha", "mergeBase"}`: a base fetched whose
   merge-base with that head is another commit, or none, answers
   `{:error, {:merge_base, sha}}` the same way, and a binding with no merge-base in
@@ -86,16 +94,44 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     # finish, and must not move the head or base this one reads.
     attempt = "refs/hal-c2/code-review/#{number}/attempt-#{System.unique_integer([:positive])}"
 
-    with :ok <- hold(clone, attempt) do
-      case prepare_attempt(clone, {path, own}, remote, url, {number, head}, base, attempt, only) do
-        {:ok, checkout} ->
-          {:ok,
-           Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
+    # Held before it is let go of `alone/2`, so no other run renews the clone under it.
+    opened =
+      alone(clone, fn ->
+        with :ok <- hold(clone, attempt) do
+          renew(clone, attempt)
+          init(clone, url)
+        end
+      end)
 
-        error ->
-          release()
-          error
-      end
+    pull = {number, head}
+
+    with :ok <- opened,
+         {:ok, checkout} <-
+           prepare_attempt(clone, {path, own}, remote, url, pull, base, attempt, only) do
+      {:ok,
+       Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
+    else
+      error ->
+        release()
+        error
+    end
+  end
+
+  # Removes a clone grown past its bound, the store of submodules in it too, while no
+  # run but `attempt`'s holds it and no checkout is a worktree of it: it is a cache, which
+  # the next fetch fills again.
+  defp renew(clone, attempt) do
+    max = Application.get_env(:hal_c2, :code_review_clone_bytes, @clone_bytes)
+
+    held =
+      for [other] <- :ets.match(@held, {{clone, :"$1"}, :_}),
+          other != attempt and held?(clone, other),
+          do: other
+
+    if held == [] and File.dir?(clone) and HalC2.Git.tree_bytes(clone) > max do
+      git(clone, ["worktree", "prune"])
+      if File.ls(Path.join(clone, "worktrees")) in [{:ok, []}, {:error, :enoent}],
+        do: File.rm_rf(clone)
     end
   end
 
@@ -157,14 +193,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     head_ref = "refs/hal-c2/code-review/#{number}/head"
     base_ref = "refs/hal-c2/code-review/#{number}/base"
 
-    with :ok <- alone(clone, fn -> init(clone, url) end),
-         {:ok, {credentials, env}} <- credentials(clone, remote, url),
-         {:ok, _} <- fetch_attempt(clone, credentials, env, url, pull, base, attempt),
-         {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
-         :ok <- bound(only, :head, head),
-         {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
-         merge_base <- common(clone, base_sha, head),
-         :ok <- bound(only, :merge_base, merge_base),
+    with {:ok, {credentials, env}} <- credentials(clone, remote, url),
+         {:ok, {head, base_sha, merge_base}} <-
+           fetch_attempt(clone, credentials, env, url, pull, base, attempt, only),
          refs = [{head_ref, head}, {base_ref, base_sha}],
          :ok <- publish(clone, refs),
          {:ok, repository} <- repository(clone, path, refs, own),
@@ -248,10 +279,11 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # inflate each other's write-bound measurements. The fetch goes into a repository of
   # its own (`incoming/2`) that borrows the clone's objects, so it downloads only what
   # is new and nothing in the clone names what it wrote until it has finished: then its
-  # packs are moved into the clone and the attempt refs set. A failed fetch is removed
-  # by removing that repository, leaving the clone, and whatever an agent's own git
-  # wrote into it meanwhile, as it was.
-  defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt) do
+  # packs are moved into the clone and the attempt refs set. A failed fetch, and one of
+  # a head or base `only` refuses, is removed by removing that repository, leaving the
+  # clone, and whatever an agent's own git wrote into it meanwhile, as it was. Answers
+  # `{:ok, {head, base, merge_base}}`.
+  defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt, only) do
     fetching(clone, fn ->
       sweep(clone, number)
       # Fetches are serialised, so any incoming repository left now is one whose fetch
@@ -269,9 +301,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           with {:ok, _} <- fetch_head(fetch, number, known),
                {:ok, head} <- git(incoming, ["rev-parse", "refs/head"]),
                {:ok, base_sha} <- git(incoming, ["rev-parse", "refs/base"]),
+               :ok <- bound_head(incoming, only, head, base_sha),
+               merge_base <- common(incoming, base_sha, head),
+               :ok <- bound(only, :merge_base, merge_base),
                :ok <- absorb(incoming, clone),
                :ok <- publish(clone, [{"#{attempt}/head", head}, {"#{attempt}/base", base_sha}]) do
-            {:ok, head}
+            {:ok, {head, base_sha, merge_base}}
           else
             error ->
               drop(clone, attempt)
@@ -407,19 +442,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  @doc """
-  Whether `sha` is `head` or in its history, as the bare clone at `clone` has them: not
-  when it has no such commit, as it has all of the history of a head it fetched.
-  """
-  def ancestor?(clone, sha, head) do
-    Regex.match?(@sha, sha) and
-      match?(
-        {:ok, _},
-        git(clone, ["merge-base", "--is-ancestor", sha, head], [], timeout: @checkout_ms)
-      )
+  # `bound/3` of the head, with what it adds to the base (`prepare/8`): nothing of a
+  # refused head is kept to ask later.
+  defp bound_head(incoming, only, head, base) do
+    with {:error, {:head, sha}} <- bound(only, :head, head),
+         {:ok, commits} <-
+           git(incoming, ["rev-list", "--max-count=#{@refused_commits}", sha, "^" <> base], [],
+             timeout: @checkout_ms
+           ),
+         do: {:error, {:head, sha, Enum.uniq([sha | String.split(commits, "\n", trim: true)])}}
   end
 
-  # Whether what was fetched is what `only` binds (`prepare/7`): its head, and its
+  # Whether what was fetched is what `only` binds (`prepare/8`): its head, and its
   # merge-base where one is bound.
   defp bound(:any, _what, _sha), do: :ok
 
@@ -486,7 +520,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @doc """
   Checks out the submodules of the worktree at `path`, of the bare clone at `clone`,
   at the commits its head pins, nested ones included; `remote` signs in as for
-  `prepare/7`, and `base` is the base branch's commit as fetched, or nil. Answers
+  `prepare/8`, and `base` is the base branch's commit as fetched, or nil. Answers
   `:ok` at once when the head has no `.gitmodules`, else `:ok` or
   `{:error, reason}`: a checkout missing some submodules is still reviewed.
 
@@ -897,7 +931,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   @doc """
   Whether the change `old_base`..`old_head` in the repository at `clone` is the change
-  between a checkout's (`prepare/7`'s answer) `"mergeBase"` and `"headSha"`: the same
+  between a checkout's (`prepare/8`'s answer) `"mergeBase"` and `"headSha"`: the same
   `git patch-id --stable` of the diff from the merge base, as after a rebase that only
   moved the change. False when either range is empty, a commit is missing (a force-push
   took the old head away and it was never fetched) or git fails.

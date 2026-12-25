@@ -4066,16 +4066,16 @@ defmodule HalC2Plugins.CodeReview do
       &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1, own)
 
     fetched =
-      with {:error, {:head, sha}} <- fetch.(head),
-           do: current(review, only, clone, sha, fetch)
+      with {:error, {:head, sha, history}} <- fetch.(head),
+           do: current(review, only, sha, history, fetch)
 
     case fetched do
-      {:error, {:head, _sha}} when trusted? ->
+      {:error, {:head, _sha, _history}} when trusted? ->
         {:error,
          {:stale_trust,
           "#{review["key"]} has new commits since who supplied them was read. They are read at the next look."}}
 
-      {:error, {:head, _sha}} ->
+      {:error, {:head, _sha, _history}} ->
         {:error,
          {:unapproved,
           "#{review["key"]} has new commits since you approved it. Look at them, then approve it again.",
@@ -4092,9 +4092,10 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  # The checkout of `review` where its head ref was at `sha`, which `only` refuses. The
+  # The checkout of `review` where its head ref was at `sha`, which `only` refuses, the
+  # commits it adds to its base being `history`. The
   # forge is asked for the pull request's head now. The ref is behind it (#3714) where
-  # that is another commit, one `only` allows and not in the history of `sha`: it is then
+  # that is another commit, one `only` allows and not in that history: it is then
   # fetched by its id, and `only` binds that fetch as it did the first, so a push
   # meanwhile is reviewed at no commit that was not read or approved. Otherwise the head
   # moved, and the refusal stands; the history tells a push the forge does not list yet.
@@ -4103,19 +4104,19 @@ defmodule HalC2Plugins.CodeReview do
   # commit read or approved is tried, and then an approval goes (`moved_on/2`).
   # What could not be told or fetched is `{:behind, why}`, tried again at a later look
   # (`behind_due?/2`). With nothing `only` allows there is nothing to ask for.
-  defp current(_review, nil, _clone, sha, _fetch), do: {:error, {:head, sha}}
+  defp current(_review, nil, sha, history, _fetch), do: {:error, {:head, sha, history}}
 
-  defp current(review, only, clone, sha, fetch) do
+  defp current(review, only, sha, history, fetch) do
     case Host.pull_requests(@id, "detail", Map.take(review, ~w(projectId repository number))) do
       {:ok, %{"headSha" => head}} when is_binary(head) ->
-        if head != sha and allowed?(only, head) and not Checkout.ancestor?(clone, head, sha) do
+        if head not in history and allowed?(only, head) do
           with {:error, "git fetch failed: " <> _ = why} <- fetch.({:commit, head}),
                do:
                  {:error,
                   {:behind,
                    "The forge's head ref of #{review["key"]} is not at its head commit #{String.slice(head, 0, 7)}, which could not be fetched by its id either. It is tried again at a later look. #{why}"}}
         else
-          {:error, {:head, sha}}
+          {:error, {:head, sha, history}}
         end
 
       unread ->
@@ -4441,7 +4442,7 @@ defmodule HalC2Plugins.CodeReview do
     do: is_binary(value) and Enum.any?(descriptor["options"] || [], &(&1["id"] == value))
 
   # Where the plugin's clone fetches `review`'s pull request from, and how it signs in
-  # (`Checkout.prepare/7`): GitHub over HTTPS with gh's credentials, Forgejo from the
+  # (`Checkout.prepare/8`): GitHub over HTTPS with gh's credentials, Forgejo from the
   # server and with the token the MC reads it with.
   defp remote(%{"kind" => "forgejo"} = project, review) do
     ref = %{

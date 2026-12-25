@@ -221,8 +221,6 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "the host a submodule address names, read from the string alone; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.start/0" =>
         "the table of the attempt refs a machine's runs hold, made when its plugin starts; no claim or post goes through it",
-      "HalC2Plugins.CodeReview.Checkout.ancestor?/3" =>
-        "whether the head a forge lists is in the history of the one its pull ref gave prepare, read from the clone; the model's checkout is of the one head there is",
       "HalC2Plugins.CodeReview.Checkout.same_patch?/4" =>
         "whether a new push only rebased the reviewed change, read from the clone after prepare; the model's checkout has one head and no patch",
       "HalC2Plugins.CodeReview handle_call {:carried, _, _}" =>

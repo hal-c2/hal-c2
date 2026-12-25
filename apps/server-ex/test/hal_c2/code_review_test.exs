@@ -1601,7 +1601,7 @@ defmodule HalC2.CodeReviewTest do
     # The head commit still answers to `only`: another one is refused.
     other = String.duplicate("a", 40)
 
-    assert {:error, {:head, ^sha}} =
+    assert {:error, {:head, ^sha, _}} =
              apply(checkout, :prepare, [clone, path, remote, 9, "main", other, sha])
 
     :ok = apply(checkout, :release, [])
@@ -1619,14 +1619,14 @@ defmodule HalC2.CodeReviewTest do
     [behind, head] = [context.shas[1], context.shas[2]]
     prepare = &apply(checkout, :prepare, [clone, path, remote, 1, "main", &1, &2])
 
-    assert {:error, {:head, ^behind}} = prepare.(head, head)
+    assert {:error, {:head, ^behind, _}} = prepare.(head, head)
     assert {:ok, %{"headSha" => ^head}} = prepare.(head, {:commit, head})
     assert git!(path, ["rev-parse", "HEAD"]) == head
     :ok = apply(checkout, :release, [])
     :ok = apply(checkout, :remove, [clone, path])
 
     # A commit asked for by its id still answers to `only`: another one is refused.
-    assert {:error, {:head, ^head}} = prepare.(behind, {:commit, head})
+    assert {:error, {:head, ^head, history}} = prepare.(behind, {:commit, head})
     refute File.exists?(path)
 
     # One the repository cannot serve, and what is no commit's id, are not fetched.
@@ -1636,9 +1636,8 @@ defmodule HalC2.CodeReviewTest do
     assert {:error, why} = prepare.(:any, {:commit, "refs/heads/main"})
     assert why =~ "is not the id of a commit"
 
-    assert apply(checkout, :ancestor?, [clone, behind, head])
-    refute apply(checkout, :ancestor?, [clone, head, behind])
-    refute apply(checkout, :ancestor?, [clone, unserved, head])
+    # What tells a push from a ref left behind: the commits it adds to the base branch.
+    assert history == [head, behind]
   end
 
   test "a failed fetch leaves the pack another git fetched into the clone meanwhile",
@@ -1820,7 +1819,7 @@ defmodule HalC2.CodeReviewTest do
     end
 
     for only <- [context.shas[2], nil] do
-      assert {:error, {:head, ^fetched}} =
+      assert {:error, {:head, ^fetched, _}} =
                apply(checkout, :prepare, [clone, path, remote, 1, "main", only])
 
       refute File.exists?(path)

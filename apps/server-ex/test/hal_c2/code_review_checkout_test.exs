@@ -4,10 +4,10 @@ unless Code.ensure_loaded?(HalC2Plugins.CodeReview.Checkout),
 defmodule HalC2.CodeReviewCheckoutTest do
   @moduledoc """
   `HalC2Plugins.CodeReview.Checkout` against a real repository: `same_patch?/4`, which
-  tells a push that only rebased a reviewed change, and the repository of its own a
-  sandboxed review's checkout is of (`prepare/8`).
+  tells a push that only rebased a reviewed change, the repository of its own a
+  sandboxed review's checkout is of, and what the clone keeps (`prepare/8`).
   """
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias HalC2Plugins.CodeReview.Checkout
 
@@ -137,7 +137,7 @@ defmodule HalC2.CodeReviewCheckoutTest do
     test "leaves nothing behind when it cannot be made", c do
       sha = c.head
 
-      assert {:error, {:head, ^sha}} =
+      assert {:error, {:head, ^sha, _}} =
                Checkout.prepare(c.shared, c.path, c.remote, 1, "main", "another", nil, [])
 
       refute File.exists?(Path.dirname(c.path))
@@ -153,6 +153,71 @@ defmodule HalC2.CodeReviewCheckoutTest do
                Checkout.prepare(c.shared, c.path, c.remote, 4, "main", :any, nil, [])
 
       assert File.ls!(Path.dirname(c.path)) == []
+    end
+  end
+
+  describe "the clone the reviews share" do
+    setup %{tmp_dir: dir} = c do
+      start_supervised!({Agent, &Checkout.start/0})
+      git!(dir, ["update-ref", "refs/pull/1/head", c.head])
+      git!(dir, ["update-ref", "refs/pull/2/head", c.rebased])
+      %{shared: Path.join(dir, "shared.git"), remote: %{"url" => dir}}
+    end
+
+    defp prepare(c, number, only, path \\ "thread"),
+      do:
+        Checkout.prepare(
+          c.shared,
+          Path.join([c.tmp_dir, "checkouts", path]),
+          c.remote,
+          number,
+          "main",
+          only
+        )
+
+    test "keeps nothing of a head or base that is refused", c do
+      {head, moved} = {c.head, c.moved}
+
+      for only <- [moved, nil, fn _ -> false end, %{"headSha" => moved, "mergeBase" => c.start}] do
+        assert {:error, {:head, ^head, [^head]}} = prepare(c, 1, only)
+        refute has?(c.shared, head)
+      end
+
+      start = c.start
+
+      assert {:error, {:merge_base, ^start}} =
+               prepare(c, 1, %{"headSha" => head, "mergeBase" => moved})
+
+      refute has?(c.shared, head)
+      assert File.ls(Path.join(c.shared, "objects/pack")) in [{:ok, []}, {:error, :enoent}]
+      assert File.ls!(Path.join(c.shared, "hal-c2-incoming")) == []
+
+      assert {:ok, _} = prepare(c, 1, %{"headSha" => head, "mergeBase" => start})
+      assert has?(c.shared, head)
+    end
+
+    test "is made anew past its bound, once no run holds it and no checkout is of it", c do
+      path = Path.join(c.tmp_dir, "checkouts/thread")
+      {:ok, _} = prepare(c, 1, :any)
+      HalC2.Test.Env.put_app(:code_review_clone_bytes, 1)
+
+      # This run holds the first.
+      {:ok, _} = prepare(c, 2, :any, "second")
+      assert has?(c.shared, c.head)
+      :ok = Checkout.release()
+
+      # Its checkout is there still.
+      :ok = Checkout.remove(c.shared, Path.join(c.tmp_dir, "checkouts/second"))
+      {:ok, _} = prepare(c, 2, :any, "second")
+      assert has?(c.shared, c.head)
+      :ok = Checkout.release()
+
+      :ok = Checkout.remove(c.shared, path)
+      :ok = Checkout.remove(c.shared, Path.join(c.tmp_dir, "checkouts/second"))
+      {:ok, _} = prepare(c, 2, :any, "second")
+      refute has?(c.shared, c.head)
+      assert has?(c.shared, c.rebased)
+      assert git!(c.shared, ~w[for-each-ref --format=%(refname) refs/hal-c2]) =~ "/2/"
     end
   end
 
