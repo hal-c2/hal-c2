@@ -687,7 +687,7 @@ defmodule HalC2.OpenCodeCarryTest do
         to = machine(ctx.tmp_dir, "desktop", ctx.version)
         for machine <- [from, to], do: project(machine)
         session = export(from)
-        launches = microvm(ctx.tmp_dir, "desktop")
+        launches = FakeBwrap.microvm(ctx.tmp_dir, "desktop")
 
         assert place(session, to) == carried()
         assert held(to) == {@messages, to.root}
@@ -718,7 +718,7 @@ defmodule HalC2.OpenCodeCarryTest do
         to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: gone)
         for machine <- [from, to], do: project(machine)
         session = export(from)
-        microvm(ctx.tmp_dir, "desktop")
+        FakeBwrap.microvm(ctx.tmp_dir, "desktop")
 
         refute capture_log(fn ->
                  assert {nil, [note]} = place(session, to)
@@ -761,7 +761,7 @@ defmodule HalC2.OpenCodeCarryTest do
         to = machine(ctx.tmp_dir, "desktop", ctx.version)
         for machine <- [from, to], do: project(machine)
         session = export(from)
-        microvm(ctx.tmp_dir, "desktop")
+        FakeBwrap.microvm(ctx.tmp_dir, "desktop")
         assert {placed, []} = bring(session, to)
         File.rm!(Path.join(ctx.tmp_dir, "image/vmlinux"))
         asked = commands(to)
@@ -773,7 +773,7 @@ defmodule HalC2.OpenCodeCarryTest do
         assert held(to) == {@messages, to.root}
       end
 
-      # The import failed, which is not the sandbox's doing.
+      # What the user is told is why the import failed, not that the taking back did.
       @tag version: version
       test "a failed import OpenCode #{version} cannot be started to take back is logged", ctx do
         from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
@@ -782,9 +782,16 @@ defmodule HalC2.OpenCodeCarryTest do
         to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: gone, fault: fault)
         for machine <- [from, to], do: project(machine)
         session = export(from)
-        microvm(ctx.tmp_dir, "desktop")
+        FakeBwrap.microvm(ctx.tmp_dir, "desktop")
 
-        log = capture_log(fn -> assert place(session, to) == {nil, []} end)
+        # OpenCode 2 is asked what arrived, which is refused first.
+        log =
+          capture_log(fn ->
+            assert {nil, notes} = place(session, to)
+            assert length(notes) == if(ctx.version == "2.4.5", do: 1, else: 0)
+            assert Enum.all?(notes, &(&1 =~ "has no vmlinux"))
+          end)
+
         assert log =~ ~r/session #{@id} was not taken back\. .*has no vmlinux/
         assert log =~ "may be left over"
         assert held(to) == {Enum.take(@messages, 1), to.root}
@@ -798,52 +805,6 @@ defmodule HalC2.OpenCodeCarryTest do
 
     {:ok, _} =
       HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
-  end
-
-  # Runs `project`'s agents in a microVM, on a machine whose launcher contains nothing, and
-  # whose home folder does not hold the scratch folder. Returns a function that reads the
-  # launches: the `argv` and `mounts` each asked for.
-  defp microvm(dir, project) do
-    FakeBwrap.sandbox(dir, project)
-    tier(project, "microvm")
-    [home, image, kvm, log] = for name <- ~w(user image kvm launches), do: Path.join(dir, name)
-    for made <- [home, image], do: File.mkdir_p!(made)
-    File.write!(kvm, "")
-
-    script = Path.join(dir, "launch.py")
-
-    File.write!(script, """
-    import json, os, sys
-    request = json.load(open(sys.argv[1]))
-    argv = request["argv"][request["argv"].index("agent-start") + 1:]
-    with open(#{inspect(log)}, "a") as log:
-        log.write(json.dumps({"argv": argv, "mounts": request["mounts"]}) + "\\n")
-    os.chdir(request["cwd"])
-    os.execvpe(argv[0], argv, {**os.environ, **request["env"]})
-    """)
-
-    # A python3 that is a version manager's needs the real home folder.
-    launcher = "#!/bin/sh\nHOME='#{System.get_env("HOME")}' exec python3 '#{script}' \"$@\"\n"
-
-    for name <- ~w(cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz) do
-      path = Path.join(image, name)
-      File.write!(path, if(name == "hal-c2-agent-microvm", do: launcher, else: ""))
-      File.chmod!(path, 0o755)
-    end
-
-    # Outside the checkout too, which a sandbox shows.
-    [run, scratch] =
-      for name <- ~w(v s),
-          do: Path.join(System.tmp_dir!(), "#{name}#{System.unique_integer([:positive])}")
-
-    on_exit(fn -> for made <- [run, scratch], do: File.rm_rf!(made) end)
-    Env.put_system("HAL_C2_TMPDIR", scratch)
-    Env.put_app(:agent_microvm, image_dir: image, kvm: kvm, run_dir: run)
-    Env.put_app(:system_architecture, "x86_64-pc-linux-gnu")
-    Env.put_system("HOME", home)
-    for name <- ~w(CONFIG DATA CACHE STATE), do: Env.delete_system("XDG_#{name}_HOME")
-
-    fn -> for line <- File.stream!(log), do: JSON.decode!(line) end
   end
 
   defp logged(machine) do

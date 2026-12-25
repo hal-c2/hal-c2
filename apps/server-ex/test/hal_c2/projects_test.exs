@@ -45,7 +45,7 @@ defmodule HalC2.ProjectsTest do
              })
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"title" => "Renamed"}}}]}},
-                   1_000
+                   HalC2.Test.Wait.ms()
 
     assert {:ok, %{"deletedAt" => deleted}} =
              Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
@@ -53,7 +53,7 @@ defmodule HalC2.ProjectsTest do
     assert deleted
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"deletedAt" => ^deleted}}}]}},
-                   1_000
+                   HalC2.Test.Wait.ms()
   end
 
   # A delete that tombstones the project and then drops its settings overrides can
@@ -578,6 +578,29 @@ defmodule HalC2.ProjectsTest do
       project("shop", project_worktree)
 
       assert Projects.at(ctx.worktree) == "shop"
+    end
+
+    # Git names a worktree by its real path, and a project's folder may be a link.
+    test "a folder is the project's by any path to it", ctx do
+      %{main: main, worktree: worktree} = ctx
+      git!(main, ["worktree", "add", "-q", worktree])
+      [web, linked, above] = for name <- ~w(web linked above), do: Path.join(ctx.tmp_dir, name)
+      File.ln_s!(Path.join(main, "apps/web"), web)
+      File.ln_s!(worktree, linked)
+      File.ln_s!(ctx.tmp_dir, above)
+      project("web", web)
+
+      for folder <- [
+            web,
+            Path.join(main, "apps/web"),
+            Path.join(above, "web"),
+            Path.join(above, "shop/apps/web"),
+            worktree,
+            linked
+          ],
+          do: assert({folder, Projects.at(Path.join(folder, "src"))} == {folder, "web"})
+
+      assert Projects.at(main) == nil
     end
 
     test "another repository, and a deleted project, have no say", ctx do

@@ -850,7 +850,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
-  step "none of them read the configuration in the worktree", context do
+  step "no OpenCode started for it read the configuration in the worktree", context do
     assert [_ | _] = starts = opencode_starts(context)
     assert Enum.reject(starts, &match?([_netns, "1"], &1)) == []
     context

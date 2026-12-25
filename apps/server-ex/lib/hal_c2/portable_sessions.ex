@@ -285,8 +285,8 @@ defmodule HalC2.PortableSessions do
   end
 
   # `{:ok, dialect, what OpenCode now has of the session}`, `{:refused, reason}` when its
-  # sandbox refused to start a command before the import, or the import, or anything else
-  # when it was not brought.
+  # sandbox refused to start a command before the import, the import, or the one that asks
+  # for what it left, or anything else when it was not brought.
   defp opencode_bring(instance, %{"info" => %{"id" => id}} = export, root) do
     with {:missing, dialect} <- opencode_export(instance, id, root),
          {:ok, []} <- opencode_lacks(instance, dialect, id, root),
@@ -359,8 +359,14 @@ defmodule HalC2.PortableSessions do
         result
 
       said_made? ->
-        with :error <- opencode_arrived(instance, dialect, export, root),
-             do: opencode_take_back(instance, dialect, export, root, true)
+        case opencode_arrived(instance, dialect, export, root) do
+          {:ok, held} ->
+            {:ok, held}
+
+          failed ->
+            opencode_take_back(instance, dialect, export, root, true)
+            failed
+        end
 
       match?({0, _, _}, result) and dialect != [] ->
         :error
@@ -371,7 +377,8 @@ defmodule HalC2.PortableSessions do
   end
 
   # `{:ok, the session}` when all of it is in the project at `root`, by what OpenCode 2 says
-  # of it. OpenCode 1 always imports into the folder it runs in, and is not asked again.
+  # of it, or `{:refused, reason}` when its sandbox refuses to start it to say so. OpenCode 1
+  # always imports into the folder it runs in, and is not asked again.
   defp opencode_arrived(_instance, [], export, root),
     do: {:ok, put_in(export, ["info", "directory"], root)}
 
@@ -382,6 +389,7 @@ defmodule HalC2.PortableSessions do
          true <- opencode_messages(held) == opencode_messages(export) do
       {:ok, held}
     else
+      {:refused, _reason} = refused -> refused
       _ -> :error
     end
   end

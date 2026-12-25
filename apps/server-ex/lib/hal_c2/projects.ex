@@ -609,11 +609,22 @@ defmodule HalC2.Projects do
         do: {root, id}
   end
 
+  # The paths are compared as they are written, and only when that finds none with their
+  # links followed, as git gives them.
   defp in_workspace(path, workspaces) do
-    case Enum.filter(workspaces, fn {root, _id} -> within?(path, root) end) do
-      [] -> in_worktree(path, workspaces)
-      holding -> holding |> Enum.max_by(fn {root, _id} -> byte_size(root) end) |> elem(1)
+    with nil <- holding(path, workspaces) do
+      real = &(HalC2.Paths.canonical(&1) || &1)
+      path = real.(path)
+      workspaces = for {root, id} <- workspaces, do: {real.(root), id}
+      holding(path, workspaces) || in_worktree(path, workspaces)
     end
+  end
+
+  defp holding(path, workspaces) do
+    workspaces
+    |> Enum.filter(fn {root, _id} -> within?(path, root) end)
+    |> Enum.max_by(fn {root, _id} -> byte_size(root) end, fn -> {nil, nil} end)
+    |> elem(1)
   end
 
   # A linked worktree is in no workspace and, until a thread is recorded in it, in no
@@ -625,7 +636,6 @@ defmodule HalC2.Projects do
 
       candidates =
         for {root, id} <- workspaces,
-            root = Path.expand(root),
             {other, ^repository, _linked?} when other != top <-
               [HalC2.AgentSessions.checkout_of(root)],
             do: {below(root, other), id}

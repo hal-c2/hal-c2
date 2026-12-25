@@ -619,7 +619,7 @@ defmodule HalC2.TextGeneration do
           {:failed, out, message} ->
             {:error, claude_reported(out) || message}
 
-          {:error, reason} ->
+          {failed, reason} when failed in [:refused, :error] ->
             {:error, reason}
         end
       end)
@@ -791,7 +791,7 @@ defmodule HalC2.TextGeneration do
   # `launch` holds no `mcp_servers` override (`without_mcp_overrides/1`).
   # Returns `{:ok, args, env}`; the scratch home is made inside `dir`, so it goes with the
   # run's folder, also when the caller is killed. `{:error, message}` when the account's
-  # login cannot reach that home.
+  # login cannot reach that home, or the sandbox refuses to start Codex.
   defp codex_isolation(instance, launch, cwd, dir, contain) do
     # `codex mcp` refuses `--strict-config`.
     list =
@@ -807,11 +807,15 @@ defmodule HalC2.TextGeneration do
            env: run_env(home ++ HalC2.Codex.Home.instance_env(instance), []),
            contain: contain
          ],
-         {:ok, out} <- run_cli(list, cwd, "", cli),
+         {:ok, out} <- exec_cli(list, cwd, "", cli),
          {:ok, entries} when is_list(entries) <- JSON.decode(out) do
       servers = for %{"name" => name} when is_binary(name) <- entries, do: name
       {:ok, mcp_servers_off(servers) ++ ~w(--disable plugins --disable apps), []}
     else
+      # Nor would the run start.
+      {:refused, reason} ->
+        {:error, reason}
+
       _ ->
         with {:ok, home} <- bare_codex_home(instance, dir),
              do: {:ok, ~w(--disable plugins --disable apps), [{"CODEX_HOME", home}]}
@@ -1562,12 +1566,14 @@ defmodule HalC2.TextGeneration do
   def run_cli(argv, cwd, input, opts \\ []) do
     case exec_cli(argv, cwd, input, opts) do
       {:failed, _out, message} -> {:error, message}
+      {:refused, reason} -> {:error, reason}
       other -> other
     end
   end
 
   # As `run_cli/4`, but a CLI that exited with a failure gives its stdout too:
-  # `{:failed, stdout, message}`.
+  # `{:failed, stdout, message}`, and one its sandbox refuses to start is
+  # `{:refused, reason}`.
   defp exec_cli([command | _] = argv, cwd, input, opts) do
     task =
       Task.async(fn ->
@@ -1608,7 +1614,7 @@ defmodule HalC2.TextGeneration do
           else: {:failed, out, failure_message(command, opts[:label], failure(err), status)}
 
       {:ok, {:error, reason}} ->
-        {:error, reason}
+        {:refused, reason}
 
       {:ok, {:raised, error}} ->
         # The user sees only the general failure; a bad binary path or a vanished

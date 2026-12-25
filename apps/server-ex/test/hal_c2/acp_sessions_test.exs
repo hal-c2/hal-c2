@@ -342,6 +342,30 @@ defmodule HalC2.Acp.SessionsTest do
       end
     end
 
+    # A project's folder may lie in the worktree of another project's thread.
+    test "it is started as the chosen project asks, not the one around it", ctx do
+      thread = "around"
+      at = HalC2.Orchestration.Entities.now()
+
+      row =
+        %{"threadId" => thread, "projectId" => "p2", "title" => "Around"}
+        |> Map.merge(%{"modelSelection" => %{"instanceId" => "codex", "model" => "m"}})
+        |> Map.merge(%{"runtimeMode" => "full-access", "interactionMode" => "default"})
+        |> HalC2.Orchestration.Entities.thread(at)
+        |> Map.put("worktreePath", ctx.tmp_dir)
+
+      patches = [{"thread", thread, HalC2.Patch.diff(nil, row)}]
+      :ok = HalC2.Streams.transact(thread, :thread, fn _state -> {patches, :ok} end)
+
+      assert_receive {:hal_c2_shell, {:rows, _, [{^thread, _}]}}, HalC2.Test.Wait.ms()
+      assert HalC2.Projects.at(ctx.app) == "p2"
+      trust(false)
+      FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+      assert {:ok, _} = Sessions.list(@input)
+      assert [%{contained: true, project_config: false}] = FakeBwrap.starts(ctx.log, ctx.app)
+    end
+
     # Signing out belongs to no project: it starts in a folder that holds none.
     test "signing out needs no sandbox", ctx do
       FakeBwrap.sandbox(ctx.tmp_dir, "p1")

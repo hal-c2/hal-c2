@@ -26,7 +26,7 @@ defmodule HalC2.Acp.Sessions do
 
     with {:ok, root} <- project_root(project_id),
          {:ok, {result, caps}} <-
-           call(instance, root, "session/list", Map.put(params, "cwd", root), :list) do
+           call(instance, {project_id, root}, "session/list", Map.put(params, "cwd", root), :list) do
       {:ok,
        %{
          "sessions" =>
@@ -144,7 +144,13 @@ defmodule HalC2.Acp.Sessions do
         )
       else
         with {:ok, _} <-
-               call(instance, root, "session/delete", %{"sessionId" => session_id}, :delete),
+               call(
+                 instance,
+                 {project_id, root},
+                 "session/delete",
+                 %{"sessionId" => session_id},
+                 :delete
+               ),
              do: {:ok, %{"deleted" => true}}
       end
     end
@@ -153,7 +159,8 @@ defmodule HalC2.Acp.Sessions do
   @doc "`server.listAcpRegistryProviders`: the model providers the agent can use."
   def providers(%{"instanceId" => instance, "projectId" => project_id}) do
     with {:ok, root} <- project_root(project_id),
-         {:ok, {result, _}} <- call(instance, root, "providers/list", %{}, :providers_list) do
+         {:ok, {result, _}} <-
+           call(instance, {project_id, root}, "providers/list", %{}, :providers_list) do
       {:ok,
        %{
          "providers" =>
@@ -184,7 +191,7 @@ defmodule HalC2.Acp.Sessions do
 
     with :ok <- headers(params["headers"]),
          {:ok, root} <- project_root(project_id),
-         {:ok, _} <- call(instance, root, "providers/set", params, :providers_set) do
+         {:ok, _} <- call(instance, {project_id, root}, "providers/set", params, :providers_set) do
       HalC2.Acp.forget(instance)
       {:ok, %{"configured" => true}}
     end
@@ -222,7 +229,7 @@ defmodule HalC2.Acp.Sessions do
          {:ok, _} <-
            call(
              instance,
-             root,
+             {project_id, root},
              "providers/disable",
              Map.take(input, ["providerId"]),
              :providers_disable
@@ -238,7 +245,7 @@ defmodule HalC2.Acp.Sessions do
   close; the threads keep their history, and their next message starts the agent again.
   """
   def logout(%{"instanceId" => instance}) do
-    with {:ok, _} <- call(instance, System.tmp_dir!(), "logout", %{}, :logout) do
+    with {:ok, _} <- call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout) do
       HalC2.Acp.Antigravity.stop_sessions(instance)
       HalC2.Acp.forget(instance)
       HalC2.Settings.notify_providers()
@@ -316,15 +323,17 @@ defmodule HalC2.Acp.Sessions do
 
   # Signing out belongs to no project: it starts in the temp folder, where there is no
   # project's configuration to load.
-  defp start_opts(_instance, _cwd, :logout), do: {:ok, []}
+  defp start_opts(_instance, _place, :logout), do: {:ok, []}
 
-  defp start_opts(instance, cwd, _op) do
-    with {:ok, contain} <- HalC2.AgentSandbox.outside_turn(instance, cwd),
-         do: {:ok, contain: contain, trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))}
+  defp start_opts(instance, {project_id, root}, _op) do
+    with {:ok, contain} <- HalC2.AgentSandbox.outside_turn(instance, root, project_id),
+         do: {:ok, contain: contain, trusted: HalC2.Projects.trusted?(project_id)}
   end
 
-  defp call(instance, cwd, method, params, op) do
-    case start_opts(instance, cwd, op) do
+  # `place` is `{project id, folder}`: the project the user chose, which may lie in a
+  # worktree of another one's.
+  defp call(instance, {_project_id, cwd} = place, method, params, op) do
+    case start_opts(instance, place, op) do
       {:ok, opts} -> call(instance, cwd, method, params, op, opts)
       {:error, reason} -> error(elem(@needs[op], 2), reason)
     end

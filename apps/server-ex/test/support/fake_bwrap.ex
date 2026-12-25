@@ -52,6 +52,59 @@ defmodule HalC2.Test.FakeBwrap do
     %{"bwrap" => bwrap, "socat" => "/usr/bin/socat"}
   end
 
+  @doc """
+  Runs `project`'s agents in a microVM, on a machine whose launcher contains nothing, and
+  whose home folder does not hold the scratch folder. Returns a function that reads the
+  launches: the `argv` and `mounts` each asked for.
+  """
+  def microvm(dir, project) do
+    sandbox(dir, project)
+    {settings, version} = HalC2.Settings.get()
+    overrides = %{project => %{"agentSandbox" => "microvm"}}
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
+
+    [home, image, kvm, log] = for name <- ~w(user image kvm launches), do: Path.join(dir, name)
+    for made <- [home, image], do: File.mkdir_p!(made)
+    File.write!(kvm, "")
+
+    script = Path.join(dir, "launch.py")
+
+    File.write!(script, """
+    import json, os, sys
+    request = json.load(open(sys.argv[1]))
+    argv = request["argv"][request["argv"].index("agent-start") + 1:]
+    with open(#{inspect(log)}, "a") as log:
+        log.write(json.dumps({"argv": argv, "mounts": request["mounts"]}) + "\\n")
+    os.chdir(request["cwd"])
+    os.execvpe(argv[0], argv, {**os.environ, **request["env"]})
+    """)
+
+    # A python3 that is a version manager's needs the real home folder.
+    launcher = "#!/bin/sh\nHOME='#{System.get_env("HOME")}' exec python3 '#{script}' \"$@\"\n"
+
+    for name <- ~w(cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz) do
+      path = Path.join(image, name)
+      File.write!(path, if(name == "hal-c2-agent-microvm", do: launcher, else: ""))
+      File.chmod!(path, 0o755)
+    end
+
+    # Outside the checkout too, which a sandbox shows.
+    [run, scratch] =
+      for name <- ~w(v s),
+          do: Path.join(System.tmp_dir!(), "#{name}#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> for made <- [run, scratch], do: File.rm_rf!(made) end)
+    Env.put_system("HAL_C2_TMPDIR", scratch)
+    Env.put_app(:agent_microvm, image_dir: image, kvm: kvm, run_dir: run)
+    Env.put_app(:system_architecture, "x86_64-pc-linux-gnu")
+    Env.put_system("HOME", home)
+    for name <- ~w(CONFIG DATA CACHE STATE), do: Env.delete_system("XDG_#{name}_HOME")
+
+    fn -> for line <- File.stream!(log), do: JSON.decode!(line) end
+  end
+
   @doc "Takes bubblewrap away again, after `sandbox/2`; returns what the user is told."
   def missing do
     Application.put_env(:hal_c2, :bwrap_paths, %{"bwrap" => false})

@@ -1366,6 +1366,19 @@ defmodule HalC2.TextGenerationTest do
       end
     end
 
+    # The sandbox is there, and cannot be prepared for Codex once it is started.
+    test "Codex says why its sandbox did not start it", ctx do
+      writes_with("codex", ctx)
+      FakeBwrap.microvm(ctx.tmp_dir, "p1")
+      machine = Application.get_env(:hal_c2, :agent_microvm)
+      no_folder = Path.join(machine[:kvm], "run")
+      TestEnv.put_app(:agent_microvm, Keyword.put(machine, :run_dir, no_folder))
+
+      assert {:error, message} = commit_message(ctx.repo)
+      assert message =~ no_folder
+      assert FakeBwrap.starts(ctx.starts, ctx.repo) == []
+    end
+
     test "an untrusted project's configuration is left out of every start", ctx do
       off = %{
         "claudeAgent" => "--setting-sources user",

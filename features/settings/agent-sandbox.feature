@@ -242,11 +242,16 @@ Feature: Running agents in a sandbox
   @mc
   Scenario: A thread that arrives in a new worktree brings its OpenCode session in the sandbox
     Given "shop" runs its agents in a sandbox
-    And "shop" is marked untrusted
     When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
     Then the thread has its OpenCode session in the new worktree
     And every OpenCode started for it ran in the sandbox
-    And none of them read the configuration in the worktree
+
+  @mc
+  Scenario: A thread that arrives in a new worktree of an untrusted project leaves its configuration unread
+    Given "shop" is marked untrusted
+    When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
+    Then the thread has its OpenCode session in the new worktree
+    And no OpenCode started for it read the configuration in the worktree
 
   # The profile is generated and unit-tested (test/hal_c2/agent_sandbox_test.exs), but no Mac has
   # run an agent under it yet.
