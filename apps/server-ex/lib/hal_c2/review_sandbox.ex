@@ -44,6 +44,7 @@ defmodule HalC2.ReviewSandbox do
 
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.Proxy
+  alias HalC2.ReviewSandbox.Storage
 
   @table __MODULE__
   # The `spent` key of the tokens the gateway charged (`charged/2`); a runtime's keys are its sessions'.
@@ -208,6 +209,11 @@ defmodule HalC2.ReviewSandbox do
   @doc "Human-readable sentence for why a review sandbox ended."
   def ended_text("time"), do: "The review reached its sandbox time limit."
   def ended_text("tokens"), do: "The review reached its sandbox token budget."
+  def ended_text("storage"), do: "The review filled the storage its sandbox may use."
+
+  def ended_text("disk"),
+    do: "The review was stopped because this machine's disk is almost full."
+
   def ended_text("restart"), do: "The review's sandbox closed when its lease was lost."
   def ended_text(_other), do: "The review's sandbox is gone."
 
@@ -290,6 +296,7 @@ defmodule HalC2.ReviewSandbox do
                 instance: instance,
                 tier: tier,
                 spec: sandbox_spec,
+                filled: Storage.measure(sandbox_spec),
                 review_home: review_home,
                 gateway_token: gateway_token,
                 upstream: upstream,
@@ -827,17 +834,13 @@ defmodule HalC2.ReviewSandbox do
   end
 
   # Only removes an ephemeral review home created under `cache_dir()/review-sandboxes`.
-  # sobelow_skip ["Traversal.FileModule"]
   defp cleanup_review_home(path) when is_binary(path) and path != "" do
     root = Path.expand(Path.join(HalC2.Paths.cache_dir(), "review-sandboxes"))
     expanded = Path.expand(path)
 
-    with true <- expanded != root and String.starts_with?(expanded, root <> "/"),
-         {:error, reason, _file} <- File.rm_rf(expanded) do
-      {:error, reason}
-    else
-      _ -> :ok
-    end
+    if expanded != root and String.starts_with?(expanded, root <> "/"),
+      do: HalC2.Paths.remove_tree(expanded),
+      else: :ok
   end
 
   defp cleanup_review_home(_), do: :ok
@@ -931,6 +934,7 @@ defmodule HalC2.ReviewSandbox do
           state = cancel_timer(state, thread_id)
           expire = {:expire, thread_id, binding.gateway_token}
           ref = Process.send_after(self(), expire, timeout_ms)
+          measure_after(0, thread_id, binding.gateway_token)
 
           state = %{
             state
@@ -997,6 +1001,35 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
+  # Measured apart from this process, which every review's calls go through. The token
+  # tells a reopened review's measurements from the last one's.
+  def handle_info({:measure, thread_id, token}, state) do
+    with %{gateway_token: ^token, spec: spec, filled: filled} <- binding(thread_id) do
+      server = self()
+
+      Task.start(fn ->
+        {ms, exceeded} = :timer.tc(fn -> exceeded(spec, filled) end, :millisecond)
+        send(server, {:measured, thread_id, token, exceeded, ms})
+      end)
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:measured, thread_id, token, exceeded, ms}, state) do
+    case binding(thread_id) do
+      %{gateway_token: ^token, owner: owner} when is_binary(exceeded) ->
+        {:noreply, do_close(state, thread_id, exceeded, owner)}
+
+      %{gateway_token: ^token} ->
+        measure_after(ms, thread_id, token)
+        {:noreply, state}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:forget, thread_id}, state) do
     if binding(thread_id) == nil do
       :ets.delete(@table, {:ended, thread_id})
@@ -1008,6 +1041,16 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp measure_after(ms, thread_id, token),
+    do: Process.send_after(self(), {:measure, thread_id, token}, Storage.pause(ms))
+
+  # A measurement that fails says nothing of the review; the next one may.
+  defp exceeded(spec, filled) do
+    Storage.exceeded(spec, filled)
+  rescue
+    _ -> nil
+  end
 
   defp do_close(state, thread_id, reason, owner) do
     if is_binary(owner), do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
@@ -1048,7 +1091,8 @@ defmodule HalC2.ReviewSandbox do
 
   # Stops the review's active turn (on a limit or a lost lease) and ALL its subprocesses
   # (durable + non-durable) asynchronously, so ReviewSandbox never deadlocks with
-  # Orchestration, then wipes review_home. Its lease file goes last, and only once the
+  # Orchestration, then wipes review_home and the thread's scratch folder, which no later
+  # turn uses. Its lease file goes last, and only once the
   # programs are killed and the home is gone (an absent one included): an MC that goes
   # down first, or a home that would not go, leaves the lease for the next boot to stop
   # the review again. Its receipt is `[:hal_c2, :review_sandbox, :stopped]`, with the
@@ -1058,7 +1102,7 @@ defmodule HalC2.ReviewSandbox do
     Task.start(fn ->
       # The turn's stop is best effort (an MC still starting has no streams to ask); the
       # kill below ends its programs either way, and only that keeps or frees the lease.
-      if is_binary(owner) and reason in ~w(time tokens restart) do
+      if is_binary(owner) and reason in ~w(time tokens storage disk restart) do
         try do
           _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
         rescue
@@ -1079,6 +1123,7 @@ defmodule HalC2.ReviewSandbox do
           _, _ -> false
         end
 
+      _ = HalC2.Paths.remove_tree(HalC2.Scratch.thread_dir(thread_id))
       cleared = cleanup_review_home(review_home) == :ok and stopped
       if cleared, do: File.rm(lease_path(thread_id))
 

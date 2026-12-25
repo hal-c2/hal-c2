@@ -36,7 +36,9 @@ defmodule HalC2.CodeReviewTest do
   # starts from a copy of the one fake remote made here (hal-c2/hal-c2#2679).
   setup_all do
     Application.put_env(:hal_c2, :plugin_compile_cache, true)
-    fixture = Path.join(System.tmp_dir!(), "code-review-#{System.unique_integer([:positive])}")
+    # Another run of this file at the same time counts its integers from the same one.
+    name = "code-review-#{System.pid()}-#{System.unique_integer([:positive])}"
+    fixture = Path.join(System.tmp_dir!(), name)
     shas = remote!(fixture)
 
     on_exit(fn ->
@@ -6739,13 +6741,19 @@ defmodule HalC2.CodeReviewTest do
       settle()
     end
 
+    # Nothing can go on in its checkout, which a review that filled its storage would
+    # otherwise leave on the disk until the next run.
     @tag sandbox: [report: nil, tokens: 1_000]
-    test "a review past its token budget fails, saying so", _context do
+    test "a review past its token budget fails, saying so, and keeps no checkout", _context do
       save_settings(%{"sandboxTokens" => 500})
       start_untrusted()
       assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
+      settle()
+      checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+      assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+      assert review()["checkout"] == nil
     end
 
     @tag sandbox: [report: nil, tokens: 10, cached: 1_000]

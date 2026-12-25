@@ -147,7 +147,7 @@ defmodule HalC2.Scratch do
   def sweep(threads, days, now) do
     for root <- roots(), dir = Path.join(root, "t"), {:ok, names} <- [File.ls(dir)] do
       for key <- stale(Enum.filter(names, &(&1 =~ ~r/^[0-9a-f]{8}$/)), threads, days, now) do
-        File.rm_rf(Path.join(dir, key))
+        Paths.remove_tree(Path.join(dir, key))
       end
     end
 

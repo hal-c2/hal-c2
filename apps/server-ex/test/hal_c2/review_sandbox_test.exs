@@ -878,14 +878,12 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
       %{review_home: review_home} = ReviewSandbox.binding(thread_id)
 
-      # A folder whose file this user cannot remove.
-      stuck = Path.join(review_home, "stuck")
-      File.mkdir_p!(stuck)
-      File.write!(Path.join(stuck, "file"), "")
-      File.chmod!(stuck, 0o500)
+      # Nothing goes from a folder closed to writing.
+      homes = Path.dirname(review_home)
+      File.chmod!(homes, 0o500)
 
       on_exit(fn ->
-        File.chmod(stuck, 0o700)
+        File.chmod(homes, 0o700)
         File.rm_rf(review_home)
         File.rm(lease_file(thread_id))
       end)
@@ -909,10 +907,86 @@ defmodule HalC2.ReviewSandboxTest do
       refute token == old_token
       refute ReviewSandbox.gateway_active?(old_token)
 
-      # The old lease's deadline, already queued, names the old token and is ignored.
+      # The old lease's deadline and measurement, already queued, name the old token and
+      # are ignored.
       send(ReviewSandbox, {:expire, thread_id, old_token})
+      send(ReviewSandbox, {:measured, thread_id, old_token, "storage", 0})
       assert ReviewSandbox.ended_settled(thread_id) == nil
       assert ReviewSandbox.binding(thread_id).gateway_token == token
+    end
+
+    defp fill(dir, bytes \\ 1_000_000) do
+      File.mkdir_p!(dir)
+      name = "filled-#{System.unique_integer([:positive])}"
+      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(bytes))
+    end
+
+    for place <- ~w(checkout home scratch output) do
+      test "a review that fills its #{place} is stopped, and what it wrote goes",
+           %{checkout: checkout, clone: clone} do
+        HalC2.Test.Env.put_app(:review_sandbox_storage, %{bytes: 500_000, free: 0})
+        thread_id = "review-filling-#{System.unique_integer([:positive])}"
+        # What setup left in the checkout is not the review's.
+        fill(checkout)
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+        stopped_receipts(thread_id)
+        %{gateway_token: token, review_home: home} = ReviewSandbox.binding(thread_id)
+        scratch = HalC2.Scratch.thread_dir(thread_id)
+
+        {:ok, %{dir: output}} =
+          HalC2.Subprocess.Durable.launch(thread_id, ["sleep", "60"], scope: false)
+
+        on_exit(fn -> HalC2.Subprocess.Durable.kill_dir(output) end)
+
+        fill(
+          case unquote(place) do
+            "checkout" -> checkout
+            "home" -> Path.join(home, ".cache")
+            "scratch" -> scratch
+            "output" -> output
+          end
+        )
+
+        send(ReviewSandbox, {:measure, thread_id, token})
+        assert_receive {:review_stopped, ^thread_id, %{cleared: true}}, 5_000
+
+        assert ReviewSandbox.ended(thread_id) == "storage"
+        assert ReviewSandbox.ended_text("storage") =~ "filled the storage"
+        refute ReviewSandbox.gateway_active?(token)
+        refute File.exists?(home)
+        refute File.exists?(scratch)
+        refute File.exists?(output)
+      end
+    end
+
+    test "a review is measured again and again until it fills its storage", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{files: 3, free: 0})
+      thread_id = "review-files-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      for _ <- 1..3, do: fill(checkout, 0)
+
+      # Its own timer finds the fourth, with no measurement asked for here.
+      fill(checkout, 0)
+      assert_receive {:review_stopped, ^thread_id, _}, 10_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    test "a review is stopped before the disk is full", %{checkout: checkout, clone: clone} do
+      # No disk has as much free.
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: Integer.pow(2, 80)})
+      thread_id = "review-disk-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 5_000
+      assert ReviewSandbox.ended(thread_id) == "disk"
+      assert ReviewSandbox.ended_text("disk") =~ "disk is almost full"
     end
 
     test "a program whose review closes while it starts is ended", %{

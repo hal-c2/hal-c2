@@ -1346,6 +1346,22 @@ Feature: Agent code review
       And its agent's programs are stopped
 
     @mc @backlog-mc
+    Scenario Outline: A review in the built-in sandbox that fills the disk is stopped
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #12 is being reviewed
+      When its agent <fills>
+      Then the review of #12 is failed saying <reason>
+      And its agent's programs are stopped
+      And its checkout and all else it wrote are removed
+
+      Examples:
+        | fills                                       | reason                                  |
+        | adds more than 5 GiB to its checkout        | it filled the storage its sandbox has   |
+        | prints more than 5 GiB                      | it filled the storage its sandbox has   |
+        | makes more than 500,000 files               | it filled the storage its sandbox has   |
+        | leaves this machine's disk under 2 GiB free | this machine's disk is almost full      |
+
+    @mc @backlog-mc
     Scenario: A program a closed built-in sandboxed review starts gets no way out
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And the review of #12 reached its time limit

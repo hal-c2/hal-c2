@@ -21,7 +21,10 @@ defmodule HalC2.ReviewSandboxPropTest do
   - `spent/3` replaces each key's count, zero included (a late subagent count lowers a
     result's remainder), `charged/2` adds up the gateway's calls, and the sandbox closes
     with reason `"tokens"` as soon as the keys' sum, or the calls' when more, exceeds the
-    thread's token budget.
+    thread's token budget;
+  - what a review adds to its home and scratch folder since it opened closes it with
+    `"storage"` once past the limit, and a measurement of a lease since replaced or
+    closed changes nothing.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -42,6 +45,8 @@ defmodule HalC2.ReviewSandboxPropTest do
     {"acpRegistry", "gemini"}
   ]
   @spend_keys ["main", "sub-1"]
+  # Fills are far enough from the limit that a folder's own blocks do not matter.
+  @storage_kib 250
 
   property "review sandbox leases, ownership, gateway tokens, and token budgets stay fail-closed",
     numtests: HalC2.Prop.numtests(25) do
@@ -84,6 +89,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       instance: nil,
       tokens: 0,
       spent: %{},
+      filled: 0,
       ended: nil,
       had_token: false
     })
@@ -98,6 +104,9 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_spent,
        [oneof(@threads), oneof(@spend_keys), oneof([0, 100, 300, 600, 1_000])]},
       {:call, __MODULE__, :do_charged, [oneof(@threads), oneof([0, 100, 300, 600])]},
+      {:call, __MODULE__, :do_fill,
+       [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
+      {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
       {:call, __MODULE__, :do_close,
        [oneof(@threads), oneof([nil, "done", "time"]), oneof(@owners)]}
     ])
@@ -123,6 +132,7 @@ defmodule HalC2.ReviewSandboxPropTest do
           instance: instance,
           tokens: tokens,
           spent: %{},
+          filled: 0,
           ended: t.ended,
           had_token: true
         }
@@ -148,6 +158,23 @@ defmodule HalC2.ReviewSandboxPropTest do
           end
 
         %{state | threads: Map.put(state.threads, thread, next_t)}
+    end
+  end
+
+  def next_state(state, _res, {:call, _, :do_fill, [thread, _place, kib]}) do
+    case thread_state(state, thread) do
+      %{status: :open} = t ->
+        t = %{t | filled: t.filled + kib}
+
+        t =
+          if t.filled > @storage_kib,
+            do: %{t | status: :closed, spent: %{}, ended: t.ended || "storage"},
+            else: t
+
+        %{state | threads: Map.put(state.threads, thread, t)}
+
+      _ ->
+        state
     end
   end
 
@@ -261,6 +288,25 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
+  def postcondition(state, {:call, _, :do_fill, [thread, _place, kib]}, ended_after) do
+    case thread_state(state, thread) do
+      %{status: :open, filled: filled} = t when filled + kib > @storage_kib ->
+        ended_after == (t.ended || "storage") and
+          ReviewSandbox.binding(tid(thread)) == nil and token_revoked?(thread)
+
+      t ->
+        ended_after == t.ended and
+          ReviewSandbox.binding(tid(thread)) != nil == (t.status == :open)
+    end
+  end
+
+  def postcondition(state, {:call, _, :do_late_measurement, [thread]}, ended_after) do
+    t = thread_state(state, thread)
+
+    ended_after == t.ended and
+      ReviewSandbox.binding(tid(thread)) != nil == (t.status == :open)
+  end
+
   def postcondition(state, {:call, _, :do_close, [thread, _reason, owner]}, res) do
     t = thread_state(state, thread)
 
@@ -330,6 +376,34 @@ defmodule HalC2.ReviewSandboxPropTest do
     ReviewSandbox.ended_settled(thread_id)
   end
 
+  # The measurement the server's own timer asks for, asked for now.
+  def do_fill(thread, place, kib) do
+    thread_id = tid(thread)
+
+    with %{spec: spec, filled: filled} = binding <- ReviewSandbox.binding(thread_id) do
+      dir = if place == :home, do: binding.review_home, else: HalC2.Scratch.thread_dir(thread_id)
+      File.mkdir_p!(dir)
+      name = "filled-#{System.unique_integer([:positive])}"
+      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(kib * 1024))
+      exceeded = ReviewSandbox.Storage.exceeded(spec, filled)
+      send(ReviewSandbox, {:measured, thread_id, binding.gateway_token, exceeded, 0})
+    end
+
+    ReviewSandbox.ended_settled(thread_id)
+  end
+
+  # Measurements of the thread's leases before its open one, arriving after all.
+  def do_late_measurement(thread) do
+    thread_id = tid(thread)
+    current = ReviewSandbox.binding(thread_id)
+
+    for token <- Map.get(ctx(:minted), thread, []),
+        token != (current && current.gateway_token),
+        do: send(ReviewSandbox, {:measured, thread_id, token, "storage", 0})
+
+    ReviewSandbox.ended_settled(thread_id)
+  end
+
   def do_close(thread, reason, owner) do
     ReviewSandbox.close(tid(thread), reason, owner)
   end
@@ -349,7 +423,8 @@ defmodule HalC2.ReviewSandboxPropTest do
       tmp: tmp,
       checkout: checkout,
       clone: clone,
-      tokens: %{}
+      tokens: %{},
+      minted: %{}
     })
 
     File.mkdir_p!(checkout)
@@ -359,6 +434,8 @@ defmodule HalC2.ReviewSandboxPropTest do
       base: "http://127.0.0.1:8317",
       key: "prop-test-key"
     })
+
+    HalC2.Prop.put_env(:review_sandbox_storage, %{bytes: @storage_kib * 1024, free: 0})
 
     # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
     # runs them, and the namespace probe runs `true`.
@@ -407,7 +484,9 @@ defmodule HalC2.ReviewSandboxPropTest do
 
   defp put_token(thread, token) do
     c = Process.get(:review_sandbox_prop_ctx)
-    Process.put(:review_sandbox_prop_ctx, %{c | tokens: Map.put(c.tokens, thread, token)})
+    minted = Map.update(c.minted, thread, [token], &[token | &1])
+    tokens = Map.put(c.tokens, thread, token)
+    Process.put(:review_sandbox_prop_ctx, %{c | tokens: tokens, minted: minted})
   end
 
   # A closed review's gateway token, if it had one, no longer resolves.

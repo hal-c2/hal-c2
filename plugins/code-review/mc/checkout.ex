@@ -885,12 +885,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     if root do
       alone(root, fn ->
         git(root, ["worktree", "remove", "--force", path])
-        File.rm_rf(path)
+        HalC2.Paths.remove_tree(path)
         git(root, ["worktree", "prune"])
       end)
     end
 
-    File.rm_rf(path)
+    HalC2.Paths.remove_tree(path)
     File.rm_rf(own_repository(path))
     :ok
   end

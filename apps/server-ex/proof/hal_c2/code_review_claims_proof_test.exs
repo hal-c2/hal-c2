@@ -148,7 +148,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.count_start/1" => ~w(tell heard counted),
       "HalC2Plugins.CodeReview state :starts" => ~w(bm join count),
       "HalC2Plugins.CodeReview state :machines" => ~w(bm plus membersOf without part),
-      "HalC2Plugins.CodeReview.Checkout.prepare/7" => ~w(checkout claim lock),
+      "HalC2Plugins.CodeReview.Checkout.prepare/8" => ~w(checkout claim lock),
       "HalC2Plugins.CodeReview.Checkout.remove/2" => "defer",
       "HalC2.Plugins.Host.peers/4" =>
         ~w(peers started defer post peer-claims note heldBy restart admit tell toldOf restartingOf muted),
@@ -209,6 +209,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.sweep_checkouts/0" => @swept,
       "HalC2Plugins.CodeReview handle_info :sweep" => @swept,
       "HalC2Plugins.CodeReview state :sweeper" => @swept,
+      "HalC2Plugins.CodeReview.Checkout.own_checkouts/1" => @swept,
       "HalC2Plugins.CodeReview.Checkout.read/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.diff_lines/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.regular?/3" =>
@@ -271,7 +272,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
       "HalC2.Plugins.Host.pull_request_account/2" => @trust,
       "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
-      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _}" =>
+      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _, _}" =>
         "whether a running review's suppliers were read at the head its checkout fetched; a read before any claim that only refuses a checkout, which fails as a failed checkout does, and the model's pull request is trusted",
       "HalC2Plugins.CodeReview state :bindings" => @trust,
       "HalC2Plugins.CodeReview state :trusted_warnings" => @trust,

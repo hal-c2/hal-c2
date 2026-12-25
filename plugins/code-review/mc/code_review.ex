@@ -763,6 +763,10 @@ defmodule HalC2Plugins.CodeReview do
     close_sandbox(review)
     settle(thread_id)
 
+    # No agent can go on in a sandbox that reached a limit, so its checkout, which may be
+    # what filled the disk, goes now rather than at the next run.
+    review = if sandbox_ended, do: drop_checkout(review), else: review
+
     cond do
       # The reviews behind this one would only hit the same limit: this one
       # waits in the queue and nothing starts until the limit resets.
@@ -4241,13 +4245,17 @@ defmodule HalC2Plugins.CodeReview do
       case state.reviews[key] do
         %{"status" => status, "checkout" => checkout} = review
         when status not in ~w(queued running publishing) and is_binary(checkout) ->
-          spawn_link(fn -> retire(review) end)
-          %{state | reviews: Map.put(state.reviews, key, Map.put(review, "checkout", nil))}
+          %{state | reviews: Map.put(state.reviews, key, drop_checkout(review))}
 
         _ ->
           state
       end
     end)
+  end
+
+  defp drop_checkout(review) do
+    spawn_link(fn -> retire(review) end)
+    Map.put(review, "checkout", nil)
   end
 
   # Sweeps apart from the server, which hears when it ends (`handle_info/2`).

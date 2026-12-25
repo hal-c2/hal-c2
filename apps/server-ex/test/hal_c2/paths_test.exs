@@ -61,6 +61,28 @@ defmodule HalC2.PathsTest do
     end
   end
 
+  describe "remove_tree/1" do
+    # `File.rm_rf/1` stops at a folder its owner may not list or write.
+    test "removes folders closed to their owner, and nothing a link in one leads to",
+         %{tmp_dir: dir} do
+      kept = Path.join(dir, "kept")
+      File.write!(kept, "kept")
+      File.chmod!(kept, 0o400)
+      tree = Path.join(dir, "tree")
+      hidden = Path.join(tree, "read-only/hidden")
+      File.mkdir_p!(hidden)
+      File.write!(Path.join(hidden, "file"), "x")
+      File.ln_s!(kept, Path.join(hidden, "link"))
+      File.chmod!(hidden, 0o000)
+      File.chmod!(Path.dirname(hidden), 0o500)
+
+      assert Paths.remove_tree(tree) == :ok
+      assert File.ls!(dir) == ["kept"]
+      assert Bitwise.band(File.stat!(kept).mode, 0o777) == 0o400
+      assert Paths.remove_tree(tree) == :ok
+    end
+  end
+
   describe "ensure!/1" do
     test "a directory left readable by everyone is tightened to its owner", %{tmp_dir: dir} do
       File.chmod!(dir, 0o755)

@@ -212,6 +212,10 @@ budget**, and when you stop, discard or review it again. The budget counts what
 the agent reports, so a spending limit on the API key is the firm cap. **Stop** on the Reviews page or in the
 review's thread stops a running review.
 
+A review in the built-in sandbox is also stopped when it adds more than 5 GiB or
+500,000 files to this machine's disk, or leaves the disk with less than 2 GiB free.
+What it wrote is removed.
+
 ## The agent and its prompt
 
 Pick the agent, its model, what that model offers beside itself (its reasoning

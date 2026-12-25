@@ -83,6 +83,23 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  Removes `path` and all in it, also folders their owner may not list or write: an agent
+  makes such, to keep its files or by unpacking a read-only cache.
+  """
+  # Callers name a folder of this MC's own. Neither step follows a link inside it.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec remove_tree(Path.t()) :: :ok | {:error, File.posix()}
+  def remove_tree(path) do
+    with {:error, _, _} <- File.rm_rf(path),
+         _ = System.cmd("sh", ["-c", ~S(exec chmod -R u+rwX "$0" 2>/dev/null), path]),
+         {:error, reason, _} <- File.rm_rf(path) do
+      {:error, reason}
+    else
+      {:ok, _} -> :ok
+    end
+  end
+
+  @doc """
   Creates an empty file at `path`, readable by its owner alone, unless one is there.
   A file that is there is left as it is, never truncated, so of two writers that both
   find `path` missing, the second does not erase what the first appended.
