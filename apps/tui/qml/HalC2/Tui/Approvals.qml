@@ -1,6 +1,7 @@
 import OpenTUI
 
-// Pending approvals (Shell.state.approvals), under the timeline at its width.
+// Pending approvals (Shell.state.approvals) with no call on a loaded row to be
+// answered on, under the timeline at its width.
 // The selected one says what kind of permission it wants and answers to the
 // chords its options name (^A approve, ^S always, ^R decline, ^X cancel);
 // ↑/↓ pick another while the prompt is empty. A request whose provider is gone
@@ -10,7 +11,7 @@ Rectangle {
     objectName: "approvals"
     readonly property var approvals: Shell.state.approvals
 
-    visible: approvals.count > 0
+    visible: approvals.panel
     flexDirection: "column"
     flexShrink: 0
     width: Shell.state.timeline.width
