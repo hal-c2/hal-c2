@@ -2381,7 +2381,8 @@ defmodule HalC2.Plugins do
   # sobelow_skip ["Traversal.FileModule"]
   defp version(dir) do
     with {:ok, text} <- File.read(Path.join(dir, "plugin.json")),
-         {:ok, %{"version" => version}} when is_binary(version) <- JSON.decode(text),
+         {:ok, %{"version" => version}} when is_binary(version) <-
+           HalC2.TextJSON.decode_file(text),
          do: version,
          else: (_ -> nil)
   end

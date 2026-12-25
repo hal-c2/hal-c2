@@ -38,7 +38,10 @@ defmodule HalC2.Projection.PullRequestsTest do
 
         capture_log(fn -> assert PullRequests.of(thread) == [@link] end)
         refute PullRequests.readable?(PullRequests.stored(thread))
-        assert {[@link], 2} = PullRequests.for_row(PullRequests.stored(thread))
+
+        assert {[@link], %{"pullRequestsOmitted" => 2}} =
+                 PullRequests.for_row(PullRequests.stored(thread))
+
         assert %{"repository" => "a/b"} = PullRequests.normalize(hd(PullRequests.of(thread)))
       end
     end
@@ -80,7 +83,7 @@ defmodule HalC2.Projection.PullRequestsTest do
                 "snapshot" => %{"state" => "merged", "mergedAt" => "2026-02-02T00:00:00Z"}
               })
 
-      {row, 1} = PullRequests.for_row(untimed ++ finished)
+      {row, %{"pullRequestsOmitted" => 1}} = PullRequests.for_row(untimed ++ finished)
       assert Enum.map(row, & &1["number"]) -- Enum.to_list(4..23) == [1, 2]
       assert PullRequests.untimed?(hd(untimed)["snapshot"])
       refute PullRequests.untimed?(hd(finished)["snapshot"])

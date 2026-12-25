@@ -29,6 +29,29 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # The MC reads through `:file_read`: a kernel read of the file itself never stops short.
+  step "{string} in {string} is on a filesystem that returns it a few bytes at a time",
+       %{args: [file, project]} = context do
+    pieces = :counters.new(1, [])
+
+    World.put_app_env(:file_read, fn file, want ->
+      :counters.add(pieces, 1, 1)
+      :file.read(file, min(want, 3))
+    end)
+
+    context
+    |> write(project, file, "export const app = () => \"shöp\";\n")
+    |> Map.put(:pieces, pieces)
+  end
+
+  step "all of the file's contents are returned", context do
+    assert {:ok, %{"contents" => contents, "byteLength" => size}} = context.reply
+    assert contents == context.contents
+    assert size == byte_size(context.contents)
+    assert :counters.get(context.pieces, 1) > div(size, 3)
+    context
+  end
+
   # The viewer holds nothing between opens: closing it is not calling the MC again.
   step "the user closed a file and an agent edited it on the host", context do
     context = read(context, "shop", "src/app.ts", %{})
@@ -278,6 +301,205 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     assert {:ok, %{"contents" => contents}} = context.reply
     refute String.ends_with?(contents, "\uFFFD")
     assert String.valid?(contents)
+    context
+  end
+
+  step "a project contains a file named {string}", %{args: [file]} = context do
+    beside = String.trim(file)
+    refute beside == file
+    context = write(context, "shop", beside, "another file\n")
+    write(context, "shop", file, "the named file\n")
+  end
+
+  step "a client reads and saves {string}", %{args: [file]} = context do
+    context = read(context, "shop", file, %{})
+    read = context.reply
+    context = write_at(context, World.project(context, "shop").root, file, "default")
+    Map.put(context, :read, read)
+  end
+
+  step "the MC reads and writes {string} without trimming its name onto {string}",
+       %{args: [file, beside]} = context do
+    root = World.project(context, "shop").root
+    contents = context.contents
+    assert {:ok, %{"relativePath" => ^file, "contents" => ^contents}} = context.read
+    assert {:ok, %{"relativePath" => ^file}} = context.reply
+    assert File.read!(Path.join(root, file)) == context.written
+    assert File.read!(Path.join(root, beside)) == "another file\n"
+    context
+  end
+
+  step "a workspace file contains bytes that are not valid UTF-8", context do
+    write(context, "shop", "menu.txt", <<"caf", 0xE9, " au lait\n">>)
+  end
+
+  step "a client requests to read that file for editing", context do
+    read(context, "shop", "menu.txt", %{})
+  end
+
+  # `not_utf8` tells a client which text it could offer to convert; the answer is a
+  # binary file's, and carries no contents to save back.
+  step "the MC refuses it as a binary file so invalid bytes are never silently replaced with U+FFFD",
+       context do
+    context = refused(context, "not_utf8", "'menu.txt' is not a text file.")
+    assert {:error, _, detail} = context.reply
+    refute Map.has_key?(detail, "contents")
+    refute inspect(detail) =~ "\uFFFD"
+
+    assert File.read!(Path.join(World.project(context, "shop").root, "menu.txt")) ==
+             context.contents
+
+    context
+  end
+
+  step "a workspace text file and a workspace JSON file each begin with a UTF-8 byte-order mark",
+       context do
+    context
+    |> write("shop", "hal-c2.json", "\uFEFF" <> ~s({"spaces": {"files": []}, /* mine */}\n))
+    |> write("shop", "notes.txt", "\uFEFFone\n")
+  end
+
+  # Once as an editor that keeps the mark sends the text, then as one that dropped it
+  # on loading does.
+  step "the user edits and saves the text file and the MC parses the JSON file", context do
+    root = World.project(context, "shop").root
+    context = read(context, "shop", "notes.txt", %{})
+    assert {:ok, %{"contents" => "\uFEFF" <> text}} = context.reply
+
+    {saved, context} =
+      Enum.map_reduce(["\uFEFF" <> text <> "two\n", text <> "three\n"], context, fn edited,
+                                                                                    context ->
+        input = %{"cwd" => root, "relativePath" => "notes.txt", "contents" => edited}
+        {reply, context} = World.call(context, "projects.writeFile", input)
+        assert {:ok, _} = reply
+        {File.read!(Path.join(root, "notes.txt")), context}
+      end)
+
+    Map.merge(context, %{saved: saved, parsed: HalC2.ProjectFile.load(root)})
+  end
+
+  step "the saved text file retains its leading UTF-8 BOM and the JSON file parses cleanly",
+       context do
+    assert context.saved == ["\uFEFFone\ntwo\n", "\uFEFFone\nthree\n"]
+    assert context.parsed == {:ok, %{"spaces" => %{"files" => []}}}
+    context
+  end
+
+  step "the host has the folder {string} with {string} in it",
+       %{args: [folder, file]} = context do
+    path = Host.path(context, folder)
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, file), "# Notes\n")
+    Map.put(context, :host_folder, {folder, file})
+  end
+
+  # As a client that may read the host's files and nothing more.
+  step "a client lists {string} and then {string} from {string}",
+       %{args: [first, second, project]} = context do
+    scopes = HalC2.Auth.standard_scopes() -- ["terminal:operate"]
+    reader = Mc.connect_as(context.mc, Mc.pair(scopes, "Phone"))
+    context = World.put_client(context, "reader", reader)
+
+    {listings, context} =
+      Enum.map_reduce([first, second], context, fn folder, context ->
+        {reply, context} = list(context, project, Host.path(context, folder))
+        {{folder, reply}, context}
+      end)
+
+    Map.merge(context, %{listings: listings, listed_from: project})
+  end
+
+  step "each listing returns that folder's entries", context do
+    {folder, file} = context.host_folder
+    assert [{^folder, study}, {parent, above}] = context.listings
+    assert parent == Path.dirname(folder)
+
+    assert study ==
+             {:ok,
+              %{
+                "entries" => [
+                  %{"path" => Host.path(context, Path.join(folder, file)), "kind" => "file"}
+                ],
+                "truncated" => false
+              }}
+
+    assert above ==
+             {:ok,
+              %{
+                "entries" => [%{"path" => Host.path(context, folder), "kind" => "directory"}],
+                "truncated" => false
+              }}
+
+    context
+  end
+
+  step "a listing that climbs out of the folder it was given with {string} is refused",
+       %{args: [up]} = context do
+    {folder, _file} = context.host_folder
+    folder = Host.path(context, folder)
+
+    for path <- [Path.join(folder, up), Path.join([folder, up, Path.basename(folder)]), up],
+        reduce: context do
+      context ->
+        {reply, context} = list(context, context.listed_from, path)
+        assert {:error, message, %{"failure" => "directory_list_failed"}} = reply
+        assert message =~ "is outside the workspace"
+        context
+    end
+  end
+
+  defp list(context, project, folder) do
+    Mc.ensure(HalC2.Workspace)
+    input = %{"cwd" => World.project(context, project).root, "directoryPath" => folder}
+    World.call(context, "projects.listEntries", input, "reader")
+  end
+
+  step "the thread's MC runs as the user {string} with the home {string}",
+       %{args: [user, home]} = context do
+    assert Host.home(context) == Host.path(context, home)
+    assert Path.basename(home) == user
+    context
+  end
+
+  step "the agent linked {string}", %{args: ["~/" <> _ = link]} = context do
+    path = Host.path(context, link)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "- buy milk\n")
+    Map.merge(context, %{link: link, contents: "- buy milk\n"})
+  end
+
+  # The client sends the link as the agent wrote it: only the MC knows its own home.
+  step "the user opens the link", context do
+    read(context, "shop", context.link, %{})
+  end
+
+  # The panel's part is the clients'. The MC's: the file comes back under the full path
+  # the panel takes for a host file, and a reader cannot save it by either name.
+  step "{string} opens read-only in the file panel", %{args: [file]} = context do
+    path = Host.path(context, file)
+    contents = context.contents
+    assert {:ok, %{"relativePath" => ^path, "contents" => ^contents}} = context.reply
+
+    scopes = HalC2.Auth.standard_scopes() -- ["terminal:operate"]
+    reader = Mc.connect_as(context.mc, Mc.pair(scopes, "Phone"))
+    context = World.put_client(context, "reader", reader)
+    root = World.project(context, "shop").root
+
+    for name <- [context.link, path], reduce: context do
+      context ->
+        opened = context.reply
+        context = write_at(context, root, name, "reader")
+        assert {:error, _, %{"requiredScope" => "terminal:operate"}} = context.reply
+        assert File.read!(path) == contents
+        Map.put(context, :reply, opened)
+    end
+  end
+
+  step "the home is the thread's MC's, not the client machine's", context do
+    "~/" <> rest = context.link
+    assert {:ok, %{"relativePath" => path}} = context.reply
+    assert path == Path.join(HalC2.Paths.user_home(), rest)
+    refute File.exists?(Path.join(World.project(context, "shop").root, "~"))
     context
   end
 

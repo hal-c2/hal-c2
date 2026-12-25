@@ -3,6 +3,7 @@
 //! UsageSteps.cpp).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, SecondsFormat, TimeZone, Utc,
@@ -10,6 +11,7 @@ use chrono::{
 };
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::usage::{Usage, Zone};
+use ljos::prelude::ObjectId;
 use serde_json::{Map, Value, json};
 
 use super::settings::{document_of, fake_config, save_elsewhere, save_on};
@@ -265,7 +267,8 @@ fn extend(mc: &mut FakeMc) {
                     if !limits.is_object() {
                         limits = json!({});
                     }
-                    limits["resetCredits"] = json!({"availableCount": 0});
+                    limits["resetCredits"] =
+                        without_credit(&limits["resetCredits"], &rpc.payload["creditId"]);
                     provider["usageLimits"] = limits;
                 }
             }
@@ -402,6 +405,51 @@ fn limits_now(world: &World, used: f64, resets_in: Duration) -> Value {
         "checkedAt": iso_ms(now),
         "windows": [limits_window("5-hour", used, now + resets_in)],
     })
+}
+
+/// `credits` once a reset is used: of an account that banks them by kind,
+/// one of the kind `credit` names, else all of them.
+fn without_credit(credits: &Value, credit: &Value) -> Value {
+    let Some(options) = credits["options"].as_array() else {
+        return json!({"availableCount": 0});
+    };
+    let mut options = options.clone();
+    for option in options.iter_mut().filter(|o| o["creditId"] == *credit) {
+        let left = option["availableCount"].as_i64().unwrap_or(0) - 1;
+        option["availableCount"] = json!(left);
+    }
+    options.retain(|o| o["availableCount"].as_i64() > Some(0));
+    let left: i64 = options
+        .iter()
+        .filter_map(|o| o["availableCount"].as_i64())
+        .sum();
+    json!({"availableCount": left, "options": options})
+}
+
+/// What the MC says Claude's Fable reset does.
+const FABLE_REFILLS: &str = "Refills your Fable allowance and gives back what Fable used on your weekly limit. It doesn't reset your whole week.";
+
+fn page_shows(world: &World, line: &str) -> bool {
+    world
+        .peek_part::<Shown>()
+        .and_then(|shown| shown.0)
+        .is_some_and(|brick| brick.shows(world, line).unwrap_or(false))
+}
+
+/// The row of Claude's `kind` of reset, and the button that uses it, if any.
+fn reset_row(world: &World, brick: &Brick, kind: &str) -> Outcome<(ObjectId, Option<ObjectId>)> {
+    let state = usage(world);
+    let pools = at(&state, "limits.pools");
+    let row = pools[0]["credits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["label"] == json!(kind));
+    let Some(row) = row else {
+        fail!("no {kind}; the page is {}", show(&usage(world)));
+    };
+    let row = brick.item(world, &format!("usageCredits_{}", text(&row["key"])))?;
+    Ok((row, brick.visible_in(world, row, "useReset")?))
 }
 
 /// The Codex account's banked reset credits as the page shows them.
@@ -1846,6 +1894,112 @@ pub fn register(steps: &mut Steps) {
             world.dispatch("usage.resetCredit", json!({"key": key}))
         },
     );
+    // Claude's, banked by kind: driven on the page itself.
+    steps.step(
+        "Claude has two weekly resets and a Fable reset banked",
+        |world, _, _| {
+            let now = world.now();
+            let mut limits = limits_now(world, 90.0, Duration::hours(1));
+            // The MC's own words (HalC2.ProviderUsageLimits.ClaudeResetCredits).
+            limits["resetCredits"] = json!({
+                "availableCount": 3,
+                "options": [
+                    {
+                        "creditId": "weekly-1",
+                        "label": "Weekly reset",
+                        "description": "Refills your weekly limit.",
+                        "availableCount": 2,
+                        "expiresAt": iso_ms(now + Duration::days(3) + Duration::minutes(90)),
+                    },
+                    {
+                        "creditId": "fable-1",
+                        "label": "Fable reset",
+                        "description": FABLE_REFILLS,
+                        "availableCount": 1,
+                        "expiresAt": iso_ms(now + Duration::days(9) + Duration::minutes(90)),
+                    },
+                ],
+            });
+            let mut claude = codex("claudeAgent", "Claude", "sam@example.com", limits);
+            claude["driver"] = json!("claudeAgent");
+            set_providers(world, vec![claude]);
+            Ok(())
+        },
+    );
+    steps.step(
+        "each kind shows how many are banked and when the next one expires",
+        |world, _, _| {
+            usage_brick(world)?;
+            for line in [
+                "Weekly reset: 2 banked · next expires in 3d 1h",
+                "Fable reset: 1 banked · next expires in 9d 1h",
+            ] {
+                world.wait_for_with(
+                    |w| page_shows(w, line),
+                    |w| format!("the page to show {line}; the page is {}", show(&usage(w))),
+                )?;
+            }
+            Ok(())
+        },
+    );
+    steps.step("the user chooses to use the Fable reset", |world, _, _| {
+        let brick = shown(world)?;
+        let (_, Some(button)) = reset_row(world, &brick, "Fable reset")? else {
+            fail!("the Fable reset cannot be used");
+        };
+        let (x, y) = brick.at(world, button, 0.5, 0.5)?;
+        world.click_at(x, y)
+    });
+    steps.step(
+        "the user is asked first, and told it refills only the Fable limit",
+        |world, _, _| {
+            world.wait_for("the user to be asked", |w| {
+                page_shows(w, "Use Fable reset?")
+            })?;
+            let brick = shown(world)?;
+            let what = brick.item(world, "resetWhat")?;
+            let said = brick.text_of(world, what, "text");
+            expect!(
+                said.starts_with(FABLE_REFILLS) && !said.contains("clears"),
+                "to be told what the Fable reset refills; the dialog says {said}"
+            );
+            expect!(
+                recorded(world).redeemed().is_empty(),
+                "nothing to be used before the user confirms"
+            );
+            world.answer_question = Some(Rc::new(|world: &mut World, accepted| {
+                shown(world)?.click(world, if accepted { "confirm" } else { "cancel" })
+            }));
+            Ok(())
+        },
+    );
+    steps.step("the Fable reset is used and no other", |world, _, _| {
+        world.wait_for_with(
+            |w| page_shows(w, "Reset applied.") && !page_shows(w, "Using…"),
+            |w| format!("what came of it; the page is {}", show(&usage(w))),
+        )?;
+        let redeemed = recorded(world).redeemed();
+        expect!(
+            redeemed == [json!({"instanceId": "claudeAgent", "creditId": "fable-1"})],
+            "only the Fable reset to be used; the MC was asked {}",
+            show(&Value::Array(redeemed))
+        );
+        // Both weekly ones are still there to use, and no Fable one.
+        let weekly = "Weekly reset: 2 banked · next expires in 3d 1h";
+        world.wait_for_with(
+            |w| page_shows(w, weekly),
+            |w| format!("the weekly resets to stay; the page is {}", show(&usage(w))),
+        )?;
+        let brick = shown(world)?;
+        let (fable, used_up) = reset_row(world, &brick, "Fable reset")?;
+        expect!(
+            brick.shows_under(world, fable, "Reset applied.")? && used_up.is_none(),
+            "the Fable reset to say what came of it, and no longer be offered"
+        );
+        let (_, left) = reset_row(world, &brick, "Weekly reset")?;
+        expect!(left.is_some(), "the weekly resets to still be offered");
+        Ok(())
+    });
     steps.step(
         "the credit is spent on the Codex instance",
         |world, _, _| {

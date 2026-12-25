@@ -145,9 +145,12 @@ defmodule HalC2.Projection.PullRequests do
   change, so it stays bounded however many pull requests a thread finishes. Unfinished
   links stay unbounded: they are the ones a thread acts on, and stack syncing reads their
   tombstones from the row. A merge or close the host has not timed yet (`untimed?/1`) is
-  unfinished here: `HalC2.PullRequests.Sync` reads it again from the row until it is. Returns the links in their order and how many were left out.
+  unfinished here: `HalC2.PullRequests.Sync` reads it again from the row until it is. Returns the links in their order, and what a row says of those left out: nothing
+  when none are, else how many (`pullRequestsOmitted`) and a number that changes with
+  which they are (`pullRequestsOmittedId`), by which a reader that looked them up in the
+  thread knows to look again.
   """
-  @spec for_row(term) :: {[map], non_neg_integer}
+  @spec for_row(term) :: {[map], map}
   # `links` are the stored ones (`stored/1`), which can be malformed: not a list, or a
   # list with a link that is not `link?/1`. The row keeps the readable links and counts
   # the rest as left out, so readers that must see every link
@@ -156,10 +159,23 @@ defmodule HalC2.Projection.PullRequests do
   def for_row(links) when is_list(links) do
     {readable, unreadable} = Enum.split_with(links, &link?/1)
     {row, omitted} = bound(readable)
-    {row, omitted + length(unreadable)}
+
+    # What names a link, unparsed: this runs on every row build.
+    names =
+      Enum.map(omitted, &Map.take(&1, ~w(host authority repository number url source linkedAt)))
+
+    {row, omission(length(omitted) + length(unreadable), names)}
   end
 
-  def for_row(_links), do: {[], 1}
+  def for_row(_links), do: {[], omission(1, [])}
+
+  defp omission(0, _names), do: %{}
+
+  defp omission(count, names),
+    do: %{
+      "pullRequestsOmitted" => count,
+      "pullRequestsOmittedId" => :erlang.phash2(names, 4_294_967_296)
+    }
 
   defp bound(links) do
     indexed = Enum.with_index(links)
@@ -174,12 +190,12 @@ defmodule HalC2.Projection.PullRequests do
       |> Enum.take(@finished_kept)
       |> MapSet.new(fn {_, index} -> index end)
 
-    row =
-      for {link, index} <- indexed,
-          not finished?(link) or MapSet.member?(kept, index),
-          do: link
+    {row, omitted} =
+      Enum.split_with(indexed, fn {link, index} ->
+        not finished?(link) or MapSet.member?(kept, index)
+      end)
 
-    {row, length(links) - length(row)}
+    {Enum.map(row, &elem(&1, 0)), Enum.map(omitted, &elem(&1, 0))}
   end
 
   defp finished?(link) do
