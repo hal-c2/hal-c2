@@ -71,6 +71,24 @@ describe("createStore", () => {
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
   });
 
+  it("keeps a thread just made open until the list has it, then treats it like any other", () => {
+    const f = fakeClient();
+    const store = createStore(f.client);
+    store.start();
+    f.pushShell(oneProjectTwoThreads);
+    store.openMade("t-new");
+    f.pushShell(oneProjectTwoThreads);
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t-new" });
+    f.pushShell(
+      shell(
+        [{ id: "p1", title: "P1" }],
+        [{ id: "t-new", projectId: "p1", updatedAt: "2020-01-03T00:00:00.000Z" }],
+      ),
+    );
+    f.pushShell(oneProjectTwoThreads);
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+  });
+
   it("tracks older-page availability from the selected thread subscription", () => {
     const f = fakeClient();
     const store = createStore(f.client);

@@ -260,7 +260,7 @@ export function createPlansFeature(kit: FeatureKit, options: PlansOptions): Feat
         })
         .then(
           (threadId) => {
-            store.select({ kind: "thread", id: threadId });
+            store.openMade(threadId);
             kit.status("Implementation thread started.", "success");
           },
           // The web client's toast title; the status line has room for no more.
