@@ -852,6 +852,10 @@ export function keyNameOf(
   };
 }
 
+/** A key hint with its control spelled out, where there is room: "^Enter" → "Ctrl+Enter". */
+export const spelledOut = (key: string | null): string | null =>
+  key?.replace(/^\^/, "Ctrl+") ?? null;
+
 /** The keys of a keymap nobody has changed. */
 export const DEFAULT_KEY_NAMES: KeyNameOf = keyNameOf(() => KEYMAP_LAYERS);
 

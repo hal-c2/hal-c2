@@ -1,5 +1,5 @@
 import { clip, oneLine } from "../format.ts";
-import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
+import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf, spelledOut } from "../keymap.ts";
 import type { StatusKind } from "../store.ts";
 import { statusGlyphColor } from "../theme.ts";
 
@@ -94,10 +94,7 @@ export function buildStatusRow(input: TuiStatusRowInput): TuiStatusRowState {
           ),
           ...keyed(keyName("project.add.activate", "project"), "select"),
           // Spelled out: this row has the room.
-          ...keyed(
-            keyName("project.add.action", "project")?.replace(/^\^/, "Ctrl+") ?? null,
-            "action",
-          ),
+          ...keyed(spelledOut(keyName("project.add.action", "project")), "action"),
           ...keyed(keyName("project.add.back", "project"), "back"),
           ...keyed(keyName("quit", "project"), "quit"),
         ].join(" · ")
