@@ -1327,6 +1327,15 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # A `features` table the thread names takes the place of the launch arguments' one.
+  step "Codex is started with {string} on and its subagent features turned off",
+       %{args: [feature]} = context do
+    assert get_in(codex_thread_config(context), ["features"]) ==
+             %{feature => true, "multi_agent" => false, "multi_agent_v2" => false}
+
+    context
+  end
+
   step "Codex is told to delegate with {string}", %{args: [tool]} = context do
     start =
       World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
