@@ -150,13 +150,14 @@ defmodule HalC2.Checkpoint.RestoresTest do
     end
   end
 
-  # An upgrade in place keeps the holds and the turns waiting on them.
+  # An upgrade in place keeps the holds and the turns waiting on them. The turns under way
+  # are read at the first call, by a process that is no longer suspended.
   test "the state of a version that wrote no turns down is carried over", %{root: root} do
     ref = make_ref()
     from = {self(), make_ref()}
     old = %{holds: %{ref => root}, waiters: [{from, root}]}
     assert {:ok, state} = Restores.code_change("1", old, [])
-    assert state == %{holds: %{ref => root}, waiters: [{from, root, nil}], turns: %{}}
+    assert state == %{holds: %{ref => root}, waiters: [{from, root, nil}], turns: nil}
     assert Restores.code_change("1", state, []) == {:ok, state}
   end
 

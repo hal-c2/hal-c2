@@ -103,6 +103,39 @@ defmodule HalC2.RollbackOverlapTest do
     assert_refused(context, "t2")
   end
 
+  describe "a registry upgraded in place from the version that wrote no turns down" do
+    # It took the folder the thread's row names, as the streams cannot be asked during the
+    # upgrade: a thread handed another worktree as it worked was not seen.
+    test "sees a turn where it went to work, not where its thread is now",
+         %{context: context, worktree: worktree, root: root} do
+      context = context |> rewindable("t1", worktree) |> working("t2", Path.dirname(worktree))
+      World.patch_thread(context, "t2", %{"worktreePath" => root})
+      upgrade([HalC2.Orchestration.TurnWatch, stream(context, "t2")])
+      assert_refused(context, "t2")
+    end
+
+    test "takes the row's folder when a stream does not answer in time",
+         %{context: context, worktree: worktree} do
+      context = working(context, "t2", worktree)
+      stream = stream(context, "t2")
+      upgrade([])
+      :ok = :sys.suspend(stream)
+      assert [%{path: path}] = Restores.claim(worktree, & &1.turns)
+      :ok = :sys.resume(stream)
+      assert path == Restores.real(worktree)
+    end
+
+    test "keeps a turn that began since over the one it reads",
+         %{context: context, worktree: worktree, root: root} do
+      context = working(context, "t2", worktree)
+      id = World.thread_id(context, "t2")
+      upgrade([])
+      :ok = Restores.await(root, {id, "run-new"})
+      assert Restores.claim(worktree, & &1.turns) == []
+      assert [%{thread: ^id, run: "run-new"}] = Restores.claim(root, & &1.turns)
+    end
+  end
+
   describe "another thread's folder" do
     test "around or inside the checkout shares it with no turn running",
          %{context: context, worktree: worktree, app: app} do
@@ -324,6 +357,20 @@ defmodule HalC2.RollbackOverlapTest do
     git(path, ~w(init -q -b main))
     File.write!(Path.join(path, "file.txt"), "a file\n")
     commit(path)
+  end
+
+  # The registry as the version before had it, upgraded while `others` are suspended by
+  # the same upgrade.
+  defp upgrade(others) do
+    :sys.replace_state(Restores, &%{holds: &1.holds, waiters: []})
+    for pid <- [Restores | others], do: :ok = :sys.suspend(pid)
+    :ok = :sys.change_code(Restores, Restores, "1", [])
+    for pid <- [Restores | others], do: :ok = :sys.resume(pid)
+  end
+
+  defp stream(context, name) do
+    [{pid, _}] = Registry.lookup(HalC2.Streams.Registry, World.thread_id(context, name))
+    pid
   end
 
   # Every git of the MC runs `script` first.

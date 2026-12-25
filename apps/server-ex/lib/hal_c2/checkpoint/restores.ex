@@ -135,45 +135,60 @@ defmodule HalC2.Checkpoint.Restores do
   end
 
   @impl true
-  def init(nil) do
-    {:ok,
-     %{
-       holds: %{},
-       waiters: [],
-       turns: running(HalC2.Orchestration.TurnWatch.drivers(), &went_to/2)
-     }}
-  end
+  def init(nil), do: {:ok, %{holds: %{}, waiters: [], turns: running()}}
 
   # The version before wrote no turns down. The turn watch and the streams are suspended by
-  # the same upgrade and cannot be asked.
+  # the same upgrade and cannot be asked, so the turns are read (nil until then) at the
+  # first call, which every turn that begins after makes before it is written down.
   @impl true
   def code_change(_old, %{turns: _} = state, _extra), do: {:ok, state}
 
   def code_change(_old, %{waiters: waiters} = state, _extra) do
     waiters = for {from, path} <- waiters, do: {from, path, nil}
-    {:ok, Map.merge(state, %{waiters: waiters, turns: running([], fn _, _ -> nil end)})}
+    {:ok, Map.merge(state, %{waiters: waiters, turns: nil})}
   end
 
   # The runs under way on this MC, by thread. One waiting for a restore as this starts is
   # among them: it no longer waits, or is let go with the rest. A row follows its thread a
-  # moment later, so `drivers` adds the turns a process already drives. It names the folder
-  # its thread has now, but the thread or its project may have moved since the run began, so
-  # `went_to` is asked first.
-  defp running(drivers, went_to) do
+  # moment later, so the turn watch adds the turns a process already drives. The row names
+  # the folder its thread has now, but the thread or its project may have moved since the
+  # run began, so `went_to/1` is asked first.
+  defp running do
     rows = HalC2.Shell.query(mc: :local)
     roots = for {{_mc, id}, {"project", row}} <- rows, into: %{}, do: {id, row["workspaceRoot"]}
-    driven = Map.new(drivers, fn {run, thread, _pid} -> {thread, run} end)
+    [drivers] = ask([:drivers], fn _ -> HalC2.Orchestration.TurnWatch.drivers() end)
+    driven = Map.new(drivers || [], fn {run, thread, _pid} -> {thread, run} end)
 
-    for {{_mc, id}, {"thread", row}} <- rows,
-        run = driven[id] || row["activeRunId"],
-        cwd = went_to.(id, run) || row["worktreePath"] || roots[row["projectId"]],
+    runs =
+      for {{_mc, id}, {"thread", row}} <- rows,
+          run = driven[id] || row["activeRunId"],
+          do: {id, run, row["worktreePath"] || roots[row["projectId"]]}
+
+    for {{id, run, folder}, went_to} <- Enum.zip(runs, ask(runs, &went_to/1)),
+        cwd = went_to || folder,
         into: %{},
         do: {id, {run, real(cwd)}}
   end
 
-  # The folder `run` was started in, which its thread's root scope keeps for its latest run;
-  # nil when a stream cannot be read, which must not keep the MC from starting.
-  defp went_to(thread, run) do
+  # What `fun` gives for each, all asked at once; nil for one that takes too long (a process
+  # suspended or stuck), which must keep neither the MC from starting nor a caller waiting.
+  @ask_ms 1_500
+  defp ask(things, fun) do
+    things
+    |> Task.async_stream(fun,
+      max_concurrency: max(length(things), 1),
+      timeout: @ask_ms,
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, answer} -> answer
+      {:exit, _} -> nil
+    end)
+  end
+
+  # The folder the run was started in, which its thread's root scope keeps for its latest
+  # run; nil when the stream cannot be read.
+  defp went_to({thread, run, _folder}) do
     case HalC2.Streams.get(thread, "checkpoint-scope", HalC2.Checkpoint.scope_id(thread)) do
       %{"runId" => ^run, "cwd" => cwd} -> cwd
       _ -> nil
@@ -185,6 +200,9 @@ defmodule HalC2.Checkpoint.Restores do
   end
 
   @impl true
+  def handle_call(request, from, %{turns: nil} = state),
+    do: handle_call(request, from, %{state | turns: running()})
+
   def handle_call({:hold, path, pid}, _from, state) do
     ref = Process.monitor(pid)
     {:reply, ref, put_in(state.holds[ref], path)}

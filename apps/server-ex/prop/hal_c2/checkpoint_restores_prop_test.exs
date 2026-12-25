@@ -12,7 +12,9 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   A rewind claims a checkout (#3168): it is told every thread whose latest turn was let go
   in an overlapping one, with that turn's run, and every overlapping hold, so no turn is at
-  work there unseen; the turns that come after wait.
+  work there unseen; the turns that come after wait. An upgrade in place from the version
+  that wrote no turns down keeps every hold and waiting turn, and a turn that begins after
+  it is seen.
   """
 
   use ExUnit.Case, async: false
@@ -115,7 +117,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
         {4, {:call, __MODULE__, :hold, [state.next, names, boolean()]}},
         {3, {:call, __MODULE__, :claim, [state.next, names]}},
         {4, {:call, __MODULE__, :await, [state.next, names, elements(~w(t1 t2 t3))]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {1, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :upgrade, []}}
       ] ++
         if(running == [],
           do: [],
@@ -183,13 +186,20 @@ defmodule HalC2.CheckpointRestoresPropTest do
     %{state | holds: holds, waiters: %{}, turns: %{}}
   end
 
+  # The state before named no thread for a waiting turn. No thread has a row here, so there
+  # is no turn from before for the registry to read.
+  def next_state(state, _result, {:call, _, :upgrade, []}) do
+    waiters = Map.new(state.waiters, fn {w, waiter} -> {w, %{waiter | thread: nil}} end)
+    %{state | waiters: waiters, turns: %{}}
+  end
+
   defp ends(state, {:call, _, _, [h]}) do
     state = %{state | holds: Map.delete(state.holds, h)}
     {waiting, free} = Map.split_with(state.waiters, fn {_w, w} -> blocked?(state, w.path) end)
 
     let_go =
       for {w, %{thread: thread, path: path}} <- free,
-          latest?(state, w, thread),
+          thread != nil and latest?(state, w, thread),
           into: %{},
           do: {thread, {w, path}}
 
@@ -227,7 +237,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
     result == {ended, MapSet.new(woken), map_size(after_state.waiters)}
   end
 
-  def postcondition(_state, {:call, _, :abandon, _}, result), do: result == :ok
+  def postcondition(_state, {:call, _, op, _}, result) when op in [:abandon, :upgrade],
+    do: result == :ok
 
   def postcondition(state, {:call, _, :restart, []}, result) do
     woken = for {w, %{alive: true}} <- state.waiters, do: w
@@ -442,6 +453,17 @@ defmodule HalC2.CheckpointRestoresPropTest do
     waiting = Process.get(:waiters)
     Process.put(:waiters, %{})
     {:ok, woken(waiting)}
+  end
+
+  # An upgrade in place, with the state the version before had.
+  def upgrade do
+    :sys.replace_state(Restores, fn state ->
+      %{holds: state.holds, waiters: for({from, path, _} <- state.waiters, do: {from, path})}
+    end)
+
+    :ok = :sys.suspend(Restores)
+    :ok = :sys.change_code(Restores, Restores, "1", [])
+    :sys.resume(Restores)
   end
 
   defp woken(waiters) do
