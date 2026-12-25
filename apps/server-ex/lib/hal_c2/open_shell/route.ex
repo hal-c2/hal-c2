@@ -135,11 +135,11 @@ defmodule HalC2.OpenShell.Route do
   end
 
   defp base("codex", env, args) do
-    config = config(args)
+    config = HalC2.Codex.LaunchArgs.overrides(args)
 
-    case unquote_toml(config["model_provider"]) do
+    case present(config["model_provider"]) do
       provider when provider in [nil, "openai"] ->
-        case present(env["OPENAI_BASE_URL"]) || unquote_toml(config["openai_base_url"]) do
+        case present(env["OPENAI_BASE_URL"]) || present(config["openai_base_url"]) do
           nil ->
             {:ok, nil, nil}
 
@@ -150,9 +150,14 @@ defmodule HalC2.OpenShell.Route do
         end
 
       provider ->
-        table = "model_providers.#{provider}."
-        url = unquote_toml(config[table <> "base_url"])
-        wire = unquote_toml(config[table <> "wire_api"])
+        table =
+          case config["model_providers"] do
+            %{^provider => %{} = table} -> table
+            _ -> %{}
+          end
+
+        url = present(table["base_url"])
+        wire = present(table["wire_api"])
 
         cond do
           url == nil ->
@@ -164,7 +169,7 @@ defmodule HalC2.OpenShell.Route do
              "A review sandbox runs Codex over the Responses API, and this provider's model provider #{provider} uses #{wire || "another one"}."}
 
           true ->
-            {:ok, url, unquote_toml(config[table <> "env_key"]) || "OPENAI_API_KEY"}
+            {:ok, url, present(table["env_key"]) || "OPENAI_API_KEY"}
         end
     end
   end
@@ -233,44 +238,6 @@ defmodule HalC2.OpenShell.Route do
 
   defp key(nil, _proxy, message), do: {:error, message.()}
   defp key(key, proxy, _message), do: {:ok, %{key: key, proxy: proxy}}
-
-  # Each `-c key=value` (or `--config`) of Codex's launch arguments, the last winning.
-  defp config(args) do
-    args
-    |> pairs()
-    |> Enum.flat_map(fn pair ->
-      case String.split(pair, "=", parts: 2) do
-        [key, value] -> [{String.trim(key), String.trim(value)}]
-        _ -> []
-      end
-    end)
-    |> Map.new()
-  end
-
-  defp pairs([flag, value | rest]) when flag in ["-c", "--config"], do: [value | pairs(rest)]
-
-  defp pairs([arg | rest]) do
-    case arg do
-      "--config=" <> value -> [value | pairs(rest)]
-      "-c=" <> value -> [value | pairs(rest)]
-      _ -> pairs(rest)
-    end
-  end
-
-  defp pairs([]), do: []
-
-  # Codex reads a `-c` value as TOML, and one that is not TOML as a string.
-  defp unquote_toml(nil), do: nil
-
-  defp unquote_toml(value) do
-    value =
-      case Regex.run(~r/\A(["'])(.*)\1\z/, value) do
-        [_, _, inner] -> inner
-        _ -> value
-      end
-
-    present(value)
-  end
 
   defp loopback?(host) do
     case :inet.parse_address(String.to_charlist(String.trim(host, "[") |> String.trim("]"))) do

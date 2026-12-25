@@ -508,6 +508,33 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # #3919: a review asked to run on a local model or a profile never runs on OpenAI's.
+  test "a Codex on a local provider, or on a profile it does not have, opens no sandbox", %{
+    gateway: g,
+    repo: repo,
+    tmp_dir: dir
+  } do
+    for {args, said} <- [
+          {"--oss --local-provider ollama", "model provider ollama"},
+          {"--profile gone", "`--profile gone`"}
+        ] do
+      HalC2.Settings.update(fn settings ->
+        Map.put(settings, "providerInstances", %{
+          "local" => %{
+            "driver" => "codex",
+            "environment" => [%{"name" => "CODEX_HOME", "value" => Path.join(dir, "codex")}],
+            "config" => %{"launchArgs" => args}
+          }
+        })
+      end)
+
+      assert {:error, message} = Review.open(%{spec(repo) | instance: "local"})
+      assert message =~ said
+      refute_received {:openshell_request, "CreateSandbox", _}
+      assert_gone(g)
+    end
+  end
+
   test "an agent that cannot run in a sandbox is refused, never run here" do
     assert Review.refusal(@thread, "cursor") =~ "cursor cannot run in yet"
     assert Review.refusal(@thread, "codex") =~ "Run the review again."

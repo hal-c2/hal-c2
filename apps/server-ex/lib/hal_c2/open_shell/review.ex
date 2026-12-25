@@ -873,7 +873,7 @@ defmodule HalC2.OpenShell.Review do
   end
 
   defp launch_args("codex", instance) do
-    with {:error, why} <- HalC2.Codex.Provider.launch_args(instance),
+    with {:error, why} <- HalC2.Codex.Provider.app_server_args(instance),
          do: {:error, "This provider's Codex launch arguments cannot be read: #{why}."}
   end
 

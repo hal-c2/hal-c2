@@ -257,7 +257,8 @@ defmodule HalC2.ReviewSandbox do
         {:error, "The review sandbox needs a checkout directory."}
 
       true ->
-        with :ok <- server({:prepare, thread_id, owner}),
+        with :ok <- own_provider(driver, instance),
+             :ok <- server({:prepare, thread_id, owner}),
              {:ok, upstream} <- resolve_proxy(instance),
              {:ok, review_home} <- prepare_review_home(driver) do
           gateway_token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
@@ -314,6 +315,28 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def open(_args), do: {:error, "The review sandbox requires a thread, owner, and provider."}
+
+  # Codex reviews here on CLIProxyAPI's models, without its instance's launch arguments. One
+  # whose `--oss`, `--local-provider` or `--profile` names a model provider was asked to
+  # send its prompts there, so it does not review.
+  defp own_provider("codex", instance) do
+    alias HalC2.Codex.{LaunchArgs, Provider}
+
+    with {:ok, launch} <- Provider.launch_args(instance),
+         {:ok, args} <- Provider.app_server_args(instance) do
+      provider = LaunchArgs.overrides(args)["model_provider"]
+
+      if args == launch or provider in [nil, "openai", "cliproxyapi"],
+        do: :ok,
+        else:
+          {:error,
+           "This provider's Codex launch arguments run it on the model provider #{provider}, and a review sandbox reaches CLIProxyAPI alone. Pick another review agent in Settings › Code review."}
+    else
+      {:error, why} -> {:error, "This provider's Codex launch arguments cannot be read: #{why}."}
+    end
+  end
+
+  defp own_provider(_driver, _instance), do: :ok
 
   # This MC's review sandboxes are this process's (`start_link/1`), which holds their
   # bindings. While it is not running (not started, or restarting) none opens: `open/1`

@@ -138,6 +138,17 @@ def boot_id():
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
        "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
 
+# As Codex's own `app-server`, which knows none of these: they are options of `codex exec`.
+TAKES_VALUE = ("-c", "--config", "--enable", "--disable")
+def refuse_exec_options(args):
+    while args and args[0] != "--":
+        if re.match(r"--(oss|local-provider|profile)(=|\Z)|-p", args[0]):
+            sys.stderr.write(f"error: unexpected argument '{args[0]}' found\n\nUsage: codex app-server [OPTIONS] [COMMAND]\n")
+            sys.exit(2)
+        args = args[2 if args[0] in TAKES_VALUE else 1:]
+
+refuse_exec_options(sys.argv[1:])
+
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()

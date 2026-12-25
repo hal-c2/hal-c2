@@ -231,5 +231,23 @@ defmodule HalC2.OpenShell.RouteTest do
       assert {:error, message} = Route.pick("codex", instance, "OPENAI_API_KEY")
       assert message =~ "Responses API"
     end
+
+    test "a model provider is read however its override is written" do
+      for args <- [
+            ["-cmodel_provider=ollama"],
+            ["--config=model_provider='ollama'"],
+            ["-c", ~s(model_provider="ollama")]
+          ] do
+        instance = %{env: %{"OPENAI_API_KEY" => "k"}, args: args, plugin?: false}
+        assert {:error, message} = Route.pick("codex", instance, "OPENAI_API_KEY")
+        assert message =~ "model provider ollama"
+      end
+
+      table = ~s(model_providers.p={base_url="http://127.0.0.1:1/v1",wire_api="chat"})
+      args = ["-c", "model_provider=p", "-c", table]
+      instance = %{env: %{}, args: args, plugin?: true}
+      assert {:error, message} = Route.pick("codex", instance, "OPENAI_API_KEY")
+      assert message =~ "Responses API"
+    end
   end
 end

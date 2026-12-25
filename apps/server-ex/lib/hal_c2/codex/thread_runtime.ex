@@ -334,6 +334,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        conn_instance: nil,
        # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/2`).
        conn_binary: nil,
+       # What the app-server's launch arguments set (`HalC2.Codex.LaunchArgs.overrides/1`).
+       launch_config: %{},
        native_thread_id: nil,
        # The settings the native thread was last opened with (`thread_params/2`): an
        # MCP app's request that finds Codex unloaded it opens it again with them.
@@ -1350,6 +1352,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
      |> Map.put_new(:conn_binary, :unknown)
+     |> Map.put_new(:launch_config, %{})
      |> Map.put(:v, @state_version)}
   end
 
@@ -1994,7 +1997,12 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok,
        state
        |> Map.put(:last_turn, nil)
-       |> Map.merge(%{conn: conn, conn_instance: Entities.instance(ids), sandboxed: true})}
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: Entities.instance(ids),
+         launch_config: %{},
+         sandboxed: true
+       })}
     else
       {:error, reason} -> {:error, reason, state}
     end
@@ -2034,6 +2042,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          conn: conn,
          conn_instance: instance,
          conn_binary: HalC2.Codex.Installation.fingerprint(instance, cmd),
+         launch_config: %{},
          sandboxed: true
        })}
     else
@@ -2051,14 +2060,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     # environment when the project loads it. A managed instance's shadow home wins.
     env = HalC2.Codex.Home.instance_env(instance)
 
-    with {:ok, args} <- launch_args(instance),
+    with {:ok, launch} <- HalC2.Codex.Provider.launch_args(instance),
          {:ok, home} <- home_env(instance),
          env =
            HalC2.ProjectEnvironment.for_turn(
              turn,
              HalC2.Codex.Provider.app_server_env(home ++ env),
-             cmd ++ args
+             cmd ++ launch
            ),
+         # The project's environment may name the home a profile is read from.
+         {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
          started =
@@ -2091,7 +2102,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: binary
+         conn_binary: binary,
+         launch_config: HalC2.Codex.LaunchArgs.overrides(args)
        })}
     else
       # Another installed Codex takes the place of one that ended as it started.
@@ -2247,9 +2259,6 @@ defmodule HalC2.Codex.ThreadRuntime do
   catch
     :exit, _ -> :ok
   end
-
-  # The instance's launch arguments follow `app-server`.
-  defp launch_args(instance), do: HalC2.Codex.Provider.launch_args(instance)
 
   # A shadow home that cannot be made fails the turn before Codex starts: running
   # against the shared home instead would sign the turn in as another account.
@@ -2685,7 +2694,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       end
 
     servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
-    mcp = if servers == %{}, do: %{}, else: %{"mcp_servers" => servers}
+    mcp = if servers == %{}, do: %{}, else: beside_launch(state, "mcp_servers", servers)
 
     features =
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
@@ -2712,7 +2721,21 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Map.merge(toggles)
       |> Map.merge(trust)
 
-    if features == %{}, do: config, else: Map.put(config, "features", features)
+    if features == %{},
+      do: config,
+      else: Map.merge(config, beside_launch(state, "features", features))
+  end
+
+  # A table the thread names takes the place of the one the launch arguments set, so what
+  # they set in it (an MCP server, a feature) is named again beside HAL-C2's own.
+  defp beside_launch(state, key, own) do
+    case state.launch_config do
+      %{^key => %{} = launched} ->
+        %{key => launched |> HalC2.Codex.Toml.to_json() |> Map.merge(own)}
+
+      _ ->
+        %{key => own}
+    end
   end
 
   # The capabilities plugins turned off for the conversation (`HalC2.Orchestration.RunShape`),

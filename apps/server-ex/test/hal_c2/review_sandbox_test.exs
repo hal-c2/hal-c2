@@ -972,6 +972,42 @@ defmodule HalC2.ReviewSandboxTest do
       assert %{"ready" => true, "driver" => "bubblewrap"} = ReviewSandbox.machine_status("os")
     end
 
+    # #3919: it would review on CLIProxyAPI's models instead of the one asked for.
+    test "open/1 refuses a Codex whose launch arguments name another model provider",
+         %{checkout: checkout, clone: clone, tmp: tmp} do
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+
+      open = fn args ->
+        HalC2.Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "local" => %{
+              "driver" => "codex",
+              "environment" => [%{"name" => "CODEX_HOME", "value" => Path.join(tmp, "codex")}],
+              "config" => %{"launchArgs" => args}
+            }
+          })
+        )
+
+        thread_id = "review-local-#{System.unique_integer([:positive])}"
+        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+        ReviewSandbox.open(%{
+          thread_id: thread_id,
+          owner: "code-review",
+          driver: "codex",
+          instance: "local",
+          checkout: checkout,
+          clone: clone
+        })
+      end
+
+      assert {:error, message} = open.("--oss --local-provider ollama")
+      assert message =~ "model provider ollama"
+      assert {:error, message} = open.("--profile gone")
+      assert message =~ "`--profile gone`"
+      assert {:ok, _} = open.("-c model=gpt-5")
+    end
+
     test "reads a standalone instance's environment list and its launchArgs string" do
       {:ok, _} =
         HalC2.Settings.put(

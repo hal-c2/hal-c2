@@ -4,6 +4,22 @@ For one account, use the default Codex provider with your normal Codex login.
 [Provider setup](./install.md#providers) covers installation, Settings › Providers,
 and custom binaries or environment variables.
 
+## Run a local model or a profile
+
+In Settings › Providers, set the Codex instance's **Launch arguments** as you would
+type them after `codex`:
+
+- `--oss --local-provider ollama` (or `lmstudio`) runs threads on the model server on
+  the environment's machine. Start the server and download the model first, then pick a
+  model it serves in the thread's model picker, adding it as a custom model if it is not
+  listed.
+- `--profile work` uses the settings in `work.config.toml` in the Codex home. Keep keys
+  and tokens out of the profile: name an environment variable that holds them, or put
+  them in `config.toml`.
+
+A thread that cannot use one of these arguments does not start, and says which one to
+change.
+
 ## Use multiple accounts
 
 A shared Codex home with a shadow home lets work and personal accounts continue
