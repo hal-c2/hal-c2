@@ -175,6 +175,31 @@ defmodule HalC2.Steps.Orchestration.ComposerContext do
     context
   end
 
+  step ~r/^a message is sent to "(?<thread>[^"]+)" with (?<part>.+) one over its limit$/,
+       %{args: [thread, part]} = context do
+    {reply, context} = send_sized(World.providers(context), thread, part, 1)
+    Map.merge(context, %{thread: thread, refusal: reply})
+  end
+
+  step "the message is refused, saying {string}", %{args: [reason]} = context do
+    assert {:error, ^reason, _} = context.refusal
+    context
+  end
+
+  step "nothing of it is kept in {string}", %{args: [thread]} = context do
+    state = World.state(context, thread)
+    assert HalC2.StreamState.list(state, "message") == []
+    assert HalC2.StreamState.list(state, "run") == []
+    context
+  end
+
+  step ~r/^the same message is taken with (?<part>.+) at its limit$/,
+       %{args: [part]} = context do
+    assert {{:ok, _}, context} = send_sized(context, context.thread, part, 0)
+    assert user_message(context)["context"] == %{"records" => sized(part, 0)}
+    context
+  end
+
   step "a message references an uploaded image as context", context do
     {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
       HalC2.Attachments.create_upload_url(%{
@@ -627,6 +652,64 @@ defmodule HalC2.Steps.Orchestration.ComposerContext do
 
     Map.merge(context, %{received: received, images: Enum.filter(input, &(&1["type"] == "image"))})
   end
+
+  # Sends `thread` a message whose context's `part` is `over` past its limit.
+  defp send_sized(context, thread, part, over) do
+    fields = %{"context" => %{"records" => sized(part, over)}}
+    World.dispatch(context, World.message_command(context, thread, "See this", fields))
+  end
+
+  defp sized("a terminal excerpt's text", over),
+    do: [sized_record("terminal", %{"text" => wide(64_000 + over)})]
+
+  defp sized("a review comment's text", over),
+    do: [sized_record("review-comment", %{"text" => wide(16_000 + over)})]
+
+  defp sized("a review comment's diff", over),
+    do: [sized_record("review-comment", %{"diff" => wide(32_000 + over)})]
+
+  defp sized("a picked element's HTML", over),
+    do: [sized_record("element", %{"htmlPreview" => wide(8_000 + over)})]
+
+  defp sized("a picked element's styles", over),
+    do: [sized_record("element", %{"styles" => wide(8_000 + over)})]
+
+  defp sized("a preview annotation's comment", over),
+    do: [sized_record("preview-annotation", %{"comment" => wide(8_000 + over)})]
+
+  defp sized("a preview annotation's elements", over),
+    do: [
+      sized_record("preview-annotation", %{
+        "elements" => List.duplicate(record("element"), 50 + over)
+      })
+    ]
+
+  defp sized("a mention's path", over),
+    do: [sized_record("mention", %{"path" => wide(2_048 + over)})]
+
+  defp sized("a thread's title", over),
+    do: [sized_record("thread", %{"title" => wide(200 + over)})]
+
+  defp sized("a label", over), do: [sized_record("skill", %{"label" => wide(200 + over)})]
+
+  # The payload is measured as JSON: `{"note":"…"}` is eleven characters around its text.
+  defp sized("an unknown kind's payload", over),
+    do: [%{"contextId" => "c1", "kind" => "later", "payload" => %{"note" => wide(63_989 + over)}}]
+
+  # Excerpts within their own limit, each quote in them two characters as JSON, and a last
+  # one that takes the whole to its limit.
+  defp sized("the whole context", over) do
+    excerpt = &sized_record("terminal", %{"text" => &1})
+    full = List.duplicate(excerpt.(String.duplicate("\"", 40_250)), 198)
+    left = 16_000_000 - byte_size(JSON.encode!([excerpt.("") | full]))
+    [excerpt.(wide(left + over)) | full]
+  end
+
+  defp sized_record(kind, fields),
+    do: Map.merge(%{"contextId" => "c1", "kind" => kind}, Map.merge(record(kind), fields))
+
+  # A text of `units` UTF-16 units, the last two one emoji.
+  defp wide(units), do: String.duplicate("a", units - 2) <> "😀"
 
   # An uploaded attachment a message can carry: `type`, `name` and `mimeType` as given.
   defp upload(type, name, mime, bytes, extra \\ %{}) do

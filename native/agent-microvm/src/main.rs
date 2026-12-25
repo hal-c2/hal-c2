@@ -6,10 +6,17 @@
 //! control connection and both directions of the provider's stdio are framed
 //! over virtio-vsock; egress and the MC's MCP endpoint use guest-initiated
 //! vsock connections. The VM has no network device.
+//!
+//! The request holds the agent's whole environment and lies in a private folder
+//! made for this launch. It is removed as soon as it is read, and the folder when
+//! the launch ends. A launcher that is killed leaves the folder to the MC
+//! (`HalC2.AgentSandbox.MicroVM.RunDirs`), which tells by the lock held here
+//! whether it still runs.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Error, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -161,12 +168,69 @@ impl Drop for Children {
     }
 }
 
-struct RuntimeDir(PathBuf);
+/// The folder of this launch, locked while this process lives and removed with it.
+struct RuntimeDir {
+    path: PathBuf,
+    // Closed on exec, so no helper keeps it. The system drops it with the launcher.
+    _lock: File,
+}
+
+impl RuntimeDir {
+    /// Takes the folder `request` lies in. One that is not shaped as the MC makes them,
+    /// or that another launcher holds, is refused and left as it is.
+    fn claim(request: &Path) -> io::Result<Self> {
+        let path = request.parent().unwrap_or(Path::new(""));
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.len() == 16 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if !named || request.file_name() != Some("request.json".as_ref()) {
+            return invalid("the launch request is not in a run folder");
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    /// Reads the request and removes it, whatever it holds.
+    fn take_request(&self) -> io::Result<Request> {
+        let path = self.path.join("request.json");
+        let bytes = fs::read(&path)?;
+        fs::remove_file(&path)?;
+        let request = parse(&bytes)?;
+        request.validate()?;
+        if request.run_dir != self.path {
+            return invalid("the launch request names another run folder");
+        }
+        Ok(request)
+    }
+}
 
 impl Drop for RuntimeDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// The error says where the request is wrong and never quotes it.
+fn parse(bytes: &[u8]) -> io::Result<Request> {
+    serde_json::from_slice(bytes).or_else(|error| {
+        invalid(&format!(
+            "the launch request cannot be read (line {}, column {})",
+            error.line(),
+            error.column()
+        ))
+    })
 }
 
 fn invalid<T>(message: &str) -> io::Result<T> {
@@ -540,11 +604,10 @@ fn guest_bridges(request: &Request, vsock: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn run(request: Request) -> io::Result<i32> {
-    request.validate()?;
-    let runtime = RuntimeDir(request.run_dir.clone());
+fn run(runtime: RuntimeDir) -> io::Result<i32> {
+    let request = runtime.take_request()?;
     run_active(&request).map_err(|error| {
-        let logs = helper_logs(&runtime.0);
+        let logs = helper_logs(&runtime.path);
         Error::new(
             error.kind(),
             if logs.is_empty() {
@@ -618,12 +681,8 @@ fn run_active(request: &Request) -> io::Result<i32> {
 }
 
 fn main() -> ExitCode {
-    let path = std::env::args_os().nth(1).unwrap_or_default();
-    let result = File::open(&path)
-        .and_then(|file| serde_json::from_reader::<_, Request>(file).map_err(Error::from))
-        .and_then(run);
-    let _ = fs::remove_file(&path);
-    match result {
+    let path = PathBuf::from(std::env::args_os().nth(1).unwrap_or_default());
+    match RuntimeDir::claim(&path).and_then(run) {
         Ok(status) => ExitCode::from((status.clamp(0, 255)) as u8),
         Err(error) => {
             let _ = writeln!(io::stderr(), "hal-c2 microVM: {error}");

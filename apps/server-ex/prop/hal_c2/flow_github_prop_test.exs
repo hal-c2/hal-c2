@@ -17,10 +17,11 @@ defmodule HalC2.FlowGitHubPropTest do
   process is busy, armed only once the clock has moved past something that
   happened after it was turned on; a flow turned on while its process cannot
   start, which stays on with no arm (holding every flow's cursor on the
-  repository) until a settle lets it start; an item opened with a label GitHub
-  reports a few seconds after the opening, which starts a run of its own, as
-  does a label put on just after a flow heard the opening and was turned off
-  and on within its second;
+  repository) until a settle lets it start; a flow's process dying just before a
+  look, which starts it again though the registry still names the dead one; an
+  item opened with a label GitHub reports a few seconds after the opening, which
+  starts a run of its own, as does a label put on just after a flow heard the
+  opening and was turned off and on within its second;
   comments deleted while a look pages through them, once or twice, at any page
   it asks of a second it reads by page number, going on or reading back, so one
   can move an unread comment onto a page a look already read, in a second an
@@ -283,6 +284,7 @@ defmodule HalC2.FlowGitHubPropTest do
             {1, {:call, __MODULE__, :turn_off, [oneof(on)]}},
             {1, {:call, __MODULE__, :bounce, [oneof(on)]}},
             {1, {:call, __MODULE__, :late_bounce, [oneof(on)]}},
+            {1, {:call, __MODULE__, :look_crashed, [oneof(on)]}},
             {1, {:call, __MODULE__, :bounce_label, [oneof(on)]}}
           ]
         ) ++
@@ -323,7 +325,7 @@ defmodule HalC2.FlowGitHubPropTest do
     do: not on?(state, flow)
 
   def precondition(state, {:call, _, fun, [flow]})
-      when fun in [:turn_off, :bounce, :late_bounce, :bounce_label],
+      when fun in [:turn_off, :bounce, :late_bounce, :look_crashed, :bounce_label],
       do: on?(state, flow)
 
   def precondition(state, {:call, _, fun, [n | _]})
@@ -917,6 +919,30 @@ defmodule HalC2.FlowGitHubPropTest do
   def look do
     tick()
     :ok = GitHubPoll.poll_now()
+    heard()
+  end
+
+  # A look just after the flow's process died, while the registry still names it: the
+  # look starts the flow again all the same.
+  def look_crashed(flow) do
+    tick()
+    mend()
+    id = flow_id(flow)
+    dead = HalC2.Flows.Live.ensure(id)
+    [{_, names, _, _}] = Supervisor.which_children(HalC2.Flows.Registry)
+    :ok = :sys.suspend(names)
+    ref = Process.monitor(dead)
+    Process.exit(dead, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    end
+
+    :ok = GitHubPoll.poll_now()
+    started = Registry.lookup(HalC2.Flows.Registry, id)
+    :ok = :sys.resume(names)
+
+    if match?([{^dead, _}], started), do: raise("the look left flow #{flow} without its process")
     heard()
   end
 

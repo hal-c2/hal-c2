@@ -813,9 +813,9 @@ fn a_message_with_more_than_200_context_items_is_not_sent() {
 #[test]
 fn a_message_whose_context_exceeds_the_character_limit_is_not_sent() {
     let hub = on_threads(&["t1"]);
-    // 17 excerpts x 1,000,000 chars > 16,000,000 chars while well under 200 items.
-    let big = "a".repeat(1_000_000);
-    add_terminal_contexts(&hub, 17, &big);
+    // Within its own limit an excerpt of control characters is 384,000 as
+    // JSON writes it, so 42 are over 16,000,000 while well under 200 items.
+    add_terminal_contexts(&hub, 42, &"\u{1}".repeat(64_000));
     send(&hub, "huge context");
     assert!(commands(&hub).is_empty(), "nothing should be dispatched");
     assert_eq!(draft(&hub, "t1"), "huge context");
@@ -827,6 +827,77 @@ fn a_message_whose_context_exceeds_the_character_limit_is_not_sent() {
                 .into(),
         )
     );
+}
+
+/// `character` repeated to a text cut to `max` characters, the marker among them.
+fn cut_to(max: usize, character: &str) -> String {
+    format!("{}\n… truncated …", character.repeat(max - 14))
+}
+
+#[test]
+fn terminal_output_longer_than_a_message_carries_is_cut_and_says_so() {
+    let hub = on_threads(&["t1"]);
+    add_terminal_contexts(&hub, 1, &"x".repeat(64_000));
+    assert!(toasts(&hub).is_empty());
+    add_terminal_contexts(&hub, 1, &"x".repeat(64_001));
+    assert_eq!(
+        toasts(&hub)[0],
+        (
+            "Terminal output cut to fit".into(),
+            "A message can carry 64,000 characters of it, so the rest was left out.".into(),
+        )
+    );
+    send(&hub, "why");
+    let records = &commands(&hub)[0]["context"]["records"];
+    assert_eq!(records[0]["text"], json!("x".repeat(64_000)));
+    assert_eq!(records[1]["text"], json!(cut_to(64_000, "x")));
+}
+
+#[test]
+fn a_comment_longer_than_a_message_carries_is_cut_and_says_so() {
+    for (note, lines, said) in [
+        (16_000, 32_000, ""),
+        (
+            16_001,
+            32_000,
+            "\nThe comment was cut to 16,000 characters.",
+        ),
+        (
+            16_000,
+            32_001,
+            "\nThe lines it quotes were cut to 32,000 characters.",
+        ),
+        (
+            16_001,
+            32_001,
+            "\nThe comment was cut to 16,000 characters and its lines to 32,000.",
+        ),
+    ] {
+        let hub = on_threads(&["t1"]);
+        hub.dispatch(
+            "composer.reviewComment.add",
+            json!({"filePath": "src/a.rs", "lineStart": 3, "lineEnd": 3,
+                "text": "n".repeat(note), "diff": "+".repeat(lines)}),
+        );
+        let (title, body) = toasts(&hub)[0].clone();
+        assert_eq!(title, "Comment added to the prompt");
+        assert!(body.starts_with("src/a.rs"), "{body}");
+        assert_eq!(
+            body.split_once('\n').map_or("", |(_, cut)| cut),
+            said.trim()
+        );
+        send(&hub, "look");
+        let record = &commands(&hub)[0]["context"]["records"][0];
+        let held = |len: usize, max: usize, character: &str| {
+            if len > max {
+                cut_to(max, character)
+            } else {
+                character.repeat(len)
+            }
+        };
+        assert_eq!(record["text"], json!(held(note, 16_000, "n")));
+        assert_eq!(record["diff"], json!(held(lines, 32_000, "+")));
+    }
 }
 
 #[test]
