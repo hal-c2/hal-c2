@@ -15,36 +15,51 @@ defmodule HalC2.Test.AfterRead do
   with the first such read: `made?/1` tells whether it came, and must be called, as it
   also takes the change back where it did not.
   """
-  def write(reader, path, text) do
+  def write(reader, path, text), do: write_each(reader, path, [text])
+
+  @doc """
+  As `write/3`, one of `texts` after each of `reader`'s next reads of `path`, nil for a
+  read nothing is written after. `made/1` tells how many were.
+  """
+  def write_each(reader, path, [_ | _] = texts) do
     ref = make_ref()
     test = self()
 
     # The state is never a pair, which `:sys` would take for a function and its state.
     hook = fn
-      :waiting, {:in, {:"$gen_call", {^reader, _} = from, {:read_file, read}}}, _ ->
-        if IO.chardata_to_string(read) == path, do: {:read, from, path}, else: :waiting
+      [_ | _] = left, {:in, {:"$gen_call", {^reader, _} = from, {:read_file, read}}}, _ ->
+        if IO.chardata_to_string(read) == path, do: {:read, from, left}, else: left
 
-      {:read, from, path}, {:out, _, from, _}, _ ->
-        :ok = :prim_file.write_file(path, text)
-        send(test, {ref, :made})
-        :done
+      {:read, from, [text | left]}, {:out, _, from, _}, _ ->
+        if text do
+          :ok = :prim_file.write_file(path, text)
+          send(test, {ref, :made})
+        end
+
+        if left == [], do: :done, else: left
 
       state, _, _ ->
         state
     end
 
-    :ok = :sys.install(@server, {ref, hook, :waiting})
+    :ok = :sys.install(@server, {ref, hook, texts})
     ref
   end
 
   @doc "Whether the change `write/3` gave `ref` for was made; from now on it never is."
-  def made?(ref) do
-    :ok = :sys.remove(@server, ref)
+  def made?(ref), do: made(ref) > 0
 
+  @doc "How many of the changes `write_each/3` gave `ref` for were made; no more are."
+  def made(ref) do
+    :ok = :sys.remove(@server, ref)
+    count(ref, 0)
+  end
+
+  defp count(ref, made) do
     receive do
-      {^ref, :made} -> true
+      {^ref, :made} -> count(ref, made + 1)
     after
-      0 -> false
+      0 -> made
     end
   end
 end
