@@ -331,7 +331,7 @@ async function onlyRow(ctx: ThreadWorld, text: string): Promise<number> {
   return found[0]!;
 }
 
-step("the user looks at the thread", async (ctx: ThreadWorld) => {
+step("the user looks at the thread", async (_ctx: ThreadWorld) => {
   await settle();
 });
 

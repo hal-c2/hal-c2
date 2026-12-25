@@ -3,7 +3,7 @@
 // engine) before anything draws it, and hands the file itself to no other program.
 // The draft and the message are where it draws one; its file viewer shows source.
 import { expect } from "bun:test";
-import { createRequire } from "node:module";
+import * as NodeModule from "node:module";
 
 import { decodeImage } from "@hal-c2/opentui-image";
 
@@ -13,7 +13,7 @@ import { thread } from "../fakeClient.ts";
 import { findObject, pasteText, pressKey, settle, snapshot } from "../world.ts";
 import { composer, openOnThread, type ComposerWorld } from "./composer.steps.ts";
 
-const sharp = createRequire(import.meta.resolve("@hal-c2/opentui-image"))("sharp");
+const sharp = NodeModule.createRequire(import.meta.resolve("@hal-c2/opentui-image"))("sharp");
 
 // Green as drawn; either script, run, would repaint it red.
 const RED = "document.querySelector('rect').setAttribute('fill','#f00')";
