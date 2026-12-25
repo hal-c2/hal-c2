@@ -87,6 +87,5 @@ defmodule HalC2.CodexTomlTest do
     value = %{"b" => ["x\ny", 1, 2.5, false], "a.c" => {:raw, "inf"}, "d" => "\x7F"}
     assert Toml.encode(value) == ~S({"a.c"=inf, b=["x\ny", 1, 2.5, false], d="\u007F"})
     assert Toml.value(Toml.encode(value)) == {:ok, value}
-    assert Toml.to_json(value) == %{"b" => ["x\ny", 1, 2.5, false], "a.c" => "inf", "d" => "\x7F"}
   end
 end

@@ -19,6 +19,7 @@ import glob, json, os, re, signal, string, subprocess, sys, threading, time, uui
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
+import fake_codex_launch  # what the launch arguments set, and a thread opened under them
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
@@ -374,7 +375,7 @@ closing = False  # "closing": the turn takes a steer, answers it and ends before
 overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
-    trace({"in": msg})
+    trace({"in": msg, **fake_codex_launch.opened(msg)})
     fake_codex_images.incoming(msg)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     # Wire test hooks: "test/hang" is a request that is never answered,

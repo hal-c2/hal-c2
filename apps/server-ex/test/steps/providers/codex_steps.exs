@@ -1208,13 +1208,12 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
-  # A table the thread's own config names takes the place of the launch arguments' one.
+  # What the thread's own config makes of the launch arguments (`fake_codex_launch.py`).
   step "Codex has both {string} and HAL-C2's tools", %{args: [name]} = context do
     opened =
-      for %{"in" => %{"method" => method, "params" => params}} <-
+      for %{"in" => %{"method" => method}, "opened" => opened} <-
             World.provider_log(context, "codex"),
-          method in ~w(thread/start thread/resume thread/fork),
-          do: {method, params["config"]["mcp_servers"]}
+          do: {method, opened["mcp_servers"]}
 
     assert opened |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort() ==
              ~w(thread/fork thread/resume thread/start)
@@ -1321,16 +1320,15 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "Codex is started with its subagent features turned off", context do
-    assert get_in(codex_thread_config(context), ["features"]) ==
+    assert codex_thread_features(context) ==
              %{"multi_agent" => false, "multi_agent_v2" => false}
 
     context
   end
 
-  # A `features` table the thread names takes the place of the launch arguments' one.
   step "Codex is started with {string} on and its subagent features turned off",
        %{args: [feature]} = context do
-    assert get_in(codex_thread_config(context), ["features"]) ==
+    assert codex_thread_features(context) ==
              %{feature => true, "multi_agent" => false, "multi_agent_v2" => false}
 
     context
@@ -1378,15 +1376,24 @@ Red"} <- StreamState.get(state, "message")[message],
     end
   end
 
-  defp codex_thread_config(context) do
-    start =
-      World.await_provider_log(
-        context,
-        "codex",
-        &(get_in(&1, ["in", "method"]) == "thread/start")
-      )
+  defp codex_thread_config(context),
+    do: get_in(codex_thread_start(context), ["in", "params", "config"]) || %{}
 
-    get_in(start, ["in", "params", "config"]) || %{}
+  # The features the thread ends up with, its launch arguments' included when it has any
+  # (`fake_codex_launch.py`).
+  defp codex_thread_features(context) do
+    case codex_thread_start(context) do
+      %{"opened" => %{"features" => features}} -> features
+      %{"in" => %{"params" => params}} -> params["config"]["features"]
+    end
+  end
+
+  defp codex_thread_start(context) do
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "thread/start")
+    )
   end
 
   step "a Codex thread with three turns", context do

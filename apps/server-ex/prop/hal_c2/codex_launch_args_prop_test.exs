@@ -3,7 +3,9 @@ defmodule HalC2.CodexLaunchArgsPropTest do
   `HalC2.Codex.LaunchArgs` over generated launch arguments and profiles (#3919): whatever
   is asked of the three arguments `codex app-server` refuses, every other one comes
   through as it was and in order, the user's own overrides win over the profile, and the
-  local provider wins over both. `HalC2.Codex.Toml` reads back what it writes.
+  local provider wins over both. A secret a profile holds, wherever and under whatever
+  name, is in neither the arguments nor the error. `HalC2.Codex.Toml` reads back what it
+  writes.
   """
 
   use ExUnit.Case, async: true
@@ -28,6 +30,33 @@ defmodule HalC2.CodexLaunchArgsPropTest do
     ["-c=model=mine"],
     ["-cfeatures.a=true"]
   ]
+
+  # Where Codex's configuration holds a credential, then a name no version of it has yet.
+  @credentials [
+    ~w(mcp_servers x-1 env KEY),
+    ~w(mcp_servers x-1 http_headers Authorization),
+    ~w(mcp_servers x-1 bearer_token),
+    ~w(mcp_servers x-1 oauth client_secret),
+    ~w(mcp_enterprise_managed_auth idp client_secret),
+    ~w(features multi_agent_v2 message_board_remote bearer_token),
+    ~w(model_providers acme experimental_bearer_token),
+    ~w(model_providers acme http_headers X-Team),
+    ~w(model_providers acme query_params key),
+    ~w(shell_environment_policy set NPM),
+    ~w(otel exporter otlp-http headers x-team)
+  ]
+  @secret_names ~w(secret api_key apiKey api-key token refreshToken access_tokens password
+                   private_key credentials client-secret passphrase)
+  # Settings that say where a credential is, or only sound like one.
+  @harmless [
+    ~w(mcp_servers x-1 bearer_token_env_var),
+    ~w(mcp_servers x-1 env_http_headers Authorization),
+    ~w(mcp_servers x-1 env_vars),
+    ~w(model_providers acme env_key),
+    ~w(a token_file),
+    ~w(b max_token_limit)
+  ]
+  @marker "hunter2-7f3a"
 
   property "a value written is read back as it was", numtests: HalC2.Prop.numtests(300) do
     forall value <- value() do
@@ -102,7 +131,61 @@ defmodule HalC2.CodexLaunchArgsPropTest do
     end
   end
 
+  property "a secret of a profile is named by its setting, and never said",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {path, value, listed?, profile} <- {secret_path(), secret(), boolean(), table(@keys)} do
+      profile = merge(profile, nest(path, if(listed?, do: ["", value], else: value)))
+      result = translated(profile)
+      setting = path |> Enum.reject(&(&1 == :list)) |> Enum.join(".")
+
+      with {:error, why} <- result,
+           [_, named] <- Regex.run(~r/ sets (\S+), which /, why) do
+        String.starts_with?(setting, named) and not (why =~ @marker)
+      else
+        _ -> false
+      end
+      |> when_fail(IO.inspect({profile, result}, label: "a secret at #{setting}"))
+    end
+  end
+
+  property "a profile that only says where a secret is, is followed",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {path, listed?, profile} <- {elements(@harmless), boolean(), table(@keys)} do
+      value = if listed?, do: ["CODEX_KEY"], else: "CODEX_KEY"
+      match?({:ok, _}, translated(merge(profile, nest(path, value))))
+    end
+  end
+
   # --- generators ---------------------------------------------------------------
+
+  # Tables and lists of tables down to a setting that holds a credential.
+  defp secret_path do
+    oneof([
+      elements(@credentials),
+      let {within, name} <- {
+            resize(4, list(oneof([:list, elements(~w(a b x-1 later))]))),
+            elements(@secret_names)
+          } do
+        # A document's top is a table.
+        Enum.drop_while(within, &(&1 == :list)) ++ [name]
+      end
+    ])
+  end
+
+  defp secret, do: elements([@marker, "Bearer #{@marker}", "https://sam:#{@marker}@example.com/"])
+
+  defp nest([], value), do: value
+  defp nest([:list | path], value), do: ["first", nest(path, value)]
+  defp nest([name | path], value), do: %{name => nest(path, value)}
+
+  defp translated(profile) do
+    home = Path.join(System.tmp_dir!(), "codex-args-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "work.config.toml"), document(profile))
+    result = LaunchArgs.app_server(["--profile", "work"], fn -> {:ok, home} end)
+    File.rm_rf!(home)
+    result
+  end
 
   defp other do
     oneof([

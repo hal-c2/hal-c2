@@ -44,17 +44,23 @@ defmodule HalC2.Codex.LaunchArgs do
     ~w(otel * * tls *)
   ]
 
-  # Settings that hold a key or a token itself. A process's arguments are readable by every
-  # user of the machine, so these never become one.
+  # A process's arguments are readable by every user of the machine, so a setting that holds
+  # a key or a token itself never becomes one. These hold them under names of the user's own
+  # or a server's; every other one is known by its name (`secret_name?/1`).
   @secrets [
     ~w(mcp_servers * env),
     ~w(mcp_servers * http_headers),
-    ~w(mcp_servers * bearer_token),
-    ~w(model_providers * experimental_bearer_token),
     ~w(model_providers * http_headers),
+    ~w(model_providers * query_params key),
     ~w(shell_environment_policy set),
     ~w(otel * * headers)
   ]
+
+  # The names here are those of headers, and each value names an environment variable.
+  @env_names [~w(mcp_servers * env_http_headers)]
+
+  @secret_names ~w(secret token password passwd passphrase apikey api_key private_key
+                   access_key credential authorization bearer cookie)
 
   @doc """
   `args` as `codex app-server` takes them. `home` gives the Codex home the instance runs in,
@@ -271,15 +277,59 @@ defmodule HalC2.Codex.LaunchArgs do
     end
   end
 
-  # The path of the first setting that holds a secret, if any.
+  # The path of the first setting that holds a secret, if any. One in a list has the list's.
   defp secret(%{} = table, path) do
     Enum.find_value(table, fn {key, value} ->
       path = path ++ [key]
-      if matches?(path, @secrets) and value != %{}, do: path, else: secret(value, path)
+
+      cond do
+        matches?(path, @env_names) -> nil
+        matches?(path, @secrets) and text?(value) -> path
+        true -> secret(value, path)
+      end
     end)
   end
 
+  defp secret(list, path) when is_list(list), do: Enum.find_value(list, &secret(&1, path))
+
+  defp secret(value, path) when is_binary(value) and value != "" do
+    named? = secret_name?(List.last(path)) and not matches?(path, @paths)
+    if named? or secret_url?(value), do: path
+  end
+
   defp secret(_value, _path), do: nil
+
+  # Whether any text is set in it.
+  defp text?(%{} = table), do: table |> Map.values() |> text?()
+  defp text?(list) when is_list(list), do: Enum.any?(list, &text?/1)
+  defp text?(value), do: is_binary(value) and value != ""
+
+  # Whether a setting's name says its text is a secret, one a later Codex adds included.
+  # Those that say where one is kept (`bearer_token_env_var`, `credential_file`) end otherwise.
+  defp secret_name?(name) do
+    name =
+      name
+      |> String.replace(~r/([a-z0-9])([A-Z])/, "\\1_\\2")
+      |> String.replace("-", "_")
+      |> String.downcase()
+      |> String.trim_trailing("s")
+
+    String.ends_with?(name, @secret_names)
+  end
+
+  # An address with a password, or with a key in its query.
+  defp secret_url?(value) do
+    case URI.new(value) do
+      {:ok, %URI{host: host} = uri} when is_binary(host) ->
+        (uri.userinfo || "") =~ ~r/:./ or
+          Enum.any?(URI.query_decoder(uri.query || ""), fn {name, value} ->
+            value != "" and (secret_name?(name) or name == "key")
+          end)
+
+      _ ->
+        false
+    end
+  end
 
   # A path in a list has the list's own.
   defp absolute(%{} = table, path, home),

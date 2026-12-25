@@ -62,13 +62,6 @@ defmodule HalC2.Codex.Toml do
 
   def encode(scalar), do: to_string(scalar)
 
-  @doc "`value` as JSON has it, with the text of what JSON has no value for."
-  @spec to_json(value) :: String.t() | number | boolean | list | map
-  def to_json({:raw, text}), do: text
-  def to_json(list) when is_list(list), do: Enum.map(list, &to_json/1)
-  def to_json(%{} = table), do: Map.new(table, fn {key, value} -> {key, to_json(value)} end)
-  def to_json(scalar), do: scalar
-
   @doc "Whether `key` needs no quotes: Codex splits an override's key at every dot, quoted or not."
   @spec bare?(String.t()) :: boolean
   def bare?(key), do: key =~ ~r/\A[A-Za-z0-9_-]+\z/

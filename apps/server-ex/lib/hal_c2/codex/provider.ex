@@ -627,7 +627,7 @@ defmodule HalC2.Codex.Provider do
     env = HalC2.Codex.Home.instance_env(id)
 
     with [_ | _] = cmd <- command(id),
-         {:args, {:ok, args}} <- {:args, app_server_args(id)},
+         {:args, {:ok, args}} <- {:args, app_server_args(id, cwd)},
          {:ok, home} <- HalC2.Codex.Home.env(id),
          {:contain, {:ok, contain}} <-
            {:contain, HalC2.AgentSandbox.outside_turn(id, cwd)},
@@ -737,16 +737,20 @@ defmodule HalC2.Codex.Provider do
   @doc """
   The launch arguments as every `codex app-server` started for the instance takes them:
   it refuses `--oss`, `--local-provider` and `--profile`, which become the overrides that
-  say the same (`HalC2.Codex.LaunchArgs`). `env` is the environment Codex starts with when
-  it may name a home that is not the instance's own.
+  say the same (`HalC2.Codex.LaunchArgs`). `cwd` is the folder Codex starts in, the MC's
+  own by default, and `env` its variables when they are not the instance's alone: a
+  profile is read from the home Codex itself would use.
   """
-  @spec app_server_args(String.t() | nil, [{String.t(), String.t() | false}]) ::
-          {:ok, [String.t()]} | {:error, String.t()}
-  def app_server_args(instance, env \\ []) do
+  @spec app_server_args(
+          String.t() | nil,
+          String.t() | nil,
+          [{String.t(), String.t() | false}] | nil
+        ) :: {:ok, [String.t()]} | {:error, String.t()}
+  def app_server_args(instance, cwd \\ nil, env \\ nil) do
     home = fn ->
-      case Map.new(env) do
-        %{"CODEX_HOME" => home} when is_binary(home) and home != "" -> {:ok, home}
-        _ -> HalC2.Codex.Home.login_home(instance)
+      with {:ok, own} <- if(env, do: {:ok, env}, else: HalC2.Codex.Home.env(instance)) do
+        env = env || own ++ HalC2.Codex.Home.instance_env(instance)
+        {:ok, HalC2.Codex.Home.started_home(env, cwd || File.cwd!())}
       end
     end
 
@@ -1014,7 +1018,11 @@ defmodule HalC2.Codex.Provider do
     case app_server_args(id) do
       {:ok, args} ->
         config = HalC2.Codex.LaunchArgs.overrides(args)
-        is_map_key(config, "model_provider") or is_map_key(config, "model_providers")
+
+        Enum.any?(
+          ~w(model_provider model_providers openai_base_url chatgpt_base_url),
+          &is_map_key(config, &1)
+        )
 
       _ ->
         false

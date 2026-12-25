@@ -184,19 +184,79 @@ defmodule HalC2.CodexLaunchArgsTest do
       assert why =~ "`--profile ../work` is no profile name"
     end
 
+    # Every setting of Codex's (0.180.0) that can hold a credential, and names a later one may have.
     test "that holds a key is an error: arguments show in the process list", %{tmp_dir: home} do
       for {setting, path} <- [
-            {"[model_providers.acme]\nexperimental_bearer_token = \"sk-secret\"",
+            {~s([model_providers.acme]\nexperimental_bearer_token = "sk-hidden"),
              "model_providers.acme.experimental_bearer_token"},
-            {"[mcp_servers.docs]\nenv = { KEY = \"sk-secret\" }", "mcp_servers.docs.env"},
-            {"[mcp_servers.docs.http_headers]\nKey = \"sk-secret\"",
-             "mcp_servers.docs.http_headers"}
+            {~s([model_providers.acme.http_headers]\nX-Team = "sk-hidden"),
+             "model_providers.acme.http_headers"},
+            {~s([model_providers.acme.query_params]\nkey = "sk-hidden"),
+             "model_providers.acme.query_params.key"},
+            {~s([model_providers.acme]\nbase_url = "https://me:sk-hidden@acme.test/v1"),
+             "model_providers.acme.base_url"},
+            {~s([mcp_servers.docs]\nenv = { KEY = "sk-hidden" }), "mcp_servers.docs.env"},
+            {~s([mcp_servers.docs.http_headers]\nKey = "sk-hidden"),
+             "mcp_servers.docs.http_headers"},
+            {~s([mcp_servers.docs]\nbearer_token = "sk-hidden"), "mcp_servers.docs.bearer_token"},
+            {~s([mcp_servers.docs.oauth]\nclient_id = "a"\nclient_secret = "sk-hidden"),
+             "mcp_servers.docs.oauth.client_secret"},
+            {~s([mcp_servers.docs]\nurl = "https://docs.test/mcp?docsApiKey=sk-hidden"),
+             "mcp_servers.docs.url"},
+            {~s([mcp_enterprise_managed_auth.idp]\nclient_secret = "sk-hidden"),
+             "mcp_enterprise_managed_auth.idp.client_secret"},
+            {~s([features.multi_agent_v2.message_board_remote]\nbearer_token = "sk-hidden"),
+             "features.multi_agent_v2.message_board_remote.bearer_token"},
+            {~s([features.network_proxy]\nproxy_url = "http://me:sk-hidden@127.0.0.1:1"),
+             "features.network_proxy.proxy_url"},
+            {~s([shell_environment_policy.set]\nA = "sk-hidden"), "shell_environment_policy.set"},
+            {~s([otel.trace_exporter.otlp-http.headers]\nx-team = "sk-hidden"),
+             "otel.trace_exporter.otlp-http.headers"},
+            # In a list of tables.
+            {~s([[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "mcp"\ninput = { api_key = "sk-hidden" }),
+             "hooks.Stop.hooks.input.api_key"},
+            {~s(later = [1, { a = [{ "Pass-Word" = "", passphrase = "sk-hidden" }] }]),
+             "later.a.passphrase"},
+            # Codex has none of these yet.
+            {~s(openai_api_key = "sk-hidden"), "openai_api_key"},
+            {~s([later]\nprivateKey = "sk-hidden"), "later.privateKey"},
+            {~s([later]\nauth-tokens = ["", "sk-hidden"]), "later.auth-tokens"},
+            {~s([later]\ndbPassword = """\nsk-hidden"""), "later.dbPassword"}
           ] do
         profile!(home, "work", setting)
-        assert {:error, why} = args(home, "--profile work")
+        assert {:error, why} = args(home, "--profile work"), "#{path} was let through"
         assert why =~ "`--profile work`"
-        assert why =~ path
-        refute why =~ "sk-secret"
+        assert why =~ " sets #{path}, which"
+        refute why =~ "sk-hidden"
+      end
+    end
+
+    test "that only says where a key is, or has none, is followed", %{tmp_dir: home} do
+      for setting <- [
+            ~s(model_auto_compact_token_limit = 1000),
+            ~s(tool_output_token_limit = 1000),
+            ~s(mcp_oauth_credentials_store = "file"),
+            ~s(features.multi_agent_v2.message_board_remote.bearer_token_env_var = "A_KEY"),
+            ~s(features.network_proxy.credentials.acme.env = ["ACME_TOKEN"]),
+            ~s(features.network_proxy.credentials.acme.header = "Authorization"),
+            ~s(features.network_proxy.proxy_url = "http://127.0.0.1:1"),
+            ~s(mcp_servers.docs.bearer_token_env_var = "DOCS_TOKEN"),
+            ~s(mcp_servers.docs.env = {}),
+            ~s(mcp_servers.docs.env_vars = ["DOCS_TOKEN"]),
+            ~s(mcp_servers.docs.env_http_headers.Authorization = "DOCS_TOKEN"),
+            ~s(mcp_servers.docs.http_headers_helper = "docs-headers"),
+            ~s(mcp_servers.docs.url = "https://docs.test/mcp?project=a"),
+            ~s(model_providers.acme.env_key = "ACME_KEY"),
+            ~s(model_providers.acme.credential_file = "/home/me/acme.json"),
+            ~s(model_providers.acme.query_params.api-version = "2026-01-01"),
+            ~s(otel.exporter.otlp-http.tls.client-private-key = "/home/me/key.pem"),
+            ~s(later.token = 5)
+          ] do
+        profile!(home, "work", setting)
+        [name, _] = String.split(setting, " = ", parts: 2)
+
+        assert {:ok, ["-c", override]} = args(home, "--profile work")
+        assert String.starts_with?(override, name <> "=")
       end
     end
   end
@@ -273,8 +333,51 @@ defmodule HalC2.CodexLaunchArgsTest do
       File.mkdir_p!(other)
       profile!(other, "work", ~s(model_provider = "project"\n))
 
-      assert Provider.app_server_args("codex", [{"CODEX_HOME", other}]) ==
+      assert Provider.app_server_args("codex", nil, [{"CODEX_HOME", other}]) ==
                {:ok, ["-c", ~s(model_provider="project")]}
+    end
+
+    # Codex reads a relative `CODEX_HOME` against its own folder, not the MC's.
+    test "read a relative home in the folder Codex starts in", %{home: home, tmp_dir: dir} do
+      launch!(home, "--profile work")
+      project = Path.join(dir, "project")
+      File.mkdir_p!(Path.join(project, "own"))
+      profile!(Path.join(project, "own"), "work", ~s(model_provider = "project"\n))
+      translated = {:ok, ["-c", ~s(model_provider="project")]}
+
+      assert Provider.app_server_args("codex", project, [{"CODEX_HOME", "own"}]) == translated
+
+      # The one it inherits from the MC, when nothing names another.
+      launch!("", "--profile work")
+      HalC2.Test.Env.put_system("CODEX_HOME", "own")
+      assert Provider.app_server_args("codex", project) == translated
+      # One taken out of its environment leaves Codex its default.
+      assert {:error, why} =
+               Provider.app_server_args("codex", project, [{"CODEX_HOME", false}])
+
+      assert why =~ Path.join(HalC2.Paths.user_home(), ".codex/work.config.toml")
+    end
+
+    test "that reads a project's skills finds a relative home in that project",
+         %{trace: trace, tmp_dir: dir} do
+      project = Path.join(dir, "project")
+      File.mkdir_p!(Path.join(project, "own"))
+      profile!(Path.join(project, "own"), "work", ~s(model_provider = "project"\n))
+
+      {:ok, _} =
+        Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "codex" => %{
+              "driver" => "codex",
+              "environment" => [%{"name" => "CODEX_HOME", "value" => "own"}],
+              "config" => %{"launchArgs" => "--profile work"}
+            }
+          })
+        )
+
+      Provider.refresh_workspace("codex", project)
+      assert [argv] = argvs(trace)
+      assert ["-c", ~s(model_provider="project")] == Enum.take(argv, 2)
     end
 
     test "that check it and read a project's skills start on the local provider",
