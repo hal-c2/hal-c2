@@ -165,6 +165,26 @@ Item {
                     onTriggered: Shell.dispatch("git.publish")
                 }
 
+                // How far the branch is from its upstream, and which that is: a
+                // long name is cut in its middle, the counts never. It is read
+                // as words, its name in the same breath.
+                ShellMenuItem {
+                    readonly property var upstream: git.ready ? git.model.upstream ?? null : null
+                    readonly property int ahead: upstream?.aheadCount ?? 0
+                    readonly property int behind: upstream?.behindCount ?? 0
+
+                    objectName: "gitUpstream"
+                    visible: ahead > 0 || behind > 0
+                    height: visible ? implicitHeight : 0
+                    enabled: false
+                    text: [ahead > 0 ? "↑" + ahead : "", behind > 0 ? "↓" + behind : ""].filter(part => part.length > 0).join(" ")
+                    detail: upstream?.name ?? ""
+                    detailElide: Text.ElideMiddle
+                    reason: behind > 0 ? qsTr("Pull or rebase before pushing.") : ""
+                    Accessible.name: [ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : "", qsTr("against %1").arg(detail)].filter(part => part.length > 0).join(", ")
+                    Accessible.description: reason
+                }
+
                 Instantiator {
                     model: git.ready ? git.model.hints : []
 
@@ -257,6 +277,7 @@ Item {
                     Text {
                         visible: git.ready && git.model.isDefaultRef
                         text: qsTr("Warning: committing on the default branch %1").arg(git.ready ? (git.model.branch ?? "") : "")
+                        textFormat: Text.PlainText
                         color: Theme.palette.color("warningForeground", "#e0af68")
                         font.pixelSize: Theme.type.meta.size
                     }
@@ -437,6 +458,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: confirmDialog.pending ? confirmDialog.pending.title : ""
+                        textFormat: Text.PlainText
                         color: git.foreground
                         font.pixelSize: Theme.type.title.size
                         font.weight: Font.DemiBold
@@ -446,6 +468,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: confirmDialog.pending ? confirmDialog.pending.description : ""
+                        textFormat: Text.PlainText
                         color: git.muted
                         font.pixelSize: Theme.type.meta.size
                         wrapMode: Text.Wrap
@@ -635,6 +658,7 @@ Item {
                         Layout.fillWidth: true
                         visible: publishDialog.step === 2
                         text: qsTr("Create the %1 repository %2 on %3, add it as the remote origin and push %4.").arg(visibility.currentValue === "public" ? qsTr("public") : qsTr("private")).arg(repository.text.trim()).arg(publishDialog.host?.label ?? "").arg(git.ready && git.model.branch ? git.model.branch : qsTr("this branch"))
+                        textFormat: Text.PlainText
                         color: git.foreground
                         font.pixelSize: Theme.type.body.size
                         wrapMode: Text.Wrap

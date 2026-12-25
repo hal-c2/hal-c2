@@ -157,7 +157,9 @@ defmodule HalC2.Test.FakeAcp do
   def install(context, instance, config \\ %{}, opts \\ []) do
     services()
     for id <- @instances, do: HalC2.Acp.forget(id)
-    ExUnit.Callbacks.on_exit(fn -> for id <- @instances, do: HalC2.Acp.forget(id) end)
+    # Dropped, not forgotten: `forget/1` keeps the workspace snapshots, which would be
+    # the next scenario's, and a scan still running would write one back.
+    ExUnit.Callbacks.on_exit(fn -> for id <- @instances, do: HalC2.Acp.drop(id) end)
 
     dir = Mc.tmp_dir(context.mc, "fake-#{instance}")
     # OpenCode reports a version HAL-C2 supports unless the scenario says otherwise.
@@ -198,7 +200,7 @@ defmodule HalC2.Test.FakeAcp do
     first = fake(context)
     config = JSON.decode!(File.read!(Path.join(first.dir, "config.json")))
     added = install(context, id, config, script: first.script)
-    ExUnit.Callbacks.on_exit(fn -> HalC2.Acp.forget(id) end)
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Acp.drop(id) end)
 
     settings(fn settings ->
       settings

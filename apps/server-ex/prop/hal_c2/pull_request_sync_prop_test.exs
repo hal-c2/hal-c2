@@ -1,6 +1,7 @@
 defmodule HalC2.PullRequestSyncPropTest do
   @moduledoc """
-  A state machine over two threads and the four pull requests they may link, against
+  A state machine over two threads and the four pull requests they may link, and a busy
+  one with more finished links than its row carries, against
   `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2), a fake Bitbucket
   REST API (Bitbucket's 3) and a fake `glab` (GitLab's merge request 4): links, the host's answer changing
   (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
@@ -44,12 +45,20 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a request the host keeps refusing goes on until every link of the pull request is
     marked, though they reach the 8 at different times (one unarchived meanwhile), and
     then ends;
+  - a pull request the host says it does not have changes no link, takes what had it read
+    and is asked about again after 15 minutes, though a link was never read or shows it
+    open; a request reads it at once, and one the host has after all is swept as before
+    (upstream #17800);
   - a read of GitLab's merge request writes its head pipeline's checks to its links:
     failing with the failed job named, pending, passing, or none without a pipeline,
     on the same links a read writes the rest of the snapshot to;
   - an open link of a GitHub pull request shows the mergeability GitHub last worked out:
     "unknown" while it works it out again leaves an unchanged one as it was (upstream
-    #22022).
+    #22022), also when the sweep goes by rows that do not show the last read yet
+    (hal-c2#3987);
+  - a request finds the finished link a thread's row leaves out, also when it took the
+    place of another one left out and the row stayed as it was (hal-c2#3808), and one
+    made before the thread had the link reads it once it does.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -71,6 +80,11 @@ defmodule HalC2.PullRequestSyncPropTest do
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
   @slow 15 * 60_000
   @refusal_limit 8
+  # The thread with more finished links than its row carries, those it does carry, and the
+  # pull requests of which one at a time is the link left out.
+  @busy "t3"
+  @carried Enum.to_list(101..120)
+  @left_out [5, 6, 7]
   # Failing twice as often: its failed job is what a wake names.
   @pipelines [:none, :failing, :failing, :pending, :passing]
   # GitHub's `mergeable`; it is unknown again each time the base branch moves.
@@ -137,7 +151,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   # request 4 now (:none, :failing, :pending or :passing); checks: %{thread => the
   # pipeline its link to 4 was last written with}; archived: the threads archived;
   # mergeable: %{number => GitHub's `mergeable` now}; merges: %{{thread, number} => the
-  # mergeability its link was last written with}.
+  # mergeability its link was last written with}; busy: the pull request the busy thread's
+  # row leaves out, nil before it has links; missed: the ones of @left_out a request found
+  # no link to; absent: the numbers the host last said it does not have.
   def initial_state,
     do: %{
       linked: %{},
@@ -154,7 +170,10 @@ defmodule HalC2.PullRequestSyncPropTest do
       pipeline: :none,
       checks: %{},
       mergeable: Map.new(@github, &{&1, "MERGEABLE"}),
-      merges: %{}
+      merges: %{},
+      busy: nil,
+      missed: MapSet.new(),
+      absent: MapSet.new()
     }
 
   # An open pull request whose mergeability GitHub had worked out goes unknown often:
@@ -177,7 +196,17 @@ defmodule HalC2.PullRequestSyncPropTest do
            {:call, __MODULE__, :host_says,
             [
               oneof(@numbers),
-              oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
+              oneof([
+                :open,
+                :open,
+                :merged,
+                :merged_untimed,
+                :closed,
+                :old_closed,
+                :refused,
+                :missing,
+                :missing
+              ])
             ]}},
           {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
           {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
@@ -191,8 +220,12 @@ defmodule HalC2.PullRequestSyncPropTest do
           {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
           {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
           {3, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
-          {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-        ] ++ requests_twice(state) ++ refused_apart(state) ++ unknown
+          {1, {:call, __MODULE__, :damage, [oneof(@threads)]}},
+          {2, {:call, __MODULE__, :busy, [oneof(@left_out)]}},
+          {2, {:call, __MODULE__, :request_left_out, [oneof(@left_out)]}},
+          {2, left_out_replaced()}
+        ] ++
+        requests_twice(state) ++ refused_apart(state) ++ sweeps_behind(state) ++ unknown
     )
   end
 
@@ -203,6 +236,43 @@ defmodule HalC2.PullRequestSyncPropTest do
     case for {n, _} <- state.linked, active(state, n) != [], do: n do
       [] -> []
       linked -> [{8, {:call, __MODULE__, :request_twice, [oneof(linked), answer, answer]}}]
+    end
+  end
+
+  # The link the busy thread's row leaves out, looked for in vain and then replaced by the
+  # one asked for next.
+  defp left_out_replaced do
+    let [first, then] <- [oneof(@left_out), oneof(@left_out)] do
+      {:call, __MODULE__, :together,
+       [
+         [
+           busy: [first],
+           request_left_out: [rem(first, 3) + 5],
+           busy: [then],
+           request_left_out: [then]
+         ]
+       ]}
+    end
+  end
+
+  # Two sweeps, the second by the rows from before the first, on a pull request that has a
+  # new comment each time and the mergeability GitHub gives then: mostly one the link did
+  # not have, then unknown, which is when the older value could come back (hal-c2#3987).
+  defp sweeps_behind(state) do
+    case for {{_, n} = link, :open} <- state.shown, n in @github, do: {n, state.merges[link]} do
+      [] ->
+        []
+
+      open ->
+        [
+          {16,
+           let {n, had} <- oneof(open) do
+             other = if had == "mergeable", do: "CONFLICTING", else: "MERGEABLE"
+             first = frequency([{3, other}, {1, oneof(~w(MERGEABLE CONFLICTING))}])
+             second = frequency([{3, "UNKNOWN"}, {1, oneof(@mergeable)}])
+             {:call, __MODULE__, :sweep_behind, [n, first, second]}
+           end}
+        ]
     end
   end
 
@@ -241,7 +311,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   # A link that is there, removed and added back while its read is out: that read answers
   # one thing, and the host another by the time the new link is read.
   defp relinks(state) do
-    answers = [:open, :merged, :closed, :refused]
+    answers = [:open, :merged, :closed, :refused, :missing]
 
     case for {n, threads} <- state.linked, thread <- threads, do: {thread, n} do
       [] ->
@@ -262,6 +332,15 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def precondition(state, {:call, _, :request_twice, [n, _first, _second]}),
     do: active(state, n) != []
+
+  # Rows put back as they were tell the sync nothing new only when each link was read
+  # before.
+  def precondition(state, {:call, _, :sweep_behind, _args}) do
+    Enum.all?(state.linked, fn {n, threads} ->
+      state.host[n] not in [:refused, :missing] and
+        Enum.all?(threads, &(state.shown[{&1, n}] != nil))
+    end)
+  end
 
   def precondition(state, {:call, _, :relink_late, [thread, n, _out, _later]}),
     do: thread in active(state, n)
@@ -334,6 +413,20 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :request_twice, [n, first, second]}),
     do: state |> changed(n, first) |> request_read(n) |> changed(n, second) |> request_read(n)
 
+  def next_state(state, _result, {:call, _, :sweep_behind, [n, first, second]}) do
+    {_before, between, behind} = behind(state, n, first, second)
+    Enum.reduce(behind, swept(between), &read(&2, &1))
+  end
+
+  def next_state(state, _result, {:call, _, :busy, [n]}) do
+    found? = n in state.missed
+    state = %{state | busy: n, missed: MapSet.delete(state.missed, n)}
+    if found?, do: swept(state), else: state
+  end
+
+  def next_state(state, _result, {:call, _, :request_left_out, [n]}),
+    do: if(state.busy == n, do: swept(state), else: update_in(state.missed, &MapSet.put(&1, n)))
+
   def next_state(state, _result, {:call, _, :seen, [n, seen]}),
     do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
@@ -341,7 +434,14 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
 
   def next_state(state, _result, {:call, _, :restart, []}),
-    do: %{state | read: %{}, refusals: %{}, requested: MapSet.new()}
+    do: %{
+      state
+      | read: %{},
+        refusals: %{},
+        requested: MapSet.new(),
+        missed: MapSet.new(),
+        absent: MapSet.new()
+    }
 
   # A link that is not an object leaves the thread's other links as they were.
   def next_state(state, _result, {:call, _, :damage, [_thread]}), do: state
@@ -364,6 +464,19 @@ defmodule HalC2.PullRequestSyncPropTest do
     if n in @github, do: put_in(state.mergeable[n], mergeable), else: state
   end
 
+  # What `sweep_behind/3` meets: the state its first sweep starts from, the one its second
+  # does, and the pull requests that one reads, going by the links as `state` shows them.
+  defp behind(state, n, first, second) do
+    before = commented(state, n, first)
+    between = before |> next_state(nil, {:call, nil, :sweep, []}) |> commented(n, second)
+    {before, between, due(%{between | shown: state.shown, ended: state.ended})}
+  end
+
+  defp commented(state, n, mergeable) do
+    state = next_state(state, nil, {:call, nil, :comment, [n]})
+    put_in(state.mergeable[n], mergeable)
+  end
+
   # The threads linking `n` a sweep sees: an archived one's links are not in it.
   defp active(state, n),
     do: for(t <- Map.get(state.linked, n, []), t not in state.archived, do: t)
@@ -377,6 +490,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       state
       | read: Map.take(state.read, seen),
         requested: MapSet.intersection(state.requested, MapSet.new(seen)),
+        absent: MapSet.intersection(state.absent, MapSet.new(seen)),
         refusals: Map.reject(state.refusals, fn {{t, _n}, _count} -> t in state.archived end)
     }
   end
@@ -433,6 +547,16 @@ defmodule HalC2.PullRequestSyncPropTest do
       links_hold?(next_state(state, nil, call), links)
   end
 
+  def postcondition(state, {:call, _, :sweep_behind, args} = call, {asked, bodies, links}) do
+    [n, first, second] = args
+    {before, between, behind} = behind(state, n, first, second)
+
+    bodies ==
+      Enum.sort(news(before, due(before)) ++ news(%{between | held: state.held}, behind)) and
+      asked == Enum.sort(due(before) ++ behind) and
+      links_hold?(next_state(state, nil, call), links)
+  end
+
   def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, links}) do
     {expected, news, _state} =
       Enum.reduce(1..k, {[], [], state}, fn _, {expected, news, state} ->
@@ -479,7 +603,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp news(state, reads) do
     for n <- reads,
         n in @github,
-        state.host[n] != :refused,
+        state.host[n] not in [:refused, :missing],
         said = Map.get(state.said, n, 0),
         said > 0,
         not Enum.any?(active(state, n), &(state.held[{&1, n}] == said)),
@@ -494,6 +618,11 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   defp reads(state, {:call, _, :seen, [n, seen]}),
     do: if(active(state, n) != [] and seen_differs?(state, n, seen), do: [n], else: [])
+
+  defp reads(state, {:call, _, :busy, [n]}), do: if(n in state.missed, do: [n], else: [])
+
+  defp reads(state, {:call, _, :request_left_out, [n]}),
+    do: if(state.busy == n, do: [n], else: [])
 
   defp reads(_state, _call), do: []
 
@@ -529,9 +658,20 @@ defmodule HalC2.PullRequestSyncPropTest do
           |> Map.merge(counts)
           |> Map.drop(if(over?, do: Map.keys(counts), else: marked)),
         requested: if(over?, do: MapSet.delete(state.requested, n), else: state.requested),
-        ended: ended
+        ended: ended,
+        absent: MapSet.delete(state.absent, n)
     }
   end
+
+  # One the host does not have changes no link either, but is an answer.
+  defp read(%{host: host} = state, n) when :erlang.map_get(n, host) == :missing,
+    do: %{
+      state
+      | read: Map.put(state.read, n, :fresh),
+        refusals: Map.drop(state.refusals, Enum.map(active(state, n), &{&1, n})),
+        requested: MapSet.delete(state.requested, n),
+        absent: MapSet.put(state.absent, n)
+    }
 
   # A read writes the host's answer to every link of `n`, except one that shows merged,
   # which only gains its merge time; the whole snapshot, comments included, is written
@@ -579,7 +719,8 @@ defmodule HalC2.PullRequestSyncPropTest do
           end),
         read: Map.put(state.read, n, :fresh),
         refusals: Map.drop(state.refusals, Enum.map(active(state, n), &{&1, n})),
-        requested: MapSet.delete(state.requested, n)
+        requested: MapSet.delete(state.requested, n),
+        absent: MapSet.delete(state.absent, n)
     }
 
   # A link's `{checksState, failedChecks}` once written with `pipeline`.
@@ -597,7 +738,7 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   # The pull requests a sweep must ask the host about, of those a thread not archived
   # links, by those threads' links: one requested; else, unless every
-  # link is marked refused, one with a link never read, or one an unsettled thread's
+  # link is marked refused or the host said less than 15 minutes ago it does not have it, one with a link never read, or one an unsettled thread's
   # link shows open, or closed lately or merged with no merge time, and not read for 15
   # minutes.
   defp due(state) do
@@ -607,6 +748,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
         n in state.requested or
           (not Enum.all?(threads, &({&1, n} in state.ended)) and
+             not (n in state.absent and state.read[n] == :fresh) and
              (Enum.any?(threads, &(state.shown[{&1, n}] == nil)) or :open in live or
                 ((:closed in live or :merged_untimed in live) and
                    state.read[n] in [nil, :stale]))),
@@ -786,6 +928,77 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
+  # GitHub pull request `n` gains a comment and says `first` of its mergeability, a sweep;
+  # then another, and `second`, and a sweep by the rows as they were before it all, as
+  # they still are a moment after the first.
+  def sweep_behind(n, first, second) do
+    settle()
+    made = for thread <- @threads, Process.get({__MODULE__, thread}), do: thread
+    rows = for thread <- made, do: {thread, HalC2.Shell.row(node(), thread)}
+
+    asked(fn ->
+      comment(n)
+      mergeable_says(n, first)
+      :ok = HalC2.PullRequests.Sync.sweep()
+      settle()
+      for {thread, row} <- rows, do: HalC2.Shell.put_row(thread, row)
+      :sys.get_state(HalC2.Shell)
+      flush_sync()
+
+      comment(n)
+      mergeable_says(n, second)
+      :ok = HalC2.PullRequests.Sync.sweep()
+
+      # A write to each brings its row up to date, also when the sweep wrote none.
+      for thread <- made do
+        title = "#{thread} #{System.unique_integer([:positive])}"
+
+        {:ok, _} =
+          HalC2.Streams.commit(thread, :thread, [
+            {"thread", thread, %{"s" => %{"title" => title}}}
+          ])
+      end
+    end)
+  end
+
+  # The busy thread's links, all removed and handed over again with `n` as the first and so
+  # the oldest: the one its row leaves out.
+  def busy(n) do
+    ensure_thread(@busy)
+    settle()
+
+    asked(fn ->
+      for link <- links(@busy),
+          do:
+            {:ok, _} =
+              dispatch(@busy, Map.put(ref(link["number"]), "type", "thread.pull-request.unlink"))
+
+      for number <- [n | @carried] do
+        {:ok, %{"linked" => true}} =
+          dispatch(
+            @busy,
+            Map.merge(link_command(number), %{
+              "automatic" => true,
+              "snapshot" => %{
+                "state" => "closed",
+                "title" => "PR",
+                "headBranch" => "feature",
+                "baseBranch" => "main",
+                "isDraft" => false,
+                "updatedAt" => "2026-01-01T00:00:00.000Z",
+                "closedAt" => "2026-01-01T00:00:00.000Z",
+                "mergedAt" => nil
+              }
+            })
+          )
+      end
+
+      settle()
+    end)
+  end
+
+  def request_left_out(n), do: request(n)
+
   def seen(n, seen) do
     settle()
 
@@ -865,7 +1078,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
-  defp ref(n) when n in @github,
+  defp ref(n) when n in @github or n in @left_out or n in @carried,
     do: %{"host" => "github.com", "repository" => "acme/app", "number" => n}
 
   defp ref(@gitlab),
@@ -873,7 +1086,9 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   defp ref(n), do: %{"host" => "bitbucket.org", "repository" => "acme/shop", "number" => n}
 
-  defp url(n) when n in @github, do: "https://github.com/acme/app/pull/#{n}"
+  defp url(n) when n in @github or n in @left_out or n in @carried,
+    do: "https://github.com/acme/app/pull/#{n}"
+
   defp url(@gitlab), do: "https://gitlab.com/acme/lab/-/merge_requests/#{@gitlab}"
   defp url(n), do: "https://bitbucket.org/acme/shop/pull-requests/#{n}"
 
@@ -908,16 +1123,11 @@ defmodule HalC2.PullRequestSyncPropTest do
   # Brings the sidebar rows up to date and lets Sync handle what that told it, and the
   # read of a newly linked pull request that follows (a message it sends itself).
   defp settle do
-    for thread <- @threads,
-        Process.get({__MODULE__, thread}),
-        do: HalC2.Streams.flush_shell(thread)
-
+    made = for thread <- [@busy | @threads], Process.get({__MODULE__, thread}), do: thread
+    for thread <- made, do: HalC2.Streams.flush_shell(thread)
     :sys.get_state(HalC2.Shell)
     flush_sync()
-
-    for thread <- @threads,
-        Process.get({__MODULE__, thread}),
-        do: HalC2.Streams.flush_shell(thread)
+    for thread <- made, do: HalC2.Streams.flush_shell(thread)
 
     :sys.get_state(HalC2.Shell)
     flush_sync()
@@ -1056,6 +1266,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp bitbucket(:refused),
     do: answer({403, %{"type" => "error", "error" => %{"message" => "Access denied."}}})
 
+  defp bitbucket(:missing),
+    do: answer({404, %{"type" => "error", "error" => %{"message" => "Not found."}}})
+
   defp bitbucket(answer) do
     now = System.system_time(:millisecond)
 
@@ -1106,7 +1319,11 @@ defmodule HalC2.PullRequestSyncPropTest do
     now = System.system_time(:millisecond)
 
     nodes =
-      Map.new(Map.take(answers, @github), fn {n, answer} ->
+      answers
+      |> Map.take(@github)
+      |> Map.reject(fn {_n, answer} -> answer == :missing end)
+      |> Map.merge(Map.new(@left_out, &{&1, :old_closed}))
+      |> Map.new(fn {n, answer} ->
         {"acme/app##{n}",
          %{
            "number" => n,
@@ -1114,7 +1331,7 @@ defmodule HalC2.PullRequestSyncPropTest do
            "url" => "https://github.com/acme/app/pull/#{n}",
            "state" => state(answer),
            "isDraft" => false,
-           "mergeable" => mergeable_now()[n],
+           "mergeable" => mergeable_now()[n] || "UNKNOWN",
            "headRefName" => "feature/#{n}",
            "baseRefName" => "main",
            "updatedAt" => "2030-01-01T00:00:00Z",
@@ -1157,6 +1374,14 @@ defmodule HalC2.PullRequestSyncPropTest do
       "args" => [@gitlab_path],
       "exit" => 1,
       "stderr" => "glab: 403 Forbidden (HTTP 403)\n"
+    }
+
+  defp gitlab(:missing, _now),
+    do: %{
+      "cmd" => "glab",
+      "args" => [@gitlab_path],
+      "exit" => 1,
+      "stderr" => "glab: 404 Not found (HTTP 404)\n"
     }
 
   defp gitlab(answer, now) do

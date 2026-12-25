@@ -2210,6 +2210,7 @@ providers/provider-setup.feature: Signing out asks for confirmation and keeps hi
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
 providers/usage-limits.feature: Automatic checks wait at least five minutes per environment
+providers/usage-limits.feature: Each kind of Claude reset is used on its own
 providers/usage-limits.feature: The /usage-limits answer is dismissed without sending anything
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [a second Codex instance named "Work", Codex · Work]
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [the one Codex account on the "Pro" plan, Codex · Pro]
@@ -3365,6 +3366,7 @@ source-control/stacked-pull-requests.feature: Confirming a stack merge shows sco
 source-control/stacked-pull-requests.feature: Confirming a stack rebase warns it rewrites history
 source-control/stacked-pull-requests.feature: The thread's pull request shows its stack
 source-control/status-and-changes.feature: Initializing a repository in a plain folder
+source-control/status-and-changes.feature: Status counts divergence from a local upstream
 source-control/status-and-changes.feature: Status follows the checkout while the thread is open
 source-control/worktrees-and-setup-scripts.feature: A new worktree started from origin is based on the default branch
 source-control/worktrees-and-setup-scripts.feature: A new worktree starts as the setting says, and the thread can differ

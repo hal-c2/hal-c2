@@ -258,7 +258,6 @@ defmodule HalC2.Steps.Space.Visualize do
           Mix.Tasks.HalC2.Thread.Import.run([context.thread_file, "--project", project.id])
         after
           Mix.shell(shell)
-          GenServer.stop(Store)
         end
       end)
 

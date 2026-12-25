@@ -3,14 +3,21 @@ import {
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
+  formatDuration,
   formatResetsIn,
   type LimitAccount,
   type LimitPresentations,
+  type LimitReset,
   remainingPercent,
 } from "@hal-c2/shared/usageLimits";
 
 import type { UsageLimitsSnapshot } from "../../settingsClient.ts";
-import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import type {
+  SectionHost,
+  SectionItem,
+  SectionTone,
+  SettingsSection,
+} from "../settingsSections.ts";
 import { errorText, plural } from "./shared.ts";
 
 /** How an account reads in the list: its name, then the hub that reports it. */
@@ -29,6 +36,15 @@ const OUTCOME: Record<string, string> = {
   alreadyRedeemed: "That credit was already redeemed.",
 };
 
+const nameOf = (account: LimitAccount) => account.displayName ?? account.email ?? account.key;
+
+/** `2 banked · next expires in 6d 4h`. */
+function banked(reset: LimitReset, now: number): string {
+  const count = `${reset.availableCount} banked`;
+  const left = reset.expiresAt === undefined ? 0 : Date.parse(reset.expiresAt) - now;
+  return left > 0 ? `${count} · next expires in ${formatDuration(left)}` : count;
+}
+
 /** Limits are asked for afresh on opening at most this often, unless the user asks. */
 const CHECK_EVERY_MS = 5 * 60_000;
 
@@ -36,7 +52,9 @@ const CHECK_EVERY_MS = 5 * 60_000;
  * Limits: what is left of each subscription's rolling windows, pooled per
  * provider over this machine's accounts and the accounts its usage hubs
  * report. An account both report counts once. A banked reset credit is spent
- * from here, after a confirmation, through the hub when a hub holds it.
+ * from here, after a confirmation, through the hub when a hub holds it. An
+ * account whose credits come in kinds has a row for each, and what came of a
+ * reset stays under them until the page closes.
  * Limits are followed only while the page is open, and checked on opening when
  * the last check is over five minutes old.
  */
@@ -50,14 +68,18 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
   };
   let snapshot: UsageLimitsSnapshot | null = null;
   let label = "This machine";
-  let environmentId = "local";
   let unsubscribe: (() => void) | null = null;
   let generation = 0;
+  /** The row each account is spending a credit from: one at a time. */
+  const using = new Map<string, string>();
+  /** What came of the kinds used since the page opened, by row. */
+  let outcomes = new Map<string, { account: string; text: string; tone: SectionTone }>();
 
   const presentations = (current: UsageLimitsSnapshot): LimitPresentations =>
     new Map([
       [
-        environmentId as EnvironmentId,
+        // One machine, so its real id is not needed: rows keep their ids when it is learnt.
+        "local" as EnvironmentId,
         {
           entry: { target: { label } },
           serverConfig: { providers: current.providers, usageLimitSources: current.sources },
@@ -65,9 +87,37 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       ],
     ]);
 
-  const spend = (account: LimitAccount) => {
-    const redeem = account.redeem;
+  const rowId = (account: LimitAccount, reset?: LimitReset) =>
+    reset ? `credit-${account.key}:${reset.key}` : `credit-${account.key}`;
+
+  const spend = (account: LimitAccount, reset?: LimitReset) => {
+    const redeem = reset?.redeem ?? account.redeem;
     if (!redeem) return;
+    if (using.has(account.key)) {
+      host.status(`A reset for ${nameOf(account)} is already being used.`, "info");
+      return;
+    }
+    const id = rowId(account, reset);
+    const kept = outcomes;
+    const told = (text: string, tone: "success" | "info" | "error") => {
+      const said = reset ? `${reset.label}: ${text}` : text;
+      host.status(said, tone);
+      // The status row moves on; the page keeps what came of each kind.
+      if (reset)
+        kept.set(id, {
+          account: account.key,
+          text: said,
+          tone: tone === "info" ? "dim" : tone,
+        });
+    };
+    outcomes.delete(id);
+    if (reset && !stillOffered(account, reset)) {
+      told("This reset is no longer offered, so nothing was used.", "info");
+      host.refresh();
+      return;
+    }
+    using.set(account.key, id);
+    host.refresh();
     void host.track(
       client
         .mcCall<{
@@ -76,15 +126,62 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         }>("provider.consumeResetCredit", redeem.input)
         .then(
           (result) =>
-            host.status(
-              [OUTCOME[result.outcome] ?? result.outcome, result.warning].filter(Boolean).join(" "),
+            told(
+              [
+                // A kind refills only what it says, which need not be every window.
+                reset && result.outcome === "reset"
+                  ? "Reset applied."
+                  : (OUTCOME[result.outcome] ?? result.outcome),
+                result.warning,
+              ]
+                .filter(Boolean)
+                .join(" "),
               result.outcome === "reset" && !result.warning ? "success" : "info",
             ),
-          (cause: unknown) =>
-            host.status(`Could not use the reset credit: ${errorText(cause)}`, "error"),
-        ),
+          (cause: unknown) => told(`Could not use the reset credit: ${errorText(cause)}`, "error"),
+        )
+        .finally(() => {
+          using.delete(account.key);
+          host.refresh();
+        }),
     );
   };
+
+  /** Whether the credit the user was asked about is still the one its row would use. */
+  const stillOffered = (account: LimitAccount, reset: LimitReset) =>
+    snapshot !== null &&
+    collectLimitAccounts(presentations(snapshot)).some(
+      (now) =>
+        now.key === account.key &&
+        now.resets.some((offer) => offer.key === reset.key && offer.creditId === reset.creditId),
+    );
+
+  /** A row for each kind of reset the account has banked. */
+  const resetRows = (account: LimitAccount, now: number): SectionItem[] =>
+    account.resets.map((reset) => {
+      const id = rowId(account, reset);
+      const busy = using.get(account.key) === id;
+      const what = /[.!?]$/.test(reset.description) ? reset.description : `${reset.description}.`;
+      return {
+        kind: "row",
+        id,
+        label: `Use ${reset.label} for ${nameOf(account)}`,
+        value: busy ? "Using…" : banked(reset, now),
+        tone: using.has(account.key) ? "dim" : "accent",
+        run: () =>
+          using.has(account.key)
+            ? spend(account, reset)
+            : host.confirm(
+                `Use ${reset.label} for ${nameOf(account)}? ${what} It cannot be taken back.`,
+                () => spend(account, reset),
+              ),
+      };
+    });
+
+  const outcomeNotes = (of: (account: string) => boolean): SectionItem[] =>
+    [...outcomes.values()]
+      .filter((outcome) => of(outcome.account))
+      .map(({ text, tone }) => ({ kind: "note", text, tone }));
 
   const providerLabel = (driver: ServerProvider["driver"]) =>
     snapshot?.providers.find((provider) => provider.driver === driver)?.displayName ??
@@ -114,11 +211,8 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         client.getServerConfig().then(
           (config) => {
             if (asked !== generation) return;
-            const environment = config.environment as
-              | { environmentId?: string; label?: string }
-              | undefined;
+            const environment = config.environment as { label?: string } | undefined;
             label = environment?.label ?? label;
-            environmentId = environment?.environmentId ?? environmentId;
             host.refresh();
           },
           () => {},
@@ -129,6 +223,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       generation += 1;
       unsubscribe?.();
       unsubscribe = null;
+      outcomes = new Map();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -181,22 +276,27 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
           }
         }
         for (const account of pool.accounts) {
+          items.push(...resetRows(account, now), ...outcomeNotes((key) => key === account.key));
+          if (account.resets.length > 0) continue;
           const credits = account.limits.resetCredits?.availableCount ?? 0;
           if (credits === 0 || account.redeem === null) continue;
           items.push({
             kind: "row",
             id: `credit-${account.key}`,
-            label: `Use a reset credit for ${account.displayName ?? account.email ?? account.key}`,
+            label: `Use a reset credit for ${nameOf(account)}`,
             value: `${credits} banked`,
             tone: "accent",
             run: () =>
               host.confirm(
-                `Use a reset credit for ${account.displayName ?? account.email ?? account.key}? It clears the current limits and cannot be taken back.`,
+                `Use a reset credit for ${nameOf(account)}? It clears the current limits and cannot be taken back.`,
                 () => spend(account),
               ),
           });
         }
       }
+      // An account whose limits cannot be read any more still says what came of its reset.
+      const listed = new Set(pools.flatMap((pool) => pool.accounts.map((account) => account.key)));
+      items.push(...outcomeNotes((key) => !listed.has(key)));
       items.push({ kind: "blank" });
       items.push({
         kind: "row",

@@ -546,7 +546,8 @@ Feature: In-app preview browser
     @mc @priority-low
     Scenario: A server an agent left running before a restart is still listed
       Given the agent of "Fix checkout" left a server on port 5173 running
-      When the MC restarts
+      When the MC shuts down
+      And the MC starts again
       Then the details of "Fix checkout" still list the server on port 5173
 
     # Upstream #29687: a server a Codex agent started was never attributed to its thread; only

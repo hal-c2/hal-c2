@@ -23,6 +23,8 @@ defmodule HalC2.OpenCodeCarryTest do
 
   setup %{tmp_dir: dir} do
     before = Application.get_env(:hal_c2, :acp_commands)
+    home = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
     scratch = System.get_env("HAL_C2_TMPDIR")
     System.put_env("HAL_C2_TMPDIR", Path.join(dir, "scratch"))
 
@@ -30,6 +32,12 @@ defmodule HalC2.OpenCodeCarryTest do
       if before,
         do: Application.put_env(:hal_c2, :acp_commands, before),
         else: Application.delete_env(:hal_c2, :acp_commands)
+
+      if home,
+        do: Application.put_env(:hal_c2, :home, home),
+        else: Application.delete_env(:hal_c2, :home)
+
+      Application.delete_env(:hal_c2, :opencode_limit_ms)
 
       if scratch,
         do: System.put_env("HAL_C2_TMPDIR", scratch),
@@ -104,9 +112,16 @@ defmodule HalC2.OpenCodeCarryTest do
     end
   end
 
-  defp place(session, machine) do
+  # As a thread import does, `bring/2` answers with what `PortableSessions.unplace/1`
+  # needs if a later step fails, and `place/2` with what the import keeps.
+  defp bring(session, machine) do
     use_opencode(machine)
     PortableSessions.place(session, machine.root, %{"thread" => %{"machine" => "laptop"}})
+  end
+
+  defp place(session, machine) do
+    {placed, notes} = bring(session, machine)
+    {placed && Map.delete(placed, "placed"), notes}
   end
 
   defp carry(from, to), do: from |> export() |> place(to)
@@ -123,6 +138,19 @@ defmodule HalC2.OpenCodeCarryTest do
            "from" => "laptop"
          }
        }, []}
+
+  # Two moves bring `session` to one machine at once, `first` and `second` (its `fault:`
+  # is "held" and what then breaks in the first): the second begins and ends while the
+  # first is at its import. What each answers.
+  defp overlap(session, first, second) do
+    [at_import, go] = for name <- ["at-import", "go"], do: Path.join(first.store, name)
+    {_, 0} = System.cmd("mkfifo", [at_import, go])
+    move = Task.async(fn -> place(session, first) end)
+    assert {"held\n", 0} = System.cmd("timeout", ["30", "cat", at_import])
+    answer = place(session, second)
+    {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo > "$1"), "sh", go])
+    {Task.await(move, 60_000), answer}
+  end
 
   # The conversation is left nowhere in the MC's scratch folder.
   defp assert_no_scratch(dir) do
@@ -329,6 +357,101 @@ defmodule HalC2.OpenCodeCarryTest do
         assert_receive {:scratch_removed, ^folder}, 5_000
         assert_no_scratch(ctx.tmp_dir)
       end
+
+      # A later step of the thread's import failed (#1123).
+      test "a session a failed thread import placed is taken back", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+
+        assert {%{"carriedSession" => %{"nativeId" => @id}} = placed, []} =
+                 from |> export() |> bring(to)
+
+        assert held(to) == {@messages, to.root}
+        refute capture_log(fn -> assert PortableSessions.unplace(placed) == :ok end) =~ @id
+        assert held(to) == nil
+        assert held(from) == {@messages, from.root}
+        assert_no_scratch(ctx.tmp_dir)
+      end
+
+      for {what, now} <- [
+            {"gone on", @messages ++ [@said_here]},
+            {"been rewound", Enum.take(@messages, 1)},
+            {"been edited",
+             put_in(@messages, [Access.at(1), "parts", Access.at(0), "text"], "edited")}
+          ] do
+        @tag now: now
+        test "a session that has #{what} since the import is not taken back", ctx do
+          from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+          to = machine(ctx.tmp_dir, "desktop", ctx.version)
+          assert {placed, []} = from |> export() |> bring(to)
+          keep(to, ctx.now)
+
+          log = capture_log(fn -> assert PortableSessions.unplace(placed) == :ok end)
+          assert log =~ "OpenCode session #{@id} may be left over"
+          assert held(to) == {ctx.now, to.root}
+          refute Enum.any?(commands(to), &("delete" in &1))
+        end
+      end
+
+      # OpenCode deletes the sessions that came from one with it.
+      test "a session another one came from since the import is not taken back", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+        assert {placed, []} = from |> export() |> bring(to)
+
+        for {extension, text} <- [{"json", "[]"}, {"dir", to.root}, {"parent", @id}],
+            do: File.write!(Path.join(to.store, "ses_child.#{extension}"), text)
+
+        log = capture_log(fn -> assert PortableSessions.unplace(placed) == :ok end)
+        assert log =~ "OpenCode session #{@id} may be left over"
+        assert held(to) == {@messages, to.root}
+        assert File.read!(Path.join(to.store, "ses_child.json")) == "[]"
+      end
+
+      for {what, breaks} <- [{"fails", "exit 1"}, {"hangs", "exec sleep 60"}] do
+        @tag breaks: breaks
+        test "a clean-up that #{what} is logged and holds nothing up", ctx do
+          breaks = ~s(case "$*" in *" session delete "*\) #{ctx.breaks};; esac; exec "$@")
+          from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+          to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: breaks)
+          assert {placed, []} = from |> export() |> bring(to)
+          Application.put_env(:hal_c2, :opencode_limit_ms, 3_000)
+
+          log =
+            capture_log(fn ->
+              {took, answer} = :timer.tc(fn -> PortableSessions.unplace(placed) end)
+              assert answer == :ok
+              assert took < 20_000_000
+            end)
+
+          assert log =~ "OpenCode session #{@id} may be left over"
+          assert held(to) == {@messages, to.root}
+        end
+      end
+
+      # Both asked for the session before either brought it (#4000).
+      for {what, fault} <- [{"works", "held"}, {"stops part way", "held,half"}] do
+        @tag fault: fault
+        test "of two moves at once one brings the session, also when it #{what}", ctx do
+          from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+          first = machine(ctx.tmp_dir, "desktop", ctx.version, fault: ctx.fault)
+          second = %{first | root: Path.join([ctx.tmp_dir, "desktop", "other"])}
+          File.mkdir_p!(second.root)
+
+          answers = from |> export() |> overlap(first, second)
+
+          # The second hands its conversation over instead of waiting.
+          if ctx.fault == "held" do
+            assert answers == {carried(), {nil, []}}
+            assert held(first) == {@messages, first.root}
+          else
+            assert answers == {{nil, []}, {nil, []}}
+            assert held(first) == nil
+          end
+
+          assert_no_scratch(ctx.tmp_dir)
+        end
+      end
     end
   end
 
@@ -371,7 +494,8 @@ defmodule HalC2.OpenCodeCarryTest do
     from = dir |> machine("laptop", "1.19.0") |> keep()
     to = machine(dir, "desktop", "1.19.0", fault: "late")
 
-    assert capture_log(fn -> assert carry(from, to) == {nil, []} end) == ""
+    # Another test's leftovers can log meanwhile.
+    refute capture_log(fn -> assert carry(from, to) == {nil, []} end) =~ @id
     assert held(to) == nil
   end
 
@@ -384,6 +508,28 @@ defmodule HalC2.OpenCodeCarryTest do
     assert log =~ "may be left over"
     assert log =~ @id
     assert held(to) == {@messages, to.root}
+  end
+
+  # The machine has the session, says it does not, and another move is bringing it.
+  test "a clean-up that another move of the session keeps waiting leaves it", %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    to = machine(dir, "desktop", "2.4.5")
+    session = export(from)
+    assert {placed, []} = bring(session, to)
+    File.rm!(Path.join(to.store, "imports.jsonl"))
+    first = machine(dir, "desktop", "2.4.5", fault: "forgets,held")
+    [at_import, go] = for name <- ["at-import", "go"], do: Path.join(to.store, name)
+    {_, 0} = System.cmd("mkfifo", [at_import, go])
+    move = Task.async(fn -> place(session, first) end)
+    assert {"held\n", 0} = System.cmd("timeout", ["30", "cat", at_import])
+    Application.put_env(:hal_c2, :opencode_limit_ms, 3_000)
+
+    log = capture_log(fn -> assert PortableSessions.unplace(placed) == :ok end)
+    assert log =~ "OpenCode session #{@id} may be left over"
+    assert held(to) == {@messages, to.root}
+    Application.delete_env(:hal_c2, :opencode_limit_ms)
+    {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo > "$1"), "sh", go])
+    assert Task.await(move, 60_000) == {nil, []}
   end
 
   for {fault, what} <- [{"elsewhere", "put in another folder"}, {"short", "kept only part of"}] do

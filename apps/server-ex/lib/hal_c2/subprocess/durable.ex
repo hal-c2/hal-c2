@@ -1087,7 +1087,10 @@ defmodule HalC2.Subprocess.Durable do
     Enum.each(dirs(root), &stop/1)
   end
 
-  @doc "Up to the last `bytes` the program of `dir` wrote to stderr, if it was kept."
+  @doc """
+  Up to the last `bytes` the program of `dir` wrote to stderr, if it was kept: as written,
+  secrets and all. `HalC2.Subprocess.stderr_tail/3` is what may be shown.
+  """
   def stderr_tail(dir, bytes) do
     path = Path.join(dir, "err")
 

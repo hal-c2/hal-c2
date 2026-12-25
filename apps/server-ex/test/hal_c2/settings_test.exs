@@ -31,6 +31,14 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a settings.json saved with a byte-order mark is read, not set aside", %{path: path} do
+    :ok = stop_supervised(Settings)
+    File.write!(path, "\uFEFF" <> ~s({"enableAssistantStreaming": false}))
+    start_supervised!(Settings)
+
+    assert {%{"enableAssistantStreaming" => false}, 0} = Settings.get()
+  end
+
   # A project's new model over a hand edit the MC has not noticed: the model it replaces
   # keeps none of its options, and the edit stays.
   test "a changed model selection takes no option from the file's", %{path: path} do
@@ -249,6 +257,31 @@ defmodule HalC2.SettingsTest do
     doc = %{"enableAssistantStreaming" => false}
     assert {:ok, 1} = Settings.put(doc, 0)
     assert_receive {:hal_c2_settings, _, ^doc}
+  end
+
+  test "watchers kept across a crash hear a rules file that cannot be used as no rules" do
+    rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+    {:ok, _} = HalC2.Keybindings.upsert(rule)
+    :ok = Settings.watch(self())
+    shared = Settings.shared_records()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    # Down, it still answers with what it last took up.
+    assert HalC2.Keybindings.rules() == [rule]
+    File.write!(HalC2.Keybindings.path(), "[{")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+      assert_receive {:hal_c2_keybindings, _, []}
+    end)
+
+    assert %{rules: [], issues: [_]} = HalC2.Keybindings.config()
+    assert Settings.shared_records() == shared
+
+    File.write!(HalC2.Keybindings.path(), JSON.encode!([rule]))
+    send(Settings, :check)
+    assert_receive {:hal_c2_keybindings, _, [^rule]}
+    assert Settings.shared_records() == shared
   end
 
   # Settings over its restart limit, or its heir exiting, restarts `HalC2.Settings.Supervisor`

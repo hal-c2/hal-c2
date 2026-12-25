@@ -194,6 +194,9 @@ defmodule HalC2.Application do
       # Threads stopped on a usage limit resume at the reset, where the user asked. After the
       # plugin host: a resume refused for want of its provider's plugin is given up.
       HalC2.Orchestration.LimitRecovery,
+      # A restart's continuation that failed before its agent took it is tried again. After
+      # the plugin host for the same reason.
+      HalC2.Orchestration.ContinuationRetry,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
       # The AWS connections the aws.billing flow node signs in with.

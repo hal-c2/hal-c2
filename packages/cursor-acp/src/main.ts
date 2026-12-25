@@ -92,6 +92,7 @@ const resume = async (agentId: string, options: AgentOptions, storeCwd?: string)
 };
 
 const acp = makeCursorAcp({
+  host: process,
   mode,
   trusted: !process.argv.includes("--workspace-untrusted"),
   platform: process.env.HAL_C2_CURSOR_PLATFORM || HostProcessPlatform.defaultValue(),
@@ -114,6 +115,7 @@ const acp = makeCursorAcp({
     listModels: (apiKey) => Cursor.models.list({ apiKey }),
     me: (apiKey) => Cursor.me({ apiKey }),
     login: (options) => Cursor.auth.login({ ...options, openBrowser: false, apiKeyName: "HAL-C2" }),
+    useHttp1: () => Cursor.configure({ local: { useHttp1ForAgent: true } }),
     isAuthError: (cause) =>
       cause instanceof AuthenticationError ||
       (cause instanceof CursorSdkError && cause.status === 401),

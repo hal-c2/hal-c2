@@ -15,7 +15,7 @@ use std::rc::Rc;
 use chrono::Duration;
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::settings::Settings;
-use ljos::prelude::Value;
+use ljos::prelude::{ObjectId, Value};
 use serde_json::{Map, json};
 
 type Json = serde_json::Value;
@@ -103,7 +103,8 @@ pub struct FakeCheckout {
     pub push_remote: String,
     /// The owner a pull request's head names when it lives in a fork.
     pub push_owner: String,
-    /// The upstream the branch tracks, as "origin/<branch>".
+    /// The upstream the branch tracks as the MC names it ("origin/<branch>",
+    /// "main" for a local one); empty when it does not.
     pub tracks: String,
     /// The head of the pull request the MC opened.
     pub pr_head: String,
@@ -210,6 +211,9 @@ impl FakeCheckout {
         });
         if let Some(n) = self.ahead_of_default {
             status["aheadOfDefaultCount"] = json!(n);
+        }
+        if self.upstream && !self.tracks.is_empty() {
+            status["upstreamRef"] = json!(self.tracks);
         }
         status
     }
@@ -670,6 +674,47 @@ fn git_brick(world: &mut World) -> Outcome<Brick> {
     shown(world)
 }
 
+/// The brick's item named `name` once `ready` holds for it.
+fn shown_item(
+    world: &mut World,
+    name: &str,
+    ready: impl Fn(&World, &Brick, ObjectId) -> bool,
+    what: &str,
+) -> Outcome<(Brick, ObjectId)> {
+    let brick = git_brick(world)?;
+    world.wait_for_with(
+        |w| {
+            brick
+                .find(w, name)
+                .ok()
+                .flatten()
+                .is_some_and(|i| ready(w, &brick, i))
+        },
+        |w| format!("{what}; the git actions are {}", show(&git(w))),
+    )?;
+    let item = brick.item(world, name)?;
+    Ok((brick, item))
+}
+
+/// The menu's `row` shows the fake's 2 commits ahead and 1 behind beside
+/// `upstream`, and a screen reader hears them together.
+pub fn upstream_reads(world: &mut World, brick: Brick, row: ObjectId, upstream: &str) -> Outcome {
+    let shown = (
+        brick.text_of(world, row, "text"),
+        brick.text_of(world, row, "detail"),
+    );
+    expect!(
+        shown == ("↑2 ↓1".to_owned(), upstream.to_owned()),
+        "the menu's upstream row shows {shown:?}"
+    );
+    let heard = world.accessible_name(row)?;
+    expect!(
+        heard == format!("2 ahead, 1 behind, against {upstream}"),
+        "a screen reader is told \"{heard}\""
+    );
+    Ok(())
+}
+
 /// `fakeGitRepo`'s sibling every steps file reaches for: the fake's files.
 fn file_paths(git: &Json) -> Vec<String> {
     git["files"]
@@ -724,6 +769,34 @@ pub fn register(steps: &mut Steps) {
             checkout_of(world, &c[0]);
             world.connect()?;
             world.sync()
+        },
+    );
+    // Upstream #35766.
+    steps.step(
+        &format!("the current branch tracks the local branch {Q}"),
+        |world, c, _| {
+            open_thread_in(world, "shop")?;
+            let git = fake(world);
+            git.upstream = true;
+            git.tracks = c[0].clone();
+            git.ahead = vec!["Add tax".into(), "Round tax".into()];
+            git.behind = 1;
+            settle(world)
+        },
+    );
+    steps.step("the user checks sync status", |world, _, _| {
+        git_brick(world)?.click(world, "menu")
+    });
+    steps.step(
+        &format!("the upstream is {Q} with its ahead and behind counts"),
+        |world, c, _| {
+            let (brick, row) = shown_item(
+                world,
+                "gitUpstream",
+                |w, b, i| b.flag(w, i, "visible"),
+                "the upstream in the git menu",
+            )?;
+            upstream_reads(world, brick, row, &c[0])
         },
     );
     steps.step(
@@ -2411,28 +2484,6 @@ pub fn register(steps: &mut Steps) {
 /// The default-branch confirmation's feature-branch choice, and the git
 /// menu's disabled Push, as the GitActions brick shows them.
 fn register_default_branch_guards(steps: &mut Steps) {
-    /// The brick's item named `name` once `ready` holds for it.
-    fn shown_item(
-        world: &mut World,
-        name: &str,
-        ready: impl Fn(&World, &Brick, ljos::prelude::ObjectId) -> bool,
-        what: &str,
-    ) -> Outcome<(Brick, ljos::prelude::ObjectId)> {
-        let brick = git_brick(world)?;
-        world.wait_for_with(
-            |w| {
-                brick
-                    .find(w, name)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|i| ready(w, &brick, i))
-            },
-            |w| format!("{what}; the git actions are {}", show(&git(w))),
-        )?;
-        let item = brick.item(world, name)?;
-        Ok((brick, item))
-    }
-
     // Upstream #18716.
     steps.step(
         &format!("the user was asked to confirm pushing to {Q} with nothing to commit"),

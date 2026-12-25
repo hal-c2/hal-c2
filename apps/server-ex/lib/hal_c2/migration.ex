@@ -149,7 +149,9 @@ defmodule HalC2.Migration do
 
   # A consistent copy of a database another process may have open for writing. With
   # no write-ahead log the source is opened immutable, which reads it without creating
-  # any file beside it; with one, a read-only connection reads through the log.
+  # any file beside it; with one, a read-only connection reads through the log. The copy
+  # is written so the MC can give space back to the disk while it runs, which one made
+  # with the source's own setting may never do (`HalC2.Store.reclaim/2`).
   defp snapshot(from, to) do
     path = URI.encode(from, &(URI.char_unreserved?(&1) or &1 == ?/))
 
@@ -162,6 +164,8 @@ defmodule HalC2.Migration do
 
     try do
       with :ok <- Sqlite3.execute(db, "PRAGMA busy_timeout = 10000"),
+           # Refused on a read-only source that has a mode already, though the copy gets it.
+           _ = Sqlite3.execute(db, "PRAGMA auto_vacuum = INCREMENTAL"),
            :ok <- Sqlite3.execute(db, "VACUUM INTO '#{String.replace(to, "'", "''")}'") do
         :ok
       else

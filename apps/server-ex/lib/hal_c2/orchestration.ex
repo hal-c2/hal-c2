@@ -16,7 +16,7 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{Entities, IdleSessions, Selection}
+  alias HalC2.Orchestration.{ContinuationRetry, Entities, IdleSessions, Recovery, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -62,7 +62,8 @@ defmodule HalC2.Orchestration do
   # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
                               delegatedCompletion resent providerWake notification resumedRunId
-                              usageLimitContinuationOfRunId idleCompactionOfRunId lineage)
+                              usageLimitContinuationOfRunId restartContinuationRetryOfRunId
+                              idleCompactionOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
   @internal_message_ids [
@@ -601,15 +602,16 @@ defmodule HalC2.Orchestration do
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      {limited?, before_start, target, target_active?, only_watched?} =
+      {limited?, retry_run, before_start, target, target_active?, only_watched?} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
+          {retry, retry_run} = ContinuationRetry.withdrawn(state, command["runId"])
           {ended, before_start} = interrupt_preparing(state, command)
           target = stop_target(state, command["runId"])
           {watches, only_watched?} = watches_stopped(state, thread_id, command)
 
-          {stop_request(state, command) ++ resume ++ ended ++ watches,
-           {limited?, before_start, target && target["id"],
+          {stop_request(state, command) ++ resume ++ retry ++ ended ++ watches,
+           {limited?, retry_run, before_start, target && target["id"],
             (target || %{})["status"] in @active_statuses, only_watched?}}
         end)
 
@@ -638,8 +640,9 @@ defmodule HalC2.Orchestration do
         |> StreamState.list("run")
         |> Enum.any?(&(&1["status"] in @active_statuses))
 
-      # A limited thread has no turn to stop; stopping it only gives up its resume, and
-      # one that only waits on its pull requests' checks gives up the wait. A run still
+      # A limited thread has no turn to stop; stopping it only gives up its resume, as one
+      # waiting to continue again (`ContinuationRetry`) gives up the retry, and one that
+      # only waits on its pull requests' checks gives up the wait. A run still
       # waiting for its workspace ended above, its provider never asked.
       interrupted =
         cond do
@@ -647,7 +650,7 @@ defmodule HalC2.Orchestration do
             {run_id, _finished_at} = before_start
             interrupted_before_start(thread_id, run_id)
 
-          (limited? or only_watched?) and not active? ->
+          (limited? or retry_run != nil or only_watched?) and not active? ->
             :ok
 
           true ->
@@ -665,6 +668,7 @@ defmodule HalC2.Orchestration do
            do: command["runId"]
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id, stop: stop)
+      if retry_run, do: ContinuationRetry.given_up(thread_id, retry_run)
       # The resume given up may have been all the child's task waited for.
       if limited? and not active?, do: HalC2.Orchestration.Delegation.resume_dropped(thread_id)
 
@@ -7845,6 +7849,21 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # So does the retry of a restart's continuation (`ContinuationRetry`): a stop, or a
+  # message, that committed since the sweep read the thread wins.
+  defp continuation_refusal(state, %{"restartContinuationRetryOfRunId" => run_id})
+       when is_binary(run_id) do
+    run = StreamState.get(state, "run")[run_id]
+
+    unless ContinuationRetry.due?(state, run_id) and
+             Enum.any?(StreamState.list(state, "thread"), &Recovery.goes_on?(state, &1, run)) do
+      %{
+        "code" => "continuation-retry-withdrawn",
+        "message" => "The thread is no longer waiting to continue."
+      }
+    end
+  end
+
   defp continuation_refusal(_state, _command), do: nil
 
   # A send that lands after a run ended but before its queue advanced (`start_next/1`
@@ -8603,7 +8622,7 @@ defmodule HalC2.Orchestration do
           refusal: left_busy,
           hold: left_busy != nil,
           sent_tokens: 0,
-          changes: []
+          changes: HalC2.Orchestration.Handoff.goes_on(state, provider_thread)
         },
         else:
           handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{

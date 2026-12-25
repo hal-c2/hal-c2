@@ -150,6 +150,21 @@ def refusal(name):
     with open(path) as f:
         return f.read()
 
+# The code Codex's refusals carry: FAKE_CODEX_REFUSE_CODE, or JSON-RPC's invalid request.
+REFUSE_CODE = int(os.environ.get("FAKE_CODEX_REFUSE_CODE", "-32600"))
+
+
+def limits_fail():
+    """Whether this quota read, after a redemption, is one FAKE_CODEX_LIMITS_FAIL still fails."""
+    path = os.environ.get("FAKE_CODEX_LIMITS_FAIL", "")
+    if not os.path.isfile(path) or not os.path.exists(os.environ.get("FAKE_CODEX_CONSUME_LOG", "") + ".reset"):
+        return False
+    with open(path) as f:
+        left = int(f.read() or 0)
+    with open(path, "w") as f:
+        f.write(str(max(left - 1, 0)))
+    return left > 0
+
 
 def send(msg):
     with send_lock:
@@ -485,7 +500,7 @@ for line in sys.stdin:
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
     elif method in ("thread/start", "thread/resume") and refusal("FAKE_CODEX_REFUSE_OPEN") is not None:
         # While the file FAKE_CODEX_REFUSE_OPEN names exists, opening a thread is refused with its text.
-        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
+        send({"id": mid, "error": {"code": REFUSE_CODE, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
     elif method in ("thread/start", "thread/resume"):
         # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
         # answered, as an app-server slow to open one.
@@ -516,6 +531,9 @@ for line in sys.stdin:
             if not params["threadId"].startswith(f"{INSTANCE}-"):
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
                 continue
+            thread_id = params["threadId"]
+        elif method == "thread/resume" and params["threadId"].startswith("forked-"):
+            # As Codex keeps a thread it forked, a later app-server resumes it by its id.
             thread_id = params["threadId"]
         start_mcp_servers()
         own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
@@ -559,7 +577,7 @@ for line in sys.stdin:
         # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
         refused = refusal("FAKE_CODEX_REFUSE_START")
         if refused is not None:
-            send({"id": mid, "error": {"code": -32600, "message": refused}})
+            send({"id": mid, "error": {"code": REFUSE_CODE, "message": refused}})
             continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
@@ -864,6 +882,19 @@ for line in sys.stdin:
             send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "Rate limited.", "codexErrorInfo": "rateLimitExceeded"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "Rate limited."}}}})
             continue
+        # "unreported limit" stops the turn on a used-up limit whose windows Codex does not
+        # report: only an empty snapshot of another allowance comes with it.
+        if "unreported limit" in text:
+            send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "premium"}}})
+            send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "You've hit your usage limit."}}}})
+            continue
+        # "session N%" reports the session window N% used.
+        reading = re.search(r"session (\d+)%", text)
+        if reading:
+            send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": int(reading.group(1)), "windowDurationMins": 300, "resetsAt": 1790000000}}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
+            continue
         if "rate limit" in text:
             send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 77, "windowDurationMins": 300}}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
@@ -968,6 +999,9 @@ for line in sys.stdin:
         # While FAKE_CODEX_KEEP_TURN's file exists, the turn keeps working after a steer.
         if not os.path.exists(os.environ.get("FAKE_CODEX_KEEP_TURN", "/nonexistent")):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+    elif method == "thread/fork" and refusal("FAKE_CODEX_REFUSE_FORK") is not None:
+        # While the file FAKE_CODEX_REFUSE_FORK names exists, forking is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_FORK")}})
     elif method == "thread/fork" and SESSIONS:
         # A fork by `path` reads that rollout; the new thread works in the given cwd.
         path = params.get("path") or rollout_find(params["threadId"])
@@ -1025,7 +1059,13 @@ for line in sys.stdin:
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
+    # FAKE_CODEX_LIMITS_DELAY_MS delays the quota answer. A FAKE_CODEX_LIMITS_FILE holds the
+    # allowance to report instead (JSON), and a FAKE_CODEX_LIMITS_FAIL file how many more
+    # reads after a redemption fail.
+    elif method == "account/rateLimits/read" and limits_fail():
+        send({"id": mid, "error": {"code": -32000, "message": "usage is briefly unavailable for me@example.com"}})
     elif method == "account/rateLimits/read":
+        time.sleep(int(os.environ.get("FAKE_CODEX_LIMITS_DELAY_MS", "0")) / 1000)
         # After a successful redemption the session window starts over and one credit is gone.
         consumed = os.environ.get("FAKE_CODEX_CONSUME_LOG")
         reset = bool(consumed) and os.path.exists(consumed + ".reset")
@@ -1051,7 +1091,14 @@ for line in sys.stdin:
         if individual:
             main = {"limitId": "codex", "planType": usage_plan,
                     "individualLimit": {"remainingPercent": float(individual), "resetsAt": 1792000000}}
+        given = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
+        if given and os.path.exists(given):
+            with open(given) as f:
+                main = json.load(f)
+        # FAKE_CODEX_WORKSPACE is the workspace (`accountId`) the quota belongs to.
+        workspace = os.environ.get("FAKE_CODEX_WORKSPACE")
         send({"id": mid, "result": {
+            **({"accountId": workspace} if workspace else {}),
             "rateLimits": {"limitId": "codex_spark", "primary": {"usedPercent": 99}},
             "rateLimitsByLimitId": {"codex": main, "codex_spark": {"limitId": "codex_spark", "primary": {"usedPercent": 99}}},
             "rateLimitResetCredits": credits}})

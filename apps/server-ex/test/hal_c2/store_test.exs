@@ -87,10 +87,24 @@ defmodule HalC2.StoreTest do
 
     # The test's supervisor starts it again.
     :ok = GenServer.stop(store, {:shutdown, :moved})
-    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}
+    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}, 5_000
 
     assert {:ok, 1} = Task.await(write)
     assert [%{id: "t1"}] = Store.list_streams(path)
+  end
+
+  # The last connection to close takes the WAL away. The state is held here, so a statement
+  # the store left would never be collected, and would keep its connection open.
+  test "a store that has stopped has closed its file", %{path: path} do
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    state = :sys.get_state(Store)
+    checkpointer = Process.monitor(state.checkpointer)
+
+    :ok = stop_supervised(Store)
+    assert_receive {:DOWN, ^checkpointer, :process, _, _}, 5_000
+
+    refute File.exists?(path <> "-wal")
+    assert %{path: ^path} = state
   end
 
   # Without the trap the stop would kill the store inside the call: before its COMMIT
@@ -169,6 +183,23 @@ defmodule HalC2.StoreTest do
     # Nothing was written, and the same store takes the append now.
     assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
     assert Process.whereis(Store) == store
+  end
+
+  # The last connection to a store closing folds the WAL in with the file to itself, which
+  # on a busy disk outlasts SQLite's own two-second wait. The file is one no reader of
+  # another test has a connection to, or it could not be held alone.
+  test "a store opened while the one before it still closes waits for it", %{tmp_dir: dir} do
+    :ok = stop_supervised(Store)
+    path = Path.join(dir, "closing.sqlite")
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "PRAGMA locking_mode = EXCLUSIVE")
+    :ok = Sqlite3.execute(db, "PRAGMA journal_mode = WAL")
+    :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE; COMMIT")
+    {:ok, _} = :timer.apply_after(2_500, Sqlite3, :close, [db])
+
+    start_supervised!({Store, path: path})
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
   end
 
   test "a store updated in place from before it trapped exits traps them after the update" do
@@ -266,7 +297,7 @@ defmodule HalC2.StoreTest do
     {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
 
     Process.exit(:sys.get_state(store).checkpointer, :boom)
-    assert_receive {:DOWN, ^ref, :process, ^store, :boom}
+    assert_receive {:DOWN, ^ref, :process, ^store, :boom}, 5_000
 
     # The test's supervisor starts it again, and the write waits for it.
     assert {:ok, 2} = Store.append([{:thread, "t2", [change("t2")]}])

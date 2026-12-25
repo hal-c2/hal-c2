@@ -236,17 +236,18 @@ defmodule HalC2.Vcs.Watch do
 
   def handle_cast({:read, _read_at, _local, _remote}, state), do: {:noreply, state}
 
-  # The timed fetch's read lands as a stamped one (`publish/4`). Its pull request was
-  # looked up on `branch`, HEAD when the read began: one read on a branch left meanwhile is
-  # not the local status's, and a status git cannot give now keeps the last one, on HEAD.
-  def handle_cast({:fetched, read_at, branch, local, remote}, state) do
-    {local, remote} =
-      case local do
-        {:ok, %{"refName" => ^branch} = local} -> {local, remote}
-        {:ok, local} -> {local, remote && Map.put(remote, "pr", nil)}
-        {:error, _} -> {on_branch(state.local, branch), remote}
-      end
+  # The timed fetch's read lands as a stamped one (`publish/4`). Its remote half was read on
+  # `branch`, HEAD when the read began: with the branch switched meanwhile it is not the
+  # local status's, whose own is read next. A status git cannot give now keeps the last
+  # one, on HEAD.
+  def handle_cast({:fetched, read_at, branch, {:ok, %{"refName" => now} = local}, remote}, state)
+      when now != branch and not state.closed do
+    remote = remote && Vcs.empty_remote()
+    handle_cast({:publish, local, remote, read_at}, read(state, :read))
+  end
 
+  def handle_cast({:fetched, read_at, branch, local, remote}, state) do
+    local = if match?({:ok, _}, local), do: elem(local, 1), else: on_branch(state.local, branch)
     handle_cast({:publish, local, remote, read_at}, state)
   end
 
@@ -554,13 +555,14 @@ defmodule HalC2.Vcs.Watch do
     read_at = stamp()
     same? = branch == state.pr_branch
 
-    # A switched branch has no pull request yet; none read before the switch is its.
+    # Nothing of a switched branch's remote half is read yet, and what is held (the
+    # upstream, the counts, the pull request) is the branch's that was left.
     pr_read = if same?, do: state.pr_read, else: read_at
     state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
 
     case on_branch(state.local, branch) do
       same when same == state.local -> state
-      local -> update(state, local, state.remote && Map.put(state.remote, "pr", nil))
+      local -> update(state, local, state.remote && Vcs.empty_remote())
     end
   end
 

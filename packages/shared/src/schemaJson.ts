@@ -157,16 +157,19 @@ export const formatSchemaError = (cause: Cause.Cause<Schema.SchemaError>) => {
 };
 
 /**
- * A `Getter` that parses a lenient JSON string (tolerating trailing commas
- * and JS-style comments) into an unknown value.
+ * A `Getter` that parses a lenient JSON string (tolerating trailing commas,
+ * JS-style comments and a leading byte-order mark) into an unknown value.
  *
  * Mirrors `SchemaGetter.parseJson()` but strips JSONC syntax before parsing.
  */
 const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const parseLenientJsonGetter = SchemaGetter.onSome((input: string) => {
+  // A file saved as "UTF-8 with BOM" starts with one byte-order mark, which JSON refuses.
+  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
+
   // Strip single-line comments - alternation preserves quoted strings.
-  let stripped = input.replace(
+  let stripped = text.replace(
     /("(?:[^"\\]|\\.)*")|\/\/[^\n]*/g,
     (match, stringLiteral: string | undefined) => (stringLiteral ? match : ""),
   );

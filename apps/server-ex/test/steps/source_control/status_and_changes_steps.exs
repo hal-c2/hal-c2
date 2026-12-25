@@ -2082,8 +2082,14 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "the upstream is {string} with its ahead and behind counts",
        %{args: [upstream]} = context do
     assert HalC2.Git.upstream(context.cwd, context.branch) == %{remote: nil, ref: upstream}
-    assert status(context)["hasUpstream"] == true
-    assert {status(context)["aheadCount"], status(context)["behindCount"]} == {1, 1}
+
+    assert %{
+             "hasUpstream" => true,
+             "upstreamRef" => ^upstream,
+             "aheadCount" => 1,
+             "behindCount" => 1
+           } = status(context)
+
     context
   end
 
@@ -2270,7 +2276,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "inherited Git repository override variables are cleared so commands operate on the project's own repository",
        context do
-    # Not `git/2`: the test's own git sees the decoy variables too.
+    # Not `git/2`, which drops the decoy variables itself: the MC's git is under test.
     assert {:ok, %{out: branch}} = HalC2.Git.run(context.cwd, ~w(branch --show-current))
     branch = String.trim(branch)
     refute branch == "decoy-branch"
@@ -2323,7 +2329,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
-  # Read as the MC reads a repository: the test's own git sees the decoy variables too.
+  # Read as the MC reads a repository, whatever its environment names.
   defp head(root, rev \\ "HEAD"), do: read_git(root, ["rev-parse", rev])
   defp subject(root), do: read_git(root, ~w(log -1 --format=%s))
 

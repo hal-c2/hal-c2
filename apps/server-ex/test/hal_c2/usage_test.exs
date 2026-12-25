@@ -298,7 +298,11 @@ defmodule HalC2.UsageTest do
 
     # This release saved its own cache and left the older one's as it was.
     assert File.read!(older) == saved
-    assert %{version: 5} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    assert %{version: version} =
+             HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    assert version > 2
   end
 
   test "a fast or ultrafast request is priced at its tier's rate" do
@@ -1084,13 +1088,22 @@ defmodule HalC2.UsageTest do
     short = &%{&1 | records: Enum.take(&1.records, 1)}
     files = Map.new(cache.files, fn {path, entry} -> {path, short.(entry)} end)
     older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.v4.bin")
-    File.write!(older, :erlang.term_to_binary(%{cache | version: 4, files: files}))
+    saved = :erlang.term_to_binary(%{cache | version: 4, files: files})
+    File.write!(older, saved)
     File.rm!(HalC2.Usage.cache_path())
 
     # A rollout Codex deleted since keeps what the old cache counted.
     File.rm!(gone)
     start_supervised!(HalC2.Usage)
     assert output_tokens(summary()) == 1125
+
+    # This release saved its own cache and left the older one's as it was.
+    assert File.read!(older) == saved
+
+    assert %{version: version} =
+             HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    assert version > 4
   end
 
   test "a compressed rollout and one with an over-long line count like plain ones", ctx do

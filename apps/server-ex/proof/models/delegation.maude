@@ -81,6 +81,11 @@ mod DELEGATION is
   --- that takes that turn's end for the prompt's, for the check that it must not.
   op prompt : Bool -> Item [ctor] .
   op any-end : -> Item [ctor] .
+  --- A continuation its agent has yet to take, and one that failed before it did, which
+  --- the store has as waiting to be sent again; each with the tries left after it.
+  ops untaken retry : Nat -> Item [ctor] .
+  --- A settle that does not see that wait, for the check that it must.
+  op unseen : -> Item [ctor] .
   --- The caller moving to another machine, which takes no message meanwhile, and how many
   --- moves that are called off are to come.
   op moving : -> Item [ctor] .
@@ -115,6 +120,8 @@ mod DELEGATION is
 
   op attempts : -> Nat .
   eq attempts = 2 .
+  op tries : -> Nat .
+  eq tries = 2 .
 
   --- How a finished task reaches the parent: not at all once disposed, as a message when
   --- the task always wakes it or it is idle, else it is only acknowledged.
@@ -222,11 +229,18 @@ mod DELEGATION is
   eq unlimit(C) = C [owise] .
 
   op owes : Conf -> Bool .
-  eq owes(bg C) = true .
-  eq owes(stale C) = true .
-  eq owes(notice C) = true .
-  eq owes(silent C) = true .
-  eq owes(C) = false [owise] .
+  eq owes(retry(F) C) = not blind(C) .
+  eq owes(C) = leaves(C) [owise] .
+  --- Work a run left behind, which a boot ends; a continuation to send again outlasts it.
+  op leaves : Conf -> Bool .
+  eq leaves(bg C) = true .
+  eq leaves(stale C) = true .
+  eq leaves(notice C) = true .
+  eq leaves(silent C) = true .
+  eq leaves(C) = false [owise] .
+  op blind : Conf -> Bool .
+  eq blind(unseen C) = true .
+  eq blind(C) = false [owise] .
   --- A background command still running, which only its end or a cancel clears.
   op commanding : Conf -> Bool .
   eq commanding(bg C) = true .
@@ -254,8 +268,9 @@ mod DELEGATION is
     if K < N /\ not prompting(C) .
   --- A working run leaves a provider subagent no report will end.
   crl [stale-start] :
-    child(true, N, K) stales(s F) mc(up) task(running, D, W)
-    => child(true, N, K) stale stales(F) mc(up) task(running, D, W) if K < N .
+    { child(true, N, K) stales(s F) mc(up) task(running, D, W) C }
+    => { child(true, N, K) stale stales(F) mc(up) task(running, D, W) C }
+    if K < N /\ not prompting(C) .
   --- The command ends. A provider that wakes itself is woken between turns with a run
   --- about it; for one that does not, the child is checked (end_task/3 in the ACP
   --- runtime).
@@ -325,6 +340,7 @@ mod DELEGATION is
   eq holding(C) = false [owise] .
   op prompting : Conf -> Bool .
   eq prompting(prompt(E) C) = true .
+  eq prompting(untaken(F) C) = true .
   eq prompting(C) = false [owise] .
   op taking : Conf -> Bool .
   eq taking(any-end C) = true .
@@ -384,9 +400,10 @@ mod DELEGATION is
   --- With no run left working the task ends from its last run now, though a provider
   --- subagent still reads as running: nothing would report its end (upstream #32307).
   --- A background command still running keeps the task open, for its end or a cancel.
-  --- The Stop gives up the resume of a child on a usage limit.
+  --- The Stop gives up what waits to start the child again: a continuation to be sent
+  --- again, and the resume of a child on a usage limit.
   rl [stop-child] : { child-stop mc(up) child(true, N, K) C }
-    => { child-stop mc(up) stop-settle(child(true, N, K) unlimit(C)) } .
+    => { child-stop mc(up) stop-settle(child(true, N, K) unretry(unlimit(C))) } .
 
   op stop-settle : Conf -> Conf .
   ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
@@ -396,6 +413,34 @@ mod DELEGATION is
   ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) undue(C)
     if K < N .
   eq stop-settle(C) = C [owise] .
+
+  --- ContinuationRetry ----------------------------------------------------------------
+
+  --- The agent takes the continuation's prompt, or may have: it is never sent again.
+  rl [taken] : { untaken(F) mc(up) C } => { mc(up) prompt-of(C) C } .
+  --- Or the run fails before that. Its end leaves the wait in the same commit, while
+  --- tries are left.
+  rl [unstarted] :
+    untaken(s F) child(true, N, K) mc(up)
+    => retry(F) child(true, N, s K) mc(up) rep(s K, attempts) .
+  rl [unstarted] :
+    untaken(0) child(true, N, K) mc(up) => child(true, N, s K) mc(up) rep(s K, attempts) .
+  --- The wait is over: the continuation is sent again, not for a task that was cancelled
+  --- or is marked to be, whose failed run is then the child's last.
+  crl [retry] :
+    { retry(F) child(true, K, K) mc(up) task(T, D, W) C }
+    => { child(true, s K, K) untaken(F) mc(up) task(T, D, W) C }
+    if T =/= cancelled /\ not stop-asked(C) .
+  crl [retry] :
+    { retry(F) child(true, K, K) mc(up) task(T, D, W) C }
+    => { child(true, K, K) mc(up) task(T, D, W) rep(K, attempts) C }
+    if T == cancelled or stop-asked(C) .
+  --- Or it is not wanted any more, and the failed run is the child's last.
+  rl [retry-off] : retry(F) child(true, K, K) mc(up)
+    => child(true, K, K) mc(up) rep(K, attempts) .
+  op unretry : Conf -> Conf .
+  eq unretry(retry(F) C) = C .
+  eq unretry(C) = C [owise] .
 
   --- recovery -------------------------------------------------------------------------
 
@@ -421,7 +466,7 @@ mod DELEGATION is
   --- Boot ends the child's working run and the commands it left running; the run, or a
   --- turn telling the child which commands stopped, may continue it.
   op interrupt : Conf -> Conf .
-  ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C) if K < N or owes(C) .
+  ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C) if K < N or leaves(C) .
   eq interrupt(C) = C [owise] .
   op was-cut : Conf -> Bool .
   eq was-cut(cut C) = true .
@@ -430,12 +475,14 @@ mod DELEGATION is
   eq undue(due C) = undue(C) .
   eq undue(on-hold C) = undue(C) .
   eq undue(prompt(E) C) = undue(C) .
+  eq undue(untaken(F) C) = undue(C) .
   eq undue(C) = C [owise] .
   op unbg : Conf -> Conf .
   eq unbg(bg C) = unbg(C) .
   eq unbg(stale C) = unbg(C) .
   eq unbg(notice C) = unbg(C) .
   eq unbg(silent C) = unbg(C) .
+  eq unbg(retry(F) C) = unbg(C) .
   eq unbg(C) = undue(C) [owise] .
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
@@ -450,7 +497,7 @@ mod DELEGATION is
   --- Recovery.continue/0: a run the restart cut off continues as a new run, or does not.
   --- A child whose caller the user stopped is not continued.
   crl [continue] :
-    { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) prompt-of(C) C }
+    { mc(b3) cut child(true, N, N) C } => { mc(b4) child(true, s N, N) untaken(tries) C }
     if N < 3 /\ not stop-asked(C) .
   rl [skip-continue] : { mc(b3) C } => { mc(b4) C } .
   op prompt-of : Conf -> Conf .
@@ -459,7 +506,7 @@ mod DELEGATION is
   --- Then a Stop a crash cut short is finished: the task is cancelled, as cancel/3 does,
   --- or left as it ended, and the mark cleared, so no later boot finishes it again.
   rl [finish-stop] : { mc(b4) stop-req task(running, D, W) settles(S) C }
-    => { mc(b4) task(cancelled, disposed, W) settles(s S) unlimit(C) } .
+    => { mc(b4) task(cancelled, disposed, W) settles(s S) unretry(unlimit(C)) } .
   crl [finish-stop] : { mc(b4) stop-req task(T, D, W) C } => { mc(b4) task(T, D, W) C }
     if T =/= running .
   crl [reconcile-after] : { mc(b4) C } => { mc(b5) resettle(uncut(C)) } if not stop-due(C) .
@@ -513,6 +560,7 @@ mod DELEGATION is
   eq kill(due C) = kill(C) .
   eq kill(on-hold C) = kill(C) .
   eq kill(prompt(E) C) = kill(C) .
+  eq kill(untaken(F) C) = kill(C) .
   eq kill(wait(waiting) C) = wait(dead) kill(C) .
   eq kill(C) = C [owise] .
 
@@ -539,6 +587,12 @@ mod DELEGATION is
   eq any-end-start(F) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                           wakes(0) child(false, 0, 0) wait(nowait) call(always)
                           cancel-call faults(F) prov(claude) bgs(1) any-end } .
+
+  --- As async-start, with a settle that does not see a continuation to be sent again.
+  op unseen-start : Nat Prov -> Sys .
+  eq unseen-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                            cancel-call faults(F) prov(P) bgs(1) unseen } .
 
   --- As async-start, with a move of the caller to come.
   op moving-start : Nat Prov -> Sys .
@@ -623,14 +677,16 @@ mod DELEGATION is
   eq lost-wake({ task(T, delivered, W) wakes(0) C }) = true .
   eq lost-wake({ C }) = false [owise] .
 
-  --- Ended (not cancelled) while the child works, a command of it runs, or Claude owes a
-  --- turn about one that ended or has yet to start on the prompt that continues it.
+  --- Ended (not cancelled) while the child works, a command of it runs, Claude owes a
+  --- turn about one that ended or has yet to start on the prompt that continues it, or
+  --- that prompt is to be sent again.
   ceq owing-settled({ task(ended, D, W) child(true, N, K) C }) = true if K < N .
   eq owing-settled({ task(ended, D, W) bg C }) = true .
   eq owing-settled({ task(ended, D, W) notice C }) = true .
   eq owing-settled({ task(ended, D, W) silent C }) = true .
   eq owing-settled({ task(ended, D, W) due C }) = true .
   eq owing-settled({ task(ended, D, W) prompt(E) C }) = true .
+  eq owing-settled({ task(ended, D, W) retry(F) C }) = true .
   eq owing-settled({ C }) = false [owise] .
 
   --- The Stop's mark outlives the Stop: the task ended, nothing is left to cancel it,
@@ -645,11 +701,22 @@ mod DELEGATION is
   eq cancelling(ending C) = true .
   eq cancelling(C) = false [owise] .
 
+  --- A child whose task was cancelled is sent its continuation again.
+  op cancelled-continued : Sys -> Bool .
+  ceq cancelled-continued({ task(cancelled, D, W) untaken(F) C }) = true if F < tries .
+  eq cancelled-continued({ C }) = false [owise] .
+
   --- A Stop or a cancel marked the task while it was open, and it did not end cancelled.
   op cancel-undone : Sys -> Bool .
   ceq cancel-undone({ stop-req task(T, D, W) C }) = true
     if T =/= running /\ T =/= cancelled .
   eq cancel-undone({ C }) = false [owise] .
+
+  --- The child's last run waits both to be sent again and for its usage limit's reset:
+  --- two would start it, and the caller would hear of the first to end.
+  op two-waits : Sys -> Bool .
+  eq two-waits({ child(true, K, K) retry(F) limit(K, E) C }) = true .
+  eq two-waits({ C }) = false [owise] .
 
   --- Ended (not cancelled) while a command of the child runs.
   eq bg-settled({ task(ended, D, W) bg C }) = true .
@@ -678,11 +745,12 @@ mod DELEGATION-PROPS is
   --- yet to be by this boot; the boot is done; and the task ended without its caller
   --- being told.
   --- The task's result waits for a caller that refused it; and the caller was sent it.
-  ops stopped over asked held cut-short booted untold waits sent : -> Prop [ctor] .
+  --- The child waits to be sent its continuation again, for a task that is running.
+  ops stopped over asked held cut-short booted untold waits sent retrying : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
-  vars N K : Nat .
+  vars N K F : Nat .
   var C : Conf .
   op launching : Conf -> Bool .
   eq launching(starting C) = true .
@@ -708,6 +776,8 @@ mod DELEGATION-PROPS is
   eq { C } |= booted = false [owise] .
   eq { task(ended, pending, W) C } |= waits = true .
   eq { C } |= waits = false [owise] .
+  eq { task(running, D, W) retry(F) C } |= retrying = true .
+  eq { C } |= retrying = false [owise] .
   eq { task(ended, delivered, W) C } |= sent = true .
   eq { C } |= sent = false [owise] .
   eq { task(ended, disposed, W) C } |= untold = true .

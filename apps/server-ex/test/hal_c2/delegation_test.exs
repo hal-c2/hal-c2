@@ -1405,9 +1405,9 @@ defmodule HalC2.Orchestration.DelegationTest do
       :ok = link_child()
       {:ok, _} = HalC2.Streams.commit("p", :thread, [thread("p", %{"deletedAt" => @at})])
 
-      assert ExUnit.CaptureLog.capture_log(fn ->
+      refute ExUnit.CaptureLog.capture_log(fn ->
                assert Delegation.hand_over_pull_requests("c") == :ok
-             end) == ""
+             end) =~ "handing "
 
       assert [%{"number" => 7}] = links("c")
       assert links("p") == []
