@@ -58,7 +58,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     })
   end
 
-  step "the shell row of {string} has status {string} because run {int} is the latest run",
+  step "the shell row of {string} has status {string} because run {int} is the latest run that started",
        %{args: [thread, status, n]} = context do
     row = World.row(context, thread)
     assert row["status"] == status

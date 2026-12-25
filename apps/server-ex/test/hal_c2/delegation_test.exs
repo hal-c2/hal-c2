@@ -2544,55 +2544,59 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert %{"wake" => "cancelled", "user" => "queued"} = child_runs()
     end
 
-    test "stops what the task's run delegated, not what a run started since did" do
-      delegate("running")
-      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "c"}
+    # A run started since that ended leaves the child idle, and the cancel interrupts it.
+    for status <- ~w(running completed) do
+      test "stops what the task's run delegated, not what a run started since did (#{status})" do
+        delegate("running")
+        lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "c"}
 
-      theirs = fn id, run_id ->
-        {:ok, _} =
-          HalC2.Streams.commit(id <> "-child", :thread, [
-            thread(id <> "-child", %{"lineage" => lineage}),
-            run(id <> "-run", 1, "running")
-          ])
+        theirs = fn id, run_id ->
+          {:ok, _} =
+            HalC2.Streams.commit(id <> "-child", :thread, [
+              thread(id <> "-child", %{"lineage" => lineage}),
+              run(id <> "-run", 1, "running")
+            ])
 
-        task = %{
-          "origin" => "app_owned",
-          "childThreadId" => id <> "-child",
-          "runId" => run_id,
-          "completionDelivery" => %{"state" => "pending"}
-        }
+          task = %{
+            "origin" => "app_owned",
+            "childThreadId" => id <> "-child",
+            "runId" => run_id,
+            "completionDelivery" => %{"state" => "pending"}
+          }
 
-        for {kind, id, extra} <- [
-              {"subagent", id, task},
-              {"node", id, %{}},
-              {"turn-item", "turn-item:subagent:" <> id, %{"ordinal" => 1, "type" => "subagent"}}
-            ],
-            do: {kind, id, %{"s" => Map.merge(%{"id" => id, "status" => "running"}, extra)}}
+          for {kind, id, extra} <- [
+                {"subagent", id, task},
+                {"node", id, %{}},
+                {"turn-item", "turn-item:subagent:" <> id,
+                 %{"ordinal" => 1, "type" => "subagent"}}
+              ],
+              do: {kind, id, %{"s" => Map.merge(%{"id" => id, "status" => "running"}, extra)}}
+        end
+
+        hook_with(fn
+          :cancelling, "task" ->
+            end_child("completed")
+
+            commit_c(
+              [run("cr2", 2, unquote(status), %{"startedAt" => @at})] ++
+                theirs.("old", "cr") ++ theirs.("new", "cr2")
+            )
+
+          _, _ ->
+            :ok
+        end)
+
+        assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+
+        HalC2.Test.Mc.World.await_stream(
+          "c",
+          &(StreamState.get(&1, "subagent")["old"]["status"] == "cancelled")
+        )
+
+        new = StreamState.get(HalC2.Streams.state("c"), "subagent")["new"]
+        assert %{"status" => "running", "completionDelivery" => %{"state" => "pending"}} = new
+        refute Map.has_key?(new, "stopRequestedAt")
       end
-
-      hook_with(fn
-        :cancelling, "task" ->
-          end_child("completed")
-
-          commit_c(
-            [run("cr2", 2, "running", %{"startedAt" => @at})] ++
-              theirs.("old", "cr") ++ theirs.("new", "cr2")
-          )
-
-        _, _ ->
-          :ok
-      end)
-
-      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
-
-      HalC2.Test.Mc.World.await_stream(
-        "c",
-        &(StreamState.get(&1, "subagent")["old"]["status"] == "cancelled")
-      )
-
-      new = StreamState.get(HalC2.Streams.state("c"), "subagent")["new"]
-      assert %{"status" => "running", "completionDelivery" => %{"state" => "pending"}} = new
-      refute Map.has_key?(new, "stopRequestedAt")
     end
 
     test "leaves the task cancelled and wakes nobody" do

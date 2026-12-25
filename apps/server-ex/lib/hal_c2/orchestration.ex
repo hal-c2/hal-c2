@@ -633,7 +633,9 @@ defmodule HalC2.Orchestration do
   # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
   # stops the subagents still working on what the thread delegated, from any turn, even
   # when nothing on the thread itself is left to stop, and ends its pull request watches
-  # until its next run (`watches_stopped/3`). Any other interrupt (an agent's
+  # until its next run (`watches_stopped/3`). A cancelled task's stop of its child names
+  # the runs that are the task's (`stopDelegatedBy`): only what those delegated stops
+  # (hal-c2#4022). Any other interrupt (an agent's
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
@@ -667,7 +669,7 @@ defmodule HalC2.Orchestration do
       )
 
       if command["stopDelegated"] == true,
-        do: HalC2.Orchestration.Delegation.stop_delegated(thread_id)
+        do: HalC2.Orchestration.Delegation.stop_delegated(thread_id, command["stopDelegatedBy"])
 
       active? =
         thread_id

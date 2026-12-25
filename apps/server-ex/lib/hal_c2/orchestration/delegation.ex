@@ -592,7 +592,8 @@ defmodule HalC2.Orchestration.Delegation do
       "threadId" => child_id,
       "runId" => (HalC2.Projection.Shell.latest_run(own) || %{})["id"],
       "holdQueue" => false,
-      "stopDelegated" => Keyword.get(opts, :stop_delegated, true)
+      "stopDelegated" => Keyword.get(opts, :stop_delegated, true),
+      "stopDelegatedBy" => Enum.map(own, & &1["id"])
     }
 
     interrupt =
