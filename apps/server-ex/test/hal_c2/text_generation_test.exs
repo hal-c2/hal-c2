@@ -151,6 +151,205 @@ defmodule HalC2.TextGenerationTest do
     message
   end
 
+  test "a title written outside the project's folder follows the project's switches", %{
+    repo: repo,
+    tmp_dir: dir,
+    log: log
+  } do
+    install([:claude, :codex])
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Shell)
+    :ok = HalC2.Shell.subscribe(self())
+    project(%{"type" => "project.create", "workspaceRoot" => repo})
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
+
+    settings!(%{
+      "projectSettingsOverrides" => %{
+        "p1" => %{
+          "providerInstances" => %{"codex" => %{"enabled" => false}},
+          "threadTitleInstructions" => "Answer in French."
+        }
+      }
+    })
+
+    elsewhere = Path.join(dir, "elsewhere")
+    File.mkdir_p!(elsewhere)
+
+    assert {:ok, _} =
+             TextGeneration.thread_title(elsewhere, "Fix the login page", project_root: repo)
+
+    assert [%{"argv" => argv, "prompt" => prompt}] = calls(log)
+    refute hd(argv) == "exec"
+    assert prompt =~ "Answer in French."
+  end
+
+  describe "which writer" do
+    setup do
+      install([:claude, :codex])
+      start_supervised!(HalC2.ProviderUsageLimits)
+      # Answers once the boot probe is done.
+      :ok = HalC2.ProviderUsageLimits.refresh([])
+      :ok
+    end
+
+    # Replaces the windows a test set earlier by id; a reset an hour from now.
+    defp used(instance, id, percent, resets_in \\ 3600) do
+      # A settings change makes the server read the instance again, which would
+      # replace these windows; let it finish that first.
+      _ = :sys.get_state(HalC2.ProviderUsageLimits)
+
+      :ok =
+        HalC2.ProviderUsageLimits.update(instance, [
+          %{
+            "id" => id,
+            "kind" => "session",
+            "label" => id,
+            "usedPercent" => percent,
+            "resetsAt" => DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), resets_in))
+          }
+        ])
+
+      _ = :sys.get_state(HalC2.ProviderUsageLimits)
+      :ok
+    end
+
+    defp pick(model, instance), do: %{"instanceId" => instance, "model" => model}
+
+    defp writes(repo, kind \\ :text), do: TextGeneration.model_selection(repo, kind)
+
+    test "is never one that is off or missing or spent while another may run", %{repo: repo} do
+      for codex <- [:on, :off, :missing, :spent],
+          claude <- [:on, :off, :missing, :spent],
+          custom <- [:on, :off, :spent],
+          chosen <- ~w(codex claudeAgent claudeWork) do
+        states = %{"codex" => codex, "claudeAgent" => claude, "claudeWork" => custom}
+
+        install(for {cli, state} <- [codex: codex, claude: claude], state != :missing, do: cli)
+
+        settings!(%{
+          "textGenerationModelSelection" => pick("chosen", chosen),
+          "providerInstances" => %{
+            "codex" => %{"driver" => "codex", "enabled" => codex != :off},
+            "claudeAgent" => %{"driver" => "claudeAgent", "enabled" => claude != :off},
+            "claudeWork" => %{"driver" => "claudeAgent", "enabled" => custom != :off}
+          }
+        })
+
+        used("codex", "primary", if(codex == :spent, do: 100, else: 0))
+        used("claudeAgent", "five_hour", if(claude == :spent, do: 100, else: 0))
+        used("claudeWork", "five_hour", if(custom == :spent, do: 100, else: 0))
+
+        installed? = fn
+          "codex" -> codex != :missing
+          _ -> claude != :missing
+        end
+
+        runs? = fn id -> states[id] != :off and installed?.(id) end
+        may? = fn id -> runs?.(id) and states[id] != :spent end
+        %{"instanceId" => written} = writes(repo)
+        why = inspect({states, chosen, written})
+
+        cond do
+          may?.(chosen) -> assert written == chosen, why
+          Enum.any?(Map.keys(states), may?) -> assert may?.(written), why
+          # Only out of usage: the user's own is kept, for its provider to say so.
+          true -> assert written == chosen, why
+        end
+
+        assert Settings.settings()["textGenerationModelSelection"] == pick("chosen", chosen)
+      end
+    end
+
+    test "is an added instance once the built-in ones are not to be had", %{repo: repo} do
+      settings!(%{
+        "providers" => %{
+          "codex" => %{"enabled" => false},
+          "claudeAgent" => %{"enabled" => false}
+        },
+        "providerInstances" => %{"claudeWork" => %{"driver" => "claudeAgent"}}
+      })
+
+      assert writes(repo) == pick(TextGeneration.default_model("claudeAgent"), "claudeWork")
+    end
+
+    test "takes the thread default's custom model of the instance while it has usage", %{
+      repo: repo
+    } do
+      default = %{
+        "instanceId" => "claudeWork",
+        "model" => "claude-opus-gateway",
+        "options" => [%{"id" => "effort", "value" => "high"}]
+      }
+
+      settings!(%{
+        "providers" => %{
+          "codex" => %{"enabled" => false},
+          "claudeAgent" => %{"enabled" => false}
+        },
+        "providerInstances" => %{
+          "claudeWork" => %{
+            "driver" => "claudeAgent",
+            "config" => %{"customModels" => ["claude-opus-gateway"]}
+          }
+        },
+        "defaultModelSelection" => default
+      })
+
+      assert writes(repo) == default
+
+      # Another model's weekly is not this one's, and extra usage comes after the plan.
+      used("claudeWork", "seven_day_sonnet", 100)
+      used("claudeWork", "five_hour", 10)
+      used("claudeWork", "monthly_spending", 100)
+      assert writes(repo) == default
+
+      used("claudeWork", "seven_day_opus", 100, -60)
+      assert writes(repo) == default
+
+      used("claudeWork", "seven_day_opus", 100)
+      assert writes(repo) == pick(TextGeneration.default_model("claudeAgent"), "claudeWork")
+    end
+
+    test "the source control writer that is spent gives way, and comes back", %{repo: repo} do
+      writer = pick("claude-sonnet-5-5", "claudeAgent")
+      settings!(%{"sourceControlWriterModelSelection" => writer})
+
+      used("claudeAgent", "five_hour", 100)
+      assert %{"instanceId" => "codex"} = writes(repo, :writer)
+
+      used("claudeAgent", "five_hour", 0)
+      assert writes(repo, :writer) == writer
+    end
+
+    test "Codex's credit cap stops only an account without plan windows", %{repo: repo} do
+      used("codex", "individual", 100)
+      assert %{"instanceId" => "claudeAgent"} = writes(repo)
+
+      used("codex", "primary", 10)
+      assert %{"instanceId" => "codex"} = writes(repo)
+    end
+  end
+
+  describe "a writer that answers the schema's key" do
+    for answer <- ["title", "Title", " \"TITLE.\" ", "`title`", ~s({"title":"title"})] do
+      test "#{inspect(answer)} is no title", %{repo: repo} do
+        install([:codex])
+        TestEnv.put_system("FAKE_TEXT_ANSWER", JSON.encode!(%{"title" => unquote(answer)}))
+        assert {:error, message} = TextGeneration.thread_title(repo, "Fix the login page")
+        assert message =~ "only the word"
+      end
+    end
+
+    test "a title that only holds the word is kept", %{repo: repo} do
+      install([:codex])
+      TestEnv.put_system("FAKE_TEXT_ANSWER", JSON.encode!(%{"title" => "Title bar colors"}))
+
+      assert {:ok, %{"title" => "Title bar colors"}} =
+               TextGeneration.thread_title(repo, "Fix the title bar")
+    end
+  end
+
   describe "model routing" do
     test "commits use the source control writer and titles the text generation model", %{
       repo: repo,
