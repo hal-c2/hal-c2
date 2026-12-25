@@ -13,7 +13,7 @@ defmodule HalC2.Test.SlowSave do
     Application.put_env(:hal_c2, :store_hook, {__MODULE__, :wait, [self()]})
     title = %{"s" => %{"title" => "x"}}
     spawn(fn -> HalC2.Store.append([{:thread, "slow", [{"thread", "slow", title}]}]) end)
-    assert_receive {:saving, store}, 5_000
+    assert_receive {:saving, store}, HalC2.Test.Wait.ms()
     Application.delete_env(:hal_c2, :store_hook)
     ExUnit.Callbacks.on_exit(fn -> release(store) end)
     store
