@@ -120,6 +120,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # Removes a clone grown past its bound, the store of submodules in it too, while no
   # run but `attempt`'s holds it and no checkout is a worktree of it: it is a cache, which
   # the next fetch fills again.
+  # Removes only the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
   defp renew(clone, attempt) do
     max = Application.get_env(:hal_c2, :code_review_clone_bytes, @clone_bytes)
 
@@ -130,6 +132,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
     if held == [] and File.dir?(clone) and HalC2.Git.tree_bytes(clone) > max do
       git(clone, ["worktree", "prune"])
+
       if File.ls(Path.join(clone, "worktrees")) in [{:ok, []}, {:error, :enoent}],
         do: File.rm_rf(clone)
     end
@@ -189,6 +192,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
+  # Removes only the review's own repository (`own_repository/1`).
+  # sobelow_skip ["Traversal.FileModule"]
   defp prepare_attempt(clone, {path, own}, remote, url, {number, _} = pull, base, attempt, only) do
     head_ref = "refs/hal-c2/code-review/#{number}/head"
     base_ref = "refs/hal-c2/code-review/#{number}/base"
@@ -221,6 +226,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # else of it; asked for by id, which git's protocol 2 allows for any commit.
   defp repository(clone, _path, _refs, nil), do: {:ok, clone}
 
+  # Named for the review's checkout (`own_repository/1`).
+  # sobelow_skip ["Traversal.FileModule"]
   defp repository(clone, path, refs, own) do
     repository = own_repository(path)
     File.rm_rf(repository)
@@ -255,8 +262,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
              [{"GIT_ALLOW_PROTOCOL", "file"}],
              timeout: @checkout_ms,
              watch: repository,
-             max_write_bytes:
-               Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
+             max_write_bytes: Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
            ),
          do: {:ok, repository}
   end
@@ -283,6 +289,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # a head or base `only` refuses, is removed by removing that repository, leaving the
   # clone, and whatever an agent's own git wrote into it meanwhile, as it was. Answers
   # `{:ok, {head, base, merge_base}}`.
+  # Removes only folders of the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
   defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt, only) do
     fetching(clone, fn ->
       sweep(clone, number)
@@ -380,6 +388,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # A bare repository under `clone` for `attempt`'s fetch, with the clone's objects as
   # its alternate: git sends what the clone has (its refs included) as what it need not
   # download. Made with no template, so it starts with no hooks.
+  # The attempt's name is the MC's, never the pull request's.
+  # sobelow_skip ["Traversal.FileModule"]
   defp incoming(clone, attempt) do
     incoming = Path.join([clone, "hal-c2-incoming", Path.basename(attempt)])
     File.mkdir_p!(Path.dirname(incoming))
@@ -405,6 +415,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # a pack by its index, so another git in the clone never sees an index without its
   # pack. The two are on one filesystem, so each move is a rename. A `.keep` left by a
   # fetch cut short stays behind, to be removed with `incoming`.
+  # Both are folders of the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
   defp absorb(incoming, clone) do
     from = Path.join([incoming, "objects", "pack"])
     to = Path.join([clone, "objects", "pack"])
@@ -915,6 +927,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   repository of its own it may have (`prepare/8`). With `root` nil, the clone went with
   its project and the checkout is files alone.
   """
+  # As in `place/3`, and the repository beside it.
+  # sobelow_skip ["Traversal.FileModule"]
   def remove(root, path) do
     if root do
       alone(root, fn ->
@@ -1200,6 +1214,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # Each review gets a worktree of its own, so whatever is left at `path` goes, and so
   # does what an add that failed or ran out of time wrote: the next attempt is at a
   # path of its own and would never clear it.
+  # `path` is the review's checkout in the plugin's store, named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   defp place(root, path, sha) do
     File.rm_rf(path)
     git(root, ["worktree", "prune"])
@@ -1269,6 +1285,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   # Run each time, as `git init` leaves a clone alone and finishes one it was cut short making.
   # `origin` is for the agent's git in a checkout; the plugin fetches `url` itself.
+  # The clone's own folder in the plugin's store.
+  # sobelow_skip ["Traversal.FileModule"]
   defp init(clone, url) do
     File.mkdir_p!(Path.dirname(clone))
 

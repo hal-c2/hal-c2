@@ -1117,10 +1117,15 @@ defmodule HalC2Plugins.CodeReview do
 
       flow_trigger =
         case event_kind do
-          "labelled" -> "label"
+          "labelled" ->
+            "label"
+
           # Any other text a flow's own filter let through asks for this review only.
-          "commented" -> if Enum.any?(comments, &command?(settings, &1)), do: "command", else: "flow"
-          _ -> "flow"
+          "commented" ->
+            if Enum.any?(comments, &command?(settings, &1)), do: "command", else: "flow"
+
+          _ ->
+            "flow"
         end
 
       ask_untrusted =
@@ -4096,7 +4101,16 @@ defmodule HalC2Plugins.CodeReview do
         do: [get_in(review, ["previous", "reviewedSha"])]
 
     fetch =
-      &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1, own)
+      &Checkout.prepare(
+        clone,
+        path,
+        remote,
+        review["number"],
+        review["baseBranch"],
+        only,
+        &1,
+        own
+      )
 
     fetched =
       with {:error, {:head, sha, history}} <- fetch.(head),
@@ -4357,6 +4371,8 @@ defmodule HalC2Plugins.CodeReview do
   defp sweep_out(checkout),
     do: retire(%{"checkout" => checkout, "root" => clone_of(checkout)})
 
+  # A sandboxed agent cannot replace its checkout's `.git`, which is mounted read-only.
+  # sobelow_skip ["Traversal.FileModule"]
   defp clone_of(checkout) do
     repos = Path.join(Host.data_dir(@id), "repos")
 
@@ -5739,6 +5755,8 @@ defmodule HalC2Plugins.CodeReview do
 
   # A named table that appears already holding `rows`: it is filled under another
   # name, then renamed.
+  # The names are the plugin's two constants.
+  # sobelow_skip ["DOS.BinToAtom"]
   defp table(name, rows) do
     loading = :"#{name}.loading"
     :ets.new(loading, [:named_table, :protected, read_concurrency: true])
@@ -5894,6 +5912,8 @@ defmodule HalC2Plugins.CodeReview do
 
   defp file, do: Path.join(Host.data_dir(@id), "reviews.json")
 
+  # Reads only `file/0`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp load do
     with {:ok, text} <- File.read(file()),
          {:ok, %{"reviews" => reviews} = saved} when is_map(reviews) <- JSON.decode(text) do
@@ -5991,6 +6011,8 @@ defmodule HalC2Plugins.CodeReview do
 
   defp per_server(_saved, _keep?), do: %{}
 
+  # Writes only `file/0` and a temporary file beside it.
+  # sobelow_skip ["Traversal.FileModule"]
   defp save(state) do
     tmp = file() <> ".tmp"
 
