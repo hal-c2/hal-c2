@@ -2128,7 +2128,8 @@ defmodule HalC2.CodeReviewTest do
         "comments" => [
           %{
             "author" => %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"},
-            "body" => "🔴 **High:**\n\nUnchecked input."
+            "body" =>
+              "🔴 **High:**\n\nUnchecked input.\n\n<!-- hal-c2-code-review:acme/api#1@abc123 unsandboxed -->"
           }
         ]
       },
@@ -2189,7 +2190,8 @@ defmodule HalC2.CodeReviewTest do
         "comments" => [
           %{
             "author" => %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"},
-            "body" => "No rating here.\n\n<!-- hal-c2-code-review:acme/api#1@abc123 -->"
+            "body" =>
+              "No rating here.\n\n<!-- hal-c2-code-review:acme/api#1@abc123 unsandboxed -->"
           }
         ]
       }
@@ -2278,7 +2280,8 @@ defmodule HalC2.CodeReviewTest do
         "comments" => [
           %{
             "author" => %{"login" => "hal-c2-bot", "isBot" => true, "id" => "id-hal-c2-bot"},
-            "body" => "🔴 **High:**\n\nUnchecked input."
+            "body" =>
+              "🔴 **High:**\n\nUnchecked input.\n\n<!-- hal-c2-code-review:acme/api#1@abc123 unsandboxed -->"
           },
           %{
             "author" => %{"login" => "stranger", "isUser" => true, "association" => "NONE"},
