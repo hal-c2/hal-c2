@@ -3784,7 +3784,7 @@ defmodule HalC2.Orchestration do
 
   defp title_messages(state) do
     state
-    |> StreamState.all("message")
+    |> HalC2.Projection.Timeline.shown_messages()
     |> Enum.filter(&(&1["role"] in ["user", "assistant"] and &1["streaming"] != true))
   end
 

@@ -101,7 +101,7 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.preamble/1" =>
         "the text the child's first message opens with; the model has the launch",
       "HalC2.Orchestration.Delegation.resolve_delivery/1" => @policy,
-      "HalC2.Orchestration.Delegation.acknowledge_child_read/3" =>
+      "HalC2.Orchestration.Delegation.acknowledge_child_read/4" =>
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
