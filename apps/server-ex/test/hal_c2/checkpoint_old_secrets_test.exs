@@ -55,6 +55,7 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
 
   test "restores and turn diffs go on with a cleaned checkpoint", %{repo: repo} do
     thread("t1", repo)
+    write!(repo, "target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")
     first = old_capture(repo, "t1", 1)
     write!(repo, "a.txt", "two\n")
     write!(repo, "mc-home/access-token", "#{@secret} again\n")
@@ -68,9 +69,11 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     # What the next turn's diff starts from is still kept with it.
     assert sha(repo, "#{second}^1:hal-c2-state") == parent
     assert git!(repo, ["diff", "--name-only", first, second]) == "a.txt\n"
+    # It still says what it left out, which a restore then leaves as it is.
+    assert Checkpoint.left_out(repo, first) == [cache: "target"]
 
     write!(repo, "a.txt", "three\n")
-    :ok = Checkpoint.restore(repo, first)
+    assert Checkpoint.restore_keeping(repo, first) == {:ok, [cache: "target"]}
     assert File.read!(Path.join(repo, "a.txt")) == "one\n"
     assert File.read!(Path.join(repo, "mc-home/access-token")) == "#{@secret} again\n"
     assert %{"status" => "ready"} = checkpoint("t1", 1)
