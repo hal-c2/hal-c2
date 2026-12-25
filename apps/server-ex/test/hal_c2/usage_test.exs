@@ -1099,7 +1099,11 @@ defmodule HalC2.UsageTest do
 
     # This release saved its own cache and left the older one's as it was.
     assert File.read!(older) == saved
-    assert File.regular?(HalC2.Usage.cache_path())
+
+    assert %{version: version} =
+             HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    assert version > 4
   end
 
   test "a compressed rollout and one with an over-long line count like plain ones", ctx do
