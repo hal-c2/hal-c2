@@ -3,14 +3,12 @@ defmodule HalC2.SettingsPropTest do
   `HalC2.Settings` against a model of its document: the settings, the version the
   next `put/2` must name, what settings.json holds, and the notifications a watcher
   is owed. Commands write through the RPC a client uses (validate, then a versioned
-  put), merge and drop keys with `update/1`, edit the file from outside as
-  `mix hal_c2.theme` does, edit it by hand just before a client saves the document it
-  read (the save keeps every setting the client left alone, nested ones too), save
-  over a provider value its manifest now refuses (held values are kept, a changed
-  one is refused), save snooze options (none, more than eight, or ones no client reads, are
-  refused), break it,
-  and restart the MC, which must keep the
-  document but starts counting versions again. A crash of the server alone leaves its
+  put), merge and drop keys with `update/1`, edit the file by hand just before a client
+  saves the document it read (the save keeps every setting the client left alone, nested
+  ones too), save over a provider value its manifest now refuses (held values are kept, a
+  changed one is refused), save snooze options (none, more than eight, or ones no client
+  reads, are refused), and restart the MC, which must keep the document but starts
+  counting versions again. A crash of the server alone leaves its
   heir holding the watchers and the settings last published, and so does a restart of
   its supervisor (the root heir holds them then): readers in the gap read what was
   published, and a watcher stays one, is sent the document and the keybinding rules
@@ -18,13 +16,18 @@ defmodule HalC2.SettingsPropTest do
   (`HalC2.Settings.Shared`), and so are the keybinding rules: every change to one is
   stamped, and members' records arrive in any order, from clocks behind or ahead of
   this one, and win only when newer; a keybinding edit queued behind them is made on
-  top of them. keybindings.json is edited by hand too, checked at once or only later, with
-  entries that are no rules and keys the MC does not know, emptied, removed or left as
-  something that is no list, then put back as it was, or saved between a member's rules
-  being read against it and written: whatever comes next (a client's edit, a member's
-  rules, a check, a restart), what the user wrote is still there, a file that is no list
-  takes no change and empties no record, and watchers are told exactly the rules the file
-  came to hold, none once two checks found it unusable, and never the ones they have.
+  top of them. Both files are edited by hand too, and nobody looks yet: settings.json
+  becomes another document, half of one, nothing, or is removed, then put back as it was
+  or repaired; keybindings.json gets entries that are no rules and keys the MC does not
+  know, is emptied, removed or left as something that is no list, then put back. Either is
+  also saved between a member's records being read against it and written. Whatever comes
+  next (a client's edit, a member's records, a check, a restart), what the user wrote is
+  still there. A settings.json that cannot be read takes no save, and the MC runs on with
+  the settings and records it had; one that is gone resets nothing until two checks found
+  it so. A keybindings.json that is no list takes no change and empties no record, and
+  watchers are told exactly the rules the file came to hold, none once two checks found it
+  unusable, and never the ones they have. What a member sent for one file is let go while
+  that file cannot take it, and what it sent for the other is not.
   Clients connect at any of those moments, are given the rules the others were told, and
   all hold what the file says once it is left alone. While the document cannot be read the shared keys stand in for it,
   so a write then resets none it left alone. Providers that change together are told
@@ -193,8 +196,9 @@ defmodule HalC2.SettingsPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # file: what settings.json holds, a document or :garbage, and exists whether there is
-  # one at all. pending: the documents a watcher has been sent and not yet drained,
+  # file: what settings.json holds, a document, :garbage or :missing, and seen what of it the
+  # server last took up, nil for none; gone: the last check found it missing, which the next
+  # one takes up. pending: the documents a watcher has been sent and not yet drained,
   # newest first. records: the shared keys' records, a local stamp taken from the
   # clock as :local. held: the document could not be read at start, so members'
   # records wait. rules_file: what keybindings.json holds, `{:list, entries}`, :garbage, :blank
@@ -209,8 +213,9 @@ defmodule HalC2.SettingsPropTest do
     do: %{
       doc: %{},
       version: 0,
-      file: %{},
-      exists: false,
+      file: :missing,
+      seen: :missing,
+      gone: false,
       watching: false,
       pending: [],
       parallel: false,
@@ -248,7 +253,7 @@ defmodule HalC2.SettingsPropTest do
           []
         else
           [
-            {2, {:call, __MODULE__, :external_edit, [doc(), boolean()]}},
+            {4, {:call, __MODULE__, :edit_settings, [settings_file(), boolean()]}},
             {3, {:call, __MODULE__, :put_over_hand_edit, [edits(), edits()]}},
             {1, {:call, __MODULE__, :merge, [@legacy_provider]}},
             {1, {:call, __MODULE__, :merge, [poisoned_preferences()]}},
@@ -266,7 +271,6 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {5, {:call, __MODULE__, :put_snooze_options, [snooze_options()]}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
-            {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
             {1, {:call, __MODULE__, :link_settings, [oneof([:direct, :climbing])]}},
             {3, {:call, __MODULE__, :link_intact, []}},
@@ -283,7 +287,12 @@ defmodule HalC2.SettingsPropTest do
             {4, {:call, __MODULE__, :gossip, [incoming()]}},
             {2, {:call, __MODULE__, :gossip_unwritable, [unwritable(), incoming()]}},
             {4, {:call, __MODULE__, :gossip, [changed_by_member(state)]}},
-            {3, {:call, __MODULE__, :gossip_edited_meanwhile, [incoming(), rules_text()]}},
+            {3,
+             {:call, __MODULE__, :gossip_edited_meanwhile,
+              ["keybindings.json", incoming(), rules_text()]}},
+            {3,
+             {:call, __MODULE__, :gossip_edited_meanwhile,
+              ["settings.json", incoming(), settings_text()]}},
             {2, {:call, __MODULE__, :records, []}},
             {2, {:call, __MODULE__, :bind, [rule_key()]}},
             {2, {:call, __MODULE__, :bind_racing, [rule_key(), incoming_rules()]}},
@@ -296,7 +305,7 @@ defmodule HalC2.SettingsPropTest do
             {3, {:call, __MODULE__, :rules, []}},
             {3, {:call, __MODULE__, :connect, []}},
             {3, {:call, __MODULE__, :settle, []}}
-          ] ++ after_hand_edit(state)
+          ] ++ after_hand_edit(state) ++ after_settings_edit(state)
         end
     )
   end
@@ -318,6 +327,22 @@ defmodule HalC2.SettingsPropTest do
         else: [{15, {:call, __MODULE__, :edit_rules, [state.taken, boolean()]}}]
   end
 
+  # The same for settings.json, which clients save meanwhile too.
+  defp after_settings_edit(%{file: file, seen: file}), do: []
+
+  defp after_settings_edit(state) do
+    [
+      {20, {:call, __MODULE__, :look, []}},
+      {30, {:call, __MODULE__, :gossip, [incoming()]}},
+      {10, {:call, __MODULE__, :settle, []}},
+      {5, {:call, __MODULE__, :merge, [doc()]}},
+      {5, {:call, __MODULE__, :read, []}}
+    ] ++
+      if state.file in [:garbage, :missing],
+        do: [{15, {:call, __MODULE__, :edit_settings, [settings_document(), boolean()]}}],
+        else: []
+  end
+
   # What happens while the server is down.
   defp gap, do: oneof([:keep, :watch, :unwatch, :connect])
 
@@ -336,6 +361,19 @@ defmodule HalC2.SettingsPropTest do
       if choice == :unset, do: doc, else: Map.put(doc, "nativeSubagents", choice)
     end
   end
+
+  # What the user leaves in settings.json: a document, the one the MC has (`:held`) among
+  # them; no file; or something that is no document (half a save, a list, nothing at all).
+  defp settings_file, do: frequency([{9, settings_text()}, {2, :missing}])
+
+  defp settings_text do
+    frequency([
+      {5, settings_document()},
+      {4, {:garbage, oneof(["{not json", "[]", "7", ""])}}
+    ])
+  end
+
+  defp settings_document, do: oneof([:held, doc()])
 
   # "token" is a streaming mode this version retired, and any other key's own value.
   defp shared_value, do: oneof(["x", "y", true, "token"])
@@ -630,10 +668,8 @@ defmodule HalC2.SettingsPropTest do
     Enum.map(stay, &elem(&1, 0)) ++ moved
   end
 
-  def precondition(state, {:call, _, :put_over_hand_edit, _}), do: state.file != :garbage
-
   def precondition(state, {:call, _, :link_settings, _}),
-    do: state.exists and state.file != :garbage and not state.link and not state.held
+    do: is_map(state.file) and not state.link and not state.held
 
   def precondition(state, {:call, _, :link_intact, _}), do: state.link
 
@@ -642,11 +678,21 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
 
-  # Held, the server lets a member's records go without a look at the rules.
-  def precondition(state, {:call, _, :gossip_edited_meanwhile, _}), do: not state.held
+  # A client's save over a hand edit no check has seen is `put_over_hand_edit/2`'s.
+  def precondition(state, {:call, _, op, _})
+      when op in [
+             :put_retry,
+             :put_queued_before_upgrade,
+             :merge,
+             :drop,
+             :model_change,
+             :carry_over
+           ],
+      do: state.file in [state.seen, :garbage, :missing]
 
   def precondition(state, {:call, _, op, _})
       when op in [
+             :put_over_hand_edit,
              :put_on_read,
              :put_snooze_options,
              :put_provider_changed,
@@ -656,7 +702,7 @@ defmodule HalC2.SettingsPropTest do
              :put_secret,
              :put_secret_unwritable
            ],
-      do: state.file != :garbage and not state.held
+      do: state.file in [state.seen, :missing] and not state.held
 
   # A shrunk sequence can leave a version that is no longer stale.
   def precondition(%{parallel: false} = state, {:call, _, :put_stale, [version, _]}),
@@ -678,11 +724,11 @@ defmodule HalC2.SettingsPropTest do
   defp link_after(state, {:call, _, :edit_rules, [file, in_place?]}),
     do: %{state | rules_link: state.rules_link and in_place? and file != :missing}
 
-  defp link_after(state, {:call, _, :external_edit, [_doc, in_place?]}),
-    do: %{state | link: state.link and in_place?}
+  defp link_after(state, {:call, _, :edit_settings, [file, in_place?]}),
+    do: %{state | link: state.link and in_place? and file != :missing}
 
   defp link_after(state, {:call, _, op, _})
-       when op in [:external_garbage, :put_over_hand_edit, :restart_unreadable_then_removed],
+       when op in [:put_over_hand_edit, :restart_unreadable_then_removed],
        do: %{state | link: false}
 
   defp link_after(state, _call), do: state
@@ -768,29 +814,16 @@ defmodule HalC2.SettingsPropTest do
   defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
 
-  defp advance(state, _result, {:call, _, :external_edit, [doc, _in_place?]}) do
-    state =
-      if current(doc) == state.doc and not state.held,
-        do: %{state | file: doc, exists: true},
-        else: state |> accepted(doc) |> Map.put(:file, doc)
-
-    followed(state, :check)
-  end
-
-  defp advance(state, _result, {:call, _, :external_garbage, [text]}) do
-    case JSON.decode(text) do
-      {:ok, %{}} -> state
-      _ -> followed(%{state | file: :garbage, exists: true}, :check)
-    end
-  end
-
   # An edit by hand is the server's to find: at its next check, a member's records, or a
   # client's edit, which is made on what the file holds.
   defp advance(state, _result, {:call, _, :edit_rules, [file, _in_place?]}),
     do: %{state | rules_file: on_disk(file)}
 
+  defp advance(state, _result, {:call, _, :edit_settings, [file, _in_place?]}),
+    do: %{state | file: settings_on_disk(file, state)}
+
   defp advance(state, _result, {:call, _, :look, []}),
-    do: %{followed(state, :check) | rules_pending: []}
+    do: %{checked(state) | rules_pending: []}
 
   defp advance(state, _result, {:call, _, :drain_rules, []}), do: %{state | rules_pending: []}
 
@@ -798,42 +831,38 @@ defmodule HalC2.SettingsPropTest do
     do: %{state | clients: state.clients + 1}
 
   defp advance(state, _result, {:call, _, :settle, []}),
-    do: state |> followed(:check) |> followed(:check)
+    do: state |> checked() |> checked()
 
-  defp advance(%{held: true} = state, _result, {:call, _, :gossip, _}), do: state
   defp advance(state, _result, {:call, _, :gossip, [incoming]}), do: gossiped(state, incoming)
 
-  # A merge is all or nothing: one file it changes that this MC cannot write lets go of
-  # everything the member sent.
-  defp advance(%{held: true} = state, _result, {:call, _, :gossip_unwritable, _}), do: state
-
+  # Each file's part of a member's records is all or nothing: one this MC cannot write lets
+  # go of its values and their records, not of the other file's.
   defp advance(state, _result, {:call, _, :gossip_unwritable, [file, incoming]}) do
-    # What the user changed by hand was taken up before it.
+    {rules, document} = sent(incoming)
+    # What the user changed by hand is taken up before it.
     state = followed(state, :merge)
-    merged = gossiped(state, incoming)
-
-    written? =
-      case file do
-        "keybindings.json" -> merged.rules_file != state.rules_file
-        "settings.json" -> merged.doc != state.doc
-        "settings-shared.json" -> merged.records != state.records
-      end
-
-    if written?, do: state, else: merged
+    state = unless_unwritable(state, rules_merged(state, rules), file)
+    state = followed_document(state, :merge)
+    unless_unwritable(state, document_merged(state, document), file)
   end
 
-  # Rules read against a file the user has saved since are not written over it, and
-  # everything else the member sent waits with them. Where the merge had no rules to
-  # write, or the save left the file as it was, it is made.
-  defp advance(state, _result, {:call, _, :gossip_edited_meanwhile, [incoming, file]}) do
-    state = followed(state, :merge)
-    merged = gossiped(state, incoming)
-    file = on_disk(file)
+  # Records read against a file the user has saved since are not written over it. Where the
+  # merge had nothing to write to that file, or the save left it as it was, it is made.
+  defp advance(state, _result, {:call, _, :gossip_edited_meanwhile, [name, incoming, text]}) do
+    {rules, document} = sent(incoming)
+    before = followed(state, :merge)
+    merged = rules_merged(before, rules)
 
-    cond do
-      merged.rules_file == state.rules_file -> %{merged | rules_file: file}
-      file == state.rules_file -> merged
-      true -> %{state | rules_file: file}
+    if name == "keybindings.json" do
+      before
+      |> saved_meanwhile(merged, :rules_file, on_disk(text))
+      |> followed_document(:merge)
+      |> document_merged(document)
+    else
+      # `:held` was read off the MC before any of it.
+      text = settings_on_disk(text, state)
+      before = followed_document(merged, :merge)
+      saved_meanwhile(before, document_merged(before, document), :file, text)
     end
   end
 
@@ -848,9 +877,6 @@ defmodule HalC2.SettingsPropTest do
   defp advance(state, _result, {:call, _, :bind_held, _}), do: state
 
   # The member's rules are taken up first, and the edit is made on whatever they leave.
-  defp advance(%{held: true} = state, _result, {:call, _, :bind_racing, [key, _incoming]}),
-    do: bound_rules(state, key)
-
   defp advance(state, _result, {:call, _, :bind_racing, [key, incoming]}),
     do: state |> gossiped(incoming) |> bound_rules(key)
 
@@ -882,17 +908,21 @@ defmodule HalC2.SettingsPropTest do
   # from the members again. A document that cannot be read is stood in for by the shared
   # keys' records.
   defp advance(state, _result, {:call, _, :restart, []}) do
-    records = if state.exists, do: state.records, else: Map.take(state.records, ["keybindings"])
+    {doc, records} =
+      case state.file do
+        :garbage ->
+          {for(
+             {key, %{"value" => value}} <- Map.take(state.records, @stamped),
+             into: %{},
+             do: {key, value}
+           ), state.records}
 
-    doc =
-      if state.file == :garbage,
-        do:
-          for(
-            {key, %{"value" => value}} <- Map.take(records, @stamped),
-            into: %{},
-            do: {key, value}
-          ),
-        else: current(state.file)
+        :missing ->
+          {%{}, Map.take(state.records, ["keybindings"])}
+
+        doc ->
+          {current(doc), stamp(state.records, current(doc), @stamped)}
+      end
 
     # The rules file is read afresh, a missing or empty one too.
     %{
@@ -902,6 +932,8 @@ defmodule HalC2.SettingsPropTest do
         watching: false,
         clients: 0,
         held: state.file == :garbage,
+        seen: if(state.file != :garbage, do: state.file),
+        gone: false,
         records: records
     }
     |> taken_up()
@@ -929,18 +961,8 @@ defmodule HalC2.SettingsPropTest do
   # Started on a file with nothing to read, which is then removed: a machine starting
   # over, as a deleted file is.
   defp advance(state, _result, {:call, _, :restart_unreadable_then_removed, []}) do
-    restarted =
-      advance(%{state | file: :garbage, exists: true}, nil, {:call, __MODULE__, :restart, []})
-
-    %{
-      restarted
-      | doc: %{},
-        file: %{},
-        exists: false,
-        held: false,
-        version: 1,
-        records: Map.take(restarted.records, ["keybindings"])
-    }
+    restarted = advance(%{state | file: :garbage}, nil, {:call, __MODULE__, :restart, []})
+    %{restarted | file: :missing} |> checked() |> checked()
   end
 
   defp advance(state, _result, {:call, _, :thread_ran, [agent, row?]}),
@@ -969,6 +991,38 @@ defmodule HalC2.SettingsPropTest do
 
   defp on_disk({:garbage, _text}), do: :garbage
   defp on_disk(file), do: file
+
+  defp settings_on_disk(:held, state), do: state.doc
+  defp settings_on_disk(file, _state), do: on_disk(file)
+
+  defp checked(state), do: state |> followed_document(:check) |> followed(:check)
+
+  # What the server makes of settings.json changed by hand since it last looked. One that is
+  # no document is never taken up. One that is gone can be an editor halfway through a save:
+  # it is taken up at the second check in a row that finds it so, as a machine starting over,
+  # which forgets the records of its settings.
+  defp followed_document(%{file: file, seen: file} = state, _by), do: %{state | gone: false}
+  defp followed_document(%{file: :missing} = state, :merge), do: state
+
+  defp followed_document(%{file: :missing, gone: false} = state, :check),
+    do: %{state | gone: true}
+
+  defp followed_document(%{file: :garbage} = state, _by), do: %{state | gone: false}
+
+  defp followed_document(%{file: file} = state, _by) do
+    doc = if file == :missing, do: %{}, else: current(file)
+
+    records =
+      if file == :missing, do: Map.take(state.records, ["keybindings"]), else: state.records
+
+    state =
+      if doc == state.doc and not state.held,
+        do: state,
+        else: accepted(%{state | records: records}, doc)
+
+    # The server only reads it.
+    %{state | file: file, seen: file, gone: false}
+  end
 
   # What the server makes of keybindings.json changed by hand since it last looked. One found
   # empty, gone or no list can be an editor halfway through a save: it is taken up at the
@@ -1049,51 +1103,95 @@ defmodule HalC2.SettingsPropTest do
   defp knows?(:all, _key), do: true
   defp knows?(knows, key), do: key == @first_override or key in knows
 
-  # A member's records taken up: the newer ones win, the document takes their keys,
-  # and the rules file their rules, unless it holds something the user has to repair or was
-  # just emptied: then the member's rules wait for its next gossip.
+  # A member's records taken up, the rules and then the settings: the newer ones win, and
+  # the file they are kept in takes their values. While it holds something the user has to
+  # repair, or was just emptied or removed, they wait for the member's next gossip.
   defp gossiped(state, incoming) do
-    state = followed(state, :merge)
+    {rules, document} = sent(incoming)
 
-    # No rules arrive as an unset, as this MC records them.
-    incoming =
-      Map.new(incoming, fn
-        {"keybindings", %{"value" => []} = record} ->
-          {"keybindings", Map.delete(record, "value")}
+    state
+    |> followed(:merge)
+    |> rules_merged(rules)
+    |> followed_document(:merge)
+    |> document_merged(document)
+  end
 
-        {"responseStreamingMode", %{"value" => "token"} = record} ->
-          {"responseStreamingMode", %{record | "value" => "paragraph"}}
+  # What a member sent, as this MC records it, for either file: no rules are an unset.
+  defp sent(incoming) do
+    incoming
+    |> Map.new(fn
+      {"keybindings", %{"value" => []} = record} ->
+        {"keybindings", Map.delete(record, "value")}
 
-        other ->
-          other
-      end)
+      {"responseStreamingMode", %{"value" => "token"} = record} ->
+        {"responseStreamingMode", %{record | "value" => "paragraph"}}
 
-    incoming =
-      if state.rules_file == :garbage or state.rules_file != state.taken,
-        do: Map.delete(incoming, "keybindings"),
-        else: incoming
+      other ->
+        other
+    end)
+    |> Map.split(["keybindings"])
+  end
 
-    records =
-      Map.merge(state.records, incoming, fn _key, ours, theirs ->
-        if order(theirs) > order(ours), do: theirs, else: ours
-      end)
+  defp newer(records, incoming) do
+    Map.filter(incoming, fn {key, theirs} ->
+      records[key] == nil or order(theirs) > order(records[key])
+    end)
+  end
+
+  defp rules_merged(%{rules_file: file, taken: file} = state, incoming) when file != :garbage do
+    case newer(state.records, incoming) do
+      %{"keybindings" => record} ->
+        rules = record["value"] || []
+        records = Map.put(state.records, "keybindings", record)
+
+        state =
+          if rules == rules_of(file),
+            do: state,
+            else: written(state, placed(entries(file), rules))
+
+        %{state | records: records}
+
+      _none ->
+        state
+    end
+  end
+
+  defp rules_merged(state, _incoming), do: state
+
+  defp document_merged(%{file: file, seen: file} = state, incoming) do
+    newer = newer(state.records, incoming)
 
     doc =
-      Enum.reduce(Map.take(records, @stamped), state.doc, fn
+      Enum.reduce(newer, state.doc, fn
         {key, %{"value" => value}}, doc -> Map.put(doc, key, value)
         {key, _reset}, doc -> Map.delete(doc, key)
       end)
 
-    rules = (records["keybindings"] || %{})["value"] || []
-
-    state =
-      if records["keybindings"] == state.records["keybindings"] or
-           rules == rules_of(state.rules_file),
-         do: state,
-         else: written(state, placed(entries(state.rules_file), rules))
-
-    state = %{state | records: records}
+    state = %{state | records: Map.merge(state.records, newer)}
     if doc == state.doc, do: state, else: accepted(state, doc)
+  end
+
+  defp document_merged(state, _incoming), do: state
+
+  # `merged`, unless `blocked` is a file it had to write.
+  defp unless_unwritable(state, merged, blocked) do
+    written? =
+      case blocked do
+        "keybindings.json" -> merged.rules_file != state.rules_file
+        "settings.json" -> merged.doc != state.doc
+        "settings-shared.json" -> merged.records != state.records
+      end
+
+    if written?, do: state, else: merged
+  end
+
+  # `merged` over a file the user saved as `text` once it was read.
+  defp saved_meanwhile(state, merged, file, text) do
+    cond do
+      Map.fetch!(merged, file) == Map.fetch!(state, file) -> Map.put(merged, file, text)
+      text == Map.fetch!(state, file) -> merged
+      true -> Map.put(state, file, text)
+    end
   end
 
   defp bound_rules(state, key), do: changed(state, &bound(&1, key))
@@ -1187,7 +1285,8 @@ defmodule HalC2.SettingsPropTest do
       state
       | doc: doc,
         file: doc,
-        exists: true,
+        seen: doc,
+        gone: false,
         held: false,
         version: state.version + 1,
         pending: if(state.watching, do: [doc | state.pending], else: state.pending),
@@ -1317,7 +1416,7 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def postcondition(state, {:call, _, :bind_racing, [key, incoming]}, result) do
-    state = if state.held, do: state, else: gossiped(state, incoming)
+    state = gossiped(state, incoming)
 
     case entries(state.rules_file) do
       nil ->
@@ -1349,11 +1448,14 @@ defmodule HalC2.SettingsPropTest do
             unreadable? == state.held))
   end
 
-  def postcondition(state, {:call, _, :saved, _}, result) do
-    case state.file do
-      :garbage -> match?({:error, _}, result)
-      file -> result == {:ok, current(file)}
-    end
+  # Whatever was typed in settings.json is there until the MC has taken it up.
+  def postcondition(state, {:call, _, :saved, _}, {read, file}) do
+    file == state.file and
+      case file do
+        :garbage -> match?({:error, _}, read)
+        :missing -> read == {:ok, %{}}
+        doc -> read == {:ok, current(doc)}
+      end
   end
 
   # The rules a client is given and what it is told is wrong with the file, as the server last
@@ -1375,25 +1477,29 @@ defmodule HalC2.SettingsPropTest do
 
   def postcondition(state, {:call, _, :records, _}, result), do: recorded?(result, state)
 
-  # What a check made of the rules file: the watcher's mail, and the record.
-  def postcondition(state, {:call, _, :look, _}, {told, records}) do
-    state = followed(state, :check)
-    told == Enum.reverse(state.rules_pending) and recorded?(records, state)
+  # What a check made of the files: the watcher's mail of the rules, the records, and the
+  # document, whose file it leaves as it is.
+  def postcondition(state, {:call, _, :look, _}, {told, records, document, file}) do
+    state = checked(state)
+
+    told == Enum.reverse(state.rules_pending) and recorded?(records, state) and
+      document == {state.doc, state.version} and file == state.file
   end
 
-  # What a member's records leave in the rules file.
-  def postcondition(%{held: true} = state, {:call, _, :gossip, _}, file),
-    do: file == state.rules_file
+  # What a member's records leave in the files.
+  def postcondition(state, {:call, _, :gossip, [incoming]}, files) do
+    state = gossiped(state, incoming)
+    files == {state.rules_file, state.file}
+  end
 
-  def postcondition(state, {:call, _, :gossip, [incoming]}, file),
-    do: file == gossiped(state, incoming).rules_file
-
-  # What a merge leaves of a rules file saved while it was made, its record, and nothing
-  # beside the files it wrote.
+  # What a merge leaves of a file saved while it was made, the records, and nothing beside
+  # the files it wrote.
   def postcondition(state, {:call, _, :gossip_edited_meanwhile, _} = call, result) do
-    {made?, file, records, staged} = result
+    {made?, files, records, staged} = result
     state = advance(state, result, call)
-    made? and file == state.rules_file and recorded?(records, state) and staged == []
+
+    made? and files == {state.rules_file, state.file} and recorded?(records, state) and
+      staged == []
   end
 
   # In the gap readers read the settings and rules last published. The rules a restart
@@ -1410,15 +1516,15 @@ defmodule HalC2.SettingsPropTest do
         )
   end
 
-  # A merge that failed on the rules wrote nothing beside the settings, so a file the
-  # user had there stays; one whose rules were unchanged staged the settings over it.
-  def postcondition(state, {:call, _, :gossip_unwritable, [file, incoming]}, {result, kept?}) do
-    state = if state.held, do: state, else: followed(state, :merge)
+  # The files and records are as a merge that let one part go leaves them. A file the user
+  # had beside the settings stays unless the settings were written.
+  def postcondition(state, {:call, _, :gossip_unwritable, [file, _]} = call, result) do
+    {files, records, kept?} = result
+    written? = advance(state, result, call).doc != followed_document(state, :merge).doc
+    state = advance(state, result, call)
 
-    result == :ok and
-      (kept? or
-         (file == "keybindings.json" and not state.held and
-            gossiped(state, incoming).rules_file == state.rules_file))
+    files == {state.rules_file, state.file} and recorded?(records, state) and
+      kept? == not (file == "keybindings.json" and written?)
   end
 
   # The link is still there, and the file it leads to holds what the model says.
@@ -1692,7 +1798,7 @@ defmodule HalC2.SettingsPropTest do
      Settings.hal_c2_subagents?(), Settings.unreadable?()}
   end
 
-  def saved, do: Settings.saved()
+  def saved, do: {Settings.saved(), settings_on_disk()}
 
   # The file moves into a dotfiles folder and settings.json becomes a link to it: by
   # its full path, or climbing out of another link (`hop/../settings.json`, `hop` leading
@@ -1727,16 +1833,17 @@ defmodule HalC2.SettingsPropTest do
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")
 
     link? = match?({:ok, %{type: :symlink}}, File.lstat(path))
+    {link?, settings_on_disk()}
+  end
 
-    file =
-      with {:ok, text} <- File.read(path),
-           {:ok, %{} = doc} <- JSON.decode(text) do
-        doc
-      else
-        _ -> :garbage
-      end
-
-    {link?, file}
+  defp settings_on_disk do
+    with {:ok, text} <- File.read(Path.join(HalC2.Paths.config_dir(), "settings.json")),
+         {:ok, %{} = doc} <- JSON.decode(text) do
+      doc
+    else
+      {:error, :enoent} -> :missing
+      _ -> :garbage
+    end
   end
 
   def rules_link_intact do
@@ -1769,9 +1876,19 @@ defmodule HalC2.SettingsPropTest do
 
   def edit_rules(file, in_place?), do: write_file(text(file), in_place?, "keybindings.json")
 
+  # The same for settings.json, as `mix hal_c2.theme` replaces it beside a live MC too.
+  def edit_settings(:missing, _in_place?) do
+    File.rm(Path.join(HalC2.Paths.config_dir(), "settings.json"))
+    :ok
+  end
+
+  def edit_settings(file, in_place?), do: write_file(text(file), in_place?, "settings.json")
+
   defp text({:list, entries}), do: JSON.encode!(entries)
   defp text({:garbage, text}), do: text
   defp text(:blank), do: ""
+  defp text(:held), do: JSON.encode!(Settings.settings())
+  defp text(%{} = doc), do: JSON.encode!(doc)
 
   # A client joins, and answers with the config it was given.
   def connect do
@@ -1791,27 +1908,20 @@ defmodule HalC2.SettingsPropTest do
     for client <- Process.get(:clients, []), do: GenServer.call(client, :rules)
   end
 
-  # The MC's own look at its files, what it told of the rules, and its records after.
+  # The MC's own look at its files, what it told of the rules, and what it holds after.
   def look do
     :ok = check()
-    {rules_sent(), Settings.shared_records()}
+    {rules_sent(), Settings.shared_records(), Settings.get(), settings_on_disk()}
   end
 
   def drain_rules, do: rules_sent()
-
-  # What `mix hal_c2.theme` does beside a live MC, replacing the file atomically, or
-  # an editor that writes over it in place.
-  def external_edit(doc, in_place?) do
-    write_file(JSON.encode!(doc), in_place?)
-    check()
-  end
 
   # A save making sure `nest` holds its objects, then a hand edit the file check has not
   # read, then a client's save of the document it read before the edit.
   def put_over_hand_edit(hand, client) do
     {:ok, _} = Settings.update(&nested/1)
     {base, version} = Settings.get()
-    write_file(JSON.encode!(change(base, hand)), false)
+    write_file(JSON.encode!(change(base, hand)), false, "settings.json")
 
     case write(change(base, client), version) do
       {:ok, %{"version" => version}} -> {:ok, version}
@@ -1819,12 +1929,7 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  def external_garbage(text) do
-    write_file(text, false)
-    check()
-  end
-
-  defp write_file(text, in_place?, name \\ "settings.json") do
+  defp write_file(text, in_place?, name) do
     path = Path.join(HalC2.Paths.config_dir(), name)
     File.mkdir_p!(Path.dirname(path))
 
@@ -1948,13 +2053,14 @@ defmodule HalC2.SettingsPropTest do
     held? = Settings.unreadable?()
     File.rmdir!(path)
     check()
+    check()
     held? and not Settings.unreadable?()
   end
 
   # What `HalC2.Cluster` hands on from a member, waited for.
   def gossip(records) do
     :ok = merge_shared(records)
-    rules_on_disk()
+    {rules_on_disk(), settings_on_disk()}
   end
 
   defp merge_shared(records) do
@@ -1964,25 +2070,26 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # A member's records arriving when one of the files a merge writes cannot be written:
-  # `<file>.hal-c2.tmp` is a directory. When that is the rules, which are staged first, a file
-  # of the user's already beside the settings (a dotfiles folder's) is there too, and
-  # says whether the failed merge left it: it never staged the settings over it.
+  # `<file>.hal-c2.tmp` is a directory. When that is the rules, a file of the user's already
+  # beside the settings (a dotfiles folder's) is there too, and says whether the settings
+  # were staged over it.
   def gossip_unwritable(file, records) do
     tmp = tmp_beside(file)
     File.mkdir_p!(tmp)
     theirs = if file == "keybindings.json", do: tmp_beside("settings.json")
     if theirs, do: File.write!(theirs, "the user's")
-    {result, _log} = ExUnit.CaptureLog.with_log(fn -> merge_shared(records) end)
-    {result, theirs == nil or File.read(theirs) == {:ok, "the user's"}}
+    {:ok, _log} = ExUnit.CaptureLog.with_log(fn -> merge_shared(records) end)
+    kept? = theirs == nil or File.read(theirs) == {:ok, "the user's"}
+    {{rules_on_disk(), settings_on_disk()}, Settings.shared_records(), kept?}
   after
     File.rm_rf!(tmp_beside(file))
     if file == "keybindings.json", do: File.rm(tmp_beside("settings.json"))
   end
 
-  # A member's records arriving, and the user's editor saving keybindings.json in place right
+  # A member's records arriving, and the user's editor saving one of the files in place right
   # after the merge has read it.
-  def gossip_edited_meanwhile(records, file) do
-    path = HalC2.Keybindings.path()
+  def gossip_edited_meanwhile(name, records, file) do
+    path = Path.join(HalC2.Paths.config_dir(), name)
     File.mkdir_p!(Path.dirname(path))
     edit = AfterRead.write(Process.whereis(Settings), path, text(file))
     {:ok, _log} = ExUnit.CaptureLog.with_log(fn -> merge_shared(records) end)
@@ -1993,7 +2100,7 @@ defmodule HalC2.SettingsPropTest do
           File.exists?(tmp_beside(file)),
           do: file
 
-    {made?, rules_on_disk(), Settings.shared_records(), staged}
+    {made?, {rules_on_disk(), settings_on_disk()}, Settings.shared_records(), staged}
   end
 
   # A save writes beside the file it replaces, and settings.json may be a link to another.
