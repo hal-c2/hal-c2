@@ -3,6 +3,7 @@ defmodule HalC2.OrchestrationTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.TurnWatch
+  alias HalC2.Test.Wait
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -2063,6 +2064,20 @@ defmodule HalC2.OrchestrationTest do
     task
   end
 
+  # The one run in flight outlives its hour now. A short limit instead would race with
+  # the run: on a busy machine it can pass before the run has got as far as the test needs.
+  defp time_out_run do
+    assert %{runs: runs} = :sys.get_state(HalC2.ScheduledTasks)
+    assert [run_pid] = Map.keys(runs)
+    send(HalC2.ScheduledTasks, {:run_timeout, run_pid})
+  end
+
+  # The run's prompt has reached the thread's stream, suspended and traced, and waits there.
+  defp await_held_prompt(server) do
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", _, {:transact, _, _, _}}}, Wait.ms()
+    :erlang.trace(server, false, [:receive])
+  end
+
   # A timed-out run must clean up only its own prompt. The stream is held
   # while a user turn runs, so the run times out before its dispatch commits;
   # when the stream opens, the late dispatch queues the prompt behind that
@@ -2071,8 +2086,6 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
-    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
 
     thread_id = launch("wait for me")
     _ = await_run(thread_id, "running")
@@ -2080,7 +2093,10 @@ defmodule HalC2.OrchestrationTest do
 
     server = HalC2.Streams.ensure(thread_id)
     :ok = :sys.suspend(server)
+    :erlang.trace(server, true, [:receive])
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2088,7 +2104,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 10_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     state = await_statuses(thread_id, ["running", "cancelled"])
@@ -2109,8 +2125,6 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
-    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
 
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
@@ -2118,7 +2132,10 @@ defmodule HalC2.OrchestrationTest do
 
     server = HalC2.Streams.ensure(thread_id)
     :ok = :sys.suspend(server)
+    :erlang.trace(server, true, [:receive])
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2126,7 +2143,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 10_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     state = await_statuses(thread_id, ["completed", "interrupted"])
@@ -2144,10 +2161,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :scheduled_tasks_fire)
     end)
 
@@ -2182,7 +2197,7 @@ defmodule HalC2.OrchestrationTest do
     end)
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
 
     state = await_statuses(thread_id, ["completed", "running"])
 
@@ -2192,6 +2207,7 @@ defmodule HalC2.OrchestrationTest do
     assert HalC2.Orchestration.TurnWatch.driven?(scheduled_run)
 
     assert {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2199,7 +2215,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted", "completed"])
 
@@ -2257,7 +2273,7 @@ defmodule HalC2.OrchestrationTest do
         receive do
           :cleanup_go -> :ok
         after
-          10_000 -> :ok
+          Wait.ms() -> :ok
         end
       end
     end
@@ -2276,10 +2292,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :scheduled_tasks_fire)
       Application.delete_env(:hal_c2, :streams_hook)
     end)
@@ -2293,11 +2307,12 @@ defmodule HalC2.OrchestrationTest do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, dispatching_fire(self()))
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
     await_statuses(thread_id, ["completed", "running", "queued"])
 
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_cleanup, [self()]})
-    assert_receive {:cleanup_held, cleanup}, 15_000
+    time_out_run()
+    assert_receive {:cleanup_held, cleanup}, Wait.ms()
 
     # The active turn ends while the cleanup is held, promoting the
     # timed-out run's prompt into a running turn of its own.
@@ -2317,7 +2332,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted", "interrupted"])
 
@@ -2341,7 +2356,7 @@ defmodule HalC2.OrchestrationTest do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, dispatching_fire(self()))
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
 
     state = await_statuses(thread_id, ["completed", "running"])
 
@@ -2351,7 +2366,7 @@ defmodule HalC2.OrchestrationTest do
     assert HalC2.Orchestration.TurnWatch.driven?(scheduled_run)
 
     assert {:ok, %{"id" => _}} = HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
-    assert {:error, %{"message" => "Schedule task not found."}} = Task.await(caller, 10_000)
+    assert {:error, %{"message" => "Schedule task not found."}} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted"])
 
@@ -2374,6 +2389,7 @@ defmodule HalC2.OrchestrationTest do
     if count == 2 do
       server = HalC2.Streams.ensure(id)
       :ok = :sys.suspend(server)
+      :erlang.trace(server, true, [:receive, {:tracer, test}])
       send(test, {:launch_held, id, server})
     end
 
@@ -2391,10 +2407,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 2_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :streams_hook)
     end)
 
@@ -2415,8 +2429,10 @@ defmodule HalC2.OrchestrationTest do
     # for the launch's.
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_launch, [self()]})
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:launch_held, thread_id, server}, 5_000
+    assert_receive {:launch_held, thread_id, server}, Wait.ms()
     Application.delete_env(:hal_c2, :streams_hook)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2424,7 +2440,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
