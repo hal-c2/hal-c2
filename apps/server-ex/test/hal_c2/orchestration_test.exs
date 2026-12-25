@@ -6432,6 +6432,32 @@ defmodule HalC2.OrchestrationTest do
       assert plan.unconfirmed_since == 1
     end
 
+    # #3812: a run that never started leaves only this to tell a fork's conversation from
+    # one the command opened.
+    test "a command sent alone keeps that a fork opened the conversation it runs in" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "msg-fork-1", "hello")
+      [_, first] = runs(await_statuses(fork_id, ["completed", "completed"]))
+
+      HalC2.Streams.transact(fork_id, :thread, fn state ->
+        unsent = &Map.merge(&1, %{"startedAt" => nil, "status" => "failed"})
+        place = &Map.put(&1, "lastRunOrdinal", nil)
+
+        {[
+           Orchestration.upsert(state, "run", first["id"], unsent),
+           Orchestration.upsert(state, "provider-thread", first["providerThreadId"], place)
+         ], :ok}
+      end)
+
+      {:ok, _} = send_message(fork_id, "msg-fork-2", "/compact")
+      state = await_statuses(fork_id, ["completed", "failed", "completed"])
+
+      assert StreamState.get(state, "provider-thread")[first["providerThreadId"]]["forkedRunId"] ==
+               first["id"]
+    end
+
     # hal-c2#2581: the fork muted each stored link, and a link that is not an object
     # crashed it.
     test "a fork of a thread with an unreadable link copies the links that are objects" do

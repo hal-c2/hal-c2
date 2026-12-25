@@ -284,7 +284,10 @@ defmodule HalC2.Orchestration.Handoff do
             delta_changes ++
             summary_changes ++
             merge_changes ++
-            forked(state, provider_thread, conversation) ++
+            if(conversation in [:resume, :resend],
+              do: goes_on(state, provider_thread),
+              else: []
+            ) ++
             moved_changes ++ restart_changes ++ legacy_changes(state, legacy, ids, at),
           &is_nil/1
         )
@@ -795,7 +798,7 @@ defmodule HalC2.Orchestration.Handoff do
   # later run began another, or a rewind of Codex went back to this one. A run that ended
   # before its turn began may have opened none, and a later run its own, unless the provider
   # thread says it was forked (`forkedRunId`): Codex does at once
-  # (`HalC2.Codex.ThreadRuntime`), the others as the next run goes on in it (`forked/3`).
+  # (`HalC2.Codex.ThreadRuntime`), the others as the next run goes on in it (`goes_on/2`).
   defp fork_run(state, provider_thread) do
     runs = StreamState.get(state, "run")
     since = provider_thread["nativeSinceRunOrdinal"] || 0
@@ -812,9 +815,14 @@ defmodule HalC2.Orchestration.Handoff do
     )
   end
 
-  # The next run to go on in a conversation that a fork's unstarted run opened keeps that
-  # with the provider thread: once it began, nothing else tells the two apart.
-  defp forked(state, provider_thread, conversation) when conversation in [:resume, :resend] do
+  @doc """
+  What a run that goes on in `provider_thread`'s conversation keeps with it, a command sent
+  alone or a wake too: that a fork's run which never started opened it (`forkedRunId`). Once
+  another run began there, nothing else tells it from one that run opened (#3812).
+  """
+  @spec goes_on(StreamState.t(), map | nil) :: [tuple]
+  def goes_on(state, %{"nativeThreadRef" => %{"nativeId" => native}} = provider_thread)
+      when native != nil do
     run = fork_run(state, provider_thread)
 
     if run && run["startedAt"] == nil && provider_thread["forkedRunId"] != run["id"] do
@@ -831,7 +839,7 @@ defmodule HalC2.Orchestration.Handoff do
     end
   end
 
-  defp forked(_state, _provider_thread, _conversation), do: []
+  def goes_on(_state, _provider_thread), do: []
 
   defp later_began?(runs, run) do
     Enum.any?(

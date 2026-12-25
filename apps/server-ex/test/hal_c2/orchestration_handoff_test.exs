@@ -1712,6 +1712,26 @@ defmodule HalC2.Orchestration.HandoffTest do
              ]
     end
 
+    # Found by the same property: the user then sent a command alone, which nothing hands over.
+    test "is not sent again to a fork whose first run never started, after a command" do
+      first = {2, "pt", "failed", "two", %{}}
+      last = %{"lastRunOrdinal" => nil}
+      state = forked([first], last)
+      own = HalC2.StreamState.get(state, "provider-thread")["pt"]
+
+      assert [{"provider-thread", "pt", %{"s" => %{"forkedRunId" => "run-2"} = kept}}] =
+               Handoff.goes_on(state, own)
+
+      specs = [
+        first,
+        {3, "pt", "completed", "/compact", @command},
+        {4, "po", "completed", "four", @began}
+      ]
+
+      plan = plan_run(forked(specs, Map.merge(last, kept)), 5)
+      assert times(plan, ["Fix the cart", "User: one", "User: two", "User: four"]) == [0, 0, 1, 1]
+    end
+
     # #3812, found by `prop/hal_c2/handoff_legacy_prop_test.exs`: nothing told a fork's
     # conversation from one that a later run began once the fork's first had not started.
     test "is not sent again to a fork whose first run never started, after a rewind" do

@@ -289,6 +289,7 @@ defmodule HalC2.HandoffLegacyPropTest do
   # opens the provider's first conversation says it holds none of the thread.
   defp quiet(n, provider, before, native) do
     if native == nil, do: hold(provider, [])
+    put(Handoff.goes_on(stream(), before))
     first = if before == nil, do: %{"firstRunOrdinal" => n, "lastRunOrdinal" => 0}, else: %{}
 
     put([
