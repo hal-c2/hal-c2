@@ -55,6 +55,19 @@ TUI keep in the same root, and from the files an install that came from the Node
 holds. `HAL_C2_MC_HOME` is a root for the MC alone, so it has no `elixir` level, and it outranks
 `HAL_C2_HOME` for the MC.
 
+## The marker in each directory
+
+An MC run with its home inside a project (`HAL_C2_MC_HOME`, a scratch MC) is only a folder of new
+files to the MC that project is open in, so its credentials and databases would be listed and
+committed. Every MC therefore leaves a marker in each of its directories
+([`home_marker.ex`](../../apps/server-ex/lib/hal_c2/home_marker.ex)). MCs of different versions
+recognise each other by its name and first line, so neither can change.
+
+Anyone can write a marker, a cloned repository or an agent included, so it is a hint and not a
+proof: it counts only while git tracks nothing in the folder
+([`other_homes.ex`](../../apps/server-ex/lib/hal_c2/workspace/other_homes.ex)). Loosening that would
+let a marker hide changes from the user's review.
+
 ## Temporary files
 
 `/tmp` is often a tmpfs, so what agents leave there is held in memory and pushed to swap, and

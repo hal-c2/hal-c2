@@ -229,6 +229,21 @@ defmodule HalC2.StorageCleanupTest do
     assert File.exists?(Path.join(path, "mc-config/settings.json"))
   end
 
+  # hal-c2#3834: a scratch home another MC was started with there.
+  test "a worktree another MC has its home in stays, and the reason names no file", %{repo: repo} do
+    path = thread(repo, "th-other", @settled)
+    home = Path.join(path, "scratch")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    :ok = HalC2.HomeMarker.write(home)
+
+    # Its files are untracked, which this rule alone would not keep.
+    settings(%{"worktreeUnchanged" => true, "worktreeKeepWhen" => "tracked-changes"})
+
+    assert kept(path) == "Holds another MC's files"
+    assert File.exists?(Path.join(home, "access-token"))
+  end
+
   test "a worktree whose submodule the MC keeps its settings in stays", %{
     repo: repo,
     tmp_dir: dir

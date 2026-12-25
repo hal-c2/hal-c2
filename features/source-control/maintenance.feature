@@ -274,6 +274,15 @@ Feature: Repository maintenance
       Then its branch is pushed to "acme/api"
       And the run is published with the pull request's address
 
+    # hal-c2#3841: the submodule shows as changed, and nothing in it can be committed.
+    @mc
+    Scenario: A submodule with nothing but the MC's own files changed does not keep the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And the MC keeps its own files in the submodule "dep" of its worktree
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
     @mc
     Scenario: The MC's own files are not named among the uncommitted changes
       Given a maintenance run on "acme/api" waiting with a commit
