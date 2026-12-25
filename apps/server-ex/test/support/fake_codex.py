@@ -517,6 +517,9 @@ for line in sys.stdin:
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
                 continue
             thread_id = params["threadId"]
+        elif method == "thread/resume" and params["threadId"].startswith("forked-"):
+            # As Codex keeps a thread it forked, a later app-server resumes it by its id.
+            thread_id = params["threadId"]
         start_mcp_servers()
         own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
@@ -968,6 +971,9 @@ for line in sys.stdin:
         # While FAKE_CODEX_KEEP_TURN's file exists, the turn keeps working after a steer.
         if not os.path.exists(os.environ.get("FAKE_CODEX_KEEP_TURN", "/nonexistent")):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+    elif method == "thread/fork" and refusal("FAKE_CODEX_REFUSE_FORK") is not None:
+        # While the file FAKE_CODEX_REFUSE_FORK names exists, forking is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_FORK")}})
     elif method == "thread/fork" and SESSIONS:
         # A fork by `path` reads that rollout; the new thread works in the given cwd.
         path = params.get("path") or rollout_find(params["threadId"])

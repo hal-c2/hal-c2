@@ -6366,6 +6366,43 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    # #3812
+    test "a native fork records what its source's conversation never got" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      assert [%{"sourcePoint" => _} = transfer] = transfers(fork(source_id, run["id"]))
+      refute Map.has_key?(transfer, "sourceHeld")
+
+      # As when a command opened the conversation, and another provider had run before it.
+      asked = %{
+        "id" => "asked",
+        "role" => "user",
+        "runId" => "run-asked",
+        "text" => "Fix the cart",
+        "createdAt" => run["requestedAt"]
+      }
+
+      other = %{
+        "id" => "run-asked",
+        "ordinal" => 0.5,
+        "status" => "completed",
+        "startedAt" => run["startedAt"],
+        "providerThreadId" => "another"
+      }
+
+      HalC2.Streams.transact(source_id, :thread, fn state ->
+        {[
+           Orchestration.upsert(state, "run", run["id"], &Map.put(&1, "sentTokens", 0)),
+           Orchestration.create("run", other["id"], other),
+           Orchestration.create("message", asked["id"], asked)
+         ], :ok}
+      end)
+
+      assert [%{"sourceHeld" => %{"through" => 0}}] = transfers(fork(source_id, run["id"]))
+    end
+
+    defp transfers(id), do: StreamState.list(current(id), "context-transfer")
+
     # A note that may not have arrived is no reason to hand over again what the source's
     # conversation held.
     test "a note that goes with a native fork leaves the fork its source's messages" do
