@@ -23,7 +23,11 @@ Rectangle {
 
     Item {
         flexDirection: "row"
-        Text { text: "Approval required"; color: Theme.colors.error }
+        Text {
+            objectName: "approvalHeading"
+            text: panel.approvals.icon + " Approval required"
+            color: Theme.colors.error
+        }
         Text {
             objectName: "approvalCount"
             visible: panel.approvals.countText !== ""

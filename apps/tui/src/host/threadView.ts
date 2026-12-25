@@ -8,6 +8,7 @@ import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkp
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
+import { TOOL_ICONS } from "../icons.ts";
 import {
   approvalTitle,
   describeApproval,
@@ -907,6 +908,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       count,
       index,
       panel: unrowed.length > 0,
+      // The icon a call waiting for the user has on a row.
+      icon: TOOL_ICONS.userInput.glyph,
       countText: count > 1 ? `${index + 1}/${count}` : "",
       // What kind of permission the selected request wants.
       title: spoken ? approvalTitle(spoken.requestKind) : "",
