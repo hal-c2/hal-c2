@@ -11,7 +11,7 @@ defmodule HalC2.ReviewLaunchTest do
   alias HalC2.ReviewSandbox
   alias HalC2.Subprocess
   alias HalC2.Subprocess.{Orphans, Scopes}
-  alias HalC2.Test.{Env, FakeSystemd}
+  alias HalC2.Test.{Dispatcher, Env, FakeSystemd}
 
   @moduletag capture_log: true
 
@@ -37,6 +37,8 @@ defmodule HalC2.ReviewLaunchTest do
     dir = Path.join(System.tmp_dir!(), "rl#{System.unique_integer([:positive])}")
     checkout = Path.join(dir, "checkout")
     File.mkdir_p!(checkout)
+    # A review asks the mise of the shims on its PATH, which are not to be the developer's.
+    Env.put_system("PATH", Dispatcher.path([]))
     Env.put_app(:home, Path.join(dir, "mc"))
     Env.put_app(:agent_sandbox_socket_dir, Path.join(dir, "s"))
     if Process.whereis(Proxy) == nil, do: start_supervised!(Proxy)

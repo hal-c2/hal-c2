@@ -24,7 +24,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
   require Logger
 
-  alias HalC2.PullRequests.Glob
+  alias HalC2.PullRequests.{Glob, SeenCommit}
   alias HalC2.SourceControl.Forgejo
 
   @page 50
@@ -790,20 +790,25 @@ defmodule HalC2.PullRequests.Forgejo do
   the caller having checked the account may (`viewer_permissions/1`, whose read of the
   repository is `repo`). A merge uses `method` (one `repo` allows) and deletes the
   branch when the repository's setting says to; one Forgejo made but whose branch it
-  could not delete is reported as made. A branch is updated by `update_method`.
+  could not delete is reported as made. A branch is updated by `update_method`. With
+  `seen`, a full commit id, a merge is of that head or not made.
   """
-  def action(ctx, repo, action, method \\ nil, update_method \\ nil)
+  def action(ctx, repo, action, method \\ nil, update_method \\ nil, seen \\ nil)
 
-  def action(ctx, repo, "merge", method, _update_method) do
+  def action(ctx, repo, "merge", method, _update_method, seen) do
     method = method || "merge"
     delete? = repo["default_delete_branch_after_merge"] == true
+    body = %{"Do" => @merge_styles[method], "delete_branch_after_merge" => delete?}
 
     case Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}/merge",
            method: "POST",
-           body: %{"Do" => @merge_styles[method], "delete_branch_after_merge" => delete?}
+           body: if(seen, do: Map.put(body, "head_commit_id", seen), else: body)
          ) do
       {:ok, _, _} ->
         :ok
+
+      error when seen != nil ->
+        SeenCommit.settle(error, "merge", seen, fn -> merged_at(ctx, seen, error) end)
 
       error ->
         # Forgejo answers an error when it merged but could not delete the branch.
@@ -814,7 +819,7 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  def action(ctx, _repo, state, _method, _update_method) when state in ~w(close reopen) do
+  def action(ctx, _repo, state, _method, _update_method, _seen) when state in ~w(close reopen) do
     with {:ok, _, _} <-
            Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}",
              method: "PATCH",
@@ -823,7 +828,7 @@ defmodule HalC2.PullRequests.Forgejo do
          do: :ok
   end
 
-  def action(ctx, _repo, "update-branch", _method, update_method) do
+  def action(ctx, _repo, "update-branch", _method, update_method, _seen) do
     style = if update_method == "rebase", do: "rebase", else: "merge"
 
     with {:ok, _, _} <-
@@ -835,6 +840,20 @@ defmodule HalC2.PullRequests.Forgejo do
              body: %{}
            ),
          do: :ok
+  end
+
+  # What `SeenCommit.settle/4` goes by. The head of a merged pull request still moves with
+  # its branch, so another one tells that somebody else merged it only where Forgejo refused
+  # the merge (405, 409). An error it gives once it merged says nothing of whose merge it is.
+  defp merged_at(ctx, seen, {:error, {_, detail}}) do
+    with {:ok, pull} <- get(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}") do
+      merged? = pull["merged"] == true
+      head = get_in(pull, ["head", "sha"])
+
+      if merged? and not SeenCommit.head?(seen, head) and not (detail =~ ~r/HTTP 40[59]/),
+        do: :unknown,
+        else: {:ok, merged?, head}
+    end
   end
 
   @doc "Posts `body` as a comment on the pull request's conversation."

@@ -7,8 +7,15 @@ type Menu = { options: Array<{ label: string; value: string }>; onChoose: (value
 
 const HEAD = "a".repeat(40);
 
-/** Opens the actions of pull request 42, which the MC reports with `permissions`. */
-async function openActions(permissions: Record<string, unknown>) {
+/**
+ * Opens the actions of pull request 42, which the MC reports with `permissions` and whatever
+ * `detail` says instead. Every action is refused with `refusal` when there is one.
+ */
+async function openActions(
+  permissions: Record<string, unknown>,
+  detail: Record<string, unknown> = {},
+  refusal?: string,
+) {
   const menus: Menu[] = [];
   const statuses: string[] = [];
   const ran: unknown[] = [];
@@ -33,14 +40,18 @@ async function openActions(permissions: Record<string, unknown>) {
         headSha: HEAD,
         workflowApprovalsRequired: 2,
         capabilities: {
-          actions: ["close", "approve-workflows"],
+          actions: ["close", "approve-workflows", "merge", "enable-auto-merge"],
           labels: false,
           reviewers: { request: permissions.requestReviewers === true, listCandidates: true },
         },
         mergeCapabilities: {},
         viewerPermissions: permissions,
+        ...detail,
       }),
-      runPullRequestAction: async (input: unknown) => void ran.push(input),
+      runPullRequestAction: async (input: unknown) => {
+        ran.push(input);
+        if (refusal) throw new Error(refusal);
+      },
       reviewerCandidates: async () => ({
         candidates: [
           { id: "core", login: "core", name: null, kind: "user", isRequested: false },
@@ -77,6 +88,42 @@ describe("pull request actions", () => {
       { number: 42, action: "close" },
     ]);
     expect(ran[1]).not.toHaveProperty("expectedHeadSha");
+  });
+
+  for (const action of ["merge", "enable-auto-merge"]) {
+    it(`asks for ${action} of the commit the user was shown, with a method or without`, async () => {
+      const plain = await openActions({ actions: [action] });
+      plain.menus.at(-1)!.onChoose(action);
+      await plain.settle();
+      expect(plain.ran).toMatchObject([{ number: 42, action, expectedHeadSha: HEAD }]);
+
+      const chosen = await openActions(
+        { actions: [action] },
+        { mergeCapabilities: { squash: true } },
+      );
+      chosen.menus.at(-1)!.onChoose(action);
+      chosen.menus.at(-1)!.onChoose("squash");
+      await chosen.settle();
+      expect(chosen.ran).toMatchObject([
+        { number: 42, action, mergeMethod: "squash", expectedHeadSha: HEAD },
+      ]);
+    });
+  }
+
+  it("names no commit when the host reported none", async () => {
+    const { menus, ran, settle } = await openActions({ actions: ["merge"] }, { headSha: null });
+    menus.at(-1)!.onChoose("merge");
+    await settle();
+    expect(ran).toHaveLength(1);
+    expect(ran[0]).not.toHaveProperty("expectedHeadSha");
+  });
+
+  it("shows why a merge was refused once there are new commits", async () => {
+    const refusal = "There are new commits since you read this, so it was not merged.";
+    const { menus, statuses, settle } = await openActions({ actions: ["merge"] }, {}, refusal);
+    menus.at(-1)!.onChoose("merge");
+    await settle();
+    expect(statuses.at(-1)).toContain(refusal);
   });
 
   it("asks the team chosen, not the person of the same name", async () => {

@@ -7652,7 +7652,8 @@ defmodule HalC2.OrchestrationTest do
     #!/usr/bin/env python3
     import json, sys
     args = sys.argv[1:]
-    if args[:2] == ["mcp", "list"]:
+    # Config overrides may come first, as an untrusted project's do.
+    if args[-3:] == ["mcp", "list", "--json"]:
         print("[]")
         sys.exit(0)
     sys.stdin.read()
