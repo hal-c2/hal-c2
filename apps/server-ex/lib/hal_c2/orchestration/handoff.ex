@@ -1583,6 +1583,8 @@ defmodule HalC2.Orchestration.Handoff do
           |> Enum.filter(&(MapSet.member?(clears, &1["id"]) and cleared?(state, &1)))
           |> Enum.reduce(after_ordinal, &max(&1["ordinal"], &2))
 
+    folders = folders(state)
+
     runs
     |> Enum.filter(&(&1["ordinal"] > since))
     |> Enum.map(fn run ->
@@ -1594,7 +1596,7 @@ defmodule HalC2.Orchestration.Handoff do
         provider: run["providerInstanceId"],
         status: run["status"],
         entries: entries,
-        files: Enum.flat_map(files, &elem(&1, 1))
+        files: files |> Enum.flat_map(&elem(&1, 1)) |> changed(folders)
       }
     end)
     |> Enum.reject(&(&1.entries == [] and &1.files == []))
@@ -1670,7 +1672,53 @@ defmodule HalC2.Orchestration.Handoff do
   defp entry({"turn-item", _, %{"type" => "checkpoint", "files" => [_ | _] = files} = item}),
     do: [{item["runId"], item["completedAt"] || item["startedAt"] || "", :files, files}]
 
+  # A change its agent reported without listing what changed: all it says is the name.
+  defp entry({"turn-item", _, %{"type" => "file_change", "fileName" => name} = item})
+       when is_binary(name) and name != "" do
+    if item["status"] == "completed" and item["changes"] in [nil, []],
+      do: [
+        {item["runId"], item["startedAt"] || "", :files, [%{"path" => name, "reported" => true}]}
+      ],
+      else: []
+  end
+
   defp entry(_row), do: []
+
+  # The folders the thread's turns are known to have worked in, a folder within another
+  # before it.
+  defp folders(state) do
+    (StreamState.list(state, "checkpoint-scope") ++ StreamState.list(state, "provider-session"))
+    |> Enum.map(& &1["cwd"])
+    |> Enum.filter(&(is_binary(&1) and Path.type(&1) == :absolute))
+    |> Enum.uniq()
+    |> Enum.sort_by(&byte_size/1, :desc)
+  end
+
+  # The files a run's checkpoint found, then those only its agent named: outside the
+  # repository or ignored by it, say. Each once, as first named.
+  defp changed(files, folders) do
+    {reported, found} = Enum.split_with(files, & &1["reported"])
+    paths = MapSet.new(found, & &1["path"])
+
+    found ++
+      (reported
+       |> Enum.uniq_by(&placed(&1["path"], folders))
+       |> Enum.reject(&(placed(&1["path"], folders) in paths)))
+  end
+
+  # A path its agent named as a checkpoint writes it: an absolute one from the one of
+  # `folders` it is in. In none of them it stays whole, as a path that only ends like one
+  # of the checkpoint's can be another file.
+  defp placed(name, folders) do
+    if Path.type(name) == :absolute do
+      Enum.find_value(folders, name, fn folder ->
+        within = Path.relative_to(name, folder)
+        if Path.type(within) == :relative, do: within
+      end)
+    else
+      Path.relative_to(name, "/")
+    end
+  end
 
   defp maintenance?(%{"role" => "user", "text" => text} = message) when is_binary(text),
     do:
@@ -1788,7 +1836,8 @@ defmodule HalC2.Orchestration.Handoff do
   the order they happened: `:user` and `:answer` (what the user said, a message and
   answers to the agent's questions), `:agent` (what another agent sent), `:notice`
   (`%{text, line}`, what the MC said happened), `:assistant` and `:command`
-  (`%{text, input, ended}`); `files` are what its checkpoint found it changed. The
+  (`%{text, input, ended}`); `files` are what its checkpoint found it changed, and what
+  only its agent reported (`"reported" => true`, a path without counts). The
   message that opened the thread counts as the user's whoever sent it.
 
   Every run is whole, under its heading, when they all fit. Otherwise each run is shown
@@ -2238,9 +2287,13 @@ defmodule HalC2.Orchestration.Handoff do
     more = length(files) - length(shown)
 
     listed =
-      Enum.map_join(shown, ", ", fn file ->
-        kind = if file["kind"] in [nil, "modified"], do: "", else: " (#{file["kind"]})"
-        "#{file["path"]}#{kind} +#{file["additions"] || 0} -#{file["deletions"] || 0}"
+      Enum.map_join(shown, ", ", fn
+        %{"reported" => true, "path" => name} ->
+          name
+
+        file ->
+          kind = if file["kind"] in [nil, "modified"], do: "", else: " (#{file["kind"]})"
+          "#{file["path"]}#{kind} +#{file["additions"] || 0} -#{file["deletions"] || 0}"
       end)
 
     "Files changed: " <> listed <> if(more > 0, do: " and #{more} more", else: "")

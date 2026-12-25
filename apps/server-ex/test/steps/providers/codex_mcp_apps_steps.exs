@@ -38,8 +38,16 @@ defmodule HalC2.Steps.Providers.CodexMcpApps do
     context
   end
 
+  # `tool_item` is the call of a scenario that opens no app (`timeline/tool-calls.feature`).
   step "the user looks at the tool call", context do
-    open_app(context)
+    case context do
+      %{tool_item: id} ->
+        {items, context} = World.timeline(context, World.current(context))
+        Map.put(context, :shown, Enum.find(items, &(&1["id"] == id)))
+
+      _ ->
+        open_app(context)
+    end
   end
 
   step "the app is shown and running in the thread", context do

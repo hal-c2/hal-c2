@@ -13,6 +13,7 @@ import {
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
+import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
@@ -29,7 +30,6 @@ import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.t
 import {
   changedFilesByMessage,
   deriveTimelineEntries,
-  diffStat,
   formatDiffCount,
   type FoldableRow,
   formatWorkingTimer,
@@ -1869,7 +1869,7 @@ function changedFilesLines(
   const allDirs = collectDirPaths(tree);
   const collapsed = ctx.view.collapsedDirs.get(turnCount) ?? new Set<string>();
   const rows = flattenFileTree(tree, collapsed);
-  const { additions, deletions } = diffStat(checkpoint.files);
+  const { count, additions, deletions } = checkpointFileTotals(checkpoint);
   const allCollapsed = allDirs.length > 0 && allDirs.every((path) => collapsed.has(path));
   const nameRoom = Math.max(8, width - 20);
   const stats = (add: number, del: number) => [
@@ -1879,7 +1879,7 @@ function changedFilesLines(
   const lines: TimelineLine[] = [
     line(
       styled(
-        chunk(`changed files (${checkpoint.files.length})`, { fg: palette.dim }),
+        chunk(`changed files (${count})`, { fg: palette.dim }),
         ...stats(additions, deletions),
         chunk("   ▸ diff", { fg: palette.dim }),
       ),
@@ -1925,10 +1925,10 @@ function changedFilesLines(
       ),
     );
   }
-  if (rows.length > CHANGED_FILES_ROW_CAP) {
-    lines.push(
-      line(styled(chunk(`  +${rows.length - CHANGED_FILES_ROW_CAP} more`, { fg: palette.dim }))),
-    );
+  // The rows past the cap, and the files the MC did not send.
+  const more = Math.max(0, rows.length - CHANGED_FILES_ROW_CAP) + count - checkpoint.files.length;
+  if (more > 0) {
+    lines.push(line(styled(chunk(`  +${more} more`, { fg: palette.dim }))));
   }
   return lines;
 }

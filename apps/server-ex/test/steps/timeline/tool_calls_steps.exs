@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
 
   alias HalC2.StreamState
   alias HalC2.Test.FakeAcp
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   # What the agent's tool call carries, by its ACP kind.
@@ -64,6 +65,81 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
   step "it receives the changes from before the first turn to after the last", context do
     assert %{"fromTurnCount" => 0, "toTurnCount" => 3, "diff" => diff} = context.diff
     assert changed_files(diff) == ["turn-1.txt", "turn-2.txt", "turn-3.txt"]
+    context
+  end
+
+  # The turn removes a file the one before it wrote and adds the rest, so it has both
+  # added and removed lines. A client follows the thread meanwhile.
+  step "a turn changed {int} files", %{args: [count]} = context do
+    thread = World.current(context)
+    context = World.finished_turns(context, thread, ["write old.txt"])
+    client = context |> World.client() |> Mc.sub(71, thread_shape(context, thread))
+    {_, client} = Mc.await(client, &(&1["t"] == "snapshot" and &1["id"] == 71 and &1["done"]))
+
+    context
+    |> World.put_client(client)
+    |> World.finished_turns(thread, ["swap old.txt for #{count - 1} files"])
+    |> Map.put(:changed, count)
+  end
+
+  # As events while it followed the thread, and as a snapshot when it opens it after.
+  step "a client receives the turn's checkpoint", context do
+    {live, client} = live_checkpoints(World.client(context), %{})
+
+    # Another client, as a socket follows a thread once.
+    other =
+      context
+      |> World.client("phone")
+      |> Mc.sub(72, thread_shape(context, World.current(context)))
+
+    {opened, other} = snapshot_checkpoints(other, %{})
+
+    context
+    |> World.put_client(client)
+    |> World.put_client("phone", other)
+    |> Map.put(:checkpoints, live: live, opened: opened)
+  end
+
+  step "it lists at most {int} of the changed files", %{args: [most]} = context do
+    for {how, checkpoints} <- context.checkpoints, {kind, checkpoint} <- checkpoints do
+      assert length(checkpoint["files"]) == most, "#{how} #{kind}"
+      assert %{"path" => "many/" <> _, "additions" => 1} = hd(checkpoint["files"])
+    end
+
+    context
+  end
+
+  step "it carries the totals of all {int} files and their added and removed lines",
+       %{args: [count]} = context do
+    # Every new file has one line, and the removed one had one.
+    totals = %{"count" => count, "additions" => count - 1, "deletions" => 1}
+
+    for {how, checkpoints} <- context.checkpoints,
+        {kind, checkpoint} <- checkpoints,
+        do: assert(checkpoint["filesTotal"] == totals, "#{how} #{kind}")
+
+    context
+  end
+
+  step "the full list is still kept for the turn's diff", context do
+    thread = World.current(context)
+    state = World.state(context, thread)
+
+    for kind <- ["checkpoint", "turn-item"] do
+      kept = state |> StreamState.list(kind) |> Enum.filter(&many?/1)
+      assert [%{"files" => files} = checkpoint] = kept
+      assert length(files) == context.changed
+      refute Map.has_key?(checkpoint, "filesTotal")
+    end
+
+    {%{"diff" => diff}, context} =
+      World.call!(context, "orchestration.getTurnDiff", %{
+        "threadId" => World.thread_id(context, thread),
+        "fromTurnCount" => 1,
+        "toTurnCount" => 2
+      })
+
+    assert length(changed_files(diff)) == context.changed
     context
   end
 
@@ -587,6 +663,134 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     |> FakeAcp.thread("Agent work")
   end
 
+  step "the provider reports a file change for {string} with an empty list of changes",
+       %{args: [name]} = context do
+    call = %{"toolCallId" => "call-1", "kind" => "edit", "locations" => [%{"path" => name}]}
+
+    turn = %{
+      "match" => "use the tool",
+      "steps" => [
+        %{
+          "update" =>
+            Map.merge(call, %{
+              "sessionUpdate" => "tool_call",
+              "title" => "Write",
+              "status" => "pending",
+              "content" => []
+            })
+        },
+        %{
+          "update" => %{
+            "sessionUpdate" => "tool_call_update",
+            "toolCallId" => "call-1",
+            "status" => "completed",
+            "content" => []
+          }
+        },
+        %{"text" => "Done."}
+      ]
+    }
+
+    context =
+      context
+      |> FakeAcp.install("opencode", %{"turns" => [turn | FakeAcp.turns()]}, enabled: true)
+      |> FakeAcp.thread("Agent work")
+      |> FakeAcp.send_message("use the tool")
+
+    Map.put(context, :state, FakeAcp.await_run(context, "completed"))
+  end
+
+  step "the work log and handoff history both name {string}", %{args: [name]} = context do
+    {items, context} = World.timeline(context, "Agent work")
+    assert [change] = Enum.filter(items, &(&1["type"] == "file_change"))
+    assert change["fileName"] == name
+    assert change["changes"] in [nil, []]
+
+    [run] = StreamState.list(context.state, "run")
+    history = HalC2.Orchestration.Handoff.transcript(context.state, run["ordinal"] + 1)
+    assert List.last(String.split(history, "\n\n")) == "Files changed: " <> name
+    context
+  end
+
+  # One character to the reader, made of three emoji.
+  @family "👩‍👩‍👧"
+
+  # An MCP app's result is the one tool output a client is sent a summary of.
+  step "a tool's output is too large to send and an emoji falls at the summary's limit",
+       context do
+    result = fn text -> %{"content" => [%{"type" => "text", "text" => text}]} end
+    [opening, _] = result.("|") |> JSON.encode!() |> String.split("|")
+    text = String.duplicate("a", 159 - String.length(opening)) <> @family
+    result = result.(text <> String.duplicate("b", 20_000))
+
+    context
+    |> World.add_item(World.current(context), "item-large", "dynamic_tool", nil, %{
+      "toolName" => "show",
+      "input" => %{},
+      "mcpApp" => %{"resourceUri" => "ui://demo/app", "toolResult" => result}
+    })
+    |> Map.merge(%{tool_item: "item-large", whole: JSON.encode!(result)})
+  end
+
+  step "its summary ends on a whole character", context do
+    assert %{"summary" => summary, "truncated" => true} = context.shown["mcpApp"]["toolResult"]
+    assert String.starts_with?(context.whole, summary)
+    assert String.last(summary) == @family
+    context
+  end
+
+  # It has all a Claude Bash result has too.
+  @printed ~s({"stdout":"built\\n","stderr":"","interrupted":false,"requestId":"r-1"}\n)
+
+  step ~s(a shell command prints a JSON object containing keys like {string} and {string} with a trailing newline),
+       %{args: keys} = context do
+    assert [] == keys -- Map.keys(JSON.decode!(String.trim(@printed)))
+    run = JSON.encode!(%{"command" => "cat result.json", "output" => @printed})
+
+    {{:ok, _}, context} =
+      World.send_message(context, World.current(context), "run command " <> run)
+
+    await_command(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the user expands that command's output in the work log", context do
+    Map.put(context, :shown, command_output(context))
+  end
+
+  step "the literal JSON object including its braces, {string} field and trailing newline is preserved verbatim",
+       %{args: [field]} = context do
+    assert context.shown == %{"output" => @printed, "running" => false}
+    assert context.shown["output"] =~ ~s("#{field}":)
+    context
+  end
+
+  step "legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026",
+       context do
+    rows = [
+      {"claudeAgent", "2026-10-07T23:59:59.999Z", "built\n"},
+      {"claudeAgent", "2026-10-08T00:00:00.000Z", @printed},
+      {"codex", "2026-10-07T23:59:59.999Z", @printed}
+    ]
+
+    for {{driver, at, shown}, n} <- Enum.with_index(rows), reduce: context do
+      context ->
+        context =
+          World.add_item(context, World.current(context), "old-#{n}", "command_execution", nil, %{
+            "nativeItemRef" => %{"driver" => driver, "nativeId" => "native-#{n}"},
+            "input" => "cat result.json",
+            "output" => @printed,
+            "exitCode" => 0,
+            "startedAt" => at,
+            "completedAt" => at,
+            "updatedAt" => at
+          })
+
+        assert command_output(context, "old-#{n}")["output"] == shown
+        context
+    end
+  end
+
   step "a command it started in the background reports progress in the middle of the message",
        context do
     context = FakeAcp.send_message(context, "write the table")
@@ -792,11 +996,11 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     |> Enum.find(&(&1["type"] == "command_execution"))
   end
 
-  defp command_output(context) do
+  defp command_output(context, item_id \\ nil) do
     {output, _} =
       World.call!(context, "orchestration.getCommandOutput", %{
         "threadId" => thread_id(context),
-        "itemId" => command_item(context)["id"]
+        "itemId" => item_id || command_item(context)["id"]
       })
 
     output
@@ -824,6 +1028,51 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
       end
     end)
   end
+
+  defp thread_shape(context, thread),
+    do: %{
+      "type" => "stream",
+      "mc" => Atom.to_string(node()),
+      "stream" => World.thread_id(context, thread)
+    }
+
+  # The checkpoint of the turn that changed very many files and its timeline item, by
+  # kind, folded from the events the client is sent.
+  defp live_checkpoints(client, held) do
+    {frame, client} = Mc.await(client, &(&1["t"] == "events" and &1["id"] == 71))
+
+    held =
+      for [_seq, kind, id, patch, _at] <- frame["events"],
+          kind in ["checkpoint", "turn-item"] and patch != %{"s" => nil},
+          reduce: held,
+          do: (held -> Map.put(held, {kind, id}, HalC2.Patch.apply(held[{kind, id}], patch)))
+
+    case many(held) do
+      %{"checkpoint" => _, "turn-item" => _} = both -> {both, client}
+      _ -> live_checkpoints(client, held)
+    end
+  end
+
+  defp snapshot_checkpoints(client, held) do
+    {frame, client} = Mc.await(client, &(&1["t"] == "snapshot" and &1["id"] == 72))
+    held = for [kind, id, entity] <- frame["rows"], into: held, do: {{kind, id}, entity}
+
+    if frame["done"] do
+      assert %{"checkpoint" => _, "turn-item" => _} = both = many(held)
+      {both, client}
+    else
+      snapshot_checkpoints(client, held)
+    end
+  end
+
+  defp many(held) do
+    for {{kind, _id}, entity} <- held,
+        kind in ["checkpoint", "turn-item"] and many?(entity),
+        into: %{},
+        do: {kind, entity}
+  end
+
+  defp many?(entity), do: match?([_, _ | _], entity["files"])
 
   defp changed_files(diff),
     do: for([_, path] <- Regex.scan(~r/^diff --git a\/(\S+) /m, diff), do: path) |> Enum.sort()

@@ -168,7 +168,7 @@ defmodule HalC2.Orchestration do
         output =
           if running,
             do: HalC2.Orchestration.CommandTail.get(thread_id, item_id) || item["output"] || "",
-            else: item["output"] || ""
+            else: kept_output(item)
 
         {:ok, %{"output" => output, "running" => running}}
 
@@ -182,6 +182,40 @@ defmodule HalC2.Orchestration do
   end
 
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
+
+  # An install HAL-C2 imports from kept Claude's whole Bash result as the output for a few
+  # days before this. Later, output that looks like one is what the command printed.
+  @claude_envelopes_until ~U[2026-10-08 00:00:00Z]
+
+  defp kept_output(%{"output" => ~s({"stdout") <> _ = output} = item) do
+    with "claudeAgent" <- item["nativeItemRef"]["driver"],
+         %DateTime{} = at <- instant(item["startedAt"]) || instant(item["updatedAt"]),
+         :lt <- DateTime.compare(at, @claude_envelopes_until),
+         {:ok, %{"stdout" => out, "stderr" => err, "interrupted" => interrupted}}
+         when is_binary(out) and is_binary(err) and is_boolean(interrupted) <-
+           JSON.decode(output) do
+      [out, err]
+      |> Enum.reject(&(String.trim(&1) == ""))
+      |> Enum.reduce("", fn text, before ->
+        if before == "" or String.ends_with?(before, "\n"),
+          do: before <> text,
+          else: before <> "\n" <> text
+      end)
+    else
+      _ -> output
+    end
+  end
+
+  defp kept_output(item), do: item["output"] || ""
+
+  defp instant(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, instant, _offset} -> instant
+      _ -> nil
+    end
+  end
+
+  defp instant(_at), do: nil
 
   @doc """
   Whether `run`, a run record or nil, is under way: from its preparation until it ends.
