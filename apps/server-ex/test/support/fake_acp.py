@@ -309,6 +309,10 @@ for line in sys.stdin:
         if len(titling["answers"]) == 2:
             answer_title()
         continue
+    if method is None and mid == "ask":
+        # The client's answer to the request a prompt asked for; the trace has it.
+        send({"id": pending[0], "result": {"stopReason": "end_turn"}})
+        continue
     if method is None and mid == "perm-text":
         # Text generation's answer says what became of the tool it asked for.
         pid, sid = pending
@@ -480,7 +484,12 @@ for line in sys.stdin:
                             break
                         time.sleep(0.1)
             continue
-        if "Return JSON with keys title and needsRefinement." in text and os.environ.get("FAKE_TEXT_LOG"):
+        asked = re.fullmatch(r"ask (\S+) (\{.*\})", text)
+        if asked:
+            # "ask <method> <params>": one request to the client, whose answer ends the turn.
+            pending = (mid, sid)
+            send({"id": "ask", "method": asked.group(1), "params": dict(json.loads(asked.group(2)), sessionId=sid)})
+        elif "Return JSON with keys title and needsRefinement." in text and os.environ.get("FAKE_TEXT_LOG"):
             # A title writer that tries a command and a file read first.
             titling = {"pid": mid, "sid": sid, "text": text, "answers": {}, "images": prompt_images}
             send({"id": "tg-perm", "method": "session/request_permission", "params": {"sessionId": sid,

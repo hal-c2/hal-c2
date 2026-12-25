@@ -1,7 +1,6 @@
 defmodule HalC2.ReviewSandboxTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Acp.Antigravity.ClientFiles
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.{Bubblewrap, MicroVM, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
@@ -1039,33 +1038,6 @@ defmodule HalC2.ReviewSandboxTest do
   end
 
   describe "host-side isolation catches" do
-    test "Antigravity ClientFiles.read refuses attachments dir when attachments: false", %{
-      checkout: checkout
-    } do
-      in_workspace = Path.join(checkout, "hello.txt")
-      File.write!(in_workspace, "inside")
-
-      attachments_dir = HalC2.Attachments.dir()
-      File.mkdir_p!(attachments_dir)
-
-      attachment =
-        Path.join(attachments_dir, "review-test-#{System.unique_integer([:positive])}.txt")
-
-      File.write!(attachment, "secret attachment")
-      on_exit(fn -> File.rm(attachment) end)
-
-      # Allowed in workspace either way.
-      assert {:ok, %{"content" => "inside"}} =
-               ClientFiles.read(checkout, %{"path" => in_workspace}, attachments: false)
-
-      # Allowed in attachments by default, refused when attachments: false.
-      assert {:ok, %{"content" => "secret attachment"}} =
-               ClientFiles.read(checkout, %{"path" => attachment})
-
-      assert {:error, %{"code" => -32002}} =
-               ClientFiles.read(checkout, %{"path" => attachment}, attachments: false)
-    end
-
     test "ProjectEnvironment.for_turn/3 skips host .env loading for review_sandbox turns", %{
       checkout: checkout
     } do

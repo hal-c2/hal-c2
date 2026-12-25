@@ -36,6 +36,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
+  alias HalC2.Acp.Antigravity.ClientFiles
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
@@ -882,21 +883,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The agent reads text files of the thread's workspace (and the files attached to
   # its messages) through HAL-C2. A turn waiting on an approval still answers.
   # Antigravity's reads and writes answer with its own messages
-  # (`HalC2.Acp.Antigravity.ClientFiles`).
+  # (`HalC2.Acp.Antigravity.ClientFiles`). An agent in a sandbox reads and writes for
+  # itself (`contained?/1`), and is refused before its path is looked at.
   def handle_info(
         {:json_rpc, conn, {:request, id, "fs/read_text_file", params}},
         %{turn: turn} = state
       )
       when turn != nil do
-    attachments = not (Map.get(turn, :review_sandbox, false) or Map.get(turn, :sandbox, false))
-
     reply =
-      if Antigravity.antigravity?(state.agent),
-        do:
-          HalC2.Acp.Antigravity.ClientFiles.read(turn.cwd, params || %{},
-            attachments: attachments
-          ),
-        else: read_text_file(turn.cwd, params || %{}, attachments: attachments)
+      cond do
+        contained?(turn) -> unsupported("fs/read_text_file")
+        Antigravity.antigravity?(state.agent) -> ClientFiles.read(turn.cwd, params || %{})
+        true -> read_text_file(turn.cwd, params || %{})
+      end
 
     Connection.respond(conn, id, reply)
     {:noreply, state}
@@ -996,23 +995,13 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{turn: turn} = state
       )
       when turn != nil do
-    if Antigravity.antigravity?(state.agent) do
-      Connection.respond(
-        conn,
-        id,
-        HalC2.Acp.Antigravity.ClientFiles.write(turn.cwd, params || %{})
-      )
+    reply =
+      if Antigravity.antigravity?(state.agent) and not contained?(turn),
+        do: ClientFiles.write(turn.cwd, params || %{}),
+        else: unsupported("fs/write_text_file")
 
-      {:noreply, state}
-    else
-      Connection.respond(
-        conn,
-        id,
-        {:error, %{"code" => -32601, "message" => "fs/write_text_file is not supported"}}
-      )
-
-      {:noreply, state}
-    end
+    Connection.respond(conn, id, reply)
+    {:noreply, state}
   end
 
   # No client terminal is ever created, so every terminal an agent names is unknown.
@@ -1925,10 +1914,12 @@ defmodule HalC2.Acp.ThreadRuntime do
               "clientCapabilities" =>
                 %{
                   # Antigravity edits workspace files through HAL-C2 in chat
-                  # sessions; no agent gets a terminal.
+                  # sessions, an agent in a sandbox does so itself, and no agent
+                  # gets a terminal.
                   "fs" => %{
-                    "readTextFile" => true,
-                    "writeTextFile" => Antigravity.antigravity?(instance)
+                    "readTextFile" => not contained?(context),
+                    "writeTextFile" =>
+                      Antigravity.antigravity?(instance) and not contained?(context)
                   },
                   "terminal" => false,
                   # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
@@ -4150,9 +4141,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Kimi's records are read from where they reach before a turn's prompt is sent: the
   # turn's subagents' work comes after. While one still runs, they read on from there.
+  # A sandboxed Kimi's records are inside its sandbox, and the session id it names could
+  # lead to files of the user's, so none are read.
   defp watch_wire(%{kimi: false} = state), do: state
 
-  defp watch_wire(state) do
+  defp watch_wire(state),
+    do: if(contained?(state.turn), do: state, else: watch_records(state))
+
+  defp watch_records(state) do
     running = Enum.any?(state.subagents, fn {_, e} -> not e.done end)
 
     case state.wire do
@@ -5098,17 +5094,28 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Larger files are not text an agent should take whole.
   @max_read_bytes 10 * 1024 * 1024
 
-  # ACP's `fs/read_text_file`: an absolute path that stays, once symlinks resolve,
-  # in the workspace or among the uploads, from `line` (1-based) for `limit` lines.
+  # Whether the turn's agent runs in a sandbox. HAL-C2 is outside it and reads as the
+  # user: a path checked here can be swapped for a link before it is opened, and would
+  # then lead anywhere the user can read. The sandbox shows the agent its own files.
+  defp contained?(turn) do
+    Map.get(turn, :contain) != nil or Map.get(turn, :sandbox, false) or
+      Map.get(turn, :review_sandbox, false)
+  end
+
+  defp unsupported(method),
+    do: {:error, %{"code" => -32601, "message" => "#{method} is not supported"}}
+
   defp turn_trusted(context, fallback) do
     if Map.get(context, :review_sandbox, false) or Map.get(context, :sandbox, false),
       do: false,
       else: HalC2.Projects.trusted?(context[:project_id], fallback)
   end
 
-  defp read_text_file(cwd, %{"path" => path} = params, opts) when is_binary(path) do
+  # ACP's `fs/read_text_file`: an absolute path that stays, once symlinks resolve,
+  # in the workspace or among the uploads, from `line` (1-based) for `limit` lines.
+  defp read_text_file(cwd, %{"path" => path} = params) when is_binary(path) do
     if Path.type(path) == :absolute,
-      do: read_absolute(cwd, path, params, opts),
+      do: read_absolute(cwd, path, params),
       else:
         {:error,
          %{
@@ -5117,14 +5124,11 @@ defmodule HalC2.Acp.ThreadRuntime do
          }}
   end
 
-  defp read_text_file(_cwd, _params, _opts),
+  defp read_text_file(_cwd, _params),
     do: {:error, %{"code" => -32602, "message" => "fs/read_text_file needs a path"}}
 
-  defp read_absolute(cwd, path, params, opts) do
-    roots =
-      if Keyword.get(opts, :attachments, true),
-        do: [cwd, HalC2.Attachments.dir()],
-        else: [cwd]
+  defp read_absolute(cwd, path, params) do
+    roots = [cwd, HalC2.Attachments.dir()]
 
     with {:ok, real} <- HalC2.Paths.real(path),
          true <- Enum.any?(roots, &inside?(real, &1)),

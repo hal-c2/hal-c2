@@ -14,6 +14,7 @@
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
 #   hal-c2/hal-c2#3631 (a sandboxed review starts without the user's session in its environment)
 #   hal-c2/hal-c2#3707 (a review's agent that is a mise shim, agent_sandbox/shim.ex)
+#   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (the ACP file requests a sandboxed agent is refused)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
 #   Decisions:
@@ -174,6 +175,16 @@ Feature: Running agents in a sandbox
     Given "shop" runs its agents in a sandbox
     When a Codex thread in "shop" runs a turn
     Then the Codex session ran in the sandbox
+
+  # HAL-C2 is outside the sandbox, so a file it opens for the agent is one the sandbox does
+  # not check. Without the offer an agent uses its own tools, inside the sandbox.
+  # test/hal_c2/acp_contained_files_test.exs has each kind of sandbox.
+  @mc
+  Scenario: A sandboxed agent cannot have HAL-C2 read or write files for it
+    Given "shop" runs its agents in a sandbox
+    When a Grok thread in "shop" asks HAL-C2 to read a file of its checkout
+    Then Grok was not offered files through HAL-C2
+    And HAL-C2 refused to read the file
 
   @mc
   Scenario: Turning the sandbox off applies to the thread's next turn

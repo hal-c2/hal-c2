@@ -652,6 +652,50 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     |> World.run_turns(@thread, "codex", ["hello"])
   end
 
+  # --- files asked of HAL-C2 ----------------------------------------------------------
+
+  # The fake ACP agent as Grok, whose folder the sandbox lets it write its trace to.
+  step "a Grok thread in {string} asks HAL-C2 to read a file of its checkout",
+       %{args: [title]} = context do
+    home = Path.join([HalC2.Paths.data_dir(), "providers", "grok-sandboxed"])
+    File.mkdir_p!(home)
+    World.put_env("GROK_HOME", home)
+    World.put_env("FAKE_ACP_TRACE", Path.join(home, "trace.jsonl"))
+
+    World.put_app_env(:acp_commands, %{
+      "grok" => ["python3", "-u", Path.expand("../../support/fake_acp.py", __DIR__)]
+    })
+
+    path = Path.join(World.project(context, title).root, "asked.txt")
+    File.write!(path, "the file's text\n")
+    ask = "ask fs/read_text_file " <> JSON.encode!(%{"path" => path})
+    World.run_turns(context, @thread, "grok", [ask])
+  end
+
+  step "Grok was not offered files through HAL-C2", context do
+    assert [caps] =
+             for(
+               %{"method" => "initialize", "params" => params} <- heard_by_grok(),
+               do: params["clientCapabilities"]
+             )
+
+    assert caps["fs"] == %{"readTextFile" => false, "writeTextFile" => false}
+    context
+  end
+
+  step "HAL-C2 refused to read the file", context do
+    assert [%{"error" => %{"code" => -32601}}] =
+             for(%{"id" => "ask"} = answer <- heard_by_grok(), do: answer)
+
+    context
+  end
+
+  defp heard_by_grok do
+    for line <- File.stream!(System.get_env("FAKE_ACP_TRACE")),
+        %{"in" => heard} <- [JSON.decode!(line)],
+        do: heard
+  end
+
   # The fake Codex under the durable shim, as on a Unix-like machine outside the tests:
   # its program outlives the MC, and the next MC reattaches to it once it has saved the
   # idle thread (`HalC2.Subprocess.Durable`).
