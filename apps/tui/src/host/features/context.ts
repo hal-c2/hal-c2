@@ -1,4 +1,5 @@
 import {
+  COMPOSER_CONTEXT_LABEL_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
   COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
@@ -10,6 +11,23 @@ import type { Feature, FeatureKit } from "./kit.ts";
 
 /** The most terminal lines one chip carries; a longer pick keeps its newest lines. */
 export const TERMINAL_CONTEXT_MAX_LINES = 200;
+
+/** What the contract allows a review comment's section id. */
+const SECTION_ID_MAX_CHARS = 255;
+
+/** The first `max` characters of `text`, one fewer where that would halve an emoji. */
+function head(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return text.slice(0, /[\uD800-\uDBFF]/.test(text[max - 1]!) ? max - 1 : max);
+}
+
+/** What ends a text cut to fit its record, as on the desktop. */
+const TRUNCATED = "\n… truncated …";
+
+/** `text` cut to `max` characters, the marker saying so among them. */
+function truncated(text: string, max: number): string {
+  return text.length <= max ? text : `${head(text, max - TRUNCATED.length)}${TRUNCATED}`;
+}
 
 let contextSeq = 0;
 const contextId = (kind: string) =>
@@ -70,10 +88,17 @@ export function createContextFeature(kit: FeatureKit): Feature {
       | { open: boolean; title: string; files: ReadonlyArray<{ path: string; body: string }> }
       | undefined;
 
-  const attach = (record: KnownComposerContextRecord, said: string) => {
+  /** Adds `record` and says so, with the `cuts` made for it to fit. */
+  const attach = (
+    record: KnownComposerContextRecord,
+    said: string,
+    cuts: ReadonlyArray<string>,
+  ) => {
     const to = kit.addContext(record);
     // A review comment made while a question is open goes with its answer.
-    if (to) kit.status(to === "answer" ? said.replace(/prompt\.$/, "answer.") : said, "success");
+    const added = to === "answer" ? said.replace(/prompt\.$/, "answer.") : said;
+    const cut = cuts.filter(Boolean);
+    if (to) kit.status([added, ...cut].join(" "), cut.length > 0 ? "warning" : "success");
     else kit.status("Open a thread to attach context to its prompt.", "warning");
   };
 
@@ -89,7 +114,8 @@ export function createContextFeature(kit: FeatureKit): Feature {
     if (!current?.activeId || lines.length === 0) return;
     // Bounded twice: by lines, then by what a record may hold.
     const kept = lines.slice(-TERMINAL_CONTEXT_MAX_LINES);
-    const text = kept.join("\n").slice(-COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS);
+    const output = kept.join("\n");
+    const text = truncated(output, COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS);
     const start = from + (lines.length - kept.length);
     const count = kept.length;
     // Named as its tab is numbered, so two excerpts from two terminals read apart.
@@ -108,6 +134,10 @@ export function createContextFeature(kit: FeatureKit): Feature {
         text,
       },
       `Added ${count} terminal line${count === 1 ? "" : "s"} to the prompt.`,
+      [
+        kept.length === lines.length ? "" : "Lines before them were left out.",
+        text === output ? "" : "The output was cut to 64,000 characters.",
+      ],
     );
   };
 
@@ -155,13 +185,16 @@ export function createContextFeature(kit: FeatureKit): Feature {
         returnMode: "diff",
         onSubmit: (note) => {
           if (note === "") return;
+          const quoted = picked.join("\n");
+          const text = truncated(note, COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS);
+          const diffText = truncated(quoted, COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS);
           attach(
             {
               version: 1,
               contextId: contextId("review"),
               kind: "review-comment",
-              label: `${first.path} ${range}`,
-              sectionId: open.title as never,
+              label: head(`${first.path} ${range}`, COMPOSER_CONTEXT_LABEL_MAX_CHARS),
+              sectionId: head(open.title, SECTION_ID_MAX_CHARS) as never,
               sectionTitle: open.title,
               filePath: first.path as never,
               startIndex: first.index as never,
@@ -171,10 +204,14 @@ export function createContextFeature(kit: FeatureKit): Feature {
                 first.number === last.number
                   ? `${sameSide}${first.number}`
                   : `${sameSide}${first.number} to ${sameSide}${last.number}`,
-              text: note.slice(0, COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS),
-              diff: picked.join("\n").slice(0, COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS),
+              text,
+              diff: diffText,
             },
             `Note on ${first.path} ${first.number === last.number ? `line ${first.number}` : `lines ${first.number} to ${last.number}`} added to the prompt.`,
+            [
+              text === note ? "" : "The note was cut to 16,000 characters.",
+              diffText === quoted ? "" : "The lines it quotes were cut to 32,000 characters.",
+            ],
           );
         },
       });
