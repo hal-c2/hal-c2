@@ -49,7 +49,7 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         "reads the gateway token the model's gate is; changes no lease",
       "HalC2.ReviewSandbox.gateway_active?/1" => @reads,
       "HalC2.ReviewSandbox.watch_gateway/2" =>
-        "lets the close end a gateway request on its upstream; the model's listener is every connection through it",
+        "lets the close end a gateway request on its upstream, and limits how many are open; the model's listener is every connection through it",
       "HalC2.ReviewSandbox.unwatch_gateway/1" =>
         "takes back a gateway request's watch; changes no lease",
       "HalC2.ReviewSandbox.ended/1" => @reads,

@@ -58,6 +58,7 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
       |> put_req_header("authorization", "Bearer #{token}")
       |> put_req_header("x-api-key", token)
       |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept-encoding", "gzip, br")
       |> Gateway.call(token, ["v1", "messages"])
 
     assert conn.status == 201
@@ -68,6 +69,8 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     assert {"authorization", "Bearer #{@key}"} in headers
     assert {"x-api-key", @key} in headers
     refute Enum.any?(headers, fn {_, value} -> value =~ token end)
+    # A compressed answer's usage could not be read.
+    refute List.keymember?(headers, "accept-encoding", 0)
   end
 
   test "swaps a Gemini ?key= for the real key", %{token: token} do
@@ -110,6 +113,16 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
       |> Gateway.call(token, ["v1", "messages"])
 
     assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "refuses HTTP/2, whose requests die with an agent that hangs up", %{token: token} do
+    conn =
+      conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+      |> put_http_protocol(:"HTTP/2")
+      |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 505
     refute_received {:upstream, _, _, _, _, _}
   end
 

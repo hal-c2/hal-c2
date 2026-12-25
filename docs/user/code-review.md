@@ -208,8 +208,9 @@ it there to pick a model.
 
 A sandboxed review is stopped, and its sandbox deleted, when it runs past
 **Sandboxed review time limit** or its agent uses up **Sandboxed review token
-budget**, and when you stop, discard or review it again. The budget counts what
-the agent reports, so a spending limit on the API key is the firm cap. **Stop** on the Reviews page or in the
+budget**, and when you stop, discard or review it again. In OpenShell the
+budget counts what the agent reports, so a spending limit on the API key is the firm
+cap; the built-in sandbox counts what each model call says it used. **Stop** on the Reviews page or in the
 review's thread stops a running review.
 
 A review in the built-in sandbox is also stopped when it adds more than 5 GiB or

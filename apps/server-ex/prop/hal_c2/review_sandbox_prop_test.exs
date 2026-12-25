@@ -17,6 +17,9 @@ defmodule HalC2.ReviewSandboxPropTest do
   - every open binding mints a live per-review CLIProxyAPI gateway token resolvable via
     `lookup_gateway/1`, and closing (explicitly or by token budget) revokes that token
     immediately;
+  - at most 16 model calls of a review are open at once (`watch_gateway/2`): the next is
+    `:busy`, one that ends makes room for one, a closed review lets none in and tells the
+    open ones, and a replaced lease's calls take no room of the new one's;
   - `report_tool?/2` names the tool whose taken report closes the review only while that
     review is open, and only the one it was opened with;
   - closing a thread before it is opened latches it closed so a later `open/1` fails;
@@ -49,6 +52,7 @@ defmodule HalC2.ReviewSandboxPropTest do
   @spend_keys ["main", "sub-1"]
   # Fills are far enough from the limit that a folder's own blocks do not matter.
   @storage_kib 250
+  @max_model_calls 16
 
   property "review sandbox leases, ownership, gateway tokens, and token budgets stay fail-closed",
     numtests: HalC2.Prop.numtests(25) do
@@ -92,6 +96,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       tokens: 0,
       spent: %{},
       filled: 0,
+      calls: 0,
       ended: nil,
       had_token: false
     })
@@ -109,6 +114,8 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_fill,
        [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
       {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
+      {:call, __MODULE__, :do_model_calls, [oneof(@threads), oneof([1, 12, 20])]},
+      {:call, __MODULE__, :do_end_model_call, [oneof(@threads)]},
       {:call, __MODULE__, :do_report_tool, [oneof(@threads), oneof(@owners)]},
       {:call, __MODULE__, :do_close,
        [oneof(@threads), oneof([nil, "done", "time", "reported"]), oneof(@owners)]}
@@ -136,6 +143,7 @@ defmodule HalC2.ReviewSandboxPropTest do
           tokens: tokens,
           spent: %{},
           filled: 0,
+          calls: 0,
           ended: t.ended,
           had_token: true
         }
@@ -175,6 +183,27 @@ defmodule HalC2.ReviewSandboxPropTest do
             else: t
 
         %{state | threads: Map.put(state.threads, thread, t)}
+
+      _ ->
+        state
+    end
+  end
+
+  def next_state(state, _res, {:call, _, :do_model_calls, [thread, n]}) do
+    case thread_state(state, thread) do
+      %{status: :open} = t ->
+        t = %{t | calls: min(t.calls + n, @max_model_calls)}
+        %{state | threads: Map.put(state.threads, thread, t)}
+
+      _ ->
+        state
+    end
+  end
+
+  def next_state(state, _res, {:call, _, :do_end_model_call, [thread]}) do
+    case thread_state(state, thread) do
+      %{status: :open, calls: calls} = t when calls > 0 ->
+        %{state | threads: Map.put(state.threads, thread, %{t | calls: calls - 1})}
 
       _ ->
         state
@@ -310,6 +339,25 @@ defmodule HalC2.ReviewSandboxPropTest do
       ReviewSandbox.binding(tid(thread)) != nil == (t.status == :open)
   end
 
+  def postcondition(state, {:call, _, :do_model_calls, [thread, n]}, res) do
+    case thread_state(state, thread) do
+      %{status: :open, calls: calls} ->
+        room = min(n, @max_model_calls - calls)
+        res == List.duplicate(:ok, room) ++ List.duplicate(:busy, n - room)
+
+      %{had_token: true} ->
+        Enum.all?(res, &(&1 == :closed))
+
+      _ ->
+        res == :no_token
+    end
+  end
+
+  def postcondition(state, {:call, _, :do_end_model_call, [thread]}, res) do
+    t = thread_state(state, thread)
+    res == if(t.status == :open and t.calls > 0, do: :ended, else: :none)
+  end
+
   def postcondition(state, {:call, _, :do_report_tool, [thread, owner]}, res) do
     t = thread_state(state, thread)
     res == (t.status == :open and t.owner == owner)
@@ -413,6 +461,75 @@ defmodule HalC2.ReviewSandboxPropTest do
     ReviewSandbox.ended_settled(thread_id)
   end
 
+  # `n` gateway requests, one after the other; each that is let in stays open in a process
+  # of its own until `do_end_model_call/1` or its review's close ends it.
+  def do_model_calls(thread, n) do
+    case get_token(thread) do
+      nil -> :no_token
+      token -> for _ <- 1..n, do: open_model_call(thread, token)
+    end
+  end
+
+  defp open_model_call(thread, token) do
+    thread_id = tid(thread)
+    test = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        answer = ReviewSandbox.watch_gateway(token, thread_id)
+        send(test, {self(), answer})
+
+        if answer == :ok do
+          receive do
+            :end -> ReviewSandbox.unwatch_gateway(thread_id)
+            {:review_sandbox_closed, ^thread_id} -> :ok
+          end
+        end
+      end)
+
+    receive do
+      {^pid, :ok} ->
+        put_ctx(:open_calls, &[{thread, token, pid, ref} | &1])
+        :ok
+
+      {^pid, refused} ->
+        receive do: ({:DOWN, ^ref, _, _, _} -> refused)
+
+      {:DOWN, ^ref, _, _, reason} ->
+        {:crashed, reason}
+    end
+  end
+
+  # Ends one open call of the thread's lease, if it has one. A closed review's calls were
+  # told, so they are over.
+  def do_end_model_call(thread) do
+    current = ReviewSandbox.binding(tid(thread))
+    token = current && current.gateway_token
+    calls = Enum.filter(ctx(:open_calls), &(elem(&1, 0) == thread))
+
+    case {current, Enum.find(calls, &(elem(&1, 1) == token))} do
+      {nil, _} ->
+        put_ctx(:open_calls, &(&1 -- calls))
+        if Enum.all?(calls, &over?/1), do: :none, else: :never_told
+
+      {_, nil} ->
+        :none
+
+      {_, {_, _, pid, _} = call} ->
+        send(pid, :end)
+        put_ctx(:open_calls, &List.delete(&1, call))
+        if over?(call), do: :ended, else: :still_open
+    end
+  end
+
+  defp over?({_thread, _token, _pid, ref}) do
+    receive do
+      {:DOWN, ^ref, _, _, _} -> true
+    after
+      5_000 -> false
+    end
+  end
+
   def do_report_tool(thread, owner),
     do: ReviewSandbox.report_tool?(tid(thread), "#{owner}_report")
 
@@ -436,7 +553,8 @@ defmodule HalC2.ReviewSandboxPropTest do
       checkout: checkout,
       clone: clone,
       tokens: %{},
-      minted: %{}
+      minted: %{},
+      open_calls: []
     })
 
     File.mkdir_p!(checkout)
@@ -484,6 +602,8 @@ defmodule HalC2.ReviewSandboxPropTest do
           _ = ReviewSandbox.close(tid, nil, nil)
           _ = Proxy.close_thread(tid)
         end
+
+        for {_, _, pid, _} <- ctx.open_calls, do: Process.exit(pid, :kill)
       end
     after
       HalC2.Prop.stop_services()
@@ -492,6 +612,12 @@ defmodule HalC2.ReviewSandboxPropTest do
   end
 
   defp ctx(key), do: Process.get(:review_sandbox_prop_ctx) |> Map.fetch!(key)
+
+  defp put_ctx(key, update) do
+    ctx = Process.get(:review_sandbox_prop_ctx)
+    Process.put(:review_sandbox_prop_ctx, Map.update!(ctx, key, update))
+  end
+
   defp tid(thread), do: "#{ctx(:run_id)}-#{thread}"
 
   defp put_token(thread, token) do

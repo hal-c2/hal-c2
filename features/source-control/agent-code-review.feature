@@ -1345,6 +1345,26 @@ Feature: Agent code review
       And its gateway token no longer reaches CLIProxyAPI
       And its agent's programs are stopped
 
+    # test/hal_c2/review_sandbox_gateway_test.exs
+    @mc @backlog-mc
+    Scenario: Hanging up on its model saves a built-in sandboxed review no tokens
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And sandboxed reviews may use 500 tokens
+      And #12 is being reviewed
+      When its agent hangs up on a model call before the answer ends, and the call uses 1000 tokens
+      Then the review of #12 is failed saying it used up its token budget
+
+    # test/hal_c2/review_sandbox_test.exs
+    @mc @backlog-mc
+    Scenario: A review in the built-in sandbox has at most 16 model calls open at once
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #12 is being reviewed
+      And its agent has 16 model calls open
+      When its agent makes one more
+      Then that call is refused as one too many
+      When one of its calls ends
+      Then its agent can make one more
+
     @mc @backlog-mc
     Scenario Outline: A review in the built-in sandbox that fills the disk is stopped
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox

@@ -50,6 +50,9 @@ defmodule HalC2.ReviewSandbox do
   # The `spent` key of the tokens the gateway charged (`charged/2`); a runtime's keys are its sessions'.
   @calls {__MODULE__, :calls}
   @forget_ms :timer.hours(1)
+  # More than an agent and its subagents have open together, and few enough that the
+  # calls let in before one is charged cannot take a review far past its token budget.
+  @max_model_calls 16
 
   # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`)
   # and can reach its model through the gateway, which Cursor cannot.
@@ -141,15 +144,30 @@ defmodule HalC2.ReviewSandbox do
   @doc """
   Has the calling gateway request hear its review close: the close sends it
   `{:review_sandbox_closed, thread_id}`, so a request waiting on its upstream ends then
-  instead of at its idle timeout. True while `token` is still active, checked after the
-  watch is in place, so a close either finds the watch or this finds the token gone.
-  `unwatch_gateway/1` takes it back.
+  instead of at its idle timeout. `:ok` while `token` is still active, checked after the
+  watch is in place, so a close either finds the watch or this finds the token gone
+  (`:closed`). `:busy`, watching nothing, when the review has #{@max_model_calls} requests
+  open already. `unwatch_gateway/1` takes the watch back.
   """
+  @spec watch_gateway(String.t(), String.t()) :: :ok | :busy | :closed
   def watch_gateway(token, thread_id) do
-    :ets.insert(@table, {{:watch, thread_id, self()}, true})
-    gateway_active?(token)
+    :ets.insert(@table, {{:watch, thread_id, self()}, token})
+
+    cond do
+      not gateway_active?(token) ->
+        :closed
+
+      # Counted with its own watch in place, so requests that come at once cannot all pass.
+      :ets.select_count(@table, [{{{:watch, thread_id, :_}, token}, [], [true]}]) >
+          @max_model_calls ->
+        unwatch_gateway(thread_id)
+        :busy
+
+      true ->
+        :ok
+    end
   rescue
-    ArgumentError -> false
+    ArgumentError -> :closed
   end
 
   @doc "Takes back the calling request's `watch_gateway/2`."

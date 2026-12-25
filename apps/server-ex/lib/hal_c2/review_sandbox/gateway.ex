@@ -16,7 +16,12 @@ defmodule HalC2.ReviewSandbox.Gateway do
   - Revoking or closing the review sandbox deletes the token in ETS immediately,
     cutting off both new requests and in-flight streaming responses.
   - Each response's reported usage is charged to the review's token budget as it
-    streams (`HalC2.ReviewSandbox.Meter`).
+    streams (`HalC2.ReviewSandbox.Meter`), and in full when the agent hangs up before
+    its end: the call goes on upstream, unsent, until its usage is known. Over HTTP/2 a
+    peer that hangs up takes the request's process with it, so only HTTP/1 is served.
+  - A review has a limited number of model calls open at once
+    (`HalC2.ReviewSandbox.watch_gateway/2`), so those let in before one is charged
+    cannot take it far past its budget.
   """
 
   import Plug.Conn
@@ -41,9 +46,11 @@ defmodule HalC2.ReviewSandbox.Gateway do
     upgrade
   ))
 
+  # `accept-encoding` too: the meter reads the answer, so it must come uncompressed.
   @stripped_req_headers MapSet.union(
                           @hop_by_hop,
                           MapSet.new(~w(
+                            accept-encoding
                             host
                             content-length
                             authorization
@@ -61,6 +68,9 @@ defmodule HalC2.ReviewSandbox.Gateway do
     cond do
       not HalC2.Web.local_request?(conn) ->
         json_error(conn, 403, "Review proxy is only reachable from loopback.")
+
+      get_http_protocol(conn) == :"HTTP/2" ->
+        json_error(conn, 505, "The review proxy speaks HTTP/1.1 only.")
 
       conn.method not in @allowed_methods ->
         json_error(conn, 405, "Method #{conn.method} is not allowed on the review proxy.")
@@ -148,7 +158,26 @@ defmodule HalC2.ReviewSandbox.Gateway do
 
   # --- Upstream forwarding over Mint.HTTP ------------------------------------------------
 
+  # The call counts as open from before its body is read, so the limit also bounds the
+  # bodies held here.
   defp forward(conn, token, rest, entry) do
+    case HalC2.ReviewSandbox.watch_gateway(token, entry.thread_id) do
+      :ok ->
+        try do
+          forward_watched(conn, token, rest, entry)
+        after
+          HalC2.ReviewSandbox.unwatch_gateway(entry.thread_id)
+        end
+
+      :busy ->
+        json_error(conn, 429, "The review has too many model calls open.")
+
+      :closed ->
+        json_error(conn, 403, "The review's sandbox closed.")
+    end
+  end
+
+  defp forward_watched(conn, token, rest, entry) do
     with {:ok, body, conn} <- read_full_body(conn),
          {:ok, target} <- parse_upstream(entry.base, rest, conn.query_string, entry.key) do
       headers = build_request_headers(conn.req_headers, rest, entry.key, target.host_header, body)
@@ -156,15 +185,7 @@ defmodule HalC2.ReviewSandbox.Gateway do
       case connect_upstream(target) do
         {:ok, mint} ->
           try do
-            stream_request(
-              conn,
-              {token, entry.thread_id},
-              mint,
-              conn.method,
-              target,
-              headers,
-              body
-            )
+            stream_request(conn, {token, entry.thread_id}, mint, target, headers, body)
           after
             _ = Mint.HTTP.close(mint)
           end
@@ -312,22 +333,15 @@ defmodule HalC2.ReviewSandbox.Gateway do
     )
   end
 
-  defp stream_request(conn, {token, thread_id}, mint, method, target, headers, body) do
-    if HalC2.ReviewSandbox.watch_gateway(token, thread_id) do
-      try do
-        case Mint.HTTP.request(mint, method, target.path_and_query, headers, body) do
-          {:ok, mint, ref} ->
-            acc = %{status: nil, headers: [], started: false, thread_id: thread_id, meter: nil}
-            loop_response(conn, token, mint, ref, acc)
+  defp stream_request(conn, {token, thread_id}, mint, target, headers, body) do
+    case Mint.HTTP.request(mint, conn.method, target.path_and_query, headers, body) do
+      {:ok, mint, ref} ->
+        # `gone`: the agent hung up, so the rest is only metered.
+        acc = %{status: nil, started: false, gone: false, thread_id: thread_id, meter: nil}
+        loop_response(conn, token, mint, ref, acc)
 
-          {:error, _mint, reason} ->
-            json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
-        end
-      after
-        HalC2.ReviewSandbox.unwatch_gateway(thread_id)
-      end
-    else
-      json_error(conn, 403, "The review's sandbox closed.")
+      {:error, _mint, reason} ->
+        json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
     end
   end
 
@@ -346,22 +360,30 @@ defmodule HalC2.ReviewSandbox.Gateway do
           {:ok, mint, responses} ->
             handle_responses(conn, token, mint, ref, acc, responses)
 
-          {:error, _mint, reason, _responses} ->
-            if acc.started,
-              do: conn,
-              else: json_error(conn, 502, "Upstream stream failed: #{format_error(reason)}")
+          {:error, _mint, reason, responses} ->
+            data = for {:data, ^ref, data} <- responses, into: "", do: data
+            acc = metered(acc, data)
+            ended(conn, acc, 502, "Upstream stream failed: #{format_error(reason)}")
         end
 
       # The review closed: its upstream request ends with it (the caller closes `mint`).
       {:review_sandbox_closed, thread_id} when thread_id == acc.thread_id ->
-        if acc.started, do: conn, else: json_error(conn, 403, "The review's sandbox closed.")
+        ended(conn, acc, 403, "The review's sandbox closed.")
     after
       @idle_timeout_ms ->
-        if acc.started,
-          do: conn,
-          else: json_error(conn, 504, "Upstream CLIProxyAPI timed out.")
+        ended(conn, acc, 504, "Upstream CLIProxyAPI timed out.")
     end
   end
+
+  # The response is over, however it ended: charges what only its end tells (a JSON
+  # body's usage), and answers with the error unless an answer has begun.
+  defp ended(conn, acc, status, message) do
+    settle(acc)
+    if acc.started, do: conn, else: json_error(conn, status, message)
+  end
+
+  defp settle(%{meter: nil}), do: :ok
+  defp settle(acc), do: HalC2.ReviewSandbox.charged(acc.thread_id, Meter.finish(acc.meter))
 
   defp handle_responses(conn, token, mint, ref, acc, []) do
     loop_response(conn, token, mint, ref, acc)
@@ -380,49 +402,48 @@ defmodule HalC2.ReviewSandbox.Gateway do
             {down, value}
           end
 
-        conn =
-          conn
-          |> merge_resp_headers(filtered)
-          |> send_chunked(acc.status || 200)
-
         meter = filtered |> List.keyfind("content-type", 0, {nil, nil}) |> elem(1) |> Meter.new()
-        acc = %{acc | headers: filtered, started: true, meter: meter}
+        {conn, acc} = start_answer(merge_resp_headers(conn, filtered), %{acc | meter: meter})
         handle_responses(conn, token, mint, ref, acc, rest)
 
       {:data, ^ref, data} ->
         if HalC2.ReviewSandbox.gateway_active?(token) do
-          conn =
-            if acc.started do
-              conn
-            else
-              send_chunked(conn, acc.status || 200)
-            end
-
-          acc = metered(acc, data)
-
-          case Plug.Conn.chunk(conn, data) do
-            {:ok, conn} ->
-              handle_responses(conn, token, mint, ref, %{acc | started: true}, rest)
-
-            {:error, _closed} ->
-              conn
-          end
+          {conn, acc} = start_answer(conn, metered(acc, data))
+          {conn, acc} = send_data(conn, acc, data)
+          handle_responses(conn, token, mint, ref, acc, rest)
         else
           # Review sandbox closed mid-stream; sever immediately.
           conn
         end
 
       {:done, ^ref} ->
-        if acc.meter, do: HalC2.ReviewSandbox.charged(acc.thread_id, Meter.finish(acc.meter))
+        settle(acc)
         if acc.started, do: conn, else: send_resp(conn, acc.status || 200, "")
 
       {:error, ^ref, reason} ->
-        if acc.started,
-          do: conn,
-          else: json_error(conn, 502, "Upstream error: #{format_error(reason)}")
+        ended(conn, acc, 502, "Upstream error: #{format_error(reason)}")
 
       _other ->
         handle_responses(conn, token, mint, ref, acc, rest)
+    end
+  end
+
+  defp start_answer(conn, %{started: started, gone: gone} = acc) when started or gone,
+    do: {conn, acc}
+
+  # Bandit raises when its peer has hung up, and does so again at the answer's end.
+  defp start_answer(conn, acc) do
+    {send_chunked(conn, acc.status || 200), %{acc | started: true}}
+  rescue
+    Bandit.TransportError -> {conn, %{acc | gone: true}}
+  end
+
+  defp send_data(conn, %{gone: true} = acc, _data), do: {conn, acc}
+
+  defp send_data(conn, acc, data) do
+    case Plug.Conn.chunk(conn, data) do
+      {:ok, conn} -> {conn, acc}
+      {:error, _closed} -> {conn, %{acc | gone: true}}
     end
   end
 

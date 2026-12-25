@@ -23,6 +23,30 @@ defmodule HalC2.ReviewSandboxTest do
     end
   end
 
+  # An agent that hangs up: before its answer begins, or once it has.
+  defmodule HangUp do
+    def send_chunked({:before, _state}, _status, _headers),
+      do: raise(Bandit.TransportError, message: "Unrecoverable error: closed", error: :closed)
+
+    def send_chunked({:during, state}, status, headers) do
+      {:ok, body, state} = Plug.Adapters.Test.Conn.send_chunked(state, status, headers)
+      {:ok, body, {:during, state}}
+    end
+
+    def chunk({:during, _state}, _data), do: {:error, :closed}
+
+    def send_resp({:before, _state}, _status, _headers, _body),
+      do: raise(Bandit.TransportError, message: "Unrecoverable error: closed", error: :closed)
+
+    def read_req_body({hangs_up, state}, opts) do
+      {tag, data, state} = Plug.Adapters.Test.Conn.read_req_body(state, opts)
+      {tag, data, {hangs_up, state}}
+    end
+
+    def get_http_protocol({_hangs_up, state}),
+      do: Plug.Adapters.Test.Conn.get_http_protocol(state)
+  end
+
   setup do
     if Process.whereis(Proxy) == nil, do: start_supervised!(Proxy)
     if Process.whereis(ReviewSandbox) == nil, do: start_supervised!(ReviewSandbox)
@@ -730,6 +754,73 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 
+    @usage ~s({"usage":{"input_tokens":1001,"output_tokens":0}})
+    @event "data: " <> @usage
+    @json "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+    @events "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+
+    # Each: how the agent hangs up (`HangUp`, nil: it stays), and what the upstream sends
+    # before it closes.
+    for {ending, hangs_up, parts} <- [
+          {"the agent hangs up once it began", :during,
+           [
+             "#{@json}content-length: #{byte_size(@usage)}\r\n\r\n" <>
+               binary_part(@usage, 0, 5),
+             binary_part(@usage, 5, byte_size(@usage) - 5)
+           ]},
+          {"the agent hangs up before it begins", :before,
+           ["#{@json}content-length: #{byte_size(@usage)}\r\n\r\n", @usage]},
+          {"the upstream breaks off after its usage", nil,
+           ["#{@json}content-length: #{byte_size(@usage) + 1}\r\n\r\n#{@usage}"]},
+          {"the upstream breaks off inside an event", nil,
+           [
+             "#{@events}transfer-encoding: chunked\r\n\r\n" <>
+               "#{Integer.to_string(byte_size(@event), 16)}\r\n#{@event}\r\n"
+           ]}
+        ] do
+      @hangs_up hangs_up
+      @parts parts
+      test "a model call is charged when #{ending}", %{checkout: checkout, clone: clone} do
+        {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+        {:ok, port} = :inet.port(listen)
+
+        HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+          base: "http://127.0.0.1:#{port}",
+          key: "k"
+        })
+
+        thread_id = "review-hangup-#{System.unique_integer([:positive])}"
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+        token = ReviewSandbox.binding(thread_id).gateway_token
+
+        upstream =
+          Task.async(fn ->
+            {:ok, socket} = :gen_tcp.accept(listen, 5_000)
+            {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+            # Sending fails once the gateway lets go, which leaves the call uncharged below.
+            for part <- @parts, do: :gen_tcp.send(socket, part)
+            :gen_tcp.close(socket)
+          end)
+
+        conn = Plug.Test.conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+
+        conn =
+          if @hangs_up,
+            do: Map.update!(conn, :adapter, fn {_, state} -> {HangUp, {@hangs_up, state}} end),
+            else: conn
+
+        # Bandit ends a request whose agent is gone the same way.
+        try do
+          HalC2.ReviewSandbox.Gateway.call(conn, token, ["v1", "messages"])
+        rescue
+          Bandit.TransportError -> :gone
+        end
+
+        Task.await(upstream)
+        assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+      end
+    end
+
     test "a model call waiting on its upstream ends when the review closes", %{
       checkout: checkout,
       clone: clone
@@ -761,6 +852,44 @@ defmodule HalC2.ReviewSandboxTest do
       assert %Plug.Conn{status: 403} = Task.await(request, 5_000)
       # The gateway let go of the upstream connection.
       assert {:error, :closed} = :gen_tcp.recv(upstream, 0, 5_000)
+    end
+
+    test "a review has at most 16 model calls open at once", %{checkout: checkout, clone: clone} do
+      # An upstream that answers a call when told.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listen)
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
+
+      thread_id = "review-many-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      call = fn ->
+        Plug.Test.conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+        |> HalC2.ReviewSandbox.Gateway.call(token, ["v1", "messages"])
+      end
+
+      # Each one reached the upstream before the next is made, so it is open.
+      open = fn ->
+        task = Task.async(call)
+        {:ok, upstream} = :gen_tcp.accept(listen, 5_000)
+        {:ok, _request} = :gen_tcp.recv(upstream, 0, 5_000)
+        {task, upstream}
+      end
+
+      [{first, upstream} | others] = for _ <- 1..16, do: open.()
+      assert %{status: 429, resp_body: body} = Task.await(Task.async(call))
+      assert body =~ "too many model calls"
+
+      # One that ends makes room for one more.
+      :ok = :gen_tcp.send(upstream, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+      assert Task.await(first).status == 200
+      last = open.()
+      assert Task.await(Task.async(call)).status == 429
+
+      # The review's end ends them all.
+      assert :ok = ReviewSandbox.close(thread_id, nil, "code-review")
+      for {task, _} <- [last | others], do: assert(Task.await(task).status == 403)
     end
 
     test "a runtime's count and the gateway's charges are one spend, not two", %{
