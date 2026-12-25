@@ -89,6 +89,18 @@ defmodule HalC2.RollbackOverlapTest do
     assert_refused(context, "t2")
   end
 
+  # The registry took the folder the thread's row names now, not the one its turn was
+  # started in: a thread handed another worktree (or a project another root) as it worked
+  # was not seen, and the restore went through.
+  test "a turn whose thread moved on is still seen where it works after a restart",
+       %{context: context, worktree: worktree, root: root} do
+    context = context |> rewindable("t1", worktree) |> working("t2", Path.dirname(worktree))
+    World.patch_thread(context, "t2", %{"worktreePath" => root})
+    :ok = stop_supervised(Restores)
+    Mc.ensure(Restores)
+    assert_refused(context, "t2")
+  end
+
   describe "another thread's folder" do
     test "around or inside the checkout shares it with no turn running",
          %{context: context, worktree: worktree, app: app} do
