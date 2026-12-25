@@ -18,6 +18,10 @@ Install [GitHub CLI](https://cli.github.com/) 2.81.0 or newer, then sign in:
 gh auth login
 ```
 
+For a GitHub Enterprise server, add `--hostname your-server`. If you use `GH_ENTERPRISE_TOKEN` in the
+server's environment instead, also set `GH_HOST` to the server the token is for. Without `GH_HOST`,
+the token is used only when GitHub CLI is signed in to exactly one Enterprise server.
+
 ### Forgejo and Gitea
 
 Install [Forgejo CLI (`fj`)](https://codeberg.org/forgejo-contrib/forgejo-cli) or
@@ -45,6 +49,11 @@ Install [GitLab CLI](https://gitlab.com/gitlab-org/cli), then sign in:
 ```bash
 glab auth login
 ```
+
+For your own GitLab server, add `--hostname your-server`. If you use `GITLAB_TOKEN` in the server's
+environment instead, also set `GITLAB_HOST` to the server the token is for. Without `GITLAB_HOST`, the
+token goes to the only server GitLab CLI is signed in to, or to gitlab.com when it has no login. With
+several logins it is not used.
 
 ### Bitbucket
 
