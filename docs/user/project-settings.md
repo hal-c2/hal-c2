@@ -72,6 +72,9 @@ Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
 same task.
 
+Deleting a thread also deletes the tasks that run in it, along with their
+webhook URLs. Archiving the thread keeps them.
+
 Editing a saved task lists its recent runs, newest first, and the runs it
 skipped. A task bound to a thread skips a run while its last prompt is still
 waiting in that thread's queue, so a busy thread never piles up prompts.

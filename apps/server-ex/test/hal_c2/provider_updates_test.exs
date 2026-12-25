@@ -15,6 +15,11 @@ defmodule HalC2.ProviderUpdatesTest do
     on_exit(fn ->
       for driver <- ["codex", "claudeAgent"],
           do: :persistent_term.erase({HalC2.ProviderUpdates, driver})
+
+      # What `advisory` offered here: a later test's update of another install would be
+      # refused for it.
+      for driver <- ["codex", "claudeAgent", "opencode", "grok", "pi"],
+          do: :persistent_term.erase({HalC2.ProviderUpdates, driver, :offered})
     end)
   end
 
@@ -510,17 +515,24 @@ defmodule HalC2.ProviderUpdatesTest do
     assert HalC2.ProviderUpdates.advisory("codex", outside, "0.1.0")["canUpdate"]
   end
 
-  # A `port` beside the CLIs of the prefix `dir`/macports, answering `provides` as `answer`.
+  # A `port` beside the CLIs of the prefix `dir`/macports, answering `provides` as `answer`
+  # once `port_answers/1` lets it.
   defp macports(dir, answer) do
     port = Path.join(dir, "macports/bin/port")
     File.mkdir_p!(Path.dirname(port))
-    File.write!(port, "#!/bin/sh\necho \"$@\" >> \"#{dir}/port.log\"\n#{answer}\n")
+    held = ~s(while [ -d "#{dir}" ] && ! rm "#{dir}/port.go" 2>/dev/null; do sleep 0.05; done)
+    File.write!(port, ~s(#!/bin/sh\necho "$@" >> "#{dir}/port.log"\n#{held}\n#{answer}\n))
     File.chmod!(port, 0o755)
     home = Application.get_env(:hal_c2, :home)
     Application.put_env(:hal_c2, :home, dir)
     on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
     start_supervised!(HalC2.Settings)
     :ok = HalC2.Settings.watch(self())
+  end
+
+  defp port_answers(dir) do
+    File.touch!(Path.join(dir, "port.go"))
+    assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
   end
 
   defp by_macports(dir, name, real) do
@@ -546,7 +558,7 @@ defmodule HalC2.ProviderUpdatesTest do
       assert %{"canUpdate" => false, "updateCommand" => nil} =
                HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
 
-      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      port_answers(dir)
 
       assert %{"canUpdate" => false, "updateCommand" => "sudo port upgrade agent-cli"} =
                HalC2.ProviderUpdates.advisory(driver, path, "0.1.0")
@@ -561,7 +573,7 @@ defmodule HalC2.ProviderUpdatesTest do
     macports(dir, ~s(echo "$2 is not provided by a MacPorts port."))
     path = by_macports(dir, "codex", "lib/node_modules/@openai/codex/bin/codex.js")
     refute HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["canUpdate"]
-    assert_receive {:hal_c2_providers_changed, _}, 15_000
+    port_answers(dir)
 
     assert %{"canUpdate" => true, "updateCommand" => "npm install -g" <> _} =
              HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")

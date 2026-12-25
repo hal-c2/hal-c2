@@ -2,6 +2,7 @@
 //   ljos test --import apps/desktop/shell/tests/imports --import packages/qml \
 //     plugins/code-review/test/tst_ReviewsNarrow.qml
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import HalC2.Shell
 import "../ui" as Parts
@@ -53,6 +54,7 @@ Item {
 
         property var environments: ["local"]
         property var listener: null
+        property string summary: "The limiter **counts** each client."
 
         function watch(topic, callback, environment) {
             listener = callback;
@@ -66,7 +68,7 @@ Item {
             callback(method === "review" ? {
                 key: input.key,
                 version: "v1",
-                summary: "The limiter **counts** each client.",
+                summary: plugin.summary,
                 comments: [
                     {
                         id: "c1",
@@ -128,6 +130,7 @@ Item {
             Theme.fontScale = 1;
             loader.width = 1280;
             loader.height = 900;
+            plugin.summary = "The limiter **counts** each client.";
         }
 
         // What of the page lies outside it, or is a control with its words cut.
@@ -201,6 +204,61 @@ Item {
             }, [test.waiting]);
             verify(find("codeReviewList").height >= 60, "the list is " + find("codeReviewList").height + " high");
             verify(find("codeReviewDetail").height >= 200, "the findings are " + find("codeReviewDetail").height + " high");
+        }
+
+        function test_each_scrollbar_takes_the_pointer_data() {
+            return [
+                {
+                    tag: "a page that fits",
+                    width: 412,
+                    height: 1100,
+                    scrolls: false
+                },
+                {
+                    tag: "a page that scrolls",
+                    width: 412,
+                    height: 480,
+                    scrolls: true
+                }
+            ];
+        }
+
+        // The page scrolls beside the list and the findings, not over their bars.
+        function test_each_scrollbar_takes_the_pointer(data) {
+            loader.height = data.height;
+            plugin.summary = "The limiter counts each client. ".repeat(80);
+            const many = [];
+            for (let i = 0; i < 30; i++)
+                many.push(test.review(100 + i, "waiting", {
+                    verdict: "request-changes",
+                    version: "v1",
+                    threadId: "t-" + i
+                }));
+            openPage({
+                width: data.width,
+                scale: 1
+            }, many);
+            let page = find("codeReviewList").parent;
+            while (page.interactive === undefined)
+                page = page.parent;
+            compare(page.interactive, data.scrolls);
+            page.contentY = page.contentHeight - page.height;
+            for (const name of ["codeReviewList", "codeReviewDetail"]) {
+                const area = find(name);
+                const bar = area.ScrollBar.vertical;
+                tryVerify(() => bar.size < 1, 1000, name + " does not scroll");
+                const y = area.height - 12;
+                mousePress(area, area.width - bar.width / 2, y);
+                verify(bar.pressed, "the bar of " + name + " does not take the pointer");
+                mouseRelease(area, area.width - bar.width / 2, y);
+            }
+            const bar = page.ScrollBar.vertical;
+            compare(bar.visible, data.scrolls);
+            if (data.scrolls) {
+                mousePress(page, page.width - bar.width / 2, page.height / 2);
+                verify(bar.pressed, "the page's bar does not take the pointer");
+                mouseRelease(page, page.width - bar.width / 2, page.height / 2);
+            }
         }
 
         // With room for all of it, the page is as it was: what starts a review beside what

@@ -22,11 +22,13 @@ QtObject {
     readonly property real radiusXl: Math.round(radius * 2)
     readonly property real radiusPill: 9999
     property bool monospace: false
+    // Ljós draws text at the system's scale on its own: line heights follow
+    // it, sizes leave it out, as ThemeStore's do.
     readonly property QtObject type: QtObject {
         function step(size, lineHeight, weight) {
             return {
                 size: Math.round(size * theme.fontScale),
-                lineHeight: Math.round(lineHeight * theme.fontScale) + (theme.monospace ? 2 : 0),
+                lineHeight: Math.round(lineHeight * theme.fontScale * theme.systemScale) + (theme.monospace ? 2 : 0),
                 weight: weight
             };
         }
@@ -37,7 +39,7 @@ QtObject {
         readonly property var title: step(16, 22, 600)
         readonly property var display: theme.monospace ? ({
                 size: Math.round(22 * theme.fontScale),
-                lineHeight: Math.round(28 * theme.fontScale),
+                lineHeight: Math.round(28 * theme.fontScale * theme.systemScale),
                 weight: 600
             }) : step(24, 30, 600)
     }
@@ -52,7 +54,7 @@ QtObject {
     }
     // Taller by what larger text adds to a line, as ThemeStore's are.
     readonly property QtObject control: QtObject {
-        readonly property int grown: Math.max(0, Math.round(18 * theme.fontScale) - 18)
+        readonly property int grown: Math.max(0, Math.round(18 * theme.fontScale * theme.systemScale) - 18)
         readonly property int sm: 24 + grown
         readonly property int md: 28 + grown
         readonly property int lg: 32 + grown
@@ -73,6 +75,8 @@ QtObject {
     readonly property string fontPrompt: ""
     readonly property string fontTerminal: ""
     property real fontScale: 1
+    // The text size the system asks for; a test may set another.
+    property real systemScale: Qt.styleHints.accessibility.fontScale
     property int fontSizePrompt: 14
     property int fontSizeCode: 13
     property int fontSizeTerminal: 12

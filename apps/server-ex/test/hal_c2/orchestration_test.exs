@@ -2021,8 +2021,11 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"nextRunAt" => nil, "lastRunStatus" => "never"} = task
 
-    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded", "runCount" => 1}}} =
-             HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
+    assert {:ok,
+            %{
+              "task" => %{"lastRunStatus" => "succeeded", "runCount" => 1},
+              "threadId" => ^thread_id
+            }} = HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
 
     state = await_statuses(thread_id, ["completed", "completed"])
     assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "where are we"))
@@ -6095,7 +6098,7 @@ defmodule HalC2.OrchestrationTest do
           scope.(%{"a" => %{"name" => "!"}})
         ])
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, HalC2.Test.Wait.ms()
 
       # The first is no patch, and the second leaves the append no text to add to.
       for patch <- [~s({"s":"text"}), ~s({"s":{"name":1}})] do

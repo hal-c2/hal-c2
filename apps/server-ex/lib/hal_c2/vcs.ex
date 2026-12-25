@@ -782,7 +782,8 @@ defmodule HalC2.Vcs do
   @doc """
   `vcs.listRefs`: the current and default refs first, then by last commit; remote
   refs that mirror a local branch are left out unless asked for. A git past git status's
-  time limit is an error naming it.
+  time limit is an error naming it, and one that fails in a repository an error with
+  what it said.
   """
   def list_refs(%{"cwd" => cwd} = input) do
     case bounded(fn -> read_refs(cwd, input) end) do
@@ -793,7 +794,12 @@ defmodule HalC2.Vcs do
 
   defp read_refs(cwd, input) do
     with true <- File.dir?(cwd),
-         {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+         {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)),
+         {:ok, out} <-
+           Git.ok(
+             cwd,
+             ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
+           ) do
       root = String.trim(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
@@ -802,18 +808,12 @@ defmodule HalC2.Vcs do
       current = Git.current_branch(cwd)
       in_worktree = Enum.any?(worktrees, fn {_, path} -> path == root end)
 
-      {:ok, out} =
-        Git.ok(
-          cwd,
-          ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
-        )
-
       {locals, remote_refs} =
         out
         |> String.split("\n", trim: true)
         |> Enum.map(&String.split(&1, "\t"))
         |> Enum.filter(&match?([_, _, ""], &1))
-        |> Enum.map(fn [ref, time, _] -> {ref, String.to_integer(time)} end)
+        |> Enum.map(fn [ref, time, _] -> {ref, unix(time)} end)
         |> Enum.sort_by(fn {ref, time} -> {-time, ref} end)
         |> Enum.split_with(fn {ref, _} -> String.starts_with?(ref, "refs/heads/") end)
 
@@ -893,17 +893,43 @@ defmodule HalC2.Vcs do
          "totalCount" => total
        }}
     else
-      _ ->
-        {:ok,
-         %{
-           "refs" => [],
-           "isRepo" => false,
-           "hasPrimaryRemote" => false,
-           "nextCursor" => nil,
-           "totalCount" => 0
-         }}
+      failure ->
+        if no_checkout?(cwd, failure) do
+          {:ok,
+           %{
+             "refs" => [],
+             "isRepo" => false,
+             "hasPrimaryRemote" => false,
+             "nextCursor" => nil,
+             "totalCount" => 0
+           }}
+        else
+          {:error, git_error(cwd, "vcs.listRefs", failure_detail(failure))}
+        end
     end
   end
+
+  # A ref to something other than a commit (a tag fetched under `refs/remotes`) has no date.
+  defp unix(""), do: 0
+  defp unix(time), do: String.to_integer(time)
+
+  # Git's words for a folder in a repository that is no checkout: a `.git` folder, and a
+  # bare repository, which `HalC2.Git` tells git not to use (`safe.bareRepository`).
+  @no_work_tree ~r/must be run in a work tree|cannot use bare repository/i
+
+  # Whether a failed read of `cwd` means there is no checkout there, not that git could not
+  # read the one there is: a broken `.git/config` or ref is no missing repository.
+  defp no_checkout?(_cwd, false), do: true
+
+  defp no_checkout?(_cwd, {:error, {_status, err}}),
+    do: failure_reason([err]) == "not_a_repository" or err =~ @no_work_tree
+
+  defp no_checkout?(cwd, {:error, "git could not be started" <> _}), do: not git_marker?(cwd)
+  defp no_checkout?(_cwd, _), do: false
+
+  defp failure_detail({:error, {status, ""}}), do: "git exited with status #{status}"
+  defp failure_detail({:error, {_status, err}}), do: err
+  defp failure_detail({:error, reason}), do: reason
 
   defp remotes(cwd) do
     case Git.ok(cwd, ["remote"]) do
