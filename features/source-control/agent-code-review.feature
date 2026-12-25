@@ -1300,6 +1300,16 @@ Feature: Agent code review
       Then its agent can read the history of the head and base of #12
       And it can read no commit only #13 has, nor any submodule the MC fetched
 
+    # Git goes into a submodule's folder for a status, and runs what the repository in it
+    # names. test/hal_c2/code_review_checkout_test.exs
+    @mc @backlog-mc
+    Scenario: A sandboxed agent's repository in a submodule's folder runs nothing on this machine
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And the head of #12 pins the submodule "third_party/lib"
+      And the agent of #12 made a repository in "third_party/lib" whose settings name a program
+      When the changes of the checkout of #12 are read
+      Then that program does not run
+
     # Tried on a Mac, its Seatbelt profile does not hold an agent that works for whoever
     # wrote the pull request. test/hal_c2/review_sandbox_test.exs
     @mc @backlog-mc

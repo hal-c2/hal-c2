@@ -37,7 +37,8 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
     the fetch bound;
   - a sandboxed review's repository has the objects of its own head and base and of the
     head it was named, if the clone has that, and no other object, whichever pull requests
-    were fetched before; and nothing of it is left once its checkout is removed, or could
+    were fetched before; its index marks each submodule as not checked out, so git run in
+    the checkout stays out of its folder; and nothing of it is left once its checkout is removed, or could
     not be made;
   - the clone holds no fetch's repository, and the attempt refs of exactly the reviews
     still parked;
@@ -288,10 +289,23 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
 
         {at, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: path)
 
+        # `S`: git looks into no submodule's folder, which the agent can write.
+        {index, 0} = System.cmd("git", ~w(ls-files --stage -t), cd: path)
+        links = for line <- lines(index), line =~ " 160000 ", do: line
+
         cond do
-          String.trim(at) != checkout["headSha"] -> {:at, at}
-          Enum.sort(lines(objects)) != Enum.sort(lines(had)) -> {:objects, objects, had}
-          true -> :only_its_own
+          (pr in [:small, :history, :nested] and links == []) or
+              not Enum.all?(links, &String.starts_with?(&1, "S ")) ->
+            {:submodules, links}
+
+          String.trim(at) != checkout["headSha"] ->
+            {:at, at}
+
+          Enum.sort(lines(objects)) != Enum.sort(lines(had)) ->
+            {:objects, objects, had}
+
+          true ->
+            :only_its_own
         end
       end
 

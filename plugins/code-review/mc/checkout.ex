@@ -23,6 +23,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @submodules_ms 15 * 60_000
   @git_ms 2 * 60_000
   @git_bytes 8 * 1024 * 1024
+  # The list of every file of a checkout (`keep_out/1`), which is not held.
+  @listing_bytes 1024 * 1024 * 1024
   # What one review's host-side git may write on disk, on top of what is there: a
   # fetch into the shared clone, the worktree it checks out and its submodules.
   # Generous, as the deadlines are, so a large repository still gets through; a
@@ -204,7 +206,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
          refs = [{head_ref, head}, {base_ref, base_sha}],
          :ok <- publish(clone, refs),
          {:ok, repository} <- repository(clone, path, refs, own),
-         :ok <- alone(repository, fn -> place(repository, path, head) end) do
+         :ok <- alone(repository, fn -> place(repository, path, head) end),
+         :ok <- if(own, do: keep_out(path), else: :ok) do
       checkout = %{
         "path" => path,
         "headSha" => head,
@@ -215,7 +218,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       {:ok, if(own, do: Map.put(checkout, "repository", repository), else: checkout)}
     else
       error ->
-        if own, do: File.rm_rf(own_repository(path))
+        if own, do: for(made <- [path, own_repository(path)], do: File.rm_rf(made))
         error
     end
   end
@@ -1238,6 +1241,42 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         File.rm_rf(path)
         git(root, ["worktree", "prune"])
         error
+    end
+  end
+
+  # Marks the submodules of the checkout at `path` as not checked out (`skip-worktree`),
+  # so no git run in it, the MC's or the user's, looks into their folders. They are empty
+  # and the sandboxed agent can write in them: a repository it makes there names programs in
+  # its own config (`filter.<name>.clean`), which a `git status` of the checkout runs
+  # outside the sandbox. The mark is in the index, which the agent can only read, and holds
+  # whatever its `.gitmodules` says. The listing is read as it arrives, as it names every file.
+  defp keep_out(path) do
+    {:ok, agent} = Agent.start_link(fn -> {[], ""} end)
+
+    feed = fn chunk ->
+      Agent.update(agent, fn {links, partial} ->
+        {entries, [partial]} = Enum.split(String.split(partial <> chunk, <<0>>), -1)
+        {for("160000 " <> entry <- entries, do: entry) ++ links, partial}
+      end)
+    end
+
+    listed =
+      raw_git(path, ~w(ls-files --stage -z), [], on_stdout: feed, max_bytes: @listing_bytes)
+
+    {links, _} = Agent.get(agent, & &1)
+    Agent.stop(agent)
+
+    with {:ok, _} <- listed,
+         [_ | _] <- links,
+         names = for(link <- links, do: [link |> String.split("\t", parts: 2) |> List.last(), 0]),
+         {:ok, _} <-
+           git(path, ~w(update-index -z --skip-worktree --stdin), [],
+             input: IO.iodata_to_binary(names)
+           ) do
+      :ok
+    else
+      [] -> :ok
+      error -> error
     end
   end
 

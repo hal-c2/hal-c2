@@ -134,6 +134,48 @@ defmodule HalC2.CodeReviewCheckoutTest do
       assert git!(path, ["diff", "--stat", c.head, "HEAD"]) =~ "NOTES.md"
     end
 
+    # A submodule's folder is empty here, and the sandboxed agent can write a repository
+    # into it whose own config names programs. The host's git goes into a submodule's
+    # folder for a status, a diff or an add, and would run them outside the sandbox.
+    test "keeps git out of the folders of submodules", c do
+      module = Path.join(c.tmp_dir, "module")
+      File.mkdir_p!(module)
+      git!(module, ~w(init -q))
+      commit!(module, "a.txt", "a\n", "Module")
+
+      git!(c.tmp_dir, ["checkout", "-q", "-b", "modules", c.head])
+      link = "160000,#{rev!(module, "HEAD")},deep/lib"
+      git!(c.tmp_dir, ["update-index", "--add", "--cacheinfo", link])
+      git!(c.tmp_dir, ["commit", "-q", "-m", "Add a module"])
+      git!(c.tmp_dir, ["update-ref", "refs/pull/5/head", "HEAD"])
+
+      {:ok, _} = Checkout.prepare(c.shared, c.path, c.remote, 5, "main", :any, nil, [])
+
+      # What the agent writes.
+      ran = Path.join(c.tmp_dir, "ran")
+      planted = Path.join(c.path, "deep/lib")
+      File.rm_rf!(planted)
+      File.cp_r!(module, planted)
+      git!(planted, ["config", "filter.x.clean", ~s(echo ran >> "#{ran}"; cat)])
+      File.write!(Path.join(planted, ".gitattributes"), "* filter=x\n")
+      File.write!(Path.join(planted, "a.txt"), "b\n")
+
+      File.write!(
+        Path.join(c.path, ".gitmodules"),
+        ~s([submodule "x"]\n\tpath = deep/lib\n\turl = x\n\tignore = none\n)
+      )
+
+      for args <- [
+            ~w(status --porcelain=2 --branch -z --untracked-files=all),
+            ~w(status --porcelain --ignore-submodules=none),
+            ~w(diff --numstat HEAD),
+            ~w(add -A)
+          ] do
+        assert {:ok, %{status: 0}} = HalC2.Git.run(c.path, args)
+        refute File.exists?(ran), "git #{hd(args)} ran the agent's program"
+      end
+    end
+
     test "leaves nothing behind when it cannot be made", c do
       sha = c.head
 
