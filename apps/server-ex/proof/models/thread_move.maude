@@ -7,7 +7,7 @@ sload model-checker
 mod THREAD-MOVE is
   protecting NAT .
 
-  sorts Mc Moving Moves Rec Slot Wait Phase Ans Body Item Conf Sys .
+  sorts Mc Moving Moves Rec Slot Wait Phase Ans Body Task Item Conf Sys .
   subsort Item < Conf .
 
   ops a b c : -> Mc [ctor] .
@@ -74,6 +74,16 @@ mod THREAD-MOVE is
   --- move/3 begins a move of a kept thread; the destination's import_archive/2 refuses
   --- it, by the mark the archive carries or by the plugin's manifest there.
   op lax : -> Item [ctor] .
+  --- A task the thread delegated on X, whose result it has not been told: its child works,
+  --- or ended. The child stays on X, and its end is told in X's copy of the thread alone.
+  --- A told result is one of the thread's messages, which the archive carries, so the task
+  --- is gone from here. `tasks(K)`: the tasks still to be delegated.
+  op task : Mc Task -> Item [ctor] .
+  ops going ended : -> Task [ctor] .
+  op tasks : Nat -> Item [ctor] .
+  --- An MC without one half of what keeps a result from being left behind: begin/4 that
+  --- marks a thread whatever it waits for, or a thread that delegates while it moves.
+  ops careless rash : -> Item [ctor] .
   op faults : Nat -> Item [ctor] .
   op next : Nat -> Item [ctor] .
 
@@ -92,6 +102,7 @@ mod THREAD-MOVE is
   var W : Wait .
   var A : Ans .
   var B : Body .
+  var J : Task .
   vars C C' : Conf .
 
   op _<<_ : Mc Mc -> Bool .
@@ -115,6 +126,17 @@ mod THREAD-MOVE is
   op lax? : Conf -> Bool .
   eq lax?(lax C) = true .
   eq lax?(C) = false [owise] .
+
+  op careless? : Conf -> Bool .
+  eq careless?(careless C) = true .
+  eq careless?(C) = false [owise] .
+  op rash? : Conf -> Bool .
+  eq rash?(rash C) = true .
+  eq rash?(C) = false [owise] .
+  --- Whether the thread on S waits for a task, or for the result of one.
+  op owes? : Mc Conf -> Bool .
+  eq owes?(S, task(S, J) C) = true .
+  eq owes?(S, C) = false [owise] .
 
   --- Whether D holds the thread's lock: an `accept/3` there is asking to take it.
   op locked : Mc Conf -> Bool .
@@ -189,14 +211,15 @@ mod THREAD-MOVE is
   --- source: move/3 ------------------------------------------------------------------
 
   --- movable/3 refuses a kept thread first, whatever it is doing (but on a lax source);
-  --- begin/4 marks the thread moving; transfer/6 calls the destination's accept/3 with an
+  --- begin/4 marks the thread moving, in the one step that also finds no task it delegated
+  --- going on or untold (HalC2.Orchestration.Delegation.owed_tasks/1); transfer/6 calls the destination's accept/3 with an
   --- archive of the thread.
   crl [begin] :
     { mc(S, true, live(still, Ms), Q) moves(s K) next(N) C }
     => { mc(S, true, live(mv(N, D, false), Ms), Q) moves(K) next(s N) sent(N, Ms)
          mover(N, S, D, waiting) msg(S, D, acceptReq(N)) C }
     if mc(D, T, R, Q') C' := C /\ linked(S, D, mc(S, true, live(still, Ms), Q) C)
-       /\ (not kept?(C) or lax?(C)) .
+       /\ (not kept?(C) or lax?(C)) /\ (not owes?(S, C) or careless?(C)) .
 
   --- accept/3 returned the thread imported: let_go/4, under the thread's let-go lock
   --- here, checks whether the thread is still in this move.
@@ -363,6 +386,22 @@ mod THREAD-MOVE is
   eq unsure(S, N, off(Y, R') C, W') = true .
   eq unsure(S, N, C, W') = false [owise] .
 
+  --- tasks the thread delegates ------------------------------------------------------
+
+  --- A thread that moves, or has moved, takes on no task.
+  crl [delegate] :
+    { mc(X, true, live(M, Ms), Q) tasks(s K) C }
+    => { mc(X, true, live(M, Ms), Q) tasks(K) task(X, going) C }
+    if M == still or rash?(C) .
+
+  --- The child ends, by itself or as one a crash cut off.
+  rl [task-end] :
+    task(X, going) mc(X, true, R, Q) => task(X, ended) mc(X, true, R, Q) .
+
+  --- Its result becomes a message of the thread, which takes none while it moves.
+  rl [tell] :
+    task(X, ended) mc(X, true, live(still, Ms), Q) => mc(X, true, live(still, Ms), Q) .
+
   --- environment --------------------------------------------------------------------
 
   rl [crash] :
@@ -428,12 +467,23 @@ mod THREAD-MOVE is
   eq old(K, F) = { mc(a, true, live(still, none), idle) mc(b, true, nothing, idle)
                    kept lax moves(K) faults(F) next(1) } .
 
+  --- The thread on a delegates up to N tasks, one after another or at once; and the same
+  --- on MCs without one half of the check.
+  ops owing careless rash : Nat Nat Nat -> Sys .
+  eq owing(K, F, N) = { mc(a, true, live(still, none), idle) mc(b, true, nothing, idle)
+                        tasks(N) moves(K) faults(F) next(1) } .
+  eq careless(K, F, N) = { mc(a, true, live(still, none), idle) mc(b, true, nothing, idle)
+                           careless tasks(N) moves(K) faults(F) next(1) } .
+  eq rash(K, F, N) = { mc(a, true, live(still, none), idle) mc(b, true, nothing, idle)
+                       rash tasks(N) moves(K) faults(F) next(1) } .
+
   --- The thread writable on two MCs of the cluster, one switched off included (a removed
   --- one's copy is no longer the cluster's); on none, removed ones included; a session stopped under a thread that
   --- stays; a source told its move did not arrive when it did; a kept thread that begins
-  --- to move (one a lax source moves: that arrives, or leaves a forwarding record); and
-  --- nothing left to do.
-  ops twice lost hurts wrong escaped broken settled : Sys -> Bool .
+  --- to move (one a lax source moves: that arrives, or leaves a forwarding record); a thread
+  --- that goes on on another MC than a task whose result it waits for (one on a removed MC
+  --- went with it, as the thread's copy there did); and nothing left to do.
+  ops twice lost hurts wrong escaped missed broken settled : Sys -> Bool .
   eq twice({ mc(X, T, live(still, Ms), Q) mc(Y, U, live(still, Ms'), Q') C }) = true .
   eq twice({ mc(X, T, live(still, Ms), Q) off(Y, live(still, Ms')) C }) = true .
   eq twice({ off(X, live(still, Ms)) off(Y, live(still, Ms')) C }) = true .
@@ -453,15 +503,23 @@ mod THREAD-MOVE is
   eq escaped({ kept mc(X, T, fwd(Ms), Q) C }) = true .
   eq escaped({ kept got(D, N) C }) = true .
   eq escaped({ C }) = false [owise] .
+  eq missed({ task(X, J) mc(X, U, R, Q') mc(Y, T, live(still, Ms), Q) C }) = true .
+  eq missed({ task(X, J) mc(X, U, R, Q') off(Y, live(still, Ms)) C }) = true .
+  eq missed({ task(X, J) off(X, R) mc(Y, T, live(still, Ms), Q) C }) = true .
+  eq missed({ task(X, J) off(X, R) off(Y, live(still, Ms)) C }) = true .
+  eq missed({ C }) = false [owise] .
   --- Any of them: one search looks for all.
   var Sy : Sys .
-  eq broken(Sy) = twice(Sy) or lost(Sy) or hurts(Sy) or wrong(Sy) or escaped(Sy) .
+  eq broken(Sy) = twice(Sy) or lost(Sy) or hurts(Sy) or wrong(Sy) or escaped(Sy)
+                    or missed(Sy) .
   eq settled({ mc(X, T, live(mv(N, D, U), Ms), Q) C }) = false .
   eq settled({ mc(X, T, R, asked(D, M)) C }) = false .
   eq settled({ mc(X, T, R, letting(N, P)) C }) = false .
   eq settled({ msg(X, Y, B) C }) = false .
   eq settled({ mover(N, S, D, W) C }) = false .
   eq settled({ accept(N, S, D, W) C }) = false .
+  --- One on an MC that was removed ends with it.
+  eq settled({ task(X, J) mc(X, T, R, Q) C }) = false .
   eq settled({ C }) = true [owise] .
 endm
 

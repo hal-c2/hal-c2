@@ -977,6 +977,84 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
     context
   end
 
+  # The task works on after the turn that delegated it, until it is told to "say" its answer.
+  step "the agent of {string} delegated the task {string} and ended its turn",
+       %{args: [title, task]} = context do
+    context = World.working_thread(context, title)
+    input = %{"task" => "wait for it", "title" => task, "mode" => "async"}
+
+    assert {:ok, %{"taskId" => id, "childThreadId" => child}} =
+             World.mcp_tool(context, title, "delegate_task", input)
+
+    World.await_row(child, & &1)
+
+    context =
+      context |> put_in([:threads, task], child) |> put_in([Access.key(:tasks, %{}), task], id)
+
+    World.await_runs(context, task, ["running"])
+    context = World.send_turn(context, title, "say Carrying on")
+    World.await_runs(context, title, ["completed"])
+    context
+  end
+
+  # As a task's end leaves its caller while that one takes no message.
+  step "the task {string} that {string} delegated ended, and its result has not reached {string} yet",
+       %{args: [task, title, title]} = context do
+    id = "task-#{World.slug(task)}"
+
+    {:ok, _} =
+      HalC2.Streams.commit(World.thread_id(context, title), :thread, [
+        {"subagent", id,
+         %{
+           "s" => %{
+             "id" => id,
+             "origin" => "app_owned",
+             "childThreadId" => "gone",
+             "title" => task,
+             "status" => "completed",
+             "result" => "Done",
+             "runId" => "gone",
+             "completionWake" => "always",
+             "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+           }
+         }}
+      ])
+
+    put_in(context, [Access.key(:tasks, %{}), task], id)
+  end
+
+  step "the user is told that {string} waits for the task {string}, to stop it or wait for it",
+       %{args: [title, task]} = context do
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} = context.move
+
+    assert message ==
+             "#{title} waits for the task \"#{task}\" it delegated. Stop it or wait for it before moving #{title}."
+
+    context
+  end
+
+  step "the user is told that {string} has not heard the result of {string} yet, to move it afterwards",
+       %{args: [title, task]} = context do
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} = context.move
+
+    assert message ==
+             "#{title} has not heard the result of the task \"#{task}\" it delegated yet. Move #{title} once the result has arrived."
+
+    context
+  end
+
+  step "{string} is told the result of {string} on {string} once the task ends",
+       %{args: [title, task, machine]} = context do
+    context = World.send_turn(context, task, "say Done")
+    told_result!(context, title, task, machine)
+  end
+
+  step "{string} is told the result of {string} on {string}",
+       %{args: [title, task, machine]} = context do
+    HalC2.Orchestration.Delegation.flush_pending(World.thread_id(context, title))
+    told_result!(context, title, task, machine)
+  end
+
   step "{string} stays on {string}", %{args: [title, machine]} = context do
     assert Machines.machine(context, machine) == :local
     not_moved!(context, title)
@@ -2904,6 +2982,21 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   # checkpoint of what the stopped MC wrote may still change.
   defp stored(store),
     do: {HalC2.Store.list_streams(store), Enum.sort(HalC2.Store.list_shell(store))}
+
+  # A message of `title`, which still lives on `machine`, says how `task` ended.
+  defp told_result!(context, title, task, machine) do
+    assert Machines.machine(context, machine) == :local
+    id = context.tasks[task]
+
+    told =
+      &Enum.find(
+        HalC2.StreamState.list(&1, "message"),
+        fn m -> id in (get_in(m, ["delegatedCompletion", "taskIds"]) || []) end
+      )
+
+    assert told.(World.await_state(context, title, told))["text"] =~ "Done"
+    not_moved!(context, title)
+  end
 
   defp not_moved!(context, title) do
     thread = World.thread(context, title)

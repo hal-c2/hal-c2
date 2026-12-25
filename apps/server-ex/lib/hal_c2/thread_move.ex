@@ -5,7 +5,7 @@ defmodule HalC2.ThreadMove do
   links and forks that name it still find it (`locate/1`).
 
   `move/3` runs on the thread's MC. It refuses a thread that is running, waiting for
-  an answer or already moving, asks the destination whether it can take it (`fit/1`:
+  an answer, already moving, or waiting for a task it delegated (`told/2`), asks the destination whether it can take it (`fit/1`:
   the agent, the project, the space), and returns what does not come along for the
   user to confirm. The thread is then marked `moving` and read-only, sent as a
   `HalC2.ThreadArchive`, and the destination stages it before importing it
@@ -68,6 +68,7 @@ defmodule HalC2.ThreadMove do
          thread = thread(id),
          :ok <- movable(state(id), thread),
          :ok <- unawaited(state(id), thread, awaited?(thread)),
+         :ok <- told_here(id, thread),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread),
          # What a rewind left to record stays on this machine.
@@ -96,13 +97,15 @@ defmodule HalC2.ThreadMove do
   @doc """
   Moves the thread `ref` once its running turn ends, as `move/3` with `confirmed:
   true`: an agent moving its own thread cannot stop its turn to do it. The
-  destination is checked now; the rest when the move runs, and a move that is
-  then refused is logged. Returns `{:ok, %{"status" => "scheduled", ...}}`.
+  destination, and whether the thread waits for a task it delegated, are checked now
+  and again when the move runs; a move that is then refused is logged, and the thread
+  says why it is still here (`not_moved/3`). Returns `{:ok, %{"status" => "scheduled", ...}}`.
   """
   def after_turn(ref, to, opts \\ []) do
     with {:ok, id} <- thread_id(ref),
          thread = thread(id),
          :ok <- movable(state(id), thread, true),
+         :ok <- told_here(id, thread),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread) do
       :ok = GenServer.call(__MODULE__, {:after_turn, id, to, opts})
@@ -321,6 +324,50 @@ defmodule HalC2.ThreadMove do
 
   defp awaited?(_thread), do: false
 
+  # `told/2`, once the tasks nothing else ends have ended: those of a Stop that is still
+  # cancelling them ("stop it and move it" is one step to the user), and those whose
+  # child is gone.
+  defp told_here(id, thread) do
+    :ok = Orchestration.Delegation.end_lost(id)
+    told(state(id), thread)
+  end
+
+  # A task the thread delegated ends in this machine's stream of the thread, so its
+  # result reaches the thread only here (hal-c2#3758): the thread stays until every one
+  # has ended and it was told of each, in a run or in a message its queue takes along.
+  # A task that waits for its usage limit, or to be continued again, has not ended.
+  defp told(state, thread) do
+    title = thread["title"]
+
+    case Orchestration.Delegation.owed_tasks(state) do
+      {[], []} ->
+        :ok
+
+      {[], untold} ->
+        {results, have} =
+          if match?([_], untold), do: {"result", "has"}, else: {"results", "have"}
+
+        error(
+          :thread_not_movable,
+          "#{title} has not heard the #{results} of #{tasks(untold)} it delegated yet. Move #{title} once the #{results} #{have} arrived."
+        )
+
+      {open, _} ->
+        them = if match?([_], open), do: "it", else: "them"
+
+        error(
+          :thread_not_movable,
+          "#{title} waits for #{tasks(open)} it delegated. Stop #{them} or wait for #{them} before moving #{title}."
+        )
+    end
+  end
+
+  defp tasks([task]), do: "the task #{task_title(task)}"
+  defp tasks([one, other]), do: "the tasks #{task_title(one)} and #{task_title(other)}"
+  defp tasks([one | more]), do: "the task #{task_title(one)} and #{length(more)} more"
+
+  defp task_title(task), do: ~s("#{task["title"] || "Delegated task"}")
+
   defp online(dest, thread) do
     if dest.mc in Node.list(),
       do: :ok,
@@ -418,6 +465,14 @@ defmodule HalC2.ThreadMove do
   # Marks the thread moving, unless something changed it since it was checked; the
   # archive is rebuilt when the thread changed since it was built. `moving["id"]` names
   # this move: a destination still working on an earlier one is told apart by it.
+  #
+  # No result of a delegated task is lost in between. A task's start, its end and whether
+  # the thread was told are commits to the thread's own stream (`Delegation.owed_tasks/1`),
+  # and so is the mark, so each comes before the mark or after it. One that came before is
+  # in the state the mark is decided on: a task that goes on, or a result not told, refuses
+  # the move, and an end that was told changed the thread, so the archive is rebuilt with
+  # it. After the mark there is no task left to end, and none starts: `Delegation` records
+  # none for a thread that is moving.
   defp begin(id, dest, archive, have) do
     at = Orchestration.Entities.now()
     move = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -426,6 +481,7 @@ defmodule HalC2.ThreadMove do
     # until the destination comes back. Watched before the thread is marked, so a settle
     # that finds the move finds its mover too (`mover?/1`).
     watch(id, move)
+    hook(:marking, id)
     # Read first: the thread's stream does not wait on its caller's.
     awaited? = awaited?(thread(id))
 
@@ -434,7 +490,8 @@ defmodule HalC2.ThreadMove do
         thread = StreamState.get(state, "thread")[id]
 
         with :ok <- movable(state, thread),
-             :ok <- unawaited(state, thread, awaited?) do
+             :ok <- unawaited(state, thread, awaited?),
+             :ok <- told(state, thread) do
           moving = %{
             "id" => move,
             "label" => dest.label,
@@ -444,7 +501,7 @@ defmodule HalC2.ThreadMove do
           }
 
           {[Orchestration.upsert(state, "thread", id, &Map.put(&1, "moving", moving))],
-           {:ok, state.updated_at == archive["updatedAt"], moving}}
+           {:ok, state.seq == archive["seq"], moving}}
         else
           error -> {[], error}
         end
@@ -696,11 +753,16 @@ defmodule HalC2.ThreadMove do
     released
   end
 
-  # A moving thread takes no result of a task it delegated: it hears those once it is
-  # not moving any more, here or where it arrived.
+  # A moving thread takes no result of a task it delegated and starts nothing its queue
+  # holds (a result told as its turn ended is there): it does once it is not moving any
+  # more, here or where it arrived.
   defp tell_results(id) do
     if Application.get_env(:hal_c2, :auto_actions, true),
-      do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.flush_pending(id) end)
+      do:
+        HalC2.Streams.Tasks.start(fn ->
+          Orchestration.Delegation.flush_pending(id)
+          Orchestration.start_next(id)
+        end)
   end
 
   @doc """
@@ -858,12 +920,20 @@ defmodule HalC2.ThreadMove do
             move: opts[:move]
           )
 
-        with {:ok, _} <- imported, do: tell_results(id)
+        with {:ok, _} <- imported, do: arrived(id)
         imported
 
       _ ->
         {:error, "The move of #{title} was called off. #{title} was not moved."}
     end
+  end
+
+  # An MC from before `told/2` lets a thread leave while its tasks go on.
+  defp arrived(id) do
+    HalC2.Streams.Tasks.start(fn ->
+      Orchestration.Delegation.end_lost(id, true)
+      tell_results(id)
+    end)
   end
 
   defp taking_lock(id), do: {{__MODULE__, id}, self()}
@@ -1149,7 +1219,7 @@ defmodule HalC2.ThreadMove do
       Task.start(fn ->
         with {:error, %{"message" => message}} <-
                move(id, to, Keyword.put(opts, :confirmed, true)),
-             do: Logger.warning("thread #{id} did not move to #{to} after its turn: #{message}")
+             do: not_moved(id, to, message)
       end)
 
       {:noreply, %{state | after_turn: waiting}}
@@ -1157,6 +1227,41 @@ defmodule HalC2.ThreadMove do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The agent was told that its thread moves when the turn ends (`after_turn/3`), and the
+  # turn is over: the thread says why it did not, on that turn.
+  defp not_moved(id, to, message) do
+    Logger.warning("thread #{id} did not move to #{to} after its turn: #{message}")
+
+    Streams.transact(id, :thread, fn state ->
+      thread = StreamState.get(state, "thread")[id] || %{}
+      run = state |> StreamState.list("run") |> HalC2.Projection.Shell.latest_run()
+
+      if (run == nil or thread["moving"]) || thread["movedTo"] do
+        {[], :ok}
+      else
+        ids = %{
+          thread: id,
+          run: run["id"],
+          root_node: run["rootNodeId"],
+          provider_thread: run["providerThreadId"]
+        }
+
+        notice =
+          Orchestration.Entities.turn_item(
+            ids,
+            "turn-item:not-moved:#{run["id"]}",
+            "system_notice",
+            Orchestration.next_ordinal(state),
+            "completed",
+            Orchestration.Entities.now(),
+            %{"title" => "Thread not moved", "message" => message, "level" => "error"}
+          )
+
+        {[Orchestration.create("turn-item", notice["id"], notice)], :ok}
+      end
+    end)
+  end
 
   # A move whose transfer ended or whose mover died settles, unless it was over.
   defp settle_cut_off(id, move, state) do

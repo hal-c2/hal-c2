@@ -1,7 +1,7 @@
 [
   {
     "name": "hal_c2_thread_move",
-    "description": "Move a thread of the calling project, with its history, attachments, checkpoints and, when the provider can carry it, the agent's own session, to another machine of the cluster. The thread keeps its id. Omit threadId to move this thread: the move then happens when the current turn ends. Moving another thread requires a full-access/default calling thread and a thread that is idle. projectId names the destination project when more than one could take the thread; hal_c2_thread_move_destinations lists them.",
+    "description": "Move a thread of the calling project, with its history, attachments, checkpoints and, when the provider can carry it, the agent's own session, to another machine of the cluster. The thread keeps its id. Omit threadId to move this thread: the move then happens when the current turn ends. Moving another thread requires a full-access/default calling thread and a thread that is idle. A thread stays while a task it delegated goes on, or has a result it was not given yet: wait for those tasks or cancel them first. projectId names the destination project when more than one could take the thread; hal_c2_thread_move_destinations lists them.",
     "inputSchema": {
       "type": "object",
       "properties": {

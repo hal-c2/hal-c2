@@ -13,6 +13,7 @@
 #   apps/server-ex/lib/hal_c2/thread_move.ex (the destination asks before it imports, and a move cut
 #     off after that is settled by what the destination says, or, removed from the cluster, by what
 #     every other member says, a switched-off one once it is back)
+#   apps/server-ex/lib/hal_c2/orchestration/delegation.ex (a task's end is told in its caller's stream)
 #   apps/server-ex/lib/hal_c2/thread_archive.ex (what the destination writes of a thread: a plugin's
 #     mark stays behind)
 #   apps/server-ex/lib/hal_c2/portable_sessions.ex (a session the destination already has is its own:
@@ -455,6 +456,25 @@ Feature: Moving a thread and its agent to another machine
       When the user moves "Alpha" to "desktop"
       Then the user is told to answer or stop "Alpha" before moving it
       And "Alpha" stays on "laptop"
+
+    # A task's end is told in the thread that delegated it, by the machine both are on: a
+    # thread that left before that would wait for the result for ever (hal-c2/hal-c2#3758). The
+    # Stop of "stop it and move" stops the tasks too, so that step still moves the thread.
+    @mc
+    Scenario: A thread that waits for a task it delegated is not moved
+      Given the agent of "Alpha" delegated the task "Look" and ended its turn
+      When the user moves "Alpha" to "desktop"
+      Then the user is told that "Alpha" waits for the task "Look", to stop it or wait for it
+      And "Alpha" stays on "laptop" as it was
+      And "Alpha" is told the result of "Look" on "laptop" once the task ends
+
+    @mc
+    Scenario: A thread that has not heard the result of a task it delegated is not moved
+      Given the task "Look" that "Alpha" delegated ended, and its result has not reached "Alpha" yet
+      When the user moves "Alpha" to "desktop"
+      Then the user is told that "Alpha" has not heard the result of "Look" yet, to move it afterwards
+      And "Alpha" stays on "laptop" as it was
+      And "Alpha" is told the result of "Look" on "laptop"
 
     @shared @backlog-mobile @priority-high
     Scenario: The user can stop the turn and move the thread in one step
