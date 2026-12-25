@@ -786,7 +786,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     # The mark stands against the version the user re-ticked, so the next push flags it.
     assert kept_marks()[path] == JSON.encode!(context.gitlab.blobs[path])
     assert gl_state(context, path) == "viewed"
-    context = gl_push(context, path)
+    # The marks are next read once the last read of them is too old to answer.
+    context = context |> Shared.clock_at(16_000) |> gl_push(path)
     assert gl_state(context, path) == "dismissed"
     context
   end
