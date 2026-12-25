@@ -1694,6 +1694,16 @@ Feature: OpenCode
     When a new subagent reads a folder outside the project
     Then the user is asked to approve the subagent's read in the parent thread
 
+  # OpenCode 1 waits forever on a subagent's ask that its ACP never forwards, so the MC
+  # refuses it over OpenCode's own server, and the subagent goes on without (hal-c2#3139).
+  @priority-high
+  Scenario: An OpenCode 1 child that asks for permission is refused and the turn goes on
+    Given the user started OpenCode 1 with approval required
+    When a new subagent reads a folder outside the project
+    Then the subagent is told that the read was refused
+    And the turn completes without a permission prompt
+    And the parent thread shows which permission was refused and how to allow it
+
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
   @shared @priority-high
   Scenario: OpenCode keeps cached models through an empty startup probe

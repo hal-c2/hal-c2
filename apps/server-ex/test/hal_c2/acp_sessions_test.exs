@@ -55,7 +55,7 @@ defmodule HalC2.Acp.SessionsTest do
 
     assert_receive {:hal_c2_shell,
                     {:rows, _, [{^thread_id, {"thread", %{"title" => "Earlier work"}}}]}},
-                   1_000
+                   HalC2.Test.Wait.ms()
 
     assert {:ok, %{"sessions" => [%{"importedThreadId" => ^thread_id}, _]}} = Sessions.list(input)
 
