@@ -347,6 +347,8 @@ defmodule HalC2.DamagedRowsPropTest do
     for {seq, _, patch} <- whole, do: put_patch(seq, JSON.encode!(patch))
     problems = Check.run(Store.home_path())
     rebuilt = Check.rebuild(Store, Check.streams(problems))
+    # The rebuild hands the messages to the index without waiting for them to be in it.
+    _ = :sys.get_state(Store)
     after_all = Check.run(Store.home_path())
     HalC2.Prop.start_service(Streams)
     HalC2.Prop.start_service(HalC2.Shell)

@@ -2,7 +2,8 @@
 # "mcp app" calls the "weather" server's get_forecast tool, which returns the app
 # ui://weather/forecast.html ("cookies": ui://weather/cookies.html, a page that reads
 # document.cookie); "failed" marks the result an error, as a tool that reports a
-# failure does, and "broken" fails the call before it returns a result. The read of
+# failure does, and "broken" fails the call before it returns a result. The turn ends with
+# "Here is the forecast.", or for "without a word" with a reply that has no text. The read of
 # ui://weather/slow.html is never answered, as a hung server's. The server's
 # tools: get_forecast (read only), save_city (not read only) and admin_reset (for
 # the model only). mcpServer/tool/call answers "called TOOL with ARGS".
@@ -99,6 +100,7 @@ def play(text, ctx, turn_id, send):
     send({"method": "item/completed", "params": {**ctx, "item": done}})
     message = {"type": "agentMessage", "id": f"msg-{turn_id}", "text": ""}
     send({"method": "item/started", "params": {**ctx, "item": message}})
-    send({"method": "item/completed", "params": {**ctx, "item": {**message, "text": "Here is the forecast."}}})
+    reply = "" if "without a word" in text else "Here is the forecast."
+    send({"method": "item/completed", "params": {**ctx, "item": {**message, "text": reply}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
     return True

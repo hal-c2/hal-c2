@@ -85,6 +85,8 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server state :path" => "where the stream is stored; the model has the log",
       "HalC2.Streams.Server state :snapshot_seq" =>
         "when the next snapshot is due; a snapshot changes no event or subscriber",
+      "HalC2.Streams.Server state :searched" =>
+        "how far the search index was sent this log; sent to the store after the commit, it changes no event and tells no subscriber",
       "HalC2.Streams.Server state :shell_scheduled" => @sidebar,
       "HalC2.Streams.Server state :relays" =>
         "the relays of subscribers on other MCs; stream_relay.maude models them",

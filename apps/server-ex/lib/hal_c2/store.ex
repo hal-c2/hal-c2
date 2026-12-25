@@ -526,17 +526,44 @@ defmodule HalC2.Store do
 
   @doc """
   Records finished messages of a stream, as `{id, role, text, created_at, typed?}`, and
-  forgets those given as `{id, :deleted}`. Asynchronous, and ignored for a stream that has
-  no events. A call to the store from the same process afterwards (`:sys.get_state/1`,
-  say) returns once they are indexed.
+  forgets those given as `{id, :deleted}`. A recorded message is found by search until
+  `{id, :hidden, true}` says the transcript no longer shows it. Asynchronous, and ignored
+  for a stream that has no events. A call to the store from the same process afterwards
+  (`:sys.get_state/1`, say) returns once they are indexed.
+
+  `range` is what of the log the messages are, and lands with them or not at all:
+  `{from, to}` for the changes after seq `from` up to `to`, `{nil, to}` for all of the
+  stream up to `to`, which replaces every message it had. The index is then known to have
+  the stream up to `to`, unless changes before `from` never reached it (`unread_threads/1`).
   """
-  def index_messages(store \\ __MODULE__, stream_id, messages),
-    do: GenServer.cast(store, {:index_messages, stream_id, messages})
+  @spec index_messages(GenServer.server(), String.t(), [tuple], nil | {nil | seq, seq}) :: :ok
+        when seq: non_neg_integer
+  def index_messages(store \\ __MODULE__, stream_id, messages, range \\ nil),
+    do: GenServer.cast(store, {:index_messages, stream_id, messages, range})
 
   @doc """
-  Indexed messages whose folded text (`HalC2.TextFold`) contains every `LIKE` pattern in
-  `patterns` (one per folded query word, escaped with `!`), newest first, as
-  `{stream_id, message_id, role, text, created_at}`. `patterns` is never empty.
+  The threads whose messages, turn items or runs changed after what the index has of them, as
+  `{id, seq}`: `seq` is how far it has them, `nil` if this version never read the thread or an
+  older MC has written its messages since.
+  """
+  @spec unread_threads(String.t()) :: [{String.t(), non_neg_integer | nil}]
+  def unread_threads(path) do
+    sql = """
+    SELECT s.id, s.searched FROM streams s
+    WHERE s.kind = 'thread' AND (s.searched IS NULL OR EXISTS (
+      SELECT 1 FROM events e WHERE e.stream = s.key AND e.seq > s.searched
+      AND e.kind IN ('message', 'turn-item', 'run')))
+    """
+
+    with_query(path, sql, fn db, stmt ->
+      step_reduce(db, stmt, [], fn row, acc -> [List.to_tuple(row) | acc] end)
+    end)
+  end
+
+  @doc """
+  Indexed messages, but for hidden ones, whose folded text (`HalC2.TextFold`) contains
+  every `LIKE` pattern in `patterns` (one per folded query word, escaped with `!`), newest
+  first, as `{stream_id, message_id, role, text, created_at}`. `patterns` is never empty.
   """
   def search_messages(path, patterns, limit) do
     patterns = List.wrap(patterns)
@@ -551,7 +578,7 @@ defmodule HalC2.Store do
     sql = """
     SELECT s.id, m.id, m.role, m.text, m.created_at FROM messages m
     JOIN streams s ON s.key = m.stream
-    WHERE #{where} ORDER BY m.created_at DESC LIMIT ?#{n}
+    WHERE #{where} AND m.hidden IS NOT 1 ORDER BY m.created_at DESC LIMIT ?#{n}
     """
 
     with_query(path, sql, patterns ++ [limit], fn db, stmt ->
@@ -574,16 +601,6 @@ defmodule HalC2.Store do
       step_reduce(db, stmt, [], fn [id, day, count], acc -> [{id, day, count} | acc] end)
     end)
   end
-
-  @doc "Whether an older MC indexed messages without saying who typed them."
-  def untyped_messages?(path) do
-    with_query(path, "SELECT 1 FROM messages WHERE typed IS NULL LIMIT 1", fn db, stmt ->
-      Sqlite3.step(db, stmt) != :done
-    end)
-  end
-
-  @doc "Forgets those messages: what reading the threads did not reach is no longer in them."
-  def forget_untyped_messages(store \\ __MODULE__), do: write(store, :forget_untyped_messages)
 
   @doc "A value from the store's `meta` table."
   def meta(path, key) do
@@ -1171,6 +1188,8 @@ defmodule HalC2.Store do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
     add_typed(db)
     add_folded(db)
+    add_hidden(db)
+    add_searched(db)
     :ok
   end
 
@@ -1190,9 +1209,6 @@ defmodule HalC2.Store do
 
     {:ok, stream_key} = Sqlite3.prepare(db, "SELECT key FROM streams WHERE id = ?1")
 
-    {:ok, insert_stream} =
-      Sqlite3.prepare(db, "INSERT INTO streams (kind, id) VALUES (?1, ?2) RETURNING key")
-
     {:ok, insert_event} =
       Sqlite3.prepare(
         db,
@@ -1204,10 +1220,25 @@ defmodule HalC2.Store do
        path: path,
        db: db,
        checkpointer: checkpointer,
-       stmts: %{stream_key: stream_key, insert_stream: insert_stream, insert_event: insert_event},
+       stmts: %{
+         stream_key: stream_key,
+         insert_stream: prepare_insert_stream(db),
+         insert_event: insert_event
+       },
        # Stream keys never change, so they are cached for the life of the process.
        keys: %{}
      }}
+  end
+
+  # The index has nothing of a new stream yet, and that is all there is of it.
+  defp prepare_insert_stream(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(
+        db,
+        "INSERT INTO streams (kind, id, searched) VALUES (?1, ?2, 0) RETURNING key"
+      )
+
+    stmt
   end
 
   # Copies the WAL back into the database every `@checkpoint_every` until the store
@@ -1298,13 +1329,44 @@ defmodule HalC2.Store do
         db,
         "CREATE INDEX IF NOT EXISTS messages_typed ON messages(created_at, stream) WHERE typed = 1"
       )
+  end
 
-    # Empty but for what an older MC wrote, so asking whether it wrote any costs nothing.
+  # Whether the transcript hides the message, a column an older MC ignores as it does `typed`.
+  defp add_hidden(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'hidden'")
+
+    missing? = Sqlite3.step(db, stmt) == :done
+    :ok = Sqlite3.release(db, stmt)
+
+    if missing?,
+      do:
+        :ok =
+          Sqlite3.execute(db, "ALTER TABLE messages ADD COLUMN hidden INTEGER")
+  end
+
+  # How far into its log a stream is in the message index, NULL for one this version has not
+  # read. An older MC's streams are, as it leaves the column out. The threads it only adds to
+  # are read on from here, and those it writes messages of are read whole again: it says
+  # nothing of what is hidden. It replaces a row, or updates one it finds, which this version
+  # never does to `created_at`. When what is indexed changes, a column of its own for that
+  # has every thread read again (`HalC2.Search.backfill/0`).
+  defp add_searched(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT 1 FROM pragma_table_info('streams') WHERE name = 'searched'")
+
+    missing? = Sqlite3.step(db, stmt) == :done
+    :ok = Sqlite3.release(db, stmt)
+    if missing?, do: :ok = Sqlite3.execute(db, "ALTER TABLE streams ADD COLUMN searched INTEGER")
+
     :ok =
-      Sqlite3.execute(
-        db,
-        "CREATE INDEX IF NOT EXISTS messages_untyped ON messages(stream) WHERE typed IS NULL"
-      )
+      Sqlite3.execute(db, """
+      CREATE TRIGGER IF NOT EXISTS searched_inserted AFTER INSERT ON messages
+      WHEN NEW.hidden IS NULL
+      BEGIN UPDATE streams SET searched = NULL WHERE key = NEW.stream; END;
+      CREATE TRIGGER IF NOT EXISTS searched_updated AFTER UPDATE OF created_at ON messages
+      BEGIN UPDATE streams SET searched = NULL WHERE key = NEW.stream; END;
+      """)
   end
 
   # The text search compares (`HalC2.TextFold`), added beside `text`. Rows an older MC wrote
@@ -1519,6 +1581,7 @@ defmodule HalC2.Store do
             for table <- ~w(hot_snapshots cold shell messages),
                 do: :ok = exec(state.db, "DELETE FROM #{table} WHERE stream = ?1", [key])
 
+            :ok = exec(state.db, "UPDATE streams SET searched = NULL WHERE key = ?1", [key])
             :ok = Sqlite3.execute(state.db, "COMMIT")
           rescue
             error ->
@@ -1549,11 +1612,6 @@ defmodule HalC2.Store do
   defp handle_write(:checkpoint, from, state) do
     send(state.checkpointer, {:checkpoint, from})
     {:noreply, state}
-  end
-
-  defp handle_write(:forget_untyped_messages, _from, state) do
-    :ok = exec(state.db, "DELETE FROM messages WHERE typed IS NULL", [])
-    {:reply, :ok, state}
   end
 
   defp handle_write({:delete_meta, key}, _from, state) do
@@ -1709,18 +1767,25 @@ defmodule HalC2.Store do
   end
 
   @impl true
-  def handle_cast({:index_messages, _, _} = request, state),
-    do: busy(fn -> index_batch(request, state) end)
+  def handle_cast({:index_messages, id, messages, range}, state),
+    do: busy(fn -> index_batch(id, messages, range, state) end)
 
-  defp index_batch({:index_messages, stream_id, messages}, state) do
+  # What a version before `range` sent, still in the mailbox after an upgrade in place.
+  def handle_cast({:index_messages, id, messages}, state),
+    do: busy(fn -> index_batch(id, messages, nil, state) end)
+
+  defp index_batch(stream_id, messages, range, state) do
     {:reply, result, state} =
       with_existing_stream(state, stream_id, fn key ->
         # One transaction, so a search sees a batch whole or not at all.
         case begin_immediate(state.db) do
           :ok ->
             try do
-              for message <- messages, do: :ok = index_message(state.db, key, message)
+              if match?({nil, _}, range),
+                do: :ok = exec(state.db, "DELETE FROM messages WHERE stream = ?1", [key])
 
+              for message <- messages, do: :ok = index_message(state.db, key, message)
+              :ok = searched(state.db, key, range)
               :ok = Sqlite3.execute(state.db, "COMMIT")
             rescue
               error ->
@@ -1739,8 +1804,25 @@ defmodule HalC2.Store do
     {:noreply, state}
   end
 
+  # Only from where the index is: a batch before this one that was refused, or never sent,
+  # leaves the stream where it was, for the next start to read on from. It can move back too,
+  # to what a slower reader just wrote over newer messages, and that reader reads on.
+  defp searched(_db, _key, nil), do: :ok
+
+  defp searched(db, key, {nil, to}),
+    do: exec(db, "UPDATE streams SET searched = ?2 WHERE key = ?1", [key, to])
+
+  defp searched(db, key, {from, to}) do
+    exec(db, "UPDATE streams SET searched = ?2 WHERE key = ?1 AND searched >= ?3", [key, to, from])
+  end
+
   defp index_message(db, key, {id, :deleted}),
     do: exec(db, "DELETE FROM messages WHERE stream = ?1 AND id = ?2", [key, id])
+
+  defp index_message(db, key, {id, :hidden, hidden?}) do
+    hidden = if hidden?, do: 1, else: 0
+    exec(db, "UPDATE messages SET hidden = ?3 WHERE stream = ?1 AND id = ?2", [key, id, hidden])
+  end
 
   # A REPLACE, not an upsert: it writes every column anyway, and as it updates nothing the
   # `messages_refold` trigger skips it, which would clear the fold of a text changed only in
@@ -1748,7 +1830,7 @@ defmodule HalC2.Store do
   defp index_message(db, key, {id, role, text, created_at, typed?}) do
     exec(
       db,
-      "INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded, hidden) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
       [key, id, role, text, created_at, if(typed?, do: 1, else: 0), HalC2.TextFold.fold(text)]
     )
   end
@@ -1799,7 +1881,9 @@ defmodule HalC2.Store do
   def code_change(_old, state, _extra) do
     Process.flag(:trap_exit, true)
     if Process.get(:busy_clock) == nil, do: Process.put(:busy_clock, busy_clock())
-    {:ok, state}
+    add_hidden(state.db)
+    add_searched(state.db)
+    {:ok, put_in(state.stmts.insert_stream, prepare_insert_stream(state.db))}
   end
 
   defp stream_key(state, kind, id) do

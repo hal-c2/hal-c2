@@ -30,9 +30,12 @@ defmodule Mix.Tasks.HalC2.Import do
   defp import_from(source) do
     result =
       HalC2.StoreGuard.writing(HalC2.Store.home_path(), fn ->
-        # First, as the import writes as it goes: one that fails has still left threads to read.
-        :ok = HalC2.Search.read_again()
-        :timer.tc(fn -> HalC2.Import.V2.run(Path.expand(source)) end)
+        {_us, {:ok, _report}} =
+          timed = :timer.tc(fn -> HalC2.Import.V2.run(Path.expand(source)) end)
+
+        # An import that fails leaves this to the MC's next start.
+        :ok = HalC2.Search.backfill()
+        timed
       end)
 
     case result do

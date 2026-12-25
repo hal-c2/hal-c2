@@ -59,6 +59,49 @@ defmodule HalC2.Projection.Timeline do
     end
   end
 
+  # The run statuses `visible?/2` hides something for.
+  @hiding ~w(rolled_back cancelled)
+
+  @doc "Whether a run in this state hides any of what was said in it."
+  @spec hides?(map | nil) :: boolean
+  def hides?(run), do: get(run, "status") in @hiding
+
+  @doc """
+  Whether the transcript shows each message of `runs` (run ids), by message id: what
+  `visible?/2` says of the turn item that shows it. A message no item shows is still the
+  queue's, as one cancelled before its run started is.
+  """
+  @spec visible_messages(StreamState.t(), [String.t()]) :: %{String.t() => boolean}
+  def visible_messages(_state, []), do: %{}
+
+  def visible_messages(state, runs) do
+    {messages, items} =
+      state
+      |> StreamState.run_rows(runs)
+      |> Enum.reduce({%{}, %{}}, fn
+        {"message", id, message}, {messages, items} ->
+          queued = %{
+            "type" => "#{get(message, "role")}_message",
+            "inputIntent" => "queued_turn",
+            "runId" => get(message, "runId")
+          }
+
+          {Map.put(messages, id, queued), items}
+
+        {"turn-item", id, item}, {messages, items} ->
+          # A notification does not name the message it stands for but in its id.
+          message = String.replace_prefix(id, "turn-item:user:", "")
+          shown = Map.take(item, ~w(type inputIntent runId))
+          {messages, Map.put(items, get(item, "messageId") || message, shown)}
+
+        _row, acc ->
+          acc
+      end)
+
+    index = index(StreamState.list(state, "run"), [], [])
+    Map.new(messages, fn {id, queued} -> {id, visible?(index, items[id] || queued)} end)
+  end
+
   @doc """
   A plain steer restarts the attempt and leaves an interrupt result behind; it is
   noise unless the user asked for the stop (a matching interrupt request).
@@ -103,6 +146,17 @@ defmodule HalC2.Projection.Timeline do
   # What is in memory, and an index that knows of the cold interrupt requests too.
   defp counting(state) do
     items = StreamState.list(state, "turn-item")
+    {items, index(state, items)}
+  end
+
+  @doc """
+  The `t:index/0` of every item of `state`, for a reader that asks of them a page at a time:
+  made of what is in memory and the tally of what is not, without reading older runs' items.
+  """
+  @spec index(StreamState.t()) :: index
+  def index(%StreamState{} = state), do: index(state, StreamState.list(state, "turn-item"))
+
+  defp index(state, items) do
     index = index(StreamState.list(state, "run"), StreamState.list(state, "run-attempt"), items)
 
     requested =
@@ -110,7 +164,7 @@ defmodule HalC2.Projection.Timeline do
           into: index.interrupted_runs,
           do: run_id
 
-    {items, %{index | interrupted_runs: requested}}
+    %{index | interrupted_runs: requested}
   end
 
   # `visible?/2` of a cold item by its `HalC2.StreamState` tag.

@@ -95,6 +95,7 @@ defmodule HalC2.Orchestration do
   end
 
   def handle("orchestration.searchThreads", input), do: HalC2.Search.threads(input)
+  def handle("orchestration.searchThread", input), do: HalC2.ThreadFind.find(input)
   def handle("orchestration.getWorkflowScript", input), do: HalC2.WorkflowScripts.read(input)
 
   def handle("provider.uploadFeedback", %{"threadId" => thread_id} = input) do
