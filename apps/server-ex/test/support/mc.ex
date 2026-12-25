@@ -159,9 +159,11 @@ defmodule HalC2.Test.Mc do
       )
 
     # In the application's order: cut-off turns settle before the optional
-    # services are back, then the boot tasks run.
+    # services are back, then the boot tasks run. Settings, which start first there, are
+    # one of those here, so what waits on them runs once they are back.
     HalC2.Orchestration.Recovery.run()
     Enum.each(ensured, &ensure/1)
+    if HalC2.Settings in ensured, do: :ok = HalC2.Settings.CarryOver.run()
     :ok = HalC2.Orchestration.Recovery.continue()
     # Threads from before the search index are indexed, as at boot.
     HalC2.Search.backfill()
@@ -533,7 +535,7 @@ defmodule HalC2.Test.Mc do
   Waits for the MC to close the socket, skipping other frames. Returns
   `{:close, code, reason}` for a close frame, or `:closed` when the connection just drops.
   """
-  def await_close(client, timeout \\ 2_000) do
+  def await_close(client, timeout \\ HalC2.Test.Wait.ms()) do
     socket = Mint.HTTP.get_socket(client.conn)
 
     receive do
@@ -767,18 +769,12 @@ defmodule HalC2.Test.Mc do
   """
   def put_back_on_exit do
     unless :persistent_term.get({__MODULE__, :release}, false) do
-      :persistent_term.put({__MODULE__, :release}, true)
+      HalC2.PersistentTerm.put({__MODULE__, :release}, true)
       paths = :code.get_path()
       boot = boot_script()
       specs = for {app, _, _} <- Application.loaded_applications(), do: spec(app)
 
       ExUnit.Callbacks.on_exit(fn ->
-        # A removal of old versions a boot started ends in this scenario's home.
-        with pid when is_pid(pid) <- Process.whereis(HalC2.Upgrade.Prune) do
-          ref = Process.monitor(pid)
-          receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
-        end
-
         System.delete_env("RELEASE_ROOT")
         System.delete_env("HAL_C2_SERVICE")
         Application.delete_env(:hal_c2, :restart_exit)
@@ -791,9 +787,24 @@ defmodule HalC2.Test.Mc do
         restore_modules()
         for {app, spec} <- specs, do: restore_spec(app, spec)
       end)
+
+      # Registered last so it runs first, and the restore above runs even if it fails.
+      ExUnit.Callbacks.on_exit(&await_prune/0)
     end
 
     :ok
+  end
+
+  # A removal of old versions a boot started ends in this scenario's home.
+  defp await_prune do
+    with pid when is_pid(pid) <- Process.whereis(HalC2.Upgrade.Prune) do
+      ref = Process.monitor(pid)
+      bound = HalC2.Test.Wait.ms()
+
+      assert_receive {:DOWN, ^ref, _, _, _},
+                     bound,
+                     "HalC2.Upgrade.Prune was still removing old versions #{bound} ms after the scenario ended"
+    end
   end
 
   defp boot_script do
@@ -948,7 +959,7 @@ defmodule HalC2.Test.Mc do
     # Modules compiled in the test itself have no beam file and are left alone.
     with false <- Map.has_key?(originals, mod),
          {^mod, bin, _} <- :code.get_object_code(mod),
-         do: :persistent_term.put({__MODULE__, :originals}, Map.put(originals, mod, bin))
+         do: HalC2.PersistentTerm.put({__MODULE__, :originals}, Map.put(originals, mod, bin))
 
     :ok
   end
@@ -1168,7 +1179,7 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc "Waits until a stream's sidebar row satisfies `fun`; the test process must be subscribed to the shell."
-  def await_row(id, fun, timeout \\ 10_000) do
+  def await_row(id, fun, timeout \\ HalC2.Test.Wait.ms()) do
     case HalC2.Shell.row(node(), id) do
       {_kind, row} -> if fun.(row), do: row, else: await_next_row(id, fun, timeout, row)
       nil -> await_next_row(id, fun, timeout, nil)
@@ -1596,7 +1607,13 @@ defmodule HalC2.Test.Mc.World do
   Like `call/4`, but frames the MC pushed before the reply (a `config.providers`
   after a refresh, rows a command wrote) stay in the socket's inbox to be received.
   """
-  def call_keeping(context, method, payload \\ %{}, name \\ "default", timeout \\ 5_000) do
+  def call_keeping(
+        context,
+        method,
+        payload \\ %{},
+        name \\ "default",
+        timeout \\ HalC2.Test.Wait.ms()
+      ) do
     id = System.unique_integer([:positive])
     client = Mc.rpc(client(context, name), context.mc.environment, id, method, payload)
     {frame, skipped, client} = HalC2.Test.WsClient.recv_until(client, Mc.reply?(id), timeout)
@@ -2008,7 +2025,7 @@ defmodule HalC2.Test.Mc.World do
   Waits for the `watch_vcs/3` subscription's next status event satisfying `fun`
   (given the `VcsStatusStreamEvent`); returns `{event, context}`.
   """
-  def await_vcs(context, fun, timeout \\ 5_000) do
+  def await_vcs(context, fun, timeout \\ HalC2.Test.Wait.ms()) do
     %{id: id, name: name} = context.vcs
 
     {frame, client} =
@@ -2097,7 +2114,7 @@ defmodule HalC2.Test.Mc.World do
   seen or arriving next; returns `{snapshot, context}` with every snapshot received
   on the way kept in `context.setup_snapshots`.
   """
-  def await_setup(context, pred, timeout \\ 15_000) do
+  def await_setup(context, pred, timeout \\ HalC2.Test.Wait.ms()) do
     thread_id = context.setup_thread
 
     case Enum.find(context.setup_snapshots, pred) do
@@ -2291,19 +2308,19 @@ defmodule HalC2.Test.Mc.World do
   is writing has landed, and its provider runtime, once the work it does between
   effects is done. Only a drain that moved the stream on keeps the wait going.
   """
-  def await_thread(context, title, fun, timeout \\ 5_000) do
+  def await_thread(context, title, fun, timeout \\ HalC2.Test.Wait.ms()) do
     id = thread_id(context, title)
     state = HalC2.Streams.Server.state(subscribe!(id))
     if fun.(state), do: state, else: await_stream_next(id, fun, timeout, state, MapSet.new())
   end
 
   defp await_stream_next(id, fun, timeout, last, drained) do
-    receive do
-      {:hal_c2_stream, ^id, _} ->
+    case next_commit(id, timeout) do
+      :commit ->
         state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
         if fun.(state), do: state, else: await_stream_next(id, fun, timeout, state, drained)
-    after
-      timeout ->
+
+      :quiet ->
         case Enum.reject(effects_in_flight(), &MapSet.member?(drained, &1["id"])) do
           [] ->
             # Nothing recorded is in flight, but a commit can still be on its way: one the
@@ -2348,6 +2365,15 @@ defmodule HalC2.Test.Mc.World do
               do: state,
               else: await_stream_next(id, fun, timeout, state, drained)
         end
+    end
+  end
+
+  # Kept apart from the loop above, so the loop never waits inside its own `receive`.
+  defp next_commit(id, timeout) do
+    receive do
+      {:hal_c2_stream, ^id, _} -> :commit
+    after
+      timeout -> :quiet
     end
   end
 
@@ -2417,7 +2443,7 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc "Waits until the thread's runs, oldest first, have exactly these statuses."
-  def await_runs(context, title, statuses, timeout \\ 5_000) do
+  def await_runs(context, title, statuses, timeout \\ HalC2.Test.Wait.ms()) do
     await_thread(
       context,
       title,
@@ -2816,7 +2842,7 @@ defmodule HalC2.Test.Mc.World do
   The worktree setup snapshot of thread `title` once it has ended (`phase` is no
   longer "running"), waiting for it; nil when the MC tracks no setup for it.
   """
-  def setup_result(context, title, timeout \\ 15_000) do
+  def setup_result(context, title, timeout \\ HalC2.Test.Wait.ms()) do
     id = thread_id(context, title)
 
     case HalC2.WorktreeSetup.subscribe(id, self()) do
@@ -3013,7 +3039,7 @@ defmodule HalC2.Test.Mc.World do
     do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id(context, title)))
 
   @doc "Waits until a thread's stream state satisfies `fun` (`await_thread/4`)."
-  def await_state(context, title, fun, timeout \\ 5_000),
+  def await_state(context, title, fun, timeout \\ HalC2.Test.Wait.ms()),
     do: await_thread(context, title, fun, timeout)
 
   @doc """
@@ -3126,7 +3152,7 @@ defmodule HalC2.Test.Mc.World do
   Sends `text` to a thread and waits until the run it starts has finished
   (completed, failed or interrupted); returns that run.
   """
-  def finish_turn(context, title, text, timeout \\ 10_000) do
+  def finish_turn(context, title, text, timeout \\ HalC2.Test.Wait.ms()) do
     ordinal = length(runs(context, title)) + 1
     context = send_turn(context, title, text)
 
@@ -3449,7 +3475,7 @@ defmodule HalC2.Test.Mc.World do
     do: context |> entities(title, "run") |> HalC2.Projection.Shell.latest_run()
 
   @doc "Waits until the thread's latest run (`latest_run/2`) has `status`; returns that run."
-  def await_latest_run(context, title, status, timeout \\ 5_000) do
+  def await_latest_run(context, title, status, timeout \\ HalC2.Test.Wait.ms()) do
     await_state(
       context,
       title,
@@ -3772,8 +3798,15 @@ defmodule HalC2.Test.Mc.World do
   state holds the app-server connection (`conn`) and the active `turn`.
   """
   def codex_runtime(context, title) do
+    pid = codex_runtime_pid(context, title)
+    # It may be ending its app-server, a real process.
+    {pid, :sys.get_state(pid, HalC2.Test.Wait.ms())}
+  end
+
+  @doc "The pid of the thread's Codex runtime, for `await_runtime/4`."
+  def codex_runtime_pid(context, title) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id(context, title))
-    {pid, :sys.get_state(pid)}
+    pid
   end
 
   @doc """
@@ -4209,14 +4242,65 @@ defmodule HalC2.Test.Mc.World do
   on each change of the stream (the test process subscribes); returns that value.
   Fails after `timeout` ms naming `fun` and the last value it returned.
   """
-  def await_value(context, title, fun, timeout \\ 5_000) do
+  def await_value(context, title, fun, timeout \\ HalC2.Test.Wait.ms()),
+    do: await_value(context, title, fn -> nil end, fun, timeout)
+
+  @doc """
+  `await_value/4` for a `fun` that reads what a process holds and may write to no stream
+  (that Claude started the prompt, say): `fun` is also asked again after each message
+  handled by the process `find` returns the pid of (nil while there is none). Waiting for
+  the stream alone misses a change that comes after the stream's last one.
+  """
+  def await_runtime(context, title, find, fun),
+    do: await_value(context, title, find, fun, HalC2.Test.Wait.ms())
+
+  defp await_value(context, title, find, fun, timeout) do
     id = thread_id(context, title)
     subscribe!(id)
     deadline = System.monotonic_time(:millisecond) + timeout
-    await_value_loop(%{id: id, title: title, fun: fun, timeout: timeout}, deadline)
+    wait = %{id: id, title: title, find: find, fun: fun, timeout: timeout}
+    result = await_value_loop(wait, deadline)
+    unwatch_handled(find.(), id)
+    result
+  end
+
+  # Tells this process of each message `pid` has handled, once however often it is asked.
+  defp watch_handled(nil, _id), do: :ok
+
+  defp watch_handled(pid, id) do
+    test = self()
+
+    # `:in` comes before the message is handled, when asking would only wait for that.
+    tell = fn told, event, _ ->
+      if not match?({:in, _}, event), do: send(test, {:runtime_handled, id})
+      told
+    end
+
+    :sys.install(pid, {{__MODULE__, test, id}, tell, nil}, HalC2.Test.Wait.ms())
+  catch
+    # It ended; the next one is found at the next look.
+    :exit, {reason, _} when reason != :timeout -> :ok
+  end
+
+  defp unwatch_handled(nil, _id), do: :ok
+
+  defp unwatch_handled(pid, id) do
+    :sys.remove(pid, {__MODULE__, self(), id}, HalC2.Test.Wait.ms())
+    drain_handled(id)
+  catch
+    :exit, {reason, _} when reason != :timeout -> :ok
+  end
+
+  defp drain_handled(id) do
+    receive do
+      {:runtime_handled, ^id} -> drain_handled(id)
+    after
+      0 -> :ok
+    end
   end
 
   defp await_value_loop(wait, deadline) do
+    watch_handled(wait.find.(), wait.id)
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(wait.id))
 
     case wait.fun.(state) do
@@ -4230,6 +4314,10 @@ defmodule HalC2.Test.Mc.World do
           {:hal_c2_stream, ^id, _} ->
             # Every change already queued is in the state read next.
             drain_stream_notices(id)
+            await_value_loop(wait, deadline)
+
+          {:runtime_handled, ^id} ->
+            drain_handled(id)
             await_value_loop(wait, deadline)
         after
           max(deadline - System.monotonic_time(:millisecond), 0) ->
@@ -4259,7 +4347,7 @@ defmodule HalC2.Test.Mc.World do
   and returns it. For what only the runtime knows: `await_value/4` re-checks when the
   thread's stream changes, which it need not do after that.
   """
-  def await_claude(context, title, fun, timeout \\ 5_000) do
+  def await_claude(context, title, fun, timeout \\ HalC2.Test.Wait.ms()) do
     id = thread_id(context, title)
 
     runtime = fn _ ->
@@ -4282,7 +4370,7 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc "Waits until a fake provider's log has an entry matching `fun`; returns it."
-  def await_provider_log(context, name, fun, timeout \\ 5_000) do
+  def await_provider_log(context, name, fun, timeout \\ HalC2.Test.Wait.ms()) do
     deadline = System.monotonic_time(:millisecond) + timeout
     await_log_loop(context, name, fun, deadline)
   end
@@ -4295,10 +4383,8 @@ defmodule HalC2.Test.Mc.World do
             flunk("the #{name} fake was never sent that: #{inspect(provider_log(context, name))}")
 
         # The fake writes its log from another OS process; there is no message to wait on.
-        receive do
-        after
-          20 -> await_log_loop(context, name, fun, deadline)
-        end
+        Process.sleep(20)
+        await_log_loop(context, name, fun, deadline)
 
       entry ->
         entry
@@ -4500,10 +4586,11 @@ defmodule HalC2.Test.Mc.World do
   """
   def usage_reads do
     ref = :erlang.trace_delivered(:all)
+    bound = HalC2.Test.Wait.ms()
 
-    receive do
-      {:trace_delivered, :all, ^ref} -> :ok
-    end
+    assert_receive {:trace_delivered, :all, ^ref},
+                   bound,
+                   "the VM did not confirm the usage trace was delivered within #{bound} ms"
 
     collect_usage_reads([])
   end
@@ -4779,27 +4866,49 @@ defmodule HalC2.Test.Mc.Terminal do
 
   # `deadline` is absolute, so a shell that keeps printing without drawing a prompt
   # still ends in the result below rather than renewing the wait with every message.
-  defp receive_prompt(output, deadline) do
+  defp receive_prompt(output, deadline),
+    do: HalC2.Pump.run(__MODULE__, {:prompt, output, deadline})
+
+  @doc false
+  # What `HalC2.Pump` runs for `receive_prompt/2` and `await_persisted/4`.
+  def step({:prompt, output, deadline}, :start), do: next_prompt(output, deadline)
+
+  def step({:prompt, output, deadline}, {:message, {:hal_c2_terminal, _key, event}}) do
+    case event do
+      %{"type" => "output", "data" => data} ->
+        next_prompt(output <> data, deadline)
+
+      %{"type" => type} when type in ["exited", "error"] ->
+        {:done, {:no_prompt, "#{inspect(event)}; output ends #{inspect(output_tail(output))}"}}
+
+      _ ->
+        next_prompt(output, deadline)
+    end
+  end
+
+  def step({:prompt, output, _deadline}, :timeout),
+    do: {:done, {:no_prompt, output_tail(output)}}
+
+  def step({:persist_tracer, _pid, _test, _ref} = state, :start), do: next_trace(state)
+
+  def step({:persist_tracer, pid, test, ref} = state, {:message, message}) do
+    with {:trace, ^pid, :receive, :persist} <- message, do: send(test, {ref, :persist})
+    next_trace(state)
+  end
+
+  defp next_prompt(output, deadline) do
     output = prompt_tail(output)
 
     if output =~ @prompt do
-      :prompt
+      {:done, :prompt}
     else
-      receive do
-        {:hal_c2_terminal, _key, %{"type" => "output", "data" => data}} ->
-          receive_prompt(output <> data, deadline)
-
-        {:hal_c2_terminal, _key, %{"type" => type} = event} when type in ["exited", "error"] ->
-          {:no_prompt, "#{inspect(event)}; output ends #{inspect(output_tail(output))}"}
-
-        {:hal_c2_terminal, _key, _event} ->
-          receive_prompt(output, deadline)
-      after
-        max(deadline - System.monotonic_time(:millisecond), 0) ->
-          {:no_prompt, output_tail(output)}
-      end
+      remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+      {:receive, %{hal_c2_terminal: true}, remaining, {:prompt, output, deadline}}
     end
   end
+
+  # No bound: the tracer is linked to the test, which also kills it.
+  defp next_trace(state), do: {:receive, %{trace: true}, :infinity, state}
 
   @doc """
   Attaches the named client to a terminal (`input`, default the scenario's) and
@@ -4838,7 +4947,7 @@ defmodule HalC2.Test.Mc.Terminal do
   The next terminal event on the named client's subscription matching `fun`;
   earlier events are skipped. Returns `{event, context}`.
   """
-  def await_event(context, name, fun, timeout \\ 5_000) do
+  def await_event(context, name, fun, timeout \\ HalC2.Test.Wait.ms()) do
     id = Map.fetch!(context.terminal_subs, name)
 
     {%{"event" => event}, client} =
@@ -4857,7 +4966,7 @@ defmodule HalC2.Test.Mc.Terminal do
 
   `timeout` bounds the whole wait, not the gap between frames.
   """
-  def await_output(context, name, pattern, timeout \\ 5_000) do
+  def await_output(context, name, pattern, timeout \\ HalC2.Test.Wait.ms()) do
     await_output(context, name, pattern, timeout, pattern)
   end
 
@@ -4959,7 +5068,7 @@ defmodule HalC2.Test.Mc.Terminal do
   `pattern` is any string or regex that does not end in `$` or `\\z` (the prompt
   has to follow it).
   """
-  def await_output_idle(context, name, pattern, timeout \\ 5_000) do
+  def await_output_idle(context, name, pattern, timeout \\ HalC2.Test.Wait.ms()) do
     if prompt_known?() do
       pattern = if is_binary(pattern), do: Regex.compile!(Regex.escape(pattern)), else: pattern
 
@@ -5029,28 +5138,13 @@ defmodule HalC2.Test.Mc.Terminal do
   Waits until the running terminal for `input` has saved scrollback containing
   `text`, following its `:persist` timer rather than polling the file.
   """
-  def await_persisted(context, input, text, timeout \\ 3_000) do
+  def await_persisted(context, input, text, timeout \\ HalC2.Test.Wait.ms()) do
     pid = session(input)
     test = self()
     ref = make_ref()
 
-    tracer =
-      spawn_link(fn ->
-        receive do
-          :go -> :ok
-        end
-
-        Stream.repeatedly(fn ->
-          receive do
-            {:trace, ^pid, :receive, :persist} -> send(test, {ref, :persist})
-            _ -> :ok
-          end
-        end)
-        |> Stream.run()
-      end)
-
+    tracer = HalC2.Pump.spawn_link(__MODULE__, {:persist_tracer, pid, test, ref})
     :erlang.trace(pid, true, [:receive, {:tracer, tracer}])
-    send(tracer, :go)
     file = history_file(context, input)
 
     try do

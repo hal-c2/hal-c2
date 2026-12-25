@@ -197,14 +197,14 @@ defmodule HalC2.PullRequests.CheckWaitsTest do
 
     case HalC2.Shell.row(node(), @id) do
       {_, %{"pullRequests" => ^links}} ->
-        _ = :sys.get_state(HalC2.Shell)
+        _ = :sys.get_state(HalC2.Shell, HalC2.Test.Wait.ms())
         # The rows it was sent, then the read they asked for.
-        _ = :sys.get_state(Sync)
-        _ = :sys.get_state(Sync)
+        _ = :sys.get_state(Sync, HalC2.Test.Wait.ms())
+        _ = :sys.get_state(Sync, HalC2.Test.Wait.ms())
         :ok
 
       _ ->
-        assert_receive {:hal_c2_shell, {:rows, _, _}}, 2_000
+        assert_receive {:hal_c2_shell, {:rows, _, _}}, HalC2.Test.Wait.ms()
         row_shows()
     end
   end

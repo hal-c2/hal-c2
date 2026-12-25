@@ -4829,31 +4829,93 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "a delegated child asked a question and a wake about it is queued on its busy parent",
        context do
-    context = context |> delegate("parent", %{"mode" => "async"}) |> queue_notice()
+    ask_and_queue_notice(context, &child_question/1)
+  end
+
+  # Codex's async question: the child works on, and a message answers it (#3175).
+  step "a delegated child asked a question without stopping and a wake about it is queued on its busy parent",
+       context do
+    ask_and_queue_notice(context, &child_async_question/1)
+  end
+
+  step "a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user",
+       context do
+    context |> ask_and_queue_notice(&child_question/1) |> answer_child() |> queue_users_messages()
+  end
+
+  step "a wake about a child's open question is queued on its busy parent, ahead of two messages of the user",
+       context do
+    context |> ask_and_queue_notice(&child_async_question/1) |> queue_users_messages()
+  end
+
+  defp queue_users_messages(context) do
+    context
+    |> World.queue_message("parent", "First of mine")
+    |> World.queue_message("parent", "Second of mine")
+  end
+
+  # The caller delegates, and its child asks with `ask` while the caller's turn runs.
+  defp ask_and_queue_notice(context, ask) do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    context = queue_notice(context, ask)
     assert [%{"status" => "running"}, %{"status" => "queued"}] = World.runs(context, "parent")
     context
   end
 
-  # Its turn ends with the question open, which closes it.
+  # Its turn ends with the question open, which closes it, unless a message answers it:
+  # that one stays open for the user, so the child ends its turn by itself, not on a
+  # message, which would close it.
   step "the child finishes before the parent's turn ends", context do
-    complete(context, "Done")
-    await_child_request(context, "cancelled")
+    if message_question?(context) do
+      end_turn(context, "Done")
+      await_task(context, &(&1["status"] == "completed"))
+      await_child_request(context, "pending")
+    else
+      context |> complete("Done") |> await_child_request("cancelled")
+    end
   end
 
   step "its question is answered before the parent's turn ends", context do
-    answer_child(context, %{"answers" => %{"q1" => "Postgres"}})
+    answer_child(context)
   end
 
-  # Codex settles the request itself, as its own timeout does.
+  # Codex settles a request it waits on itself, as its own timeout does. One it works on
+  # past is the user's to dismiss.
   step "its question is closed before the parent's turn ends", context do
-    {_, runtime} = World.codex_runtime(context, "subagent")
+    if message_question?(context) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.user-input.dismiss",
+          "threadId" => World.thread_id(context, "subagent"),
+          "requestId" => context.child_request
+        })
+    else
+      {_, runtime} = World.codex_runtime(context, "subagent")
 
-    World.codex_notify(context, "subagent", "serverRequest/resolved", %{
-      "threadId" => runtime.native_thread_id,
-      "requestId" => context.child_rpc
-    })
+      World.codex_notify(context, "subagent", "serverRequest/resolved", %{
+        "threadId" => runtime.native_thread_id,
+        "requestId" => context.child_rpc
+      })
+    end
 
     await_child_request(context, "cancelled")
+  end
+
+  defp asked(context) do
+    context
+    |> World.state("subagent")
+    |> StreamState.get("runtime-request")
+    |> Map.fetch!(context.child_request)
+  end
+
+  defp message_question?(context), do: asked(context)["responseCapability"]["type"] == "message"
+
+  defp answer_child(context) do
+    # Codex names the questions it waits on; the MC numbers the others.
+    question = if message_question?(context), do: "0", else: "q1"
+
+    answer_child(context, %{"answers" => %{question => "Postgres"}})
   end
 
   step "the parent is not woken about that question", context do
@@ -4866,6 +4928,172 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     assert StreamState.get(state, "run")[context.notice_run]["status"] == "cancelled"
     context
+  end
+
+  # --- every way the queue starts (#3720) --------------------------------------------------
+
+  step "the parent's turn ends", context do
+    World.send_turn(context, "parent", "say Carrying on")
+    context
+  end
+
+  step "the user sends the parent another message just as its turn ends", context do
+    held = end_parent_turn_held(context)
+    known = MapSet.new(World.runs(context, "parent"), & &1["id"])
+    World.send_turn(context, "parent", "Third of mine")
+    [sent] = for run <- World.runs(context, "parent"), run["id"] not in known, do: run["id"]
+    let_go(held)
+    Map.update!(context, :queued, &(&1 ++ [sent]))
+  end
+
+  # The parent's turn ended, and the process that starts its queue then is held on its
+  # way there (`hold_start_next/4`): the thread is idle and its queue still waits.
+  defp end_parent_turn_held(context) do
+    parent = World.thread_id(context, "parent")
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :hold_start_next, [self(), parent]})
+    World.send_turn(context, "parent", "say Carrying on")
+    assert_receive {:start_next_held, held}, 5_000
+    HalC2.Test.Env.put_app(:streams_hook, nil)
+    held
+  end
+
+  defp let_go(held) do
+    ref = Process.monitor(held)
+    send(held, :go_on)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+  end
+
+  # A `:streams_hook`: holds the first `Orchestration.start_next/1` as it asks for `thread`.
+  @doc false
+  def hold_start_next(test, thread, :ensured, thread) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    if Enum.any?(stack, &match?({HalC2.Orchestration, :start_next, 1, _}, &1)) do
+      send(test, {:start_next_held, self()})
+
+      receive do
+        :go_on -> :ok
+      after
+        10_000 -> :ok
+      end
+    end
+  end
+
+  def hold_start_next(_test, _thread, _stage, _id), do: :ok
+
+  step "the parent's turn ends with its queue held and the user resumes it", context do
+    held = end_parent_turn_held(context)
+    hold_queue(context)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queue.resume",
+        "threadId" => World.thread_id(context, "parent")
+      })
+
+    let_go(held)
+    context
+  end
+
+  # Held as a usage limit holds it. A Stop would stop the child too.
+  defp hold_queue(context) do
+    for id <- [context.notice_run | context.queued],
+        do: World.put_entity(context, "parent", "run", id, %{"s" => %{"queueHeld" => true}})
+  end
+
+  # What an MC that stopped leaves of a run no provider took yet.
+  step "the MC stops as that wake is about to start, and starts again", context do
+    held = end_parent_turn_held(context)
+
+    World.put_entity(context, "parent", "run", context.notice_run, %{
+      "s" => %{"status" => "starting", "queuePosition" => nil}
+    })
+
+    let_go(held)
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the wake leaves the queue without running", context do
+    state =
+      World.await_state(context, "parent", fn state ->
+        StreamState.get(state, "run")[context.notice_run]["status"] not in ~w(queued starting)
+      end)
+
+    run = StreamState.get(state, "run")[context.notice_run]
+    assert %{"status" => "cancelled", "queuePosition" => nil, "startedAt" => nil} = run
+    assert is_binary(run["completedAt"])
+    context
+  end
+
+  step "the user's messages start instead, in the order they were sent", context do
+    state = await_queued(context, &(&1["status"] == "completed"))
+    runs = Enum.map(context.queued, &StreamState.get(state, "run")[&1])
+    started = Enum.map(runs, & &1["startedAt"])
+    assert length(started) >= 2 and started == Enum.sort(started)
+
+    # What Codex was given, in order: the user's messages and nothing about the question.
+    texts = for run <- runs, do: StreamState.get(state, "message")[run["userMessageId"]]["text"]
+    given = context |> World.provider_inputs() |> Enum.map(&inspect/1)
+    mine = Enum.filter(given, &(&1 =~ " of mine"))
+    assert length(mine) == length(texts)
+    for {input, text} <- Enum.zip(mine, texts), do: assert(input =~ text)
+    notice = StreamState.get(state, "run")[context.notice_run]["userMessageId"]
+
+    assert %{"notification" => %{"requestId" => request}} =
+             StreamState.get(state, "message")[notice]
+
+    assert request == context.child_request
+    refute Enum.any?(given, &(&1 =~ request))
+    context
+  end
+
+  # The restart cut the child's turn off, and its report wakes the parent ahead of the
+  # held queue; the fake Codex keeps that turn running until it is steered to an answer.
+  step "the user's messages wait, held, until the user resumes the queue", context do
+    assert %{"notification" => %{"source" => %{"kind" => "delegated_task"}}} =
+             await_result_message(context, "parent")
+
+    World.await_latest_run(context, "parent", "running")
+    World.send_turn(context, "parent", "say Heard")
+    World.await_latest_run(context, "parent", "completed")
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, "parent"))
+    state = World.state(context, "parent")
+
+    for {id, position} <- Enum.with_index(context.queued, 1) do
+      assert %{"status" => "queued", "queueHeld" => true, "queuePosition" => ^position} =
+               StreamState.get(state, "run")[id]
+    end
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queue.resume",
+        "threadId" => World.thread_id(context, "parent")
+      })
+
+    await_queued(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  # The fake Codex keeps the wake's turn running until it is steered to an answer.
+  step "the parent is woken about that question before the user's messages start", context do
+    state =
+      World.await_state(context, "parent", fn state ->
+        StreamState.get(state, "run")[context.notice_run]["status"] == "running"
+      end)
+
+    runs = StreamState.get(state, "run")
+    for id <- context.queued, do: assert(runs[id]["status"] == "queued")
+    assert asked(context)["status"] == "pending"
+
+    World.send_turn(context, "parent", "say Seen")
+    await_queued(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  defp await_queued(context, fun) do
+    World.await_state(context, "parent", fn state ->
+      Enum.all?(context.queued, &fun.(StreamState.get(state, "run")[&1]))
+    end)
   end
 
   defp await_child_request(context, status) do
@@ -4953,10 +5181,10 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # The caller's Codex refuses steers while the child's question opens, so its notice
   # waits in the queue behind the caller's running turn instead of joining it.
-  defp queue_notice(context) do
+  defp queue_notice(context, ask \\ &child_question/1) do
     reject = Path.join(context.mc.home, "reject-steer")
     File.write!(reject, "")
-    context = child_question(context)
+    context = ask.(context)
 
     queued = fn state ->
       runs = StreamState.list(state, "run")

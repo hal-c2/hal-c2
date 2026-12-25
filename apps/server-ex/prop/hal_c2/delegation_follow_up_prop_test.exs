@@ -8,10 +8,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
   starts, the user cancels it, or it is promoted into that turn (upstream #21487); the
   run it starts and the wakes after it start and end, with an answer or without a word;
   the child's runs leave background commands running and delegate tasks of their own,
-  whose ends wake the child (upstream #34958, #36411); the caller cancels the
-  follow-up; the MC restarts. `delegation_prop_test.exs` holds how one task settles,
-  `delegation_wakes_prop_test.exs` how many reach the caller; this holds how a
-  follow-up to a finished one settles.
+  whose ends wake the child (upstream #34958, #36411); a run of the child ends on a usage
+  limit, which holds the queue and is resumed at the reset, unless someone gives the resume
+  up; the caller cancels the follow-up; the MC restarts. `delegation_prop_test.exs` holds
+  how one task settles, `delegation_wakes_prop_test.exs` how many reach the caller; this
+  holds how a follow-up to a finished one settles.
 
   The child's runs are written to its stream as the turn writer leaves them, with no
   provider behind them; the caller has a turn running after the send, so the result
@@ -23,13 +24,15 @@ defmodule HalC2.DelegationFollowUpPropTest do
     it never changes;
   - it never settles before the run its message starts is in (the child's quiet before
     then is the first task's end), nor while the child has a run active or queued, a
-    background command or a delegate of its own still running, or a delegate's result
-    still to reach it;
+    background command or a delegate of its own still running, a delegate's result
+    still to reach it, or a resume due at its usage limit's reset;
   - settled by the child, it ended as and when the child's last run did, with the last
     answer of the runs since its message, never the first task's answer nor that of the
     user's turn before it; one the user cancelled in the queue ended cancelled;
-  - a check for a quiet child, a run's end, or a restart settles it once the child is
-    quiet and its run is in;
+  - a check for a quiet child, a run's end, a dropped resume, or a restart settles it once
+    the child is quiet and its run is in;
+  - the child has a resume due exactly while the commands left it one: the cancel of a
+    follow-up still queued keeps that of the user's turn, any other cancel gives it up;
   - one that could not be sent fails with why, and one the MC stopped before sending
     fails at boot; neither waits on the child;
   - cancelling it while it is open cancels it, disposes of its delivery and leaves the
@@ -44,7 +47,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2.Orchestration.Delegation
+  alias HalC2.Orchestration.{Delegation, LimitRecovery}
   alias HalC2.StreamState
 
   @moduletag timeout: :infinity
@@ -56,6 +59,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
   @message "follow-up-message"
   @ended ~w(completed failed interrupted cancelled)
   @owed_types ~w(command_execution subagent)
+  @reset "2099-01-01T07:00:00.000Z"
 
   property "a follow-up to a finished subagent settles once, after its own run, when the child is quiet",
     numtests: HalC2.Prop.numtests(200),
@@ -67,6 +71,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
             home = HalC2.Prop.scratch_home("delegation-follow-up")
 
             HalC2.Prop.start_services([
+              HalC2.Settings,
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
               HalC2.Streams,
               {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
@@ -95,12 +100,21 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # landed, :begun once its run is in, :refused or :lost when it never reached the
   # child; own: the run its message is in; over: whether the caller cancelled it; runs:
   # the child's runs since the first task, the user's before the follow-up's,
-  # %{id, status};
+  # %{id, status}, and held: true for one a limit held in the queue; armed: the run whose
+  # limit the child resumes from, while no newer run has started;
   # commands: background commands, %{id, run, open}; delegates: the child's own
   # tasks, %{id, run, state} with state :running, :pending (ended, its result still to
   # reach the child) or :delivered.
   def initial_state,
-    do: %{sent: nil, own: nil, over: false, runs: [], commands: [], delegates: []}
+    do: %{
+      sent: nil,
+      own: nil,
+      over: false,
+      runs: [],
+      armed: nil,
+      commands: [],
+      delegates: []
+    }
 
   def command(state) do
     running = for %{status: "running", id: id} <- state.runs, do: id
@@ -124,7 +138,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
                 arrives(state)
               ]}}
           ],
-          else: [{1, {:call, __MODULE__, :cancel, []}}]
+          # A cancel while a limit holds the queue is a rare find otherwise.
+          else: [{if(waiting?(state), do: 6, else: 1), {:call, __MODULE__, :cancel, []}}]
         ) ++
         if(state.sent == nil and state.runs == [],
           do: [{12, {:call, __MODULE__, :user_turn, [next(state)]}}],
@@ -146,11 +161,21 @@ defmodule HalC2.DelegationFollowUpPropTest do
           do: [],
           else: [
             {5, {:call, __MODULE__, :finish, [hd(running), frequency([{3, true}, {1, false}])]}},
+            {if(queued?(state), do: 8, else: 3), {:call, __MODULE__, :limit, [hd(running)]}},
             {3,
              {:call, __MODULE__, :background, ["bg-#{length(state.commands) + 1}", hd(running)]}},
             {3,
              {:call, __MODULE__, :delegate, ["own-#{length(state.delegates) + 1}", hd(running)]}}
           ]
+        ) ++
+        if(waiting?(state),
+          do:
+            [{2, {:call, __MODULE__, :drop, []}}] ++
+              if(queued?(state),
+                do: [],
+                else: [{5, {:call, __MODULE__, :resume, [next(state)]}}]
+              ),
+          else: []
         ) ++
         if(open == [],
           do: [],
@@ -176,6 +201,17 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # The follow-up's run waits in the child's queue, which goes before any wake.
   defp queued?(state), do: Enum.any?(state.runs, &(&1.status == "queued"))
 
+  # Whether the child goes on by itself at its limit's reset: the armed run is its latest,
+  # those held in the queue that never started aside.
+  defp waiting?(%{armed: armed} = state) do
+    latest =
+      state.runs
+      |> Enum.reject(&(&1[:held] == true and &1.status in ~w(queued cancelled)))
+      |> List.last()
+
+    armed != nil and latest != nil and latest.id == armed
+  end
+
   # What the follow-up's run is once its message lands.
   defp arrives(state), do: if(working?(state), do: "queued", else: "running")
 
@@ -190,11 +226,15 @@ defmodule HalC2.DelegationFollowUpPropTest do
     do: queued?(state) and Enum.any?(state.runs, &(&1.id == into and &1.status == "running"))
 
   def precondition(state, {:call, _, :cancel, _}), do: state.sent != nil
+  def precondition(state, {:call, _, :drop, _}), do: waiting?(state)
+
+  def precondition(state, {:call, _, :resume, [id]}),
+    do: waiting?(state) and not queued?(state) and id == next(state)
 
   def precondition(state, {:call, _, :arrive, [id, status]}),
     do: state.sent == :in_flight and id == next(state) and status == arrives(state)
 
-  def precondition(state, {:call, _, call, [run | _]}) when call in [:finish],
+  def precondition(state, {:call, _, call, [run | _]}) when call in [:finish, :limit],
     do: Enum.any?(state.runs, &(&1.id == run and &1.status == "running"))
 
   def precondition(state, {:call, _, call, [id, run]}) when call in [:background, :delegate],
@@ -239,6 +279,18 @@ defmodule HalC2.DelegationFollowUpPropTest do
   def next_state(state, _result, {:call, _, :finish, [id, _said]}),
     do: run_state(state, id, "completed")
 
+  # The limit holds what is queued, and the settings have the child resume at the reset.
+  def next_state(state, _result, {:call, _, :limit, [id]}) do
+    state = run_state(state, id, "failed")
+    hold = &if(&1.status == "queued", do: Map.put(&1, :held, true), else: &1)
+    %{state | runs: Enum.map(state.runs, hold), armed: id}
+  end
+
+  def next_state(state, _result, {:call, _, :drop, []}), do: %{state | armed: nil}
+
+  def next_state(state, _result, {:call, _, :resume, [id]}),
+    do: %{state | runs: state.runs ++ [%{id: id, status: "running"}]}
+
   def next_state(state, _result, {:call, _, :background, [id, run]}),
     do: %{state | commands: state.commands ++ [%{id: id, run: run, open: true}]}
 
@@ -271,7 +323,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # The cancel of a follow-up in the queue, or cancelled there, takes only its run out.
   # Any other interrupts the child's running run, ending it with the commands it left
   # (no provider drives it, hal-c2#2108), and stops the tasks the child delegated and
-  # the wakes for those that ended: none is owed any more.
+  # the wakes for those that ended: none is owed any more, nor is a resume.
   def next_state(%{sent: sent} = state, _result, {:call, _, :cancel, []})
       when sent in [:in_flight, :begun] do
     state = %{state | over: true}
@@ -302,7 +354,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
     %{
       state
-      | runs:
+      | armed: nil,
+        runs:
           Enum.map(
             state.runs,
             &if(&1.status == "running", do: %{&1 | status: "interrupted"}, else: &1)
@@ -325,10 +378,14 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
   # Every command returns the follow-up before and after it, and the child after.
   def postcondition(state, {:call, _, call, args} = did, {before, after_, child} = result) do
-    first_kept?() and runs_kept?(next_state(state, result, did), child) and delivered_once?() and
+    now = next_state(state, result, did)
+    quiet = quiet?(child) and not waiting?(now)
+
+    first_kept?() and runs_kept?(now, child) and delivered_once?() and
       agree?(after_) and kept?(before, after_) and
-      settles_right?(state, call, args, before, after_, child) and
-      expected?(state, call, before, after_, child)
+      LimitRecovery.resumes_at(child) == if(waiting?(now), do: @reset) and
+      settles_right?(state, call, args, before, after_, child, quiet) and
+      expected?(state, call, before, after_, child, quiet)
   end
 
   defp settled?(nil), do: false
@@ -358,7 +415,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
   end
 
   # How a follow-up that just settled ended, by what settled it.
-  defp settles_right?(state, call, _args, before, task, child) do
+  defp settles_right?(state, call, _args, before, task, child, quiet) do
     cond do
       settled?(before) or not settled?(task) ->
         true
@@ -380,15 +437,15 @@ defmodule HalC2.DelegationFollowUpPropTest do
         ran = Enum.reject(since, &(&1["status"] == "cancelled"))
         last = if own["status"] == "cancelled", do: own, else: List.last(ran)
 
-        quiet?(child) and task["subagent"]["status"] == last["status"] and
+        quiet and task["subagent"]["status"] == last["status"] and
           task["subagent"]["completedAt"] == last["completedAt"] and
-          task["subagent"]["result"] == (last_answer(child) || no_answer(last["status"]))
+          task["subagent"]["result"] == result(last["status"], last_answer(child))
     end
   end
 
   # What settles an open, begun follow-up once the child is quiet, and how a cancel ends
   # one.
-  defp expected?(state, call, before, task, child) do
+  defp expected?(state, call, before, task, child, quiet) do
     begun = state.sent == :begun
 
     case call do
@@ -404,8 +461,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
                    &(&1["status"] in ~w(queued starting running waiting))
                  ))
 
-      call when call in [:check, :finish, :restart] ->
-        settled?(before) or not begun or not quiet?(child) or settled?(task)
+      call when call in [:check, :finish, :limit, :drop, :restart] ->
+        settled?(before) or not begun or not quiet or settled?(task)
 
       _ ->
         true
@@ -415,6 +472,17 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # The status of the run the follow-up's message was in.
   defp own_status(state),
     do: Enum.find_value(state.runs, &if(&1.id == state.own, do: &1.status))
+
+  # The limit speaks first, before the answer given until then.
+  defp result("failed", nil),
+    do: "Usage limit reached: You've hit your limit (resets at #{@reset})"
+
+  defp result("failed", answer),
+    do:
+      result("failed", nil) <>
+        "\n\nLast assistant message before the task failed:\n#{answer}"
+
+  defp result(status, answer), do: answer || no_answer(status)
 
   defp no_answer("completed"), do: "Child task completed without an assistant result."
   defp no_answer("interrupted"), do: "Child task ended with status interrupted."
@@ -514,6 +582,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
       {"run", "run-1", ended("run-1", "completed")}
     ])
 
+    # Arming a resume reads from the caller's row whether it was put away.
+    HalC2.Streams.flush_shell(@parent)
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "autoResumeLimitedThreads", true), version)
+
     Process.put(:first, first())
   end
 
@@ -558,8 +631,72 @@ defmodule HalC2.DelegationFollowUpPropTest do
     end)
   end
 
-  # The queue's head starts, as the end of the turn before it does.
-  def start(id), do: observe(fn -> commit(@child, [{"run", id, run(id, "running")}]) end)
+  # The queue's head starts, as the end of the turn before it does, or the reset of the
+  # limit that held it, or the user once nothing resumes it.
+  def start(id) do
+    observe(fn ->
+      if LimitRecovery.resumes_at(stream(@child)),
+        do: assert(at_reset()["type"] == "queue.resume")
+
+      commit(@child, [{"run", id, Map.put(run(id, "running"), "queueHeld", false)}])
+    end)
+  end
+
+  # The child's run ends on a usage limit, as the turn writer leaves it: what is queued is
+  # held for the reset.
+  def limit(id) do
+    observe(fn ->
+      held =
+        for run <- runs(stream(@child)),
+            run["status"] == "queued",
+            do: {"run", run["id"], %{"queueHeld" => true}}
+
+      commit(
+        @child,
+        [
+          {"turn-item", "turn-item:error:#{id}",
+           %{
+             "id" => "turn-item:error:#{id}",
+             "runId" => id,
+             "type" => "error",
+             "status" => "failed",
+             "ordinal" => item_ordinal(),
+             "failure" => %{
+               "class" => "usage_limit",
+               "message" => "You've hit your limit",
+               "resetAt" => @reset
+             }
+           }},
+          {"run", id, ended(id, "failed")}
+        ] ++ held
+      )
+
+      # A sweep arms it, whether or not a task waits on the child.
+      LimitRecovery.arm(stream(@child))
+      Delegation.settle_if_quiet(@child)
+    end)
+  end
+
+  # The reset passes with nothing queued: the child is told to go on.
+  def resume(id) do
+    observe(fn ->
+      assert at_reset()["type"] == "message.dispatch"
+      commit(@child, [{"run", id, run(id, "running")}])
+    end)
+  end
+
+  # Someone gives the resume up (`Delegation.resume_dropped/1` reports it).
+  def drop do
+    observe(fn ->
+      HalC2.Orchestration.give_up_resume(@child)
+      Delegation.settle_if_quiet(@child)
+    end)
+  end
+
+  defp at_reset do
+    {:ok, reset, _} = DateTime.from_iso8601(@reset)
+    LimitRecovery.decide(@child, DateTime.to_unix(reset, :millisecond))
+  end
 
   # The user takes the follow-up's message out of the queue.
   def unqueue(id) do

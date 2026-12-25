@@ -474,19 +474,21 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   def finish(instance, how) do
     pid = owner(instance)
+    next = behind(instance)
     Process.delete({:npm, instance})
     {_, 0} = pipe(instance, "echo #{how} > \"$0/gate-#{elem(cli(instance), 0)}\"")
     ended(instance, pid)
-    {woken(instance), shown_after(instance)}
+    {woken(instance), shown_after(next)}
   end
 
   def crash(instance) do
     pid = owner(instance)
+    next = behind(instance)
     Process.exit(pid, :kill)
     ended(instance, pid)
     # Its installer, if it had one, ends with it, and what that started.
     ended? = gone?(Process.delete({:npm, instance}) || [])
-    {if(ended?, do: woken(instance), else: :left_running), shown_after(instance)}
+    {if(ended?, do: woken(instance), else: :left_running), shown_after(next)}
   end
 
   # The client that asked goes away.
@@ -590,16 +592,21 @@ defmodule HalC2.ProviderUpdatesPropTest do
     end
   end
 
-  # The statuses once an update that queued behind `instance`'s has its turn.
-  defp shown_after(instance) do
+  # The instance whose update is queued behind `instance`'s. Asked before that one is let
+  # end: from then on the queued one may have its turn at any moment.
+  defp behind(instance) do
     other = %{"codex" => "claudeAgent", "claudeAgent" => "codex"}[instance]
+    if other && shown()[other] == "queued", do: other
+  end
 
-    if other && shown()[other] == "queued" do
-      receive do
-        {:state, ^other, "running"} -> started(other)
-      after
-        @receipt_ms -> :no_receipt
-      end
+  # The statuses once `next`, the update that was queued if any, has its turn.
+  defp shown_after(nil), do: shown()
+
+  defp shown_after(next) do
+    receive do
+      {:state, ^next, "running"} -> :taken = started(next)
+    after
+      @receipt_ms -> raise "#{next}'s queued update never had its turn"
     end
 
     shown()

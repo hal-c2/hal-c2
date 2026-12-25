@@ -512,6 +512,18 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # The search property holds ripgrep to its model, and fails without it. Its own step
+      # and cached, as in the MC tests job.
+      - name: Cache the ripgrep tarball
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/ripgrep
+          key: ripgrep-${{ hashFiles('.github/scripts/install-ripgrep.sh') }}
+
+      - name: Install ripgrep
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/install-ripgrep.sh'
+
       - name: Build the machine-files helper
         run: |
           cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml

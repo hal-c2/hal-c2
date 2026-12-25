@@ -105,7 +105,7 @@ defmodule HalC2.Test.FakeKeepAwake do
   Waits for the next `event` (`:start` or `:end`) and returns the script's pid. One
   program's end and the next one's start may come in either order.
   """
-  def await(%{reader: reader}, event, timeout \\ 10_000) do
+  def await(%{reader: reader}, event, timeout \\ HalC2.Test.Wait.ms()) do
     receive do
       {^reader, {:data, {:eol, "start " <> pid}}} when event == :start -> String.to_integer(pid)
       {^reader, {:data, {:eol, "end " <> pid}}} when event == :end -> String.to_integer(pid)
