@@ -2,10 +2,11 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
   @moduledoc """
   A state machine over three threads in two projects and the two pull requests they may
   link, against `HalC2.PullRequests.Sync` with a reader that answers each project its own:
-  links, a thread's links stored with the repository's name written another way, what a project's checkout is told of a pull request changing (open, closed a
-  moment ago, one the host does not have, a read that fails), requests, sweeps, the 15
-  minutes between slow reads passing, and the Sync process restarting. The model keeps
-  what each thread's link last showed and what each project was last told, and checks that:
+  links, a thread's links stored with the repository's name written another way, what a
+  project's checkout is told of a pull request changing (open, closed a moment ago, one
+  the host does not have, a read that fails), requests, sweeps, the 15 minutes between
+  slow reads passing, and the Sync process restarting. The model keeps what each thread's
+  link last showed and what each project was last told, and checks that:
 
   - a read asks for a pull request once through each project with a link that is due,
     however many of the project's threads link it, and writes the answer to that
@@ -16,8 +17,9 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
     though its links show it open or were never read (upstream #17800), and then read
     again; a request reads it at once, and an answer brings its links back to the sweep;
   - a read that failed is made again by the next sweep, one asked for included;
-  - all of it holds however each link and each request writes the repository's name: one
-    pull request is one read a project, and a request finds every link to it.
+  - all of it holds however each link and each request writes the repository's name, and
+    whether the request knows the host: one pull request is one read a project, and a
+    request finds every link to it.
   """
 
   use ExUnit.Case, async: false
@@ -33,6 +35,8 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
   @slow 15 * 60_000
   # One repository, as links, pages and remotes write it.
   @spellings ["acme/shop", "Acme/Shop", "Acm%65/shop"]
+  # The host a request names; nil when it does not know it.
+  @hosts ["bitbucket.org", nil]
 
   setup_all do
     HalC2.Prop.trap_real_clis()
@@ -100,7 +104,7 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
       {3, {:call, __MODULE__, :respell, [oneof(Map.keys(@threads)), oneof(@spellings)]}},
       {5, {:call, __MODULE__, :host_says, [oneof(@projects), oneof(@numbers), oneof(@answers)]}},
       {6, {:call, __MODULE__, :sweep, []}},
-      {3, {:call, __MODULE__, :request, [oneof(@numbers), oneof(@spellings)]}},
+      {3, {:call, __MODULE__, :request, [oneof(@numbers), oneof(@spellings), oneof(@hosts)]}},
       {2, {:call, __MODULE__, :minutes_pass, []}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
@@ -130,7 +134,7 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
 
   defp step(state, {:call, _, :respell, [_thread, _spelling]}), do: {state, []}
 
-  defp step(state, {:call, _, :request, [n, _spelling]}),
+  defp step(state, {:call, _, :request, [n, _spelling, _host]}),
     do: reads(state, Enum.filter(groups(state), &match?({_, ^n}, &1)), true)
 
   defp step(state, {:call, _, :minutes_pass, []}),
@@ -215,8 +219,8 @@ defmodule HalC2.PullRequestSyncProjectsPropTest do
 
   def sweep, do: asked(fn -> :ok = HalC2.PullRequests.Sync.sweep() end)
 
-  def request(n, spelling) do
-    ref = Map.put(ref(n), "repository", spelling)
+  def request(n, spelling, host) do
+    ref = %{ref(n) | "repository" => spelling, "host" => host}
     asked(fn -> HalC2.PullRequests.Sync.request(ref) end)
   end
 
