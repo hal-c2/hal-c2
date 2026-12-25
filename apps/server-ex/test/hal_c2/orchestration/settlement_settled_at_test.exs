@@ -64,6 +64,33 @@ defmodule HalC2.Orchestration.SettlementSettledAtTest do
     assert Settlement.settled_at(created, nil, @now, @rules) == at(119)
   end
 
+  # Upstream #16674: days snoozed are not days the thread sat forgotten.
+  test "inactivity is counted from the thread's last wake" do
+    day = 24 * 60
+    quiet = Map.delete(row(%{"latestUserMessageAt" => at(5 * day)}, %{}), "pullRequests")
+    rules = %{on_merge: false, after_days: 1, keep: false}
+    settled_at = &Settlement.settled_at(Map.merge(quiet, &1), nil, @now, rules)
+
+    assert settled_at.(%{}) == at(5 * day)
+
+    for field <- ~w(lastSnoozeWakeAt snoozedUntil) do
+      assert settled_at.(%{field => at(day - 1)}) == nil, field
+      assert settled_at.(%{field => at(day + 1)}) == at(day + 1), field
+      # A wake before the thread's last activity says nothing.
+      assert settled_at.(%{field => at(9 * day)}) == at(5 * day), field
+    end
+  end
+
+  test "a wake after the merge does not undo settling on it" do
+    row =
+      row(
+        %{"latestUserAuthoredMessageAt" => at(120), "lastSnoozeWakeAt" => at(10)},
+        %{"source" => "created", "linkedAt" => at(100), "snapshot" => merged(60)}
+      )
+
+    assert Settlement.settled_at(row, nil, @now, @rules) == at(180)
+  end
+
   # Upstream #26395: a close the thread's agent has not been told of yet is not the end
   # of its work; the wake tells it first, and the thread settles once it has heard.
   test "a close the agent has not heard of holds the thread while wakes are on" do

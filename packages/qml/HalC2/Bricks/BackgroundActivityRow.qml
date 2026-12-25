@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → General's background activity (BackgroundActivityController's
 // `backgroundActivity`): the profile the selected environments gate their
@@ -27,19 +28,24 @@ Item {
 
         width: parent.width
         spacing: Theme.space.sm
-        RowLayout {
+
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.md
+            columns: Pages.stacks(row.width, profile.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Theme.space.xxs
 
                 Label {
+                    Layout.fillWidth: true
                     text: row.spec.title
                     color: row.foreground
                     font.pixelSize: Theme.type.body.size
                     font.weight: Font.Medium
+                    wrapMode: Text.Wrap
                 }
 
                 Label {
@@ -52,24 +58,27 @@ Item {
             }
 
             ShellComboBox {
+                id: profile
                 objectName: "control"
                 enabled: row.editable
                 outline: true
                 implicitWidth: 220
                 model: row.profiles
                 textRole: "label"
-                currentIndex: row.model?.mixed ? -1 : row.profiles.findIndex(profile => profile.value === (row.model?.profile ?? "balanced"))
+                currentIndex: row.model?.mixed ? -1 : row.profiles.findIndex(each => each.value === (row.model?.profile ?? "balanced"))
                 displayText: row.model?.mixed ? qsTr("Mixed") : currentText
                 Accessible.name: row.spec.title
                 onActivated: index => Shell.dispatch("backgroundActivity.profile", { value: row.profiles[index].value })
             }
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space.md
             visible: row.model?.advanced ?? false
-            spacing: Theme.space.md
+            columns: Pages.stacks(row.width - Theme.space.md, fetchSeconds.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             Label {
                 Layout.fillWidth: true
@@ -80,6 +89,7 @@ Item {
             }
 
             ShellSpinBox {
+                id: fetchSeconds
                 objectName: "fetchSeconds"
                 enabled: row.editable
                 from: 0

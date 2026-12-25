@@ -13,11 +13,12 @@ defmodule HalC2.Subprocess do
   it and sends the owner only the lines that start with the prefix, as
   `{:subprocess_stderr, reader, lines}`. The rest never leaves the reader, since an
   agent's stderr can carry credentials. `:stderr_tail` is the one exception, for a
-  program whose own stderr is its error log: the reader keeps the last few KB, which
-  `stderr_tail/1` hands over once the program has ended, and its last lines become the
-  run's error, in the thread's log and wherever that error is shown. What a program that
-  died on start said is the only account of why, so ask for it only where that is worth
-  the chance of a secret in it.
+  program whose own stderr is its error log: the reader keeps the last few KB, and
+  `stderr_tail/1` hands over their end once the program has ended, whose last lines become
+  the run's error, in the thread's log and wherever that error is shown. What a program
+  that died on start said is the only account of why. Secrets are redacted before
+  anything is cut from it (`HalC2.Acp.Stderr`), but only those it knows, so ask for the
+  tail only where that is worth the chance of another in it.
 
   Exile stops the program when its owner exits, but not when the VM dies;
   `HalC2.Subprocess.Orphans` records each program so the next boot kills those. On Linux
@@ -45,6 +46,7 @@ defmodule HalC2.Subprocess do
   """
 
   alias Exile.Process, as: Proc
+  alias HalC2.Acp.Stderr
   alias HalC2.AgentSandbox.Shim
   alias HalC2.Subprocess.Durable
   alias HalC2.Subprocess.Orphans
@@ -55,7 +57,7 @@ defmodule HalC2.Subprocess do
   require Logger
 
   @enforce_keys [:proc, :reader]
-  defstruct [:proc, :reader, :durable, :errors, :scope, :group]
+  defstruct [:proc, :reader, :durable, :errors, :scope, :group, unscoped_agent: false]
 
   @type t :: %__MODULE__{
           proc: Proc.t() | Sandboxed.t(),
@@ -63,7 +65,8 @@ defmodule HalC2.Subprocess do
           durable: map | nil,
           errors: pid | nil,
           scope: String.t() | nil,
-          group: group | nil
+          group: group | nil,
+          unscoped_agent: boolean
         }
 
   @typedoc "The process group a port program leads, from `program_group/2`."
@@ -81,7 +84,10 @@ defmodule HalC2.Subprocess do
   @max_line 8_388_608
   # A stderr line longer than this is dropped unread; prefixed lines are short.
   @max_stderr_line 65_536
-  # How much of the end of stderr `:stderr_tail` keeps, and how many lines it hands over.
+  # How much of the end of stderr `:stderr_tail` keeps, and how much and how many lines of
+  # it are handed over. Twice as much is kept, so a secret at the start of what is handed
+  # over is still whole when it is looked for.
+  @kept_bytes 8_192
   @tail_bytes 4_096
   @tail_lines 8
   # How often a durable program's status file is read while its reader cannot report it.
@@ -104,6 +110,7 @@ defmodule HalC2.Subprocess do
     # Before the agent sandbox wraps the program, which shows it what is on its PATH. A
     # remote sandbox takes no `:env`.
     opts = if is_list(cmd) && !opts[:sandbox], do: finding_cli(cmd, opts, cli), else: opts
+    opts = if is_binary(durable) && !opts[:sandbox], do: started_for(durable, opts), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
@@ -112,6 +119,13 @@ defmodule HalC2.Subprocess do
 
   defp finding_cli(cmd, opts, cli),
     do: Keyword.put(opts, :env, HalC2.ProviderCli.env(cmd, Enum.to_list(opts[:env] || []), cli))
+
+  # What the program starts names the thread by this, whatever the provider and however it
+  # is started (`HalC2.LocalServers.Owner`).
+  defp started_for(thread_id, opts) do
+    entry = HalC2.LocalServers.Owner.env(thread_id)
+    Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
+  end
 
   # A review that closed after its program's listener opened, before the program ran:
   # its close deletes the binding before `kill_thread/2` lists the thread's programs, so
@@ -183,6 +197,13 @@ defmodule HalC2.Subprocess do
   @doc "The programs this MC owns for `thread_id`, as `%{pid, scope}`."
   def programs(thread_id) do
     for {_owner, program} <- Registry.lookup(@threads, thread_id), do: program
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc "Every program this MC owns, as `{thread id or :program, %{pid, scope}}`."
+  def programs do
+    Registry.select(@threads, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
   rescue
     ArgumentError -> []
   end
@@ -392,7 +413,8 @@ defmodule HalC2.Subprocess do
          reader: reader,
          errors: errors,
          scope: scope,
-         group: program_group(port_pid(proc), mark)
+         group: program_group(port_pid(proc), mark),
+         unscoped_agent: scope? and scope == nil
        }}
     end
   end
@@ -658,8 +680,14 @@ defmodule HalC2.Subprocess do
   defp end_left(%__MODULE__{scope: scope}) when is_binary(scope),
     do: Scopes.stop(scope, :no_block)
 
-  defp end_left(%__MODULE__{group: %{id: id} = group}) do
-    if group_alive?(id), do: Task.start(fn -> end_group(group) end)
+  defp end_left(%__MODULE__{group: %{id: id} = group} = sub) do
+    if group_alive?(id) or Map.get(sub, :unscoped_agent),
+      do:
+        Task.start(fn ->
+          end_group(group)
+          end_moved(sub)
+        end)
+
     :ok
   end
 
@@ -759,10 +787,16 @@ defmodule HalC2.Subprocess do
       end
 
     Scopes.stop(scope)
-    if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
+    if status == :none, do: stop_group(sub, 2_000), else: status
   end
 
-  def stop(%__MODULE__{proc: proc} = sub, timeout) do
+  def stop(%__MODULE__{} = sub, timeout) do
+    stop_group(sub, timeout)
+  after
+    end_moved(sub)
+  end
+
+  defp stop_group(%__MODULE__{proc: proc} = sub, timeout) do
     if port_pid(proc) do
       group = confirm_group(sub.group)
 
@@ -836,6 +870,17 @@ defmodule HalC2.Subprocess do
       group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms)
     end
   end
+
+  # What an agent program without a scope started that then left its group, a background
+  # job with job control on say: only the mark still names it (upstream #34505). A scoped
+  # agent's scope held it, and a program that is no agent (`scope: false`) may leave some
+  # on purpose. The key is read with a default: a live upgrade keeps handles without it.
+  defp end_moved(%__MODULE__{group: %{mark: mark, leader: started}} = sub) do
+    if Map.get(sub, :unscoped_agent), do: Orphans.sweep_group(nil, :any, mark, started)
+    :ok
+  end
+
+  defp end_moved(_sub), do: :ok
 
   @doc false
   # The process group port program `os_pid` leads, taken as it starts: every port program
@@ -1037,7 +1082,7 @@ defmodule HalC2.Subprocess do
     data = IO.iodata_to_binary(data)
     {lines, rest} = if prefix, do: prefixed_lines(reader.partial, data, prefix), else: {[], ""}
     if lines != [], do: send(reader.owner, {:subprocess_stderr, self(), lines})
-    read(%{reader | partial: rest, tail: keep_tail(reader.tail, data)})
+    read(keep_tail(%{reader | partial: rest}, data))
   end
 
   # The reader outlives the program's stderr until the owner asks for its end, or a
@@ -1052,7 +1097,7 @@ defmodule HalC2.Subprocess do
   end
 
   def step(%{kind: :stderr} = reader, {:message, {:stderr_tail, from, ref}}) do
-    send(from, {ref, reader.tail})
+    send(from, {ref, redacted(reader.tail, tail_cut?(reader))})
     {:done, :ok}
   end
 
@@ -1151,29 +1196,42 @@ defmodule HalC2.Subprocess do
   defp line_bytes({:skip, bytes}), do: bytes
   defp line_bytes(partial), do: byte_size(partial)
 
-  defp keep_tail(nil, _data), do: nil
+  defp keep_tail(%{tail: nil} = reader, _data), do: reader
 
-  defp keep_tail(tail, data) do
-    kept = tail <> data
+  defp keep_tail(reader, data) do
+    kept = reader.tail <> data
     size = byte_size(kept)
 
-    if size > @tail_bytes,
-      do: :binary.copy(binary_part(kept, size - @tail_bytes, @tail_bytes)),
-      else: kept
+    if size > @kept_bytes do
+      last = :binary.copy(binary_part(kept, size - @kept_bytes, @kept_bytes))
+      Map.merge(reader, %{tail: last, tail_cut: true})
+    else
+      Map.merge(reader, %{tail: kept, tail_cut: tail_cut?(reader)})
+    end
   end
 
+  # Whether the program wrote more than the tail holds. A reader started before this was
+  # noted kept `@tail_bytes`.
+  defp tail_cut?(reader),
+    do: Map.get(reader, :tail_cut, byte_size(reader.tail) >= @tail_bytes)
+
+  defp redacted(text, true), do: Stderr.redact_end(text)
+  defp redacted(text, false), do: Stderr.redact(text)
+
   @doc """
-  The last `lines` (or all of the last 4,096 bytes) a program started with
-  `:stderr_tail` wrote to stderr, without colour codes or blank lines: "" when there
-  are none or it was not kept. Asked once the
-  program has ended (its output has); a program still running is waited on for at most
-  `timeout`.
+  The last `lines` (or `:all`) of the last 4,096 bytes a program started with
+  `:stderr_tail` wrote to stderr, without control characters or blank lines and with its
+  secrets redacted (`HalC2.Acp.Stderr.redact/1`), never a part of one: "" when there are
+  none or it was not kept. Asked once the program has ended (its output has); a program
+  still running is waited on for at most `timeout`.
   """
   @spec stderr_tail(t, timeout, pos_integer | :all) :: String.t()
   def stderr_tail(sub, timeout \\ 1_000, lines \\ @tail_lines)
 
-  def stderr_tail(%__MODULE__{durable: %{dir: dir}}, _timeout, lines),
-    do: dir |> Durable.stderr_tail(@tail_bytes) |> last_lines(lines)
+  def stderr_tail(%__MODULE__{durable: %{dir: dir}}, _timeout, lines) do
+    kept = Durable.stderr_tail(dir, @kept_bytes)
+    kept |> redacted(byte_size(kept) >= @kept_bytes) |> last_lines(lines)
+  end
 
   def stderr_tail(%__MODULE__{errors: errors}, timeout, lines) when is_pid(errors) do
     ref = Process.monitor(errors)
@@ -1195,29 +1253,33 @@ defmodule HalC2.Subprocess do
 
   def stderr_tail(_sub, _timeout, _lines), do: ""
 
-  @doc false
-  def last_lines(text, lines \\ @tail_lines) do
+  # Of redacted text, as a cut or a dropped line can leave a secret nothing recognizes.
+  defp last_lines(text, lines) do
     text
-    |> whole_lines(lines)
-    |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "")
-    |> String.replace_invalid()
-    |> String.split(~r/\r?\n/)
+    |> last_bytes(lines)
+    |> String.split("\n")
     |> Enum.map(&String.trim_trailing/1)
     |> Enum.reject(&(&1 == ""))
     |> then(&if lines == :all, do: &1, else: Enum.take(&1, -lines))
     |> Enum.join("\n")
   end
 
-  # A tail as long as is kept starts inside a line, maybe inside a key that nothing
-  # would then recognize: that line goes, unless it is the only one.
-  defp whole_lines(text, lines) when is_integer(lines) and byte_size(text) >= @tail_bytes do
-    case :binary.split(text, "\n") do
-      [_part, rest] when rest != "" -> rest
-      _ -> text
+  # When lines are asked for, one the cut falls in goes; of the only one, just the word it
+  # falls in, as it can be a sign-in address or code (`HalC2.Acp.Auth.last_words/2`). A word
+  # longer than those are may be most of what was said, and shows its end.
+  defp last_bytes(text, lines) when byte_size(text) > @tail_bytes do
+    last = binary_part(text, byte_size(text) - @tail_bytes, @tail_bytes)
+    # The rest of a character the cut fell in.
+    last = String.replace_invalid(last, "")
+
+    cond do
+      lines == :all -> last
+      last =~ ~r/\n\s*\S/ -> Regex.replace(~r/\A[^\n]*\n/, last, "")
+      true -> Regex.replace(~r/\A\S{1,1024}\s+(?=\S)/, last, "")
     end
   end
 
-  defp whole_lines(text, _lines), do: text
+  defp last_bytes(text, _lines), do: text
 
   @doc """
   Splits `partial <> data` into whole lines and keeps those that start with

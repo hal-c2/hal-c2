@@ -914,14 +914,28 @@ defmodule HalC2.Flows.Nodes.AgentSend do
 
   # The node's base was saved with it and may be gone by the time it runs: the new
   # worktree then starts from what `HalC2.WorktreeSetup.usable_base/3` finds instead.
+  # A base nobody chose is the project's default branch as this run starts.
   # A project outside Git has no worktrees to make, so its runs start in its folder.
   defp saved_strategy(%{"type" => "worktree"} = strategy, project_id) do
-    if HalC2.ScheduledTasks.outside_git?(project_id),
-      do: %{"type" => "root"},
-      else: Map.put(strategy, "fallbackBase", true)
+    if HalC2.ScheduledTasks.outside_git?(project_id) do
+      %{"type" => "root"}
+    else
+      strategy |> default_base(project_id) |> Map.put("fallbackBase", true)
+    end
   end
 
   defp saved_strategy(strategy, _project_id), do: strategy
+
+  defp default_base(%{"baseRef" => base} = strategy, project_id) do
+    with true <- base == HalC2.WorktreeSetup.default_base(),
+         {:ok, root} <- HalC2.Space.Files.root(project_id) do
+      Map.put(strategy, "baseRef", HalC2.WorktreeSetup.default_base(root))
+    else
+      _ -> strategy
+    end
+  end
+
+  defp default_base(strategy, _project_id), do: strategy
 
   defp fresh_session?(config),
     do: config["scheduledTask"] == true and thread_mode(config) == "fresh_session"

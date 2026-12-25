@@ -1436,6 +1436,8 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   step "the stop is refused", context do
     assert {:error, _, _} = context.reply
+    # The server a refused stop named still runs (`preview/surfaces.feature`).
+    if server = context[:server], do: assert(HalC2.Test.FakeServer.received(server) == [])
     context
   end
 
@@ -2038,7 +2040,14 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     |> Map.put(:runs_before, length(World.runs(context, thread)))
   end
 
+  # A shell merge's own (`threads/settle.feature`), or the one the scenario left running.
   step "the command ends", context do
+    if context[:shell_commands],
+      do: HalC2.Steps.Threads.end_commands(context),
+      else: end_command(context)
+  end
+
+  defp end_command(context) do
     {id, ending} = Map.pop(context.ending, "id")
 
     World.codex_notify(

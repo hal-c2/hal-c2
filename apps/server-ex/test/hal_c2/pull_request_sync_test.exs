@@ -938,6 +938,623 @@ defmodule HalC2.PullRequestSyncTest do
     assert [%{"snapshot" => nil}] = thread(b)["pullRequests"]
   end
 
+  # hal-c2#3225: a read is out for a link, the link is removed and the same pull request
+  # linked again, and then the old answer arrives.
+  for {name, source, late} <- [
+        {"an open", "manual", {:ok, "open"}},
+        {"a merged", "manual", {:ok, "merged"}},
+        # Unlinking a pull request the thread created leaves a tombstone, which a user or
+        # an agent brings back.
+        {"a tombstoned", "created", {:ok, "open"}},
+        {"a refused", "manual", :forbidden}
+      ] do
+    @source source
+    @late late
+
+    test "a late answer for #{name} pull request's removed link leaves the link added back to its own first read",
+         %{dir: dir} do
+      rules!(dir, [stack_rule(404)])
+      answered!()
+      id = thread!("t-late")
+      {:ok, _} = link(id, 5, @source)
+      await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+      sync = start_supervised!({Sync, interval: nil})
+
+      # The eighth refusal in a row is the one written to the link.
+      if @late == :forbidden, do: for(_ <- 1..7, do: answer_sweep(@late))
+
+      sweep = Task.async(fn -> Sync.sweep() end)
+      assert_receive {:reading, reader}, 30_000
+      relinked = relink!(id, 5)
+      send(reader, {:answer, late_answer(@late)})
+      :ok = Task.await(sweep, :infinity)
+
+      assert current(id).seq == relinked.seq
+      assert [%{"snapshot" => nil, "linkedAt" => linked_at} = link] = pull_requests(id)
+      refute Map.has_key?(link, "accessRefused")
+
+      # The new link is read by itself, not at some later sweep.
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, late_answer({:ok, "closed"})})
+      handled!(sync)
+
+      assert [%{"linkedAt" => ^linked_at, "snapshot" => %{"state" => "closed"}}] =
+               pull_requests(id)
+    end
+  end
+
+  # The same through the calls that unlink and link several at once. The pull request the
+  # thread created leaves a tombstone, which linking several brings back.
+  test "a late answer leaves links removed and added back several at once to their own first read",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-late-several")
+    {:ok, _} = link(id, 5, "manual")
+    {:ok, _} = link(id, 6, "created")
+    for number <- [5, 6], do: {:ok, _} = sync_link(id, number, %{"state" => "open"}, nil)
+    await_row(id, &match?([%{"snapshot" => %{}}, %{"snapshot" => %{}}], &1["pullRequests"]))
+    read = for link <- pull_requests(id), do: link["linkedAt"]
+    sync = start_supervised!({Sync, interval: nil})
+
+    # One read asks about both, and they are removed and added back before its answer.
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+
+    {:ok, %{"unlinked" => [_, _]}} =
+      several(id, "thread.pull-requests.unlink", %{"states" => ["open"]})
+
+    {:ok, %{"linked" => [_, _]}} =
+      several(id, "thread.pull-requests.link", %{
+        "links" => for(n <- [5, 6], do: Map.put(ref(n), "url", "#{@url}#{n}"))
+      })
+
+    relinked = current(id)
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+    :ok = Task.await(sweep, :infinity)
+
+    # The new links are read by themselves, and until then show nothing.
+    assert_receive {:reading, reader}, 30_000
+    assert current(id).seq == relinked.seq
+    assert [nil, nil] = snapshots(id)
+    made = for link <- pull_requests(id), do: link["linkedAt"]
+    assert Enum.all?(made, &(&1 not in read))
+
+    send(reader, {:answer, late_answer({:ok, "closed"})})
+    handled!(sync)
+    assert [%{"state" => "closed"}, %{"state" => "closed"}] = snapshots(id)
+    assert made == for(link <- pull_requests(id), do: link["linkedAt"])
+  end
+
+  # What was read of a pull request is kept for it, not for a link (`PullRequests.Reads`).
+  test "a link added back asks the host, whatever is kept from the link before", %{dir: dir} do
+    previous = System.get_env("GH_TOKEN")
+    System.put_env("GH_TOKEN", "gho_kept")
+
+    on_exit(fn ->
+      if previous, do: System.put_env("GH_TOKEN", previous), else: System.delete_env("GH_TOKEN")
+    end)
+
+    start_supervised!(HalC2.PullRequests.Reads)
+    id = thread!("t-kept-read")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    rules!(dir, [summary_rule("MERGED", Entities.now()), stack_rule(404)])
+    start_supervised!({Sync, interval: nil})
+    :ok = Sync.sweep()
+    assert ["merged"] = for(snapshot <- snapshots(id), do: snapshot["state"])
+    assert map_size(HalC2.PullRequests.merged([ref(5)])) == 1
+
+    # An answer no merged pull request gives, so one filled in from what is kept would show.
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule(404)])
+    relink!(id, 5)
+    assert [%{"linkedAt" => made, "snapshot" => nil}] = pull_requests(id)
+    await_row(id, &match?([%{"linkedAt" => ^made}], &1["pullRequests"]))
+    :ok = Sync.sweep()
+    assert ["open"] = for(snapshot <- snapshots(id), do: snapshot["state"])
+    assert [_, _ | _] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  test "a link added back counts its refusals from none", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-refused-again")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    for _ <- 1..7, do: answer_sweep(:forbidden)
+
+    relink!(id, 5)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer(:forbidden)})
+    handled!(sync)
+    for _ <- 1..6, do: answer_sweep(:forbidden)
+    refute Map.has_key?(hd(pull_requests(id)), "accessRefused")
+
+    answer_sweep(:forbidden)
+    assert [%{"accessRefused" => _, "snapshot" => nil}] = pull_requests(id)
+  end
+
+  # A request brings a thread's left-out link in beside one another thread shows, which
+  # the host already refused a few times: each is told, and then the reads stop.
+  test "a refused request is over once every link it reads is marked, not at the first", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    late = many_finished!("t-refused-late")
+    shown = thread!("t-refused-first")
+    {:ok, _} = link(shown, 1, "manual")
+    await_row(shown, &match?([%{"number" => 1}], &1["pullRequests"]))
+    reads = counted!({:error, {:forbidden, "Not yours."}})
+    sync = start_supervised!({Sync, interval: nil})
+
+    sweeps!(5, [shown])
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    # The cast, then the read it queues.
+    handled!(sync)
+    handled!(sync)
+    assert :counters.get(reads, 1) == 6
+
+    sweeps!(2, [shown])
+    assert %{"accessRefused" => _} = numbered(shown, 1)
+    refute Map.has_key?(numbered(late, 1), "accessRefused")
+
+    sweeps!(5, [shown])
+    assert %{"accessRefused" => _, "snapshot" => %{"state" => "closed"}} = numbered(late, 1)
+    assert :counters.get(reads, 1) == 13
+
+    # Every link is marked: the request is over.
+    sweeps!(10, [shown])
+    assert :counters.get(reads, 1) == 13
+
+    # Asked for again, it is read until the limit once more, though each link is marked.
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    sweeps!(12, [shown])
+    assert :counters.get(reads, 1) == 21
+  end
+
+  test "a watch the host refuses ends though the pull request's stack could not be read before",
+       %{dir: dir} do
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1}
+    ])
+
+    id = thread!("t-stack-refused")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    counted!(late_answer({:ok, "open"}))
+    start_supervised!({Sync, interval: nil})
+    sweeps!(1, [id])
+    assert [%{"snapshot" => nil}] = pull_requests(id)
+
+    reads = counted!({:error, {:forbidden, "Not yours."}})
+    sweeps!(8, [id])
+    assert [%{"accessRefused" => _}] = pull_requests(id)
+    sweeps!(3, [id])
+    assert :counters.get(reads, 1) == 8
+
+    # A request reads the stack again with the rest.
+    rules!(dir, [stack_rule()])
+    counted!(late_answer({:ok, "open"}))
+    Sync.request(%{"repository" => "acme/widgets", "number" => 5})
+    sweeps!(1, [id])
+
+    assert %{"snapshot" => %{"state" => "open"}, "stack" => %{"layers" => [_, _]}} =
+             numbered(id, 5)
+  end
+
+  # A read the host answered is not a refusal, whatever became of its stack.
+  test "an answer whose stack could not be read still starts the refusals over", %{dir: dir} do
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1}
+    ])
+
+    id = thread!("t-stack-answered")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    counted!({:error, {:forbidden, "Not yours."}})
+    start_supervised!({Sync, interval: nil})
+    sweeps!(7, [id])
+    counted!(late_answer({:ok, "open"}))
+    sweeps!(1, [id])
+    counted!({:error, {:forbidden, "Not yours."}})
+    sweeps!(7, [id])
+    refute Map.has_key?(numbered(id, 5), "accessRefused")
+    sweeps!(1, [id])
+    assert %{"accessRefused" => _} = numbered(id, 5)
+  end
+
+  # A handover rolled back and made again gives every link again, finished ones with
+  # their snapshot: the row carries the same links and leaves the same one out.
+  test "a refresh reads a left-out link that replaced one read before", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-replaced")
+    counted!(numbered(id, 1)["snapshot"])
+    sync = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    row = await_row(id, & &1)
+    before = pull_requests(id)
+
+    for link <- before, do: {:ok, _} = unlink(id, link["number"])
+
+    for link <- before do
+      {:ok, %{"linked" => true}} =
+        Orchestration.dispatch(
+          link
+          |> Map.take(~w(host repository number url source snapshot stack))
+          |> Map.merge(%{
+            "type" => "thread.pull-request.link",
+            "threadId" => id,
+            "automatic" => true
+          })
+        )
+    end
+
+    :ok = HalC2.Streams.flush_shell(id)
+    again = await_row(id, & &1)
+    assert numbered(id, 1)["linkedAt"] != hd(before)["linkedAt"]
+    assert again["pullRequestsOmitted"] == row["pullRequestsOmitted"]
+
+    assert Enum.map(again["pullRequests"], &Links.key/1) ==
+             Enum.map(row["pullRequests"], &Links.key/1)
+
+    counted!(late_answer({:ok, "open"}))
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 1)
+  end
+
+  # As above, but the links come back with another pull request in the left-out one's
+  # place: the row carries the same links and leaves out as many (hal-c2#3808).
+  test "a refresh finds the link that took a left-out link's place", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-other-left-out")
+    counted!(late_answer({:ok, "open"}))
+    sync = start_supervised!({Sync, interval: nil})
+    # One no thread links: every link left out is looked through for it, and known since.
+    Sync.request(ref(99))
+    handled!(sync)
+    row = await_row(id, & &1)
+    left_out_replaced!(id, 1, 30)
+    :ok = HalC2.Streams.flush_shell(id)
+    _ = :sys.get_state(HalC2.Shell, :infinity)
+    {_kind, again} = HalC2.Shell.row(node(), id)
+
+    shown = &{&1["pullRequestsOmitted"], Enum.map(&1["pullRequests"], fn l -> Links.key(l) end)}
+    assert shown.(again) == shown.(row)
+    assert %{"snapshot" => %{"state" => "closed"}} = numbered(id, 30)
+
+    Sync.request(ref(30))
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 30)
+  end
+
+  # The row follows its thread up to 250 ms later, so it can say nothing of a link yet.
+  test "a refresh asked for before the row knows of the link reads it once the row does", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-early-refresh")
+    :ok = HalC2.Streams.flush_shell(id)
+    _ = :sys.get_state(HalC2.Shell, :infinity)
+    old = HalC2.Shell.row(node(), id)
+    counted!(late_answer({:ok, "open"}))
+    sync = start_supervised!({Sync, interval: nil})
+    Sync.request(ref(99))
+    handled!(sync)
+    left_out_replaced!(id, 1, 30)
+    stale_row!(id, old)
+    Sync.request(ref(30))
+    handled!(sync)
+    handled!(sync)
+
+    written!(id, %{"s" => %{"title" => "Renamed"}})
+    :ok = HalC2.Streams.flush_shell(id)
+    _ = :sys.get_state(HalC2.Shell, :infinity)
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 30)
+  end
+
+  test "a left-out link's refusal mark goes once the host answers, its snapshot unchanged", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-left-out-refused")
+    # As a read stores it, so the same answer later is no change.
+    snapshot = Map.put(numbered(id, 1)["snapshot"], "isDraft", false)
+    {:ok, _} = sync_link(id, 1, snapshot, nil)
+    counted!({:error, {:forbidden, "Not yours."}})
+    sync = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    sweeps!(7, [id])
+    assert %{"accessRefused" => _} = numbered(id, 1)
+
+    counted!(snapshot)
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "closed"}} = link = numbered(id, 1)
+    refute Map.has_key?(link, "accessRefused")
+  end
+
+  # The sidebar row a read goes by follows its thread a moment later (250 ms): the second
+  # answer is what the row still shows, and not what the first wrote.
+  test "an answer asked for is written though the row does not show the one before yet", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-two-reads")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    answer_sweep({:ok, "open"})
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+
+    for state <- ["closed", "open"] do
+      Sync.request(%{"repository" => "acme/widgets", "number" => 5})
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, late_answer({:ok, state})})
+      handled!(sync)
+      assert [%{"snapshot" => %{"state" => ^state}}] = pull_requests(id)
+    end
+  end
+
+  # As above: the row still shows what the first of the two reads replaced.
+  test "an answer asked for keeps the mergeability the thread shows, not the row's", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-two-merges")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    says = &Map.merge(late_answer({:ok, "open"}), %{"headSha" => "h1", "mergeability" => &1})
+
+    ask = fn answer ->
+      Sync.request(ref(5))
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, says.(answer)})
+      handled!(sync)
+      hd(pull_requests(id))["snapshot"]["mergeability"]
+    end
+
+    assert ask.("mergeable") == "mergeable"
+    await_row(id, &match?([%{"snapshot" => %{}}], &1["pullRequests"]))
+    assert ask.("conflicting") == "conflicting"
+    assert ask.("unknown") == "conflicting"
+  end
+
+  # A sweep goes by the row, which can still show what the last write replaced
+  # (hal-c2#3987): the title is news, the mergeability is not known just now.
+  test "a sweep on a row behind its thread keeps the mergeability the thread shows", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = thread!("t-stale-merge")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    start_supervised!({Sync, interval: nil})
+    read = Map.merge(late_answer({:ok, "open"}), %{"headSha" => "h1"})
+    says = &counted!(Map.merge(read, &1))
+
+    says.(%{"mergeability" => "mergeable", "activity" => %{"id" => "c1"}})
+    sweeps!(1, [id])
+    :ok = HalC2.Streams.flush_shell(id)
+    _ = :sys.get_state(HalC2.Shell, :infinity)
+    old = HalC2.Shell.row(node(), id)
+
+    says.(%{"mergeability" => "conflicting", "activity" => %{"id" => "c2"}})
+    sweeps!(1, [id])
+    assert %{"mergeability" => "conflicting"} = numbered(id, 5)["snapshot"]
+
+    stale_row!(id, old)
+    says.(%{"mergeability" => "unknown", "title" => "Renamed"})
+    :ok = Sync.sweep()
+
+    assert %{
+             "title" => "Renamed",
+             "mergeability" => "conflicting",
+             "activity" => %{"id" => "c2"}
+           } = numbered(id, 5)["snapshot"]
+  end
+
+  # Upstream #18854: what one project's checkout cannot read says nothing of another's.
+  test "a pull request linked in two projects is read through each, and again only where it failed",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    project!(dir, "p2")
+
+    for {id, project} <- [{"t-app", "p1"}, {"t-fork", "p2"}] do
+      thread!(id, %{"projectId" => project})
+      {:ok, _} = link(id, 5, "manual")
+      await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    end
+
+    closed = Map.put(late_answer({:ok, "closed"}), "closedAt", Entities.now())
+    reader!(fn ref -> if ref["projectId"] == "p2", do: closed, else: {:error, :unreachable} end)
+    start_supervised!({Sync, interval: nil})
+
+    assert asked(fn -> sweeps!(1, ["t-app", "t-fork"]) end) == ["p1", "p2"]
+    assert numbered("t-app", 5)["snapshot"] == nil
+    assert %{"state" => "closed"} = numbered("t-fork", 5)["snapshot"]
+    assert asked(fn -> sweeps!(1, ["t-app", "t-fork"]) end) == ["p1"]
+
+    reader!(fn _ref -> closed end)
+    assert asked(fn -> sweeps!(1, ["t-app", "t-fork"]) end) == ["p1"]
+    assert %{"state" => "closed"} = numbered("t-app", 5)["snapshot"]
+    assert asked(fn -> sweeps!(1, ["t-app", "t-fork"]) end) == []
+
+    # Asked for by hand, it is read wherever it is linked.
+    assert asked(fn -> request!(5) end) == ["p1", "p2"]
+  end
+
+  test "GitHub is asked through each project's own checkout, once for refs that name none", %{
+    dir: dir,
+    root: root
+  } do
+    fork = project!(dir, "p2")
+    outage = %{"stderr" => "error connecting to api.github.com\n", "exit" => 1, "cwd" => root}
+    summaries = Map.take(reopened_rule(), ~w(args stdin))
+    rules!(dir, [Map.merge(summaries, outage), reopened_rule()])
+    [app, other] = for project <- ~w(p1 p2), do: Map.put(ref(1), "projectId", project)
+
+    assert %{^app => {:error, _}, ^other => %{"state" => "open"}} =
+             HalC2.PullRequests.summaries([app, other])
+
+    folders = fn ->
+      dir |> graphql_calls("PullRequestSummaries") |> Enum.map(&Path.basename(&1["cwd"]))
+    end
+
+    assert Enum.sort(folders.()) == [Path.basename(root), Path.basename(fork)]
+
+    rules!(dir, [reopened_rule()])
+    before = length(folders.())
+    gone = Map.put(ref(1), "projectId", "deleted")
+
+    assert %{^gone => %{"state" => "open"}} = HalC2.PullRequests.summaries([ref(1), ref(2), gone])
+    assert length(folders.()) == before + 1
+  end
+
+  # Upstream #17800, #36901.
+  for {name, answer} <- [left_out: nil, not_found: {:error, :not_found}] do
+    @tag answer: answer
+    test "a pull request the host does not have (#{name}) is read every 15 minutes until it does",
+         %{dir: dir, answer: answer} do
+      rules!(dir, [stack_rule(404)])
+      never_read = thread!("t-never-read")
+      {:ok, _} = link(never_read, 5, "manual")
+      shown = thread!("t-shown")
+      {:ok, _} = link(shown, 6, "manual")
+      {:ok, _} = sync_link(shown, 6, late_answer({:ok, "open"}), nil)
+      threads = [never_read, shown]
+      for id <- threads, do: :ok = HalC2.Streams.flush_shell(id)
+      reader!(fn _ref -> answer end)
+      start_supervised!({Sync, interval: nil})
+
+      assert asked(fn -> sweeps!(1, threads) end) == ["p1", "p1"]
+      before = Enum.map(threads, &pull_requests/1)
+      assert asked(fn -> sweeps!(2, threads) end) == []
+      later!(14 * 60_000)
+      assert asked(fn -> sweeps!(1, threads) end) == []
+      later!(60_000)
+      assert asked(fn -> sweeps!(2, threads) end) == ["p1", "p1"]
+
+      # A request is not held back, and has its answer.
+      assert asked(fn -> request!(6) end) == ["p1"]
+      assert asked(fn -> sweeps!(1, threads) end) == []
+      assert Enum.map(threads, &pull_requests/1) == before
+
+      reader!(fn _ref -> late_answer({:ok, "open"}) end)
+      later!(15 * 60_000)
+      assert asked(fn -> sweeps!(1, threads) end) == ["p1", "p1"]
+      assert [%{"snapshot" => %{"state" => "open"}}] = pull_requests(never_read)
+      assert asked(fn -> sweeps!(1, threads) end) == ["p1", "p1"]
+    end
+  end
+
+  test "a read that crashes says nothing of whether the host has the pull request", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = thread!("t-crash")
+    {:ok, _} = link(id, 5, "manual")
+    # A link whose row comes after the sync started is read at once, sweep or not.
+    :ok = HalC2.Streams.flush_shell(id)
+    start_supervised!({Sync, interval: nil})
+
+    for crash <- [fn -> raise "no" end, fn -> exit(:no) end] do
+      reader!(fn _ref -> crash.() end)
+      assert asked(fn -> sweeps!(2, [id]) end) == ["p1", "p1"]
+    end
+  end
+
+  test "a late answer links no stack layers for a link removed or added back since" do
+    for {id, change} <- [
+          {"t-stack-removed", &unlink(&1, 5)},
+          {"t-stack-relinked", &relink!(&1, 5)},
+          {"t-stack-kept", fn _ -> :ok end}
+        ] do
+      thread!(id)
+      {:ok, _} = link(id, 5, "manual")
+      # Made earlier than the link that replaces it, as one with a read out is.
+      [link] = pull_requests(id)
+      read = %{link | "linkedAt" => "2026-01-01T00:00:00.000Z"}
+      written!(id, %{"s" => %{"pullRequests" => [read]}})
+      change.(id)
+      before = current(id).seq
+
+      {:ok, reply} =
+        Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "threadId" => id,
+          "host" => "github.com",
+          "repository" => "acme/widgets",
+          "number" => 6,
+          "url" => "#{@url}6",
+          "source" => "stack",
+          "layerOf" => Map.take(read, ~w(host repository number url linkedAt))
+        })
+
+      kept? = id == "t-stack-kept"
+      assert reply["linked"] == kept?
+      assert current(id).seq > before == kept?
+      assert Enum.any?(pull_requests(id), &(&1["number"] == 6)) == kept?
+    end
+  end
+
+  # A read out for a thread that leaves this machine: what it left behind is not
+  # written to, and neither is a link made elsewhere by the time the thread is back.
+  test "a late answer changes nothing on a thread that moved meanwhile, there or back again",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    test_pid = self()
+    id = thread!("t-moved")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+    written!(id, %{"s" => %{"movedTo" => %{"label" => "Laptop", "mc" => "mc@laptop"}}})
+    left = current(id).seq
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+    :ok = Task.await(sweep, :infinity)
+    assert current(id).seq == left
+    assert [%{"snapshot" => nil}] = pull_requests(id)
+
+    # A thread that left is read where it went.
+    await_row(id, & &1["movedTo"])
+    waiting = Application.fetch_env!(:hal_c2, :pull_request_reader)
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn _refs ->
+      send(test_pid, :read_here)
+      %{}
+    end)
+
+    :ok = Sync.sweep()
+    refute_received :read_here
+    Application.put_env(:hal_c2, :pull_request_reader, waiting)
+
+    written!(id, %{"u" => ["movedTo"]})
+    assert_receive {:reading, reader}, 30_000
+    [link] = pull_requests(id)
+    elsewhere = %{link | "linkedAt" => "2030-01-01T00:00:00.000Z"}
+    written!(id, %{"s" => %{"pullRequests" => [elsewhere]}})
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+
+    assert_receive {:reading, reader}, 30_000
+    assert pull_requests(id) == [elsewhere]
+    send(reader, {:answer, late_answer({:ok, "open"})})
+    handled!(sync)
+    assert [%{"snapshot" => %{"state" => "open"}}] = pull_requests(id)
+  end
+
   # What the wakes read off the snapshot: how long a GitHub head has gone without a
   # check (upstream #23863), timed from one read to the next and told at the deadline
   # itself (upstream #25437); and a read that could not see the comments keeps the
@@ -1238,6 +1855,38 @@ defmodule HalC2.PullRequestSyncTest do
     id
   end
 
+  # Every link of the thread removed and handed over again in order, #`to` in the place
+  # of #`from`, as a handover rolled back and made again does.
+  defp left_out_replaced!(id, from, to) do
+    before = pull_requests(id)
+    for link <- before, do: {:ok, _} = unlink(id, link["number"])
+
+    for link <- before do
+      number = if link["number"] == from, do: to, else: link["number"]
+
+      {:ok, %{"linked" => true}} =
+        Orchestration.dispatch(
+          link
+          |> Map.take(~w(source snapshot stack))
+          |> Map.merge(ref(number))
+          |> Map.merge(%{
+            "type" => "thread.pull-request.link",
+            "threadId" => id,
+            "url" => "#{@url}#{number}",
+            "automatic" => true
+          })
+        )
+    end
+  end
+
+  # The sidebar row as it was, as it is until the thread's writes since reach it.
+  defp stale_row!(id, row) do
+    :ok = HalC2.Streams.flush_shell(id)
+    HalC2.Shell.put_row(id, row)
+    _ = :sys.get_state(HalC2.Shell, :infinity)
+    ^row = HalC2.Shell.row(node(), id)
+  end
+
   defp link(id, number, source, url \\ nil),
     do:
       Orchestration.dispatch(%{
@@ -1260,6 +1909,15 @@ defmodule HalC2.PullRequestSyncTest do
         "number" => number
       })
 
+  defp ref(number),
+    do: %{"host" => "github.com", "repository" => "acme/widgets", "number" => number}
+
+  # A command on several of the thread's links at once.
+  defp several(id, type, fields),
+    do: Orchestration.dispatch(Map.merge(fields, %{"type" => type, "threadId" => id}))
+
+  defp snapshots(id), do: for(link <- pull_requests(id), do: link["snapshot"])
+
   defp sync_link(id, number, snapshot, stack),
     do:
       Orchestration.dispatch(%{
@@ -1271,6 +1929,142 @@ defmodule HalC2.PullRequestSyncTest do
         "snapshot" => snapshot,
         "stack" => stack
       })
+
+  # Every read says it is out and waits for its answer.
+  defp answered! do
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test_pid, {:reading, self()})
+
+      receive do
+        {:answer, answer} -> Map.new(refs, &{&1, answer})
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+  end
+
+  # Sync has handled the answer and every message before it, and started no other read:
+  # one would keep it from answering here.
+  defp handled!(sync), do: _ = :sys.get_state(sync, :infinity)
+
+  defp answer_sweep(answer) do
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer(answer)})
+    :ok = Task.await(sweep, :infinity)
+  end
+
+  # Every read answers `answer` at once; returns the count of them.
+  defp counted!(answer) do
+    reads = :counters.new(1, [])
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      :counters.add(reads, 1, 1)
+      Map.new(refs, &{&1, answer})
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    reads
+  end
+
+  # `k` sweeps in a row, each on the rows the one before left `threads`.
+  defp sweeps!(k, threads) do
+    for _ <- 1..k do
+      for id <- threads, do: :ok = HalC2.Streams.flush_shell(id)
+      _ = :sys.get_state(HalC2.Shell, :infinity)
+      :ok = Sync.sweep()
+    end
+  end
+
+  # Another project, a checkout of the same repository; returns its folder.
+  defp project!(dir, id) do
+    root = Path.join(dir, id)
+    File.mkdir_p!(root)
+    git = &System.cmd("git", &1, cd: root, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+    {_, 0} = git.(~w(init -q -b main))
+    {_, 0} = git.(~w(remote add origin https://github.com/acme/widgets.git))
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => id,
+        "title" => id,
+        "workspaceRoot" => root
+      })
+
+    await_row(id, & &1)
+    root
+  end
+
+  # Every read answers `answer.(ref)` for each pull request, and tells `asked/1` of it.
+  defp reader!(answer) do
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      for ref <- refs, do: send(test_pid, {:asked, ref["projectId"]})
+      Map.new(refs, &{&1, answer.(&1)})
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+  end
+
+  # The projects whose links' pull requests were asked about while `fun` ran, sorted.
+  defp asked(fun) do
+    fun.()
+    Enum.sort(drain_asked([]))
+  end
+
+  defp drain_asked(projects) do
+    receive do
+      {:asked, project} -> drain_asked([project | projects])
+    after
+      0 -> projects
+    end
+  end
+
+  # Asks for #`number` as a refresh does, and waits for its read.
+  defp request!(number) do
+    Sync.request(ref(number))
+    handled!(Sync)
+    handled!(Sync)
+  end
+
+  # `ms` pass for every read Sync has made.
+  defp later!(ms) do
+    :sys.replace_state(Sync, fn state ->
+      %{state | last_synced: Map.new(state.last_synced, fn {key, at} -> {key, at - ms} end)}
+    end)
+  end
+
+  defp numbered(id, number), do: Enum.find(pull_requests(id), &(&1["number"] == number))
+
+  # Writes the thread's entity past the commands, as a move does: gone, or back as it
+  # was elsewhere.
+  defp written!(id, patch),
+    do: {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, patch}])
+
+  # Removes the link and adds it back, and returns the thread as that left it.
+  defp relink!(id, number) do
+    {:ok, _} = unlink(id, number)
+    {:ok, _} = link(id, number, "manual")
+    current(id)
+  end
+
+  defp late_answer(:forbidden), do: {:error, {:forbidden, "Not yours."}}
+
+  defp late_answer({:ok, state}),
+    do: %{
+      "title" => "PR 5",
+      "state" => state,
+      "isDraft" => false,
+      "headBranch" => "feature",
+      "baseBranch" => "main",
+      "updatedAt" => "2026-03-01T00:00:00Z"
+    }
 
   defp sync_branch(id, expected, found),
     do:
@@ -1340,7 +2134,7 @@ defmodule HalC2.PullRequestSyncTest do
           nil -> await_next_row(id, fun)
         end
     after
-      2_000 -> flunk("#{id}'s row never changed as expected")
+      30_000 -> flunk("#{id}'s row never changed as expected")
     end
   end
 

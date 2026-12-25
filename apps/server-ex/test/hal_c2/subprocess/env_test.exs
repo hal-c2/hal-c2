@@ -25,6 +25,50 @@ defmodule HalC2.Subprocess.EnvTest do
     "PATH" => "#{@root}/erts-17.1.1/bin:#{@root}/bin:/home/me/My Tools/bin:/usr/bin:/bin"
   }
 
+  # What a git hook exports, and the user's own git settings, which are not about
+  # any one repository.
+  @repository_env Map.new(Env.repository_vars(), &{&1, "/elsewhere/#{&1}"})
+  @git_settings %{
+    "GIT_AUTHOR_NAME" => "Me",
+    "GIT_COMMITTER_EMAIL" => "me@example.com",
+    "GIT_SSH_COMMAND" => "ssh -i key",
+    "GIT_CONFIG_COUNT" => "1",
+    "GIT_CONFIG_KEY_0" => "credential.helper",
+    "GIT_CONFIG_VALUE_0" => "store",
+    "GIT_EDITOR" => "true",
+    "GIT_TERMINAL_PROMPT" => "0"
+  }
+
+  describe "the variables that name a repository" do
+    test "are the ones git reads to find a repository" do
+      for name <- ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+                     GIT_NAMESPACE GIT_PREFIX),
+          do: assert(name in Env.repository_vars())
+    end
+
+    for {title, root} <- [{"without a release", nil}, {"under a release", @root}] do
+      test "clean/2 drops them and keeps every other GIT_* setting, #{title}" do
+        kept = Map.put(@git_settings, "HOME", "/home/me")
+        assert Env.clean(Map.merge(kept, @repository_env), unquote(root)) == kept
+      end
+
+      test "overlay/3 unsets them, blank ones too, and only them, #{title}" do
+        env = @git_settings |> Map.merge(@repository_env) |> Map.put("GIT_DIR", "")
+
+        assert Env.overlay([], env, unquote(root)) |> Enum.sort() ==
+                 Env.repository_vars() |> Enum.map(&{&1, ""}) |> Enum.sort()
+      end
+
+      test "overlay/3 passes on the one the caller gives, #{title}" do
+        overlay = Env.overlay([{"GIT_DIR", "/given"}], @repository_env, unquote(root))
+
+        assert hd(overlay) == {"GIT_DIR", "/given"}
+        assert Enum.count(overlay, &match?({"GIT_DIR", _}, &1)) == 1
+        assert {"GIT_WORK_TREE", ""} in overlay
+      end
+    end
+  end
+
   describe "clean/2 under a release" do
     test "drops what the release exported and PATH entries inside it" do
       cleaned = Env.clean(@release_env, @root)
@@ -62,7 +106,7 @@ defmodule HalC2.Subprocess.EnvTest do
   end
 
   describe "without a release" do
-    test "clean/2 changes nothing" do
+    test "clean/2 keeps what a release would have put there" do
       assert Env.clean(@release_env, nil) == @release_env
     end
 
@@ -171,6 +215,63 @@ defmodule HalC2.Subprocess.EnvTest do
 
       assert_clean!(String.split(out, "\n", trim: true), "http://127.0.0.1:7777")
     end
+  end
+
+  # An MC started from a git hook, or under a shell that exports them (#3101).
+  describe "programs the MC spawns while its environment names another repository" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      [project, other] = for name <- ~w(project other), do: repository!(Path.join(dir, name))
+
+      put_env(%{
+        "GIT_DIR" => Path.join(other, ".git"),
+        "GIT_WORK_TREE" => other,
+        "GIT_INDEX_FILE" => Path.join(other, ".git/index")
+      })
+
+      %{project: project, other: other}
+    end
+
+    test "an agent's git finds the repository the agent runs in", %{project: project} do
+      argv = ~w(git rev-parse --absolute-git-dir)
+      own = [Path.join(project, ".git")]
+
+      {:ok, owned} = Subprocess.start(argv, scope: false, cd: project)
+      assert lines(owned) == own
+
+      if Subprocess.Durable.enabled?() do
+        {:ok, durable} =
+          Subprocess.start(argv,
+            durable: "env-git-test-#{System.unique_integer([:positive])}",
+            scope: false,
+            cd: project
+          )
+
+        assert lines(durable) == own
+      end
+    end
+
+    test "a repository the caller names is the one git uses", %{project: project, other: other} do
+      git_dir = Path.join(other, ".git")
+
+      {:ok, sub} =
+        Subprocess.start(~w(git rev-parse --absolute-git-dir),
+          scope: false,
+          cd: project,
+          env: [{"GIT_DIR", git_dir}]
+        )
+
+      assert lines(sub) == [git_dir]
+    end
+  end
+
+  # A new repository at `path`, answered with its links resolved, as git prints it.
+  defp repository!(path) do
+    File.mkdir_p!(path)
+    {_, 0} = System.cmd("git", ["init", "-q", path], stderr_to_stdout: true)
+    {top, 0} = System.cmd("git", ["-C", path, "rev-parse", "--show-toplevel"])
+    String.trim(top)
   end
 
   defp assert_clean!(lines, given) do

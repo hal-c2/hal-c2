@@ -366,7 +366,7 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 84
                         radius: Theme.radiusMd
-                        color: Theme.palette.color("input", "#141416")
+                        color: Theme.palette.color("inputSurface", "#141416")
                         border.color: message.activeFocus ? Theme.palette.color("focus", "#3b82f6") : Theme.palette.color("border", "#27272a")
 
                         ScrollView {

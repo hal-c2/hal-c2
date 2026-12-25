@@ -38,5 +38,21 @@ Item {
             const dark = Math.min(luminance(letters), luminance(tile));
             verify((light + 0.05) / (dark + 0.05) >= 4.5);
         }
+
+        // The mark keeps its size when the system asks for larger text, so
+        // its letters do too. A QML test cannot ask for larger text: the
+        // shell's hub test `a_project_mark_holds_its_letters_in_larger_text`
+        // measures them at twice the size.
+        function test_the_letters_keep_to_their_square_data() {
+            return [{ tag: "sidebar", size: 14 }, { tag: "default", size: 16 }, { tag: "large", size: 32 }];
+        }
+        function test_the_letters_keep_to_their_square(row) {
+            icon.size = row.size;
+            const letters = findChild(icon, "projectIconMonogramText");
+            verify(letters.contentWidth > 0);
+            verify(letters.contentWidth <= row.size, `${letters.contentWidth} in ${row.size}`);
+            compare(letters.font.scaleWithSystem, false);
+            compare(findChild(icon, "projectIconEmoji").font.scaleWithSystem, false);
+        }
     }
 }

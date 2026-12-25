@@ -10,6 +10,19 @@ defmodule HalC2.TextJSON do
 
   require Logger
 
+  @doc """
+  Decodes the JSON text of a file a person may have edited. Windows editors save one as
+  "UTF-8 with BOM", which `JSON` refuses, so one byte-order mark at the very start is
+  left out; anywhere else it is as wrong as any stray character.
+  """
+  @spec decode_file(binary) :: {:ok, term} | {:error, term}
+  def decode_file(text), do: text |> drop_bom() |> JSON.decode()
+
+  @doc "`text` without the one byte-order mark it may start with."
+  @spec drop_bom(binary) :: binary
+  def drop_bom("\uFEFF" <> text), do: text
+  def drop_bom(text), do: text
+
   @kept_paths 5
 
   @doc """

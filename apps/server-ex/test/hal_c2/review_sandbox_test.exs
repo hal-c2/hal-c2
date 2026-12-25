@@ -275,9 +275,16 @@ defmodule HalC2.ReviewSandboxTest do
       refute Paths.real(data) == data
     end
 
-    test "a review hides the MC's folders that sit outside the home folder", %{tmp: tmp} do
-      # A sandbox binds a folder where it leads, and TMPDIR may lead through a symlink.
-      tmp = Paths.real(tmp)
+    # The temp folder may itself be reached through a symlink (macOS's is), so the test
+    # makes both layouts, whatever this machine's is.
+    for {layout, how} <- [plain: "", linked: ", reached through a symlink"] do
+      test "a review hides the MC's folders that sit outside the home folder#{how}",
+           %{tmp: tmp} do
+        hides_mc_folders(unquote(layout), Paths.real(tmp))
+      end
+    end
+
+    defp hides_mc_folders(layout, tmp) do
       thread_id = "review-hidden-#{System.unique_integer([:positive])}"
       on_exit(fn -> Proxy.close_thread(thread_id) end)
 
@@ -289,8 +296,23 @@ defmodule HalC2.ReviewSandboxTest do
       System.put_env("HOME", home)
 
       # The MC's folders, outside that home whatever `:home` an earlier test left.
+      root = Path.join(tmp, "mc")
+      File.mkdir_p!(root)
+
+      given =
+        if layout == :linked do
+          link = Path.join(tmp, "mc-link")
+          File.ln_s!(root, link)
+          link
+        else
+          root
+        end
+
+      # Where a path the MC gives leads.
+      leads = &String.replace_prefix(&1, given, root)
+
       prev_mc = Application.fetch_env(:hal_c2, :home)
-      Application.put_env(:hal_c2, :home, {:root, Path.join(tmp, "hal-c2")})
+      Application.put_env(:hal_c2, :home, {:root, Path.join(given, "hal-c2")})
 
       on_exit(fn ->
         if prev_home, do: System.put_env("HOME", prev_home), else: System.delete_env("HOME")
@@ -303,7 +325,8 @@ defmodule HalC2.ReviewSandboxTest do
 
       data = Path.expand(HalC2.Paths.data_dir())
       File.mkdir_p!(data)
-      assert data in Paths.hidden_for_review()
+      hidden = Enum.uniq([data, leads.(data)])
+      assert hidden -- Paths.hidden_for_review() == []
 
       # What the review must still reach sits inside the hidden folder, as the code-review
       # plugin's clones and worktrees do.
@@ -325,21 +348,22 @@ defmodule HalC2.ReviewSandboxTest do
                  review_home: review_home
                })
 
-      # Bubblewrap: the tmpfs over the folder comes first, and each bind that shows a
-      # path inside it after, so the bind wins.
+      # Bubblewrap: the tmpfs over the folder, at both its spellings, comes first, and each
+      # bind that shows a path inside it after, so the bind wins. The bind is where the
+      # path leads: bubblewrap cannot mount on a symlink.
       argv = Bubblewrap.arguments(["claude"], [{"HOME", home}], spec)
       pairs = Enum.chunk_every(argv, 2, 1, :discard)
-      hide = Enum.find_index(pairs, &(&1 == ["--tmpfs", data]))
-      assert hide
+      hides = for dir <- hidden, do: Enum.find_index(pairs, &(&1 == ["--tmpfs", dir]))
+      assert Enum.all?(hides), "#{inspect(hidden)} must be hidden"
 
       for {path, flag} <- [
             {checkout, "--bind-try"},
             {review_home, "--bind-try"},
             {clone, "--ro-bind-try"}
           ] do
-        shown = Enum.find_index(pairs, &(&1 == [flag, path]))
+        shown = Enum.find_index(pairs, &(&1 == [flag, leads.(path)]))
         assert shown, "#{path} must be bound with #{flag}"
-        assert shown > hide, "#{path} must be bound after the tmpfs that hides #{data}"
+        assert shown > Enum.max(hides), "#{path} must be bound after the tmpfs that hides #{data}"
       end
 
       # Seatbelt: the last matching rule wins, so the reads it allows come after the
@@ -351,7 +375,7 @@ defmodule HalC2.ReviewSandboxTest do
       deny = Enum.find_index(lines, &String.starts_with?(&1, "(deny file-read*"))
       allow = Enum.find_index(lines, &String.starts_with?(&1, "(allow file-read*"))
       write = Enum.find(lines, &String.starts_with?(&1, "(allow file-write*"))
-      assert Enum.at(lines, deny) =~ ~s[(subpath "#{data}")]
+      for dir <- hidden, do: assert(Enum.at(lines, deny) =~ ~s[(subpath "#{dir}")])
       assert allow > deny
 
       for path <- [checkout, clone, review_home],

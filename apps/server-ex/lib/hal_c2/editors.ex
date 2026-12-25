@@ -1158,7 +1158,15 @@ defmodule HalC2.Editors do
   # quote round-trips only as far as OTP's Windows quoting is correct.
   defp launch_detached(command, args) do
     with path when path != nil <- System.find_executable(command) do
-      port = Port.open({:spawn_executable, path}, [:binary, :nouse_stdio, :hide, args: args])
+      env =
+        for {name, value} <- HalC2.Subprocess.Env.overlay(),
+            do: {to_charlist(name), to_charlist(value)}
+
+      port =
+        Port.open(
+          {:spawn_executable, path},
+          [:binary, :nouse_stdio, :hide, args: args, env: env]
+        )
 
       try do
         Port.close(port)

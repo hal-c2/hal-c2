@@ -139,6 +139,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     read_activity(context)
   end
 
+  step "the user opens the review threads", context do
+    read_activity(context)
+  end
+
   step "that thread is listed among the outdated ones", context do
     outdated = for t <- context.activity["reviewThreads"], t["isOutdated"], do: t["id"]
     current = for t <- context.activity["reviewThreads"], not t["isOutdated"], do: t["id"]
@@ -1485,7 +1489,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "that comment is not listed", context do
-    refute Enum.any?(context.activity["comments"], &(&1["body"] == "added 1 commit"))
+    unlisted = context[:unlisted] || "added 1 commit"
+    refute Enum.any?(context.activity["comments"], &(&1["body"] == unlisted))
     context
   end
 
@@ -3120,7 +3125,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   @hosts %{
     "Azure DevOps" => {"azure-devops", "https://dev.azure.com/acme/infra/_git/infra"},
     "Bitbucket" => {"bitbucket", "git@bitbucket.org:acme/infra.git"},
-    "Forgejo" => {"forgejo", "https://codeberg.org/acme/infra.git"}
+    "Forgejo" => {"forgejo", "https://codeberg.org/acme/infra.git"},
+    "GitLab" => {"gitlab", "git@gitlab.com:acme/infra.git"}
   }
 
   # A project whose checkout's remote is on the named host, and a reference to
@@ -3155,6 +3161,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step ~r/^an open change request on (?<host>Azure DevOps)$/, %{args: [host]} = context do
     open_on_host(context, host)
+  end
+
+  step "a client asks for the action {string} on it", %{args: [action]} = context do
+    context = host_call(context, "pullRequests.runAction", %{"action" => action})
+    assert {:error, _, _} = context.reply
+    context
+  end
+
+  step "the user adds the label {string}", %{args: [label]} = context do
+    host_call(context, "pullRequests.setLabels", %{"labels" => [label], "applied" => true})
   end
 
   step "the user tries to post a comment", context do

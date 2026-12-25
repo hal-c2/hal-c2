@@ -32,6 +32,5 @@ a11y-target-size plugins/code-review/ui/ReviewsPage.qml  # #582
 # The panels and the pages.
 color-text-contrast HalC2/Bricks/DiffPanel.qml  # #575
 focus-indicator-missing HalC2/Bricks/DiffPanel.qml  # #3746
-focus-indicator-missing HalC2/Bricks/PullRequestsPanel.qml  # #3746
-layout-offscreen plugins/code-review/ui/ReviewsPage.qml  # #3746
+focus-indicator-missing HalC2/Bricks/ShellTabs.qml  # hal-c2/ljos-ui#1793, a tab that focus scrolls into view
 layout-occluded HalC2/Bricks/Sidebar.qml  # hal-c2/ljos-ui#1682, a row under the new-thread palette

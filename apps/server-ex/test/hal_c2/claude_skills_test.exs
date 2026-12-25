@@ -93,6 +93,17 @@ defmodule HalC2.ClaudeSkillsTest do
       assert {:ok, %{"a" => "not // a comment,"}} =
                Skills.decode_lenient(~s({"a": "not // a comment,"}))
     end
+
+    test "one byte-order mark may come first" do
+      assert Skills.decode_lenient("\uFEFF// mine\n{\"a\": 1,}") == {:ok, %{"a" => 1}}
+      assert Skills.decode_lenient("\uFEFF\uFEFF{}") == :error
+      assert Skills.decode_lenient("{\uFEFF}") == :error
+    end
+
+    test "text that is not UTF-8 is refused" do
+      assert Skills.decode_lenient(<<"{} // caf", 0xE9, "\n">>) == :error
+      assert Skills.decode_lenient(<<0xFF, 0xFE, "{", 0, "}", 0>>) == :error
+    end
   end
 
   describe "discover/2 and skill_overrides/2" do

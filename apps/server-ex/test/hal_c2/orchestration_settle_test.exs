@@ -65,6 +65,64 @@ defmodule HalC2.OrchestrationSettleTest do
            } = thread(thread_id)
   end
 
+  # `Settlement` counts inactivity from when a snoozed thread woke (upstream #16674).
+  test "waking a snoozed thread records when, and one that was not snoozed records nothing",
+       %{thread_id: thread_id} do
+    before = System.os_time(:millisecond)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.pin", "threadId" => thread_id})
+    woke = thread(thread_id)["lastSnoozeWakeAt"]
+    assert HalC2.Projection.JS.epoch_ms(woke) >= before
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+    assert thread(thread_id)["lastSnoozeWakeAt"] == woke
+  end
+
+  test "a snooze that had run out woke when it did, not when it is cleared", %{
+    thread_id: thread_id
+  } do
+    ended = "2026-01-01T09:00:00.000Z"
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"snoozedUntil" => ended}}}
+      ])
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+    assert %{"snoozedUntil" => nil, "lastSnoozeWakeAt" => ^ended} = thread(thread_id)
+  end
+
+  test "a delegated task's result the thread was not given holds back an automatic settle only",
+       %{thread_id: thread_id} do
+    task = fn delivery ->
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"subagent", "task",
+           %{
+             "s" => %{
+               "id" => "task",
+               "threadId" => thread_id,
+               "origin" => "app_owned",
+               "status" => "completed",
+               "completionDelivery" => %{"state" => delivery}
+             }
+           }}
+        ])
+    end
+
+    task.("pending")
+    assert {:error, reason} = auto_settle(thread_id)
+    assert reason =~ "delegated task's result"
+
+    task.("delivered")
+    assert {:ok, _} = auto_settle(thread_id)
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsettle", "threadId" => thread_id})
+    task.("pending")
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+  end
+
   # The receipt is committed with the snooze (hal-c2/hal-c2#1743): an MC that stops
   # after the commit and before the outcome is recorded still answers the retry.
   test "a snooze retried after a stop between its commit and its outcome keeps when it was snoozed",
@@ -123,16 +181,17 @@ defmodule HalC2.OrchestrationSettleTest do
       {:DOWN, ^ref, _, _, {:done, reply}} ->
         Application.delete_env(:hal_c2, :store_hook)
         reply
+    after
+      HalC2.Test.Wait.ms() ->
+        Application.delete_env(:hal_c2, :store_hook)
+        flunk("#{command["type"]} neither reached the store's append nor replied")
     end
   end
 
   @doc false
   def hold_append(thread_id, test, :append_change, thread_id) do
     send(test, {:appending, self()})
-
-    receive do
-      :go -> :ok
-    end
+    HalC2.Test.Hold.until(:go, test)
   end
 
   def hold_append(_thread_id, _test, _stage, _stream), do: :ok

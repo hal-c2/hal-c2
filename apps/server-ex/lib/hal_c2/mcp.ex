@@ -54,12 +54,14 @@ defmodule HalC2.Mcp do
 
   use GenServer
 
+  alias HalC2.Mcp.Protocol
+
   @workers_only "\n\nThe user keeps agents to HAL-C2's workers: do not use this provider's built-in subagents. Delegate child work with `delegate_task`, so the user can see it.\n"
 
   @table __MODULE__.Credentials
   @sessions __MODULE__.Sessions
   @heir __MODULE__.Heir
-  @protocol "2025-06-18"
+  @capabilities %{"tools" => %{"listChanged" => false}}
   @liveness_ms 24 * 60 * 60 * 1_000
   @access ~w(approval-required auto-accept-edits full-access)
 
@@ -494,7 +496,7 @@ defmodule HalC2.Mcp do
 
     headers =
       Map.new(
-        ~w(mcp-session-id mcp-protocol-version),
+        ~w(mcp-session-id mcp-protocol-version mcp-method mcp-name),
         &{&1, conn |> Plug.Conn.get_req_header(&1) |> List.first()}
       )
 
@@ -712,10 +714,47 @@ defmodule HalC2.Mcp do
   # agent cannot read (#2729): a tool call as a failed result, anything else as a
   # JSON-RPC error. Both carry the id the log names the failure by.
   defp answered(request, method, caller, headers) do
-    answer(request, method, caller, headers)
+    answer =
+      if Protocol.stateless?(request, headers),
+        do: stateless(request, method, caller, headers),
+        else: answer(request, method, caller, headers)
+
+    with {:done, response} <- answer, do: {:done, Protocol.answered(response, request)}
   catch
     kind, reason ->
       {:done, failed_request(request, method, caller, kind, reason, __STACKTRACE__)}
+  end
+
+  # A request of MCP 2026-07-28 (`HalC2.Mcp.Protocol`), which opens no session. Its
+  # client keeps no list: a plugin's tools come and go unannounced.
+  defp stateless(request, method, caller, headers) do
+    case Protocol.check(request, headers) do
+      {:error, code, message, data} ->
+        error = rpc_error(request["id"], code, message)
+        {:done, {400, %{}, if(data, do: put_in(error, ["error", "data"], data), else: error)}}
+
+      :ok when not is_map_key(request, "id") or method == "tools/call" ->
+        answer(request, method, caller, headers)
+
+      :ok when method == "server/discover" ->
+        {:done,
+         {200, %{},
+          result(request["id"], %{
+            "supportedVersions" => Protocol.versions(),
+            "capabilities" => @capabilities,
+            "instructions" => instructions_for(caller),
+            "ttlMs" => 0,
+            "cacheScope" => "private"
+          })}}
+
+      :ok when method == "tools/list" ->
+        {:done, {200, %{}, reply}} = answer(request, method, caller, headers)
+        fresh = %{"ttlMs" => 0, "cacheScope" => "private"}
+        {:done, {200, %{}, update_in(reply["result"], &Map.merge(&1, fresh))}}
+
+      :ok ->
+        {:done, {404, %{}, rpc_error(request["id"], -32601, "Method not found: #{method}")}}
+    end
   end
 
   defp step_wait(
@@ -724,7 +763,8 @@ defmodule HalC2.Mcp do
        ) do
     case HalC2.Mcp.Tools.step(tool_state, event) do
       {:done, answer} ->
-        {:done, {200, %{}, result(request["id"], content(answer, name))}}
+        response = {200, %{}, result(request["id"], content(answer, name))}
+        {:done, Protocol.answered(response, request)}
 
       {:receive, tags, timeout, next_tool_state} ->
         {:receive, tags, timeout, %{wait | tool_state: next_tool_state}}
@@ -740,7 +780,8 @@ defmodule HalC2.Mcp do
        ) do
     case HalC2.Flows.step_call_tool(flow_state, event) do
       {:done, answer} ->
-        {:done, {200, %{}, result(request["id"], content(answer, name))}}
+        response = {200, %{}, result(request["id"], content(answer, name))}
+        {:done, Protocol.answered(response, request)}
 
       {:receive, tags, timeout, next_flow_state} ->
         {:receive, tags, timeout, %{wait | flow_state: next_flow_state}}
@@ -768,11 +809,8 @@ defmodule HalC2.Mcp do
         {202, %{}, nil}
 
       method == "tools/call" ->
-        {200, %{},
-         result(
-           request["id"],
-           failure_result("internal_error", message, %{"requestId" => request_id})
-         )}
+        failure = failure_result("internal_error", message, %{"requestId" => request_id})
+        Protocol.answered({200, %{}, result(request["id"], failure)}, request)
 
       true ->
         {200, %{},
@@ -799,9 +837,10 @@ defmodule HalC2.Mcp do
         {:done,
          {200, %{"mcp-session-id" => session_id},
           result(id, %{
-            "protocolVersion" => get_in(request, ["params", "protocolVersion"]) || @protocol,
-            "capabilities" => %{"tools" => %{"listChanged" => false}},
-            "serverInfo" => %{"name" => "hal-c2", "version" => "0.1.0"},
+            "protocolVersion" =>
+              Protocol.initialized(get_in(request, ["params", "protocolVersion"])),
+            "capabilities" => @capabilities,
+            "serverInfo" => Protocol.server_info(),
             "instructions" => instructions_for(caller)
           })}}
 
@@ -809,7 +848,8 @@ defmodule HalC2.Mcp do
         {:done, {200, %{}, result(id, %{})}}
 
       "tools/list" ->
-        {:done, {200, %{}, result(id, %{"tools" => listed(caller)})}}
+        tools = Enum.map(listed(caller), &HalC2.Mcp.Schema.advertised/1)
+        {:done, {200, %{}, result(id, %{"tools" => tools})}}
 
       "tools/call" ->
         %{"name" => name} = params = request["params"] || %{}

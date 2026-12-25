@@ -26,10 +26,11 @@
 #     lib/legal-document-url.ts (the license and security policy viewer)
 #   apps/mobile/src/persistence/mobile-preferences.ts, mobile-secure-storage.ts (the phone's own settings, fallbacks)
 #   apps/mobile/src/features/settings/SettingsThreadsRouteScreen.tsx (Legacy: Plan Mode)
+#   packages/qml/HalC2/Mobile/SettingsScreen.qml, packages/qml/HalC2/Bricks/SettingsNav.qml (touchRows)
 # Settings shared with the desktop (thread behaviour, follow-ups, project grouping, project
 # defaults, provider accounts, licenses) are specified in features/settings/ and
 # features/providers/, tagged @mobile there. The Return key is in mobile/composer.feature.
-# No phone client exists on HAL-C2, so everything here is @backlog.
+# What has no tag beside @mobile passes on HAL-C2's phone; the rest is @backlog.
 #   https://github.com/pingdotgg/t3code/pull/34893
 
 Feature: Settings that belong to the phone
@@ -59,6 +60,14 @@ Feature: Settings that belong to the phone
       Given the user searched Settings on iPhone for "dark"
       When the user switches to another tab and returns to Settings
       Then the native search bar still shows "dark" matching the filtered results
+
+  Rule: The list of settings
+
+    @mobile
+    Scenario: The list of settings is made for a finger
+      When the user opens the list of settings
+      Then its rows, its search and its way back are at least 44 pixels high
+      And no section is marked, as none is open beside the list
 
   # The HAL-C2 account was the HAL-C2 Connect (Clerk) sign-in, removed with Connect.
   Rule: HAL-C2 account

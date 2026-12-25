@@ -20,12 +20,8 @@ defmodule HalC2.AgentSandboxRefusalsTest do
         "r#{System.unique_integer([:positive])}"
       )
 
-    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
-
-    on_exit(fn ->
-      Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-      File.rm_rf!(sockets)
-    end)
+    HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, sockets)
+    on_exit(fn -> File.rm_rf!(sockets) end)
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)

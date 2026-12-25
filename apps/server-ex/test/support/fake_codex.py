@@ -22,6 +22,7 @@ import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is se
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
@@ -148,6 +149,18 @@ def refusal(name):
         return None
     with open(path) as f:
         return f.read()
+
+
+def limits_fail():
+    """Whether this quota read, after a redemption, is one FAKE_CODEX_LIMITS_FAIL still fails."""
+    path = os.environ.get("FAKE_CODEX_LIMITS_FAIL", "")
+    if not os.path.isfile(path) or not os.path.exists(os.environ.get("FAKE_CODEX_CONSUME_LOG", "") + ".reset"):
+        return False
+    with open(path) as f:
+        left = int(f.read() or 0)
+    with open(path, "w") as f:
+        f.write(str(max(left - 1, 0)))
+    return left > 0
 
 
 def send(msg):
@@ -585,6 +598,7 @@ for line in sys.stdin:
             lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
             say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
             continue
+        fake_servers.run(text)
         # "hook EVENT stops: REASON" has a Codex hook on EVENT stop the turn with REASON
         # (and a warning beside it), and Codex end the turn interrupted.
         hook = re.match(r"hook (\S+) stops: (.*)$", text, re.S)
@@ -849,7 +863,9 @@ for line in sys.stdin:
                 {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
                 for name in ["Color", "Trim"]]}})
             continue
-        if "ask" in text:
+        # Said by the user: where a message's file is saved can have the letters too
+        # (a checkout named "scheduled-tasks").
+        if "ask" in re.sub(r"\[Attached \w+ \".*?\" is saved at: [^\]]*\]", "", text):
             pending_ctx = ctx
             hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
@@ -859,6 +875,19 @@ for line in sys.stdin:
         if "capped" in text:
             send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "Rate limited.", "codexErrorInfo": "rateLimitExceeded"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "Rate limited."}}}})
+            continue
+        # "unreported limit" stops the turn on a used-up limit whose windows Codex does not
+        # report: only an empty snapshot of another allowance comes with it.
+        if "unreported limit" in text:
+            send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "premium"}}})
+            send({"method": "error", "params": {**ctx, "willRetry": False, "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "You've hit your usage limit."}}}})
+            continue
+        # "session N%" reports the session window N% used.
+        reading = re.search(r"session (\d+)%", text)
+        if reading:
+            send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": int(reading.group(1)), "windowDurationMins": 300, "resetsAt": 1790000000}}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         if "rate limit" in text:
             send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 77, "windowDurationMins": 300}}}})
@@ -1021,7 +1050,13 @@ for line in sys.stdin:
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
+    # FAKE_CODEX_LIMITS_DELAY_MS delays the quota answer. A FAKE_CODEX_LIMITS_FILE holds the
+    # allowance to report instead (JSON), and a FAKE_CODEX_LIMITS_FAIL file how many more
+    # reads after a redemption fail.
+    elif method == "account/rateLimits/read" and limits_fail():
+        send({"id": mid, "error": {"code": -32000, "message": "usage is briefly unavailable for me@example.com"}})
     elif method == "account/rateLimits/read":
+        time.sleep(int(os.environ.get("FAKE_CODEX_LIMITS_DELAY_MS", "0")) / 1000)
         # After a successful redemption the session window starts over and one credit is gone.
         consumed = os.environ.get("FAKE_CODEX_CONSUME_LOG")
         reset = bool(consumed) and os.path.exists(consumed + ".reset")
@@ -1047,7 +1082,14 @@ for line in sys.stdin:
         if individual:
             main = {"limitId": "codex", "planType": usage_plan,
                     "individualLimit": {"remainingPercent": float(individual), "resetsAt": 1792000000}}
+        given = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
+        if given and os.path.exists(given):
+            with open(given) as f:
+                main = json.load(f)
+        # FAKE_CODEX_WORKSPACE is the workspace (`accountId`) the quota belongs to.
+        workspace = os.environ.get("FAKE_CODEX_WORKSPACE")
         send({"id": mid, "result": {
+            **({"accountId": workspace} if workspace else {}),
             "rateLimits": {"limitId": "codex_spark", "primary": {"usedPercent": 99}},
             "rateLimitsByLimitId": {"codex": main, "codex_spark": {"limitId": "codex_spark", "primary": {"usedPercent": 99}}},
             "rateLimitResetCredits": credits}})

@@ -269,7 +269,8 @@ defmodule HalC2.Steps.SourceControl.Shared do
 
   @doc """
   Answers GitHub's permission read (every action makes it first) and detail read for
-  the pull request as `context.pr_fields` and `context.permission` now describe it.
+  the pull request as `context.pr_fields` and `context.permission` now describe it, and
+  the read of its head alone that approving workflows makes.
   """
   def answer_pr(context) do
     fields = context.pr_fields
@@ -288,7 +289,31 @@ defmodule HalC2.Steps.SourceControl.Shared do
         context[:pr_repository_fields] || %{}
       )
 
-    World.cli_rules(context, [permissions, core_rule(context, can_update)])
+    World.cli_rules(context, [permissions, head_rule(context), core_rule(context, can_update)])
+  end
+
+  defp head_rule(context) do
+    head =
+      Map.merge(
+        %{
+          "headRefOid" => @pr_sha,
+          "headRefName" => "feature/#{context.pr_number}",
+          "isCrossRepository" => false,
+          "headRepositoryOwner" => %{"login" => "acme"}
+        },
+        Map.take(
+          context.pr_fields,
+          ~w(headRefOid headRefName isCrossRepository headRepositoryOwner)
+        )
+      )
+
+    %{
+      "args" => [
+        "pr view #{context.pr_number}",
+        "--json headRefOid,headRefName,isCrossRepository,headRepositoryOwner"
+      ],
+      "stdout" => head
+    }
   end
 
   defp core_rule(context, can_update) do

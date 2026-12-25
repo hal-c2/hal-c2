@@ -4403,6 +4403,31 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # Keys all along the line, so wherever the output is cut, the cut falls in one. Their
+  # bodies are the only place these capitals are in, so one letter of them is a part.
+  step "{string} fails after writing a long line full of provider keys to its error output",
+       %{args: [_]} = context do
+    keys = List.duplicate("sk-ant-api03-" <> String.duplicate("QXZ", 80), 60)
+    crash_with(context, Enum.join(keys, " ") <> " the upstream refused them all")
+  end
+
+  step "neither the failure nor the MC's log shows any part of a key", context do
+    logged = context |> World.logged() |> String.split("\n") |> Enum.filter(&(&1 =~ "refused"))
+    assert logged != []
+
+    for text <- [session_error(context) | logged] do
+      assert text =~ "[redacted]"
+      refute text =~ ~r/[QXZ]/, text
+    end
+
+    context
+  end
+
+  step "the failure still ends with the last words {string} wrote", %{args: [_]} = context do
+    assert String.ends_with?(session_error(context), "[redacted] the upstream refused them all")
+    context
+  end
+
   # --- one instance's sign-in --------------------------------------------------------
 
   # The second instance runs its own fake ("acme-two"), with its own sign-in on disk.

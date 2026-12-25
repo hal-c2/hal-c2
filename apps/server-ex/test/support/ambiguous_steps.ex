@@ -1,6 +1,6 @@
 defmodule HalC2.Test.AmbiguousSteps do
   @moduledoc """
-  Finds step lines that two or more MC step definitions match.
+  Finds step lines that two or more MC step definitions match, and definitions written twice.
 
   The cucumber library matches a step against the registry only when its scenario
   runs, so a new definition that also matches an older one's line (#2322's
@@ -148,13 +148,31 @@ defmodule HalC2.Test.AmbiguousSteps do
   The step definitions in `files`, as a discovery step registry. They are read as
   source, not compiled: the step files reach for fixtures and the JS contract at
   compile time, and a pattern is a literal, or the body of a `for` over a literal list.
+
+  Raises when one pattern is defined twice, as the cucumber library does: it then loads
+  no step at all, so every scenario fails, not only the ones with that step.
   """
   def registry(files) do
-    for file <- files,
-        {pattern, line} <- patterns(file),
-        into: %{} do
-      {Discovery.registry_key(pattern), {nil, %{file: Path.relative_to_cwd(file), line: line}}}
-    end
+    definitions =
+      for file <- files, {pattern, line} <- patterns(file) do
+        {Discovery.registry_key(pattern), {nil, %{file: Path.relative_to_cwd(file), line: line}}}
+      end
+
+    twice =
+      for {{_kind, pattern}, [_, _ | _] = places} <-
+            Enum.group_by(definitions, &elem(&1, 0), &elem(&1, 1)) do
+        lines = for {nil, %{file: file, line: line}} <- places, do: "    #{file}:#{line}"
+        Enum.join(["  #{display(pattern)}" | Enum.sort(lines)], "\n")
+      end
+
+    if twice != [],
+      do:
+        raise(
+          "steps defined more than once, so no scenario can load:\n" <>
+            Enum.join(Enum.sort(twice), "\n")
+        )
+
+    Map.new(definitions)
   end
 
   # `step` calls in the file with the line each is on. One written inside a `for` over a

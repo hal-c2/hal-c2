@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → General's version of the desktop app and its updates
 // (DesktopUpdateController's `desktopUpdate`): where the update stands, a
@@ -27,9 +28,11 @@ Item {
         width: parent.width
         spacing: Theme.space.sm
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.md
+            columns: Pages.stacks(updates.width, check.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.sm
 
             Item {
                 Layout.fillWidth: true
@@ -43,10 +46,12 @@ Item {
                     spacing: Theme.space.xxs
 
                     Label {
+                        Layout.fillWidth: true
                         text: qsTr("Version %1").arg(updates.update?.currentVersion ?? "")
                         color: updates.foreground
                         font.pixelSize: Theme.type.body.size
                         font.weight: Font.Medium
+                        wrapMode: Text.Wrap
                     }
 
                     Label {
@@ -61,6 +66,7 @@ Item {
             }
 
             ShellButton {
+                id: check
                 objectName: "desktopUpdateCheck"
                 text: qsTr("Check for Updates")
                 enabled: updates.update?.canCheck === true && updates.update?.state?.enabled === true

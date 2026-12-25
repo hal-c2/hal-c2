@@ -443,6 +443,34 @@ defmodule HalC2.Store do
   end
 
   @doc """
+  The provider instances threads here ran on, deleted threads' too, by the stored
+  sidebar rows; and whether every thread has a row to say so (a store from before rows
+  were kept gets them while the MC runs, `HalC2.Shell`).
+  """
+  @spec used_providers(String.t()) :: {[String.t()], boolean}
+  def used_providers(path) do
+    used = """
+    SELECT DISTINCT used.value FROM shell h, json_each(h.row, '$.providerInstanceHistory') used
+    WHERE h.kind = 'thread' AND used.type = 'text'
+    """
+
+    missing = """
+    SELECT 1 FROM streams s LEFT JOIN shell h ON h.stream = s.key
+    WHERE s.kind = 'thread' AND h.stream IS NULL LIMIT 1
+    """
+
+    # Asked first: a row stored between the two reads is then in the second.
+    complete? =
+      with_query(path, missing, fn db, stmt ->
+        step_reduce(db, stmt, true, fn _, _ -> false end)
+      end)
+
+    {with_query(path, used, fn db, stmt ->
+       step_reduce(db, stmt, [], fn [id], ids -> [id | ids] end)
+     end), complete?}
+  end
+
+  @doc """
   Every sidebar row as stored, `{id, kind, seq, json}` with the row's JSON undecoded,
   for checking the rows against the log (`HalC2.Projection.Check`).
   """
@@ -1068,13 +1096,16 @@ defmodule HalC2.Store do
     File.mkdir_p!(Path.dirname(path))
     {:ok, db} = Sqlite3.open(path)
 
-    # Before any table exists, or it has no effect: a new store frees pages as it runs.
+    # The wait for a lock first, so opening has it too: the store before this one can
+    # still be folding its WAL in as its last connection closes, with the file to itself.
+    # `auto_vacuum` before any table exists, or it has no effect: a new store frees
+    # pages as it runs.
     for pragma <- [
+          "busy_timeout = 5000",
           "auto_vacuum = INCREMENTAL",
           "journal_mode = WAL",
           "synchronous = NORMAL",
           "foreign_keys = ON",
-          "busy_timeout = 5000",
           "wal_autocheckpoint = 0"
         ],
         do: :ok = Sqlite3.execute(db, "PRAGMA " <> pragma)

@@ -264,7 +264,12 @@ defmodule HalC2.Attachments.DocumentTextTest do
       ]
     }
 
-    assert text!(file(dir, "analysis.ipynb", JSON.encode!(book))) ==
+    json = JSON.encode!(book)
+
+    assert text!(file(dir, "bom.ipynb", "\uFEFF" <> json)) ==
+             text!(file(dir, "analysis.ipynb", json))
+
+    assert text!(file(dir, "analysis.ipynb", json)) ==
              "## Cell 1 (markdown)\n# Analysis\nIntro\n\n## Cell 2 (code)\nprint(1)\nOutput:\n1\n\nE: bad\ntrace\n\n\n"
   end
 

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 import "js/settingsRows.js" as Rows
 
 // One row of a native settings page (js/settingsRows.js): its title and
@@ -60,9 +61,11 @@ Item {
         width: parent.width
         spacing: Theme.space.sm
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.md
+            columns: Pages.stacks(row.width, control.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             Item {
                 Layout.fillWidth: true
@@ -75,19 +78,18 @@ Item {
                     width: parent.width
                     spacing: Theme.space.xxs
 
-                    RowLayout {
-                        spacing: Theme.space.xs
+                    SettingsTitle {
+                        id: titleLine
 
-                        Label {
-                            text: row.spec.title
-                            color: row.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
-                        }
+                        Layout.fillWidth: true
+                        text: row.spec.title
+                        color: row.foreground
 
                         Label {
                             objectName: "mixed"
                             visible: row.mixed
+                            height: titleLine.lineHeight
+                            verticalAlignment: Text.AlignVCenter
                             text: qsTr("Mixed")
                             color: row.muted
                             font.pixelSize: Theme.type.meta.size
@@ -130,6 +132,7 @@ Item {
             }
 
             Loader {
+                id: control
                 Layout.alignment: Qt.AlignVCenter
                 enabled: row.ready && row.blocked.length === 0
                 sourceComponent: {
@@ -153,11 +156,13 @@ Item {
         }
 
         // Inactive settling's days, shown while it is on.
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space.md
             visible: row.spec.kind === "settleDays" && Rows.settleOn(row.value)
-            spacing: Theme.space.md
+            columns: Pages.stacks(row.width - Theme.space.md, days.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             Item {
                 Layout.fillWidth: true
@@ -171,9 +176,11 @@ Item {
                     spacing: Theme.space.xxs
 
                     Label {
+                        Layout.fillWidth: true
                         text: row.spec.daysTitle ?? ""
                         color: row.foreground
                         font.pixelSize: Theme.type.body.size
+                        wrapMode: Text.Wrap
                     }
 
                     Label {
@@ -187,6 +194,7 @@ Item {
             }
 
             ShellSpinBox {
+                id: days
                 objectName: "days"
                 enabled: row.ready
                 from: row.spec.min ?? 1

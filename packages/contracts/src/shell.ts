@@ -825,11 +825,12 @@ export const ShellAction = Schema.Union([
     requestId: Schema.String,
     id: Schema.NullOr(Schema.String),
   }),
-  /** Open the thread's action menu at window coordinates. */
+  /** Open the thread's action menu at window coordinates, with the panels the bar has no room for. */
   Schema.Struct({
     type: Schema.Literal("workspace.titleMenu"),
     x: Schema.Number,
     y: Schema.Number,
+    panels: Schema.optional(Schema.Array(Schema.String)),
   }),
   Schema.Struct({ type: Schema.Literal("workspace.rename"), title: Schema.String }),
   /** The thread list asks the header to start editing that thread's title. */

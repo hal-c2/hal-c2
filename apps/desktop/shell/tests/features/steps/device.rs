@@ -4194,6 +4194,19 @@ fn register_tools(steps: &mut Steps) {
             world.sync()
         },
     );
+    steps.step(
+        &format!("the user renames the tab to {Q} with F2"),
+        |world, c, _| {
+            let brick = panel_brick(world)?;
+            let tab = tab_of(world, "iPhone 17")?;
+            let item = brick.item(world, &format!("panelTab-{tab}"))?;
+            brick_invoke(world, item, "forceActiveFocus", &[])?;
+            expect!(brick.press(world, "f2")?, "nothing took F2");
+            world.type_text(&c[0])?;
+            brick.press(world, "return")?;
+            world.sync()
+        },
+    );
     steps.step(&format!("the tab is named {Q}"), |world, c, _| {
         let name = c[0].clone();
         world.wait_for_with(move |w| tab_titles(w).contains(&name), describe_ref)

@@ -333,9 +333,10 @@ defmodule HalC2.OpenShell.Review do
   for `review`. `owner`, a plugin's id, is the only one that may close it
   (`opener/1`); one another owner opened or closed is refused.
   `{:ok, %{sandbox, deadline}}` once the agent can start, or `{:error, message}`
-  with nothing left behind. A caller that ends before it returns, or exits from
-  within it, leaves nothing either: the review process deletes what it made and
-  ends the thread (`handle_info({:DOWN, ...})`).
+  with nothing left behind; `{:error, %{"message" => message, "lost" => true}}` when
+  the sandbox was made and then lost, so a new one may get through. A caller that
+  ends before it returns, or exits from within it, leaves nothing either: the review
+  process deletes what it made and ends the thread (`handle_info({:DOWN, ...})`).
   """
   def open(%{thread_id: thread_id} = spec) do
     result = opening(spec)
@@ -403,12 +404,7 @@ defmodule HalC2.OpenShell.Review do
                    environment: %{"HOME" => Policy.home()}
                  )
                ),
-             :ok <- ready(conn, name, System.monotonic_time(:millisecond) + @ready_ms),
-             :ok <- composed(conn, name, policy),
-             :ok <- bounded(conn, name),
-             :ok <- limited(conn, name),
-             :ok <- checkout(conn, name, spec, deadline),
-             :ok <- sign_in(conn, name, model) do
+             {:filled, :ok} <- {:filled, fill(conn, name, spec, policy, model, deadline)} do
           binding = %{
             thread_id: thread_id,
             sandbox: name,
@@ -436,12 +432,30 @@ defmodule HalC2.OpenShell.Review do
           Broker.revoke(thread_id)
           {:error, failure(error)}
 
+        {:filled, error} ->
+          Broker.revoke(thread_id)
+          remove_for_good(conn, name)
+
+          if lost?(error),
+            do: {:error, %{"message" => failure(error), "lost" => true}},
+            else: {:error, failure(error)}
+
         error ->
           Broker.revoke(thread_id)
           remove(conn, name)
           {:error, failure(error)}
       end
     end
+  end
+
+  # Everything between the sandbox being made and its agent starting.
+  defp fill(conn, name, spec, policy, model, deadline) do
+    with :ok <- ready(conn, name, System.monotonic_time(:millisecond) + @ready_ms),
+         :ok <- composed(conn, name, policy),
+         :ok <- bounded(conn, name),
+         :ok <- limited(conn, name),
+         :ok <- checkout(conn, name, spec, deadline),
+         do: sign_in(conn, name, model)
   end
 
   @doc """
@@ -905,8 +919,9 @@ defmodule HalC2.OpenShell.Review do
 
   # A setup call the gateway did not answer in time, or could not take, is tried
   # again after a while, up to `@setup_tries` times: it serialises mutations behind
-  # a lock that a slow one holds for the others (#1900), and Podman may be making
-  # another sandbox's storage (#2543). `step` is told whether an earlier try's answer
+  # a lock that a slow one holds for the others (#1900), Podman may be making
+  # another sandbox's storage (#2543), and a stalled gateway drops the command a piece
+  # of the checkout went to (#3924). `step` is told whether an earlier try's answer
   # was lost, which may have landed.
   defp setup(step, tried \\ 0) do
     case step.(tried > 0) do
@@ -934,6 +949,16 @@ defmodule HalC2.OpenShell.Review do
     do: message =~ "device or resource busy"
 
   defp transient?(_reason), do: false
+
+  # A sandbox the gateway no longer has, or whose supervisor it lost ("sandbox is not
+  # ready"), or cannot reach, for the upload after `setup/2`'s tries.
+  defp lost?({:error, %{status: :not_found}}), do: true
+
+  defp lost?({:error, %{status: :failed_precondition, message: message}})
+       when is_binary(message),
+       do: message =~ "sandbox is not ready"
+
+  defp lost?({:error, reason}), do: transient?(reason)
 
   # Again, whatever an earlier try left under the sandbox's name goes first: a create
   # Podman refused may leave the gateway's record, and one whose answer was lost may
@@ -1046,6 +1071,10 @@ defmodule HalC2.OpenShell.Review do
       {:ok, out} ->
         if limits?(String.split(out, "\n", trim: true)), do: :ok, else: unlimited()
 
+      # The gateway's answer, which says nothing of the limits.
+      {:error, %{status: _}} = error ->
+        error
+
       {:error, _} ->
         unlimited()
     end
@@ -1082,8 +1111,9 @@ defmodule HalC2.OpenShell.Review do
   # The checkout is a new repository made from a bundle of the two refs: no remote,
   # no config of the MC's, no hooks, filters or submodules, every tracked file. Its
   # HEAD and merge-base must be the ones the review is of before the agent starts.
-  # Its upload has until the review's own time limit. It removes only the directory
-  # `bundle/1` made.
+  # Its upload has until the review's own time limit, however often it is tried
+  # (`setup/2`); each try starts the file over, as a piece whose answer was lost may be
+  # in it already. It removes only the directory `bundle/2` made.
   # sobelow_skip ["Traversal.FileModule"]
   defp checkout(conn, name, spec, deadline) do
     script = """
@@ -1101,10 +1131,13 @@ defmodule HalC2.OpenShell.Review do
     """
 
     with {:ok, file} <- bundle(spec, max(deadline - now(), 1) * 1000),
+         until = System.monotonic_time(:millisecond) + max(deadline - now(), 1) * 1000,
          upload =
-           Client.write_file(conn, name, @bundle, {:file, file},
-             upload_timeout: max(deadline - now(), 1) * 1000
-           ),
+           setup(fn _again ->
+             Client.write_file(conn, name, @bundle, {:file, file},
+               upload_timeout: until - System.monotonic_time(:millisecond)
+             )
+           end),
          File.rm_rf(Path.dirname(file)),
          :ok <- upload,
          {:ok, out} <- run(conn, name, ["sh", "-c", script]) do
@@ -1185,8 +1218,9 @@ defmodule HalC2.OpenShell.Review do
       {:placeholder, _} ->
         sign_in_failed(name, "#{key} is empty in the sandbox's environment")
 
-      {step, {:error, reason}} ->
-        sign_in_failed(name, "#{step} failed: #{inspect(reason)}")
+      {step, {:error, reason} = error} ->
+        failed = sign_in_failed(name, "#{step} failed: #{inspect(reason)}")
+        if lost?(error), do: error, else: failed
     end
   end
 

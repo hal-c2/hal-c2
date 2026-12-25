@@ -148,10 +148,11 @@ defmodule HalC2.Claude.SessionLaunchTest do
   } do
     prompts = Path.join(Path.dirname(log), "prompts.log")
 
+    HalC2.Test.Env.put_app(:claude_mcp_deadline_ms, 200)
+
     session =
       start_session(home, log,
         mcp: server("held-secret"),
-        mcp_deadline: 200,
         env: [{"FAKE_CLAUDE_MCP_HOLD", "1"}, {"FAKE_CLAUDE_PROMPT_LOG", prompts}]
       )
 
@@ -162,6 +163,46 @@ defmodule HalC2.Claude.SessionLaunchTest do
                    5_000
 
     refute File.exists?(prompts)
+  end
+
+  # Upstream #30166: a busy machine's slow boot used up the time to answer about servers.
+  test "Claude's time to answer about its servers starts once it has booted", %{
+    home: home,
+    argv_log: log
+  } do
+    HalC2.Test.Env.put_app(:claude_mcp_deadline_ms, 0)
+    booted = Path.join(home, "booted")
+
+    session =
+      start_session(home, log,
+        mcp: server("held-secret"),
+        env: [{"FAKE_CLAUDE_BOOT_HOLD", booted}, {"FAKE_CLAUDE_MCP_HOLD", "1"}]
+      )
+
+    ref = Process.monitor(session)
+    Session.send_message(session, "hello")
+    assert %{booting: true, held: [_]} = :sys.get_state(session)
+
+    File.write!(booted, "")
+    assert_receive {:claude, ^session, {:initialized, _}}, 5_000
+
+    assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :mcp_servers_unanswered}},
+                   5_000
+  end
+
+  test "a Claude that never boots ends the session", %{home: home, argv_log: log} do
+    session =
+      start_session(home, log,
+        mcp: server("held-secret"),
+        boot_deadline: 0,
+        env: [{"FAKE_CLAUDE_BOOT_HOLD", Path.join(home, "never")}]
+      )
+
+    ref = Process.monitor(session)
+    # Ended already, it is `:noproc`: the reason is the session's own either way.
+    assert_receive {:DOWN, ^ref, :process, ^session, reason}, 5_000
+    assert reason in [{:shutdown, :mcp_servers_unanswered}, :noproc]
+    refute_received {:claude, ^session, {:initialized, _}}
   end
 
   test "an adopted durable Claude keeps the servers it was handed", %{

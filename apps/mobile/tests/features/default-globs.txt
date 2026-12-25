@@ -88,6 +88,7 @@ connections/connection-health.feature:An expiring credential does not close*
 connections/connection-health.feature:A failed renewal affects only its request*
 connections/connection-health.feature:A host slow to describe the user's session*
 connections/connection-health.feature:A search does not wait on an environment that is retrying*
+mobile/accessibility.feature:A thread's title and its panels stay in reach*
 mobile/home-and-thread-list.feature
 mobile/review-and-diffs.feature
 mobile/composer.feature
@@ -206,4 +207,5 @@ navigation/layout.feature:Shrinking the window under 1400 pixels*
 composer/prompt-links.feature:A prompt link opens a draft and never sends it
 composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
+mobile/settings.feature:The list of settings is made for a finger
 threads/limited-threads.feature:A stopped limited thread's scheduled resume*
