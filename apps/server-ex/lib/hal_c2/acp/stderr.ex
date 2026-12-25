@@ -12,14 +12,24 @@ defmodule HalC2.Acp.Stderr do
   @doc "How much of an agent's error output is kept: 4,096 characters."
   def max, do: @max
 
+  # Each secret is one word after a label of at most two words ("Authorization: Basic"),
+  # which `redact_end/1` relies on. `\xEF\xBF\xBD` stands for a byte that was no text
+  # (U+FFFD), which ends no key: the rest of it would show.
   @patterns [
     {~r"https?://[^\s]*/pair#[^\s]*"i, "[pairing-url]"},
-    {~r"\bBearer\s+[A-Za-z0-9._\-+=/]+"i, "Bearer [redacted]"},
+    {~r"\bBearer\s+(?:[A-Za-z0-9._\-+=/]|\xEF\xBF\xBD)++"i, "Bearer [redacted]"},
     {~r"\bAuthorization:\s*Basic\s+\S+"i, "Authorization: Basic [redacted]"},
     {~r"\bx-api-key:\s*\S+"i, "x-api-key: [redacted]"},
-    {~r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|gh[pousr]_[A-Za-z0-9]+|github_pat_\w+|glpat-[\w.\-]+|xox[a-zA-Z]-[A-Za-z0-9-]+)",
+    {~r"\b(?:sk-(?:[A-Za-z0-9]|\xEF\xBF\xBD)(?:[A-Za-z0-9_-]|\xEF\xBF\xBD){7,}+|gh[pousr]_(?:[A-Za-z0-9]|\xEF\xBF\xBD)++|github_pat_(?:\w|\xEF\xBF\xBD)++|glpat-(?:[\w.\-]|\xEF\xBF\xBD)++|xox[a-zA-Z]-(?:[A-Za-z0-9-]|\xEF\xBF\xBD)++)",
      "[redacted]"}
   ]
+
+  # What of a secret a cut can leave at the start of a text: the rest of it, or up to two
+  # words of label and then it, with one word more for a cut escape sequence that holds a
+  # space. A longer first word is no label.
+  @cut_secret ~r/\A\s*(?:\S{1,18}\s+){0,3}\S+/
+  # The rest of a cut escape sequence that holds text, a window's title say.
+  @cut_sequence ~r/\A[^\a\e\n]*(?:\a|\e\\)/
 
   # What a terminal would act on and a reader never sees: escape sequences (CSI, then OSC,
   # DCS and their like with their text, then the short ones), control characters but for
@@ -66,6 +76,18 @@ defmodule HalC2.Acp.Stderr do
   def redact(text) do
     text = text |> String.replace_invalid() |> replace(@controls)
     homes() |> Enum.reduce(text, &String.replace(&2, &1, "~")) |> replace(@patterns)
+  end
+
+  @doc """
+  `redact/1` for the end of a longer text, which a cut can have started inside a secret
+  that nothing recognizes any more: the first words go, as far as such a secret can
+  reach. `"[redacted]"` when they were all there was.
+  """
+  @spec redact_end(String.t()) :: String.t()
+  def redact_end(text) do
+    kept = @cut_sequence |> Regex.replace(text, "") |> redact()
+    kept = Regex.replace(@cut_secret, kept, "")
+    if kept =~ ~r/\S/ or not (text =~ ~r/\S/), do: kept, else: "[redacted]"
   end
 
   defp replace(text, patterns) do

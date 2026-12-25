@@ -43,6 +43,16 @@ defmodule HalC2.Plugins.PackageFlowsTest do
           ]
         })
 
+  test "a manifest and a flow saved with a byte-order mark are read", %{tmp_dir: tmp} do
+    flow = %{"id" => "hello", "name" => "Hello", "path" => "flows/hello.json"}
+    dir = write(tmp, %{"flows" => [flow]}, %{"flows/hello.json" => "\uFEFF" <> @flow})
+    manifest = Path.join(dir, "plugin.json")
+    File.write!(manifest, "\uFEFF" <> File.read!(manifest))
+
+    assert {:ok, %{package: %{"version" => "1"}}, _, _} = Package.read(dir)
+    assert {:ok, _} = Package.read_flow(dir, "flows/hello.json")
+  end
+
   test "a package ships flows and node types, read from its files", %{tmp_dir: tmp} do
     dir =
       write(

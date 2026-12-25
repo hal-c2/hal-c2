@@ -13,6 +13,7 @@ import {
   type ServerProviderSlashCommand,
   isProviderAvailable,
   type ServerProvider,
+  type ServerProviderResetCredits,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
   type UsageLimitSourceSnapshots,
@@ -57,6 +58,43 @@ function accountKey(driver: ServerProvider["driver"], email: string | undefined)
   return normalizedEmail ? `${driver}:${normalizedEmail}` : null;
 }
 
+/** One kind of banked reset the account offers, used on its own. */
+export interface LimitReset {
+  /** Names the kind within its account. The credit's id does not: it changes once one is used. */
+  readonly key: string;
+  readonly creditId: string;
+  readonly label: string;
+  /** What using it refills. */
+  readonly description: string;
+  readonly availableCount: number;
+  readonly expiresAt: string | undefined;
+  /** Where it can be redeemed: always where it was read. */
+  readonly redeem: NonNullable<LimitAccount["redeem"]>;
+}
+
+/**
+ * The kinds of reset `credits` offers, in the MC's order. Empty when it lists
+ * none that can be used, and the credits are then one total.
+ */
+function limitResets(
+  credits: ServerProviderResetCredits | undefined,
+  redeem: (creditId: string) => LimitReset["redeem"],
+): readonly LimitReset[] {
+  const options = (credits?.options ?? []).filter((option) => option.availableCount > 0);
+  return options.map((option, index) => ({
+    // Two of one label are told apart by their credit.
+    key: options.some((other, at) => at !== index && other.label === option.label)
+      ? `${option.label}:${option.creditId}`
+      : option.label,
+    creditId: option.creditId,
+    label: option.label,
+    description: option.description,
+    availableCount: option.availableCount,
+    expiresAt: option.expiresAt,
+    redeem: redeem(option.creditId),
+  }));
+}
+
 /**
  * One subscription account as the pooled views see it, whichever way it was
  * reported. The same email signed in natively on two environments, or reported
@@ -83,6 +121,8 @@ export interface LimitAccount {
     readonly environmentId: EnvironmentId;
     readonly input: ProviderConsumeResetCreditInput;
   } | null;
+  /** The kinds of reset banked, each used on its own; empty when the credits are one total. */
+  readonly resets: readonly LimitReset[];
   readonly limits: ServerProviderUsageLimits;
 }
 
@@ -100,7 +140,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     // for the account. Redeeming natively against the same subscription resets
     // it upstream but leaves the hub refusing to route to the account until
     // its own cooldown expires, so a hub target wins the redemption outright
-    // while the displayed balance still follows the freshest read.
+    // while the displayed balance still follows the freshest read. Credits that
+    // come in kinds are the exception below: the hub's credit is none of the
+    // kinds the user is asked about, so each is redeemed where it was read.
     const previousHub = hubRedeems.get(key);
     if (
       next.redeem &&
@@ -135,6 +177,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     // Credits and their redemption target travel together. A failed credit
     // probe must not erase a successful read from another environment.
     const creditSource = creditSources.get(key);
+    const resets = creditSource?.resets ?? [];
     accounts.set(key, {
       ...previous,
       displayName: previous.displayName ?? next.displayName,
@@ -143,8 +186,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       environments,
       // A hub only names the account when no environment has it natively.
       sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
+      resets,
       redeem:
-        hubRedeems.get(key)?.redeem ??
+        (resets.length > 0 ? null : hubRedeems.get(key)?.redeem) ??
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
       limits: {
         ...winner.limits,
@@ -171,6 +215,10 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           environments: [{ environmentId, label }],
           sourceLabel: null,
           redeem: { environmentId, input: { instanceId: provider.instanceId } },
+          resets: limitResets(provider.usageLimits.resetCredits, (creditId) => ({
+            environmentId,
+            input: { instanceId: provider.instanceId, creditId },
+          })),
           limits: provider.usageLimits,
         },
       );
@@ -206,6 +254,10 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
                 },
               }
             : null,
+          resets: limitResets(account.usageLimits.resetCredits, (creditId) => ({
+            environmentId,
+            input: { sourceId: source.id, accountId: account.id, creditId },
+          })),
           limits: account.usageLimits,
         });
       }
@@ -587,12 +639,17 @@ export function collectProviderUsageLimits(
     // its own cooldown expires. A hub credit id that a fresher native redeem
     // already spent comes back as `alreadyRedeemed`, which still clears the
     // cooldown, so preferring it is safe even when the hub snapshot is stale.
+    // Native credits on show that come in kinds are redeemed natively: the
+    // hub's credit is none of those kinds.
     const hubCreditId = hubCredits?.account.usageLimits.resetCredits?.nextCreditId;
     const showHubCredits =
       hubCredits &&
       (!provider.usageLimits.resetCredits ||
         Date.parse(hubCredits.account.usageLimits.checkedAt) >
           Date.parse(provider.usageLimits.checkedAt));
+    const nativeKinds =
+      !showHubCredits &&
+      provider.usageLimits.resetCredits?.options?.some((option) => option.availableCount > 0);
     accounts.push({
       id: provider.instanceId,
       driver: provider.driver,
@@ -600,7 +657,7 @@ export function collectProviderUsageLimits(
       ...(provider.auth.label ? { plan: provider.auth.label } : {}),
       instanceId: provider.instanceId,
       resetCreditInput:
-        hubCreditId && hubCredits
+        hubCreditId && hubCredits && !nativeKinds
           ? {
               sourceId: hubCredits.source.id,
               accountId: hubCredits.account.id,

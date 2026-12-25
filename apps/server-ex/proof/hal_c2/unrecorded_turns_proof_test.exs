@@ -128,6 +128,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, :limits_read, _}}" =>
+        "names when the limit a stopped turn hit resets, as Codex's own report of it does; ends no run",
       "HalC2.Orchestration.TurnWatch.ending/2" => @partway,
       "HalC2.Orchestration.TurnWatch.ended/1" => @partway,
       "HalC2.Orchestration.TurnWatch.attempted/2" =>

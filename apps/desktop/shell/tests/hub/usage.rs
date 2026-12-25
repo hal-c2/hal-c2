@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
 use hal_c2_shell::Launch;
+use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::usage::{Usage, Zone};
 use hal_c2_shell::controllers::usage_prices::{Environment, set_environments};
 use hal_c2_shell::json::Json;
@@ -37,7 +38,7 @@ fn environments(hub: &Hub, list: &[(&str, &str, bool)]) {
 
 /// A hub at 2026-03-10 12:00 UTC, in UTC, over `list`, and the clock the test
 /// moves.
-fn rig(list: &[(&str, &str, bool)]) -> (Hub, Rc<Cell<i64>>) {
+pub fn rig(list: &[(&str, &str, bool)]) -> (Hub, Rc<Cell<i64>>) {
     let hub = Hub::new();
     environments(&hub, list);
     let now = Rc::new(Cell::new(at("2026-03-10T12:00:00Z").timestamp()));
@@ -49,16 +50,20 @@ fn rig(list: &[(&str, &str, bool)]) -> (Hub, Rc<Cell<i64>>) {
     (hub, now)
 }
 
-fn usage(hub: &Hub) -> Json {
+pub fn usage(hub: &Hub) -> Json {
     hub.published("usage")
 }
 
-fn open(hub: &Hub, metric: &str) {
+pub fn open(hub: &Hub, metric: &str) {
     hub.dispatch("usage.metric", json!({"metric": metric}));
     hub.dispatch("usage.open", json!({}));
 }
 
-fn count(hub: &Hub, method: &str) -> usize {
+pub fn leave(hub: &Hub) {
+    hub.with_controller::<Navigation, _>(|n, engine| n.open(engine, Route::Home));
+}
+
+pub fn count(hub: &Hub, method: &str) -> usize {
     hub.mc.methods().iter().filter(|m| *m == method).count()
 }
 
@@ -463,6 +468,305 @@ fn a_banked_reset_credit_is_spent_where_it_was_read_and_says_what_came_of_it() {
     );
     // The windows are read again.
     assert_eq!(count(&hub, "server.refreshProviders"), 2);
+}
+
+/// Claude's credits as the MC sends them when they come in kinds.
+fn claude_with(checked: &str, options: Json) -> Json {
+    let mut claude = provider("claudeAgent", "me@x.io", 80.0, checked);
+    claude["usageLimits"]["resetCredits"] = json!({"availableCount": 3, "options": options});
+    claude
+}
+
+fn weekly(id: &str, available: i64) -> Json {
+    json!({"creditId": id, "label": "Weekly reset", "description": "Refills your weekly limit.",
+        "availableCount": available, "expiresAt": "2026-03-13T15:00:00Z"})
+}
+
+fn fable(id: &str) -> Json {
+    json!({"creditId": id, "label": "Fable reset", "description": "Refills your Fable allowance.",
+        "availableCount": 1})
+}
+
+fn providers(hub: &Hub, environment: &str, providers: Json) {
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        environment,
+        json!({"t": "config.providers", "providers": providers}),
+    );
+}
+
+/// A hub's report of the same Claude account, with one credit of its own.
+fn hub_report(hub: &Hub, environment: &str, checked: &str, credits: Json) {
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        environment,
+        json!({"t": "config.usageLimitSources", "sources": [{
+            "id": "team", "label": "Team", "checkedAt": checked, "accounts": [{
+                "id": "claude.json", "driver": "claudeAgent", "email": "me@x.io",
+                "usageLimits": {"checkedAt": checked, "resetCredits": credits, "windows": [
+                    {"kind": "session", "id": "5h", "label": "Session", "usedPercent": 10.0,
+                     "resetsAt": "2026-03-10T15:00:00Z"},
+                ]},
+            }],
+        }]}),
+    );
+}
+
+fn credits(hub: &Hub) -> Vec<Json> {
+    usage(hub)["limits"]["pools"][0]["credits"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Uses the reset `row` offers, as its dialog confirms it.
+fn use_row(hub: &Hub, row: &Json) {
+    hub.dispatch(
+        "usage.resetCredit",
+        json!({"key": row["key"], "creditId": row["creditId"]}),
+    );
+}
+
+/// The last reset asked for: which environment, and with what.
+fn asked(hub: &Hub) -> (String, Json) {
+    let index = hub.mc.pending("provider.consumeResetCredit").unwrap();
+    let call = hub.mc.calls.borrow()[index].clone();
+    (call.0, call.2)
+}
+
+fn answer_reset(hub: &Hub, outcome: &str) {
+    let index = hub.mc.pending("provider.consumeResetCredit").unwrap();
+    hub.mc
+        .reply(&hub.engine, index, Ok(json!({"outcome": outcome})));
+}
+
+#[test]
+fn each_kind_of_reset_has_a_row_and_is_used_by_its_own_credit() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "limits");
+    let read = "2026-03-10T11:00:00Z";
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with(read, json!([weekly("w1", 2), fable("f1")]))]),
+    );
+    let rows = credits(&hub);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["label"], "Weekly reset");
+    assert_eq!(rows[0]["available"], 2);
+    assert_eq!(rows[0]["nextExpiresAt"], "2026-03-13T15:00:00Z");
+    assert_eq!(rows[1]["label"], "Fable reset");
+    assert_eq!(rows[1]["description"], "Refills your Fable allowance.");
+    assert_eq!(rows[1]["available"], 1);
+    assert_eq!(rows[1]["nextExpiresAt"], "");
+
+    use_row(&hub, &rows[1]);
+    assert_eq!(
+        asked(&hub),
+        (
+            "env-1".to_owned(),
+            json!({"instanceId": "claudeAgent", "creditId": "f1"})
+        )
+    );
+    // It says so on its own row, and the account's other kinds wait.
+    let using = credits(&hub);
+    assert_eq!(
+        (&using[0]["busy"], &using[0]["waiting"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        (&using[1]["busy"], &using[1]["waiting"]),
+        (&json!(true), &json!(false))
+    );
+    use_row(&hub, &rows[0]);
+    assert_eq!(count(&hub, "provider.consumeResetCredit"), 1);
+
+    answer_reset(&hub, "reset");
+    let rows = credits(&hub);
+    assert_eq!(rows[0]["status"], "");
+    assert_eq!(rows[1]["status"], "Reset applied.");
+
+    // Used up, the kind is no longer offered; what came of it stays until
+    // the page closes.
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with(read, json!([weekly("w1", 2)]))]),
+    );
+    let rows = credits(&hub);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["label"], "Fable reset");
+    assert_eq!(rows[1]["available"], 0);
+    assert_eq!(rows[1]["status"], "Reset applied.");
+    // Signed out, the account has no pool to say it in.
+    providers(&hub, "env-1", json!([]));
+    assert_eq!(
+        usage(&hub)["limits"]["notices"],
+        json!(["Claude Code · Fable reset: Reset applied."])
+    );
+
+    leave(&hub);
+    assert_eq!(usage(&hub)["open"], false);
+    hub.dispatch("usage.open", json!({}));
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with(read, json!([weekly("w1", 2)]))]),
+    );
+    assert_eq!(credits(&hub).len(), 1);
+}
+
+/// Found by `usage_reset_prop`: the row stayed on "Using…".
+#[test]
+fn a_reset_answered_after_the_page_was_opened_again_frees_its_row() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "limits");
+    let banked = json!([claude_with(
+        "2026-03-10T11:00:00Z",
+        json!([weekly("w1", 2), fable("f1")])
+    )]);
+    providers(&hub, "env-1", banked.clone());
+    use_row(&hub, &credits(&hub)[0]);
+    leave(&hub);
+    hub.dispatch("usage.open", json!({}));
+    providers(&hub, "env-1", banked);
+    assert_eq!(credits(&hub)[0]["busy"], true);
+
+    answer_reset(&hub, "reset");
+    let rows = credits(&hub);
+    assert_eq!(rows[0]["busy"], false);
+    assert_eq!(rows[0]["status"], "");
+    assert_eq!(rows[1]["waiting"], false);
+}
+
+#[test]
+fn a_reset_that_changed_while_it_was_asked_about_is_not_used() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "limits");
+    let read = "2026-03-10T11:00:00Z";
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with(read, json!([weekly("w1", 1), fable("f1")]))]),
+    );
+    let asked_about = credits(&hub);
+    // Another device used the first weekly one and the only Fable one.
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with(read, json!([weekly("w2", 1)]))]),
+    );
+    use_row(&hub, &asked_about[0]);
+    use_row(&hub, &asked_about[1]);
+    assert_eq!(count(&hub, "provider.consumeResetCredit"), 0);
+    let gone = "This reset is no longer offered, so nothing was used.";
+    let rows = credits(&hub);
+    assert_eq!(rows[0]["status"], gone);
+    assert_eq!(rows[1]["status"], gone);
+    // The one offered now can be used.
+    use_row(&hub, &rows[0]);
+    assert_eq!(asked(&hub).1["creditId"], "w2");
+}
+
+#[test]
+fn kinds_are_used_where_they_were_read_whatever_a_hub_reports() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "limits");
+    let kinds = json!([weekly("w1", 1), fable("f1")]);
+    let total = json!({"availableCount": 1, "nextCreditId": "h1"});
+
+    // This MC read the account last: its kinds, at its instance.
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with("2026-03-10T11:00:00Z", kinds)]),
+    );
+    hub_report(&hub, "env-1", "2026-03-10T10:00:00Z", total.clone());
+    let rows = credits(&hub);
+    assert_eq!(rows.len(), 2);
+    use_row(&hub, &rows[1]);
+    assert_eq!(
+        asked(&hub).1,
+        json!({"instanceId": "claudeAgent", "creditId": "f1"})
+    );
+    answer_reset(&hub, "nothingToReset");
+
+    // The hub read it last: its one credit, at the hub, and no kinds.
+    hub_report(&hub, "env-1", "2026-03-10T11:30:00Z", total);
+    let offered: Vec<Json> = credits(&hub)
+        .into_iter()
+        .filter(|row| row["available"] != 0)
+        .collect();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].get("label"), None);
+    hub.dispatch("usage.resetCredit", json!({"key": offered[0]["key"]}));
+    assert_eq!(
+        asked(&hub).1,
+        json!({"sourceId": "team", "accountId": "claude.json", "creditId": "h1"})
+    );
+}
+
+#[test]
+fn an_account_on_two_environments_uses_the_kinds_of_the_latest_read() {
+    let (hub, _) = rig(&[("env-1", "", true), ("env-2", "Studio", true)]);
+    open(&hub, "limits");
+    providers(
+        &hub,
+        "env-2",
+        json!([claude_with(
+            "2026-03-10T11:00:00Z",
+            json!([fable("theirs")])
+        )]),
+    );
+    providers(
+        &hub,
+        "env-1",
+        json!([claude_with("2026-03-10T10:00:00Z", json!([fable("ours")]))]),
+    );
+    let rows = credits(&hub);
+    assert_eq!(rows.len(), 1);
+    use_row(&hub, &rows[0]);
+    assert_eq!(
+        asked(&hub),
+        (
+            "env-2".to_owned(),
+            json!({"instanceId": "claudeAgent", "creditId": "theirs"})
+        )
+    );
+}
+
+#[test]
+fn credits_without_usable_kinds_are_one_total() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "limits");
+    let mut nameless = fable("f1");
+    nameless["label"] = json!("");
+    let mut uncounted = fable("f1");
+    uncounted["availableCount"] = json!("one");
+    for options in [
+        json!([]),
+        json!("weekly"),
+        json!([null, {}, nameless, uncounted, fable("")]),
+    ] {
+        providers(
+            &hub,
+            "env-1",
+            json!([claude_with("2026-03-10T11:00:00Z", options)]),
+        );
+        let rows = credits(&hub);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("label"), None);
+        assert_eq!(rows[0]["available"], 3);
+    }
+    hub.dispatch("usage.resetCredit", json!({"key": credits(&hub)[0]["key"]}));
+    assert_eq!(asked(&hub).1, json!({"instanceId": "claudeAgent"}));
+    answer_reset(&hub, "reset");
+    assert_eq!(
+        credits(&hub)[0]["status"],
+        "Reset applied. Your windows have cleared."
+    );
 }
 
 #[test]
