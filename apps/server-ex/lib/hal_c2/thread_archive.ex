@@ -28,6 +28,7 @@ defmodule HalC2.ThreadArchive do
 
   alias HalC2.{Attachments, Patch, PortableSessions, Store, StreamState, Streams, Terminal}
   alias HalC2.Checkpoint
+  alias HalC2.Checkpoint.LeftOut
   alias HalC2.Orchestration.ContinuationRetry
 
   @format "hal-c2-thread-export"
@@ -1392,8 +1393,12 @@ defmodule HalC2.ThreadArchive do
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
-      if ref = last_checkpoint(archive), do: Checkpoint.restore(path, ref)
-      {path, []}
+      if ref = last_checkpoint(archive) do
+        Checkpoint.restore(path, ref)
+        {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
+      else
+        {path, []}
+      end
     else
       _ ->
         {nil,
@@ -1401,6 +1406,16 @@ defmodule HalC2.ThreadArchive do
            "#{meta["title"]} could not get its own worktree on the branch #{branch} in #{project["title"]} on #{label()}; it works in the project's checkout."
          ]}
     end
+  end
+
+  defp left_out_notes(_meta, _path, []), do: []
+
+  defp left_out_notes(meta, path, entries) do
+    [
+      "Not everything in the worktree of #{meta["title"]} came along to #{path} on " <>
+        "#{label()}, as checkpoints leave out build caches and large untracked files: " <>
+        "#{LeftOut.describe(entries)}."
+    ]
   end
 
   defp last_checkpoint(%{"checkpoints" => %{"refs" => refs}, "entities" => entities}) do

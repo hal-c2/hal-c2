@@ -2360,11 +2360,14 @@ defmodule HalC2.Orchestration.TurnWriter do
           Orchestration.next_ordinal(stream),
           "completed",
           at,
-          %{
-            "checkpointId" => checkpoint["id"],
-            "scopeId" => checkpoint["scopeId"],
-            "files" => checkpoint["files"]
-          }
+          Map.merge(
+            %{
+              "checkpointId" => checkpoint["id"],
+              "scopeId" => checkpoint["scopeId"],
+              "files" => checkpoint["files"]
+            },
+            Map.take(checkpoint, ~w(leftOut leftOutTotal))
+          )
         )
       )
     ]

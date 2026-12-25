@@ -126,7 +126,9 @@ that holds the worktree, wait for the turn to end or stop it, or keep the files 
 are. File restore is also refused when HAL-C2 cannot save
 your current files first, since the restore could not be undone, and when it would
 replace a git repository inside the worktree with an earlier file: move that
-repository out first, or keep the files as they are. A thread that
+repository out first, or keep the files as they are. Build caches (folders with a
+`CACHEDIR.TAG`) and files over 50 MB that git does not track are not part of a checkpoint: a restore
+leaves them as they are, and the thread names them. A thread that
 works in the project directory rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
 resending. Any unsent draft stays above the restored prompt.
 

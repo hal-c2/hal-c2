@@ -14,10 +14,12 @@ defmodule HalC2.Checkpoint do
   a killed MC left.
 
   A turn's diff leaves out what git brought into the checkout during it
-  (`HalC2.Checkpoint.TurnStart`); the checkpoint itself is always the whole workspace.
+  (`HalC2.Checkpoint.TurnStart`); the checkpoint itself is the whole workspace but
+  untracked build caches and very large files (`HalC2.Checkpoint.LeftOut`).
   """
 
   alias HalC2.Checkpoint.IndexFiles
+  alias HalC2.Checkpoint.LeftOut
   alias HalC2.Checkpoint.TurnStart
   alias HalC2.Orchestration.Entities
   alias HalC2.Workspace
@@ -31,7 +33,9 @@ defmodule HalC2.Checkpoint do
   # capture fails instead of spending unbounded work on probing.
   @recovery_max_candidates 64
   @recovery_timeout_ms 5_000
-  @recovery_listing_max_bytes 16 * 1024 * 1024
+  # The names of a workspace's untracked or tracked files; cut short they would read
+  # as files that are not there.
+  @listing_max_bytes 512 * 1024 * 1024
   # Upstream #34849: a slow baseline held every prompt up for 30 seconds.
   @baseline_timeout_ms 5_000
   @identity [
@@ -103,7 +107,7 @@ defmodule HalC2.Checkpoint do
       HalC2.Git.within(baseline_timeout_ms(), fn ->
         with :repo <- workspace(cwd),
              nil <- existing(cwd, ref),
-             do: capture_turn(cwd, ref, nil),
+             do: capture_turn(cwd, ref, nil) |> ok(),
              else: (_ -> :ok)
       end)
 
@@ -130,7 +134,7 @@ defmodule HalC2.Checkpoint do
   def capture_run(cwd, scope_id, ordinal, run_id, node_id, thread_id, at) do
     ref = ref(scope_id, ordinal)
 
-    {status, files, failure} =
+    {status, files, left, failure} =
       case bounded(:worktree, fn -> captured_run(cwd, scope_id, ordinal, ref) end) do
         {:ok, captured} -> captured
         {:error, reason} -> capture_failed(cwd, ref, reason)
@@ -151,6 +155,8 @@ defmodule HalC2.Checkpoint do
       "capturedAt" => at || Entities.now()
     }
 
+    checkpoint = Map.merge(checkpoint, LeftOut.fields(left))
+
     # Why the capture failed, for the thread to say; no field of the entity.
     if failure, do: Map.put(checkpoint, "failure", failure), else: checkpoint
   end
@@ -158,7 +164,7 @@ defmodule HalC2.Checkpoint do
   defp captured_run(cwd, scope_id, ordinal, ref) do
     case workspace(cwd) do
       :none ->
-        {"missing", [], nil}
+        {"missing", [], [], nil}
 
       {:error, reason} ->
         capture_failed(cwd, ref, reason)
@@ -167,10 +173,10 @@ defmodule HalC2.Checkpoint do
         previous = existing(cwd, ref(scope_id, max(ordinal - 1, 0)))
 
         case capture_turn(cwd, ref, previous) do
-          :ok -> {"ready", changed_files(cwd, previous, ref), nil}
+          {:ok, left} -> {"ready", changed_files(cwd, previous, ref), left, nil}
           # A workspace its repository ignores, holding nothing tracked, has
           # nothing to capture: missing, not an error.
-          {:error, :ignored_workspace} -> {"missing", [], nil}
+          {:error, :ignored_workspace} -> {"missing", [], [], nil}
           {:error, reason} -> capture_failed(cwd, ref, reason)
         end
     end
@@ -190,17 +196,11 @@ defmodule HalC2.Checkpoint do
   defp changed_files(_cwd, nil, _ref), do: []
 
   defp changed_files(cwd, previous, ref) do
-    with {:ok, numstat} <-
-           git(
-             cwd,
-             @diff ++
-               ~w(--numstat -z) ++
-               [
-                 turn_start(cwd, previous, ref),
-                 "#{ref}^{tree}",
-                 "--" | Workspace.own_scope(cwd).all
-               ]
-           ) do
+    start = turn_start(cwd, previous, ref)
+
+    with {:ok, scope} <- diff_scope(cwd, start, ref),
+         {:ok, numstat} <-
+           git(cwd, @diff ++ ~w(--numstat -z) ++ [start, "#{ref}^{tree}", "--" | scope]) do
       numstat_files(numstat)
     else
       _ -> []
@@ -212,10 +212,66 @@ defmodule HalC2.Checkpoint do
   defp turn_start(cwd, previous, ref),
     do: TurnStart.tree(cwd, ref) || "#{previous}^{tree}"
 
+  # The pathspecs of a diff from the tree `start` to the checkpoint at `ref`: the
+  # workspace without this MC's own files, and without the files `ref` lacks only because
+  # it left them out, which nobody deleted. (A tracked file deleted from inside a build
+  # cache reads the same, and is not shown either.)
+  defp diff_scope(cwd, start, ref) do
+    all = Workspace.own_scope(cwd).all
+
+    with [_ | _] = left <- left_out_of(cwd, ref),
+         {:ok, out} <-
+           whole(cwd, ~w(diff-tree -r --no-renames --name-status -z) ++ [start, "#{ref}^{tree}"]) do
+      left_out? = LeftOut.matcher(left)
+
+      {gone, changed} =
+        out
+        |> names_listed()
+        |> Enum.chunk_every(2)
+        |> Enum.split_with(fn [status, path] -> status == "D" and left_out?.(path) end)
+
+      hidden = LeftOut.exclusions(paths(gone), paths(changed))
+      {:ok, if(hidden != [] and all == [], do: [":(top)" | hidden], else: all ++ hidden)}
+    else
+      [] -> {:ok, all}
+      error -> error
+    end
+  end
+
+  defp paths(changes), do: for([_status, path] <- changes, do: path)
+
+  # What the checkpoint at `ref` left out, as its commit records it.
+  defp left_out_of(cwd, ref) do
+    case git(cwd, ["cat-file", "commit", ref]) do
+      {:ok, commit} -> LeftOut.parse(commit)
+      _ -> []
+    end
+  end
+
+  @doc "What the checkpoint at `ref` left out (`HalC2.Checkpoint.LeftOut`), none when it cannot be read."
+  def left_out(cwd, ref) do
+    case bounded(:status, fn -> left_out_of(cwd, resolved(cwd, ref)) end) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
+  end
+
+  # A listing of names git gives whole, or an error.
+  defp whole(cwd, args, opts \\ []) do
+    case HalC2.Git.run(cwd, args, [max_bytes: @listing_max_bytes] ++ opts) do
+      {:ok, %{truncated: true}} -> {:error, "git listed too many files to take in"}
+      {:ok, %{status: 0, out: out}} -> {:ok, out}
+      {:ok, %{status: status, err: err}} -> {:error, {status, String.trim(err)}}
+      error -> error
+    end
+  end
+
+  defp names_listed(out), do: String.split(out, <<0>>, trim: true)
+
   defp capture_failed(cwd, ref, reason) do
     require Logger
     Logger.warning("checkpoint capture failed in #{cwd} for #{ref}: #{inspect(reason)}")
-    {"error", [], failure_message(reason)}
+    {"error", [], [], failure_message(reason)}
   end
 
   defp failure_message({_status, err}) when is_binary(err) and err != "", do: err
@@ -254,14 +310,17 @@ defmodule HalC2.Checkpoint do
              workspace = workspace(cwd)
 
              {workspace,
-              Map.new(ordinals, &{&1, workspace == :repo && existing(cwd, ref(scope_id, &1))})}
+              for n <- ordinals, into: %{} do
+                found = workspace == :repo && existing(cwd, ref(scope_id, n))
+                {n, found && {found, left_out_of(cwd, found)}}
+              end}
            end) do
         {:ok, read} -> read
         {:error, reason} -> {{:error, reason}, %{}}
       end
 
     for n <- ordinals do
-      found = found[n]
+      {found, left} = found[n] || {nil, []}
 
       %{
         "id" => checkpoint_id(scope_id, n),
@@ -283,6 +342,7 @@ defmodule HalC2.Checkpoint do
         "files" => [],
         "capturedAt" => at
       }
+      |> Map.merge(LeftOut.fields(left))
     end
   end
 
@@ -339,6 +399,7 @@ defmodule HalC2.Checkpoint do
               )},
          # A diff over several turns is everything between them, as a restore sees it.
          start = if(previous, do: turn_start(cwd, previous, to_ref), else: "#{from_ref}^{tree}"),
+         {:ok, scope} <- diff_scope(cwd, start, to_ref),
          {:ok, diff} <-
            diff_git(
              cwd,
@@ -346,7 +407,7 @@ defmodule HalC2.Checkpoint do
              @diff ++
                ~w(--patch --src-prefix=a/ --dst-prefix=b/) ++
                if(ignore_whitespace, do: ["--ignore-all-space"], else: []) ++
-               [start, "#{to_ref}^{tree}", "--" | Workspace.own_scope(cwd).all],
+               [start, "#{to_ref}^{tree}", "--" | scope],
              max_bytes: @diff_max_bytes
            ) do
       {:ok, diff_result(thread_id, from, to, diff)}
@@ -416,9 +477,19 @@ defmodule HalC2.Checkpoint do
   HEAD are never written: git stages the checkpoint in a private copy of the
   index, so a restore stopped at any point leaves nothing of it staged, as one whose
   git runs past a checkout's limit is (an error naming the git).
+
+  What the checkpoint left out, and what one taken now would leave out, stays as it is
+  (`HalC2.Checkpoint.LeftOut`); `restore_keeping/2` says what that was.
   """
-  def restore(cwd, ref) do
-    with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref) end), do: restored
+  def restore(cwd, ref), do: with({:ok, _kept} <- restore_keeping(cwd, ref), do: :ok)
+
+  @doc "`restore/2`, answering `{:ok, entries}`: what it left as it was (`HalC2.Checkpoint.LeftOut`)."
+  def restore_keeping(cwd, ref), do: restore_keeping(cwd, ref, [])
+
+  # `left` is what the checkpoint of the repository around this one says was left out here.
+  defp restore_keeping(cwd, ref, left) do
+    with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref, left) end),
+         do: restored
   end
 
   @doc """
@@ -454,7 +525,7 @@ defmodule HalC2.Checkpoint do
          do: {:ok, out |> String.trim_trailing("\n") |> String.split("\n#{between}\n")}
   end
 
-  defp restore_ref(cwd, ref) do
+  defp restore_ref(cwd, ref, left) do
     ref = resolved(cwd, ref)
 
     with {:ok, commit, real, objects} <- start(cwd, ref) do
@@ -469,7 +540,8 @@ defmodule HalC2.Checkpoint do
           cwd,
           fn ->
             with :ok <- copy_index(real, index) do
-              restore_through(cwd, commit, ref, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
+              opts = [env: [{"GIT_INDEX_FILE", index}], stop_children: {__MODULE__, index}]
+              restore_through(cwd, commit, ref, left ++ left_out_of(cwd, commit), opts)
             end
           end,
           guard
@@ -482,27 +554,85 @@ defmodule HalC2.Checkpoint do
   # the user's sparse and skip-worktree flags, so a sparse checkout's exclusions
   # stay out of the worktree; a repository with no commit or index yet starts
   # from an empty one. Each populated submodule the capture took (its own `ref`)
-  # is put back the same way.
-  defp restore_through(cwd, commit, ref, env, key) do
-    opts = [env: env, stop_children: key]
-
+  # is put back the same way. `left` is what the checkpoint left out.
+  defp restore_through(cwd, commit, ref, left, opts) do
     with :ok <- nothing_lost(cwd, commit, ref, cwd),
+         {:ok, top, prefix} <- place(cwd),
+         {:ok, untracked} <- untracked(cwd, opts, with_head(cwd)),
+         left_now = LeftOut.present(left, top),
+         found = LeftOut.find(top, prefix, untracked),
+         {:ok, kept} <- kept(cwd, commit, left_now, found, opts),
          {:ok, tracked} <-
            git(
              cwd,
              @private_index ++
-               ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--" | here(cwd)],
+               ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--" | here(cwd) ++ kept],
              opts
            ),
          # An empty index and checkpoint have nothing for the pathspec to match.
-         {:ok, _} <- if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, opts)),
-         :ok <- restore_submodules(cwd, commit, ref),
+         {:ok, _} <-
+           if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, kept, opts)),
+         {:ok, below} <- restore_submodules(cwd, commit, ref, left),
          # Restoring away the last tracked file can remove a nested workspace directory.
          :ok <- File.mkdir_p(cwd),
-         :ok <- clean(cwd, opts),
+         :ok <- clean(cwd, top, prefix, left_now, opts),
          # Cleaning an emptied workspace can take the folder itself with it.
          :ok <- File.mkdir_p(cwd) do
-      :ok
+      {:ok, Enum.uniq_by(left_now ++ found ++ below, &elem(&1, 1)) |> Enum.sort_by(&elem(&1, 1))}
+    end
+  end
+
+  # The pathspecs keeping git from the files a restore must not touch (`LeftOut`). Of
+  # those the checkpoint or the user's repository tracks: the ones in the way of an
+  # untracked file or cache no checkpoint would hold (`found`), the untracked ones in such
+  # a cache, and the ones the checkpoint left out (`left`) that were tracked since.
+  defp kept(_cwd, _commit, [], [], _opts), do: {:ok, []}
+
+  defp kept(cwd, commit, left, found, opts) do
+    list = ~w(ls-files --cached --full-name -z)
+
+    with {:ok, now} <- whole(cwd, @private_index ++ list ++ with_head(cwd) ++ ["--", "."], opts),
+         {:ok, then} <-
+           whole(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-name", commit, "--", "."]) do
+      now = MapSet.new(names_listed(now))
+      then = MapSet.new(names_listed(then))
+      {caches, large} = Enum.split_with(found, &match?({:cache, _}, &1))
+      large? = LeftOut.matcher(large)
+      cached? = LeftOut.matcher(caches)
+      left? = LeftOut.matcher(left)
+
+      above =
+        for {_, path} <- found, folder <- LeftOut.above(path), into: MapSet.new(), do: folder
+
+      {kept, restored} =
+        now
+        |> MapSet.union(then)
+        |> Enum.split_with(fn path ->
+          path in above or large?.(path) or (path not in now and cached?.(path)) or
+            (path not in then and left?.(path))
+        end)
+
+      {:ok, LeftOut.exclusions(kept, restored)}
+    end
+  end
+
+  # The files under the workspace git neither tracks, in the index `opts` names, nor ignores.
+  defp untracked(cwd, opts, also \\ []) do
+    args = ~w(ls-files --others --exclude-standard --full-name -z) ++ also ++ ["--" | here(cwd)]
+    with {:ok, out} <- whole(cwd, @private_index ++ args, opts), do: {:ok, names_listed(out)}
+  end
+
+  # An option for `ls-files` to count HEAD's files as tracked, those unstaged too; none
+  # before the first commit.
+  defp with_head(cwd), do: if(named(cwd, "HEAD^{commit}"), do: ["--with-tree=HEAD"], else: [])
+
+  # The top of the repository `cwd` is in, and `cwd` from there: `""`, or ending in `/`.
+  defp place(cwd) do
+    if File.exists?(Path.join(cwd, ".git")) do
+      {:ok, cwd, ""}
+    else
+      with {:ok, [top, prefix]} <- git_paths(cwd, ~w(--show-toplevel), ~w(--show-prefix)),
+           do: {:ok, top, prefix}
     end
   end
 
@@ -530,10 +660,7 @@ defmodule HalC2.Checkpoint do
   # would remove the folder, ignored or not, to write that. `git ls-files --killed` misses a
   # repository the index links to and one deeper in the folder, so each file is looked at.
   defp repositories_kept(cwd, commit, workspace) do
-    list = ["ls-tree", "-r", "-z", commit, "--", "."]
-
-    with {:ok, %{status: 0, truncated: false, out: out}} <-
-           HalC2.Git.run(cwd, list, max_bytes: 500_000_000) do
+    with {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", "."]) do
       Enum.find_value(files_listed(out), :ok, fn name ->
         path = cwd <> "/" <> name
         found = repository_at(path)
@@ -541,9 +668,6 @@ defmodule HalC2.Checkpoint do
         if found != :none and not through_link?(cwd, name),
           do: in_the_way(found, Path.relative_to(path, workspace), workspace)
       end)
-    else
-      {:ok, %{err: err}} -> {:error, "could not list the checkpoint's files: #{err}"}
-      error -> error
     end
   end
 
@@ -661,13 +785,17 @@ defmodule HalC2.Checkpoint do
   # before submodules were) is left alone. Each holds its own checkout for its own
   # guard (`restore/2`), so a turn in the workspace around it waits until that guard
   # has stopped the git a killed caller left writing the submodule's files.
-  defp restore_submodules(cwd, commit, ref) do
+  # Answers what was left as it was in them.
+  defp restore_submodules(cwd, commit, ref, left) do
     with {:ok, subs} <- recorded_submodules(cwd, [commit]) do
-      Enum.reduce_while(subs, :ok, fn {_name, sub}, :ok ->
+      Enum.reduce_while(subs, {:ok, []}, fn {name, sub}, {:ok, kept} ->
         with found when found != nil <- existing(sub, ref),
-             {:error, _} = error <- restore(sub, found),
-             do: {:halt, error},
-             else: (_ -> {:cont, :ok})
+             {:ok, below} <- restore_keeping(sub, found, LeftOut.under(left, name)) do
+          {:cont, {:ok, kept ++ LeftOut.inside(below, name)}}
+        else
+          nil -> {:cont, {:ok, kept}}
+          error -> {:halt, error}
+        end
       end)
     end
   end
@@ -680,7 +808,8 @@ defmodule HalC2.Checkpoint do
   # select are cleared in the private index, as a capture tells them apart
   # (`reuse_index/4`), so one restore writes those with everything else. (Left
   # flagged, a workspace whose every file is flagged gives git nothing to match.)
-  defp restore_tracked(cwd, commit, opts) do
+  # `kept` are the pathspecs of files to leave alone.
+  defp restore_tracked(cwd, commit, kept, opts) do
     # `submodule.recurse` would check each submodule out at the commit the checkpoint
     # names, moving its HEAD; `restore_submodules/3` puts back their files instead.
     restore =
@@ -690,10 +819,10 @@ defmodule HalC2.Checkpoint do
     if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
       with {:ok, names} <- manually_skipped(cwd, opts),
            {:ok, _} <- clear_flag(cwd, opts, @private_index, "--no-skip-worktree", names) do
-        git(cwd, restore ++ ["--" | here(cwd)], opts)
+        git(cwd, restore ++ ["--" | here(cwd) ++ kept], opts)
       end
     else
-      git(cwd, restore ++ ["--ignore-skip-worktree-bits", "--" | here(cwd)], opts)
+      git(cwd, restore ++ ["--ignore-skip-worktree-bits", "--" | here(cwd) ++ kept], opts)
     end
   end
 
@@ -835,53 +964,53 @@ defmodule HalC2.Checkpoint do
   # clean could remove is still there; past four passes (a chain of nested
   # `.gitignore` files each hiding the next) the restore fails instead of
   # reporting success with files left behind.
+  #
+  # Each pass looks again for what no checkpoint would hold (`LeftOut`): what a
+  # `.gitignore` hid from the restore until now is as lost once deleted.
   @clean_passes 4
 
-  defp clean(cwd, opts, pass \\ 1) do
-    with :ok <- clean_once(cwd, opts),
+  defp clean(cwd, top, prefix, left, opts) do
+    look = fn -> left_behind(cwd, top, prefix, left, opts) end
+    with {:ok, kept, _behind} <- look.(), do: clean_passes(cwd, kept, look, opts, 1)
+  end
+
+  defp clean_passes(cwd, kept, look, opts, pass) do
+    with :ok <- clean_once(cwd, kept, opts),
          :ok <- File.mkdir_p(cwd),
-         {:ok, left} <- left_behind(cwd, opts) do
+         {:ok, kept, behind} <- look.() do
       cond do
-        left == [] -> :ok
-        pass < @clean_passes -> clean(cwd, opts, pass + 1)
-        true -> {:error, {1, "git clean could not remove: #{Enum.join(left, "\n")}"}}
+        behind == [] -> :ok
+        pass < @clean_passes -> clean_passes(cwd, kept, look, opts, pass + 1)
+        true -> {:error, {1, "git clean could not remove: #{Enum.join(behind, "\n")}"}}
       end
     end
   end
 
-  # What a clean left behind that a further clean could still remove, asked
+  # What a clean must keep (the checkpoint's `left`, and what one taken now would leave
+  # out), and what is there besides that it could still remove, asked
   # of the index rather than clean's own words: its dry run also reports the
   # nested repositories it deliberately skips and, for an emptied workspace
   # folder inside a repository, the folder itself, in prose no locale
   # guarantees. A nested repository is listed as the folder holding its
   # `.git`; clean without a second `-f` never touches one, so it is not
   # left behind.
-  defp left_behind(cwd, opts) do
-    case git(
-           cwd,
-           @private_index ++ ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
-           opts
-         ) do
-      {:ok, out} ->
-        left =
-          out
-          |> String.split("\0", trim: true)
-          |> Enum.reject(&nested_repo?(cwd, &1))
-
-        {:ok, left}
-
-      error ->
-        error
+  defp left_behind(cwd, top, prefix, left, opts) do
+    with {:ok, files} <- untracked(cwd, opts) do
+      kept = left ++ LeftOut.find(top, prefix, files)
+      kept? = LeftOut.matcher(kept)
+      {:ok, kept, Enum.reject(files, &(kept?.(&1) or nested_repo?(top, &1)))}
     end
   end
 
-  defp nested_repo?(cwd, entry) do
-    path = Path.join(cwd, entry)
+  defp nested_repo?(top, entry) do
+    path = Path.join(top, entry)
     File.dir?(path) and File.exists?(Path.join(path, ".git"))
   end
 
-  defp clean_once(cwd, opts) do
-    kept = Workspace.git_scope(cwd).clean
+  defp clean_once(cwd, kept, opts) do
+    kept =
+      Workspace.git_scope(cwd).clean ++
+        Enum.flat_map(kept, fn {_, path} -> ["-e", Workspace.clean_pattern(path)] end)
 
     case git(cwd, @private_index ++ ~w(clean -fd) ++ kept ++ ~w(-- .), opts) do
       {:ok, _} ->
@@ -1070,34 +1199,38 @@ defmodule HalC2.Checkpoint do
   @doc """
   Commits the whole worktree (tracked and untracked, minus ignored) to `ref`, trying
   again when git reports a lock or a file that vanished meanwhile. A git past a
-  checkout's limit fails it, naming the git.
+  checkout's limit fails it, naming the git. Untracked build caches and very large files
+  stay out, and the commit says which (`left_out/2`).
   """
-  def capture(cwd, ref), do: capture_with(cwd, ref, &commit(cwd, ref, nil, &1, &2, &3))
+  def capture(cwd, ref) do
+    with {:ok, _left} <- capture_with(cwd, ref, &commit(cwd, ref, nil, &1, &2, &3, &4)), do: :ok
+  end
 
   # A capture that also keeps what the diff of the turn it ends (since the checkpoint
-  # `previous`) and of the next one start from.
+  # `previous`) and of the next one start from. Answers what it left out.
   defp capture_turn(cwd, ref, previous) do
     # Read before the files are: a move of HEAD meanwhile is then the next turn's.
     now = TurnStart.read(cwd)
 
-    capture_with(cwd, ref, fn tree, opts, durable ->
+    capture_with(cwd, ref, fn tree, left, opts, durable ->
       parent = TurnStart.parent(cwd, now, previous, tree, opts, durable)
-      commit(cwd, ref, parent, tree, opts, durable)
+      commit(cwd, ref, parent, tree, left, opts, durable)
     end)
   end
 
-  defp commit(cwd, ref, parent, tree, opts, durable) do
-    args =
-      ["commit-tree", tree, "-m", "hal-c2 checkpoint ref=#{ref}"] ++
-        if(parent, do: ["-p", parent], else: [])
-
-    git(cwd, durable ++ args, opts)
+  defp commit(cwd, ref, parent, tree, left, opts, durable) do
+    args = ["commit-tree", tree, "-F", "-"] ++ if(parent, do: ["-p", parent], else: [])
+    # A message without a second paragraph is the one checkpoints always had.
+    record = if left == [], do: "", else: "\n" <> LeftOut.lines(left)
+    message = "hal-c2 checkpoint ref=#{ref}\n" <> record
+    git(cwd, durable ++ args, [input: message] ++ opts)
   end
 
   # A submodule's files are the same commit in every checkpoint they are the same in, so
   # a turn that left them alone lists no change of it: the commit it has checked out, or
   # with edits in it one that names that commit and not when or for what it was made.
-  defp commit_submodule(cwd, tree, opts, durable) do
+  # What was left out of it is on record in the checkpoint around it.
+  defp commit_submodule(cwd, tree, _left, opts, durable) do
     head = named(cwd, "HEAD^{commit}")
 
     if head && named(cwd, "#{head}^{tree}") == tree do
@@ -1118,26 +1251,27 @@ defmodule HalC2.Checkpoint do
     end
   end
 
-  # `commit` makes the checkpoint's commit from its tree.
+  # `commit` makes the checkpoint's commit from its tree and what was left out of it, which
+  # is the answer.
   defp capture_with(cwd, ref, commit) do
     with {:ok, captured} <-
            bounded(:worktree, fn ->
-             with {:ok, links} <- capture_submodules(cwd, ref),
-                  do: capture(cwd, ref, 1, @durable, links, commit)
+             with {:ok, links, below} <- capture_submodules(cwd, ref),
+                  do: capture(cwd, ref, 1, @durable, links, below, commit)
            end),
          do: captured
   end
 
-  defp capture(cwd, ref, attempt, durable, links, commit) do
-    case capture_once(cwd, ref, durable, links, commit) do
+  defp capture(cwd, ref, attempt, durable, links, below, commit) do
+    case capture_once(cwd, ref, durable, links, below, commit) do
       {:error, {_status, err}} = error when is_binary(err) ->
         cond do
           durable != [] and flush_refused?(err) ->
-            capture(cwd, ref, attempt, [], links, commit)
+            capture(cwd, ref, attempt, [], links, below, commit)
 
           attempt < @capture_attempts and transient?(err) ->
             Process.sleep(Application.get_env(:hal_c2, :checkpoint_retry_ms, 100))
-            capture(cwd, ref, attempt + 1, durable, links, commit)
+            capture(cwd, ref, attempt + 1, durable, links, below, commit)
 
           true ->
             error
@@ -1158,16 +1292,18 @@ defmodule HalC2.Checkpoint do
   # Upstream #30829: each populated submodule under the workspace is captured first,
   # to the same ref in its own repository (which keeps the commit there), and the
   # workspace's checkpoint names that commit as the submodule's, so the turn's diff
-  # shows it and a restore puts the submodule's files back too.
+  # shows it and a restore puts the submodule's files back too. Answers the commits, and
+  # what was left out of the submodules.
   defp capture_submodules(cwd, ref) do
     with {:ok, subs} <- captured_submodules(cwd), do: capture_each(subs, ref)
   end
 
   defp capture_each(subs, ref) do
-    Enum.reduce_while(subs, {:ok, []}, fn {name, sub}, {:ok, links} ->
-      with :ok <- capture_with(sub, ref, &commit_submodule(sub, &1, &2, &3)),
+    Enum.reduce_while(subs, {:ok, [], []}, fn {name, sub}, {:ok, links, left} ->
+      with {:ok, below} <- capture_with(sub, ref, &commit_submodule(sub, &1, &2, &3, &4)),
            {:ok, commit} <- git(sub, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
-        {:cont, {:ok, [{name, String.trim(commit)} | links]}}
+        links = [{name, String.trim(commit)} | links]
+        {:cont, {:ok, links, left ++ LeftOut.inside(below, name)}}
       else
         {:error, {status, err}} when is_binary(err) ->
           {:halt, {:error, {status, "submodule #{name}: #{err}"}}}
@@ -1374,7 +1510,7 @@ defmodule HalC2.Checkpoint do
     git(cwd, @index_config ++ ~w(update-index -z --index-info), [input: input] ++ opts) |> ok()
   end
 
-  defp capture_once(cwd, ref, durable, links, commit) do
+  defp capture_once(cwd, ref, durable, links, below, commit) do
     with {:ok, [common, shared]} <-
            git_paths(cwd, ~w(--git-common-dir), ~w(--git-path objects)) do
       id = IndexFiles.id()
@@ -1397,10 +1533,11 @@ defmodule HalC2.Checkpoint do
       guarded(:capture, index, objects, fn _guard ->
         with :ok <- make_objects(objects),
              :ok <- seed_index(cwd, index, opts, sparse),
-             :ok <- stage(cwd, opts, sparse, durable),
+             {:ok, left} <- stage(cwd, opts, sparse, durable),
+             left = Enum.sort_by(below ++ left, &elem(&1, 1)),
              :ok <- link_submodules(cwd, links, opts),
              {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], opts),
-             {:ok, commit} <- commit.(String.trim(tree), opts, durable),
+             {:ok, commit} <- commit.(String.trim(tree), left, opts, durable),
              :ok <- publish(objects, shared),
              # No reflog even where the user logs every ref (`always`): a log
              # would keep the commit listed as theirs (`git rev-list --reflog`).
@@ -1410,7 +1547,7 @@ defmodule HalC2.Checkpoint do
                  durable ++
                    ~w(-c core.logAllRefUpdates=true update-ref) ++ [ref, String.trim(commit)]
                ) do
-          :ok
+          {:ok, left}
         end
       end)
     else
@@ -1484,107 +1621,114 @@ defmodule HalC2.Checkpoint do
     end
   end
 
-  # Stages the whole worktree into the private index. Preserve absent skipped
-  # entries in a sparse checkout, but capture present nonignored files outside
-  # the cone. A repository inside the workspace with no commit yet cannot be
-  # staged; when staging fails for one, name and leave out each such
-  # repository and stage again (within the recovery limits above).
+  # Stages the whole worktree into the private index, tracked files first, then the
+  # untracked ones but what a checkpoint leaves out, which is the answer (`LeftOut`): one
+  # look at the untracked files finds both. Preserve absent skipped entries in a sparse
+  # checkout, but capture present nonignored files outside the cone.
   defp stage(cwd, opts, sparse, durable) do
-    case add_all(cwd, opts, sparse, durable, []) do
+    with {:ok, top, prefix} <- place(cwd),
+         :ok <- add_tracked(cwd, opts, sparse, durable),
+         {:ok, untracked} <- untracked(cwd, opts),
+         {:ok, left, rest} <- leave_out(cwd, top, prefix, untracked),
+         # An untracked folder git will not descend into is listed as one entry
+         # ending in `/`: a repository of its own inside the workspace.
+         {nested, files} = Enum.split_with(rest, &String.ends_with?(&1, "/")),
+         :ok <- add_files(top, files, opts, durable),
+         :ok <- add_nested(cwd, top, nested, opts, sparse, durable),
+         do: {:ok, left}
+  end
+
+  defp add_tracked(cwd, opts, sparse, durable) do
+    case git(
+           cwd,
+           @index_config ++ durable ++ add(sparse) ++ ["-u", "--"] ++ here(cwd),
+           opts
+         ) do
       {:ok, _} ->
         :ok
 
       {:error, {_status, err}} = error when is_binary(err) ->
-        if err =~ "ignored by one of your .gitignore files",
-          do: recover_ignored(cwd, opts, durable, error),
-          else: recover_stage(cwd, opts, sparse, durable, error)
-
-      {:error, _} = error ->
-        recover_stage(cwd, opts, sparse, durable, error)
-    end
-  end
-
-  # The workspace folder itself is ignored by its repository, so `git add`
-  # refuses the pathspec wholesale. Tracked files in it are still captured
-  # (staged by update, which ignore rules do not refuse) and new files the
-  # repository ignores stay out; with nothing tracked there is no checkpoint
-  # to take.
-  defp recover_ignored(cwd, opts, durable, error) do
-    with {:ok, tracked} <- git(cwd, @index_config ++ ~w(ls-files -z --) ++ here(cwd), opts),
-         true <- tracked != "",
-         {:ok, _} <- git(cwd, @index_config ++ durable ++ ~w(add -u --) ++ here(cwd), opts),
-         {:ok, others} <-
-           git(
-             cwd,
-             @index_config ++ ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
-             opts
-           ) do
-      case String.split(others, <<0>>, trim: true) do
-        [] ->
-          :ok
-
-        files ->
-          git(cwd, @index_config ++ durable ++ ["add", "--" | files], opts) |> ok()
-      end
-    else
-      false -> {:error, :ignored_workspace}
-      _ -> error
-    end
-  end
-
-  defp add_all(cwd, opts, sparse, durable, exclusions) do
-    git(
-      cwd,
-      @index_config ++
-        durable ++
-        ["add"] ++
-        if(sparse, do: ["--sparse"], else: []) ++ ["-A", "--"] ++ here(cwd) ++ exclusions,
-      opts
-    )
-  end
-
-  # One budget covers discovery, the probes of each candidate, and the retry.
-  defp recover_stage(cwd, opts, sparse, durable, error) do
-    case HalC2.Git.within(@recovery_timeout_ms, fn ->
-           stage_without_unborn(cwd, opts, sparse, durable, error)
-         end) do
-      {:ok, result} -> result
-      _ -> error
-    end
-  end
-
-  defp stage_without_unborn(cwd, opts, sparse, durable, error) do
-    with {:ok, %{status: 0, out: untracked, truncated: false}} <-
-           HalC2.Git.run(
-             cwd,
-             ~w(ls-files --others --exclude-standard -z --) ++ here(cwd),
-             [max_bytes: @recovery_listing_max_bytes] ++ opts
-           ) do
-      # An untracked folder git will not descend into is listed as one entry
-      # ending in `/`: a repository of its own inside the workspace.
-      candidates =
-        untracked
-        |> String.split(<<0>>, trim: true)
-        |> Enum.filter(&String.ends_with?(&1, "/"))
-
-      exclusions =
-        if length(candidates) <= @recovery_max_candidates do
-          for entry <- candidates,
-              File.exists?(Path.join([cwd, entry, ".git"])),
-              not match?(
-                {:ok, _},
-                git(Path.join(cwd, entry), ~w(rev-parse --verify --quiet HEAD^{commit}))
-              ),
-              do: ":(exclude,literal)#{entry}"
+        # Nothing tracked here. A workspace folder its repository ignores then has no
+        # checkpoint to take; with tracked files in it those are captured, and new ones
+        # the repository ignores stay out.
+        cond do
+          not (err =~ "did not match any file") -> error
+          match?({:ok, _}, git(cwd, ~w(check-ignore -q -- .))) -> {:error, :ignored_workspace}
+          true -> :ok
         end
 
-      case exclusions do
-        [_ | _] -> add_all(cwd, opts, sparse, durable, exclusions) |> ok()
+      error ->
+        error
+    end
+  end
+
+  defp add(sparse), do: if(sparse, do: ["add", "--sparse"], else: ["add"])
+
+  # What of the `untracked` files a checkpoint leaves out, and the rest of them. The
+  # private index starts from HEAD: a file the user staged since is tracked too, which is
+  # only asked when there is something to leave out.
+  defp leave_out(cwd, top, prefix, untracked) do
+    with [_ | _] <- LeftOut.find(top, prefix, untracked),
+         {:ok, staged} <- whole(cwd, ~w(ls-files --cached --full-name -z -- .)) do
+      staged = MapSet.new(names_listed(staged))
+      left = LeftOut.find(top, prefix, Enum.reject(untracked, &(&1 in staged)))
+      left_out? = LeftOut.matcher(left)
+      {:ok, left, Enum.reject(untracked, &(left_out?.(&1) and &1 not in staged))}
+    else
+      [] -> {:ok, [], untracked}
+      error -> error
+    end
+  end
+
+  defp add_files(_top, [], _opts, _durable), do: :ok
+
+  # One gone since it was listed is not there to add (`--remove`).
+  defp add_files(top, files, opts, durable) do
+    git(
+      top,
+      @index_config ++ durable ++ ~w(update-index --add --remove --replace -z --stdin),
+      [input: Enum.map(files, &[&1, 0]) |> IO.iodata_to_binary()] ++ opts
+    )
+    |> ok()
+  end
+
+  defp add_nested(_cwd, _top, [], _opts, _sparse, _durable), do: :ok
+
+  # A repository inside the workspace with no commit yet cannot be staged; when staging
+  # fails for one, name and leave out each such repository and stage the others (within
+  # the recovery limits above: one budget covers the probes of each and the retry).
+  defp add_nested(cwd, top, nested, opts, sparse, durable) do
+    with {:error, _} = error <- add_repositories(cwd, nested, opts, sparse, durable) do
+      case HalC2.Git.within(@recovery_timeout_ms, fn ->
+             case length(nested) <= @recovery_max_candidates &&
+                    Enum.filter(nested, &born?(top, &1)) do
+               born when is_list(born) and length(born) < length(nested) ->
+                 add_repositories(cwd, born, opts, sparse, durable)
+
+               _ ->
+                 error
+             end
+           end) do
+        {:ok, result} -> result
         _ -> error
       end
-    else
-      _ -> error
     end
+  end
+
+  defp add_repositories(_cwd, [], _opts, _sparse, _durable), do: :ok
+
+  defp add_repositories(cwd, nested, opts, sparse, durable) do
+    named = Enum.map(nested, &(":(top,literal)" <> &1))
+    git(cwd, @index_config ++ durable ++ add(sparse) ++ ["--" | named], opts) |> ok()
+  end
+
+  # Whether the repository in the folder `entry` has a commit; one that is no repository
+  # is not left out for it.
+  defp born?(top, entry) do
+    path = Path.join(top, entry)
+
+    not File.exists?(Path.join(path, ".git")) or
+      match?({:ok, _}, git(path, ~w(rev-parse --verify --quiet HEAD^{commit})))
   end
 
   # Starts the private index at HEAD. Copying the repository's own index keeps its

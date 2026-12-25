@@ -1316,15 +1316,19 @@ defmodule HalC2.CodexTurnEndPropTest do
   end
 
   # The store takes writes again; TurnWatch's next try records the run, and with its
-  # app-server gone, the runtime's (if it lives) the provider turn it left running.
+  # app-server gone, the runtime's (if it lives) the provider turn it left running. A
+  # try that took the runtime for alive records the run alone; the try after it ends
+  # the subagents that went with the app-server.
   def recover do
     HalC2.Test.Machines.refuse_changes(nil)
     File.rm(Process.get(:ignore_interrupt))
 
     await_until(
       fn ->
-        observed().run != "running" and
-          not (Process.get(:lost, false) and observed().pt == "running")
+        seen = observed()
+
+        seen.run != "running" and
+          not (Process.get(:lost, false) and "running" in [seen.pt | seen.subs])
       end,
       "the run was never recorded"
     )

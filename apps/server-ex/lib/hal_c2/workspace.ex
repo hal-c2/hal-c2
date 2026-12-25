@@ -1674,9 +1674,9 @@ defmodule HalC2.Workspace do
     [":(top,exclude,glob)" <> pattern, ":(top,exclude,glob)" <> pattern <> "/**"]
   end
 
-  # A gitignore pattern for `path` alone, from the repository's top.
-  defp clean_pattern(""), do: "/*"
-  defp clean_pattern(path), do: "/" <> String.replace(path, ~r/[\\\[\]*?! ]/, "\\\\\\0")
+  @doc "A gitignore pattern for `path` alone, named from the repository's top (for `git clean -e`)."
+  def clean_pattern(""), do: "/*"
+  def clean_pattern(path), do: "/" <> String.replace(path, ~r/[\\\[\]*?! ]/, "\\\\\\0")
 
   # The roots the checks below compare against, resolved once: a scan or a
   # search filters many files against one of these, never re-resolving the

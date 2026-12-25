@@ -836,7 +836,8 @@ defmodule HalC2.CheckpointTest do
           {"lib/in/nest", :unborn},
           {"lib", :ignored},
           {"lib", :bare},
-          {"lib", :worktree}
+          {"lib", :worktree},
+          {"lib/nest", :cached}
         ],
         flag <- [nil, "--assume-unchanged", "--skip-worktree"] do
       @nest nest
@@ -882,6 +883,13 @@ defmodule HalC2.CheckpointTest do
     nest = Path.join(dir, path)
     git!(dir, ["worktree", "add", "-q", "-b", "nest", nest])
     nest
+  end
+
+  # In a build cache, which a checkpoint leaves out.
+  defp nest(dir, path, :cached) do
+    tag = Path.join(Path.dirname(path), "CACHEDIR.TAG")
+    write!(dir, tag, "Signature: 8a477f597d28d172789f06886806bc55\n")
+    nest(dir, path, :own)
   end
 
   defp nest(dir, path, kind) do

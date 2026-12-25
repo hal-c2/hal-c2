@@ -114,15 +114,61 @@ defmodule HalC2.RollbackOverlapTest do
       assert_refused(context, "t2")
     end
 
-    test "takes the row's folder when a stream does not answer in time",
+    # The guess was the folder the thread's row names now, and was kept: with the stream
+    # answering again, the turn at work here was not seen (#4080).
+    test "asks again for a turn whose stream did not answer in time",
+         %{context: context, worktree: worktree, root: root} do
+      context = context |> rewindable("t1", worktree) |> working("t2", Path.dirname(worktree))
+      World.patch_thread(context, "t2", %{"worktreePath" => root})
+      stream = stream(context, "t2")
+      upgrade([])
+      :ok = :sys.suspend(stream)
+      claimed = Restores.claim(worktree, & &1)
+      :ok = :sys.resume(stream)
+      assert_refused(context, "t2")
+      assert claimed.unplaced == [World.thread_id(context, "t2")]
+
+      # It is over: nothing stands in the way once that can be read.
+      stop_turn(context, "t2")
+      assert {:ok, _} = rewind(context, "t1")
+    end
+
+    test "restores no files while a stream does not answer",
          %{context: context, worktree: worktree} do
+      context = context |> rewindable("t1", worktree) |> working("t2", Path.dirname(worktree))
+      stream = stream(context, "t2")
+      upgrade([])
+      assert_unplaced(context, stream, ~s("t2"))
+
+      # Its folder is known by now, whether its turn still runs is not.
+      assert_refused(context, "t2")
+      assert_unplaced(context, stream, ~s("t2"))
+    end
+
+    test "restores no files while the turn watch does not answer",
+         %{context: context, worktree: worktree} do
+      context = context |> rewindable("t1", worktree) |> working("t2", Path.dirname(worktree))
+      upgrade([])
+      assert_unplaced(context, HalC2.Orchestration.TurnWatch, "which turns are running")
+      assert_refused(context, "t2")
+    end
+
+    test "keeps no other turn waiting while a stream does not answer",
+         %{context: context, worktree: worktree, root: root} do
       context = working(context, "t2", worktree)
       stream = stream(context, "t2")
       upgrade([])
       :ok = :sys.suspend(stream)
-      assert [%{path: path}] = Restores.claim(worktree, & &1.turns)
+      hook = {__MODULE__, :asked, [self(), World.thread_id(context, "t2")]}
+      Application.put_env(:hal_c2, :streams_hook, hook)
+      on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+      claim = Task.async(fn -> Restores.claim(worktree, & &1) end)
+      assert_receive :asked, HalC2.Test.Wait.ms()
+      :ok = Restores.await(root, {"other", "r"})
+      still_asking = Task.yield(claim, 0) == nil
       :ok = :sys.resume(stream)
-      assert path == Restores.real(worktree)
+      assert still_asking, "the turn waited for the claim"
+      Task.await(claim)
     end
 
     test "keeps a turn that began since over the one it reads",
@@ -384,6 +430,23 @@ defmodule HalC2.RollbackOverlapTest do
     for pid <- [Restores | others], do: :ok = :sys.suspend(pid)
     :ok = :sys.change_code(Restores, Restores, "1", [])
     for pid <- [Restores | others], do: :ok = :sys.resume(pid)
+  end
+
+  # `:streams_hook`: tells `test` that the stream `id` is being asked.
+  def asked(test, id, :ensured, id), do: send(test, :asked)
+  def asked(_test, _id, _stage, _stream), do: :ok
+
+  # A rewind of "t1" while `process` does not answer is refused saying `reason`, and
+  # changes nothing.
+  defp assert_unplaced(context, process, reason) do
+    :ok = :sys.suspend(process)
+    # The rewind has to come back while the process is still suspended.
+    result = Task.async(fn -> rewind(context, "t1") end) |> Task.yield(20_000)
+    :ok = :sys.resume(process)
+    assert {:ok, {:error, message}} = result
+    assert message =~ reason
+    assert message =~ "try again"
+    assert File.exists?(Path.join(World.thread(context, "t1")["worktreePath"], "run-2.txt"))
   end
 
   defp stream(context, name) do

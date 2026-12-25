@@ -400,6 +400,54 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  test "a thread's new worktree says what its checkpoint left out (#623)",
+       %{context: context, root: root} do
+    {bundle, _carried} = feature_bundle(context, root)
+    source = Path.join(context.mc.home, "laptop-shop")
+    ref = @checkpoints <> "/ordinal/1"
+    File.write!(Path.join(source, "notes.txt"), "untracked\n")
+    File.mkdir_p!(Path.join(source, "target"))
+
+    File.write!(
+      Path.join(source, "target/CACHEDIR.TAG"),
+      "Signature: 8a477f597d28d172789f06886806bc55"
+    )
+
+    :ok = HalC2.Checkpoint.capture(source, ref)
+    refs = Path.join(context.mc.home, "checkpoints.bundle")
+    World.git!(source, ["bundle", "create", "-q", refs, ref])
+
+    checkpoint = %{"id" => "c1", "ref" => ref, "status" => "ready", "appRunOrdinal" => 1}
+    plain = archive(root, %{})
+
+    archive =
+      Map.merge(plain, %{
+        "thread" => Map.put(plain["thread"], "worktreePath", "/home/a/code/shop-feature"),
+        "entities" => plain["entities"] ++ [["checkpoint", "c1", checkpoint]],
+        "checkpoints" => %{
+          "refs" => [ref],
+          "bundle" => file("checkpoints.bundle", File.read!(refs))
+        },
+        "worktree" => %{
+          "branch" => "feature",
+          "path" => "/home/a/code/shop-feature",
+          "bundle" => file("worktree.bundle", File.read!(bundle))
+        }
+      })
+
+    assert {:ok, %{notes: notes}} = ThreadArchive.import_archive(archive, project: "shop")
+
+    [_, worktree] =
+      World.git!(root, ~w(worktree list --porcelain)) |> String.split("\n\n", trim: true)
+
+    ["worktree " <> path | _] = String.split(worktree, "\n")
+    assert File.read!(Path.join(path, "notes.txt")) == "untracked\n"
+    refute File.exists?(Path.join(path, "target"))
+    assert [note] = Enum.filter(notes, &(&1 =~ "left out" or &1 =~ "leave out"))
+    assert note =~ "Not everything in the worktree of Cart came along to #{path} on "
+    assert note =~ "large untracked files: target/ (build cache)."
+  end
+
   # OpenCode ran in the thread's new worktree, so the session goes before the worktree does.
   for version <- ["1.19.0", "2.4.5"] do
     @tag version: version

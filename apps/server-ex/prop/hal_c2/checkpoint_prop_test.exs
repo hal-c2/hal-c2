@@ -5,8 +5,9 @@ defmodule HalC2.CheckpointPropTest do
   capturing or restoring, even one stopped part way, leaves the user's own staging
   area as it was and no private index behind; one an MC killed outright left is
   removed, and never one whose owner may live. And of a turn's diff: it holds the
-  agent's own changes, all of them, and not what git brought in. Each case runs in a
-  real git repository of its own, so the cases stay few.
+  agent's own changes, all of them, and not what git brought in. And of what a checkpoint
+  leaves out (build caches, very large untracked files): no restore changes it. Each case
+  runs in a real git repository of its own, so the cases stay few.
   """
 
   use ExUnit.Case, async: false
@@ -21,6 +22,12 @@ defmodule HalC2.CheckpointPropTest do
   @readme {"README.md", "readme\n"}
   # Where a repository is in the way of one of the paths: at it, or deeper.
   @nests ["a.txt", "src/c.txt", "docs/e.md", "b.txt/in/own", "src/d.txt/own"]
+
+  # A cache's tag, files in the cache and beside it, and one that can grow large.
+  @cache "out"
+  @tag_file "out/CACHEDIR.TAG"
+  @beside ["big.bin", "out/app.o", "out/deep/x.o", "notes.txt"]
+  @signature "Signature: 8a477f597d28d172789f06886806bc55\n"
 
   # Every case is a few git processes (a fraction of a second, more on a busy machine),
   # so 500 cases outlast ExUnit's minute: each property gets up to 2 s a case.
@@ -50,6 +57,16 @@ defmodule HalC2.CheckpointPropTest do
     numtests: HalC2.Prop.numtests(25) do
     forall [first, second] <- [snapshot(), snapshot()] do
       round_trip(first, second)
+    end
+  end
+
+  # hal-c2#623. Files grow large and shrink again, and a folder becomes a cache and stops
+  # being one, between the checkpoint and the restore; some of them are tracked.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
+  property "a restore changes nothing its checkpoint left out or the next would, and can be undone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [tracked, first, now] <- [some_beside(), beside(), beside()] do
+      left_out_round_trip(tracked, first, now)
     end
   end
 
@@ -397,7 +414,7 @@ defmodule HalC2.CheckpointPropTest do
       leave_pack =
         if operation != :restore,
           do:
-            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*|*" mktree "*) ] <>
+            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*|*" mktree "*|*" update-index "*) ] <>
               ~s[p="$(#{real_git} rev-parse --path-format=absolute --git-path objects)/pack"; ] <>
               ~s[mkdir -p "$p"; : > "$p/tmp_pack_held";; esac],
           else: ":"
@@ -1405,6 +1422,136 @@ defmodule HalC2.CheckpointPropTest do
   # Makes the worktree hold exactly `snapshot` (besides `.git` and the staged
   # file, which a restore also removes once it is not in a snapshot, so it is
   # only written before the captures, never expected back).
+  defp some_beside,
+    do: let(some <- resize(3, list(oneof([@tag_file | @beside]))), do: Enum.uniq(some))
+
+  # What is in the workspace at one moment: each path's content, `{:large, text}` for a
+  # file over the bound that starts with `text`.
+  defp beside do
+    let {tag, contents} <-
+          {frequency([{3, @signature}, {1, "no tag\n"}, {2, nil}]),
+           vector(
+             length(@beside),
+             frequency([{2, nil}, {4, content()}, {2, {:large, oneof(["one", "two"])}}])
+           )} do
+      [{@tag_file, tag} | Enum.zip(@beside, contents)]
+      |> Enum.reject(fn {_path, content} -> content == nil end)
+      |> Map.new()
+    end
+  end
+
+  defp left_out_round_trip(tracked, first, now) do
+    dir = scratch_dir()
+    ref = "refs/hal-c2/test/first"
+    undo = "refs/hal-c2/test/undo"
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      identify(dir)
+      write_beside(dir, Map.new(["README.md" | tracked], &{&1, "committed\n"}))
+      commit_all(dir)
+
+      write_beside(dir, first)
+      :ok = Checkpoint.capture(dir, ref)
+      left_then = left_out(first, tracked)
+      # A tracked file is captured, inside a cache too.
+      captured =
+        Map.reject(first, fn {path, _} -> path not in tracked and left?(left_then, path) end)
+
+      recorded = Checkpoint.left_out(dir, ref) == Enum.sort_by(left_then, &elem(&1, 1))
+      listed = git!(dir, ~w(ls-tree -r --name-only #{ref})) |> String.split("\n", trim: true)
+      holds = Enum.sort(listed -- ["README.md"]) == Enum.sort(Map.keys(captured))
+
+      write_beside(dir, now)
+      :ok = Checkpoint.capture(dir, undo)
+      {:ok, told} = Checkpoint.restore_keeping(dir, ref)
+
+      # As they were: what a checkpoint would leave out now, and what the first left out
+      # and is still there. All else is as the checkpoint has it.
+      left_now = left_out(now, tracked)
+      unsure = unsure(first, left_then, tracked)
+
+      kept =
+        for path <- [@tag_file | @beside],
+            path in unsure or
+              (path not in tracked and
+                 (left?(left_now, path) or (left?(left_then, path) and Map.has_key?(now, path)))),
+            do: path
+
+      expected = Map.merge(Map.drop(captured, kept), Map.take(now, kept))
+      restored = read_beside(dir) == expected
+      named = for path <- kept, Map.has_key?(now, path), not left?(told, path), do: path
+
+      :ok = Checkpoint.restore(dir, undo)
+      unsure = unsure(now, left_now, tracked)
+      undone = Map.drop(read_beside(dir), unsure) == Map.drop(now, unsure)
+
+      recorded and holds and restored and named == [] and undone
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  # Tracked files a checkpoint of `files` lacks inside a cache it left out: it cannot tell
+  # one deleted before it from one git did not track then, so a restore removes neither.
+  defp unsure(files, left, tracked),
+    do: for(path <- tracked, left?(left, path), not Map.has_key?(files, path), do: path)
+
+  # What a checkpoint of `files` leaves out, the `tracked` paths apart.
+  defp left_out(files, tracked) do
+    cache =
+      if files[@tag_file] == @signature and @tag_file not in tracked,
+        do: [{:cache, @cache}],
+        else: []
+
+    large =
+      for {path, {:large, _}} <- files, path not in tracked, not left?(cache, path) do
+        {:large, path}
+      end
+
+    # A cache with nothing but tracked files beside its tag is still one.
+    cache ++ large
+  end
+
+  defp left?(entries, path) do
+    Enum.any?(entries, fn {_, left} -> path == left or String.starts_with?(path, left <> "/") end)
+  end
+
+  defp write_beside(dir, files) do
+    for path <- [@tag_file | @beside], do: File.rm(Path.join(dir, path))
+
+    for {path, content} <- files do
+      full = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(full))
+
+      case content do
+        {:large, text} ->
+          File.write!(full, text)
+          {:ok, file} = :file.open(full, [:read, :write, :raw])
+          {:ok, _} = :file.position(file, Checkpoint.LeftOut.max_file_bytes() + 1)
+          # Sparse: it takes no room on the disk.
+          :ok = :file.truncate(file)
+          :ok = :file.close(file)
+
+        text ->
+          File.write!(full, text)
+      end
+    end
+  end
+
+  defp read_beside(dir) do
+    for path <- [@tag_file | @beside],
+        full = Path.join(dir, path),
+        File.regular?(full),
+        into: %{} do
+      content = File.read!(full)
+
+      if byte_size(content) > Checkpoint.LeftOut.max_file_bytes(),
+        do: {path, {:large, binary_part(content, 0, 3)}},
+        else: {path, content}
+    end
+  end
+
   defp write_snapshot(dir, snapshot) do
     for path <- @paths ++ ["README.md"], not Map.has_key?(snapshot, path) do
       File.rm(Path.join(dir, path))
