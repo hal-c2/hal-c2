@@ -341,6 +341,35 @@ defmodule HalC2.Checkpoint.IndexFilesTest do
     refute_received {:swept, _}
   end
 
+  # What a removal took from a folder before it failed makes the rest look just used.
+  test "an old folder that could be removed only in part goes later, however young it looks",
+       %{git: git} do
+    objects = Path.join(git, "objects")
+    name = leave_objects(git, uuid())
+    pack = Path.join([objects, name, "pack"])
+    lock(pack, 0o500)
+    start_supervised!({IndexFiles, stale_s: 0})
+
+    assert [warning] =
+             warnings(fn ->
+               assert swept(git) == []
+               # From here on everything on this disk is young.
+               :sys.replace_state(IndexFiles, &%{&1 | stale_s: 3600})
+               assert swept(git) == []
+             end)
+
+    assert warning =~ "could not remove #{Path.join(objects, name)}, sweeping left checkpoint"
+    young = leave_objects(git, uuid())
+
+    File.chmod!(pack, 0o700)
+    assert swept(git) == [name]
+    assert left(objects) == [young]
+
+    :ok = IndexFiles.sweep(git, objects)
+    _ = :sys.get_state(IndexFiles)
+    refute_received {:swept, _}
+  end
+
   # A release upgrade hands the server the state of the version that swept only indexes.
   test "after an upgrade the repositories it was done with are swept again", %{git: git} do
     left = leave_objects(git, gone_id())
@@ -352,6 +381,8 @@ defmodule HalC2.Checkpoint.IndexFilesTest do
     :ok = :sys.change_code(IndexFiles, IndexFiles, nil, [])
     :ok = :sys.resume(IndexFiles)
     assert swept(git) == [left]
+    # What a capture still in the old code asks.
+    assert :ok = IndexFiles.sweep(git)
   end
 
   # Sweeps `git` and answers the names removed.

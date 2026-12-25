@@ -483,7 +483,8 @@ defmodule HalC2.CheckpointPropTest do
   # Whatever mix of owners left private indexes in a repository, in its own directory or
   # a worktree's, and object folders in its store, the first capture or restore after the
   # MC starts removes those that go and no other, and is not failed by it. Later ones
-  # remove nothing until it starts again, except a folder that could not be read at first.
+  # remove nothing until it starts again, except a folder that could not be read, or removed
+  # whole, at first.
   @tag :capture_log
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "the first capture or restore removes only the private files of gone owners",
@@ -493,7 +494,7 @@ defmodule HalC2.CheckpointPropTest do
              oneof([:capture, :restore]),
              oneof([:main, :linked]),
              boolean(),
-             boolean()
+             oneof([nil, :unreadable, :unremovable])
            ] do
       swept_files(files, operation, at, stale, locked)
     end
@@ -531,8 +532,9 @@ defmodule HalC2.CheckpointPropTest do
     path
   end
 
-  # With `locked`, part of an old folder without an owner cannot be read until the first
-  # sweep is over: that one spares it, and the next capture has it looked at again.
+  # With `locked`, part of an old folder without an owner cannot be read, or not removed,
+  # until the first sweep is over: that one spares it, and the next capture has it looked at
+  # again. One whose removal was begun goes then however young that made it look.
   defp swept_files(files, operation, at, stale, locked) do
     root = scratch_dir()
     dir = Path.join(root, "repo")
@@ -563,9 +565,10 @@ defmodule HalC2.CheckpointPropTest do
 
       # Its age is read from what is in it, which `locked` hides. A young one is not read.
       old = leave({:objects, ["pack/tmp_pack_1"]}, left_id(:no_owner, ids, 98), git_dirs)
-      locked = locked and stale
-      if locked, do: File.chmod!(Path.join(old, "pack"), 0o000)
-      left = [{old, stale and not locked} | left]
+      locked = if stale, do: locked
+      modes = %{unreadable: 0o000, unremovable: 0o500}
+      if locked, do: File.chmod!(Path.join(old, "pack"), modes[locked])
+      left = [{old, stale and locked == nil} | left]
 
       event = [:hal_c2, :checkpoint, :swept]
       :ok = :telemetry.attach(handler, event, &__MODULE__.relay_swept/4, self())
@@ -582,6 +585,8 @@ defmodule HalC2.CheckpointPropTest do
       first = result == :ok and Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
       told = Enum.sort(removed) == Enum.sort(for {path, true} <- left, do: path)
 
+      if locked == :unremovable, do: :sys.replace_state(IndexFiles, &%{&1 | stale_s: 3600})
+
       # A case that failed already waits for no more sweeps.
       first and told and
         later_sweeps(git_dirs, ids, [{old, stale} | tl(left)], locked && old)
@@ -595,7 +600,7 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
-  # The sweeps after the first: `locked` is the folder that one could not read, if any.
+  # The sweeps after the first: `locked` is the folder that one had to spare, if any.
   defp later_sweeps(git_dirs, ids, left, locked) do
     objects = Path.join(git_dirs.main, "objects")
 

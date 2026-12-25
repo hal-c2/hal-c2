@@ -570,6 +570,18 @@ defmodule HalC2.CheckpointTest do
     assert git!(fresh, ~w(status --porcelain)) == "?? file.txt\n"
   end
 
+  test "a checkout whose path holds a newline is captured and restored", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "two\nlines")
+    File.mkdir_p!(dir)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+
+    assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/newline")
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+    assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/newline")
+    assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+  end
+
   # The capture's private object directory was listed with a glob on its absolute path,
   # so a checkout named like a pattern published nothing and the checkpoint was lost.
   test "a capture in a checkout whose path holds glob characters is kept", %{tmp_dir: dir} do

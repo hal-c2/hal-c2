@@ -436,11 +436,19 @@ defmodule HalC2.Checkpoint do
   # repository's object directory.
   defp start(cwd, ref) do
     with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
-         {:ok, paths} <-
-           git(cwd, ~w(rev-parse --path-format=absolute --git-path objects --git-path index)),
-         [objects, real] = String.split(String.trim(paths), "\n", parts: 2),
+         {:ok, [objects, real]} <- git_paths(cwd, ~w(--git-path objects), ~w(--git-path index)),
          :ok <- index_unlocked(real),
          do: {:ok, String.trim(commit), real, Path.expand(objects, cwd)}
+  end
+
+  # Two paths of the repository at `cwd` from one git, which repeats an argument it does not
+  # know as it is: a path can hold a newline, so a line of its own tells them apart.
+  defp git_paths(cwd, first, second) do
+    between = "--hal-c2-next"
+
+    with {:ok, out} <-
+           git(cwd, ~w(rev-parse --path-format=absolute) ++ first ++ [between | second]),
+         do: {:ok, out |> String.trim_trailing("\n") |> String.split("\n#{between}\n")}
   end
 
   defp restore_ref(cwd, ref) do
@@ -1127,9 +1135,8 @@ defmodule HalC2.Checkpoint do
   end
 
   defp capture_once(cwd, ref, durable, links, commit) do
-    with {:ok, paths} <-
-           git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
-         [common, shared] <- String.split(paths, "\n", trim: true) do
+    with {:ok, [common, shared]} <-
+           git_paths(cwd, ~w(--git-common-dir), ~w(--git-path objects)) do
       id = IndexFiles.id()
       index = Path.join(common, "hal-c2-checkpoint-index-#{id}")
       shared = Path.expand(shared, cwd)

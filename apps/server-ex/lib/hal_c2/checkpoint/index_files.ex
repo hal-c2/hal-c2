@@ -27,7 +27,8 @@ defmodule HalC2.Checkpoint.IndexFiles do
 
   A folder was last touched when the newest thing in it was. Anything unreadable counts
   as alive. A sweep that could not read or remove something is done again by the next
-  capture or restore, and says so in the log only the first time.
+  capture or restore, and says so in the log only the first time. What it began to remove
+  goes then by its owner alone, since the removal itself touched it.
 
   Start times are `HalC2.Subprocess.Orphans`'s, from `/proc` on Linux and `ps` on macOS,
   where the first process's stands for the boot. Windows has no such reading, so files
@@ -71,11 +72,19 @@ defmodule HalC2.Checkpoint.IndexFiles do
   @spec sweep(Path.t(), Path.t()) :: :ok
   def sweep(dir, objects), do: GenServer.cast(__MODULE__, {:sweep, dir, objects})
 
-  # `swept` holds the repositories done with, `warned` what the log was told.
+  @doc false
+  # Called by a capture or restore a release upgrade found in the code before object
+  # folders were swept. The next one asks.
+  def sweep(_dir), do: :ok
+
+  # `swept` holds the repositories done with, `warned` what the log was told, and `begun`
+  # the paths whose removal failed, by repository.
   @impl true
   def init(opts) do
     state = %{stale_s: Keyword.get(opts, :stale_s, @stale_s), swept: MapSet.new()}
-    {:ok, Map.merge(state, %{uid: nil, warned: MapSet.new()}), {:continue, {:me, opts[:uid]}}}
+
+    {:ok, Map.merge(state, %{uid: nil, warned: MapSet.new(), begun: %{}}),
+     {:continue, {:me, opts[:uid]}}}
   end
 
   # Read before a capture needs it: on macOS it runs a few programs.
@@ -88,19 +97,27 @@ defmodule HalC2.Checkpoint.IndexFiles do
   @impl true
   def handle_cast({:sweep, dir, objects}, state) do
     common = common(dir)
+    repository = {common, objects}
 
-    if {common, objects} in state.swept do
+    if repository in state.swept do
       {:noreply, state}
     else
-      {failed, removed} = Enum.split_with(remove_left(common, objects, state), &is_tuple/1)
-      :telemetry.execute([:hal_c2, :checkpoint, :swept], %{}, %{dir: common, removed: removed})
-      said = MapSet.new(failed, fn {:failed, message} -> message end)
+      begun = Map.get(state.begun, repository, MapSet.new())
+      left = remove_left(common, objects, Map.put(state, :begun, begun))
+      {failed, removed} = Enum.split_with(left, &is_tuple/1)
+      said = MapSet.new(failed, fn {:failed, _what, _path, message} -> message end)
       for message <- MapSet.difference(said, state.warned), do: Logger.warning(message)
+      # Last: a receipt that all of the sweep is over.
+      :telemetry.execute([:hal_c2, :checkpoint, :swept], %{}, %{dir: common, removed: removed})
       state = update_in(state.warned, &MapSet.union(&1, said))
 
-      if failed == [],
-        do: {:noreply, update_in(state.swept, &MapSet.put(&1, {common, objects}))},
-        else: {:noreply, state}
+      if failed == [] do
+        state = update_in(state.begun, &Map.delete(&1, repository))
+        {:noreply, update_in(state.swept, &MapSet.put(&1, repository))}
+      else
+        begun = for {:failed, "remove", path, _message} <- failed, into: begun, do: path
+        {:noreply, put_in(state.begun[repository], begun)}
+      end
     end
   end
 
@@ -110,7 +127,7 @@ defmodule HalC2.Checkpoint.IndexFiles do
   # From before folders were swept: the repositories it was done with are swept again.
   @impl true
   def code_change(_old, state, _extra),
-    do: {:ok, Map.merge(%{uid: uid(:os.type()), warned: MapSet.new()}, state)}
+    do: {:ok, Map.merge(%{uid: uid(:os.type()), warned: MapSet.new(), begun: %{}}, state)}
 
   # The directory a repository's worktrees share: a linked worktree's own names it. `dir`
   # is git's own answer for a repository, its links resolved, and `commondir` git's file.
@@ -123,7 +140,7 @@ defmodule HalC2.Checkpoint.IndexFiles do
   end
 
   # Captures stage in the shared directory, restores in their worktree's own. Answers the
-  # paths removed, and a `{:failed, message}` for each that could not be read or removed.
+  # paths removed, and a `failed/3` for each that could not be read or removed.
   defp remove_left(common, objects, state) do
     worktrees = [common | entries(Path.join(common, "worktrees"))]
     indexes = worktrees |> each(&entries/1) |> each(&remove_left_path(&1, :index, state))
@@ -158,7 +175,7 @@ defmodule HalC2.Checkpoint.IndexFiles do
 
   defp failed(what, path, reason) do
     reason = if is_atom(reason), do: :file.format_error(reason), else: reason
-    {:failed, "could not #{what} #{path}, sweeping left checkpoint files: #{reason}"}
+    {:failed, what, path, "could not #{what} #{path}, sweeping left checkpoint files: #{reason}"}
   end
 
   @types %{index: :regular, objects: :directory}
@@ -166,14 +183,16 @@ defmodule HalC2.Checkpoint.IndexFiles do
   # sobelow_skip ["Traversal.FileModule"]
   defp remove_left_path(path, kind, state) do
     type = @types[kind]
-    stale_before = System.os_time(:second) - state.stale_s
+    # Every time there is comes before it for a removal already begun.
+    stale_before =
+      if path in state.begun, do: :infinity, else: System.os_time(:second) - state.stale_s
 
     with owner when owner != nil <- named_owner(kind, Path.basename(path)),
          {:ok, %{type: ^type, uid: uid}} <- File.lstat(path),
          :left <- state_of(fate(owner, me()), uid == state.uid, path, stale_before) do
       remove(kind, path)
     else
-      {:failed, _} = failed -> [failed]
+      {:failed, _what, _path, _message} = failed -> [failed]
       {:error, reason} when reason != :enoent -> [failed("read", path, reason)]
       _ -> []
     end
