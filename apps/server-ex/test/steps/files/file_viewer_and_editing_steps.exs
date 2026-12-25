@@ -385,6 +385,113 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  step "the disk {string} in {string} is on fills up halfway through a save",
+       %{args: [file, project]} = context do
+    World.put_app_env(:file_write, fn
+      # The `.gitignore` the text is hidden by, which comes first.
+      file, "*\n" -> :file.write(file, "*\n")
+      file, text -> with :ok <- :file.write(file, half(text)), do: {:error, :enospc}
+    end)
+
+    write(context, project, file, "export const app = () => \"shop\";\n")
+  end
+
+  step "the save is refused because there is no space left on the device", context do
+    assert {:error, message, %{"_tag" => "ProjectWriteFileError"}} = context.reply
+    assert message =~ "no space left on device"
+    context
+  end
+
+  # The save's process is what is killed: nothing it would still do is done.
+  step "the MC was killed halfway through saving {string} in {string}",
+       %{args: [file, project]} = context do
+    World.put_app_env(:file_save_notes, true)
+    context = write(context, project, file, "export const app = () => \"shop\";\n")
+    Mc.ensure(HalC2.Workspace)
+
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        Process.exit(self(), :kill)
+        Process.sleep(60_000)
+    end)
+
+    root = World.project(context, project).root
+    input = %{"cwd" => root, "relativePath" => file, "contents" => "export const app = 1;\n"}
+    {_pid, ref} = spawn_monitor(fn -> HalC2.Workspace.write_file(input) end)
+    assert_receive {:DOWN, ^ref, _, _, :killed}, 5_000
+    assert [_left] = beside(root, file)
+    context
+  end
+
+  step "{string} in {string} holds its old text, with nothing left beside it",
+       %{args: [file, project]} = context do
+    # A start clears what a kill left in a task of its own.
+    for task <- Task.Supervisor.children(:sys.get_state(HalC2.Workspace).tasks) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    end
+
+    root = World.project(context, project).root
+    assert File.read!(Path.join(root, file)) == context.contents
+    assert beside(root, file) == []
+    context
+  end
+
+  step "the save of {string} in {string} is halfway through",
+       %{args: [file, project]} = context do
+    context = write(context, project, file, "export const app = () => \"shop\";\n")
+    Mc.ensure(HalC2.Workspace)
+    parent = self()
+
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        send(parent, :halfway)
+        Process.sleep(60_000)
+    end)
+
+    input = %{
+      "cwd" => World.project(context, project).root,
+      "relativePath" => file,
+      "contents" => "export const app = 1;\n"
+    }
+
+    # Linked, so it ends with the scenario.
+    spawn_link(fn -> HalC2.Workspace.write_file(input) end)
+    assert_receive :halfway, 5_000
+    context
+  end
+
+  step "an agent adds everything in {string} to git", %{args: [project]} = context do
+    root = World.project(context, project).root
+    # The save is still running.
+    assert [_beside] = beside(root, "src/app.ts")
+    World.git!(root, ~w(add -A))
+    Map.put(context, :git_root, root)
+  end
+
+  step "git has {string} with its old text, and nothing else from beside it",
+       %{args: [file]} = context do
+    root = context.git_root
+    assert World.git!(root, ["ls-files", "--", Path.dirname(file)]) == file
+    assert World.git!(root, ["show", ":" <> file]) == String.trim(context.contents)
+    context
+  end
+
+  defp half(text), do: binary_part(text, 0, div(byte_size(text), 2))
+
+  defp beside(root, file) do
+    path = Path.join(root, file)
+    File.ls!(Path.dirname(path)) -- [Path.basename(path)]
+  end
+
   step "the host has the folder {string} with {string} in it",
        %{args: [folder, file]} = context do
     path = Host.path(context, folder)

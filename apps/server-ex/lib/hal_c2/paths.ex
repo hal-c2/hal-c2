@@ -160,6 +160,42 @@ defmodule HalC2.Paths do
     end
   end
 
+  @hold_tries 20
+  @hold_wait_ms 100
+  @held [:eacces, :ebusy, :eperm]
+
+  @doc """
+  Renames `tmp` over `path`. On Windows a program that holds the file open (a virus
+  scanner, a sync client) makes that fail for a moment, so there it is tried every
+  `@hold_wait_ms` for about two seconds (`@hold_tries`) while the reason is one of
+  `held/0`. `check` is asked before each try, and an error it gives is taken as the
+  rename's. `tmp` is still there after a failure.
+
+  `config :hal_c2, file_rename:` is the rename (tests make a holder with it),
+  `hold_wait_ms:` the wait between tries.
+  """
+  @spec rename_waiting(Path.t(), Path.t(), (-> :ok | {:error, reason})) :: :ok | {:error, reason}
+        when reason: term
+  def rename_waiting(tmp, path, check \\ fn -> :ok end),
+    do: rename_waiting(tmp, path, check, @hold_tries)
+
+  defp rename_waiting(tmp, path, check, tries_left) do
+    rename = Application.get_env(:hal_c2, :file_rename, &File.rename/2)
+    windows? = Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt}
+
+    case with(:ok <- check.(), do: rename.(tmp, path)) do
+      {:error, reason} when reason in @held and windows? and tries_left > 0 ->
+        Process.sleep(Application.get_env(:hal_c2, :hold_wait_ms, @hold_wait_ms))
+        rename_waiting(tmp, path, check, tries_left - 1)
+
+      done ->
+        done
+    end
+  end
+
+  @doc "The reasons a file held open by another program gives on Windows."
+  def held, do: @held
+
   @doc """
   Where the MC keeps disposable files (`HalC2.Scratch`) given the folder the user chose,
   or `HAL_C2_TMPDIR` without one: a folder of this home's own in it, so MCs given the same
