@@ -12,9 +12,13 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   A rewind claims a checkout (#3168): it is told every thread whose latest turn was let go
   in an overlapping one, with that turn's run, and every overlapping hold, so no turn is at
-  work there unseen; the turns that come after wait. An upgrade in place from the version
-  that wrote no turns down keeps every hold and waiting turn, and a turn that begins after
-  it is seen.
+  work there unseen; the turns that come after wait. An upgrade in place from either older
+  version keeps every hold and waiting turn.
+
+  A registry that restarted, or came from the version that wrote no turns down, has the
+  turns under way read by the claims after it: each is told where its run went to work,
+  never where its thread's row has moved to since, and a thread whose stream does not
+  answer is named to every claim until it can be read, ends its run or begins another.
   """
 
   use ExUnit.Case, async: false
@@ -24,6 +28,28 @@ defmodule HalC2.CheckpointRestoresPropTest do
   alias HalC2.Checkpoint.Restores
 
   @moduletag timeout: :infinity
+
+  @threads ~w(t1 t2 t3)
+
+  defmodule Scope do
+    @moduledoc "A thread's stream, as far as the registry asks it: its checkpoint scope."
+    use GenServer
+
+    def child_spec(id), do: %{id: {__MODULE__, id}, start: {__MODULE__, :start_link, [id]}}
+
+    def start_link(id),
+      do: GenServer.start_link(__MODULE__, nil, name: {:via, Registry, {registry(), id}})
+
+    def put(id, scope), do: GenServer.call({:via, Registry, {registry(), id}}, {:put, scope})
+    def registry, do: HalC2.Streams.Registry
+
+    @impl true
+    def init(nil), do: {:ok, nil}
+
+    @impl true
+    def handle_call({:put, scope}, _from, _scope), do: {:reply, :ok, scope}
+    def handle_call({:get, "checkpoint-scope", _id}, _from, scope), do: {:reply, scope, scope}
+  end
 
   # Each name, and the folder it really is. Links: "ab" -> w/a/b (absolute), "ab2" ->
   # "ab" (a link to a link), "wl" -> "w" (a linked parent), "wd" -> "wl/d" (a link
@@ -77,11 +103,16 @@ defmodule HalC2.CheckpointRestoresPropTest do
                 self()
               )
 
-            HalC2.Prop.start_services([Restores])
+            # The sidebar's rows, which this process writes.
+            :ets.new(HalC2.Shell, [:named_table])
+            streams = [{Registry, keys: :unique, name: Scope.registry()}]
+            HalC2.Prop.start_services(streams ++ for(t <- @threads, do: {Scope, t}) ++ [Restores])
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             :telemetry.detach(handler)
             stop_all()
+            :ets.delete(HalC2.Shell)
+            Application.delete_env(:hal_c2, :streams_hook)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -103,8 +134,21 @@ defmodule HalC2.CheckpointRestoresPropTest do
   # forgets it), whether it is held for a guard (`guarded`) and whether the restore's
   # process still runs (`running`; a killed one's guard may still be stopping its git).
   # waiters: a waiting turn's folder and thread, and whether its process lives.
-  # turns: the run and folder of each thread's latest turn, once let go.
-  def initial_state, do: %{next: 0, holds: %{}, waiters: %{}, turns: %{}}
+  # turns: the run and folder of each thread's latest turn, once let go or read.
+  # running: the run each thread's row says is under way, and where it went to work.
+  # stuck: the threads whose stream does not answer. unread: whether a run may be under way
+  # that the registry has not read.
+  def initial_state do
+    %{
+      next: 0,
+      holds: %{},
+      waiters: %{},
+      turns: %{},
+      running: %{},
+      stuck: MapSet.new(),
+      unread: true
+    }
+  end
 
   def command(state) do
     names = elements(Map.keys(@canon))
@@ -116,10 +160,15 @@ defmodule HalC2.CheckpointRestoresPropTest do
       [
         {4, {:call, __MODULE__, :hold, [state.next, names, boolean()]}},
         {3, {:call, __MODULE__, :claim, [state.next, names]}},
-        {4, {:call, __MODULE__, :await, [state.next, names, elements(~w(t1 t2 t3))]}},
+        {4, {:call, __MODULE__, :await, [state.next, names, elements(@threads)]}},
         {1, {:call, __MODULE__, :restart, []}},
-        {1, {:call, __MODULE__, :upgrade, []}}
+        {1, {:call, __MODULE__, :upgrade, [elements([1, 2])]}},
+        {2, {:call, __MODULE__, :stick, [elements(@threads), boolean()]}}
       ] ++
+        if(state.running == %{},
+          do: [],
+          else: [{1, {:call, __MODULE__, :end_run, [elements(Map.keys(state.running))]}}]
+        ) ++
         if(running == [],
           do: [],
           else: [
@@ -144,6 +193,9 @@ defmodule HalC2.CheckpointRestoresPropTest do
   def precondition(state, {:call, _, :abandon, [w]}),
     do: match?(%{alive: true}, state.waiters[w])
 
+  def precondition(state, {:call, _, :end_run, [thread]}),
+    do: is_map_key(state.running, thread)
+
   def precondition(state, {:call, _, :hold, [id, _name, _guarded]}), do: id == state.next
   def precondition(state, {:call, _, :claim, [id, _name]}), do: id == state.next
   def precondition(state, {:call, _, :await, [id, _name, _thread]}), do: id == state.next
@@ -156,12 +208,18 @@ defmodule HalC2.CheckpointRestoresPropTest do
   end
 
   def next_state(state, result, {:call, mod, :claim, [h, name]}),
-    do: next_state(state, result, {:call, mod, :hold, [h, name, false]})
+    do: next_state(read(state), result, {:call, mod, :hold, [h, name, false]})
 
   # The thread's turn before is over, whether it was let go or still waits.
   def next_state(state, _result, {:call, _, :await, [w, name, thread]}) do
     path = @canon[name]
-    state = %{state | next: w + 1, turns: Map.delete(state.turns, thread)}
+
+    state = %{
+      state
+      | next: w + 1,
+        turns: Map.delete(state.turns, thread),
+        running: Map.put(state.running, thread, {w, path})
+    }
 
     if blocked?(state, path),
       do: put_in(state.waiters[w], %{path: path, alive: true, thread: thread}),
@@ -183,14 +241,37 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   def next_state(state, _result, {:call, _, :restart, []}) do
     holds = Map.new(state.holds, fn {h, hold} -> {h, %{hold | live: false}} end)
-    %{state | holds: holds, waiters: %{}, turns: %{}}
+    %{state | holds: holds, waiters: %{}, turns: %{}, unread: true}
   end
 
-  # The state before named no thread for a waiting turn. No thread has a row here, so there
-  # is no turn from before for the registry to read.
-  def next_state(state, _result, {:call, _, :upgrade, []}) do
+  # The second version had the turns it had read, all of them.
+  def next_state(%{unread: false} = state, _result, {:call, _, :upgrade, [2]}), do: state
+
+  # The state before named no thread for a waiting turn.
+  def next_state(state, _result, {:call, _, :upgrade, [_version]}) do
     waiters = Map.new(state.waiters, fn {w, waiter} -> {w, %{waiter | thread: nil}} end)
-    %{state | waiters: waiters, turns: %{}}
+    %{state | waiters: waiters, turns: %{}, unread: true}
+  end
+
+  def next_state(state, _result, {:call, _, :stick, [thread, stuck]}) do
+    change = if stuck, do: &MapSet.put/2, else: &MapSet.delete/2
+    %{state | stuck: change.(state.stuck, thread)}
+  end
+
+  def next_state(state, _result, {:call, _, :end_run, [thread]}),
+    do: %{state | running: Map.delete(state.running, thread)}
+
+  # What a claim reads: every run under way the registry knows no turn of the thread of.
+  defp read(state) do
+    {unplaced, read} = state |> unread() |> Map.split(MapSet.to_list(state.stuck))
+    %{state | turns: Map.merge(state.turns, read), unread: unplaced != %{}}
+  end
+
+  defp unread(%{unread: false}), do: %{}
+
+  defp unread(state) do
+    waiting = for {_w, %{thread: thread}} <- state.waiters, do: thread
+    Map.drop(state.running, Map.keys(state.turns) ++ waiting)
   end
 
   defp ends(state, {:call, _, _, [h]}) do
@@ -215,12 +296,14 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   def postcondition(state, {:call, _, :claim, [_h, name]}, result) do
     path = @canon[name]
+    unplaced = for {thread, _run} <- unread(state), thread in state.stuck, do: thread
+    state = read(state)
 
     turns =
       for {thread, {run, at}} <- state.turns, overlap?(at, path), do: {thread, "run-#{run}", at}
 
     holds = for {_h, %{live: true, path: at}} <- state.holds, overlap?(at, path), do: at
-    result == {:ok, Enum.sort(turns), Enum.sort(holds)}
+    result == {:ok, Enum.sort(turns), Enum.sort(holds), Enum.sort(unplaced)}
   end
 
   def postcondition(state, {:call, _, :await, [_w, name, _thread]}, result),
@@ -237,8 +320,9 @@ defmodule HalC2.CheckpointRestoresPropTest do
     result == {ended, MapSet.new(woken), map_size(after_state.waiters)}
   end
 
-  def postcondition(_state, {:call, _, op, _}, result) when op in [:abandon, :upgrade],
-    do: result == :ok
+  def postcondition(_state, {:call, _, op, _}, result)
+      when op in [:abandon, :upgrade, :stick, :end_run],
+      do: result == :ok
 
   def postcondition(state, {:call, _, :restart, []}, result) do
     woken = for {w, %{alive: true}} <- state.waiters, do: w
@@ -326,19 +410,22 @@ defmodule HalC2.CheckpointRestoresPropTest do
     root = Restores.real(Process.get(:root))
 
     receive do
-      {:claimed, ^h, %{turns: turns, holds: holds}} ->
+      {:claimed, ^h, %{turns: turns, holds: holds, unplaced: unplaced}} ->
         turns = for t <- turns, do: {t.thread, t.run, Path.relative_to(t.path, root)}
-        {:ok, Enum.sort(turns), holds |> Enum.map(&Path.relative_to(&1, root)) |> Enum.sort()}
+        holds = Enum.map(holds, &Path.relative_to(&1, root))
+        {:ok, Enum.sort(turns), Enum.sort(holds), Enum.sort(unplaced)}
     after
       @receipt_ms -> :no_claim
     end
   end
 
   # A turn of `thread` awaiting `name`: it either returns at once or the registry says it
-  # waits.
+  # waits. Its scope says where it goes to work; its thread's row has moved on.
   def await(w, name, thread) do
     test = self()
     path = Path.join(Process.get(:root), name)
+    :ok = Scope.put(thread, %{"runId" => "run-#{w}", "cwd" => path})
+    row(thread, "run-#{w}")
 
     pid =
       spawn(fn ->
@@ -455,15 +542,42 @@ defmodule HalC2.CheckpointRestoresPropTest do
     {:ok, woken(waiting)}
   end
 
-  # An upgrade in place, with the state the version before had.
-  def upgrade do
-    :sys.replace_state(Restores, fn state ->
-      %{holds: state.holds, waiters: for({from, path, _} <- state.waiters, do: {from, path})}
-    end)
-
+  # An upgrade in place, with the state that `version` had.
+  def upgrade(version) do
+    :sys.replace_state(Restores, &older(&1, version))
     :ok = :sys.suspend(Restores)
-    :ok = :sys.change_code(Restores, Restores, "1", [])
+    :ok = :sys.change_code(Restores, Restores, "#{version}", [])
     :sys.resume(Restores)
+  end
+
+  defp older(state, 1),
+    do: %{holds: state.holds, waiters: for({from, path, _} <- state.waiters, do: {from, path})}
+
+  # It read the turns at its first call: until then it had only what the first left it.
+  defp older(%{unread: true} = state, 2) do
+    waiters = for {from, path, _} <- state.waiters, do: {from, path, nil}
+    %{holds: state.holds, waiters: waiters, turns: nil}
+  end
+
+  defp older(state, 2), do: Map.delete(state, :unread)
+
+  # The thread's stream stops answering, or answers again.
+  def stick(thread, stuck) do
+    {_, _, [threads]} = Application.get_env(:hal_c2, :streams_hook, {nil, nil, [[]]})
+    threads = if stuck, do: [thread | threads], else: Enum.reject(threads, &(&1 == thread))
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :stuck, [threads]})
+  end
+
+  @doc false
+  def stuck(threads, _stage, thread), do: if(thread in threads, do: exit(:stuck))
+
+  def end_run(thread), do: row(thread, nil)
+
+  defp row(thread, run) do
+    folder = Path.join(Process.get(:root), "elsewhere")
+    row = %{"activeRunId" => run, "worktreePath" => folder}
+    :ets.insert(HalC2.Shell, {{node(), thread}, {"thread", row}})
+    :ok
   end
 
   defp woken(waiters) do
