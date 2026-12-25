@@ -154,6 +154,15 @@ def refusal(name):
 REFUSE_CODE = int(os.environ.get("FAKE_CODEX_REFUSE_CODE", "-32600"))
 
 
+def limits_given():
+    """What FAKE_CODEX_LIMITS_FILE holds now, or None."""
+    path = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
 def limits_fail():
     """Whether this quota read, after a redemption, is one FAKE_CODEX_LIMITS_FAIL still fails."""
     path = os.environ.get("FAKE_CODEX_LIMITS_FAIL", "")
@@ -1060,8 +1069,15 @@ for line in sys.stdin:
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
     # FAKE_CODEX_LIMITS_DELAY_MS delays the quota answer. A FAKE_CODEX_LIMITS_FILE holds the
-    # allowance to report instead (JSON), and a FAKE_CODEX_LIMITS_FAIL file how many more
-    # reads after a redemption fail.
+    # allowance to report instead (JSON), or "error", "silence" (no answer) or "exit" (the
+    # app-server dies on the read), and a FAKE_CODEX_LIMITS_FAIL file how many more reads
+    # after a redemption fail.
+    elif method == "account/rateLimits/read" and isinstance(limits_given(), str):
+        given = limits_given()
+        if given == "error":
+            send({"id": mid, "error": {"code": -32000, "message": "usage is unavailable"}})
+        elif given == "exit":
+            os._exit(1)
     elif method == "account/rateLimits/read" and limits_fail():
         send({"id": mid, "error": {"code": -32000, "message": "usage is briefly unavailable for me@example.com"}})
     elif method == "account/rateLimits/read":
@@ -1091,10 +1107,7 @@ for line in sys.stdin:
         if individual:
             main = {"limitId": "codex", "planType": usage_plan,
                     "individualLimit": {"remainingPercent": float(individual), "resetsAt": 1792000000}}
-        given = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
-        if given and os.path.exists(given):
-            with open(given) as f:
-                main = json.load(f)
+        main = limits_given() or main
         # FAKE_CODEX_WORKSPACE is the workspace (`accountId`) the quota belongs to.
         workspace = os.environ.get("FAKE_CODEX_WORKSPACE")
         send({"id": mid, "result": {
