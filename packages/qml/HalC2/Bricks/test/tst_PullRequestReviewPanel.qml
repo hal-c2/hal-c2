@@ -15,6 +15,8 @@ Item {
         id: review
 
         property bool busy: false
+        property string codeMessage: ""
+        property string codeStatus: "ready"
         property var conversation: []
         property var detail: ({
                 title: "Fix the tax line",
@@ -26,6 +28,7 @@ Item {
                 labels: [],
                 reviewers: []
             })
+        property string message: ""
         property var model: null
         property bool online: true
         property string problem: ""
@@ -54,6 +57,21 @@ Item {
                     return found;
             }
             return null;
+        }
+
+        // A host's rate limit refusing a refresh took the pull request off the screen.
+        function test_a_failed_refresh_keeps_what_was_read_and_says_why() {
+            const stale = find(panel, "reviewStale");
+            const conversation = find(panel, "reviewConversation");
+            verify(!stale.visible);
+            for (const field of ["message", "codeMessage"]) {
+                review[field] = "GitLab's API rate limit was reached.";
+                verify(stale.visible, field);
+                compare(stale.text, "GitLab's API rate limit was reached. The pull request shows as last read.");
+                verify(conversation.visible);
+                review[field] = "";
+                verify(!stale.visible, field);
+            }
         }
 
         // It ran over the buttons below it and out of the panel.

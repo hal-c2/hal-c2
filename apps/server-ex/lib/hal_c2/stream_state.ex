@@ -881,7 +881,10 @@ defmodule HalC2.StreamState do
     state =
       Store.reduce_stream(path, stream_id, seq, state, &apply_stored(&2, &1, path, stream_id))
 
-    if store, do: reindex(state, keep, stream_id, store)
+    # With no source yet it reads no cold row, which this process could only wait on itself for:
+    # the backfill reads the thread whole (`HalC2.Search.backfill/0`).
+    if store,
+      do: reindex(state, for({k, id} <- keep, do: %{kind: k, entity: id}), stream_id, store)
 
     case plan do
       # Nothing went cold: the hot snapshot is the whole one, written as for a short thread.
@@ -938,7 +941,7 @@ defmodule HalC2.StreamState do
 
     if store do
       # Before the snapshot: one past a damaged row says the index has it too.
-      reindex(state, keys, stream_id, store)
+      reindex(state, events, stream_id, store)
       compact(state, store)
     else
       state
@@ -947,12 +950,10 @@ defmodule HalC2.StreamState do
 
   # The index follows commits, so what it holds of a message is from before its row was
   # damaged. Those after the damaged row are indexed too, since they may build on it.
-  defp reindex(%{damaged: []}, _keys, _stream_id, _store), do: :ok
+  defp reindex(%{damaged: []}, _changed, _stream_id, _store), do: :ok
 
-  defp reindex(state, keys, stream_id, store) do
-    ids = for {"message", id} <- keys, uniq: true, do: id
-    HalC2.Search.reindex(stream_id, ids, state, store)
-  end
+  defp reindex(state, changed, stream_id, store),
+    do: HalC2.Search.reindex(stream_id, changed, state, store)
 
   @doc """
   Demotes what has gone cold, when there is enough of it, and writes the cold rows

@@ -71,9 +71,11 @@ defmodule HalC2.SourceControl.Publish do
 
   # --- creating -----------------------------------------------------------------------
 
-  # `{:ok, repository}` as the host described it, nil when its answer does not say.
+  # `{:ok, repository}` as the host described it, nil when its answer does not say. The
+  # user asked for it, so it goes out while a rate limit pauses background reads.
   defp create(provider, cwd, name, visibility) do
-    with {:error, {_reason, detail}} <- ask(provider, cwd, name, visibility) do
+    with {:error, {_reason, detail}} <-
+           GitHub.asked(fn -> ask(provider, cwd, name, visibility) end) do
       if detail =~ @unanswered,
         do:
           {:error,
@@ -84,8 +86,7 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   defp ask("github", cwd, name, visibility) do
-    with {:ok, out} <-
-           GitHub.asked(fn -> GitHub.gh(cwd, ["repo", "create", name, "--" <> visibility]) end),
+    with {:ok, out} <- GitHub.gh(cwd, ["repo", "create", name, "--" <> visibility]),
          do: {:ok, printed(out)}
   end
 
@@ -233,14 +234,20 @@ defmodule HalC2.SourceControl.Publish do
 
   # --- the remote and the first push --------------------------------------------------
 
-  # A remote already at the repository, over either protocol, else a new one named
-  # `preferred`, numbered when that name is taken: no remote is ever changed here.
+  # A remote that fetches from the repository and pushes to it, over either protocol, else
+  # a new one named `preferred`, numbered when that name is taken: no remote is ever
+  # changed here. The addresses are compared as configured, before `insteadOf`, which a
+  # user's ssh host alias goes through.
   defp ensure_remote(cwd, preferred, repository, url) do
     remotes = remotes(cwd)
     keys = Enum.map([repository["url"], repository["sshUrl"]], &AgentSessions.remote_key/1)
 
-    case Enum.find(remotes, fn {_, at} -> AgentSessions.remote_key(at) in keys end) do
-      {name, at} ->
+    at_repository? = fn {_name, urls, push_urls} ->
+      urls != [] and Enum.all?(urls ++ push_urls, &(AgentSessions.remote_key(&1) in keys))
+    end
+
+    case Enum.find(remotes, at_repository?) do
+      {name, [at | _], _} ->
         {:ok, %{name: name, url: at, added?: false}}
 
       nil ->
@@ -259,12 +266,19 @@ defmodule HalC2.SourceControl.Publish do
     end
   end
 
+  # Each remote with its configured `url`s and `pushurl`s.
   defp remotes(cwd) do
-    case Git.ok(cwd, ["config", "--get-regexp", ~S"^remote\..*\.url$"]) do
+    case Git.ok(cwd, ["config", "--get-regexp", ~S"^remote\..*\.(url|pushurl)$"]) do
       {:ok, out} ->
-        for line <- String.split(out, "\n", trim: true),
-            [_, name, url] <- [Regex.run(~r/^remote\.(.+)\.url (.*)$/, line)],
-            do: {name, url}
+        configured =
+          for line <- String.split(out, "\n", trim: true),
+              [_, name, key, url] <- [Regex.run(~r/^remote\.(.+)\.(url|pushurl) (.*)$/, line)],
+              do: {name, key, url}
+
+        for name <- configured |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+          of = fn key -> for {^name, ^key, url} <- configured, do: url end
+          {name, of.("url"), of.("pushurl")}
+        end
 
       _ ->
         []

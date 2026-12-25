@@ -100,7 +100,7 @@ defmodule HalC2.Steps.SourceControl.StatusChangeRequests do
     World.cli_rules(context, [
       %{
         "cmd" => "glab",
-        "args" => ["mr list", "--source-branch #{@branch}"],
+        "args" => ["api projects/:fullpath/merge_requests?source_branch=#{encoded_branch()}&"],
         "stdout" => [
           %{
             "iid" => 5,
@@ -204,8 +204,14 @@ defmodule HalC2.Steps.SourceControl.StatusChangeRequests do
     context
   end
 
+  defp encoded_branch, do: URI.encode(@branch, &URI.char_unreserved?/1)
+
   defp assert_asked(context, "GitLab"),
-    do: assert([%{"cmd" => "glab"} | _] = World.cli_calls(context, "--source-branch #{@branch}"))
+    do:
+      assert(
+        [%{"cmd" => "glab"} | _] =
+          World.cli_calls(context, "source_branch=#{encoded_branch()}&")
+      )
 
   defp assert_asked(context, "Azure DevOps"),
     do: assert([%{"cmd" => "az"} | _] = World.cli_calls(context, "--source-branch #{@branch}"))

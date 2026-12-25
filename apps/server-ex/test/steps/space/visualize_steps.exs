@@ -94,10 +94,16 @@ defmodule HalC2.Steps.Space.Visualize do
 
   step "an older MC indexed them, not saying who typed what", context do
     # Index casts land before this write returns.
-    Store.delete_meta("messages_typed_2")
+    Store.put_meta("test.flush", "1")
     {:ok, db} = Exqlite.Sqlite3.open(Store.path())
     :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
-    :ok = Exqlite.Sqlite3.execute(db, "UPDATE messages SET typed = NULL")
+
+    :ok =
+      Exqlite.Sqlite3.execute(
+        db,
+        "UPDATE messages SET typed = NULL; UPDATE streams SET searched = NULL"
+      )
+
     :ok = Exqlite.Sqlite3.close(db)
     context
   end
@@ -110,7 +116,7 @@ defmodule HalC2.Steps.Space.Visualize do
 
     :ok =
       Exqlite.Sqlite3.execute(db, """
-      UPDATE messages SET typed = NULL;
+      UPDATE messages SET typed = NULL, created_at = created_at;
       INSERT INTO messages (stream, id, role, text, created_at)
         SELECT stream, 'since-deleted', 'user', 'gone', created_at FROM messages LIMIT 1;
       """)
@@ -252,7 +258,6 @@ defmodule HalC2.Steps.Space.Visualize do
           Mix.Tasks.HalC2.Thread.Import.run([context.thread_file, "--project", project.id])
         after
           Mix.shell(shell)
-          GenServer.stop(Store)
         end
       end)
 

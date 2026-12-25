@@ -1183,20 +1183,17 @@ defmodule HalC2.Subprocess.Orphans do
 
   @doc """
   The pid of something a program left at work in the folder `dir` (a canonical path): a
-  process with its `mark`, in any group, whose working directory or an open file is `dir`
-  or inside it. nil when there is none, and where nobody can look (no `/proc`, as on
-  macOS; no mark). Nothing is signalled. `since` (`stamp/0`) is from before the program
-  started, and passes over everything older. A process whose environment, working
-  directory or files cannot be read, as an agent that protects its memory, is not seen.
+  process with `entry` in its environment (`{name, value}`, which the program was started
+  with), in any group, whose working directory or an open file is `dir` or inside it. nil
+  when there is none, and where nobody can look (no `/proc`, as on macOS). Nothing is
+  signalled. A process whose environment, working directory or files cannot be read, as
+  an agent that protects its memory, is not seen.
 
   What is found has about `wait` ms to go first: one just killed takes a moment to.
   """
-  @spec left_behind(String.t() | nil, String.t() | nil, String.t(), integer) ::
-          pos_integer | nil
-  def left_behind(mark, since, dir, wait) do
-    if is_binary(mark) and mark != "",
-      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, 10, MapSet.new())
-  end
+  @spec left_behind({String.t(), String.t()}, String.t(), integer) :: pos_integer | nil
+  def left_behind({name, value}, dir, wait),
+    do: look({"#{name}=#{value}", dir}, wait, 10, MapSet.new())
 
   # `strangers`: the pids known not to count, not read again, so each look reads only
   # what is new. A process gone by the time it was read may have started another since
@@ -1232,9 +1229,8 @@ defmodule HalC2.Subprocess.Orphans do
 
   # `pid` is a number listed in `/proc`. One `:outside` may still move into the folder.
   # sobelow_skip ["Traversal.FileModule"]
-  defp trace(pid, {entry, since, dir}) do
-    with {:ok, {state, started, _}} when state not in ["Z", "X"] <- process_result(pid),
-         false <- older?(started, since),
+  defp trace(pid, {entry, dir}) do
+    with {:ok, {state, _, _}} when state not in ["Z", "X"] <- process_result(pid),
          {:ok, environ} <- File.read("/proc/#{pid}/environ"),
          # Empty also for a moment while the process starts a program.
          true <- environ == "" or has?(environ, entry),

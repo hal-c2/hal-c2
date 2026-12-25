@@ -594,6 +594,52 @@ defmodule HalC2.PullRequestSyncTest do
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
   end
 
+  # Azure DevOps names may hold characters an address escapes, and a checkout's remote
+  # writes them its own way; a link keeps one spelling (`HalC2.RepositoryKey.path/1`).
+  test "a read or a refresh of a repository finds its links however its name is escaped" do
+    id = thread!("t-escaped")
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test_pid, {:read, Enum.map(refs, & &1["number"])})
+      for ref <- refs, into: %{}, do: {ref, %{"state" => "open", "title" => "PR"}}
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => id,
+        "host" => "dev.azure.com",
+        "repository" => "acme/Caf%C3%A9 Shop/_git/widgets",
+        "number" => 7,
+        "url" => "https://dev.azure.com/acme/Caf%C3%A9%20Shop/_git/widgets/pullrequest/7",
+        "source" => "manual"
+      })
+
+    await_row(id, &match?([_], &1["pullRequests"]))
+    pid = start_supervised!({Sync, interval: nil})
+    :ok = Sync.sweep()
+    assert_received {:read, [7]}
+    # What `seen/1` compares with is the row's.
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+
+    for repository <- ["acme/Café Shop/_git/widgets", "Acme/caf%c3%a9%20shop/_git/Widgets"],
+        host <- ["dev.azure.com", nil],
+        pull = %{"host" => host, "repository" => repository, "number" => 7},
+        tell <- [
+          fn -> Sync.seen([Map.put(pull, "state", "closed")]) end,
+          fn -> Sync.request(pull) end
+        ] do
+      tell.()
+      # The cast, then the read it queues.
+      _ = :sys.get_state(pid)
+      _ = :sys.get_state(pid)
+      assert_received {:read, [7]}, "not read for #{inspect(pull)}"
+    end
+  end
+
   test "a refresh of a thread's oldest finished link syncs it, though its row leaves it out",
        %{dir: dir} do
     id = many_finished!("t-refresh")
@@ -1235,31 +1281,41 @@ defmodule HalC2.PullRequestSyncTest do
     assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 30)
   end
 
-  # The row follows its thread up to 250 ms later, so it can say nothing of a link yet.
-  test "a refresh asked for before the row knows of the link reads it once the row does", %{
-    dir: dir
-  } do
-    rules!(dir, [stack_rule(404)])
-    id = many_finished!("t-early-refresh")
-    :ok = HalC2.Streams.flush_shell(id)
-    _ = :sys.get_state(HalC2.Shell, :infinity)
-    old = HalC2.Shell.row(node(), id)
-    counted!(late_answer({:ok, "open"}))
-    sync = start_supervised!({Sync, interval: nil})
-    Sync.request(ref(99))
-    handled!(sync)
-    left_out_replaced!(id, 1, 30)
-    stale_row!(id, old)
-    Sync.request(ref(30))
-    handled!(sync)
-    handled!(sync)
+  # One repository, as links stored by an older MC, a page and a remote write it.
+  @spellings ["acme/widgets", "Acme/Widgets", "Acm%65/widgets"]
 
-    written!(id, %{"s" => %{"title" => "Renamed"}})
-    :ok = HalC2.Streams.flush_shell(id)
-    _ = :sys.get_state(HalC2.Shell, :infinity)
-    handled!(sync)
-    handled!(sync)
-    assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 30)
+  # The row follows its thread up to 250 ms later, so it can say nothing of a link yet.
+  for spelling <- @spellings do
+    @tag spelling: spelling
+    test "a refresh of #{spelling} asked for before the row knows of the link reads it once the row does",
+         %{dir: dir, spelling: spelling} do
+      rules!(dir, [stack_rule(404)])
+      id = many_finished!("t-early-refresh")
+      :ok = HalC2.Streams.flush_shell(id)
+      _ = :sys.get_state(HalC2.Shell, :infinity)
+      old = HalC2.Shell.row(node(), id)
+      counted!(late_answer({:ok, "open"}))
+      sync = start_supervised!({Sync, interval: nil})
+      Sync.request(ref(99))
+      handled!(sync)
+      %{omitted: known} = :sys.get_state(sync, :infinity)
+      left_out_replaced!(id, 1, 30)
+      stale_row!(id, old)
+      # The rows on the way there, which came or not as the writes were slow or quick, told
+      # it nothing.
+      :sys.replace_state(sync, &%{&1 | omitted: known})
+      Sync.request(%{ref(30) | "host" => nil, "repository" => spelling})
+      handled!(sync)
+      handled!(sync)
+      assert %{"snapshot" => %{"state" => "closed"}} = numbered(id, 30)
+
+      written!(id, %{"s" => %{"title" => "Renamed"}})
+      :ok = HalC2.Streams.flush_shell(id)
+      _ = :sys.get_state(HalC2.Shell, :infinity)
+      handled!(sync)
+      handled!(sync)
+      assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 30)
+    end
   end
 
   test "a left-out link's refusal mark goes once the host answers, its snapshot unchanged", %{
@@ -1366,6 +1422,66 @@ defmodule HalC2.PullRequestSyncTest do
   end
 
   # Upstream #18854: what one project's checkout cannot read says nothing of another's.
+  test "a pull request is one read a project, however its links and a refresh write its repository",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    project!(dir, "p2")
+
+    threads =
+      for {spelling, n} <- Enum.with_index(@spellings), project <- ~w(p1 p2) do
+        id = thread!("t-#{project}-#{n}", %{"projectId" => project})
+        link = Map.put(digits_link(5, "manual"), "repository", spelling)
+        written!(id, %{"s" => %{"pullRequests" => [link]}})
+        await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+        id
+      end
+
+    reader!(fn _ref -> late_answer({:ok, "open"}) end)
+    sync = start_supervised!({Sync, interval: nil})
+
+    assert asked(fn -> sweeps!(1, threads) end) == ["p1", "p2"]
+    for id <- threads, do: assert(%{"state" => "open"} = numbered(id, 5)["snapshot"])
+
+    for spelling <- @spellings, host <- ["github.com", nil] do
+      # What `seen/1` compares with is the rows.
+      for id <- threads, do: :ok = HalC2.Streams.flush_shell(id)
+      _ = :sys.get_state(HalC2.Shell, :infinity)
+      pull = %{ref(5) | "host" => host, "repository" => spelling}
+      assert {pull, asked(fn -> told!(sync, :request, pull) end)} == {pull, ["p1", "p2"]}
+      merged = Map.put(pull, "state", "merged")
+      assert {merged, asked(fn -> told!(sync, :seen, merged) end)} == {merged, ["p1", "p2"]}
+    end
+  end
+
+  test "a refresh or a read elsewhere finds a left-out link, however each writes its repository",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-left-out-spelled")
+
+    for stored <- @spellings do
+      links = for link <- pull_requests(id), do: Map.put(link, "repository", stored)
+      written!(id, %{"s" => %{"pullRequests" => links}})
+      row = await_row(id, &(hd(&1["pullRequests"])["repository"] == stored))
+      assert row["pullRequestsOmitted"] == 1
+      # Answers as the link shows it, so that it stays the one left out.
+      reader!(fn _ref -> numbered(id, 1)["snapshot"] end)
+      sync = start_supervised!({Sync, interval: nil})
+
+      # With its host known, a refresh is asked for by the link's own key already.
+      for spelling <- @spellings, host <- ["github.com", nil] do
+        pull = %{ref(1) | "host" => host, "repository" => spelling}
+
+        assert {stored, pull, asked(fn -> told!(sync, :request, pull) end)} ==
+                 {stored, pull, ["p1"]}
+
+        open = Map.put(pull, "state", "open")
+        assert {stored, open, asked(fn -> told!(sync, :seen, open) end)} == {stored, open, ["p1"]}
+      end
+
+      :ok = stop_supervised(Sync)
+    end
+  end
+
   test "a pull request linked in two projects is read through each, and again only where it failed",
        %{dir: dir} do
     rules!(dir, [stack_rule(404)])
@@ -2076,6 +2192,13 @@ defmodule HalC2.PullRequestSyncTest do
     Sync.request(ref(number))
     handled!(Sync)
     handled!(Sync)
+  end
+
+  # Tells Sync of `pull` as a refresh or a read elsewhere does, and waits for its read.
+  defp told!(sync, what, pull) do
+    if what == :seen, do: Sync.seen([pull]), else: Sync.request(pull)
+    handled!(sync)
+    handled!(sync)
   end
 
   # `ms` pass for every read Sync has made.

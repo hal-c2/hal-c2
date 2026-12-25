@@ -22,7 +22,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
   `remote` (`HalC2.PullRequests.parse_remote/1`, with the remote's `:url`), as a
   `VcsStatusChangeRequest`; nil when there is none or the host is not one of these.
   On Forgejo, `:unknown` when the repository's list cannot say: it failed, is held
-  after a failure, or was cut short and does not name the branch.
+  after a failure, or was cut short and does not name the branch. On GitLab, `:unknown`
+  while the host limits requests.
 
   Forgejo options: `fresh: true` asks past the list held for the repository, and
   `fresh: :hand` past a failure's wait too (a hand refresh) unless the server said to
@@ -32,16 +33,18 @@ defmodule HalC2.SourceControl.ChangeRequests do
   def for_branch(cwd, remote, branch, opts \\ [])
 
   def for_branch(cwd, %{kind: "gitlab"} = remote, branch, _opts) do
-    args = ["mr", "list", "--source-branch", branch, "--all", "--per-page", "1"]
+    # `:fullpath` is glab's: the project it picks for the checkout, a fork's parent say.
+    path =
+      "projects/:fullpath/merge_requests?source_branch=#{encode(branch)}&state=all&per_page=1"
 
-    with [%{"iid" => number} = mr | _] <-
-           cli_json("glab", args ++ ~w(--output json), cwd, host: remote[:host]) do
+    with {:ok, [%{"iid" => number} = mr | _]} <- glab_json(cwd, remote[:host], path) do
       change_request(number, mr["title"], mr["web_url"], mr["target_branch"], mr["source_branch"],
         state: gitlab_state(mr["state"]),
         draft: mr["draft"] == true or mr["work_in_progress"] == true,
         updated_at: mr["updated_at"]
       )
     else
+      {:error, {:rate_limited, _}} -> :unknown
       _ -> nil
     end
   end
@@ -53,7 +56,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
     # `--source-branch` matches a fork's branch of the same name too, newest first, so
     # the branch's own is the newest that did not come from a fork (upstream #29817).
-    with prs when is_list(prs) <- cli_json("az", args, cwd),
+    with {:ok, out, _} <- Cli.run("az", args, cd: cwd, timeout: @timeout),
+         {:ok, prs} when is_list(prs) <- JSON.decode(out),
          %{"pullRequestId" => number} = pr <- Enum.find(prs, &(&1["forkSource"] == nil)) do
       change_request(
         number,
@@ -126,10 +130,9 @@ defmodule HalC2.SourceControl.ChangeRequests do
   cannot be read here.
   """
   def view(cwd, %{kind: "gitlab", host: host, repository: repository}, number) do
-    args = ["mr", "view", "#{number}", "-R", "https://#{host}/#{repository}", "--output", "json"]
+    path = "projects/#{encode(repository)}/merge_requests/#{number}"
 
-    with {:ok, out, _} <- Cli.run("glab", args, cd: cwd, host: host, timeout: @timeout),
-         {:ok, %{"iid" => ^number} = mr} <- JSON.decode(out) do
+    with {:ok, %{"iid" => ^number} = mr} <- glab_json(cwd, host, path) do
       {:ok,
        %{
          "number" => number,
@@ -344,14 +347,17 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   defp change_request(_number, _title, _url, _base, _head, _opts), do: nil
 
-  defp cli_json(exe, args, cwd, opts \\ []) do
-    with {:ok, out, _} <- Cli.run(exe, args, [cd: cwd, timeout: @timeout] ++ opts),
-         {:ok, list} when is_list(list) <- JSON.decode(out) do
-      list
-    else
-      _ -> []
+  defp glab_json(cwd, host, path) do
+    with {:ok, out, _} <-
+           Cli.run("glab", ["api", path], cd: cwd, host: host, timeout: @timeout) do
+      case JSON.decode(out) do
+        {:ok, json} -> {:ok, json}
+        _ -> {:error, {:failed, "GitLab answered in an unexpected shape."}}
+      end
     end
   end
+
+  defp encode(text), do: URI.encode(text, &URI.char_unreserved?/1)
 
   defp gitlab_state(state) do
     case state |> to_string() |> String.trim() |> String.downcase() do

@@ -28,6 +28,7 @@ defmodule HalC2.ThreadArchive do
 
   alias HalC2.{Attachments, Patch, PortableSessions, Store, StreamState, Streams, Terminal}
   alias HalC2.Checkpoint
+  alias HalC2.Orchestration.ContinuationRetry
 
   @format "hal-c2-thread-export"
   @version 2
@@ -77,6 +78,11 @@ defmodule HalC2.ThreadArchive do
   defp pinned(state, id, ref) do
     with %{} = thread <- StreamState.get(state, "thread")[id] || {:error, "No thread #{ref}."},
          {:ok, meta} <- describe(thread) do
+      # What the MC here waits to continue again (`ContinuationRetry`) it continues here or
+      # not at all, so the copy neither waits nor says that it is tried again.
+      {withdrawn, _run} = ContinuationRetry.withdrawn(state)
+      state = StreamState.with_changes(state, withdrawn)
+
       {:ok, state, thread,
        %{
          "format" => @format,
@@ -833,11 +839,13 @@ defmodule HalC2.ThreadArchive do
     end)
     |> case do
       {:error, _} = failed ->
+        # Before the worktree goes: a provider takes its session back by running there.
+        PortableSessions.unplace(carried_session)
+
         if worktree,
           do:
             HalC2.Vcs.remove_worktree(%{"cwd" => dest_root, "path" => worktree, "force" => true})
 
-        PortableSessions.unplace(carried_session)
         restore_refs(dest_root, refs)
         failed
 
@@ -895,7 +903,7 @@ defmodule HalC2.ThreadArchive do
 
     entity =
       entity
-      |> Map.drop(["movedTo", "moving", "plugin", "spacePage"])
+      |> Map.drop(["movedTo", "moving", "plugin", "spacePage", "continuationRetry"])
       |> Map.put("worktreePath", worktree)
       |> then(&if(arrived, do: Map.put(&1, "arrived", arrived), else: &1))
 
@@ -962,10 +970,11 @@ defmodule HalC2.ThreadArchive do
       {:ok, _} = Streams.commit(id, :thread, changes)
       Streams.flush_shell(id)
     else
-      HalC2.Search.storing_thread(id, fn ->
-        {:ok, _} = Store.append([{:thread, id, changes}])
-      end)
-
+      {:ok, _} = Store.append([{:thread, id, changes}])
+      # Nothing else writes the thread, so it is loaded as its stream would load it, the older
+      # runs written to disk. Cut off here, the next start indexes it (`Search.backfill/0`).
+      state = StreamState.load(Store.path(), id, store: Store, max_legacy: :infinity)
+      :ok = HalC2.Search.index_thread(id, state)
       HalC2.Projection.rebuild(id)
     end
 
@@ -1259,7 +1268,12 @@ defmodule HalC2.ThreadArchive do
   defp known(_cwd, []), do: []
 
   defp known(cwd, have) do
-    case HalC2.Git.ok(cwd, ["rev-list", "--no-walk=unsorted", "--ignore-missing" | have]) do
+    case HalC2.Git.ok(cwd, [
+           "rev-list",
+           "--no-walk=unsorted",
+           "--ignore-missing",
+           "--end-of-options" | have
+         ]) do
       {:ok, out} -> String.split(out, "\n", trim: true)
       _ -> []
     end

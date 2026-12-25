@@ -992,6 +992,122 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  # --- a fork's first turn that did not start ------------------------------------------
+
+  step ~r/^the user sent "(?<message>[^"]+)" to "(?<fork>[^"]+)", and Codex forked its thread and then (?<ending>refused the turn|exited)$/,
+       %{args: [message, fork, ending]} = context do
+    assert %{"status" => "failed", "startedAt" => nil} =
+             World.finish_turn(context, fork, message)
+
+    assert [_] = World.codex_requests(context, "thread/fork")
+    assert %{"input" => input} = context |> World.codex_requests("turn/start") |> List.last()
+    assert Enum.any?(input, &(&1["text"] == message))
+    said = failed_run_message(context, fork)
+
+    if ending == "refused the turn",
+      do: assert(said =~ "turn refused"),
+      else: assert(said =~ "stopped while starting")
+
+    Map.put(context, :asked, length(World.codex_requests(context, "turn/start")))
+  end
+
+  step "Codex refused to fork its thread for the first message to {string}",
+       %{args: [fork]} = context do
+    refusal = Path.join(context.mc.home, "cannot-fork")
+    File.write!(refusal, "cannot fork")
+    context = codex_env(context, "FAKE_CODEX_REFUSE_FORK", refusal)
+    assert %{"status" => "failed"} = World.finish_turn(context, fork, "Try it")
+    assert [_] = World.codex_requests(context, "thread/fork")
+    File.rm!(refusal)
+    context
+  end
+
+  step "Codex runs the message in the conversation it forked", context do
+    finished(context, context.run_title)
+
+    assert [%{"threadId" => source, "lastTurnId" => turn}] =
+             World.codex_requests(context, "thread/fork")
+
+    forked = "forked-#{source}-at-#{turn}"
+    assert [%{"threadId" => ^forked}] = asked(context)
+    context
+  end
+
+  step "Codex is told of {string} once and of nothing {string} said",
+       %{args: [message, source]} = context do
+    assert [%{"input" => input}] = asked(context)
+    prompt = Enum.map_join(input, "\n", &(&1["text"] || ""))
+    assert length(String.split(prompt, message)) == 2, "Codex got #{inspect(prompt)}"
+    assert String.ends_with?(prompt, last_user_text(context, context.run_title))
+
+    for %{"text" => said} <- context |> World.state(source) |> StreamState.list("message"),
+        do: refute(prompt =~ said)
+
+    context
+  end
+
+  # What Codex was asked to run since the turn it did not start.
+  defp asked(context),
+    do: context |> World.codex_requests("turn/start") |> Enum.drop(context.asked)
+
+  # --- forks of a cleared conversation --------------------------------------------------
+
+  step "{string} ran {string}, native {string} and {string} on the Claude account {string}",
+       %{args: [thread, before, command, later, account]} = context do
+    World.merge_settings(%{
+      "providerInstances" => %{
+        account => %{
+          "driver" => "claudeAgent",
+          "enabled" => true,
+          "config" => %{"homePath" => HalC2.Test.Mc.tmp_dir(context.mc, account)}
+        }
+      }
+    })
+
+    context =
+      World.create_thread(context, thread, nil, %{
+        "modelSelection" => %{"instanceId" => account, "model" => "haiku"}
+      })
+
+    for text <- [before, command, later] do
+      assert %{"status" => "completed", "providerInstanceId" => ^account} =
+               World.finish_turn(context, thread, text)
+    end
+
+    context
+  end
+
+  step "the Claude account {string} was removed from the settings",
+       %{args: [account]} = context do
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.update!(settings, "providerInstances", &Map.delete(&1, account)),
+        version
+      )
+
+    refute HalC2.Settings.known_instance?(account, "claudeAgent")
+    context
+  end
+
+  step "the provider receives {string} and nothing from before the /clear",
+       %{args: [text]} = context do
+    finished(context, context.run_title)
+    prompt = last_prompt(context, context.run_title)
+    message = last_user_text(context, context.run_title)
+
+    assert [_, history, ^message] =
+             Regex.run(
+               ~r{\A.*?<conversation_history>(.*)</conversation_history>\s*(.*)\z}s,
+               prompt
+             )
+
+    assert [_, _] = String.split(history, "User: #{text}")
+    for gone <- ["repeat before the clear", "/clear"], do: refute(history =~ gone)
+    context
+  end
+
   # Consumed as context, with no native fork asked of the provider.
   step "the fork transfer is consumed as portable context", context do
     assert %{"status" => "consumed", "resolution" => %{"strategy" => "portable_context"}} =

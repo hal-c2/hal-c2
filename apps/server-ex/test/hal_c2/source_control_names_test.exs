@@ -65,6 +65,46 @@ defmodule HalC2.SourceControlNamesTest do
              })
   end
 
+  # Upstream #35209
+  test "a pasted GitLab address is looked up by its path on its own host", %{tmp_dir: dir} do
+    glab = Path.join(dir, "glab")
+
+    File.write!(glab, """
+    #!/bin/sh
+    printf '{"path_with_namespace":"%s","web_url":"https://%s/x","ssh_url_to_repo":"git@x:x"}' "$3" "$GITLAB_HOST"
+    """)
+
+    File.chmod!(glab, 0o755)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    previous = System.get_env("GITLAB_HOST")
+    System.put_env("GITLAB_HOST", "mc.example")
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :glab_command)
+
+      if previous,
+        do: System.put_env("GITLAB_HOST", previous),
+        else: System.delete_env("GITLAB_HOST")
+    end)
+
+    lookup = &HalC2.SourceControl.lookup(%{"provider" => "gitlab", "repository" => &1})
+
+    for {given, name, host} <- [
+          {"https://git.example.org/group/sub/app", "group/sub/app", "git.example.org"},
+          {" https://me:t0k@Git.example.org:8443/Group/app.git?private_token=x#top", "Group/app",
+           "git.example.org:8443"},
+          {"https://gitlab.com/group/app/-/tree/main", "group/app", "gitlab.com"},
+          # A path alone is on glab's own host.
+          {"group/app", "group/app", "mc.example"}
+        ] do
+      url = "https://#{host}/x"
+      assert {:ok, %{"nameWithOwner" => ^name, "url" => ^url}} = lookup.(given)
+    end
+
+    assert {:error, %{"detail" => detail}} = lookup.("https://git.example.org/--host/app")
+    assert detail =~ "invalid repository name"
+  end
+
   # Upstream #26176: gh takes "evil.com#.ghe.com" for GitHub's by its ending, and sends the
   # token to the evil.com the address then names.
   test "a repository on a host that is not a plain host name never reaches gh", %{tmp_dir: dir} do

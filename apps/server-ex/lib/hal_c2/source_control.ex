@@ -18,7 +18,7 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Cli, Http, Probe, Publish, RecentTools}
+  alias HalC2.SourceControl.{Cli, HostGate, Http, Probe, Publish, RecentTools}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -190,7 +190,7 @@ defmodule HalC2.SourceControl do
   `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a private repository this
   account may not read), `:not_found` or `:failed`. What a request created is `{:ok,
   %{}}` when Bitbucket's description of it cannot be read. It waits
-  its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
+  its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest. A read's redirect is followed only on the same Bitbucket, a few times.
   """
@@ -201,7 +201,8 @@ defmodule HalC2.SourceControl do
     timeout = opts[:timeout] || bitbucket_timeout()
     kind = if opts[:user], do: :user, else: :background
 
-    BitbucketGate.run(
+    HostGate.run(
+      "bitbucket.org",
       kind,
       fn -> url |> bitbucket_send(headers, timeout, opts) |> bitbucket_answer(timeout) end,
       &bitbucket_now/0
@@ -563,11 +564,16 @@ defmodule HalC2.SourceControl do
 
   @doc "`sourceControl.lookupRepository`: a repository's name and clone URLs."
   def lookup(%{"provider" => provider, "repository" => given} = input) do
-    repository = if provider == "github", do: github_repository_name(given), else: given
+    {repository, host} =
+      case provider do
+        "github" -> {github_repository_name(given), nil}
+        "gitlab" -> gitlab_repository(given)
+        _ -> {given, nil}
+      end
 
     result =
       if safe_repository?(repository),
-        do: lookup_repository(provider, repository, input),
+        do: lookup_repository(provider, repository, Map.put(input, "host", host)),
         else: repository_error(provider, "lookupRepository", {:error, "invalid repository name"})
 
     naming(result, given, [given, repository])
@@ -625,6 +631,23 @@ defmodule HalC2.SourceControl do
 
   defp github_repository_name(repository), do: repository
 
+  # A pasted GitLab address (upstream #35209) is the project at its path, on its own
+  # host: `{path, host}`, the host with a port it names. A page of the project (`/-/...`)
+  # is the project.
+  defp gitlab_repository(given) when is_binary(given) do
+    address = String.trim(given)
+
+    with [_, authority] <- Regex.run(~r{\Ahttps?://(?:[^/?#]*@)?([^/?#]+)}i, address),
+         [project | _] = String.split(address, "/-/", parts: 2),
+         {_host, path} <- HalC2.RepositoryKey.parts(project) do
+      {path, String.downcase(authority)}
+    else
+      _ -> {given, nil}
+    end
+  end
+
+  defp gitlab_repository(given), do: {given, nil}
+
   defp lookup_repository(provider, repository, input) do
     case provider do
       "github" ->
@@ -638,7 +661,10 @@ defmodule HalC2.SourceControl do
 
       "gitlab" ->
         with {:ok, out, _} <-
-               cmd("glab", ["repo", "view", repository, "-F", "json"], cd: input["cwd"]),
+               cmd("glab", ["repo", "view", repository, "-F", "json"],
+                 cd: input["cwd"],
+                 env: if(host = input["host"], do: [{"GITLAB_HOST", host}], else: [])
+               ),
              {:ok, info} <- JSON.decode(out),
              %{} = found <- repository("gitlab", info) do
           {:ok, found}
@@ -814,9 +840,11 @@ defmodule HalC2.SourceControl do
 
   defp clone_into(input, dest, existed?, timeout) do
     with {:ok, url, repository} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest),
          {:ok, _} <-
            HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
              timeout: timeout,
+             env: [HalC2.ProjectClones.folder_env(dest)],
              # git's children (index-pack, remote-https) must be gone before
              # `discard_clone/2` removes what they write into `dest`.
              stop_children: {:clone, dest}
@@ -842,9 +870,11 @@ defmodule HalC2.SourceControl do
   end
 
   # A clone that failed or timed out may leave the folder it made; clean it the
-  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`).
+  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`), and
+  # like that one not while something it started is still at work there.
   defp discard_clone(dest, input) do
-    with {:ok, url, _} <- remote(input) do
+    with {:ok, url, _} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest) do
       HalC2.ProjectClones.remove_checkout(%{
         dest: dest,
         real: HalC2.ProjectClones.canonical(dest),
@@ -918,7 +948,11 @@ defmodule HalC2.SourceControl do
         Task.async(fn ->
           [path | args]
           |> Exile.stream(
-            [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay()] ++ cd
+            [
+              stderr: :consume,
+              ignore_epipe: true,
+              env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
+            ] ++ cd
           )
           |> Enum.reduce({[], [], nil}, fn
             {:stdout, data}, {out, err, status} -> {[out, data], err, status}

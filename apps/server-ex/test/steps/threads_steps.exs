@@ -2304,7 +2304,7 @@ defmodule HalC2.Steps.Threads do
     :ok =
       Exqlite.Sqlite3.execute(
         db,
-        "DELETE FROM messages; DELETE FROM meta WHERE key = 'messages_typed_2'"
+        "DELETE FROM messages; UPDATE streams SET searched = NULL"
       )
 
     :ok = Exqlite.Sqlite3.close(db)
@@ -2321,7 +2321,7 @@ defmodule HalC2.Steps.Threads do
   step "the old threads are indexed once and can be searched", context do
     context = search(context, "invoices table")
     assert [_] = matches(context, "Old work")
-    assert HalC2.Store.meta(HalC2.Store.path(), "messages_typed_2") == "1"
+    assert HalC2.Store.unread_threads(HalC2.Store.path()) == []
     context
   end
 
@@ -3707,6 +3707,82 @@ defmodule HalC2.Steps.Threads do
     context
     |> put_in([:threads, "subagent"], child)
     |> Map.merge(%{limit_reset: reset, caller: caller, task_id: task})
+  end
+
+  # The app-server's answer to a rate-limits read; the turn that stops says nothing of it.
+  step "Codex gives the reset of a usage limit only when asked", context do
+    reset = div(System.system_time(:second), 60) * 60 + 7200
+    path = Path.join(context.mc.home, "limits.json")
+    primary = %{"usedPercent" => 100, "windowDurationMins" => 300, "resetsAt" => reset}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Map.put(context, :limit_reset, reset * 1000)
+  end
+
+  step "a delegated Codex task stops on that limit", context do
+    Mc.ensure(HalC2.Settings)
+    write_settings(context, %{"autoResumeLimitedThreads" => true})
+    caller = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, caller, "hold the turn")
+    World.await_runs(context, caller, ["running"])
+
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(
+               context,
+               caller,
+               "delegate_task",
+               %{
+                 "task" => "unreported limit",
+                 "mode" => "async",
+                 "target" => %{"providerInstanceId" => "codex"}
+               },
+               "claudeAgent"
+             )
+
+    state = World.await_state(context, caller, &HalC2.StreamState.get(&1, "subagent")[task])
+    child = HalC2.StreamState.get(state, "subagent")[task]["childThreadId"]
+    context = put_in(context, [:threads, "subagent"], child)
+    World.await_runs(context, "subagent", ["failed"])
+    World.open_gate(context, "turn-released")
+
+    World.await_thread(context, caller, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "completed"))
+    end)
+
+    Map.merge(context, %{caller: caller, task_id: task})
+  end
+
+  # The caller is told as the child's run ends, so its stream is waited on until the task
+  # is either told or armed to resume.
+  step "the task waits for the reset and its caller is told nothing", context do
+    %{caller: caller, task_id: task_id, limit_reset: reset} = context
+
+    told = fn ->
+      for %{"delegatedCompletion" => %{}} = message <-
+            HalC2.StreamState.list(World.stream(context, caller), "message"),
+          do: message["text"]
+    end
+
+    World.await_thread(context, "subagent", fn state ->
+      told.() != [] or
+        Enum.any?(HalC2.StreamState.list(state, "thread"), &(&1["limitRecovery"] != nil))
+    end)
+
+    assert told.() == []
+
+    assert {:ok, %{"status" => "running", "workState" => "waiting_for_usage_limit"} = status} =
+             World.mcp_tool(context, caller, "task_status", %{"taskId" => task_id}, "claudeAgent")
+
+    assert JS.epoch_ms(status["resumesAt"]) == reset
+    assert length(HalC2.StreamState.list(World.stream(context, caller), "run")) == 1
+
+    # The sweep reads the child's sidebar row.
+    World.await_row(
+      World.thread_id(context, "subagent"),
+      &(&1["limitRecovery"]["autoResume"] == true)
+    )
+
+    context
   end
 
   step "it continues on its own at the reset and finishes", context do

@@ -87,10 +87,24 @@ defmodule HalC2.StoreTest do
 
     # The test's supervisor starts it again.
     :ok = GenServer.stop(store, {:shutdown, :moved})
-    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}
+    assert_receive {:DOWN, ^ref, :process, ^store, {:shutdown, :moved}}, 5_000
 
     assert {:ok, 1} = Task.await(write)
     assert [%{id: "t1"}] = Store.list_streams(path)
+  end
+
+  # The last connection to close takes the WAL away. The state is held here, so a statement
+  # the store left would never be collected, and would keep its connection open.
+  test "a store that has stopped has closed its file", %{path: path} do
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    state = :sys.get_state(Store)
+    checkpointer = Process.monitor(state.checkpointer)
+
+    :ok = stop_supervised(Store)
+    assert_receive {:DOWN, ^checkpointer, :process, _, _}, 5_000
+
+    refute File.exists?(path <> "-wal")
+    assert %{path: ^path} = state
   end
 
   # Without the trap the stop would kill the store inside the call: before its COMMIT
@@ -283,7 +297,7 @@ defmodule HalC2.StoreTest do
     {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
 
     Process.exit(:sys.get_state(store).checkpointer, :boom)
-    assert_receive {:DOWN, ^ref, :process, ^store, :boom}
+    assert_receive {:DOWN, ^ref, :process, ^store, :boom}, 5_000
 
     # The test's supervisor starts it again, and the write waits for it.
     assert {:ok, 2} = Store.append([{:thread, "t2", [change("t2")]}])
@@ -427,7 +441,8 @@ defmodule HalC2.StoreTest do
     assert Store.search_messages(path, "%two%", 10) == []
   end
 
-  test "a store an older MC wrote gains the column, and its rows wait to be read", %{path: path} do
+  test "a store an older MC wrote gains the columns, and its threads wait to be read",
+       %{path: path} do
     {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
     :ok = stop_supervised(Store)
 
@@ -436,8 +451,10 @@ defmodule HalC2.StoreTest do
     :ok =
       Sqlite3.execute(db, """
       DROP INDEX messages_typed;
-      DROP INDEX messages_untyped;
       ALTER TABLE messages DROP COLUMN typed;
+      DROP TRIGGER searched_inserted;
+      DROP TRIGGER searched_updated;
+      ALTER TABLE streams DROP COLUMN searched;
       DROP TRIGGER messages_refold;
       DROP INDEX messages_unfolded;
       ALTER TABLE messages DROP COLUMN folded;
@@ -450,12 +467,189 @@ defmodule HalC2.StoreTest do
 
     assert Store.typed_messages_since(path, "2026-01-01") == []
     assert [{"t1", _, "user", "old", _}] = Store.search_messages(path, "%old%", 10)
-    assert Store.untyped_messages?(path)
+    assert Store.unread_threads(path) == [{"t1", nil}]
 
-    Store.index_messages("t1", [{"m1", "user", "old", "2026-01-01T09:00:00Z", true}])
+    # A batch of what changed since does not make up for the rest.
+    Store.index_messages(Store, "t1", [], {1, 2})
+    _ = :sys.get_state(Store)
+    assert Store.unread_threads(path) == [{"t1", nil}]
+
+    old = {"m1", "user", "old", "2026-01-01T09:00:00Z", true}
+    Store.index_messages(Store, "t1", [old], {nil, 1})
     _ = :sys.get_state(Store)
     assert Store.typed_messages_since(path, "2026-01-01") == [{"t1", "2026-01-01", 1}]
-    refute Store.untyped_messages?(path)
+    assert Store.unread_threads(path) == []
+  end
+
+  describe "how far into its log a thread is indexed" do
+    # Three messages of a thread, each its own change.
+    setup %{path: path} do
+      for n <- 1..3, do: {:ok, ^n} = Store.append([{:thread, "t1", [said("m#{n}")]}])
+      {:ok, _} = Store.append([{:project, "p1", [{"project", "p1", %{"s" => %{}}}]}])
+      assert Store.unread_threads(path) == [{"t1", 0}]
+      :ok
+    end
+
+    defp said(id), do: {"message", id, %{"s" => %{"id" => id, "text" => id}}}
+    defp row(id), do: {id, "user", id, "2026-01-01T09:00:00Z", true}
+
+    defp index(messages, range) do
+      Store.index_messages(Store, "t1", messages, range)
+      _ = :sys.get_state(Store)
+    end
+
+    defp found(path),
+      do: Enum.sort(for {_, id, _, _, _} <- Store.search_messages(path, "%m%", 10), do: id)
+
+    test "it follows the batches", %{path: path} do
+      index([row("m1")], {0, 1})
+      assert Store.unread_threads(path) == [{"t1", 1}]
+      index([row("m2"), row("m3")], {1, 3})
+      assert Store.unread_threads(path) == []
+    end
+
+    test "changes with nothing to index are not looked for", %{path: path} do
+      index([row("m1"), row("m2"), row("m3")], {0, 3})
+      {:ok, 5} = Store.append([{:thread, "t1", [{"thread", "t1", %{"s" => %{}}}]}])
+      assert Store.unread_threads(path) == []
+      {:ok, 6} = Store.append([{:thread, "t1", [{"run", "r1", %{"s" => %{}}}]}])
+      assert Store.unread_threads(path) == [{"t1", 3}]
+    end
+
+    test "a batch after one that never came is indexed and leaves it where it was",
+         %{path: path} do
+      index([row("m1")], {0, 1})
+      index([row("m3")], {2, 3})
+      assert found(path) == ["m1", "m3"]
+      assert Store.unread_threads(path) == [{"t1", 1}]
+      # Late, it says no more than it is.
+      index([row("m2")], {1, 2})
+      assert Store.unread_threads(path) == [{"t1", 2}]
+    end
+
+    test "a batch the store refuses leaves it where it was, whole thread or not",
+         %{path: path} do
+      index([row("m1")], {0, 1})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        for range <- [{1, 3}, {nil, 3}],
+            do: index([row("m2"), {"m3", "user", nil, "", true}], range)
+      end)
+
+      assert found(path) == ["m1"]
+      assert Store.unread_threads(path) == [{"t1", 1}]
+    end
+
+    test "all of a thread replaces what the index had of it", %{path: path} do
+      index([row("m1"), row("m-gone")], {0, 1})
+      index([row("m1"), row("m2")], {nil, 2})
+      assert found(path) == ["m1", "m2"]
+      assert Store.unread_threads(path) == [{"t1", 2}]
+    end
+
+    test "a batch that does not say what it is changes nothing of it", %{path: path} do
+      Store.index_messages("t1", [row("m1")])
+      # As a version before ranges cast it.
+      GenServer.cast(Store, {:index_messages, "t1", [row("m2")]})
+      _ = :sys.get_state(Store)
+      assert found(path) == ["m1", "m2"]
+      assert Store.unread_threads(path) == [{"t1", 0}]
+    end
+  end
+
+  test "a hidden message is not found until it is shown or indexed again", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    message = {"m1", "user", "one", "2026-01-01T09:00:00Z", true}
+    found = fn -> length(Store.search_messages(path, "%one%", 10)) end
+
+    index = fn entries ->
+      Store.index_messages("t1", entries)
+      _ = :sys.get_state(Store)
+    end
+
+    # What is not indexed has nothing to hide.
+    index.([{"m1", :hidden, true}, message])
+    assert found.() == 1
+    index.([{"m1", :hidden, true}])
+    assert found.() == 0
+    # It is still a turn the user took.
+    assert Store.typed_messages_since(path, "2026-01-01") == [{"t1", "2026-01-01", 1}]
+    index.([{"m1", :hidden, false}])
+    assert found.() == 1
+    index.([{"m1", :hidden, true}, message])
+    assert found.() == 1
+  end
+
+  # Whatever an older MC writes, by replacing a row or by updating it, says nothing of what
+  # is hidden, and what it hides it does not tell the index.
+  test "a row an older MC writes has its thread, and no other, read again", %{path: path} do
+    {:ok, _} = Store.append(for(id <- ~w(t1 t2), do: {:thread, id, [change(id)]}))
+    message = {"m1", "user", "one", "2026-01-01T09:00:00Z", true}
+    index = &Store.index_messages(Store, "t1", &1, {nil, 2})
+    index.([message])
+
+    Store.index_messages("t1", [message, {"m1", :hidden, true}, {"m2", :deleted}])
+    _ = :sys.get_state(Store)
+    assert Store.unread_threads(path) == []
+
+    for {sql, folded} <- [
+          {"INSERT OR REPLACE INTO messages (stream, id, role, text, created_at, typed, folded)" <>
+             " SELECT key, 'm1', 'user', 'one', '2026-01-01T09:00:00Z', 1, 'one' FROM streams" <>
+             " WHERE id = 't1'", 1},
+          {"INSERT INTO messages (stream, id, role, text, created_at)" <>
+             " SELECT key, 'm1', 'user', 'one', '2026-01-01T09:00:00Z' FROM streams" <>
+             " WHERE id = 't1'" <>
+             " ON CONFLICT(stream, id) DO UPDATE SET" <>
+             " role = excluded.role, text = excluded.text, created_at = excluded.created_at", 1}
+        ] do
+      index.([message])
+      _ = :sys.get_state(Store)
+      assert Store.unread_threads(path) == []
+      {:ok, db} = Sqlite3.open(path)
+      :ok = Sqlite3.execute(db, sql)
+      :ok = Sqlite3.close(db)
+      assert Store.unread_threads(path) == [{"t1", nil}]
+      assert length(Store.search_messages(path, "%one%", 10)) == folded
+    end
+  end
+
+  test "a store open through an update in place gains the columns", %{path: path} do
+    {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+
+    # As the running version before it left the store it has open.
+    :sys.replace_state(Store, fn %{db: db} = state ->
+      :ok =
+        Sqlite3.execute(db, """
+        DROP TRIGGER searched_inserted;
+        DROP TRIGGER searched_updated;
+        ALTER TABLE messages DROP COLUMN hidden;
+        ALTER TABLE streams DROP COLUMN searched;
+        """)
+
+      {:ok, insert_stream} =
+        Sqlite3.prepare(db, "INSERT INTO streams (kind, id) VALUES (?1, ?2) RETURNING key")
+
+      put_in(state.stmts.insert_stream, insert_stream)
+    end)
+
+    :ok = :sys.suspend(Store)
+    :ok = :sys.change_code(Store, Store, "0", [])
+    :ok = :sys.resume(Store)
+
+    # The thread it had is to be read, and one made since is indexed as it is made.
+    {:ok, 3} = Store.append([{:thread, "t2", [said("m1"), said("m2")]}])
+    assert Enum.sort(Store.unread_threads(path)) == [{"t1", nil}, {"t2", 0}]
+
+    Store.index_messages(
+      Store,
+      "t2",
+      [{"m1", "user", "one", "2026-01-01T09:00:00Z", true}, {"m1", :hidden, true}],
+      {0, 3}
+    )
+
+    _ = :sys.get_state(Store)
+    assert Store.search_messages(path, "%one%", 10) == []
+    assert Store.unread_threads(path) == [{"t1", nil}]
   end
 
   test "a store that had no folded text gains it from the text", %{path: path} do
@@ -638,51 +832,6 @@ defmodule HalC2.StoreTest do
     assert length(Store.list_shell(path)) == n
     assert length(Store.list_streams(path)) == n
     assert MapSet.size(Store.streams_present(path, ids)) == n
-  end
-
-  describe "storing a thread with no stream to index it" do
-    defp message(id),
-      do:
-        {"message", id,
-         %{"s" => %{"id" => id, "role" => "user", "text" => id, "createdAt" => "2026-11-01"}}}
-
-    defp indexed_thread(ids) do
-      HalC2.Search.storing_thread("t1", fn ->
-        {:ok, _} = Store.append([{:thread, "t1", Enum.map(ids, &message/1)}])
-      end)
-    end
-
-    test "a write that fails leaves a count of what the thread holds, and the mark", %{path: path} do
-      indexed_thread(~w(m1 m2))
-      Store.put_meta("messages_typed_2", "1")
-
-      assert_raise RuntimeError, fn ->
-        HalC2.Search.storing_thread("t1", fn ->
-          {:ok, _} = Store.append([{:thread, "t1", [{"message", "m2", HalC2.Patch.delete()}]}])
-          raise "the disk is full"
-        end)
-      end
-
-      assert HalC2.Search.read?()
-      assert [{"t1", "2026-11-01", 1}] = Store.typed_messages_since(path, "2000-01-01")
-    end
-
-    test "a store not yet read stays unread, even when the write removes what said so",
-         %{path: path} do
-      indexed_thread(~w(m1))
-      {:ok, db} = Sqlite3.open(path)
-      :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
-      :ok = Sqlite3.execute(db, "UPDATE messages SET typed = NULL")
-      :ok = Sqlite3.close(db)
-      Store.put_meta("messages_typed_2", "1")
-      refute HalC2.Search.read?()
-
-      assert_raise RuntimeError, fn ->
-        HalC2.Search.storing_thread("t1", fn -> raise "the disk is full" end)
-      end
-
-      refute HalC2.Search.read?()
-    end
   end
 
   describe "write lock outlasting retries on projection writes" do

@@ -68,7 +68,7 @@ defmodule HalC2.PullRequests.Wakes do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{Delegation, LimitRecovery, Settlement}
+  alias HalC2.Orchestration.{ContinuationRetry, Delegation, LimitRecovery, Settlement}
   alias HalC2.Projection.JS
   alias HalC2.Projection.PullRequests, as: Links
 
@@ -429,12 +429,14 @@ defmodule HalC2.PullRequests.Wakes do
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
     # Wakes off (or unknown) hears as a settled thread's check does:
     # baselines only, the news itself left unheard for when they come back on. So does a
-    # child waiting for its usage limit to reset: news would only start a run into it.
+    # child waiting for its usage limit to reset: news would only start a run into it. And
+    # one waiting to continue again: the news would take the place of its task.
     away? =
       away?(thread) or not enabled? or
         stopped?(thread, HalC2.Projection.Shell.latest_run(runs)) or
         (delegated?(thread) and
-           (Delegation.quiet?(state) or LimitRecovery.resumes_at(state) != nil))
+           (Delegation.quiet?(state) or LimitRecovery.resumes_at(state) != nil or
+              ContinuationRetry.waiting?(state)))
 
     {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
 

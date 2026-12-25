@@ -1536,6 +1536,316 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     context
   end
 
+  # --- addresses that start with a dash ---------------------------------------------
+
+  # Both ways the MC clones: `sourceControl.cloneRepository` hands git the address as it
+  # was typed, and a project's clone makes one that names a local folder absolute. The
+  # repository "--bare" lies beside the destination, where git looks for a relative one.
+  step "the user clones the repository {string} into the folder {string}",
+       %{args: [address, folder]} = context do
+    bare = World.git_remote(context, World.git_repo(context, "shop"))
+
+    [plain, tracked] =
+      for name <- ["plain", "tracked"] do
+        parent = Mc.tmp_dir(context.mc, name)
+        World.git!(parent, ["clone", "-q", "--bare", "--", bare, address])
+        %{repository: Path.join(parent, address), dest: Path.join(parent, folder)}
+      end
+
+    {reply, context} =
+      World.call(context, "sourceControl.cloneRepository", %{
+        "remoteUrl" => address,
+        "destinationPath" => plain.dest
+      })
+
+    context =
+      start_clone(context, %{"remoteUrl" => address, "destinationPath" => tracked.dest})
+
+    Map.merge(context, %{plain_reply: reply, plain: plain, tracked: tracked, address: address})
+  end
+
+  step "both are taken as the repository and the destination", context do
+    %{plain: plain, tracked: tracked, address: address} = context
+    dest = plain.dest
+    assert {:ok, %{"cwd" => ^dest, "remoteUrl" => ^address}} = context.plain_reply
+    assert {:ok, %{"cwd" => cwd}} = context.reply
+    assert cwd == tracked.dest
+    await_clones(&(clone(&1, context.clone_id)["phase"] in ["done", "failed"]))
+
+    for %{repository: repository, dest: dest} <- [plain, tracked] do
+      assert File.exists?(Path.join(dest, "README.md")), "nothing was cloned into #{dest}"
+      # A checkout, not the bare repository the option `--bare` makes.
+      assert World.git!(dest, ~w(rev-parse --is-bare-repository)) == "false"
+      origin = World.git!(dest, ~w(config remote.origin.url))
+      git_dir = &World.git!(&1, ~w(rev-parse --absolute-git-dir))
+      assert origin |> Path.expand(Path.dirname(dest)) |> git_dir.() == git_dir.(repository)
+    end
+
+    context
+  end
+
+  step "the clone does not fail with a git option error", context do
+    assert {:ok, _} = context.plain_reply
+    {:ok, list} = HalC2.ProjectClones.subscribe(self())
+    assert %{"phase" => "done"} = clone = clone(list, context.clone_id)
+    refute clone["error"]
+    context
+  end
+
+  # --- a clone into the folder a failed one left --------------------------------------
+
+  step "the clone of {string} into {string} failed and left the folder empty",
+       %{args: [repository, folder]} = context do
+    Mc.Host.home(context)
+    dest = Mc.Host.path(context, folder)
+    context = failed_clone(context, repository, %{"destinationPath" => dest})
+    assert File.ls!(dest) == []
+    Map.merge(context, %{dest: dest, left: context.clone_id})
+  end
+
+  # The same clone once more, this time with a helper left in the folder before it fails.
+  step "a helper that clone's git started still works in the folder", context do
+    %{left: left, dest: dest} = context
+    ExUnit.Callbacks.on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), %{"README.md" => "hi"})
+    url = CloneGate.transport_url(CloneGate.listen(), "left", bare)
+    :ok = HalC2.ProjectClones.discard(left)
+    context = start_clone(context, %{"remoteUrl" => url, "destinationPath" => dest})
+    assert {:ok, %{"projectId" => ^left}} = context.reply
+    gate = CloneGate.await("left")
+    helper = CloneGate.leave_helper(gate, dest)
+    flush_clones()
+    CloneGate.release(gate, "access denied")
+    await_clones(&match?(%{"phase" => "failed"}, clone(&1, left)))
+    assert File.ls!(dest) == []
+    Map.merge(context, %{helper: helper, dest: dest})
+  end
+
+  step "that clone is refused before git starts, naming the helper", context do
+    %{left: left, dest: dest, helper: helper} = context
+    refusal = World.failure(context)
+    assert refusal =~ "may still be writing to this folder (process #{helper.pid})"
+    # Neither the project left behind nor a new one has a clone.
+    assert {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert [^left] = for(%{"workspaceRoot" => ^dest} = p <- HalC2.Projects.stored(), do: p["id"])
+    assert File.ls!(dest) == []
+    context
+  end
+
+  step "the file the helper then writes is kept", context do
+    %{dest: dest, helper: helper} = context
+    CloneGate.order(helper, "write #{dest}/late")
+    refused = request_clone(context, context.cloned)
+    assert World.failure(refused) == "Destination path already exists and is not empty."
+    assert File.ls!(dest) == ["late"]
+    context
+  end
+
+  step "the helper has ended and the user clones {string} into the emptied folder",
+       %{args: [repository]} = context do
+    %{dest: dest, helper: helper} = context
+    assert context.cloned["repository"] == repository
+    CloneGate.end_helper(helper)
+    File.rm!(Path.join(dest, "late"))
+    flush_clones()
+    request_clone(context, context.cloned)
+  end
+
+  step "the MC restarted since", context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the user clones {string} into {string} again",
+       %{args: [repository, folder]} = context do
+    World.git_remote(context, World.git_repo(context, "shop")) |> File.rename!(context.bare)
+    flush_clones()
+    clone_into(context, repository, folder)
+  end
+
+  step "the user clones {string} into {string}", %{args: [repository, folder]} = context do
+    bare = World.git_remote(context, World.git_repo(context, "origin"))
+
+    context
+    |> World.cli_rules(lookup_rule(repository, %{"url" => bare, "sshUrl" => bare}))
+    |> clone_into(repository, folder)
+  end
+
+  step "the clone runs for the project the failed clone left", context do
+    %{left: left, dest: dest} = context
+    assert {:ok, %{"projectId" => ^left, "cwd" => ^dest}} = context.reply
+    await_clones(&match?(%{"phase" => "done", "destinationPath" => ^dest}, clone(&1, left)))
+    assert File.exists?(Path.join(dest, "README.md"))
+    assert HalC2.ProjectClones.thread_block(left) == :ok
+    context
+  end
+
+  step "no second project is added for that folder", context do
+    %{left: left, dest: dest, clone_id: asked} = context
+    assert asked != left
+
+    assert [^left] =
+             for(%{"workspaceRoot" => ^dest} = p <- HalC2.Projects.stored(), do: p["id"])
+
+    assert HalC2.Shell.row(node(), asked) == nil
+    context
+  end
+
+  step "the project {string} has a thread and its folder {string} is empty",
+       %{args: [title, folder]} = context do
+    Mc.Host.home(context)
+    root = Mc.Host.path(context, folder)
+    File.mkdir_p!(root)
+    context = World.create_project(context, title, %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan the shop", title)
+    Map.put(context, :before, HalC2.Projects.stored())
+  end
+
+  step "the clone is refused, as the folder is the project's", context do
+    %{id: id, root: root} = World.project(context)
+    assert World.failure(context) == "Workspace #{root} already belongs to project #{id}."
+    # A client opens the project it names instead.
+    assert {:error, _, %{"_tag" => "WorkspaceInUse", "projectId" => ^id}} = context.reply
+    assert {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    assert File.ls!(root) == []
+    context
+  end
+
+  step "{string} is as it was, and takes another thread", %{args: [title]} = context do
+    assert [%{"title" => ^title}] = context.before
+    assert HalC2.Projects.stored() == context.before
+    World.create_thread(context, "Open the shop", title)
+  end
+
+  # --- one repository, one identity ----------------------------------------------------
+
+  step "a checkout has the remote URL {string}", %{args: [url]} = context do
+    Map.put(context, :checkouts, [checkout(context, "checkout", url)])
+  end
+
+  step("the MC identifies its repository", context, do: identify(context))
+
+  step "the repository identity is {string}", %{args: [name]} = context do
+    assert [%{"displayName" => ^name, "canonicalKey" => key} = identity] = context.identities
+    assert key == "github.com/" <> name
+    assert "#{identity["owner"]}/#{identity["name"]}" == name
+    context
+  end
+
+  step "a repository remote is configured as {string}", %{args: [url]} = context do
+    Map.put(context, :checkouts, [checkout(context, "scp", url)])
+  end
+
+  step("the MC normalises its repository identity", context, do: identify(context))
+
+  step "it matches the identity produced for {string}", %{args: [url]} = context do
+    [identity] = context.identities
+    context = context |> Map.put(:checkouts, [checkout(context, "ssh", url)]) |> identify()
+    [other] = context.identities
+
+    assert %{"canonicalKey" => "2001:db8::1/acme/shop", "displayName" => "acme/shop"} = identity
+
+    for field <- ~w(canonicalKey displayName owner name),
+        do: assert(identity[field] == other[field])
+
+    context
+  end
+
+  step "a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing",
+       context do
+    root = checkout(context, "escaped", "https://git.example.org/Team/My%20Sh%6fp.git")
+
+    context
+    |> World.create_project("escaped", %{"workspaceRoot" => root})
+    |> World.named_thread("review", "escaped")
+    |> Map.merge(%{
+      checkouts: [root],
+      pull_request: "https://git.example.org/te%61m/my%20shop/-/merge_requests/7"
+    })
+  end
+
+  step "the MC resolves the canonical repository key for both URLs", context do
+    context = identify(context)
+    link = HalC2.Projection.PullRequests.parse_change_request_url(context.pull_request)
+
+    context =
+      World.command(context, %{
+        "type" => "thread.pull-request.link",
+        "threadId" => World.thread_id(context, "review"),
+        "host" => link.host,
+        "repository" => link.repository,
+        "number" => link.number,
+        "url" => context.pull_request,
+        "source" => "manual"
+      })
+
+    assert {:ok, _} = context.reply
+    World.await_row(World.thread_id(context, "review"), &match?([_], &1["pullRequests"]))
+    Map.put(context, :pull_request_key, "#{link.host}/#{link.repository}")
+  end
+
+  step "both resolve to the same canonical repository key so the pull request or commit matches the project",
+       context do
+    assert [%{"canonicalKey" => key}] = context.identities
+    assert key == "git.example.org/team/my%20shop"
+    assert context.pull_request_key == key
+
+    # Asked for by the project, whose repository is written as its remote writes it, the
+    # pull request linked by its own address is found.
+    {{:ok, %{"threads" => threads}}, context} =
+      World.call(context, "pullRequests.linkedThreads", %{
+        "projectId" => World.project(context, "escaped").id,
+        "repository" => "Team/My%20Sh%6fp",
+        "number" => 7
+      })
+
+    assert Enum.map(threads, & &1["id"]) == [World.thread_id(context, "review")]
+    context
+  end
+
+  # --- a pasted GitLab address ---------------------------------------------------------
+
+  # glab answers only for the project path, and for the host it was sent to.
+  step "the user adds a GitLab project", context do
+    context
+    |> World.fake_cli(["glab"])
+    |> Map.put(:lookup_provider, "gitlab")
+  end
+
+  step "the user pastes {string}", %{args: [address]} = context do
+    asked = Path.join(Mc.tmp_dir(context.mc, "glab"), "host")
+
+    context =
+      World.cli_rules(context, %{
+        "cmd" => "glab",
+        "args" => ["repo view group/sub/app "],
+        "run" => "printf %s \"$GITLAB_HOST\" > #{sh(asked)}",
+        "stdout" => %{
+          "path_with_namespace" => "group/sub/app",
+          "web_url" => "https://git.example.org/group/sub/app",
+          "http_url_to_repo" => "https://git.example.org/group/sub/app.git",
+          "ssh_url_to_repo" => "git@git.example.org:group/sub/app.git"
+        }
+      })
+
+    {reply, context} =
+      World.call(context, "sourceControl.lookupRepository", %{
+        "provider" => context.lookup_provider,
+        "repository" => address
+      })
+
+    Map.merge(context, %{reply: reply, asked_host: asked})
+  end
+
+  step "the MC looks up {string} on {string} and offers its clone addresses",
+       %{args: [path, host]} = context do
+    assert {:ok, %{"nameWithOwner" => ^path, "url" => url, "sshUrl" => ssh}} = context.reply
+    assert [%{"args" => ["repo", "view", ^path | _]}] = World.cli_calls(context, "repo view")
+    assert File.read!(context.asked_host) == host
+    assert url == "https://#{host}/#{path}"
+    assert ssh == "git@#{host}:#{path}.git"
+    context
+  end
+
   # --- publish ---------------------------------------------------------------------
 
   step "the project {string} is a git repository with commits and no remote",
@@ -1572,7 +1882,21 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
         else: ssh_address("github", "acme/notes")
 
     World.git!(context.cwd, ["remote", "add", name, url])
-    Map.put(context, :existing_remote, {name, url})
+    existing_remote(context, name)
+  end
+
+  step "its remote {string} points at the new repository but pushes to another",
+       %{args: [name]} = context do
+    World.git!(context.cwd, ["remote", "add", name, https_address("github", "acme/notes")])
+
+    # git serves the other repository from disk too, so a push there reaches no host.
+    elsewhere = https_address("github", "acme/elsewhere")
+    bare = Path.join(Mc.tmp_dir(context.mc, "elsewhere"), "elsewhere.git")
+    World.git!(context.cwd, ["init", "-q", "--bare", bare])
+    World.git!(context.cwd, ["config", "url.#{bare}.insteadOf", elsewhere])
+    World.git!(context.cwd, ["remote", "set-url", "--push", name, elsewhere])
+
+    context |> existing_remote(name) |> Map.put(:elsewhere_bare, bare)
   end
 
   step ~r/^the user publishes "(?<title>[^"]+)" to (?<host>GitHub|GitLab)(?: as a (?<visibility>private|public) repository)?$/,
@@ -1885,19 +2209,22 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     assert result["upstreamBranch"] == "#{name}/main"
     assert remote_url(context, name) == context.published.https
 
-    with {existing, url} <- context[:existing_remote] do
+    with {existing, config} <- context[:existing_remote] do
       assert existing != name
-      assert remote_url(context, existing) == url
+      assert remote_config(context, existing) == config
     end
+
+    with bare when is_binary(bare) <- context[:elsewhere_bare],
+         do: assert(World.git!(bare, ~w(for-each-ref)) == "")
 
     assert_pushed(context, context.published.bare)
   end
 
   step ~r/^"(?<name>[^"]+)" is used and no remote is added$/, %{args: [name]} = context do
-    {^name, url} = context.existing_remote
+    {^name, config} = context.existing_remote
     assert {:ok, %{"status" => "pushed", "remoteName" => ^name}} = context.reply
     assert World.git!(context.cwd, ~w(remote)) == name
-    assert remote_url(context, name) == url
+    assert remote_config(context, name) == config
     assert_pushed(context, context.published.ssh_bare)
   end
 
@@ -2182,6 +2509,13 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   # The address as configured, before git serves it from disk.
   defp remote_url(context, name), do: World.git!(context.cwd, ["config", "remote.#{name}.url"])
 
+  # All that is configured for the remote, its push addresses too.
+  defp remote_config(context, name),
+    do: World.git!(context.cwd, ["config", "--get-regexp", "^remote\\.#{name}\\."])
+
+  defp existing_remote(context, name),
+    do: Map.put(context, :existing_remote, {name, remote_config(context, name)})
+
   defp assert_pushed(context, bare) do
     assert World.git!(bare, ~w(rev-parse main)) == World.git!(context.cwd, ~w(rev-parse HEAD))
     context
@@ -2391,7 +2725,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   # The server Bitbucket's API calls reach, signed in to with a token of the scenario's
   # own; `:bitbucket` is the log of its requests.
   defp with_bitbucket_api(context, routes) do
-    Mc.ensure(HalC2.SourceControl.BitbucketGate)
+    Mc.ensure(HalC2.SourceControl.HostGate)
     account = %{"/2.0/user" => {200, %{"username" => "ada"}}}
     {base, log} = FakeHttp.start(Map.merge(account, routes))
     for name <- ~w(EMAIL API_TOKEN), do: unset_env("HAL_C2_BITBUCKET_" <> name)
@@ -2474,43 +2808,72 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
         do: field
   end
 
+  # Asks for a clone into a folder of the user's, which may be refused.
+  defp clone_into(context, repository, folder) do
+    source = %{
+      "repository" => repository,
+      "protocol" => "https",
+      "destinationPath" => Mc.Host.path(context, folder)
+    }
+
+    context |> request_clone(source) |> Map.put(:cloned, source)
+  end
+
   # Starts a project clone of `source` into a new folder, following its snapshots.
   defp start_clone(context, source) do
+    context = request_clone(context, source)
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # As `start_clone/2`, whether it is accepted or refused.
+  defp request_clone(context, source) do
     Mc.ensure(HalC2.ProjectClones)
     {:ok, _} = HalC2.ProjectClones.subscribe(self())
     id = "clone-#{System.unique_integer([:positive])}"
     dest = Path.join(Mc.tmp_dir(context.mc, "clones"), id)
 
-    {reply, context} =
-      World.call(
-        context,
-        "projectClone.start",
-        Map.merge(
-          %{
-            "projectId" => id,
-            "title" => "shop",
-            "createdAt" => World.iso_from_now(0),
-            "destinationPath" => dest
-          },
-          source
-        )
+    input =
+      Map.merge(
+        %{
+          "projectId" => id,
+          "title" => "shop",
+          "createdAt" => World.iso_from_now(0),
+          "destinationPath" => dest
+        },
+        source
       )
 
-    assert {:ok, _} = reply
-    Map.merge(context, %{reply: reply, clone_id: id, dest: dest})
+    {reply, context} = World.call(context, "projectClone.start", input)
+    Map.merge(context, %{reply: reply, clone_id: id, dest: input["destinationPath"]})
   end
 
-  defp failed_clone(context, repository) do
+  defp failed_clone(context, repository, fields \\ %{}) do
     bare = Path.join(Mc.tmp_dir(context.mc, "unreachable"), "shop.git")
 
     context =
       World.cli_rules(context, lookup_rule(repository, %{"url" => bare, "sshUrl" => bare}))
 
-    context = start_clone(context, %{"repository" => repository, "protocol" => "https"})
+    source = Map.merge(%{"repository" => repository, "protocol" => "https"}, fields)
+    context = start_clone(context, source)
     id = context.clone_id
     await_clones(&match?(%{"phase" => "failed"}, clone(&1, id)))
     Map.put(context, :bare, bare)
   end
+
+  defp checkout(context, name, url) do
+    root = World.git_repo(context, name)
+    World.git!(root, ["remote", "add", "origin", url])
+    root
+  end
+
+  defp identify(context),
+    do:
+      Map.put(
+        context,
+        :identities,
+        Enum.map(context.checkouts, &HalC2.Projects.repository_identity/1)
+      )
 
   defp clone(list, id), do: Enum.find(list, &(&1["projectId"] == id))
 

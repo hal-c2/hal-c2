@@ -4,6 +4,7 @@ defmodule HalC2.SourceControl.PublishTest do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.SourceControl
+  alias HalC2.SourceControl.HostGate
   alias HalC2.Test.{Env, FakeHttp}
 
   @moduletag :tmp_dir
@@ -11,6 +12,9 @@ defmodule HalC2.SourceControl.PublishTest do
   # A checkout with one commit, whose SSH and HTTPS addresses on github.com both lead to a
   # folder that is not there unless a test makes it.
   setup %{tmp_dir: dir} do
+    # A rewrite of github.com in the user's own git config would win over the ones below,
+    # and the pushes here would go to GitHub.
+    Env.put_system("GIT_CONFIG_GLOBAL", "/dev/null")
     cwd = Path.join(dir, "notes")
     File.mkdir_p!(cwd)
     git!(cwd, ~w(init -q -b main))
@@ -131,7 +135,21 @@ defmodule HalC2.SourceControl.PublishTest do
       cli(context, "glab", ~S(echo '{"id":42,"full_path":"someone/else"}'))
 
       assert refusal(cwd, "gitlab", "42/notes") =~ ~s(GitLab has no group "42")
-      assert calls(context.log) == ["api namespaces/42"]
+      assert calls(context.log) == ["api namespaces/42 --include"]
+    end
+
+    test "GitLab is asked while its rate limit pauses background reads",
+         %{cwd: cwd} = context do
+      HalC2.Test.Mc.ensure(HostGate)
+      limited = fn -> {{:limited, 60_000}, :limited} end
+      now = fn -> System.monotonic_time(:millisecond) end
+      assert :limited = HostGate.run("gitlab.com", :background, limited, now)
+
+      cli(context, "glab", "echo 'has already been taken' >&2; exit 1")
+
+      assert {:error, {:rate_limited, _}} = SourceControl.Cli.run("glab", ["api", "user"])
+      assert refusal(cwd, "gitlab", "notes") == "has already been taken"
+      assert ["api --method POST projects " <> _] = calls(context.log)
     end
   end
 
@@ -193,6 +211,43 @@ defmodule HalC2.SourceControl.PublishTest do
       assert detail =~ "Permission denied (publickey)"
       assert detail =~ "run: git remote set-url mine https://github.com/acme/notes"
       assert git!(cwd, ~w(config remote.mine.url)) == "git@github.com:acme/notes.git"
+      assert git!(cwd, ~w(remote)) == "mine"
+    end
+
+    test "a remote that pushes to another repository is left alone, and another one added",
+         %{cwd: cwd} = context do
+      cli(context, "gh", "echo https://github.com/acme/notes")
+      git!(context.tmp_dir, ~w(init -q --bare hosted/acme/notes))
+      git!(context.tmp_dir, ~w(init -q --bare hosted/acme/mirror))
+      git!(cwd, ~w(remote add origin https://github.com/acme/notes))
+      git!(cwd, ~w(config remote.origin.pushurl https://github.com/acme/mirror))
+      # One that pushes to both is not only the new repository's either.
+      git!(cwd, ~w(remote add both https://github.com/acme/notes))
+      git!(cwd, ~w(config --add remote.both.pushurl https://github.com/acme/notes))
+      git!(cwd, ~w(config --add remote.both.pushurl https://github.com/acme/mirror))
+      configured = ["config", "--get-regexp", "^remote\\.(origin|both)\\."]
+      before = git!(cwd, configured)
+
+      assert {:ok, %{"status" => "pushed", "remoteName" => "origin-1", "remoteUrl" => url}} =
+               publish(cwd, "github", "acme/notes", %{})
+
+      assert url == "https://github.com/acme/notes"
+      hosted = Path.join(context.tmp_dir, "hosted/acme")
+      assert git!(Path.join(hosted, "notes"), ~w(branch)) =~ "main"
+      assert git!(Path.join(hosted, "mirror"), ~w(branch)) == ""
+      assert git!(cwd, configured) == before
+    end
+
+    test "a remote that pushes to the repository over its other protocol is used",
+         %{cwd: cwd} = context do
+      cli(context, "gh", "echo https://github.com/acme/notes")
+      git!(context.tmp_dir, ~w(init -q --bare hosted/acme/notes.git))
+      git!(cwd, ~w(remote add mine https://github.com/acme/notes.git))
+      git!(cwd, ~w(config remote.mine.pushurl git@github.com:acme/notes.git))
+
+      assert {:ok, %{"status" => "pushed", "remoteName" => "mine"}} =
+               publish(cwd, "github", "acme/notes", %{})
+
       assert git!(cwd, ~w(remote)) == "mine"
     end
   end

@@ -57,6 +57,59 @@ defmodule HalC2.Projection.TimelineTest do
     assert visible?(started, "cancelled", [], [started])
   end
 
+  test "a run's messages are shown as the items that show them are" do
+    entity = fn kind, id, fields -> {kind, id, Map.put(fields, "id", id)} end
+    said = &%{"role" => &1, "runId" => &2}
+
+    shows =
+      &Map.merge(%{"type" => "user_message", "runId" => &1, "inputIntent" => &2}, &3 || %{})
+
+    entities = [
+      entity.("run", "gone", %{"status" => "rolled_back"}),
+      entity.("run", "stopped", %{"status" => "cancelled"}),
+      entity.("run", "waiting", %{"status" => "queued"}),
+      entity.("message", "asked", said.("user", "gone")),
+      entity.("message", "answer", said.("assistant", "gone")),
+      # Cancelled in the queue, no item ever showed it.
+      entity.("message", "unsent", said.("user", "stopped")),
+      entity.("message", "started", said.("user", "stopped")),
+      entity.("turn-item", "i1", shows.("stopped", "turn_start", %{"messageId" => "started"})),
+      entity.("message", "from-queue", said.("user", "stopped")),
+      entity.("turn-item", "turn-item:user:from-queue", shows.("stopped", "queued_turn", nil)),
+      entity.("message", "cut-off", said.("assistant", "stopped")),
+      entity.("message", "next", said.("user", "waiting")),
+      entity.("message", "elsewhere", said.("user", nil))
+    ]
+
+    state =
+      for {{kind, id, entity}, seq} <- Enum.with_index(entities, 1),
+          reduce: HalC2.StreamState.new() do
+        state ->
+          event = %{seq: seq, kind: kind, entity: id, patch: %{"s" => entity}, at: 0}
+          HalC2.StreamState.apply_event(state, event)
+      end
+
+    assert Timeline.visible_messages(state, ["gone", "stopped", "waiting"]) == %{
+             "asked" => false,
+             "answer" => false,
+             "unsent" => false,
+             "started" => true,
+             "from-queue" => false,
+             "cut-off" => true,
+             "next" => true
+           }
+
+    assert Timeline.visible_messages(state, []) == %{}
+
+    assert Enum.map(
+             ["rolled_back", "cancelled", "completed"],
+             &Timeline.hides?(%{"status" => &1})
+           ) ==
+             [true, true, false]
+
+    refute Timeline.hides?(nil)
+  end
+
   test "items of a rolled-back run are hidden; items without a run are not" do
     refute visible?(item("assistant_message"), "rolled_back", [], [])
     assert visible?(item("assistant_message", %{"runId" => :null}), "rolled_back", [], [])

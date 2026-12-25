@@ -715,7 +715,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       World.cli_rules(context, [
         %{
           "cmd" => "glab",
-          "args" => ["mr view #{gl.number}"],
+          "args" => ["api projects/", "/merge_requests/#{gl.number} "],
           "stdout" => %{
             "iid" => gl.number,
             "title" => "Cart totals",
@@ -1371,6 +1371,79 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     World.cli_rules(context, %{"cmd" => "glab", "args" => args, "exit" => 1, "stderr" => stderr})
   end
 
+  # GitLab answers every read of the repository with a 429 and `headers`, as
+  # `glab api --include` prints it.
+  defp gl_limit(context, headers) do
+    context
+    |> gl_refuse(["api projects/acme%2Fshop"], "glab: Too Many Requests (HTTP 429)\n")
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["api projects/acme%2Fshop"],
+      "head" => %{"status" => "HTTP/2.0 429 Too Many Requests", "headers" => headers}
+    })
+  end
+
+  # GitLab answers the repository's reads again.
+  defp gl_recover(context) do
+    context
+    |> answer_ci()
+    |> gl_listing("discussions", [[]])
+    |> gl_listing("commits", [[]])
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["api projects/acme%2Fshop"],
+      "head" => %{"status" => "HTTP/2.0 200 OK"}
+    })
+  end
+
+  # A read of the merge request at `at` (ms on the scenario's clock): its answer, and
+  # whether GitLab was asked.
+  defp gl_read(context, at, method \\ "pullRequests.activity") do
+    Agent.update(context.gl_clock, fn _ -> at end)
+    # `glab config get` reads this machine's own file.
+    asked = fn -> context |> World.cli_calls("api ") |> length() end
+    before = asked.()
+    {reply, _context} = World.call(context, method, context.gitlab.ref)
+    {reply, asked.() > before}
+  end
+
+  # How many seconds from now a refused read says GitLab is asked again.
+  defp resets_in(message) do
+    assert [_, at] =
+             Regex.run(
+               ~r/gitlab\.com's API rate limit was reached; calls are paused until it resets at (\d\d:\d\d:\d\d) UTC/,
+               message
+             )
+
+    Integer.mod(Time.diff(Time.from_iso8601!(at), Time.utc_now()), 86_400)
+  end
+
+  defp other_gitlab(context) do
+    context = World.create_project(context, "acme/tools")
+    root = World.project(context, "acme/tools").root
+    World.git!(root, ["remote", "add", "origin", "git@gitlab.acme.test:acme/tools.git"])
+    path = "api projects/acme%2Ftools/merge_requests/3"
+
+    mr = %{
+      "iid" => 3,
+      "title" => "Sharpen the saw",
+      "state" => "opened",
+      "web_url" => "https://gitlab.acme.test/acme/tools/-/merge_requests/3",
+      "author" => %{"username" => "tanuki", "name" => "Tanuki"}
+    }
+
+    context
+    |> World.cli_rules([
+      %{"cmd" => "glab", "args" => [path <> "/"], "stdout" => []},
+      %{"cmd" => "glab", "args" => [path], "stdout" => mr}
+    ])
+    |> Map.put(:other_gitlab, %{
+      "projectId" => World.project(context, "acme/tools").id,
+      "repository" => "acme/tools",
+      "number" => 3
+    })
+  end
+
   defp gl_discussion(id, notes), do: %{"id" => id, "individual_note" => false, "notes" => notes}
 
   # A note written `n` minutes into the day, on line 12 of `path` when there is one.
@@ -1560,6 +1633,18 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     |> gl_refuse(["/merge_requests/#{number}/discussions"], "glab: 502 Bad Gateway\n")
   end
 
+  # GitLab gives the time its limit ends, on a clock the scenario moves.
+  step "GitLab answers a read of merge request {int}'s activity with a rate limit",
+       %{args: [number]} = context do
+    clock = ExUnit.Callbacks.start_supervised!({Agent, fn -> 1_000_000 end}, id: make_ref())
+    World.put_app_env(:gitlab_clock, fn -> Agent.get(clock, & &1) end)
+
+    context
+    |> gitlab_conversation(number)
+    |> gl_limit(%{"Retry-After" => "120"})
+    |> Map.put(:gl_clock, clock)
+  end
+
   step "the MC reads merge request {int}", %{args: [number]} = context do
     assert number == context.gitlab.number
     {reply, context} = World.call(context, "pullRequests.activity", context.gitlab.ref)
@@ -1586,6 +1671,71 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     assert {:ok, activity} = context.reply
     assert %{"comments" => [], "commentsTruncated" => true} = activity
     assert [%{"oid" => "c1c1c1c"}] = activity["commits"]
+    context
+  end
+
+  step "GitLab is asked again only after its backoff", context do
+    # The read that met the limit says so, and when GitLab is asked again.
+    assert {:error, message, _} = context.reply
+    assert_in_delta resets_in(message), 120, 30
+    assert merge_request_reads(context) != []
+
+    # Held, unsent, until the Retry-After of 120 seconds has passed, and told the same.
+    for method <- ~w(activity detail preview) do
+      {reply, false} = gl_read(context, 1_060_000, "pullRequests." <> method)
+      assert {:error, message, _} = reply
+      assert_in_delta resets_in(message), 60, 30
+    end
+
+    assert {{:error, _, _}, false} = gl_read(context, 1_119_999)
+
+    # Another GitLab host goes on.
+    context = other_gitlab(context)
+    {reply, context} = World.call(context, "pullRequests.activity", context.other_gitlab)
+    assert {:ok, %{"author" => %{"login" => "tanuki"}}} = reply
+
+    # What the user does goes out, and GitLab taking it does not end the wait.
+    context = gl_recover(context)
+    context = gl_mark(context, "src/cart.ts", true)
+    assert {:ok, nil} = context.reply
+    assert {{:error, _, _}, false} = gl_read(context, 1_119_999)
+    assert {{:ok, _}, true} = gl_read(context, 1_120_000)
+
+    # With no time given, or one no limit lasts until, 30 seconds doubling to 15 minutes.
+    past = System.os_time(:second) - 3_600
+    far = System.os_time(:second) + 400 * 86_400
+
+    unhelpful = [
+      %{},
+      %{"RateLimit-Reset" => "#{past}"},
+      %{"RateLimit-Reset" => "#{far}"},
+      %{"Retry-After" => "soon"},
+      %{"Retry-After" => "-5"},
+      %{},
+      %{}
+    ]
+
+    last =
+      [30, 60, 120, 240, 480, 900, 900]
+      |> Enum.zip(unhelpful)
+      |> Enum.reduce(1_120_000, fn {seconds, headers}, at ->
+        limited = gl_limit(context, headers)
+        assert {{:error, _, _}, true} = gl_read(limited, at)
+        assert {{:error, _, _}, false} = gl_read(limited, at + seconds * 1_000 - 1)
+        at + seconds * 1_000
+      end)
+
+    # The time a RateLimit-Reset gives, by GitLab's own clock.
+    limited =
+      gl_limit(context, %{
+        "Date" => "Tue, 01 Dec 2026 10:00:00 GMT",
+        "RateLimit-Reset" => "#{DateTime.to_unix(~U[2026-12-01 10:00:45Z])}"
+      })
+
+    assert {{:error, _, _}, true} = gl_read(limited, last)
+    context = gl_recover(context)
+    assert {{:error, _, _}, false} = gl_read(context, last + 44_999)
+    assert {{:ok, _}, true} = gl_read(context, last + 45_000)
     context
   end
 

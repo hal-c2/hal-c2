@@ -269,7 +269,7 @@ defmodule HalC2.Vcs do
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
-         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
+         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", "--end-of-options", base, "HEAD"]) do
       tracked =
         numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--" | scope])
 
@@ -546,7 +546,7 @@ defmodule HalC2.Vcs do
 
   defp pull_request(cwd, branch, default?, fresh, status?) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
-         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
+         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", "--", remote]),
          # A branch never pushed, or still on the default branch it was cut from, has
          # no pull request to ask the host for.
          %{} = head <- head_context(cwd, branch, status?),
@@ -641,11 +641,12 @@ defmodule HalC2.Vcs do
     |> HalC2.PullRequests.Sync.seen()
   end
 
-  # A host is waited on ten seconds. One that does not answer in them, or a Forgejo list
-  # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
-  # change request last found for this head standing, as an unreachable GitHub does; an
-  # answer replaces it. A Forgejo list read stops half a second short with what it has,
-  # so that answer is in before the wait ends.
+  # A host is waited on ten seconds. One that does not answer in them, or cannot say
+  # (`:unknown`: a Forgejo list that failed, is held after a failure or was cut short, or
+  # a GitLab host limiting requests), leaves the change request last found for this head
+  # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
+  # stops half a second short with what it has, so that answer is in before the wait
+  # ends. A hand refresh asks Forgejo past a failure's wait.
   defp other_host_change_request(cwd, url, branch, head, fresh) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
@@ -806,7 +807,7 @@ defmodule HalC2.Vcs do
   end
 
   defp count(cwd, range) do
-    case Git.ok(cwd, ["rev-list", "--count", range]) do
+    case Git.ok(cwd, ["rev-list", "--count", "--end-of-options", range]) do
       {:ok, n} -> String.to_integer(String.trim(n))
       _ -> 0
     end

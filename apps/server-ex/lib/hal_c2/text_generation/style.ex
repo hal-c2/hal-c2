@@ -231,7 +231,9 @@ defmodule HalC2.TextGeneration.Style do
 
   # The entries directly under `paths` (a folder gives its children), or the root's.
   defp tree(cwd, ref, paths) do
-    args = ["ls-tree", "-z", "--full-tree", ref] ++ if(paths == [], do: [], else: ["--" | paths])
+    args =
+      ["ls-tree", "-z", "--full-tree", "--end-of-options", ref] ++
+        if(paths == [], do: [], else: ["--" | paths])
 
     case Git.run(cwd, args, max_bytes: 100_000) do
       {:ok, %{status: 0, out: out, truncated: false}} -> tree_entries(out)
