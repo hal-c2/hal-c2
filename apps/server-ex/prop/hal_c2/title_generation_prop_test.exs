@@ -40,6 +40,9 @@ defmodule HalC2.TitleGenerationPropTest do
             {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
             Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
             HalC2.Prop.put_env(:text_codex_command, text_model(home))
+            # No login here, whatever this machine has: a run that cannot list its MCP
+            # servers falls back to copying one, and must fail the property.
+            HalC2.Prop.put_system_env("CODEX_HOME", Path.join(home, "codex"))
             HalC2.Prop.put_env(:effect_retry_ms, 0)
             HalC2.Prop.put_env(:effects_hook, {__MODULE__, :hold, [self()]})
             Process.put({__MODULE__, :answer}, Path.join(home, "answer"))
@@ -62,6 +65,10 @@ defmodule HalC2.TitleGenerationPropTest do
                 "title" => "demo",
                 "workspaceRoot" => work
               })
+
+            # Titles are written in the project's folder from the first one on.
+            HalC2.Streams.flush_shell("demo")
+            :sys.get_state(HalC2.Shell)
 
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
@@ -266,7 +273,8 @@ defmodule HalC2.TitleGenerationPropTest do
     #!/usr/bin/env python3
     import json, sys
     args = sys.argv[1:]
-    if args[:2] == ["mcp", "list"]:
+    # Config overrides may come first, as an untrusted project's do.
+    if args[-3:] == ["mcp", "list", "--json"]:
         print("[]")
         sys.exit(0)
     sys.stdin.read()

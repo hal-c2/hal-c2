@@ -1431,8 +1431,9 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     #!/usr/bin/env python3
     import json, os, sys
     args = sys.argv[1:]
-    # Asked which MCP servers to switch off; not a generation attempt.
-    if args[:2] == ["mcp", "list"]:
+    # Asked which MCP servers to switch off, after any config overrides; not a
+    # generation attempt.
+    if args[-3:] == ["mcp", "list", "--json"]:
         print("[]")
         sys.exit(0)
     prompt = sys.stdin.read()
