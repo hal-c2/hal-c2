@@ -546,6 +546,17 @@ Feature: Checkpoints, diffs and rewinding
     Then the worktree of "t1" holds its files as of run 1
     And the files in the folder of "t2" are as they were
 
+  # Git removes a folder, any repository in it too, to write a file or link where it is, and
+  # the commits only that repository had were gone.
+  @mc @priority-high
+  Scenario: Restoring files never deletes a git repository inside the workspace
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And a git repository in the worktree of "t1" stands where the checkpoint of run 1 has a file
+    When the user rewinds "t1" to run 1 and restores the files
+    Then the rewind is refused, naming the repository's folder and saying to move it out of the workspace
+    And says that the conversation can be rewound without restoring files
+    And the files, the thread and git's refs are as they were before the rewind
+
   @mc
   Scenario: A rewind is refused when the thread moved to another provider meanwhile
     Given runs 1 and 2 of "t1" completed with checkpoints

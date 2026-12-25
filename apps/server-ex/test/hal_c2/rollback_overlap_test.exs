@@ -204,6 +204,24 @@ defmodule HalC2.RollbackOverlapTest do
     end
   end
 
+  # Which files the checkpoint has is what a restore asks to keep the repositories inside the
+  # checkout (`HalC2.Checkpoint.restorable/2`): with no answer, nothing is restored.
+  test "is not restored when git cannot list the checkpoint's files",
+       %{context: context, worktree: worktree} do
+    context = rewindable(context, "t1", worktree)
+
+    fake_git(context, """
+    case "$*" in *"ls-tree -r -z "*)
+      echo "fatal: unable to read tree" >&2
+      exit 128;;
+    esac
+    """)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "unable to read tree"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
   # Cleaning up what came after the checkpoint removes a repository's folder that is not
   # named `.git`, and then every linked worktree of it.
   test "a worktree of a bare repository inside the checkout is not cleaned away",

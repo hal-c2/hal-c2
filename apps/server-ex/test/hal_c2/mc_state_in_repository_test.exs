@@ -798,6 +798,26 @@ defmodule HalC2.McStateInRepositoryTest do
       assert {:error, _} = Workspace.search_contents(%{"cwd" => other, "query" => "mc-master"})
     end
 
+    # The marker is believed inside a repository, where git says that it tracks nothing
+    # there. Anywhere else a planted one would hide the user's files from them.
+    test "a marked folder outside every repository stays readable" do
+      # `:tmp_dir` is inside this checkout's own repository.
+      outside =
+        Path.join(System.tmp_dir!(), "hal-c2-no-repo-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      plain = other_home!(outside, "mc-home")
+      refute Workspace.mc_protected?(plain)
+      refute Workspace.mc_protected?(Path.join(plain, "settings.json"))
+      refute Workspace.mc_protected_check([plain]).(plain)
+
+      start_supervised!({Task.Supervisor, name: HalC2.TaskSupervisor})
+      start_supervised!(Workspace)
+      project!(outside)
+      input = %{"cwd" => outside, "relativePath" => "mc-home/settings.json"}
+      assert {:ok, %{"contents" => @secret <> "\n"}} = Workspace.read_file(input)
+    end
+
     # What this MC's own rule leaves open, another's does: threads' worktrees, and a
     # project registered inside it, all but the credentials.
     test "worktrees and a registered project inside it stay open", %{repo: repo, other: other} do

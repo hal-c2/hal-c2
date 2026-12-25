@@ -124,7 +124,9 @@ or around it in the same checkout, since restoring would erase their changes. A 
 worktree inside another one is separate. While another thread's turn runs in a folder
 that holds the worktree, wait for the turn to end or stop it, or keep the files as they
 are. File restore is also refused when HAL-C2 cannot save
-your current files first, since the restore could not be undone. A thread that
+your current files first, since the restore could not be undone, and when it would
+replace a git repository inside the worktree with an earlier file: move that
+repository out first, or keep the files as they are. A thread that
 works in the project directory rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
 resending. Any unsent draft stays above the restored prompt.
 

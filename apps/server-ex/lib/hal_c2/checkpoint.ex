@@ -423,13 +423,16 @@ defmodule HalC2.Checkpoint do
 
   @doc """
   Whether `restore/2` would start on the checkpoint at `ref`, or the error it would give
-  before touching a file: no repository, no such checkpoint, or another git process
-  holding the index.
+  before touching a file: no repository, no such checkpoint, another git process
+  holding the index, or a git repository or the MC's own files in its way.
   """
   def restorable(cwd, ref) do
-    with {:ok, found} <- bounded(:worktree, fn -> start(cwd, resolved(cwd, ref)) end),
-         {:ok, _commit, _index, _objects} <- found,
-         do: :ok
+    checked = fn ->
+      ref = resolved(cwd, ref)
+      with {:ok, commit, _, _} <- start(cwd, ref), do: nothing_lost(cwd, commit, ref, cwd)
+    end
+
+    with {:ok, found} <- bounded(:worktree, checked), do: found
   end
 
   # The commit of a checkpoint about to be restored, the user's index, and the
@@ -483,7 +486,7 @@ defmodule HalC2.Checkpoint do
   defp restore_through(cwd, commit, ref, env, key) do
     opts = [env: env, stop_children: key]
 
-    with :ok <- mc_kept(cwd, commit),
+    with :ok <- nothing_lost(cwd, commit, ref, cwd),
          {:ok, tracked} <-
            git(
              cwd,
@@ -506,6 +509,89 @@ defmodule HalC2.Checkpoint do
   # Everything in the workspace but the MC's own files (`HalC2.Workspace.git_scope/1`):
   # a capture stores none of them, and a restore leaves the live ones as they are.
   defp here(cwd), do: ["." | Workspace.git_scope(cwd).exclude]
+
+  # Refuses a restore that would delete what it cannot bring back, in the checkout or in a
+  # submodule restored with it (`restore_submodules/3`): all of it is asked before the first
+  # file is written, as a submodule refused later would leave half a restore. The error
+  # names a repository from `workspace`.
+  defp nothing_lost(cwd, commit, ref, workspace) do
+    with :ok <- mc_kept(cwd, commit),
+         :ok <- repositories_kept(cwd, commit, workspace),
+         {:ok, subs} <- recorded_submodules(cwd, [commit]) do
+      Enum.find_value(subs, :ok, fn {_name, sub} ->
+        found = existing(sub, ref)
+        kept = if found, do: nothing_lost(sub, found, ref, workspace), else: :ok
+        if kept != :ok, do: kept
+      end)
+    end
+  end
+
+  # A checkpoint with a file or link where a folder with a git repository in it now is: git
+  # would remove the folder, ignored or not, to write that. `git ls-files --killed` misses a
+  # repository the index links to and one deeper in the folder, so each file is looked at.
+  defp repositories_kept(cwd, commit, workspace) do
+    list = ["ls-tree", "-r", "-z", commit, "--", "."]
+
+    with {:ok, %{status: 0, truncated: false, out: out}} <-
+           HalC2.Git.run(cwd, list, max_bytes: 500_000_000) do
+      Enum.find_value(files_listed(out), :ok, fn name ->
+        path = cwd <> "/" <> name
+        found = repository_at(path)
+
+        if found != :none and not through_link?(cwd, name),
+          do: in_the_way(found, Path.relative_to(path, workspace), workspace)
+      end)
+    else
+      {:ok, %{err: err}} -> {:error, "could not list the checkpoint's files: #{err}"}
+      error -> error
+    end
+  end
+
+  defp in_the_way({:ok, repository}, name, workspace) do
+    repository = repository |> Path.relative_to(workspace) |> String.replace_invalid()
+
+    {:error,
+     {1,
+      "restoring would delete the git repository in #{repository}, as the checkpoint has a " <>
+        "file or link at #{String.replace_invalid(name)}. Move #{repository} out of the " <>
+        "workspace and try again, or rewind the conversation without restoring files."}}
+  end
+
+  defp in_the_way({:error, reason}, name, _workspace),
+    do:
+      {:error,
+       "could not look for git repositories in #{String.replace_invalid(name)}: " <>
+         to_string(:file.format_error(reason))}
+
+  # The first repository in the folder at `path`, itself included: one with a `.git`, or a
+  # git folder of another name (a bare repository, a `--separate-git-dir`). `:none` too for
+  # a file, a link or nothing. `:raw` spares the MC's one file server a question a file.
+  defp repository_at(path) do
+    with {:ok, info} when elem(info, 2) == :directory <-
+           :file.read_link_info(path, [:raw, time: :posix]),
+         {:ok, names} <- :file.list_dir_all(path) do
+      names = Enum.map(names, &IO.chardata_to_string/1)
+
+      if ".git" in names or Enum.all?(~w(HEAD objects refs), &(&1 in names)) do
+        {:ok, path}
+      else
+        Enum.find_value(names, :none, fn name ->
+          found = repository_at(path <> "/" <> name)
+          if found != :none, do: found
+        end)
+      end
+    else
+      {:ok, _no_folder} -> :none
+      {:error, gone} when gone in [:enoent, :enotdir] -> :none
+      error -> error
+    end
+  end
+
+  # Whether a folder above `name` is a link now: git takes that away, not what it leads to.
+  defp through_link?(cwd, name) do
+    folders = name |> Path.split() |> Enum.drop(-1) |> Enum.scan(cwd, &Path.join(&2, &1))
+    Enum.any?(folders, &match?({:ok, _}, :file.read_link_all(&1)))
+  end
 
   # A checkpoint with a file where a folder holding the MC's own now is: git would
   # remove that folder, the MC's files with it, to write the file.

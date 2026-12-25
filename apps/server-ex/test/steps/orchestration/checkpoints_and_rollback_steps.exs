@@ -2358,6 +2358,41 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- a repository in the way of a file ---------------------------------------------------
+
+  step "a git repository in the worktree of {string} stands where the checkpoint of run 1 has a file",
+       %{args: [thread]} = context do
+    cwd = cwd(context, thread)
+    File.rm!(Path.join(cwd, "run-1.txt"))
+    nest = Path.join(cwd, "run-1.txt/nest")
+    File.mkdir_p!(nest)
+    World.git!(nest, ~w(init -q -b main))
+    File.write!(Path.join(nest, "own.txt"), "the user's work\n")
+    World.git!(nest, ~w(add own.txt))
+    World.git!(nest, ~w(-c user.name=t -c user.email=t@t commit -q -m own))
+
+    context
+    |> Map.put(:nest_head, {nest, git(nest, ["rev-parse", "HEAD"])})
+    |> as_before(thread)
+  end
+
+  step "the rewind is refused, naming the repository's folder and saying to move it out of the workspace",
+       context do
+    {nest, head} = context.nest_head
+    assert File.dir?(nest), "the repository is gone"
+    assert git(nest, ["rev-parse", "HEAD"]) == head
+    assert {:error, message, _} = context.reply
+    assert message =~ "delete the git repository in run-1.txt/nest, "
+    assert message =~ "Move run-1.txt/nest out of the workspace and try again"
+    context
+  end
+
+  step "says that the conversation can be rewound without restoring files", context do
+    assert {:error, message, _} = context.reply
+    assert message =~ "or rewind the conversation without restoring files"
+    context
+  end
+
   # --- files that cannot be saved first ---------------------------------------------------
 
   # More untracked repositories with no commit than a capture looks through, so git
@@ -2374,6 +2409,13 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
       File.write!(Path.join(nested, ".git/HEAD"), "ref: refs/heads/main\n")
       File.write!(Path.join(nested, "lib.txt"), "lib\n")
     end
+
+    as_before(context, thread)
+  end
+
+  # What the rewind has to leave as it is.
+  defp as_before(context, thread) do
+    cwd = cwd(context, thread)
 
     Map.put(context, :unsaveable, %{
       files: files(cwd),

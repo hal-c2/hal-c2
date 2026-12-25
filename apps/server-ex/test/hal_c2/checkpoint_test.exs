@@ -731,6 +731,200 @@ defmodule HalC2.CheckpointTest do
     end
   end
 
+  # Git removes the folder at a path, a repository in it too, to write a file there, and
+  # says nothing: the repository's commits were gone with it.
+  describe "a repository where the checkpoint has a file or link" do
+    for {title, entry, nest, kind} <- [
+          {"a file at its path", :file, "lib", :own},
+          {"a file at a folder above it", :file, "lib/in/nest", :own},
+          {"a link at its path", :link, "lib", :own},
+          {"a link at a folder above it", :link, "lib/in/nest", :own},
+          {"a file, git ignoring it", :file, "lib", :ignored},
+          {"a file at a folder above it, git ignoring it", :file, "lib/nest", :ignored},
+          {"a file, it having no commit yet", :file, "lib", :unborn},
+          {"a file, the index linking to it", :file, "lib", :staged},
+          {"a file, it being a bare repository", :file, "lib/nest.git", :bare},
+          {"a file, it being a linked worktree", :file, "lib/nest", :worktree}
+        ] do
+      @entry entry
+      @nest nest
+      @kind kind
+      test "is not restored over: #{title}", %{dir: dir} do
+        in_the_way(dir, "lib", @entry)
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        File.rm!(Path.join(dir, "lib"))
+        nest = nest(dir, @nest, @kind)
+        write!(dir, "a.txt", "later\n")
+        write!(dir, "loose.txt", "loose\n")
+        before = everything(dir)
+
+        result = Checkpoint.restore(dir, "refs/hal-c2/cp")
+        assert File.dir?(nest), "the repository is gone"
+        assert {:error, {_, message}} = result
+        assert message =~ "delete the git repository in #{@nest}, "
+        assert message =~ "Move #{@nest} out of the workspace and try again"
+        assert message =~ "or rewind the conversation without restoring files"
+        assert everything(dir) == before
+        # Known before anything is saved first, too.
+        assert Checkpoint.restorable(dir, "refs/hal-c2/cp") == result
+      end
+    end
+
+    # The submodules were restored after the workspace around them.
+    test "in a submodule stops the restore before the workspace is written", %{dir: dir} do
+      sub = submodule(dir, "vendor/lib")
+      write!(sub, "nest", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm!(Path.join(sub, "nest"))
+      nest(sub, "nest", :own)
+      write!(dir, "a.txt", "later\n")
+      before = everything(dir)
+
+      result = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert everything(dir) == before
+      assert {:error, {_, message}} = result
+      assert message =~ "delete the git repository in vendor/lib/nest, "
+    end
+
+    test "is named from the workspace, when that is a folder in a repository", %{dir: dir} do
+      app = Path.join(dir, "packages/app")
+      write!(app, "lib", "a file\n")
+      # Outside the workspace, which is all a restore writes.
+      write!(dir, "beside", "a file\n")
+      :ok = Checkpoint.capture(app, "refs/hal-c2/cp")
+      File.rm!(Path.join(dir, "beside"))
+      nest(dir, "beside", :own)
+      assert :ok = Checkpoint.restore(app, "refs/hal-c2/cp")
+
+      File.rm!(Path.join(app, "lib"))
+      nest(app, "lib", :own)
+      assert {:error, {_, message}} = Checkpoint.restore(app, "refs/hal-c2/cp")
+      assert message =~ "delete the git repository in lib, "
+    end
+
+    # Git takes the link away, and nothing behind it.
+    test "behind a link to a folder elsewhere stops nothing", %{dir: dir} do
+      write!(dir, "src/lib", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm_rf!(Path.join(dir, "src"))
+      elsewhere = dir <> "-elsewhere"
+      on_exit(fn -> File.rm_rf!(elsewhere) end)
+      nest = nest(elsewhere, "lib", :own)
+      File.ln_s!(elsewhere, Path.join(dir, "src"))
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert File.read!(Path.join(dir, "src/lib")) == "a file\n"
+      assert File.read!(Path.join(nest, "own.txt")) == "own\n"
+    end
+
+    test "gives way to nothing but a folder without one", %{dir: dir} do
+      write!(dir, "lib", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm!(Path.join(dir, "lib"))
+      write!(dir, "lib/in/plain.txt", "plain\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert File.read!(Path.join(dir, "lib")) == "a file\n"
+    end
+
+    # A failed rewind puts back the snapshot taken just before it. HEAD and the user's index
+    # still have the file the repository replaced, and may flag it as unchanged. (With one
+    # that has no commit yet at that very path no snapshot can be taken, so no rewind starts.)
+    for {nest, kind} <- [
+          {"lib", :own},
+          {"lib/in/nest", :own},
+          {"lib/in/nest", :unborn},
+          {"lib", :ignored},
+          {"lib", :bare},
+          {"lib", :worktree}
+        ],
+        flag <- [nil, "--assume-unchanged", "--skip-worktree"] do
+      @nest nest
+      @kind kind
+      @flag flag
+      test "does not stop a snapshot taken with it there: #{kind} #{nest} #{flag}", %{dir: dir} do
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/target")
+        write!(dir, "lib", "a file\n")
+        commit!(dir, "lib")
+        if @flag, do: git!(dir, ["update-index", @flag, "lib"])
+        File.rm!(Path.join(dir, "lib"))
+        nest = nest(dir, @nest, @kind)
+        write!(dir, "a.txt", "the user's\n")
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
+        before = everything(dir)
+
+        # A bare repository is plain files to git, which the snapshot has.
+        unless @kind == :bare do
+          assert :ok = Checkpoint.restore(dir, "refs/hal-c2/target")
+          assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+          assert File.dir?(nest)
+        end
+
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/snapshot")
+        assert everything(dir) == before
+      end
+    end
+  end
+
+  defp in_the_way(dir, path, :file), do: write!(dir, path, "a file\n")
+  defp in_the_way(dir, path, :link), do: File.ln_s!("packages", Path.join(dir, path))
+
+  # A repository at `path` below `dir`, with a commit of its own.
+  defp nest(dir, path, :bare) do
+    source = nest(dir <> "-source", "own", :own)
+    on_exit(fn -> File.rm_rf!(dir <> "-source") end)
+    nest = Path.join(dir, path)
+    git!(dir, ["clone", "-q", "--bare", source, nest])
+    nest
+  end
+
+  defp nest(dir, path, :worktree) do
+    nest = Path.join(dir, path)
+    git!(dir, ["worktree", "add", "-q", "-b", "nest", nest])
+    nest
+  end
+
+  defp nest(dir, path, kind) do
+    nest = Path.join(dir, path)
+    write!(nest, "own.txt", "own\n")
+    git!(nest, ~w(init -q -b main))
+    if kind != :unborn, do: commit!(nest, "own.txt")
+    if kind == :staged, do: git!(dir, ["add", path])
+    if kind == :ignored, do: write!(dir, ".git/info/exclude", "/#{path}/\n")
+    nest
+  end
+
+  defp submodule(dir, path) do
+    source = nest(dir <> "-lib", "own", :own)
+    on_exit(fn -> File.rm_rf!(dir <> "-lib") end)
+    git!(dir, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, path])
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m submodule))
+    Path.join(dir, path)
+  end
+
+  # Every file and link below `dir`, the nested repositories' own files among them, and
+  # not the repository's own.
+  defp everything(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
+        name = Path.relative_to(path, dir),
+        not String.starts_with?(name, ".git/"),
+        {:ok, %{type: type}} = File.lstat(path),
+        type != :directory,
+        into: %{},
+        do: {name, if(type == :symlink, do: File.read_link!(path), else: File.read!(path))}
+  end
+
+  defp write!(dir, path, text) do
+    full = Path.join(dir, path)
+    File.mkdir_p!(Path.dirname(full))
+    File.write!(full, text)
+  end
+
+  defp commit!(dir, path) do
+    git!(dir, ["add", path])
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [path])
+  end
+
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir)
     out
