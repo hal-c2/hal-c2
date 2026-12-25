@@ -256,7 +256,8 @@ Feature: Committing with written or generated messages
   # model as colored output, and the color codes used up its byte limits.
   @mc @priority-low
   Scenario: Git's color setting never reaches the writer model
-    Given the user's git config sets color.ui to always
+    Given the thread's checkout is on the feature branch "feature/tax"
+    And the user's git config sets color.ui to always
     When the user commits, pushes and opens a pull request without writing any text
     Then the patch, commit log and diff stat the writer model sees hold no color codes
 
@@ -272,7 +273,8 @@ Feature: Committing with written or generated messages
 
   @mc
   Scenario Outline: A generated pull request follows the writing style
-    Given the project's source control writing style is <style>
+    Given the thread's checkout is on the feature branch "feature/tax"
+    And the project's source control writing style is <style>
     When the user commits, pushes and opens a pull request without writing its text
     Then the writer model is told to <instruction> for the pull request title and description
 
@@ -284,6 +286,7 @@ Feature: Committing with written or generated messages
 
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request title the writer leaves empty falls back to a generic title
+    Given the thread's checkout is on the feature branch "feature/tax"
     When the writer model answers the pull request title with nothing
     Then the pull request title is "Update project changes"
 
@@ -386,6 +389,7 @@ Feature: Committing with written or generated messages
   @mc
   Scenario Outline: The writer of a <text> is given the source lines, not a text conversion's output
     Given the repository shows "notes.doc" through a text conversion diff driver
+    And the thread's checkout is on the feature branch "feature/tax"
     And the change being written up edits the line "source line" in "notes.doc"
     When <text> is generated
     Then the writer is given "source line" as it is in the file

@@ -17,7 +17,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
     context
   end
 
-  step "the working tree has uncommitted changes", context do
+  step "the branch's only changes are uncommitted", context do
     File.write!(Path.join(context.cwd, "notes.txt"), "draft\n")
     context
   end

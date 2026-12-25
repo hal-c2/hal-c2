@@ -60,6 +60,12 @@ defmodule HalC2.Steps.SourceControl do
     Map.put(context, :git_events, events)
   end
 
+  # Made from where the checkout is; changed files come along.
+  step "the thread's checkout is on the feature branch {string}", %{args: [branch]} = context do
+    World.git!(context.cwd, ["checkout", "-q", "-b", branch])
+    context
+  end
+
   step "the checkout is on a detached HEAD", context do
     World.git!(context.cwd, ~w(checkout -q --detach))
     context
