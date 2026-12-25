@@ -248,8 +248,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_re
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/scheduled_tasks.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/service.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | shared_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/source_control/forgejo.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/space/files.ex | path
