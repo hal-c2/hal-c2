@@ -1306,23 +1306,26 @@ defmodule HalC2.Orchestration.TurnWriter do
     request = "turn-item:run:#{ids.run}:signal:interrupt-request"
 
     if StreamState.get(stream, "turn-item")[request] != nil and failure["resetAt"] != nil,
-      do: [
-        Orchestration.upsert(
-          stream,
-          "thread",
-          ids.thread,
-          &Map.put(&1, "limitRecovery", %{
-            "runId" => ids.run,
-            "resetAt" => failure["resetAt"],
-            "autoResume" => false,
-            "snooze" => false
-          })
-        )
-      ],
+      do: [unresumed(stream, ids, failure["resetAt"])],
       else: []
   end
 
   def stopped_limit(_stream, _ids, _status, _failure), do: []
+
+  # Leaves the choice to resume run `ids.run` at `reset` with the user.
+  defp unresumed(stream, ids, reset) do
+    Orchestration.upsert(
+      stream,
+      "thread",
+      ids.thread,
+      &Map.put(&1, "limitRecovery", %{
+        "runId" => ids.run,
+        "resetAt" => reset,
+        "autoResume" => false,
+        "snooze" => false
+      })
+    )
+  end
 
   # An automatic resume the provider rejects with a limit that names no reset leaves the
   # reset time of the stop it continued, so the thread still says when the limit lifts.
@@ -2158,9 +2161,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   failure on the run's error item, the run's and its provider session's error text follow
   while they still read the old message (the thread's `usageLimitResetAt` is read only
   while they agree), and the thread's limit recovery is armed as `finish/3` would have
-  (`stopped_limit/4`). None when the item is gone.
+  (`stopped_limit/4`), or, when the run's end was `reported?` as a delegated task's
+  failure, left to the user as a stopped run's is. None when the item is gone.
   """
-  def learned_reset(stream, ids, fields) do
+  def learned_reset(stream, ids, fields, reported?) do
     item_id = failure_item_id(ids)
 
     case StreamState.get(stream, "turn-item")[item_id] do
@@ -2176,7 +2180,10 @@ defmodule HalC2.Orchestration.TurnWriter do
           Orchestration.upsert(stream, "turn-item", item_id, &Map.put(&1, "failure", failure)),
           follow.("run", ids.run, "failure"),
           follow.("provider-session", session_id(stream, ids), "lastError")
-          | stopped_limit(stream, ids, "failed", failure)
+          | if(reported?,
+              do: [unresumed(stream, ids, failure["resetAt"])],
+              else: stopped_limit(stream, ids, "failed", failure)
+            )
         ]
 
       _ ->
