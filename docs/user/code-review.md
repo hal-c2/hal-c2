@@ -278,13 +278,14 @@ repository:
   waits for you to publish instead.
 
 What a pull request says can sway the agent that reviews it, its verdict included. If
-an approval from your account counts toward merging, use **Post verdicts as comments**
-with **Post automatically**, or publish approvals yourself.
+an approval from your account counts toward merging in a repository, use **Post
+verdicts as comments** with **Post automatically** there, or publish approvals yourself.
 
 **Review heading** sets the first line of every posted review, so readers can tell an agent wrote it; leave it empty to skip the heading.
 
 With **Post verdicts as comments**, a review is posted as a comment rather than
-an approval or a request for changes. On your own pull requests, which GitHub
+an approval or a request for changes. **Verdicts for** a repository overrides it
+there, either way. On your own pull requests, which GitHub
 does not let you approve or request changes on, it always is. If GitHub refuses
 a review, you are told why and the review keeps waiting with its comments. On
 Forgejo, a review is not posted while your account has a pending review of its

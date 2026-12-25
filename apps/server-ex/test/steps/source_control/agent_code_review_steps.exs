@@ -3171,11 +3171,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     save(context, %{"verdictAsComment" => true})
   end
 
+  step "the user posts verdicts as decisions", context do
+    save(context, %{"verdictAsComment" => false})
+  end
+
+  step "the user posts verdicts of {string} as comments", %{args: [repo]} = context do
+    save(context, %{"verdictAsCommentByRepository" => %{repo => true}})
+  end
+
+  step "the user posts verdicts of {string} as decisions", %{args: [repo]} = context do
+    save(context, %{"verdictAsCommentByRepository" => %{repo => false}})
+  end
+
   step "the user publishes the review of \#{int} with the verdict {string}",
        %{args: [number, verdict]} = context do
     context = context |> running(number) |> report(findings(@verdicts[verdict], 1))
     context = await_review!(context, number, &(&1["status"] == "waiting"))
     publish(context, number)
+  end
+
+  step "\#{int} gets a request for changes", %{args: [number]} = context do
+    assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
+    assert JSON.decode!(call["stdin"])["event"] == "REQUEST_CHANGES"
+    context
   end
 
   step "\#{int} gets a commented review rather than a request for changes",

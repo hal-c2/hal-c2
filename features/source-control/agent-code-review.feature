@@ -1852,6 +1852,18 @@ Feature: Agent code review
       Then #12 gets a commented review rather than a request for changes
 
     @mc
+    Scenario Outline: A repository can have its verdicts posted its own way
+      Given the user posts verdicts <everywhere>
+      And the user posts verdicts of "acme/api" <here>
+      When the user publishes the review of #12 with the verdict "changes requested"
+      Then #12 gets <review>
+
+      Examples:
+        | everywhere    | here          | review                                             |
+        | as decisions  | as comments   | a commented review rather than a request for changes |
+        | as comments   | as decisions  | a request for changes                              |
+
+    @mc
     Scenario: A verdict GitHub does not let the user give is posted as a comment
       Given #12 is the user's own pull request
       When the user publishes the review of #12 with the verdict "changes requested"

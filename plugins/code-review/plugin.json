@@ -307,6 +307,13 @@
       "type": "boolean",
       "default": false,
       "description": "Post reviews as comments rather than approvals or change requests."
+    },
+    {
+      "key": "verdictAsCommentByRepository",
+      "label": "Post verdicts as comments per repository",
+      "type": "object",
+      "default": {},
+      "description": "Overrides Post verdicts as comments, as {\"owner/name\": true | false}."
     }
   ],
   "contributes": {

@@ -3610,6 +3610,31 @@ defmodule HalC2.CodeReviewTest do
     assert posts(context) == []
   end
 
+  test "a repository's own choice about its verdicts wins over the one for every repository" do
+    review = start_review()
+    arguments = %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []}
+    {:ok, _} = HalC2.Plugins.call_tool("code_review_report", arguments, review["threadId"])
+    settle()
+
+    for {all, own, posted} <- [
+          {false, %{}, "approve"},
+          {true, %{}, "comment"},
+          {false, %{"Acme/API" => true}, "comment"},
+          {true, %{"Acme/API" => false}, "approve"},
+          {true, %{"acme/web" => false}, "comment"}
+        ] do
+      save_settings(%{"verdictAsComment" => all, "verdictAsCommentByRepository" => own})
+      assert {:ok, %{"verdict" => ^posted}} = call("preview", %{"key" => @key})
+    end
+  end
+
+  test "a repository's choice about its verdicts is owner/name and yes or no" do
+    for bad <- [["acme/api"], %{"acme" => true}, %{"acme/api" => "yes"}, %{"acme/api" => nil}] do
+      assert {:error, reason} = save_settings_answer(%{"verdictAsCommentByRepository" => bad})
+      assert inspect(reason) =~ "verdictAsCommentByRepository"
+    end
+  end
+
   test "a comment off the change that opens with a fence keeps its suggestion in its own block",
        _context do
     review = start_review()

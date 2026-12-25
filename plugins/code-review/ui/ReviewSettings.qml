@@ -884,6 +884,33 @@ Column {
             description: qsTr("Post reviews as comments rather than approvals or change requests.")
         }
 
+        Repeater {
+            model: settings.watched
+
+            delegate: SettingsField {
+                id: verdicts
+
+                required property string modelData
+
+                title: qsTr("Verdicts for %1").arg(modelData)
+
+                ShellChoice {
+                    objectName: "codeReviewVerdicts:" + verdicts.modelData
+                    Layout.fillWidth: true
+                    options: [
+                        { value: "", label: qsTr("As above") },
+                        { value: "comment", label: qsTr("Post as comments") },
+                        { value: "decision", label: qsTr("Approve or request changes") }
+                    ]
+                    value: {
+                        const own = (settings.values.verdictAsCommentByRepository ?? {})[verdicts.modelData];
+                        return own === undefined ? "" : own ? "comment" : "decision";
+                    }
+                    onPicked: value => settings.setFor("verdictAsCommentByRepository", verdicts.modelData, value === "" ? undefined : value === "comment")
+                }
+            }
+        }
+
         Label {
             objectName: "codeReviewRefusal"
             Layout.fillWidth: true

@@ -253,6 +253,21 @@ Item {
             verify(!loader.item.dirty, "a look's warnings are no edit of the user's");
         }
 
+        function test_a_repository_can_post_its_verdicts_its_own_way() {
+            const choice = find("codeReviewVerdicts:acme/api");
+            compare(choice.value, "");
+            choice.picked("decision");
+            compare(choice.value, "decision");
+            compare(loader.item.values.verdictAsCommentByRepository, { "acme/api": false });
+            choice.picked("comment");
+            compare(choice.value, "comment");
+            mouseClick(find("codeReviewSave"));
+            compare(plugin.saves[0].verdictAsCommentByRepository, { "acme/api": true });
+            choice.picked("");
+            compare(choice.value, "");
+            compare(loader.item.values.verdictAsCommentByRepository, {});
+        }
+
         function test_discarding_shows_the_saved_logins_again() {
             const field = find("codeReviewSetting:trustedLogins");
             type(field, "a,");

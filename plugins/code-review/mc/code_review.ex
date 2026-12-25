@@ -186,6 +186,7 @@ defmodule HalC2Plugins.CodeReview do
     repos = settings["repositories"] || []
     by_repo = settings["publishingByRepository"] || %{}
     activation_by_repo = settings["activationByRepository"] || %{}
+    as_comment_by_repo = settings["verdictAsCommentByRepository"] || %{}
 
     cond do
       settings["host"] not in @hosts ->
@@ -207,6 +208,18 @@ defmodule HalC2Plugins.CodeReview do
 
         {:error,
          "publishingByRepository: #{inspect(repo)} → #{inspect(mode)} needs owner/name and one of #{Enum.join(@modes, ", ")}."}
+
+      not is_map(as_comment_by_repo) ->
+        {:error, "verdictAsCommentByRepository: give it as {\"owner/name\": true}."}
+
+      bad =
+          Enum.find(as_comment_by_repo, fn {repo, choice} ->
+            not repository?(repo) or not is_boolean(choice)
+          end) ->
+        {repo, choice} = bad
+
+        {:error,
+         "verdictAsCommentByRepository: #{inspect(repo)} → #{inspect(choice)} needs owner/name and true or false."}
 
       not is_map(activation_by_repo) ->
         {:error, "activationByRepository: give it as {\"owner/name\": \"selective\"}."}
@@ -5261,6 +5274,17 @@ defmodule HalC2Plugins.CodeReview do
     end)
   end
 
+  # Whether reviews of `repository` go up as comments whatever their verdict: its own
+  # choice, a no included, or the one for every repository.
+  defp verdict_as_comment?(settings, repository) do
+    own = settings["verdictAsCommentByRepository"] || %{}
+
+    case Enum.find(own, fn {repo, _choice} -> same?(repo, repository) end) do
+      {_repo, choice} -> choice
+      nil -> settings["verdictAsComment"] == true
+    end
+  end
+
   # The post of the review with the comments the user kept. A verdict the user may
   # not give, as on their own pull request, is posted as a comment.
   defp post_input(review, settings) do
@@ -5268,7 +5292,7 @@ defmodule HalC2Plugins.CodeReview do
 
     as_comment =
       review["verdict"] != "comment" and
-        (settings["verdictAsComment"] == true or not may_give?(review))
+        (verdict_as_comment?(settings, review["repository"]) or not may_give?(review))
 
     %{
       "projectId" => review["projectId"],
