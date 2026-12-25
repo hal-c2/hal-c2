@@ -419,6 +419,10 @@ defmodule HalC2.ThreadMovePropTest do
   def next_state(state, _result, {:call, _, :start_task, [t, at, n]}),
     do: if(writable?(state, t, at), do: put_in(state.threads[t].tasks[n], :going), else: state)
 
+  # The turn that hears one result tells the thread the others as it ends.
+  def next_state(state, _result, {:call, _, :end_task, [t, _at, n, :told]}),
+    do: update_in(state.threads[t].tasks, &told(Map.put(&1, n, :told)))
+
   def next_state(state, _result, {:call, _, :end_task, [t, _at, n, how]}),
     do: put_in(state.threads[t].tasks[n], how)
 

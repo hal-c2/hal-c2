@@ -524,6 +524,9 @@ defmodule HalC2.Prop.ThreadMoveCluster do
     {:ok, _} = commit(child, "run", run["id"], run)
     HalC2.Orchestration.Delegation.finished(child, run["id"], "completed")
     idle(id)
+    # The turn that heard it tells the thread the other results it has not heard as it
+    # ends, maybe a moment later.
+    tell_tasks(id)
   end
 
   def end_task(id, n, :untold) do
