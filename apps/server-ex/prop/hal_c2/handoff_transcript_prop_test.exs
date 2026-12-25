@@ -106,15 +106,16 @@ defmodule HalC2.HandoffTranscriptPropTest do
       cut = Handoff.transcript(state, 2, 0, max_chars)
       bare = Handoff.transcript(state, 2, 0, 60_000, captured: false)
       legacy = Handoff.legacy_summary([Map.put(message, "type", "user_message")])
-      # Outside a quote's own words, which a cut may end anywhere.
-      unquoted = &String.replace(&1, ~r/see \[quoted\]\(hal-c2-context:[^\s)]*\)?/, "")
+      # Outside a quote's own words. A budget may cut those in the middle, so in `cut` a
+      # reference is told by its label, which ends in a number.
+      unquoted = &String.replace(&1, @quoted, "")
 
       checks = [
         no_links:
           Enum.all?(
-            [whole, cut || "", bare, legacy],
+            [whole, bare, legacy],
             &(not String.contains?(unquoted.(&1), "hal-c2-context:"))
-          ),
+          ) and not ((cut || "") =~ ~r/\d\]\(hal-c2-context:/),
         quote_verbatim:
           not quoted? or Enum.all?([whole, bare, legacy], &String.contains?(&1, @quoted)),
         quote_not_bound:

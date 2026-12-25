@@ -8655,7 +8655,7 @@ defmodule HalC2.Orchestration do
           refusal: left_busy,
           hold: left_busy != nil,
           sent_tokens: 0,
-          changes: []
+          changes: HalC2.Orchestration.Handoff.goes_on(state, provider_thread)
         },
         else:
           handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{

@@ -1,5 +1,6 @@
 defmodule HalC2.Orchestration.HandoffTest do
-  use ExUnit.Case, async: true
+  # A native fork's plan reads its source's stream (`streams/1`).
+  use ExUnit.Case, async: false
 
   alias HalC2.Orchestration.Handoff
 
@@ -213,6 +214,40 @@ defmodule HalC2.Orchestration.HandoffTest do
         turn(3, "after the clear", "fresh")
 
     refute Handoff.transcript(state(work), 4) =~ "before the clear"
+  end
+
+  # #3812: a fork's copied runs name a provider thread only the source has, so its `/clear`
+  # was read from the account's name. The copy says which driver ran it.
+  test "a copied /clear counts by the driver that ran it, not by the account's name" do
+    copied = fn instance, driver ->
+      for row <-
+            turn(1, "before the clear", "noted") ++
+              turn(2, "/clear", "") ++ turn(3, "after the clear", "fresh") do
+        case row do
+          {"run", run} ->
+            {"run",
+             run
+             |> Map.merge(%{
+               "providerInstanceId" => instance,
+               "providerThreadId" => "the-source's"
+             })
+             |> Map.merge(driver)}
+
+          row ->
+            row
+        end
+      end
+    end
+
+    refute Handoff.transcript(state(copied.("claude-work", %{"driver" => "claudeAgent"})), 4) =~
+             "before the clear"
+
+    assert Handoff.transcript(state(copied.("claudeAgent", %{"driver" => "codex"})), 4) =~
+             "before the clear"
+
+    # A fork made before copies said so is read by the name, as it was then.
+    refute Handoff.transcript(state(copied.("claudeAgent", %{})), 4) =~ "before the clear"
+    assert Handoff.transcript(state(copied.("claude-work", %{})), 4) =~ "before the clear"
   end
 
   # Found by the Claude goal property: a refused `/goal resume` handed "User: /goal
@@ -1561,6 +1596,276 @@ defmodule HalC2.Orchestration.HandoffTest do
         plan = plan_run(state(cart() ++ ran ++ [own, transfer.(strategy)]), 3)
         assert {strategy, fields, times(plan, ["Fix the cart"])} == {strategy, fields, [times]}
       end
+    end
+
+    # The MC's streams, all empty: a plan then goes by what the fork's own rows say.
+    defp streams(dir) do
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+    end
+
+    # What a native fork at the last run of a source is handed: what the fork recorded of
+    # the source, whose conversation is that of "pt", how often the first imported message
+    # and each of `texts` are in the plan, and the plan.
+    defp from_source(specs, fields, texts) do
+      own = provider_thread(Map.merge(%{"firstRunOrdinal" => 1, "appThreadId" => "t"}, fields))
+      source = state(cart() ++ runs(specs) ++ [own])
+      {last, _, _, _, _} = List.last(specs)
+      held = Handoff.source_held(source, "pt", last)
+
+      transfer = %{
+        "id" => "transfer",
+        "type" => "fork",
+        "status" => "pending",
+        "sourceThreadId" => "source",
+        "sourceProviderInstanceId" => "pi",
+        "sourceHeld" => held,
+        "sourcePoint" => %{
+          "runId" => "run-#{last}",
+          "providerThreadRef" => %{"driver" => "pi", "nativeId" => "n"},
+          "providerTurnRef" => %{"nativeId" => "native-turn"}
+        }
+      }
+
+      fork = state(cart() ++ runs(specs) ++ [{"context-transfer", transfer}])
+      ids = %{driver: "pi", run: "run-#{last + 1}", thread: "t", provider_thread: "fork-pt"}
+
+      plan =
+        Handoff.plan(fork, nil, ids, last + 1, "2026-10-01T10:09:00Z", %{
+          text: "next",
+          attachments: []
+        })
+
+      assert %{thread: "n"} = plan.fork
+      {held, times(plan, ["Fix the cart" | texts]), plan}
+    end
+
+    @command Map.put(@began, "sentTokens", 0)
+
+    # A `/compact` that opens a conversation is sent alone: neither that one nor a native
+    # fork of it holds the thread (#3812).
+    @tag :tmp_dir
+    test "goes once to a native fork of a conversation a command opened", %{tmp_dir: dir} do
+      streams(dir)
+      compact = {1, "pt", "completed", "/compact", @command}
+      assert {held, [1], plan} = from_source([compact], %{"lastRunOrdinal" => 0}, [])
+      assert %{"through" => 0, "imported" => false} = held
+      # Not confirmed yet, it is owed from the start.
+      assert plan.unconfirmed_since == 0
+
+      # Another provider's runs, which it was never handed either, go along.
+      ran = [{1, "po", "completed", "User one", @began}, put_elem(compact, 0, 2)]
+      assert {_, [1, 1], plan} = from_source(ran, %{"lastRunOrdinal" => 0}, ["User one"])
+
+      assert [{"context-handoff", _, %{"s" => %{"toProviderThreadId" => "fork-pt"}}}] =
+               for(
+                 {"context-handoff", "context-handoff:run-3", _} = change <- plan.changes,
+                 do: change
+               )
+
+      # Of an agent's own session, only those.
+      session = %{"firstRunOrdinal" => nil, "importedTranscript" => "1:2:3:4"}
+      assert {_, [0, 1], _} = from_source(ran, session, ["User one"])
+    end
+
+    @tag :tmp_dir
+    test "is not sent to a native fork of a conversation that took a run", %{tmp_dir: dir} do
+      streams(dir)
+      took = {1, "pt", "completed", "one", @began}
+      assert {nil, [0, 0], plan} = from_source([took], %{"lastRunOrdinal" => 1}, ["one"])
+      assert plan.unconfirmed_since == 1
+
+      # A command after it says nothing, a run of another provider's before that does.
+      compact = {3, "pt", "completed", "/compact", @command}
+      other = {2, "po", "completed", "User two", @began}
+      last = %{"lastRunOrdinal" => 1}
+      assert {nil, [0], _} = from_source([took, put_elem(compact, 0, 2)], last, [])
+      assert {held, [0, 1], plan} = from_source([took, other, compact], last, ["User two"])
+      assert %{"through" => 1, "imported" => true} = held
+      assert plan.unconfirmed_since == 1
+    end
+
+    # Codex keeps the conversation its rewind took the fork's only turn from.
+    test "goes again to a native fork rewound to what a command opened" do
+      transfer = %{
+        "id" => "transfer",
+        "type" => "fork",
+        "status" => "consumed",
+        "targetRunId" => "run-2",
+        "sourceHeld" => %{"through" => 0, "lostBefore" => 0, "imported" => false},
+        "resolution" => %{"strategy" => "native_fork"}
+      }
+
+      specs = [
+        {1, "source-pt", "completed", "/compact", @command},
+        {2, "pt", "rolled_back", "two", Map.put(@began, "completedAt", "2026-10-01T10:05:00Z")}
+      ]
+
+      entities = cart() ++ runs(specs) ++ [{"context-transfer", transfer}]
+      own = provider_thread(%{"firstRunOrdinal" => 2, "lastRunOrdinal" => nil})
+      assert times(plan_run(state(entities ++ [own]), 3), ["Fix the cart"]) == [1]
+
+      # Not while the turn that took them stands.
+      ran = put_elem(List.last(specs), 2, "completed")
+      entities = cart() ++ runs([hd(specs), ran]) ++ [{"context-transfer", transfer}]
+      own = provider_thread(%{"firstRunOrdinal" => 2, "lastRunOrdinal" => 2})
+      assert times(plan_run(state(entities ++ [own]), 3), ["Fix the cart"]) == [0]
+    end
+
+    @rewound Map.put(@began, "completedAt", "2026-10-01T10:05:00Z")
+
+    # The fork run 2 opened "pt" by forking its source's conversation at run 1.
+    defp forked(runs, fields) do
+      transfer = %{
+        "id" => "transfer",
+        "type" => "fork",
+        "status" => "consumed",
+        "targetRunId" => "run-2",
+        "resolution" => %{"strategy" => "native_fork"}
+      }
+
+      own = provider_thread(Map.merge(%{"firstRunOrdinal" => 2}, fields))
+      source = {1, "source-pt", "completed", "one", @began}
+      state(cart() ++ runs([source | runs]) ++ [{"context-transfer", transfer}, own])
+    end
+
+    # #3812: Codex refused the fork's first turn once it had forked the conversation, which
+    # it says (`forkedRunId`). The next run says what the refused one would have.
+    test "is not sent again to a fork whose first turn was refused" do
+      state =
+        forked([{2, "pt", "failed", "two", %{}}], %{
+          "lastRunOrdinal" => 1,
+          "forkedRunId" => "run-2"
+        })
+
+      plan = plan_run(state, 3)
+      refute plan.new_conversation
+      assert times(plan, ["Fix the cart", "User: one", "User: two"]) == [0, 0, 1]
+    end
+
+    # Found by `prop/hal_c2/handoff_legacy_prop_test.exs`: Claude named the forked session
+    # and never got the prompt, so its place is recorded as none and is the fork point.
+    test "is not sent again to a fork whose first run never started, after another agent's" do
+      specs = [{2, "pt", "failed", "two", %{}}, {3, "po", "failed", "three", @began}]
+      plan = plan_run(forked(specs, %{"lastRunOrdinal" => nil}), 4)
+
+      refute plan.new_conversation
+
+      assert times(plan, ["Fix the cart", "User: one", "User: two", "User: three"]) == [
+               0,
+               0,
+               1,
+               1
+             ]
+    end
+
+    # Found by the same property: the user then sent a command alone, which nothing hands over.
+    test "is not sent again to a fork whose first run never started, after a command" do
+      first = {2, "pt", "failed", "two", %{}}
+      last = %{"lastRunOrdinal" => nil}
+      state = forked([first], last)
+      own = HalC2.StreamState.get(state, "provider-thread")["pt"]
+
+      assert [{"provider-thread", "pt", %{"s" => %{"forkedRunId" => "run-2"} = kept}}] =
+               Handoff.goes_on(state, own)
+
+      specs = [
+        first,
+        {3, "pt", "completed", "/compact", @command},
+        {4, "po", "completed", "four", @began}
+      ]
+
+      plan = plan_run(forked(specs, Map.merge(last, kept)), 5)
+      assert times(plan, ["Fix the cart", "User: one", "User: two", "User: four"]) == [0, 0, 1, 1]
+    end
+
+    # #3812, found by `prop/hal_c2/handoff_legacy_prop_test.exs`: nothing told a fork's
+    # conversation from one that a later run began once the fork's first had not started.
+    test "is not sent again to a fork whose first run never started, after a rewind" do
+      state = forked([{2, "pt", "failed", "two", %{}}], %{"lastRunOrdinal" => nil})
+
+      # The run that goes on in it keeps that a fork opened it.
+      assert [%{"s" => %{"forkedRunId" => "run-2"}}] =
+               for({"provider-thread", "pt", patch} <- plan_run(state, 3).changes, do: patch)
+
+      clear = Map.put(@rewound, "driver", "claudeAgent")
+
+      rewound = [
+        {2, "pt", "rolled_back", "two", Map.delete(@rewound, "startedAt")},
+        {3, "px", "rolled_back", "/clear", clear},
+        {4, "pt", "rolled_back", "four", @rewound},
+        {5, "po", "rolled_back", "five", @rewound}
+      ]
+
+      last = %{"lastRunOrdinal" => 4}
+      kept = plan_run(forked(rewound, Map.put(last, "forkedRunId", "run-2")), 6)
+      assert times(kept, ["Fix the cart", "User: one"]) == [0, 0]
+
+      # A row from before that was kept is read as it was: once more is better than never.
+      assert times(plan_run(forked(rewound, last), 6), ["Fix the cart"]) == [1]
+    end
+
+    # #3812: the source's own `/clear` emptied the conversation the fork takes up again. The
+    # rewind took that `/clear` back too, and what it dropped with it, as in any thread
+    # (#3754).
+    @tag :tmp_dir
+    test "goes to a fork made again once a rewind took its source's /clear back", %{tmp_dir: dir} do
+      streams(dir)
+
+      transfer = %{
+        "id" => "transfer",
+        "type" => "fork",
+        "status" => "pending",
+        "sourceThreadId" => "source",
+        "sourceProviderInstanceId" => "claudeAgent",
+        "sourcePoint" => %{
+          "runId" => "run-2",
+          "providerThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "source"},
+          "providerTurnRef" => %{"nativeId" => "native-turn"}
+        }
+      }
+
+      for {status, ran, times} <- [{"completed", @began, 0}, {"rolled_back", @rewound, 1}] do
+        ran = Map.put(ran, "driver", "claudeAgent")
+        ids = %{"lastRunOrdinal" => nil, "nativeThreadRef" => nil}
+
+        specs = [
+          {1, "source-pt", status, "one", ran},
+          {2, "source-pt", status, "/clear", ran},
+          {3, "pt", "rolled_back", "three", @rewound}
+        ]
+
+        entities = cart() ++ runs(specs) ++ [{"context-transfer", transfer}, provider_thread(ids)]
+        plan = plan_run(state(entities), 4)
+        assert %{thread: "source"} = plan.fork
+        assert {status, times(plan, ["Fix the cart"])} == {status, [times]}
+      end
+    end
+
+    # #3812: a provider thread that records no run it took has its place at none, whatever
+    # became of the runs that never reached it.
+    test "leaves a message that never reached the conversation to be handed over" do
+      session = %{
+        "firstRunOrdinal" => nil,
+        "importedTranscript" => "1:2:3:4",
+        "lastRunOrdinal" => nil
+      }
+
+      refused = [{1, "pt", "failed", "one", %{}}]
+
+      command = [
+        {1, "po", "completed", "one", @began},
+        {2, "pt", "completed", "/compact", @command}
+      ]
+
+      for {specs, next} <- [{refused, 2}, {command, 3}] do
+        plan = plan_run(state(cart() ++ runs(specs) ++ [provider_thread(session)]), next)
+        assert {next, times(plan, ["Fix the cart", "User: one"])} == {next, [0, 1]}
+      end
+
+      # A row from before provider threads said is read as it was.
+      old = provider_thread(Map.delete(session, "lastRunOrdinal"))
+      assert times(plan_run(state(cart() ++ runs(refused) ++ [old]), 2), ["User: one"]) == [0]
     end
 
     # What a bare `/compact` asks before it answers (#3753).

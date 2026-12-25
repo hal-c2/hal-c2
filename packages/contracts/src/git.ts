@@ -263,6 +263,12 @@ const VcsStatusLocalShape = {
 
 const VcsStatusRemoteShape = {
   hasUpstream: Schema.Boolean,
+  /**
+   * The upstream `aheadCount` and `behindCount` are against, as git names it: "main" for a
+   * local branch, "origin/main" for a remote's. Unset when the branch tracks nothing, when
+   * its upstream is gone, and from an MC that does not send it.
+   */
+  upstreamRef: Schema.optional(TrimmedNonEmptyStringSchema),
   aheadCount: NonNegativeInt,
   behindCount: NonNegativeInt,
   aheadOfDefaultCount: Schema.optional(NonNegativeInt),

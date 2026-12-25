@@ -37,9 +37,11 @@ defmodule HalC2.Orchestration.Settlement do
   time when a run or the background work it waits on ends, or their pull requests
   change, or, for a subagent's, when its parent ends. `sweep/0` runs a sweep now and
   returns when it is done. A shell command that may have merged a pull request nothing
-  links has the thread's branch read afresh at its next check (`recheck/1`), and a
-  thread that settles has the pull requests it links read once more
-  (`HalC2.PullRequests.Sync.request_links/1`), as nothing reads a settled thread's after.
+  links has the thread's branch read afresh at its next check (`recheck/1`). A thread its
+  stream refuses to settle, as it had changed after the sidebar row it was judged by, is
+  checked again when its next row comes, whatever that shows. A thread that settles has
+  the pull requests it links read once more (`HalC2.PullRequests.Sync.request_links/1`),
+  as nothing reads a settled thread's after.
   """
 
   use GenServer
@@ -70,8 +72,8 @@ defmodule HalC2.Orchestration.Settlement do
 
   @doc """
   Checks thread `thread_id` again, its branch's pull request read after now rather than
-  believed from a held answer. A thread that cannot settle yet keeps this for the first
-  check that finds it can.
+  believed from a held answer. A thread that cannot settle yet, or is refused as it
+  settles, keeps this for the next check that finds it can.
   """
   def recheck(thread_id),
     do: GenServer.cast(__MODULE__, {:recheck, thread_id, Branches.now()})
@@ -198,20 +200,36 @@ defmodule HalC2.Orchestration.Settlement do
 
     children = if only == nil, do: Enum.take_random(children, @children_per_sweep), else: children
 
-    for row <- children,
-        do: auto_settle(row, with_parent_at(row, by_id[parent_id(row)]))
+    refused_children =
+      for row <- children,
+          auto_settle(row, with_parent_at(row, by_id[parent_id(row)])) == :refused,
+          do: row["id"]
 
     # A subagent's parent ending is no reason to check any other thread.
     threads = if only == nil, do: threads, else: Enum.filter(threads, &(&1["id"] in only))
-    if configured?(settings), do: settle_threads(threads, settings, state.recheck, now)
 
-    %{state | recheck: Map.drop(state.recheck, Enum.map(threads, & &1["id"]))}
+    refused =
+      if configured?(settings),
+        do: settle_threads(threads, settings, state.recheck, now),
+        else: []
+
+    checked = Enum.map(threads, & &1["id"]) -- refused
+    refused = Map.take(state.seen, refused_children ++ refused)
+
+    # The row each was refused for is still to come, and may show nothing else new.
+    %{
+      state
+      | recheck: Map.drop(state.recheck, checked),
+        seen:
+          Map.merge(state.seen, Map.new(refused, fn {id, seen} -> {id, %{seen | row: nil}} end))
+    }
   rescue
     error ->
       Logger.warning("automatic thread settlement sweep failed: #{Exception.message(error)}")
       state
   end
 
+  # Answers the ids of the threads that were due and refused (`auto_settle/2`).
   defp settle_threads(candidates, settings, recheck, now) do
     # The host plugin gates the wakes' holds read, once for the whole sweep.
     gates =
@@ -222,13 +240,13 @@ defmodule HalC2.Orchestration.Settlement do
     rules = &resolved(settings, &1, gates)
 
     # Inactivity and synced links need no host; only threads with neither are looked up.
-    lookups =
-      for row <- candidates,
-          not settle(row, nil, rules, now),
-          Links.visible(row["pullRequests"] || []) == [],
-          do: row
+    judged = for row <- candidates, do: {row, settle(row, nil, rules, now)}
 
-    if lookups != [], do: look_up(lookups, rules, recheck, now)
+    lookups =
+      for {row, nil} <- judged, Links.visible(row["pullRequests"] || []) == [], do: row
+
+    refused = for {row, :refused} <- judged, do: row["id"]
+    if lookups == [], do: refused, else: refused ++ look_up(lookups, rules, recheck, now)
   end
 
   # The thread that started the subagent of `row`, or nil for a thread that is none.
@@ -259,7 +277,7 @@ defmodule HalC2.Orchestration.Settlement do
   # Settles each of `rows` from its recorded pull request or its branch's. A failed
   # lookup holds back only the threads that needed it. Each project's remote is read
   # once a sweep, so a thread whose branch has no pull request costs only the cached
-  # branch answer.
+  # branch answer. Answers the ids of the threads refused, as `settle_threads/4`.
   defp look_up(rows, rules, recheck, now) do
     refs = for row <- rows, ref = summary_ref(row), uniq: true, do: ref
 
@@ -287,16 +305,20 @@ defmodule HalC2.Orchestration.Settlement do
     rows
     |> Task.async_stream(
       fn row ->
-        guarded([row], false, fn ->
+        guarded([row], nil, fn ->
           since = Map.get(recheck, row["id"], false)
-          settle_looked_up(row, projects[row["projectId"]], summaries, rules, since, now)
+
+          result =
+            settle_looked_up(row, projects[row["projectId"]], summaries, rules, since, now)
+
+          if result == :refused, do: row["id"]
         end)
       end,
       max_concurrency: 8,
       timeout: :infinity,
       ordered: false
     )
-    |> Stream.run()
+    |> Enum.flat_map(fn {:ok, id} -> List.wrap(id) end)
   end
 
   # `since` is when the thread asked for its branch to be read again (`recheck/1`), or false.
@@ -317,7 +339,7 @@ defmodule HalC2.Orchestration.Settlement do
           end
       end
 
-    pull_request != nil and settle(row, pull_request, rules, now)
+    if pull_request, do: settle(row, pull_request, rules, now)
   end
 
   # A legacy link no reader can read (`Links.legacy_link/1`) is not asked about: the
@@ -396,18 +418,16 @@ defmodule HalC2.Orchestration.Settlement do
     fallback
   end
 
-  # `rules` gives a project's settling rules (`resolved/3`).
+  # `rules` gives a project's settling rules (`resolved/3`). Nil when the thread is not
+  # due, else as `auto_settle/2`.
   defp settle(row, pull_request, rules, now) do
     case settled_at(row, pull_request, now, rules.(row["projectId"])) do
-      nil ->
-        false
-
-      settled_at ->
-        auto_settle(row, settled_at)
-        true
+      nil -> nil
+      settled_at -> auto_settle(row, settled_at)
     end
   end
 
+  # `:settled`, or `:refused` when the thread's stream had something the row did not show.
   defp auto_settle(row, settled_at) do
     command = %{
       "type" => "thread.auto-settle",
@@ -417,8 +437,14 @@ defmodule HalC2.Orchestration.Settlement do
       "settledAt" => settled_at
     }
 
-    with {:error, reason} <- HalC2.Orchestration.dispatch(command),
-         do: Logger.info("automatic settlement skipped for #{row["id"]}: #{inspect(reason)}")
+    case HalC2.Orchestration.dispatch(command) do
+      {:error, reason} ->
+        Logger.info("automatic settlement skipped for #{row["id"]}: #{inspect(reason)}")
+        :refused
+
+      _ ->
+        :settled
+    end
   end
 
   @doc """

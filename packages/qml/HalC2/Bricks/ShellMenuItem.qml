@@ -121,6 +121,8 @@ MenuItem {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     text: control.detail
+                    // A name (a branch, a path) can read as markup.
+                    textFormat: Text.PlainText
                     font: control.font
                     color: Theme.palette.color("textMuted", "#8b919e")
                     opacity: control.enabled ? 1 : 0.5

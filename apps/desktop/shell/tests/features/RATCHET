@@ -3366,6 +3366,7 @@ source-control/stacked-pull-requests.feature: Confirming a stack merge shows sco
 source-control/stacked-pull-requests.feature: Confirming a stack rebase warns it rewrites history
 source-control/stacked-pull-requests.feature: The thread's pull request shows its stack
 source-control/status-and-changes.feature: Initializing a repository in a plain folder
+source-control/status-and-changes.feature: Status counts divergence from a local upstream
 source-control/status-and-changes.feature: Status follows the checkout while the thread is open
 source-control/worktrees-and-setup-scripts.feature: A new worktree started from origin is based on the default branch
 source-control/worktrees-and-setup-scripts.feature: A new worktree starts as the setting says, and the thread can differ
