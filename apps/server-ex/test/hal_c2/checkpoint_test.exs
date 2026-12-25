@@ -5,6 +5,12 @@ defmodule HalC2.CheckpointTest do
 
   @moduletag :tmp_dir
 
+  # No test here is about a baseline that takes too long: a busy disk outlasts its 5 s.
+  setup_all do
+    Application.put_env(:hal_c2, :checkpoint_baseline_timeout_ms, 60_000)
+    on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_baseline_timeout_ms) end)
+  end
+
   setup %{tmp_dir: dir} do
     git!(dir, ~w(init -q -b main))
     File.write!(Path.join(dir, "a.txt"), "one\n")
