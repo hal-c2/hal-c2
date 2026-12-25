@@ -93,6 +93,17 @@ Feature: Running agents in a sandbox
     And it can reach Cargo's programs, but not its sign-in
     And it cannot reach the MC's own code, nor the machine's other folders
 
+  # Claude leaves a stranger's project settings unread. So must the MC, which starts it in the
+  # mode the settings allow: a review that asks has nobody to answer it.
+  @mc
+  Scenario: The code under review has no say in how its reviewer's Claude runs
+    Given the MC runs on Linux under a systemd user manager
+    And Claude reviews "shop" in the built-in sandbox
+    And the code under review has Claude settings that turn off bypassing permissions
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And it runs without asking, as every sandboxed review does
+
   # mise reads the user's configuration and trust records to find the program a shim stands
   # for, which a review must not see: the MC asks it before the sandbox (hal-c2/hal-c2#3707).
   @mc

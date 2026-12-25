@@ -526,7 +526,8 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # ran, `SESSION_FOLDER` whether it can reach the folder the user's session keeps its
   # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
   # user's mise keeps its configuration and trust records in. `READS` lists what it can
-  # reach of a toolchain's program and sign-in, the MC's code and the system's logs.
+  # reach of a toolchain's program and sign-in, the MC's code and the system's logs, and
+  # `PERMISSION_MODE` is the mode it is started in.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
@@ -548,9 +549,15 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
     if [ -e #{sh(mise.config)} ] || [ -e #{sh(mise.state)} ]; then MISE_FOLDERS=reachable; else MISE_FOLDERS=hidden; fi
     REVIEWER=$0
+    PERMISSION_MODE=
+    before=
+    for argument; do
+      if [ "$before" = --permission-mode ]; then PERMISSION_MODE=$argument; fi
+      before=$argument
+    done
     READS=
     #{reads}
-    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
@@ -632,6 +639,23 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     for name <- ~w(XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS),
         do: refute(Enum.any?(env, &String.starts_with?(&1, name <> "=")))
 
+    context
+  end
+
+  step "the code under review has Claude settings that turn off bypassing permissions",
+       %{reviewed: %{root: root}} = context do
+    File.mkdir_p!(Path.join(root, ".claude"))
+
+    File.write!(
+      Path.join(root, ".claude/settings.json"),
+      ~s({"permissions": {"disableBypassPermissionsMode": "disable"}})
+    )
+
+    context
+  end
+
+  step "it runs without asking, as every sandboxed review does", %{review_env: env} = context do
+    assert "PERMISSION_MODE=bypassPermissions" in env
     context
   end
 

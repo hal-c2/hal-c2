@@ -123,6 +123,45 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  What the file at `path` holds, at most `max` bytes: `{:error, :too_big}` over that and
+  `{:error, :not_regular}` for anything but a file. For files somebody else wrote, such as
+  a repository's: a link there can lead to a pipe, which would block its reader, or to a
+  device or a file of `/proc`, which can be read without end. Only what `stat` shows as a
+  file is opened, and no more than `max` bytes are read whatever size it claims. A file
+  swapped for another kind between the two is not caught. Pass `File.lstat/1`'s answer as
+  `stat` to refuse a link.
+  """
+  # Callers name a file of their own choosing, never one a client sent.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec read_regular(
+          Path.t(),
+          non_neg_integer,
+          {:ok, File.Stat.t()} | {:error, File.posix()} | nil
+        ) ::
+          {:ok, binary} | {:error, :too_big | :not_regular | File.posix()}
+  def read_regular(path, max, stat \\ nil) do
+    case stat || File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size <= max ->
+        case File.open(path, [:read, :binary], &IO.binread(&1, max + 1)) do
+          {:ok, :eof} -> {:ok, ""}
+          {:ok, raw} when is_binary(raw) and byte_size(raw) <= max -> {:ok, raw}
+          {:ok, raw} when is_binary(raw) -> {:error, :too_big}
+          {:ok, {:error, reason}} -> {:error, reason}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, %File.Stat{type: :regular}} ->
+        {:error, :too_big}
+
+      {:ok, _} ->
+        {:error, :not_regular}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Replaces the file at `path` with `content` and `mode`, through a new file beside
   it renamed over it: a reader, or a crash, sees the old file or the new one whole,
   and a link at `path` is replaced rather than written through. The new file is

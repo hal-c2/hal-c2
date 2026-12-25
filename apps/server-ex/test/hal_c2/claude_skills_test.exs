@@ -179,6 +179,23 @@ defmodule HalC2.ClaudeSkillsTest do
       assert Skills.bypass_permissions(config, project) == :disabled
     end
 
+    test "without a config folder only the organisation's policy counts", %{tmp_dir: dir} do
+      managed = Path.join(dir, "managed-settings.json")
+      HalC2.Test.Env.put_app(:claude_managed_settings_path, managed)
+      assert Skills.bypass_permissions(nil, nil) == :allowed
+
+      File.write!(managed, ~s({"permissions": {"disableBypassPermissionsMode": "disable"}}))
+      assert Skills.bypass_permissions(nil, nil) == :disabled
+      assert Skills.auto_mode(nil, nil) == :allowed
+    end
+
+    # A link in a repository may lead to a file that reads without end.
+    test "settings that lead to a device are unreadable, not read", %{tmp_dir: dir} do
+      File.mkdir_p!(Path.join(dir, ".claude"))
+      File.ln_s!("/dev/zero", Path.join([dir, ".claude", "settings.json"]))
+      assert Skills.bypass_permissions(Path.join(dir, "config"), dir) == :unreadable
+    end
+
     test "a permissions value that is not a map turns nothing off" do
       for settings <- [
             %{"permissions" => "x"},

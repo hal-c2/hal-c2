@@ -966,43 +966,28 @@ defmodule HalC2.Acp.Antigravity do
   defp read_skill(path, dir, scope, budget, found) do
     limit = min(@skill_file_bytes, budget.bytes)
 
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size > limit ->
-        scan_limit(path)
+    case HalC2.Paths.read_regular(path, limit) do
+      {:ok, body} ->
+        budget = %{budget | bytes: budget.bytes - byte_size(body)}
 
-      {:ok, %File.Stat{type: :regular}} ->
-        case File.read(path) do
-          {:ok, body} when byte_size(body) > limit ->
-            scan_limit(path)
+        found =
+          with %{"name" => name} = skill <- frontmatter(body, Path.basename(dir)),
+               false <- Map.has_key?(found, name) do
+            Map.put(
+              found,
+              name,
+              Map.merge(skill, %{"path" => path, "scope" => scope, "enabled" => true})
+            )
+          else
+            _ -> found
+          end
 
-          {:ok, body} ->
-            budget = %{budget | bytes: budget.bytes - byte_size(body)}
-
-            found =
-              with %{"name" => name} = skill <- frontmatter(body, Path.basename(dir)),
-                   false <- Map.has_key?(found, name) do
-                Map.put(
-                  found,
-                  name,
-                  Map.merge(skill, %{"path" => path, "scope" => scope, "enabled" => true})
-                )
-              else
-                _ -> found
-              end
-
-            {:ok, budget, found}
-
-          {:error, :enoent} ->
-            {:ok, budget, found}
-
-          _ ->
-            {:error, "Antigravity could not read skills at '#{path}'."}
-        end
-
-      {:error, :enoent} ->
         {:ok, budget, found}
 
-      {:ok, %File.Stat{}} ->
+      {:error, :too_big} ->
+        scan_limit(path)
+
+      {:error, reason} when reason in [:enoent, :not_regular] ->
         {:ok, budget, found}
 
       _ ->

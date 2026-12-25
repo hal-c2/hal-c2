@@ -201,7 +201,6 @@ Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/s
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/source.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | account_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/client_files.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/installation.ex | Elixir.Antigravity
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/session_files.ex | base
@@ -211,8 +210,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/thread
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments/app_icon.ex | entry
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/background_policy.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/claude/skills.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/claude/skills.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster/distribution.ex | Elixir.Path

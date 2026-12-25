@@ -148,34 +148,10 @@ defmodule HalC2.EnvironmentThemes do
   defp contents({:raw, raw}), do: {:ok, raw}
 
   # A link found in the folder is not followed.
-  defp contents({:file, path}), do: bounded_read(path, File.lstat(path))
+  defp contents({:file, path}), do: read_theme(path, File.lstat(path))
 
-  # Only what `stat` shows as a regular file of a theme's size is opened, so a pipe or a
-  # device lying there does not block the reader, and one that grew since is read no
-  # further than the cap. A file swapped for another kind between the two is not caught.
   # The path is in the themes folder, or the file the operator named.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp bounded_read(path, stat) do
-    case stat do
-      {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_file_bytes ->
-        case File.open(path, [:read, :binary], &IO.binread(&1, @max_file_bytes + 1)) do
-          {:ok, :eof} -> {:ok, ""}
-          {:ok, raw} when is_binary(raw) and byte_size(raw) <= @max_file_bytes -> {:ok, raw}
-          {:ok, raw} when is_binary(raw) -> {:error, :too_big}
-          {:ok, {:error, reason}} -> {:error, reason}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:ok, %File.Stat{type: :regular}} ->
-        {:error, :too_big}
-
-      {:ok, _} ->
-        {:error, :not_regular}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  defp read_theme(path, stat), do: HalC2.Paths.read_regular(path, @max_file_bytes, stat)
 
   # What the MC publishes for a file's bytes under `id`, or why it publishes nothing.
   defp parse(id, raw) do
@@ -317,7 +293,7 @@ defmodule HalC2.EnvironmentThemes do
   end
 
   defp read_source(source) do
-    case bounded_read(source, File.stat(source)) do
+    case read_theme(source, File.stat(source)) do
       {:ok, raw} -> {:ok, raw}
       {:error, :too_big} -> refused(source, "it is larger than 32 KB")
       {:error, :not_regular} -> refused(source, "it is not a regular file")
@@ -394,7 +370,7 @@ defmodule HalC2.EnvironmentThemes do
         with {:ok, to} <- File.read_link(target), do: {:ok, {:link, to}}
 
       {:ok, %File.Stat{type: :regular, mode: mode} = stat} ->
-        case bounded_read(target, {:ok, stat}) do
+        case read_theme(target, {:ok, stat}) do
           {:ok, content} ->
             {:ok, {:file, content, Bitwise.band(mode, 0o777)}}
 
