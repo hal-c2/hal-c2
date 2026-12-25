@@ -24,13 +24,15 @@ defmodule HalC2.StreamsPropTest do
   unset, on either side of 200, and a client that resumes or folds holds the list and
   the totals a snapshot shows.
 
-  Memory holds a single run's turn items, so settled runs go cold and are read back
-  from disk (`HalC2.StreamState`, "Hot and cold"): nothing a subscriber is sent, and
-  nothing a read of the stream returns, may tell. A read (`HalC2.Streams.read/2`) may
-  walk the cold rows long after it took the state, while commits bring cold entities
-  back to memory and write snapshots: it still sees the stream as it took it. A stream can also be stopped and left
-  as an older MC left it, one whole snapshot as of some recent event, which the next
-  start migrates in the background while it serves: nobody may tell that either.
+  Memory holds a single run's turn items, so settled runs go cold and are read back from
+  disk (`HalC2.StreamState`, "Hot and cold"), except the work of them that still runs in
+  the background, which every state read holds in memory: nothing a subscriber is sent,
+  and nothing a read of the stream returns, may tell. A read (`HalC2.Streams.read/2`)
+  may walk the cold rows long after it took the state, while commits bring cold entities
+  back to memory and write snapshots: it still sees the stream as it took it. A stream
+  can also be stopped and left as an older MC left it, one whole snapshot as of some
+  recent event, which the next start migrates in the background while it serves: nobody
+  may tell that either.
 
   A writer may append to the store behind a stream, as an import does, and then stop
   it (`HalC2.Streams.stop/1`): whatever the stream held, and whatever it wrote on the
@@ -318,6 +320,9 @@ defmodule HalC2.StreamsPropTest do
       {1, {:grow, oneof(@items), cut_key(), progress()}},
       {1, {:reset, oneof(@items), cut_key(), progress(), oneof([:unset, :delete])}},
       {1, {:tool, oneof(@items), tool_output()}},
+      {2,
+       {:work, oneof(@items), oneof(~w(command_execution dynamic_tool subagent)),
+        oneof(~w(running waiting completed))}},
       {1, {:tool_grow, oneof(@items), tool_suffix()}},
       {2,
        {:tool_stream, oneof(@items), oneof([:held, ~s({"threadId":), ~s({"messageId":)]),
@@ -501,6 +506,13 @@ defmodule HalC2.StreamsPropTest do
 
   defp change({:tool, id, output}, st) do
     item = %{"id" => id, "type" => "dynamic_tool", "toolName" => "probe", "output" => output}
+    with %{} = item <- with_run(item, st), do: {"turn-item", id, %{"d" => true, "s" => item}}
+  end
+
+  # Work that may outlive its run: while it goes on it stays in memory
+  # (`HalC2.StreamState.stays_hot?/2`), whatever became of the run.
+  defp change({:work, id, type, status}, st) do
+    item = %{"id" => id, "type" => type, "status" => status}
     with %{} = item <- with_run(item, st), do: {"turn-item", id, %{"d" => true, "s" => item}}
   end
 
@@ -1035,7 +1047,7 @@ defmodule HalC2.StreamsPropTest do
     do: for({kind, id, e} <- StreamState.rows(st), into: %{}, do: {{kind, id}, e})
 
   # What anyone reading the stream sees, whichever of its runs memory holds: hot
-  # and cold are the stream's business, so they must not show.
+  # and cold are the stream's business, so they must not show, but for running work.
   defp comparable(st) do
     changed =
       case StreamState.changed_since(st, 0) do
@@ -1048,7 +1060,15 @@ defmodule HalC2.StreamsPropTest do
       since: st.since,
       rows: Enum.to_list(StreamState.rows(st)),
       changed: changed,
-      counts: StreamState.item_counts(st)
+      counts: StreamState.item_counts(st),
+      # Read from memory alone, as what decides on running work does.
+      working:
+        for(
+          %{"type" => type, "status" => status} = item <- StreamState.list(st, "turn-item"),
+          type in ~w(command_execution dynamic_tool subagent) and status in ~w(running waiting),
+          do: item
+        )
+        |> Enum.sort()
     }
   end
 

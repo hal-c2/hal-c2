@@ -63,6 +63,15 @@ into it again: the runs after the one through which it was known to hold the thr
 (`unconfirmedSince`). A handoff with no room is refused as busy. A run refused before it
 reached a provider is in no later handoff.
 
+Nor is a Claude process that runs such work replaced, by a settings change or by a message that
+needs another one: both are refused with the words of a switch away from it. What the process was
+started with is recorded on its provider session (`launched`), because the thread's settings can
+move on while a turn runs. What makes Claude restart is in
+[`LiveSession.restarts?/3`](../../apps/server-ex/lib/hal_c2/orchestration/live_session.ex): a
+setting its process is started with and does not take live belongs there as well, or changing it
+ends the work. The agents over ACP, Pi and Muse are not refused there: their new process loads the
+same conversation, and OpenCode's background subagents go on in it.
+
 A wake, and `/compact` or `/logout`, hands nothing over and leaves the provider thread's place
 and mark alone. Text in front of a command would hide it from the provider, and a wake sends no
 words. What the provider missed goes with the next run that sends it words. A command that is

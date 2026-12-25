@@ -3,7 +3,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Entities, Handoff}
   alias HalC2.Test.Mc.World
 
   @models %{
@@ -12,8 +12,10 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     "claude-work" => "claude-haiku",
     "opencode" => "openai/gpt-5"
   }
+  @working ~w(pending running waiting)
   @history_start "<conversation_history>\nThis conversation started in another agent session. Continue from it."
   @history_end "\n</conversation_history>"
+  @long_request "repeat " <> String.duplicate("what I need ", 200) <> "in full"
 
   # --- arranging --------------------------------------------------------------------
 
@@ -655,8 +657,18 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   step "the user switches {string} to {string} and sends a message",
        %{args: [thread, provider]} = context do
     context = switch(context, thread, provider, @models[provider])
-    assert {:ok, _} = context.reply
-    context = run(context, thread, "Carry on")
+
+    # A switch that would end work in the background is refused by itself, and so is the
+    # message sent with it.
+    context =
+      if context[:background] do
+        assert refused_as_busy?(context.reply)
+        carry_on(context, thread, "Carry on", provider)
+      else
+        assert {:ok, _} = context.reply
+        run(context, thread, "Carry on")
+      end
+
     Map.put(context, :prompt, List.last(World.claude_prompts(context)))
   end
 
@@ -1849,8 +1861,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     run = World.latest_run(context, context.thread)
     assert %{"status" => "failed", "providerInstanceId" => "claude-work"} = run
     assert %{"code" => "conversation_busy", "message" => message} = failure(context, run)
-    assert message =~ "still runs in the background"
-    {_instance, pid} = context.live
+    assert message == Handoff.left_busy_refusal()["message"]
+    {instance, pid} = context.live
+    assert World.thread(context, context.thread)["modelSelection"]["instanceId"] == instance
     refute_received {:DOWN, _, :process, ^pid, _}
     assert Process.alive?(pid)
     context
@@ -1865,7 +1878,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       |> World.put_entity(context.thread, "turn-item", item["id"], %{
         "s" => Map.put(item, "status", "completed")
       })
-      |> run(context.thread, "Carry on again")
+      |> carry_on(context.thread, "Carry on again", to)
 
     assert %{"status" => "completed", "providerInstanceId" => ^to} =
              World.latest_run(context, context.thread)
@@ -1882,30 +1895,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   # run finishes, so messages queue behind it.
   step "{string} has a background command running in its {string} conversation",
        %{args: [thread, instance]} = context do
-    context = switch(context, thread, instance, @models[instance])
-    assert {:ok, _} = context.reply
-
-    context =
-      World.dispatch_message(
-        context,
-        thread,
-        "only the command in the background, and hold the turn"
-      )
-
-    assert {:ok, _} = context.reply
-    owner = Entities.provider_thread_id(instance, World.thread_id(context, thread))
-
-    state =
-      World.await_state(context, thread, &(background_command(&1, owner) != nil), 30_000)
-
-    context
-    |> Map.delete(:reply)
-    |> Map.merge(%{
-      thread: thread,
-      running: World.latest_run(context, thread)["id"],
-      background: background_command(state, owner)["id"],
-      live: live(context, thread, instance)
-    })
+    background_turn(context, thread, instance)
   end
 
   step ~r/^a message queued behind the current run switches "(?<thread>[^"]+)" to "(?<instance>[^"]+)"$/,
@@ -1934,24 +1924,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   # The held turn ends; the queue behind it runs out or is held.
   step "the current run finishes", context do
-    gate = Path.join(context.mc.home, "gate")
-    File.mkdir_p!(gate)
-    File.write!(Path.join(gate, "turn-released"), "")
-
-    World.await_state(
-      context,
-      context.thread,
-      fn state ->
-        state.entities["run"][context.running]["status"] == "completed" and
-          Enum.all?(context.queued, fn id ->
-            run = state.entities["run"][id]
-            run["queueHeld"] == true or run["status"] in ~w(completed failed interrupted)
-          end)
-      end,
-      30_000
-    )
-
-    context
+    release_turn(context)
   end
 
   step "the run for {string} completes on {string}", %{args: [text, instance]} = context do
@@ -1996,7 +1969,462 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # --- changes under background work ------------------------------------------------
+
+  # A thread for each kind of work Claude leaves running once its turn is over. Each was
+  # started with an effort, which only a new process drops.
+  step "a Claude thread has active background commands, monitors or subagents", context do
+    context = claude_instance(context, "claude-work")
+
+    kinds = [
+      {"command", "only the command in the background", "command_execution"},
+      {"subagent", "only the subagent in the background", "subagent"},
+      {"monitor", "start a monitor", "dynamic_tool"}
+    ]
+
+    Enum.reduce(kinds, Map.put(context, :working, []), fn {thread, text, type}, context ->
+      context =
+        World.launch_on(context, thread, "claudeAgent", text, %{
+          "model" => "claude-nova-1",
+          "modelSelection" => %{
+            "instanceId" => "claudeAgent",
+            "model" => "claude-nova-1",
+            "options" => [%{"id" => "effort", "value" => "high"}]
+          }
+        })
+
+      World.await_state(
+        context,
+        thread,
+        &(match?([%{"status" => "completed"}], HalC2.StreamState.list(&1, "run")) and
+            working(&1, type) != nil),
+        30_000
+      )
+
+      work = working(World.state(context, thread), type)
+      live = live(context, thread, "claudeAgent")
+      Map.update!(context, :working, &[{thread, work["id"], live} | &1])
+    end)
+  end
+
+  # The access mode Claude takes as it runs, so that change detaches nothing.
+  step "a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session",
+       context do
+    folder = HalC2.Test.Mc.tmp_dir(context.mc, "elsewhere")
+
+    detaching = [
+      %{"type" => "thread.metadata.update", "worktreePath" => folder},
+      %{
+        "type" => "thread.model-selection.set",
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-nova-1"}
+      },
+      %{
+        "type" => "provider.switch",
+        "modelSelection" => %{"instanceId" => "claude-work", "model" => "claude-nova-1"}
+      }
+    ]
+
+    tried =
+      for {thread, _, _} <- context.working, command <- detaching do
+        before = settings(context, thread)
+        reply = change(context, thread, command)
+        {thread, command["type"], reply, before, settings(context, thread)}
+      end
+
+    for {thread, _, _} <- context.working do
+      mode = %{"type" => "thread.runtime-mode.set", "runtimeMode" => "approval-required"}
+      assert {:ok, _} = change(context, thread, mode)
+      assert settings(context, thread)["runtimeMode"] == "approval-required"
+    end
+
+    Map.put(context, :tried, tried)
+  end
+
+  step "the MC refuses the change while background work is still running", context do
+    assert length(context.tried) == 9
+
+    for {thread, change, reply, before, later} <- context.tried do
+      assert {thread, change, refused_as_busy?(reply)} == {thread, change, true}
+      assert {thread, change, later} == {thread, change, before}
+    end
+
+    context
+  end
+
+  step "the active Claude session and its background work continue undisturbed", context do
+    for {thread, item, {_, pid}} <- context.working do
+      assert World.state(context, thread).entities["turn-item"][item]["status"] in @working
+
+      # The runtime still holds the same session, which answers.
+      [{runtime, _}] =
+        Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, thread))
+
+      assert %{session: ^pid} = :sys.get_state(runtime)
+      assert Process.alive?(pid)
+      refute_received {:DOWN, _, :process, ^pid, _}
+    end
+
+    context
+  end
+
+  step "a queued provider switch left the previous session running background work", context do
+    context =
+      context
+      |> background_turn("t1", "claudeAgent")
+      |> queue_for("t1", "Carry on there", "codex")
+
+    release_turn(context)
+  end
+
+  step "the new provider finished its turn", context do
+    assert %{"status" => "completed", "providerInstanceId" => "codex"} =
+             named_run(context, "Carry on there")
+
+    context
+  end
+
+  step "the user selects a third provider", context do
+    context = switch(context, "t1", "opencode", @models["opencode"])
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # Also once a message ran there. The session goes with the first run after its work.
+  step "the original session stays attached until its work ends", context do
+    {"claudeAgent", pid} = context.live
+    context = run(context, "t1", "Carry on")
+
+    assert %{"status" => "completed", "providerInstanceId" => "opencode"} =
+             World.latest_run(context, "t1")
+
+    item = World.state(context, "t1").entities["turn-item"][context.background]
+    assert item["status"] == "running"
+    assert {"claudeAgent", ^pid} = live(context, "t1", "claudeAgent")
+    refute_received {:DOWN, _, :process, ^pid, _}
+
+    ended = %{"s" => Map.put(item, "status", "completed")}
+
+    context =
+      context
+      |> World.put_entity("t1", "turn-item", item["id"], ended)
+      |> run("t1", "Carry on again")
+
+    assert_receive {:DOWN, _, :process, ^pid, _}
+    context
+  end
+
+  # --- a portable fork (upstream #36839) --------------------------------------------
+
+  # The fork goes to Claude, which cannot take over Codex's conversation.
+  step "a portable fork has completed its first turn", context do
+    context =
+      context
+      |> World.fork_thread("t1", "fork")
+      |> switch("fork", "claudeAgent", @models["claudeAgent"])
+
+    assert {:ok, _} = context.reply
+    context = run(context, "fork", "repeat in the fork")
+
+    assert %{"status" => "completed", "providerInstanceId" => "claudeAgent"} =
+             World.latest_run(context, "fork")
+
+    assert [%{"resolution" => %{"strategy" => strategy}}] =
+             for(
+               %{"type" => "fork"} = transfer <-
+                 World.entities(context, "fork", "context-transfer"),
+               do: transfer
+             )
+
+    assert strategy != "native_fork"
+    context
+  end
+
+  step "a direct switch sends full context to a new provider", context do
+    context = switch(context, "fork", "opencode", @models["opencode"])
+    assert {:ok, _} = context.reply
+    run(context, "fork", "Carry on there")
+  end
+
+  step "a queued switch sends full context to a new provider", context do
+    context = World.dispatch_message(context, "fork", "hold the turn")
+    assert {:ok, _} = context.reply
+    run = World.await_latest_run(context, "fork", "running", 30_000)
+
+    context
+    |> Map.merge(%{thread: "fork", running: run["id"]})
+    |> queue_for("fork", "Carry on there", "opencode")
+    |> release_turn()
+  end
+
+  step "the provider receives the inherited conversation before the fork's own messages",
+       context do
+    assert %{"status" => "completed", "providerInstanceId" => "opencode"} =
+             World.latest_run(context, "fork")
+
+    prompt = prompt(context)
+    assert String.ends_with?(prompt, "\n\nCarry on there")
+
+    said = ["repeat one", "repeat two", "repeat in the fork"]
+    said = if context[:queued], do: said ++ ["hold the turn"], else: said
+
+    # Each once, in this order, and nothing else the user said.
+    assert Regex.scan(~r/^User: (.*)$/m, transcript(prompt), capture: :all_but_first) ==
+             Enum.map(said, &[&1])
+
+    # With the answers: Codex's before the fork, Claude's in it.
+    for text <- ["repeat one", "repeat two"],
+        do: assert(length(String.split(prompt, "Assistant: #{text}")) == 2)
+
+    assert prompt =~ ~r/^User: repeat in the fork\n.*?^Assistant: Hello from claude$/ms
+    context
+  end
+
+  # --- the budget (upstream #34926) --------------------------------------------------
+
+  # Two Codex turns without a report keep 64,000 of the 128,000 tokens assumed, and the
+  # next one's reserve 32,000 more: 50,000 characters fit in the rest as tokens only.
+  @stored 50_000
+
+  step "a thread's provider reported no token usage and its stored history fits within the token budget when estimated at 4 bytes per token",
+       context do
+    assert [_, _] = runs = finished(context, "t1")
+    assert Enum.all?(runs, &(&1["providerInstanceId"] == "codex" and &1["sentTokens"] != nil))
+    assert Enum.all?(World.entities(context, "t1", "provider-turn"), &(&1["tokenUsage"] == nil))
+
+    owner = Entities.provider_thread_id("codex", World.thread_id(context, "t1"))
+    codex = World.state(context, "t1").entities["provider-thread"][owner]
+    assert codex["contextUsage"] == nil
+
+    room = Handoff.room(World.state(context, "t1"), codex, %{text: "", attachments: []})
+    left = room.window - room.held - room.reserve
+    assert left > div(@stored, 4) + 1_000 and left < @stored
+
+    Map.merge(context, %{thread: "t1", codex_thread: codex, codex_starts: codex_starts(context)})
+  end
+
+  step "the user switches away to another provider and switches back", context do
+    context = carry_on(context, "t1", "repeat on Claude", "claudeAgent")
+    run = World.latest_run(context, "t1")
+    assert %{"status" => "completed", "providerInstanceId" => "claudeAgent"} = run
+    long = "long-start " <> String.duplicate("x", @stored) <> " long-end"
+
+    context
+    |> World.add_message("t1", "assistant", long, nil, %{"runId" => run["id"]})
+    |> carry_on("t1", "And back", "codex")
+  end
+
+  step "the original provider's native session is kept instead of being replaced by a summary handoff",
+       context do
+    run = World.latest_run(context, "t1")
+    assert %{"status" => "completed", "providerInstanceId" => "codex"} = run
+
+    # The same conversation, which no `thread/start` replaced.
+    assert codex_starts(context) == context.codex_starts
+    kept = provider_thread(context, "t1", run)
+    assert kept["id"] == context.codex_thread["id"]
+    assert kept["nativeThreadRef"] == context.codex_thread["nativeThreadRef"]
+
+    assert List.last(World.codex_requests(context, "turn/start"))["threadId"] ==
+             kept["nativeThreadRef"]["nativeId"]
+
+    # It is told what it missed, whole, and nothing it holds.
+    assert [%{"strategy" => "delta_since_target_last_seen"}] =
+             for(
+               handoff <- World.entities(context, "t1", "context-handoff"),
+               handoff["targetRunId"] == run["id"],
+               do: handoff
+             )
+
+    transcript = transcript(prompt(context))
+    assert transcript =~ "User: repeat on Claude\n"
+    assert transcript =~ "long-start " <> String.duplicate("x", @stored) <> " long-end"
+    for told <- ["repeat one", "repeat two"], do: refute(transcript =~ told)
+    context
+  end
+
+  # Codex has a small window. The thread worked on Claude since, and so did a fork of
+  # it, each longer than the whole of that window.
+  step "{string} switched provider and also has a merge-back from a fork waiting",
+       %{args: [thread]} = context do
+    context = report(context, thread, "codex", 100, 20_000)
+    context = context |> carry_on(thread, "repeat on Claude", "claudeAgent")
+    run = World.latest_run(context, thread)
+
+    context =
+      context
+      |> World.add_message(thread, "assistant", words("own", 40_000), nil, %{"runId" => run["id"]})
+      |> merged_back(thread, "repeat fork work", words("fork", 40_000))
+
+    context = switch(context, thread, "codex", @models["codex"])
+    assert {:ok, _} = context.reply
+    Map.delete(context, :reply)
+  end
+
+  step "both handoffs reach the provider within the one handoff budget", context do
+    assert %{"status" => "completed", "providerInstanceId" => "codex"} =
+             World.await_latest_run(context, context.thread, "completed")
+
+    prompt = prompt(context)
+    # What stays free of a 20,000 token window for the agent's own work is 10,000.
+    assert div(String.length(prompt), 4) <= 10_000
+
+    [merged] =
+      Regex.run(~r{<merged_work>\n(.*)\n</merged_work>}s, prompt, capture: :all_but_first)
+
+    # Each with what the user said, and the end of the long answers.
+    history = transcript(prompt)
+    for said <- ["repeat one", "repeat two", "repeat on Claude"], do: assert(history =~ said)
+    assert history =~ "own-end"
+    assert merged =~ "User: repeat fork work"
+    assert merged =~ "fork-end"
+
+    assert Enum.all?(
+             World.entities(context, context.thread, "context-transfer"),
+             &(&1["status"] == "consumed")
+           )
+
+    context
+  end
+
+  # --- a run its provider cancelled (upstream #34016) --------------------------------
+
+  step "a Claude run started and the provider reported it cancelled", context do
+    context = carry_on(context, "t1", "stop halfway yourself", "claudeAgent")
+    run = World.latest_run(context, "t1")
+    # Claude's own abort: no one stopped the run.
+    assert %{"status" => "interrupted", "startedAt" => started} = run
+    assert started != nil
+    assert run["providerInstanceId"] == "claudeAgent"
+
+    # And one the user takes out of the queue before it starts.
+    context = World.dispatch_message(context, "t1", "hold the turn")
+    assert {:ok, _} = context.reply
+    held = World.await_latest_run(context, "t1", "running", 30_000)
+
+    context =
+      context
+      |> Map.merge(%{thread: "t1", running: held["id"]})
+      |> queue_for("t1", "Never sent", "claudeAgent")
+
+    [queued] = context.queued
+    cancel = %{"type" => "queued-run.cancel", "runId" => queued}
+    assert {:ok, _} = change(context, "t1", cancel)
+
+    assert %{"status" => "cancelled", "startedAt" => nil} =
+             World.state(context, "t1").entities["run"][queued]
+
+    context |> Map.put(:queued, []) |> release_turn()
+  end
+
+  step "the user's next message switches the thread to Codex", context do
+    carry_on(context, "t1", "Carry on", "codex")
+  end
+
+  step "Codex is given that run's prompt and response", context do
+    assert %{"status" => "completed", "providerInstanceId" => "codex"} =
+             World.latest_run(context, "t1")
+
+    assert transcript(prompt(context)) =~
+             "(claudeAgent, interrupted)\n\nUser: stop halfway yourself\n\nAssistant: Half an answer"
+
+    context
+  end
+
+  step "a queued message cancelled before it started is not handed off", context do
+    refute prompt(context) =~ "Never sent"
+    context
+  end
+
+  # --- long tool output --------------------------------------------------------------
+
+  step "a finished turn of {string} has a very long tool output", %{args: [thread]} = context do
+    output = String.duplicate("a line of output ", 500) <> "3 tests, 1 failure"
+    command = %{"command" => "mix test", "output" => output, "exit" => 1}
+
+    context
+    |> run(thread, @long_request)
+    |> run(thread, "run command " <> JSON.encode!(command))
+  end
+
+  step "each compacted entry of the handoff is at most 240 characters", context do
+    transcript = transcript(prompt(context))
+
+    assert [[kept]] =
+             Regex.scan(~r/^Command: mix test\nExit code: 1\n(.*)$/m, transcript,
+               capture: :all_but_first
+             )
+
+    assert String.length(kept) <= 240
+    assert String.ends_with?(kept, "a line of output 3 tests, 1 failure")
+
+    # What was said is no such entry.
+    assert transcript =~ "User: #{@long_request}\n\nAssistant: #{@long_request}"
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------
+
+  defp words(name, size),
+    do: "#{name}-start " <> String.duplicate("word ", div(size, 5)) <> "#{name}-end"
+
+  # A fork of the thread asked `text`, which answered it and then `answer`, merged back.
+  defp merged_back(context, thread, text, answer) do
+    id = "th-fork-#{System.unique_integer([:positive])}"
+    fork = %{"type" => "thread.fork", "sourceThreadId" => World.thread_id(context, thread)}
+    from = %{"sourcePoint" => %{"type" => "latest_stable"}, "createdBy" => "user"}
+
+    {:ok, _} =
+      fork
+      |> Map.merge(from)
+      |> Map.merge(%{
+        "commandId" => "cmd-fork-#{id}",
+        "targetThreadId" => id,
+        "creationSource" => "web"
+      })
+      |> HalC2.Orchestration.dispatch()
+
+    World.await_row(id, & &1)
+    context = context |> put_in([:threads, id], id) |> run(id, text)
+    run = World.latest_run(context, id)
+    context = World.add_message(context, id, "assistant", answer, nil, %{"runId" => run["id"]})
+
+    {:ok, _} =
+      %{"type" => "thread.merge_back", "commandId" => "cmd-merge-#{id}", "sourceThreadId" => id}
+      |> Map.merge(from)
+      |> Map.put("targetThreadId", World.thread_id(context, thread))
+      |> HalC2.Orchestration.dispatch()
+
+    Map.put(context, :thread, thread)
+  end
+
+  defp refused_as_busy?({:error, message, _detail}),
+    do: message == Handoff.left_busy_refusal()["message"]
+
+  defp refused_as_busy?(_reply), do: false
+
+  # Sends `text` to go to `instance`, as the composer does with what it shows.
+  defp carry_on(context, thread, text, instance) do
+    selection = %{"instanceId" => instance, "model" => @models[instance]}
+    run(context, thread, text, %{"modelSelection" => selection})
+  end
+
+  defp change(context, thread, command),
+    do:
+      World.command(context, Map.put(command, "threadId", World.thread_id(context, thread))).reply
+
+  # What a change of the thread's settings may touch, and when it last did.
+  defp settings(context, thread) do
+    context
+    |> World.thread(thread)
+    |> Map.take(~w(modelSelection providerInstanceId runtimeMode worktreePath branch))
+  end
+
+  # The item of `type` that still runs in the background, or nil.
+  defp working(state, type) do
+    state
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.find(&(&1["type"] == type and &1["status"] in @working))
+  end
 
   # The built-in Claude instance, as scenarios name it beside another of Claude's.
   defp instance("claude"), do: "claudeAgent"
@@ -2015,6 +2443,56 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
         }
       }
     })
+
+    context
+  end
+
+  # `instance`'s turn in the thread, which runs a command in the background and is held.
+  defp background_turn(context, thread, instance) do
+    context = switch(context, thread, instance, @models[instance])
+    assert {:ok, _} = context.reply
+
+    context =
+      World.dispatch_message(
+        context,
+        thread,
+        "only the command in the background, and hold the turn"
+      )
+
+    assert {:ok, _} = context.reply
+    owner = Entities.provider_thread_id(instance, World.thread_id(context, thread))
+
+    state =
+      World.await_state(context, thread, &(background_command(&1, owner) != nil), 30_000)
+
+    context
+    |> Map.delete(:reply)
+    |> Map.merge(%{
+      thread: thread,
+      running: World.latest_run(context, thread)["id"],
+      background: background_command(state, owner)["id"],
+      live: live(context, thread, instance)
+    })
+  end
+
+  # Lets the held turn end, and waits for the queue behind it.
+  defp release_turn(context) do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    File.write!(Path.join(gate, "turn-released"), "")
+
+    World.await_state(
+      context,
+      context.thread,
+      fn state ->
+        state.entities["run"][context.running]["status"] == "completed" and
+          Enum.all?(context.queued, fn id ->
+            run = state.entities["run"][id]
+            run["queueHeld"] == true or run["status"] in ~w(completed failed interrupted)
+          end)
+      end,
+      30_000
+    )
 
     context
   end

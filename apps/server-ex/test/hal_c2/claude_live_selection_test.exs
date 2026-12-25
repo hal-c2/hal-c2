@@ -113,6 +113,85 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     refute state.turn.launch.model =~ "opus-4-8"
   end
 
+  # Claude works in the folder its process started in: a thread moved to another one kept
+  # working in the old.
+  test "a thread moved to another folder goes on there, on the same conversation",
+       %{context: context} do
+    context = launch(context, "hello", "claude-nova-1", [])
+    World.await_runs(context, @thread, ["completed"])
+    before = :sys.get_state(runtime(context))
+    [%{"nativeThreadRef" => native}] = provider_threads(context)
+
+    folder = Path.join(context.mc.home, "moved")
+    File.mkdir_p!(folder)
+    assert {:ok, _} = move(context, folder)
+    send_on(context, "claude-nova-1", ["completed", "completed"])
+
+    moved = :sys.get_state(runtime(context))
+    assert moved.cwd == folder
+    assert moved.session != before.session
+    refute Process.alive?(before.session)
+    assert [%{"nativeThreadRef" => ^native}] = provider_threads(context)
+  end
+
+  test "a change that would end background work is refused and changes nothing",
+       %{context: context} do
+    high = [%{"id" => "effort", "value" => "high"}]
+    context = launch(context, "survey in the background", "claude-nova-1", high)
+    World.await_runs(context, @thread, ["completed"])
+    pid = runtime(context)
+    session = :sys.get_state(pid).session
+    # All of the thread but its title, which may still be on its way.
+    kept = fn -> context |> World.thread(@thread) |> Map.delete("title") end
+    before = kept.()
+    refusal = HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
+
+    # Only a new process drops an effort.
+    assert {:error, ^refusal} = pick(context, "claude-nova-1", [])
+    assert {:error, ^refusal} = move(context, context.mc.home)
+    assert kept.() == before
+
+    # Neither does the message that asks for it move the thread, or reach Claude.
+    send_on(context, "claude-nova-1", ["completed", "failed"])
+    assert World.thread(context, @thread)["modelSelection"]["options"] == high
+    assert last_error(context) == refusal
+
+    assert :sys.get_state(pid).session == session
+    assert Process.alive?(session)
+    assert background_running?(context)
+
+    # One Claude takes as it runs goes through, and keeps the work.
+    assert {:ok, _} = pick(context, "claude-nova-2", high)
+    assert World.thread(context, @thread)["modelSelection"]["model"] == "claude-nova-2"
+    assert :sys.get_state(pid).session == session
+    assert background_running?(context)
+  end
+
+  defp move(context, folder) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "thread.metadata.update",
+      "commandId" => "cmd-#{System.unique_integer([:positive])}",
+      "threadId" => World.thread_id(context, @thread),
+      "worktreePath" => folder
+    })
+  end
+
+  defp pick(context, model, options) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "thread.model-selection.set",
+      "commandId" => "cmd-#{System.unique_integer([:positive])}",
+      "threadId" => World.thread_id(context, @thread),
+      "modelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => model,
+        "options" => options
+      }
+    })
+  end
+
+  defp provider_threads(context),
+    do: StreamState.list(World.stream(context, @thread), "provider-thread")
+
   defp launch(context, text, model, options) do
     World.launch_on(context, @thread, "claudeAgent", text, %{
       "model" => model,

@@ -26,20 +26,47 @@ defmodule HalC2.ProviderHandoffPropTest do
   window is the one the provider thread's reports named, whichever conversation they
   came from, and the assumed one only when none did (`reported` says which).
 
-  A plain `forall`: the room is pure over the thread's state.
+  And a law of the work a provider runs on in the background (`Handoff.left_busy/2`,
+  `restart_busy/3`, `settings_busy/4`): a thread has worked on some providers, each of
+  whose processes was started with its own folder, access mode and selection and may still
+  run something. A change of what the thread runs with is refused exactly when the change
+  is what would end such work with the next message, and a message that would end some is
+  refused whatever the thread's settings were changed to before.
+
+  A plain `forall`: both are pure over the thread's state and the settings, which name a
+  second instance of every provider and one of an agent from the ACP registry.
   """
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   use PropCheck
 
-  alias HalC2.Orchestration.Handoff
+  alias HalC2.Orchestration
+  alias HalC2.Orchestration.{Entities, Handoff, LiveSession}
   alias HalC2.Orchestration.TurnWriter
   alias HalC2.StreamState
 
   @own "pthread-1"
   @other "pthread-2"
   @next %{text: "next", attachments: []}
-  @drivers ~w(claudeAgent codex cursor opencode grok antigravity acpRegistry pi muse)
+  # The registry has no instance of its own, only those the settings add.
+  @registry "acpRegistry_custom"
+  @drivers ~w(claudeAgent codex cursor opencode grok antigravity #{@registry} pi muse)
+
+  setup_all do
+    home = Application.fetch_env(:hal_c2, :home)
+    HalC2.Prop.scratch_home("provider-handoff")
+    on_exit(fn -> with {:ok, home} <- home, do: Application.put_env(:hal_c2, :home, home) end)
+    start_supervised!(HalC2.Settings)
+
+    instances =
+      for driver <- @drivers,
+          instance <- [driver <> "-2" | List.wrap(if driver == @registry, do: driver)],
+          into: %{},
+          do: {instance, %{"driver" => if(driver == @registry, do: "acpRegistry", else: driver)}}
+
+    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+    :ok
+  end
 
   property "the room never takes a conversation to be emptier than it is",
     numtests: HalC2.Prop.numtests(300) do
@@ -258,8 +285,169 @@ defmodule HalC2.ProviderHandoffPropTest do
     end
   end
 
+  property "a change is refused exactly when it is what would end work in the background",
+    numtests: HalC2.Prop.numtests(1_000) do
+    forall {left, from, to} <-
+             {resize(5, list({agent(), oneof(["", "-2"]), launch(), work()})),
+              {agent(), launch()}, {agent(), launch()}} do
+      left = Enum.uniq_by(left, fn {driver, suffix, _, _} -> driver <> suffix end)
+      next = length(left) + 1
+
+      state =
+        left
+        |> Enum.with_index(1)
+        |> Enum.flat_map(fn {{driver, suffix, launch, work}, ordinal} ->
+          left_session(driver <> suffix, ordinal, launch, work)
+        end)
+        |> apply_all()
+
+      # What starting `driver` with `launch` would end: its own process's work, and that
+      # of the other instances its runtime stops.
+      ends_own? = fn {driver, launch} ->
+        Enum.any?(left, fn {other, suffix, running, work} ->
+          work != nil and {other, suffix} == {driver, ""} and
+            replaced?(driver, running, launch)
+        end)
+      end
+
+      ends_left? = fn {driver, _launch} ->
+        Enum.any?(left, fn {other, suffix, _running, work} ->
+          work != nil and {other, suffix} != {driver, ""} and runtime(other) == runtime(driver)
+        end)
+      end
+
+      ends? = &(ends_own?.(&1) or ends_left?.(&1))
+
+      # A change on the same instance ends nothing the next message would not end anyway,
+      # except in that instance's own process.
+      {from_driver, was} = from
+      {to_driver, wanted} = to
+
+      change_ends? =
+        if from_driver == to_driver,
+          do: replaced?(to_driver, was, wanted) and ends_own?.(to),
+          else: ends?.(to)
+
+      change = Handoff.settings_busy(state, "t", side(from), side(to))
+
+      ids = %{
+        driver: to_driver,
+        instance: to_driver,
+        run: "run-#{next}",
+        thread: "t",
+        provider_thread: Entities.provider_thread_id(to_driver, "t")
+      }
+
+      own = StreamState.get(state, "provider-thread")[ids.provider_thread]
+      plan = Handoff.plan(state, own, ids, next, "2026-10-01T11:00:00Z", @next)
+      sent = plan.refusal || Handoff.restart_busy(state, ids, elem(side(to), 1))
+
+      (refused?(change, change_ends?) and refused?(sent, ends?.(to)))
+      |> when_fail(
+        IO.puts("""
+        left #{inspect(left)}
+        #{inspect(from)} -> #{inspect(to)}
+        the change: #{inspect(change)}
+        a message:  #{inspect(sent)}
+        """)
+      )
+      |> collect(
+        cond do
+          not ends?.(to) -> :ends_nothing
+          change_ends? -> :refused
+          true -> :ended_before_the_change
+        end
+      )
+    end
+  end
+
+  # A refusal is the one the user reads for all of these, and only where one is due.
+  defp refused?(refusal, due?),
+    do: refusal == if(due?, do: Handoff.left_busy_refusal())
+
+  # Claude often: only a change of its own launch can end its work.
+  defp agent, do: frequency([{1, "claudeAgent"}, {1, oneof(@drivers)}])
+
+  # A folder, an access mode, and an effort or none.
+  defp launch,
+    do:
+      {oneof(["/a", "/b"]), oneof(["full-access", "approval-required"]),
+       oneof([nil, "low", "high"])}
+
+  defp work,
+    do:
+      oneof([
+        nil,
+        :roster,
+        {oneof(~w(subagent command_execution dynamic_tool)), oneof(~w(pending running waiting))}
+      ])
+
+  defp side({instance, launch}), do: {instance, launched(launch)}
+
+  defp launched({cwd, mode, effort}) do
+    options = if effort, do: [%{"id" => "effort", "value" => effort}], else: []
+    # No model of the manifest, so it takes whatever effort it is given.
+    LiveSession.launched(cwd, mode, %{"model" => "claude-nova-1", "options" => options})
+  end
+
+  # What a provider's process is replaced for that would lose its work. Another agent's
+  # new process loads the conversation, and the change is let through.
+  defp replaced?(driver, {cwd, _mode, effort}, {to_cwd, _to_mode, to_effort}) do
+    driver == "claudeAgent" and (cwd != to_cwd or (effort != nil and to_effort == nil))
+  end
+
+  # An instance that ran a turn of the thread and left `work` running, or nothing.
+  defp left_session(instance, ordinal, launch, work) do
+    pt = Entities.provider_thread_id(instance, "t")
+    roster = if work == :roster, do: [%{"taskId" => "task-1", "taskType" => "monitor"}], else: []
+
+    [
+      {"provider-session",
+       %{
+         "id" => Entities.provider_session_id(instance, "t"),
+         "providerInstanceId" => instance,
+         "launched" => launched(launch)
+       }},
+      {"provider-thread",
+       %{
+         "id" => pt,
+         "driver" => Orchestration.driver_for(instance),
+         "providerInstanceId" => instance,
+         "lastRunOrdinal" => ordinal,
+         "pendingBackgroundTasks" => roster
+       }},
+      {"run",
+       %{
+         "id" => "run-#{ordinal}",
+         "ordinal" => ordinal,
+         "providerThreadId" => pt,
+         "status" => "completed",
+         "startedAt" => "2026-10-01T10:00:00Z"
+       }}
+      | case work do
+          {type, status} ->
+            [
+              {"turn-item",
+               %{
+                 "id" => "item-#{ordinal}",
+                 "runId" => "run-#{ordinal}",
+                 "providerThreadId" => pt,
+                 "ordinal" => ordinal,
+                 "type" => type,
+                 "status" => status
+               }}
+            ]
+
+          _ ->
+            []
+        end
+    ]
+  end
+
   # The runtime a driver's runs take in a thread, as the core runs them.
-  defp runtime(driver) when driver in ~w(cursor opencode grok antigravity acpRegistry), do: :acp
+  defp runtime(driver) when driver in ["cursor", "opencode", "grok", "antigravity", @registry],
+    do: :acp
+
   defp runtime(driver), do: driver
 
   defp marked_run,

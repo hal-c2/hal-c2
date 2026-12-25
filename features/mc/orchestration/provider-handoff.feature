@@ -370,7 +370,7 @@ Feature: Changing model and provider mid-thread
     When the user sends a message with two images and one other file
     Then the handoff budget is smaller by 8,192 tokens for each image and a token for each 4 bytes of the file, at most 4,096
 
-  @backlog @mc
+  @mc
   Scenario: Handoffs waiting together share one budget
     Given "t1" switched provider and also has a merge-back from a fork waiting
     When the user sends a message to "t1"
@@ -615,7 +615,7 @@ Feature: Changing model and provider mid-thread
     When the user switches "t1" to "claudeAgent" and sends a message
     Then the next run does not report the occupancy "codex" had
 
-  @mc @backlog
+  @mc
   Scenario: Handoff summaries compact long items
     Given a finished turn of "t1" has a very long tool output
     When a run starts a new provider thread for "t1"
@@ -658,7 +658,7 @@ Feature: Changing model and provider mid-thread
       | rewind natively      | refuses the rewind and explains the provider cannot roll back   |
 
   # Upstream #34016: a run the provider ended as cancelled after it started was not handed off.
-  @backlog @mc
+  @mc
   Scenario: A started run that the provider cancelled is handed to the next provider
     Given a Claude run started and the provider reported it cancelled
     When the user's next message switches the thread to Codex
@@ -682,7 +682,7 @@ Feature: Changing model and provider mid-thread
   # Upstream #34926: when a provider reported no token usage, the handoff budget compared stored
   # history bytes directly against the token limit instead of estimating tokens (bytes / 4),
   # dropping the provider's native session on round-trip switches.
-  @backlog @mc
+  @mc
   Scenario: Handoff history budget estimates tokens from bytes when a provider reports no token usage
     Given a thread's provider reported no token usage and its stored history fits within the token budget when estimated at 4 bytes per token
     When the user switches away to another provider and switches back
@@ -691,7 +691,7 @@ Feature: Changing model and provider mid-thread
   # Upstream #35029: changing runtime mode, workspace or model/provider on a thread could detach a
   # Claude session while its background commands, monitors or subagents were still running; the
   # thread update path now refuses those mutations just like message sends.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Thread setting changes that would detach a Claude session are refused while background work runs
     Given a Claude thread has active background commands, monitors or subagents
     When a client tries to change the thread's runtime mode, workspace or switch its provider or model in a way that would detach the session
@@ -699,7 +699,7 @@ Feature: Changing model and provider mid-thread
     And the active Claude session and its background work continue undisturbed
 
   # Upstream #36839: provider switches on portable forks keep inherited conversation.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A full provider handoff includes a portable fork's inherited conversation
     Given a portable fork has completed its first turn
     When a <switch> switch sends full context to a new provider
@@ -711,7 +711,7 @@ Feature: Changing model and provider mid-thread
       | queued |
 
   # Upstream #35258: a setting change no longer detaches a busy session kept from an earlier hand-off.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A settings change preserves background work from an earlier handoff
     Given a queued provider switch left the previous session running background work
     And the new provider finished its turn

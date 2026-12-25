@@ -306,13 +306,23 @@ defmodule HalC2.Orchestration.HandoffTest do
       "output" => output
     }
 
-    assert [_, _, "Command: mix test\nExit code: 0\n... " <> kept, _] =
-             state(turn(1, "run the tests", "all green", command))
+    # What was said stays whole, however long.
+    {asked, answered} = {String.duplicate("why?", 500), String.duplicate("so ", 500)}
+
+    assert [_, "User: " <> ^asked, "Command: mix test\nExit code: 0\n" <> kept, said] =
+             state(turn(1, asked, answered <> "it is", command))
              |> Handoff.transcript(2)
              |> String.split("\n\n")
 
-    assert String.length(kept) == 2_000
+    assert said == "Assistant: " <> answered <> "it is"
+    assert String.length(kept) == 240
+    assert String.starts_with?(kept, "... a")
     assert String.ends_with?(kept, "\n3 tests, 0 failures")
+
+    # Output that fits goes whole.
+    short = %{command | "output" => String.duplicate("a", 240)}
+    whole = Handoff.transcript(state(turn(1, "run", "done", short)), 2)
+    assert whole =~ "\nExit code: 0\n" <> short["output"] <> "\n\n"
   end
 
   test "a history too long keeps every request, the newest run whole, and condenses the oldest" do
@@ -1148,6 +1158,45 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert plan.context =~ "User: three"
       refute plan.context =~ "refused"
       refute Handoff.transcript(state, 4) =~ "refused"
+    end
+
+    # A thread imported from T3 Code can hold a run its provider cancelled halfway
+    # (Upstream #34016). One cancelled in the queue never reached an agent.
+    test "a run cancelled after it started is handed over, one cancelled before is not" do
+      started = %{"startedAt" => "2026-10-01T10:02:00Z"}
+
+      rows =
+        runs([
+          {1, "pt", "completed", "one", %{}},
+          {2, "po", "cancelled", "cut short", started},
+          {3, "po", "cancelled", "never sent", %{}}
+        ]) ++
+          [
+            {"message",
+             %{
+               "id" => "half-2",
+               "runId" => "run-2",
+               "role" => "assistant",
+               "text" => "half of it",
+               "createdAt" => "2026-10-01T10:02:05Z"
+             }}
+          ]
+
+      back = plan_run(state(rows ++ [provider_thread(%{"lastRunOrdinal" => 1})]), 4)
+      new = plan_run(state(rows), 4)
+
+      for plan <- [back, new] do
+        assert plan.context =~ "(cancelled)\n\nUser: cut short\n\nAssistant: half of it"
+        refute plan.context =~ "never sent"
+      end
+
+      refute back.new_conversation
+      refute back.context =~ "User: one"
+      # The timeline says which provider thread the history came from.
+      assert [%{"strategy" => "full_thread_summary", "fromProviderThreadIds" => from}] =
+               for({"context-handoff", _, %{"s" => handoff}} <- new.changes, do: handoff)
+
+      assert "po" in from
     end
 
     # Run 4 handed over run 3 and was never answered; background work keeps the
@@ -2771,6 +2820,142 @@ defmodule HalC2.Orchestration.HandoffTest do
     # Pi, Muse and the other providers each run in a runtime of their own.
     for driver <- ["pi", "muse", "claudeAgent", "codex"] do
       assert plan.(left.(driver)).refusal == nil, driver
+    end
+  end
+
+  # A process started in one folder, with the work it still runs, and the settings that
+  # would start another in its place (`HalC2.Orchestration.LiveSession`).
+  describe "a change of what a busy agent runs with" do
+    @here %{"cwd" => "/work", "runtimeMode" => "full-access", "modelSelection" => %{}}
+    @there %{@here | "cwd" => "/other"}
+
+    defp busy(instance, work, launched \\ @here) do
+      provider_thread = HalC2.Orchestration.Entities.provider_thread_id(instance, "t")
+
+      state([
+        {"thread", %{"id" => "t"}},
+        {"provider-session",
+         %{
+           "id" => HalC2.Orchestration.Entities.provider_session_id(instance, "t"),
+           "providerInstanceId" => instance,
+           "launched" => launched
+         }},
+        {"provider-thread",
+         %{
+           "id" => provider_thread,
+           "appThreadId" => "t",
+           "driver" => instance,
+           "providerInstanceId" => instance
+         }},
+        {"run",
+         %{
+           "id" => "run-1",
+           "ordinal" => 1,
+           "providerThreadId" => provider_thread,
+           "status" => "completed",
+           "startedAt" => "2026-10-01T10:00:00Z"
+         }},
+        {"turn-item",
+         Map.merge(
+           %{
+             "id" => "item-1",
+             "runId" => "run-1",
+             "providerThreadId" => provider_thread,
+             "ordinal" => 1
+           },
+           work
+         )}
+      ])
+    end
+
+    @command %{"type" => "command_execution", "status" => "running"}
+
+    defp change(state, from, to), do: Handoff.settings_busy(state, "t", from, to)
+
+    # The driver of an instance the settings add is its own id.
+    @tag :tmp_dir
+    test "a run on an added instance of an agent waits for the work the runtime they share runs",
+         %{tmp_dir: dir} do
+      home = Application.fetch_env!(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+      start_supervised!(HalC2.Settings)
+
+      added = %{"cursor_work" => "cursor", "acpRegistry_mine" => "acpRegistry", "pi_work" => "pi"}
+      instances = Map.new(added, fn {id, driver} -> {id, %{"driver" => driver}} end)
+      {:ok, 1} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+
+      refused? = fn left, taken ->
+        ids = %{
+          driver: HalC2.Orchestration.driver_for(taken),
+          instance: taken,
+          thread: "t",
+          run: "run-2",
+          provider_thread: HalC2.Orchestration.Entities.provider_thread_id(taken, "t")
+        }
+
+        Handoff.left_busy(busy(left, @command), ids) != nil
+      end
+
+      for {left, taken} <- [
+            {"cursor", "acpRegistry_mine"},
+            {"acpRegistry_mine", "cursor_work"},
+            {"cursor", "cursor_work"},
+            {"pi", "pi_work"}
+          ],
+          do: assert(refused?.(left, taken), "#{left} to #{taken}")
+
+      for {left, taken} <- [{"pi_work", "cursor_work"}, {"cursor_work", "codex"}],
+          do: refute(refused?.(left, taken), "#{left} to #{taken}")
+    end
+
+    test "is refused while its work runs, and goes through once that has ended" do
+      for type <- ~w(command_execution dynamic_tool subagent) do
+        work = %{"type" => type, "status" => "running"}
+        move = &change(&1, {"claudeAgent", @here}, {"claudeAgent", @there})
+        assert move.(busy("claudeAgent", work)) == Handoff.left_busy_refusal(), type
+        assert move.(busy("claudeAgent", %{work | "status" => "completed"})) == nil, type
+      end
+    end
+
+    test "goes through when the process takes it as it runs" do
+      asks = %{@here | "runtimeMode" => "approval-required"}
+      busy = busy("claudeAgent", @command)
+      assert change(busy, {"claudeAgent", @here}, {"claudeAgent", asks}) == nil
+      assert change(busy("codex", @command), {"codex", @here}, {"codex", @there}) == nil
+    end
+
+    # The thread moved while the turn that started the work still ran.
+    test "goes through when it brings the thread back to what the process runs" do
+      busy = busy("claudeAgent", @command)
+      assert change(busy, {"claudeAgent", @there}, {"claudeAgent", @here}) == nil
+    end
+
+    test "goes through when the session never said what it runs with" do
+      busy = busy("claudeAgent", @command, nil)
+      assert change(busy, {"claudeAgent", @here}, {"claudeAgent", @there}) == nil
+    end
+
+    test "to an agent in a process of its own leaves the work running" do
+      busy = busy("claudeAgent", @command)
+      assert change(busy, {"claudeAgent", @here}, {"codex", @here}) == nil
+      assert change(busy, {"claudeAgent", @here}, {"codex", @there}) == nil
+    end
+
+    test "to one that takes over its process is refused" do
+      busy = busy("cursor", @command)
+      refusal = Handoff.left_busy_refusal()
+      assert change(busy, {"cursor", @here}, {"opencode", @here}) == refusal
+    end
+
+    # Claude's work goes on while the thread is on Codex: coming back in another folder
+    # is what would end it.
+    test "back to an agent whose work still runs is refused only when it would end it" do
+      busy = busy("claudeAgent", @command)
+      assert change(busy, {"codex", @here}, {"claudeAgent", @here}) == nil
+
+      assert change(busy, {"codex", @there}, {"claudeAgent", @there}) ==
+               Handoff.left_busy_refusal()
     end
   end
 end

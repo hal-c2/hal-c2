@@ -29,6 +29,7 @@ defmodule HalC2.HandoffHistoryProofTest do
   #     last step, hides that step at a budget where a smaller one, squeezing what was
   #     said, showed it.
   @provider_handoff "when a handoff is sent and what it may take; provider_handoff.maude's"
+  @settings "whether a change of settings would end the work of a busy process; no conversation changes, prop/hal_c2/provider_handoff_prop_test.exs checks it"
 
   use HalC2.Proof,
     model: "handoff_history.maude",
@@ -42,6 +43,9 @@ defmodule HalC2.HandoffHistoryProofTest do
         ~w(select upgrade share raise steps squeezed held floor squeeze order fewest stage)
     },
     abstracts: %{
+      "HalC2.Orchestration.Handoff.restart_busy/3" => @settings,
+      "HalC2.Orchestration.Handoff.settings_busy/4" => @settings,
+      "HalC2.Orchestration.Handoff.left_busy_refusal/0" => @settings,
       "HalC2.Orchestration.Handoff.plan/6" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_session/6" =>
         "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",

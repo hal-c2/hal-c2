@@ -1,13 +1,15 @@
 defmodule HalC2.HandoffDeltaPropTest do
   @moduledoc """
   A state machine over one thread whose runs go to two provider threads (Claude and
-  Codex), each run finishing as it was delivered (completed, or failed after the
-  provider read it) or refused before the provider read it. A refused run hands its
-  provider thread's `lastRunOrdinal` back, as Claude's `ThreadRuntime.unsent/2` does.
+  Codex), each run finishing as it was delivered (completed, or failed or cancelled after
+  the provider read it), refused before the provider read it, or taken out of the queue.
+  A refused run hands its provider thread's `lastRunOrdinal` back, as Claude's
+  `ThreadRuntime.unsent/2` does.
 
   The promise of `Handoff.plan/5`'s delta: the next run on a provider thread is handed
   every message it has not seen, that is each run after the last one it read, by the
-  other provider thread or refused on its own (Upstream #16287), and none it read.
+  other provider thread or refused on its own (Upstream #16287), and none it read. A
+  message taken out of the queue is handed to nobody.
 
   The stream is kept in memory (`HalC2.StreamState`); the plan is a pure read of it.
   """
@@ -19,6 +21,8 @@ defmodule HalC2.HandoffDeltaPropTest do
   alias HalC2.Orchestration.Handoff
   alias HalC2.StreamState
 
+  @outcomes [:completed, :failed, :cancelled, :refused, :unqueued]
+  @unread [:refused, :unqueued]
   @providers %{claude: "provider-thread:claudeAgent:t", codex: "provider-thread:codex:t"}
 
   property "a provider thread is handed the runs it never read, once",
@@ -41,7 +45,7 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   def command(state) do
     {:call, __MODULE__, :run,
-     [length(state.runs) + 1, oneof([:claude, :codex]), oneof([:completed, :failed, :refused])]}
+     [length(state.runs) + 1, oneof([:claude, :codex]), oneof(@outcomes)]}
   end
 
   def precondition(state, {:call, _, :run, [n, _, _]}), do: n == length(state.runs) + 1
@@ -52,12 +56,13 @@ defmodule HalC2.HandoffDeltaPropTest do
   def postcondition(state, {:call, _, :run, [_n, provider, _]}, context) do
     seen =
       Enum.find_value(state.runs, 0, fn {m, p, outcome} ->
-        if p == provider and outcome != :refused, do: m
+        if p == provider and outcome not in @unread, do: m
       end)
 
     expected =
       for {m, p, outcome} <- state.runs,
           m > seen,
+          outcome != :unqueued,
           p != provider or outcome == :refused,
           do: m
 
@@ -94,10 +99,10 @@ defmodule HalC2.HandoffDeltaPropTest do
     run = %{
       "id" => "run-#{n}",
       "ordinal" => n,
-      "status" => if(outcome == :completed, do: "completed", else: "failed"),
+      "status" => status(outcome),
       "providerThreadId" => thread,
       "userMessageId" => "message:user-#{n}",
-      "startedAt" => at(n),
+      "startedAt" => if(outcome != :unqueued, do: at(n)),
       "completedAt" => at(n)
     }
 
@@ -112,7 +117,7 @@ defmodule HalC2.HandoffDeltaPropTest do
     # The plan's own changes (the handoff records) are bookkeeping; only the delivered
     # run moves where its provider thread has read to.
     seen =
-      if outcome == :refused,
+      if outcome in @unread,
         do: [],
         else: [{"provider-thread", %{"id" => thread, "lastRunOrdinal" => n}}]
 
@@ -148,6 +153,10 @@ defmodule HalC2.HandoffDeltaPropTest do
       })
     end)
   end
+
+  defp status(:completed), do: "completed"
+  defp status(outcome) when outcome in [:cancelled, :unqueued], do: "cancelled"
+  defp status(_outcome), do: "failed"
 
   defp text(n), do: "message number #{n}."
   defp at(n), do: "2026-10-01T10:#{String.pad_leading("#{rem(n, 60)}", 2, "0")}:00Z"

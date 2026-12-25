@@ -255,7 +255,7 @@ defmodule HalC2.HandoffHistoryPropTest do
 
   defp entry(:command, body, ordinal, i, _said) do
     input = "cmd-#{ordinal}-#{i}"
-    output = String.slice(body, 0, 2_000)
+    output = String.slice(body, 0, 240)
 
     {:command,
      %{text: "Command: #{input}\nExit code: 0\n#{output}", input: input, ended: "Exit code: 0"}}

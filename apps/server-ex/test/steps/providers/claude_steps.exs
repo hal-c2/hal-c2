@@ -4837,7 +4837,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
   defp refused?(context) do
     [session] = StreamState.list(World.stream(context, @thread), "provider-session")
-    String.starts_with?(session["lastError"] || "", "Claude is still running background work")
+    session["lastError"] == HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
   end
 
   defp untouched?(context) do
