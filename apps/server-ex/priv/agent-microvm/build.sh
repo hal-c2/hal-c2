@@ -99,11 +99,13 @@ cp "$work/virtiofsd-target/release/virtiofsd" "$output/virtiofsd"
 cp "$work/launcher-target/release/hal-c2-agent-microvm" "$output/hal-c2-agent-microvm"
 cp "$work/initramfs.cpio.gz" "$output/initramfs.cpio.gz"
 cp "$work/PACKAGES" "$output/PACKAGES"
+# What the MC compares with its own, to refuse an image another version built.
+cp "$here/guest_agent.py" "$output/guest_agent.py"
 chmod 0755 "$output/cloud-hypervisor" "$output/virtiofsd" "$output/hal-c2-agent-microvm"
-chmod 0644 "$output/vmlinux" "$output/initramfs.cpio.gz" "$output/PACKAGES"
+chmod 0644 "$output/vmlinux" "$output/initramfs.cpio.gz" "$output/PACKAGES" "$output/guest_agent.py"
 (
   cd "$output"
-  sha256sum cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES > SHA256SUMS
-  wc -c cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES > SIZES
+  sha256sum cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES guest_agent.py > SHA256SUMS
+  wc -c cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES guest_agent.py > SIZES
 )
 cat "$output/SIZES"
