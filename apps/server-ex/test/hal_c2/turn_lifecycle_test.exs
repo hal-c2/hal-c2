@@ -194,6 +194,33 @@ defmodule HalC2.TurnLifecycleTest do
   # `systemd-run` reaching no user manager ends a kept program before it ran, with no
   # exit status: its own words are all there is of why (hal-c2/hal-c2#3631).
   test "a Claude turn whose scope cannot start says why, and so does the log", %{work: work} do
+    scope_cannot_start(work)
+  end
+
+  # On a busy machine it has ended before the MC read when it started.
+  test "a Claude turn whose scope cannot start says why when it is gone at once", %{work: work} do
+    test = self()
+
+    HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid ->
+      send(test, {:gone_first, await_process_gone(pid, 500)})
+    end)
+
+    scope_cannot_start(work)
+    assert_received {:gone_first, true}
+  end
+
+  defp await_process_gone(_pid, 0), do: false
+
+  defp await_process_gone(pid, tries) do
+    if HalC2.Subprocess.Orphans.start_time(pid) == :gone do
+      true
+    else
+      Process.sleep(10)
+      await_process_gone(pid, tries - 1)
+    end
+  end
+
+  defp scope_cannot_start(work) do
     HalC2.Test.Env.put_app(:durable_programs, true)
     start_supervised!(HalC2.Subprocess.Orphans)
     %{wrapper: systemd_run} = HalC2.Test.FakeSystemd.install!()

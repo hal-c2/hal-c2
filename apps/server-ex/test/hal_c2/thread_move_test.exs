@@ -1196,9 +1196,19 @@ defmodule HalC2.ThreadMoveTest do
     assert note =~ "The uncommitted changes in shop stay on laptop"
     refute note =~ "mc-home"
 
-    # With nothing of the user's to tell them about, it moves without asking.
+    # With nothing of the user's to tell them about, it moves without asking: neither for
+    # the MC's own files nor for a submodule they are in (hal-c2#3841).
     File.rm!(mine)
     assert World.git!(root, ~w(status --porcelain)) =~ "mc-home/"
+    sub = Path.join(root, "lib")
+    File.mkdir_p!(sub)
+    World.git!(sub, ~w(init -q))
+    World.commit!(sub, %{"lib.txt" => "lib\n"}, "lib")
+    World.git!(root, ~w(-c advice.addEmbeddedRepo=false add lib))
+    World.git!(root, ~w(commit -q -m lib))
+    File.rename!(home, Path.join(sub, "mc-home"))
+    World.put_app_env(:home, Path.join(sub, "mc-home"))
+    assert World.git!(root, ~w(status --porcelain)) =~ "lib"
     assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
   end
 

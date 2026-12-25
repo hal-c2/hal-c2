@@ -579,6 +579,59 @@ defmodule HalC2.SubprocessScopesTest do
       assert {:ok, []} = Scopes.list()
     end
 
+    # Held between the program's start and the read of its start time until it is gone.
+    test "a durable agent gone before its start time was read still has its helper ended", %{
+      home: home
+    } do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+      HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid -> true = await_gone(pid) end)
+      helper_pid_file = Path.join(home, "durable-early-helper.pid")
+      script = @detached_helper <> "echo ready\nexit 4\n"
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
+      {:ok, helper_pid_str} = await_file(helper_pid_file)
+      helper_pid = helper_pid_str |> String.trim() |> String.to_integer()
+
+      assert is_binary(Subprocess.scope(sub))
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      Subprocess.ack(sub)
+      assert_receive {:subprocess_eof, _}, 3_000
+      assert {:ok, 4} = Subprocess.stop(sub)
+      assert await_gone(helper_pid)
+      assert {:ok, []} = Scopes.list()
+      refute File.exists?(sub.durable.dir)
+    end
+
+    # No start time names it, so its scope is what stops it and what it started.
+    test "a durable agent whose start time cannot be read is refused, and its scope ended", %{
+      home: home
+    } do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+      helper_pid_file = Path.join(home, "durable-refused-helper.pid")
+      test = self()
+      boot = :persistent_term.get({Orphans, :boot_id})
+      on_exit(fn -> HalC2.PersistentTerm.put({Orphans, :boot_id}, boot) end)
+
+      HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid ->
+        send(test, {:spawned, pid, await_file(helper_pid_file)})
+        HalC2.PersistentTerm.put({Orphans, :boot_id}, "")
+      end)
+
+      script = @detached_helper <> "read _\n"
+
+      assert {:error, _reason} =
+               Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
+
+      HalC2.PersistentTerm.put({Orphans, :boot_id}, boot)
+      assert_received {:spawned, pid, {:ok, helper_pid}}
+      assert await_gone(pid)
+      assert await_gone(helper_pid |> String.trim() |> String.to_integer())
+      assert {:ok, []} = Scopes.list()
+      assert Path.wildcard(Path.join(HalC2.Subprocess.Durable.root(), "*")) == []
+    end
+
     test "a durable agent whose MC never comes back ends with its detached setsid helper", %{
       home: home
     } do

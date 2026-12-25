@@ -1183,14 +1183,15 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         gh = String.replace(gh, "'", "'\\''")
         helper = "!'#{gh}' auth git-credential"
 
-        case origin(url) do
-          nil ->
-            {:ok, {["-c", "credential.helper=", "-c", "credential.helper=" <> helper], []}}
+        origin = origin(url)
+        server = origin && String.replace(origin, ~r{\Ahttps?://}, "")
+        scope = if origin, do: "credential.#{origin}.helper=", else: "credential.helper="
 
-          origin ->
-            {:ok,
-             {["-c", "credential.helper=", "-c", "credential.#{origin}.helper=" <> helper], []}}
-        end
+        # Git runs gh with this environment: a token in it for one server is not given to
+        # another, nor to whichever server an unscoped helper is asked about.
+        {:ok,
+         {["-c", "credential.helper=", "-c", scope <> helper],
+          HalC2.SourceControl.EnvTokens.env("gh", ~w(auth git-credential), host: server || :any)}}
     end
   end
 

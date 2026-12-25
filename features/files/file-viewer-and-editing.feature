@@ -1963,6 +1963,53 @@ Feature: Viewing and editing files
       And the user's own files of the same names are listed, shown and committed
       And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
 
+    # hal-c2#3834: an MC run with a scratch home inside a project. Another MC knows it by the
+    # marker each MC leaves in its folders when it starts.
+    @mc @priority-high
+    Scenario: Git status, diffs, commits and checkpoints leave out the state files of another MC
+      Given another MC has started with its home in a folder of the repository of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then the MC names, shows and commits none of the other MC's state files
+      And the user's own files of the same names are listed, shown and committed
+      And the commit says which folder it left out as another MC's
+      And a client can neither read the other MC's state files nor find them in a listing of "shop"
+      And a checkpoint of "shop" holds none of the other MC's state files, and restoring it leaves them as they are
+
+    # Anyone can write a marker: an agent, or whoever made a repository the user cloned.
+    @mc @priority-high
+    Scenario Outline: A folder marked as an MC's hides nothing of a project git has files of there
+      Given the folder "lib" of "shop" is marked as an MC's, and git tracks <tracked>
+      And the user has a new file "lib/new.ts" in "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then "lib/new.ts" is listed, shown and committed
+      And a client can read "lib/new.ts" in "shop"
+
+      Examples:
+        | tracked                |
+        | the marker             |
+        | another file beside it |
+
+    # hal-c2#3841: git calls the submodule changed, and there is nothing in it to commit.
+    @mc @priority-high
+    Scenario: A submodule with nothing but the MC's own state files changed is unchanged
+      Given the MC keeps its state in a folder of the submodule "vendor/lib" of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then "vendor/lib" is neither listed, shown nor committed
+      And a checkpoint of "shop" has "vendor/lib" as it was before the MC's state was there
+
+    @mc @priority-high
+    Scenario Outline: A submodule the user changed too is still listed as changed
+      Given the MC keeps its state in a folder of the submodule "vendor/lib" of "shop"
+      And the submodule "vendor/lib" of "shop" also has <change>
+      When a client reviews the changes of "shop"
+      Then "vendor/lib" is listed as changed, and reviewed as git diffs it
+
+      Examples:
+        | change                     |
+        | a file the user edited     |
+        | a new file of the user's   |
+        | another commit checked out |
+
   Rule: Viewing attachments
 
     # Upstream #33125: Back identifies the media it closes to screen reader users.

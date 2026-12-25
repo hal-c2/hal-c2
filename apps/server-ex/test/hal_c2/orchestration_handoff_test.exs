@@ -1715,7 +1715,9 @@ defmodule HalC2.Orchestration.HandoffTest do
     @rewound Map.put(@began, "completedAt", "2026-10-01T10:05:00Z")
 
     # The fork run 2 opened "pt" by forking its source's conversation at run 1.
-    defp forked(runs, fields) do
+    defp forked(runs, fields), do: forked_and(runs, fields, [])
+
+    defp forked_and(runs, fields, more) do
       transfer = %{
         "id" => "transfer",
         "type" => "fork",
@@ -1726,7 +1728,7 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       own = provider_thread(Map.merge(%{"firstRunOrdinal" => 2}, fields))
       source = {1, "source-pt", "completed", "one", @began}
-      state(cart() ++ runs([source | runs]) ++ [{"context-transfer", transfer}, own])
+      state(cart() ++ runs([source | runs]) ++ [{"context-transfer", transfer}, own | more])
     end
 
     # #3812: Codex refused the fork's first turn once it had forked the conversation, which
@@ -1757,6 +1759,59 @@ defmodule HalC2.Orchestration.HandoffTest do
                1,
                1
              ]
+    end
+
+    # #3815: run 2 was refused before it forked anything, so run 3 opened a conversation of
+    # its own, which was handed the whole thread and refused too.
+    test "goes to the conversation opened after a fork that never was, refused as well" do
+      specs = [{2, "pt", "failed", "two", %{}}, {3, "pt", "failed", "three", %{}}]
+      refused = forked([hd(specs)], %{"lastRunOrdinal" => nil, "nativeThreadRef" => nil})
+
+      handed =
+        for {"context-handoff", id, %{"s" => row}} <- plan_run(refused, 3).changes,
+            do: {"context-handoff", Map.put(row, "id", id)}
+
+      assert Enum.any?(handed, fn {_, row} -> row["strategy"] == "full_thread_summary" end)
+
+      last = plan_run(forked_and(specs, %{"lastRunOrdinal" => nil}, handed), 4)
+
+      assert times(last, ["Fix the cart", "User: one", "User: two", "User: three"]) ==
+               [1, 1, 1, 1]
+    end
+
+    # #3815: a fork taken back to its start is made again by its next run. The `/clear` it had
+    # run itself before then emptied the conversation it had, not the one it has now.
+    test "is not sent again to a fork made again after its own /clear" do
+      clear = Map.put(@rewound, "driver", "claudeAgent")
+
+      later = %{"startedAt" => "2026-10-01T10:06:00Z"}
+
+      specs = [
+        {2, "pt", "rolled_back", "/clear", clear},
+        {3, "pt", "failed", "three", later},
+        {4, "po", "failed", "four", later}
+      ]
+
+      again = %{
+        "id" => "transfer",
+        "type" => "fork",
+        "status" => "consumed",
+        "targetRunId" => "run-3",
+        "sourcePoint" => %{"runId" => "run-1"},
+        "resolution" => %{"strategy" => "native_fork"}
+      }
+
+      fields = %{"lastRunOrdinal" => 3, "nativeSinceRunOrdinal" => 3}
+      rewound = Map.merge(fields, %{"lastRunOrdinal" => nil})
+      at = Map.put(later, "completedAt", "2026-10-01T10:07:00Z")
+      taken_back = List.replace_at(specs, 1, {3, "pt", "rolled_back", "three", at})
+
+      for {specs, fields} <- [{specs, fields}, {taken_back, rewound}] do
+        plan = plan_run(forked_and(specs, fields, [{"context-transfer", again}]), 5)
+
+        assert times(plan, ["Fix the cart", "User: one", "User: three", "User: four"]) ==
+                 [0, 0, 0, 1]
+      end
     end
 
     # Found by the same property: the user then sent a command alone, which nothing hands over.
@@ -1866,6 +1921,166 @@ defmodule HalC2.Orchestration.HandoffTest do
       # A row from before provider threads said is read as it was.
       old = provider_thread(Map.delete(session, "lastRunOrdinal"))
       assert times(plan_run(state(cart() ++ runs(refused) ++ [old]), 2), ["User: one"]) == [0]
+    end
+
+    # #3815: the rewind emptied the conversation, and left the mark of the refused run 2
+    # saying that it still held the thread up to run 1. Work in the background keeps the
+    # next run in that conversation.
+    test "is sent to a conversation rewound past what its mark says it holds" do
+      specs = [
+        {1, "pt", "rolled_back", "one", @rewound},
+        {2, "pt", "rolled_back", "two", Map.delete(@rewound, "startedAt")},
+        {3, "pt", "completed", "/compact", @command},
+        {4, "po", "completed", "four", @began}
+      ]
+
+      own =
+        provider_thread(%{
+          "driver" => "codex",
+          "firstRunOrdinal" => 1,
+          "lastRunOrdinal" => nil,
+          "unconfirmedRunId" => "run-2",
+          "unconfirmedSince" => 1,
+          "pendingBackgroundTasks" => [%{"taskId" => "task-1", "taskType" => "local_bash"}]
+        })
+
+      plan = plan_run(state(cart() ++ runs(specs) ++ [own]), 5)
+      refute plan.new_conversation
+      assert times(plan, ["Fix the cart", "User: one", "User: two", "User: four"]) == [1, 0, 0, 1]
+    end
+
+    # #3815: the provider took nothing of the thread since it was imported or rewound to
+    # its start, so a run it refused, or a command, does not count the others as seen.
+    test "leaves another agent's earlier runs to be handed over after a run that sent nothing" do
+      session = %{
+        "firstRunOrdinal" => nil,
+        "importedTranscript" => "1:2:3:4",
+        "lastRunOrdinal" => nil
+      }
+
+      other = {2, "po", "completed", "two", @began}
+      back = {1, "pt", "rolled_back", "one", @rewound}
+
+      rewound = %{"firstRunOrdinal" => 1, "lastRunOrdinal" => nil}
+
+      for {before, own, cart} <- [{[], session, 0}, {[back], rewound, 1}],
+          {last, own_words} <- [
+            {{3, "pt", "failed", "three", %{}}, 1},
+            {{3, "pt", "completed", "/compact", @command}, 0}
+          ] do
+        entities = cart() ++ runs(before ++ [other, last]) ++ [provider_thread(own)]
+        plan = plan_run(state(entities), 4)
+
+        assert {last, times(plan, ["Fix the cart", "User: one", "User: two", "User: three"])} ==
+                 {last, [cart, 0, 1, own_words]}
+      end
+    end
+
+    # #3815: an ACP agent opened another session in place of the one run 3 left unsure, then
+    # refused run 4. The new one holds nothing of what the agent answered in the old.
+    test "goes with the provider's own runs to a conversation that replaced theirs" do
+      specs = [
+        {1, "pt", "completed", "one", @began},
+        {2, "po", "completed", "two", @began},
+        {3, "pt", "failed", "three", @began},
+        {4, "pt", "failed", "four", %{"startedAt" => nil}}
+      ]
+
+      own =
+        provider_thread(%{
+          "firstRunOrdinal" => 1,
+          "lastRunOrdinal" => 4,
+          "nativeSinceRunOrdinal" => 4,
+          "unconfirmedRunId" => "run-4",
+          "unconfirmedSince" => 0
+        })
+
+      plan = plan_run(state(cart() ++ runs(specs) ++ [own]), 5)
+      words = ["Fix the cart", "User: one", "User: two", "User: three", "User: four"]
+      assert times(plan, words) == [1, 1, 1, 1, 1]
+      assert plan.context =~ ~r/Fix the cart.*User: one.*User: two.*User: three.*User: four/s
+    end
+
+    # #3815: a Claude rewind to the start took back run 1, which Codex still holds with the
+    # imported messages. Its own rewind then dropped run 3 alone.
+    test "is not sent again to a conversation rewound to its start that kept an earlier run" do
+      claude = Map.put(@rewound, "completedAt", "2026-10-01T10:02:00Z")
+      own = %{"firstRunOrdinal" => 1, "lastRunOrdinal" => nil}
+
+      kept = [
+        {1, "pt", "rolled_back", "one", claude},
+        {2, "po", "rolled_back", "two", claude},
+        {3, "pt", "rolled_back", "three", @rewound}
+      ]
+
+      assert handed(kept, own, 4) == [0, 0]
+
+      # A rewind whose first dropped run is before the kept one cuts that one too.
+      cut = [
+        {1, "pt", "rolled_back", "one", @rewound},
+        {2, "pt", "rolled_back", "two", claude},
+        {3, "po", "rolled_back", "three", claude},
+        {4, "pt", "rolled_back", "four", @rewound}
+      ]
+
+      assert handed(cut, own, 5) == [1, 1]
+    end
+
+    # Codex rewound to its start keeps the conversation that run 3 began, now empty: it does
+    # not go back to the one run 1 was lost with, as Claude's session does.
+    test "goes to a Codex conversation rewound to its start after it replaced an earlier one" do
+      other = Map.put(@rewound, "completedAt", "2026-10-01T10:02:00Z")
+
+      specs = [
+        {1, "pt", "rolled_back", "one", other},
+        {2, "po", "rolled_back", "two", other},
+        {3, "pt", "rolled_back", "three", @rewound}
+      ]
+
+      fields = %{"driver" => "codex", "lastRunOrdinal" => nil, "nativeSinceRunOrdinal" => 3}
+      assert handed(specs, fields, 4) == [1, 1]
+    end
+
+    # A Claude rewind took back run 1, which Codex began and lost before it named its
+    # conversation. The next run opens another, and says so: else, once rewound to its
+    # start, it would pass for the one that had run 1.
+    test "goes to a new conversation that says it is one after a lost run was taken back" do
+      other = Map.put(@rewound, "completedAt", "2026-10-01T10:02:00Z")
+
+      specs = [
+        {1, "pt", "rolled_back", "one", other},
+        {2, "po", "rolled_back", "two", other}
+      ]
+
+      lost = %{
+        "driver" => "codex",
+        "nativeThreadRef" => nil,
+        "lastRunOrdinal" => 1,
+        "unconfirmedRunId" => "run-1",
+        "unconfirmedSince" => 0
+      }
+
+      plan = plan_run(state(cart() ++ runs(specs) ++ [provider_thread(lost)]), 3)
+      assert {plan.new_conversation, times(plan, ["Fix the cart"])} == {true, [1]}
+
+      # Its own rewind left it none, and said so.
+      own = %{lost | "lastRunOrdinal" => nil}
+      own = own |> Map.drop(~w(unconfirmedRunId unconfirmedSince))
+      own = Map.put(own, "nativeSinceRunOrdinal", 3)
+      refute plan_run(state(cart() ++ runs(specs) ++ [provider_thread(own)]), 3).new_conversation
+    end
+
+    # Found by `prop/hal_c2/handoff_legacy_prop_test.exs`: what a run refused before it began
+    # would have sent counted as sent once a rewind took the run back, and left no room.
+    test "is not kept out by a run that never started and was taken back" do
+      full = %{"sentTokens" => 120_000, "completedAt" => "2026-10-01T10:05:00Z"}
+
+      specs = [
+        {1, "pt", "rolled_back", "one", full},
+        {2, "pt", "completed", "/compact", @command}
+      ]
+
+      assert handed(specs, %{"lastRunOrdinal" => 0}, 3) == [1, 1]
     end
 
     # What a bare `/compact` asks before it answers (#3753).

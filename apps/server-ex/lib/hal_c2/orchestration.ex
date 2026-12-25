@@ -4543,13 +4543,13 @@ defmodule HalC2.Orchestration do
 
   # The thread's access changed. The next turn starts with it from the thread record; a
   # runtime that can change a running turn's access (`set_runtime_mode/2`, which must
-  # not block) is told now, so the user's switch is not ignored until the turn ends.
+  # not block) is told now, so the user's switch is not ignored until the turn ends. So is
+  # an idle Muse, whose next turn may be one it starts by itself.
   defp runtime_mode_changed(thread_id, mode) do
-    runtime = active_runtime(thread_id, nil)
-
-    if runtime && Code.ensure_loaded?(runtime) &&
-         function_exported?(runtime, :set_runtime_mode, 2),
-       do: runtime.set_runtime_mode(thread_id, mode)
+    for runtime <- Enum.uniq([active_runtime(thread_id, nil), HalC2.Muse.ThreadRuntime]),
+        runtime && Code.ensure_loaded?(runtime) &&
+          function_exported?(runtime, :set_runtime_mode, 2),
+        do: runtime.set_runtime_mode(thread_id, mode)
   end
 
   # The thread's model selection changed. A runtime that can switch a running turn
@@ -7527,8 +7527,10 @@ defmodule HalC2.Orchestration do
     with %{"status" => "cancelled", "userMessageId" => id} = run <-
            StreamState.fetch(state, "run", run_id),
          nil <- run["startedAt"],
-         %{"providerWake" => true} <- StreamState.fetch(state, "message", id),
-         do: HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
+         %{"providerWake" => true} <- StreamState.fetch(state, "message", id) do
+      HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
+      HalC2.Muse.ThreadRuntime.queued_run_cancelled(thread_id, id)
+    end
   end
 
   # The queue in the order it starts, by position: the order runs were queued in, with the

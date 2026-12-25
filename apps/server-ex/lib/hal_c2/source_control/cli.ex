@@ -5,7 +5,7 @@ defmodule HalC2.SourceControl.Cli do
   `Application.get_env(:hal_c2, :"<exe>_command")` stands in for the CLI.
   """
 
-  alias HalC2.SourceControl.Glab
+  alias HalC2.SourceControl.{EnvTokens, Glab}
 
   @timeout 30_000
   @max_bytes 8 * 1024 * 1024
@@ -30,8 +30,10 @@ defmodule HalC2.SourceControl.Cli do
   and `:host`, the GitLab host a `glab` command is for (`GITLAB_HOST`): without it a
   command that names no host goes to the one glab picks from the checkout's remotes or
   the MC's environment, which need not be where the merge request was found
-  (upstream #23695). `:any_exit` takes what a command that exits non-zero printed as its
-  answer: `glab auth status` does when one of several servers is not signed in to.
+  (upstream #23695). A token in the MC's environment reaches a CLI only for its own
+  server, whatever `:env` says (`HalC2.SourceControl.EnvTokens`). `:any_exit` takes what a
+  command that exits non-zero printed as its answer: `glab auth status` does when one of
+  several servers is not signed in to.
 
   A `glab api` call goes through its host's rate limit (`HalC2.SourceControl.Glab`); it
   cannot take `--paginate`, whose pages each print their own headers.
@@ -67,11 +69,14 @@ defmodule HalC2.SourceControl.Cli do
 
   # A CLI that writes past the limit is stopped there rather than read to its deadline.
   defp command(exe, path, args, opts) do
+    host = if exe == "glab", do: opts[:host] || EnvTokens.gitlab_host()
+    args = if exe == "glab", do: EnvTokens.aim(args, host), else: args
+
     run_opts =
       [
         timeout: opts[:timeout] || @timeout,
         max_bytes: opts[:max_bytes] || @max_bytes,
-        env: host_env(exe, opts[:host]) ++ (opts[:env] || []),
+        env: EnvTokens.env(exe, args, host: host, env: opts[:env]),
         input: opts[:input]
       ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
 
@@ -103,9 +108,6 @@ defmodule HalC2.SourceControl.Cli do
         {:error, {:failed, message}}
     end
   end
-
-  defp host_env("glab", host) when is_binary(host), do: [{"GITLAB_HOST", host}]
-  defp host_env(_exe, _host), do: []
 
   @doc """
   What a CLI's non-zero exit means, from what it printed on stderr.

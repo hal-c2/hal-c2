@@ -1108,6 +1108,13 @@ export const PullRequestSetFilesViewedInput = Schema.Struct({
       viewed: Schema.Boolean,
     }),
   ).check(Schema.isMaxLength(MAX_FILES_VIEWED_PRESSES)),
+  /**
+   * The head commit whose diff the files were read in, a full commit id. A file that changed since
+   * is not marked viewed, which the refusal says once the others are, or where the environment
+   * keeps the marks itself reads `dismissed`. Taking a mark back is never refused for it. Absent
+   * means the host's head when the request arrives.
+   */
+  expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestSetFilesViewedInput = typeof PullRequestSetFilesViewedInput.Type;
 
@@ -1132,9 +1139,10 @@ export const PullRequestActionInput = Schema.Struct({
   /** Only read for `update-branch`, where absent means the host's own default. */
   updateMethod: Schema.optional(PullRequestUpdateMethod),
   /**
-   * The head commit the viewer was shown, the detail's `headSha`. Read for `approve-workflows`,
-   * which approves nothing once the head has moved past it; absent means the host's head when the
-   * request arrives.
+   * The head commit the viewer was shown, the detail's `headSha`, a full commit id. Read for
+   * `merge`, `enable-auto-merge` and `approve-workflows`, which do nothing and are refused once the
+   * head has moved past it; every other action ignores it, and a stack goes by
+   * `expectedStackHeads`. Absent means the host's head when the request arrives.
    */
   expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
 });

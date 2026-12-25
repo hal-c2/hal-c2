@@ -36,7 +36,7 @@ defmodule HalC2.PullRequests.Azure do
   """
 
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.{GitHub, Hosts}
+  alias HalC2.PullRequests.{GitHub, Hosts, SeenCommit}
   alias HalC2.SourceControl.Cli
 
   @api "7.1"
@@ -96,9 +96,10 @@ defmodule HalC2.PullRequests.Azure do
   @doc """
   Runs `action` (one of `capabilities/0`'s) on `project`'s pull request `number`,
   merging or arranging auto-complete by `merge` (`"merge"` or `"squash"`). Azure says
-  nothing of what the user may do, so its own refusal is what the user is shown.
+  nothing of what the user may do, so its own refusal is what the user is shown. With
+  `seen`, a full commit id, `merge` and `enable-auto-merge` are of that head or not made.
   """
-  def action(project, number, action, merge) do
+  def action(project, number, action, merge, seen \\ nil) do
     squash = ["--squash", "#{merge == "squash"}"]
 
     flags =
@@ -113,9 +114,37 @@ defmodule HalC2.PullRequests.Azure do
       end
 
     with {:ok, project} <- bind(project),
-         {:ok, _pr} <- pull_request(project, number),
-         {:ok, _} <- az(project, ["repos", "pr", "update", "--id", "#{number}" | flags]),
-         do: :ok
+         {:ok, pr} <- pull_request(project, number),
+         :ok <- at_commit(pr, action, seen) do
+      # `az` takes no commit to compare: it completes the pull request at the head it reads
+      # itself, so a push between the read above and that one is merged with the rest, and
+      # auto-complete takes whatever is pushed until the policies are met.
+      case az(project, ["repos", "pr", "update", "--id", "#{number}" | flags]) do
+        {:ok, _} ->
+          :ok
+
+        error when seen != nil ->
+          SeenCommit.settle(error, action, seen, fn ->
+            with {:ok, pr} <- pull_request(project, number),
+                 do: {:ok, state(pr) == "merged", commit_id(pr["lastMergeSourceCommit"])}
+          end)
+
+        error ->
+          error
+      end
+    end
+  end
+
+  defp at_commit(_pr, _action, nil), do: :ok
+
+  defp at_commit(pr, action, seen) do
+    head = commit_id(pr["lastMergeSourceCommit"])
+
+    cond do
+      SeenCommit.head?(seen, head) -> :ok
+      head != nil -> SeenCommit.refuse(action)
+      true -> {:error, {:failed, "Azure DevOps did not say which commit the pull request is at."}}
+    end
   end
 
   @doc """

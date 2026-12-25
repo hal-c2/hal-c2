@@ -112,7 +112,7 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
   for {name, config, why} <- [
         {"refuses", %{"deleteError" => %{"code" => -32603, "message" => "database is locked"}},
          "database is locked"},
-        {"dies on", %{"die" => ["session/delete"]}, "closed"}
+        {"dies on", %{"die" => ["session/delete"]}, "it stopped"}
       ] do
     test "an OpenCode that #{name} deleting the session is warned of once", %{
       fake: fake,

@@ -15,6 +15,9 @@
 #             and session/setModel refuses them
 #   overloaded  {method: n}: the first n calls of method are refused as overloaded (-32001)
 #   turns     [{"match": substring, "steps": [...]}], first match wins
+#   context   {"usedTokens", "windowTokens"}: every turn says so as it starts (session/contextUsage).
+#             Without it the MC keeps room for an answer it knows nothing of per turn, and
+#             leaves the session for a new one after a few
 #   mismatch  "session/start", "session/resume" or "turn/start": answered under another id
 #
 # Turn steps: {"text": s}, {"shell": command} and {"edit": path} (asked first unless
@@ -34,8 +37,14 @@
 # and the wait goes on; SIGUSR1 ends the turn failed, "Something went wrong."), {"fail": error} (the turn ends
 # failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}). With "interruptFails" turn/interrupt
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
-# answered and the turn goes on. Without a match the reply names the conversation so
+# answered and the turn goes on. {"ownTurn": {"id", "steps": [...], "held"}} (a turn Muse starts
+# by itself once this one has completed, with no user text in the history, under an id of its own
+# without "id"; "held" keeps it until SIGUSR2, which starts the oldest one held, or else ends the
+# wait of the running turn, which goes on). Without a match the reply names the conversation so
 # far.
+#
+# Turns run one after another: a turn/start that comes while one runs is queued behind it, and
+# interrupted there it ends without having started.
 import json, os, queue, signal, sys, threading, uuid
 
 import fake_death  # dies mid-turn when a step asks it to
@@ -105,11 +114,22 @@ log({"start": {
     "env": {k: v for k, v in os.environ.items() if k.startswith(ENV_PREFIXES)},
 }})
 
-state = {"session": None, "turn": None, "late": [], "overloaded": {}}
-# What the running turn waits on: decisions, answers, interrupts and steers.
-events = queue.Queue()
-# Put from a thread: the handler runs on the main thread, which may hold the queue's lock.
-signal.signal(signal.SIGUSR1, lambda *_: threading.Thread(target=events.put, args=(("fail",),)).start())
+state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": []}
+# Held while a turn starts or ends, so its turn/completed is out before the next one starts.
+TURNS = threading.Lock()
+# What the running turn waits on, by its id: decisions, answers, interrupts and steers.
+inbox = {}
+
+
+def put(event):
+    events = inbox.get(state["turn"])
+    if events:
+        events.put(event)
+
+
+# From threads: the handlers run on the main thread, which may hold the locks they take.
+signal.signal(signal.SIGUSR1, lambda *_: threading.Thread(target=put, args=(("fail",),)).start())
+signal.signal(signal.SIGUSR2, lambda *_: threading.Thread(target=release).start())
 # Approvals with requirements still to come: approvalId -> [request, how many].
 requirements = {}
 
@@ -132,7 +152,7 @@ def say(sid, turn, text):
 
 def wait(kinds):
     while True:
-        event = events.get()
+        event = inbox[state["turn"]].get()
         if event[0] in kinds:
             return event
 
@@ -163,21 +183,62 @@ def tool(sid, turn, name, args, output, approved):
                                           visibleOutput=output if approved else None))
 
 
-def run_turn(sid, turn, text, params):
-    session = load_session(sid)
-    history = session["history"]
-    session["history"] = history + [text]
-    save_session(sid, session)
+def start_turn(sid, turn, text, steps=None):
+    with TURNS:
+        inbox[turn] = queue.Queue()
+        if state["turn"] is not None:
+            state["waiting"].append((sid, turn, text, steps))
+            return "queued"
+        begin(sid, turn, text, steps)
+        return "started"
+
+
+def begin(sid, turn, text, steps):
+    state["turn"] = turn
+    threading.Thread(target=run_turn, args=(sid, turn, text, steps), daemon=True).start()
+
+
+def start_own(sid, own):
+    turn = own.get("id") or str(uuid.uuid4())
+    log({"ownTurn": turn})
+    start_turn(sid, turn, None, own["steps"])
+
+
+def release():
+    if state["held"]:
+        start_own(*state["held"].pop(0))
+    else:
+        put(("go",))
+
+
+def interrupt(sid, turn):
+    with TURNS:
+        waiting = [t for t in state["waiting"] if t[1] == turn]
+        if waiting:
+            state["waiting"].remove(waiting[0])
+            notify("turn/completed", {"sessionId": sid, "turnId": turn, "terminal": "cancelled"})
+        elif turn in inbox:
+            inbox[turn].put(("interrupt",))
+
+
+def run_turn(sid, turn, text, steps):
+    history = load_session(sid)["history"]
+    if text is not None:
+        save_session(sid, dict(load_session(sid), history=history + [text]))
     # Read per step: the MC can change the session's approval mode mid-turn.
     def allows():
         return load_session(sid).get("approvalMode") == "allowAll"
     notify("turn/started", {"sessionId": sid, "turnId": turn})
-    steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in text), None)
+    if config().get("context"):
+        notify("session/contextUsage", dict(config()["context"], sessionId=sid))
+    if steps is None:
+        steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in text), None)
     if steps is None:
         steps = [{"text": "Reply to %s after [%s]" % (text, " | ".join(history))}]
     terminal = "completed"
     error = None
     after = []
+    own = []
     for step in steps:
         if "fail" in step:
             terminal = "failed"
@@ -269,10 +330,14 @@ def run_turn(sid, turn, text, params):
             after.append(step["contextAfter"])
         elif "usage" in step:
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
+        elif "ownTurn" in step:
+            own.append(step["ownTurn"])
         elif "waitInterrupt" in step:
-            event = wait(("interrupt", "steer", "fail"))
+            event = wait(("interrupt", "steer", "fail", "go"))
             while event[0] == "steer" and event[3]:
-                event = wait(("interrupt", "steer", "fail"))
+                event = wait(("interrupt", "steer", "fail", "go"))
+            if event[0] == "go":
+                continue
             if event[0] == "interrupt":
                 terminal = "cancelled"
                 break
@@ -284,12 +349,20 @@ def run_turn(sid, turn, text, params):
                         commandId=event[2], steered=True)
             emit_item(sid, "item/completed", took)
             say(sid, turn, "steered: " + event[1])
-    # Cleared first: the MC may start the next turn as soon as it sees this one end.
-    state["turn"] = None
-    notify("turn/completed", {"sessionId": sid, "turnId": turn, "terminal": terminal,
+    # The MC may start the next turn, and a test release a held one, as soon as it sees this one end.
+    state["held"] += [(sid, turn) for turn in own if turn.get("held")]
+    with TURNS:
+        state["turn"] = None
+        inbox.pop(turn)
+        notify("turn/completed", {"sessionId": sid, "turnId": turn, "terminal": terminal,
                                   **({"error": error} if error else {})})
-    for usage in after:
-        notify("session/contextUsage", dict(usage, sessionId=sid))
+        for usage in after:
+            notify("session/contextUsage", dict(usage, sessionId=sid))
+        if state["waiting"]:
+            begin(*state["waiting"].pop(0))
+    for turn in own:
+        if not turn.get("held"):
+            start_own(sid, turn)
 
 
 def compact(sid, command):
@@ -358,22 +431,20 @@ def handle(msg):
         reply({})
     elif method == "turn/start":
         turn = params["commandId"]
-        state["turn"] = turn
-        while not events.empty():
-            events.get()
         text = "".join(p.get("text", "") for p in params["input"] if p["type"] == "text")
         # The last turn's usage, as Muse sends it while the MC is starting this one.
         for usage in state["late"]:
             notify("session/contextUsage", dict(usage, sessionId=sid))
         state["late"] = []
-        reply({"commandId": turn, "turnId": answered(turn), "status": "accepted", "disposition": "started"})
-        threading.Thread(target=run_turn, args=(sid, turn, text, params), daemon=True).start()
+        reply({"commandId": turn, "turnId": answered(turn), "status": "accepted",
+               "disposition": "started" if state["turn"] is None else "queued"})
+        start_turn(sid, turn, text)
     elif method == "turn/steer":
         if state["turn"] != params.get("expectedTurnId"):
             return error(-32010, "no such turn")
         text = "".join(p.get("text", "") for p in params["input"] if p["type"] == "text")
         reply({"turnId": state["turn"]})
-        events.put(("steer", text, params.get("commandId"), bool(config().get("queueSteers"))))
+        put(("steer", text, params.get("commandId"), bool(config().get("queueSteers"))))
     elif method == "turn/interrupt" and config().get("interruptFails"):
         error(-32603, "internal error")
     elif method == "turn/interrupt" and config().get("interruptHangs"):
@@ -382,8 +453,7 @@ def handle(msg):
         reply({})
     elif method == "turn/interrupt":
         reply({})
-        if state["turn"] == params.get("turnId"):
-            events.put(("interrupt",))
+        interrupt(sid, params.get("turnId"))
     elif method == "approval/decide":
         request, count = requirements.get(params.get("approvalId"), (None, 1))
         if request and params.get("requirementId") != request["currentRequirementId"]:
@@ -398,10 +468,10 @@ def handle(msg):
             return reply({})
         requirements.pop(params.get("approvalId"), None)
         reply({})
-        events.put(("decide", params))
+        put(("decide", params))
     elif method == "userInput/answer":
         reply({})
-        events.put(("answer", params))
+        put(("answer", params))
     elif method == "session/compact":
         reply({"status": "accepted"})
         compact(sid, params["commandId"])
