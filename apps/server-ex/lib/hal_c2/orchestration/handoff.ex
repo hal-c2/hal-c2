@@ -1434,6 +1434,8 @@ defmodule HalC2.Orchestration.Handoff do
           |> Enum.filter(&(MapSet.member?(clears, &1["id"]) and cleared?(state, &1)))
           |> Enum.reduce(after_ordinal, &max(&1["ordinal"], &2))
 
+    folders = folders(state)
+
     runs
     |> Enum.filter(&(&1["ordinal"] > since))
     |> Enum.map(fn run ->
@@ -1445,7 +1447,7 @@ defmodule HalC2.Orchestration.Handoff do
         provider: run["providerInstanceId"],
         status: run["status"],
         entries: entries,
-        files: files |> Enum.flat_map(&elem(&1, 1)) |> changed()
+        files: files |> Enum.flat_map(&elem(&1, 1)) |> changed(folders)
       }
     end)
     |> Enum.reject(&(&1.entries == [] and &1.files == []))
@@ -1530,26 +1532,39 @@ defmodule HalC2.Orchestration.Handoff do
 
   defp entry(_row), do: []
 
+  # The folders the thread's turns are known to have worked in, a folder within another
+  # before it.
+  defp folders(state) do
+    (StreamState.list(state, "checkpoint-scope") ++ StreamState.list(state, "provider-session"))
+    |> Enum.map(& &1["cwd"])
+    |> Enum.filter(&(is_binary(&1) and Path.type(&1) == :absolute))
+    |> Enum.uniq()
+    |> Enum.sort_by(&byte_size/1, :desc)
+  end
+
   # The files a run's checkpoint found, then those only its agent named: outside the
-  # repository or ignored by it, say. An agent may name a file by its absolute path.
-  defp changed(files) do
+  # repository or ignored by it, say. Each once, as first named.
+  defp changed(files, folders) do
     {reported, found} = Enum.split_with(files, & &1["reported"])
     paths = MapSet.new(found, & &1["path"])
-    found ++ (reported |> Enum.uniq() |> Enum.reject(&found?(&1["path"], paths)))
+
+    found ++
+      (reported
+       |> Enum.uniq_by(&placed(&1["path"], folders))
+       |> Enum.reject(&(placed(&1["path"], folders) in paths)))
   end
 
-  # Whether `name` is among `paths`, or for an absolute one, what follows one of its
-  # slashes: the folder a past run worked in is not recorded with it.
-  defp found?(name, paths) do
-    if Path.type(name) == :absolute,
-      do: ends_in?(name, paths),
-      else: MapSet.member?(paths, String.trim_leading(name, "./"))
-  end
-
-  defp ends_in?(name, paths) do
-    case String.split(name, "/", parts: 2) do
-      [_, rest] -> MapSet.member?(paths, rest) or ends_in?(rest, paths)
-      [_] -> false
+  # A path its agent named as a checkpoint writes it: an absolute one from the one of
+  # `folders` it is in. In none of them it stays whole, as a path that only ends like one
+  # of the checkpoint's can be another file.
+  defp placed(name, folders) do
+    if Path.type(name) == :absolute do
+      Enum.find_value(folders, name, fn folder ->
+        within = Path.relative_to(name, folder)
+        if Path.type(within) == :relative, do: within
+      end)
+    else
+      Path.relative_to(name, "/")
     end
   end
 

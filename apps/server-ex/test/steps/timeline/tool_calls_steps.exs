@@ -1056,7 +1056,13 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
   defp snapshot_checkpoints(client, held) do
     {frame, client} = Mc.await(client, &(&1["t"] == "snapshot" and &1["id"] == 72))
     held = for [kind, id, entity] <- frame["rows"], into: held, do: {{kind, id}, entity}
-    if frame["done"], do: {many(held), client}, else: snapshot_checkpoints(client, held)
+
+    if frame["done"] do
+      assert %{"checkpoint" => _, "turn-item" => _} = both = many(held)
+      {both, client}
+    else
+      snapshot_checkpoints(client, held)
+    end
   end
 
   defp many(held) do

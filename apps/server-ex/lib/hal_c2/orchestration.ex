@@ -184,12 +184,12 @@ defmodule HalC2.Orchestration do
 
   # An install HAL-C2 imports from kept Claude's whole Bash result as the output for a few
   # days before this. Later, output that looks like one is what the command printed.
-  @claude_envelopes_until "2026-10-08T00:00:00"
+  @claude_envelopes_until ~U[2026-10-08 00:00:00Z]
 
   defp kept_output(%{"output" => ~s({"stdout") <> _ = output} = item) do
     with "claudeAgent" <- item["nativeItemRef"]["driver"],
-         at when is_binary(at) <- item["startedAt"] || item["updatedAt"],
-         true <- at < @claude_envelopes_until,
+         %DateTime{} = at <- instant(item["startedAt"]) || instant(item["updatedAt"]),
+         :lt <- DateTime.compare(at, @claude_envelopes_until),
          {:ok, %{"stdout" => out, "stderr" => err, "interrupted" => interrupted}}
          when is_binary(out) and is_binary(err) and is_boolean(interrupted) <-
            JSON.decode(output) do
@@ -206,6 +206,15 @@ defmodule HalC2.Orchestration do
   end
 
   defp kept_output(item), do: item["output"] || ""
+
+  defp instant(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, instant, _offset} -> instant
+      _ -> nil
+    end
+  end
+
+  defp instant(_at), do: nil
 
   @doc """
   Whether `run`, a run record or nil, is under way: from its preparation until it ends.

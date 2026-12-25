@@ -143,6 +143,15 @@ defmodule HalC2.StreamsColdTest do
 
     assert output.("undated", %{"output" => both, "startedAt" => nil}) == both
 
+    # An import keeps the times it was given: the same instant in another offset, or none.
+    before = "2026-10-07T23:59:59.999Z"
+    zoned = &%{"output" => both, "startedAt" => &1, "updatedAt" => &2}
+
+    assert output.("east", zoned.("2026-10-08T01:59:59+02:00", nil)) == "built\na warning"
+    assert output.("west", zoned.("2026-10-07T19:00:00-05:00", before)) == both
+    assert output.("blank", zoned.("", before)) == "built\na warning"
+    assert output.("no time", zoned.("earlier", "")) == both
+
     other = ~s({"stdout":"built","requestId":"r-1"}\n)
     assert output.("other", %{"output" => other}) == other
   end
