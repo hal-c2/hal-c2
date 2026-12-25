@@ -704,7 +704,7 @@ defmodule HalC2.WorkspaceTest do
 
     put_app(:file_write, fn _file, _text ->
       send(parent, :writing)
-      Process.sleep(:infinity)
+      Process.sleep(60_000)
     end)
 
     input = %{"cwd" => root, "relativePath" => "src/app.ex", "contents" => "new\n"}

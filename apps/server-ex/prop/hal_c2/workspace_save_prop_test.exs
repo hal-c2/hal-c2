@@ -252,6 +252,8 @@ defmodule HalC2.WorkspaceSavePropTest do
 
       receive do
         {:go, outcome} -> Process.put(:outcome, outcome)
+      after
+        60_000 -> exit(:never_finished)
       end
     end
 
@@ -286,7 +288,7 @@ defmodule HalC2.WorkspaceSavePropTest do
 
   defp die do
     Process.exit(self(), :kill)
-    Process.sleep(:infinity)
+    Process.sleep(60_000)
   end
 
   # --- what is there --------------------------------------------------------------

@@ -410,7 +410,7 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     World.put_app_env(:file_write, fn file, text ->
       :ok = :file.write(file, half(text))
       Process.exit(self(), :kill)
-      Process.sleep(:infinity)
+      Process.sleep(60_000)
     end)
 
     root = World.project(context, project).root

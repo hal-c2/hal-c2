@@ -303,7 +303,7 @@ defmodule HalC2.FileSaveTest do
       put_app(:file_write, fn file, text ->
         :ok = :file.write(file, binary_part(text, 0, div(byte_size(text), 2)))
         send(parent, {:half, self()})
-        Process.sleep(:infinity)
+        Process.sleep(60_000)
       end)
 
       {pid, ref} = spawn_monitor(fn -> FileSave.write(path, "new text\n") end)
@@ -402,7 +402,7 @@ defmodule HalC2.FileSaveTest do
       Application.put_env(:hal_c2, :file_write, fn file, text ->
         :ok = :file.write(file, binary_part(text, 0, 2))
         System.cmd("kill", ["-9", System.pid()])
-        Process.sleep(:infinity)
+        Process.sleep(60_000)
       end)
       HalC2.FileSave.write(path, "new text\\n")
       """
