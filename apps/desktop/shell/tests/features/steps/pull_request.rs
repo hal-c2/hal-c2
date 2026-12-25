@@ -1937,9 +1937,14 @@ pub fn register(steps: &mut Steps) {
         "the pull request number is read as (\\d+)",
         |world, c, _| {
             let brick = shown(world)?;
-            let wanted = format!("#{} · feature/tax to main", c[0]);
+            // GitLab writes `!7`, every other host `#7`.
+            let named = ["#", "!"].map(|sign| format!("{sign}{} · feature/tax to main", c[0]));
             world.wait_for_with(
-                move |w| brick.shows(w, &wanted).unwrap_or(false),
+                move |w| {
+                    named
+                        .iter()
+                        .any(|name| brick.shows(w, name).unwrap_or(false))
+                },
                 dialog_is("the pull request to be shown"),
             )?;
             expect!(
