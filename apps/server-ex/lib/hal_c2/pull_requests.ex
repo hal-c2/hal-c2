@@ -2489,14 +2489,8 @@ defmodule HalC2.PullRequests do
   defp key(project), do: "#{project.host} #{String.downcase(project.repository)}"
 
   defp remote(root) do
-    with {:ok, out} <- HalC2.Git.ok(root, ~w(remote -v)),
-         remotes =
-           for(
-             line <- String.split(out, "\n"),
-             [name, url | _] <- [String.split(line)],
-             do: {name, url}
-           ),
-         {_, url} <- List.keyfind(remotes, "origin", 0) || List.first(remotes),
+    with remotes = HalC2.Git.listed_remotes(root),
+         {_, url, _} <- List.keyfind(remotes, "origin", 0) || List.first(remotes),
          %{} = parsed <- url |> parse_remote() |> resolve_ssh_alias() do
       # The remote the project was told by, which a Forgejo read is pointed at.
       Map.put(parsed, :remote_url, url)
@@ -2653,7 +2647,8 @@ defmodule HalC2.PullRequests do
     {host, path} =
       cond do
         String.contains?(url, "://") ->
-          case URI.new(url) do
+          # Git takes a space in an address, which a URI writes as %20.
+          case URI.new(String.replace(url, " ", "%20")) do
             {:ok, %URI{host: host, path: path}} when is_binary(host) and host != "" ->
               {host, path || ""}
 

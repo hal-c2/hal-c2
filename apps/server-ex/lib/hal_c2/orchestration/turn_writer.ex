@@ -2571,6 +2571,15 @@ defmodule HalC2.Orchestration.TurnWriter do
   def retrying(state, _native), do: state
 
   @doc """
+  A turn taken over from an earlier MC still in its retry window (`retrying/2`): that
+  window's timer went with the old MC, so it is given a whole new one.
+  """
+  def rearm_retry(%{turn: %{retry_window: %{native: native}} = turn} = state),
+    do: retrying(%{state | turn: Map.delete(turn, :retry_window)}, native)
+
+  def rearm_retry(state), do: state
+
+  @doc """
   The runtime's `{:retry_deadline, token}` (`retrying/2`): `{:stop, state}` when the
   turn is to be stopped now, its end then failing with the retry's failure, or `state`
   as it was when that window has closed since or the turn is already stopping (a user's
@@ -2615,6 +2624,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   def holding_retry(state, fun), do: fun.(state)
+
+  @doc """
+  The provider went on with the turn in a way no item of its own shows, such as a
+  question it asks: a retry the turn was in recovered.
+  """
+  def went_on(state), do: recovered(state, :tool, [])
 
   # A new item other than a provider's notice or error: the provider went on with the
   # turn, so a retry it was in recovered. Its entry reads so and closes the window; a

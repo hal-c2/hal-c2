@@ -12,7 +12,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 24
+    assert upgraded.v == 25
     # An agent launched before workspace trust was launched trusted.
     assert upgraded.trusted
     assert ThreadRuntime.message_key(upgraded.turn, :assistant, "m1") == "assistant:run-1:m1"
@@ -36,7 +36,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 24
+    assert upgraded.v == 25
     assert %{upgraded | agent_cancelled: true}.agent_cancelled
   end
 
@@ -50,7 +50,7 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v22 state gains the review budget's counts" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil}, nil)
 
-    assert upgraded.v == 24
+    assert upgraded.v == 25
     assert upgraded.review_spent == %{}
   end
 
@@ -58,7 +58,16 @@ defmodule HalC2.Acp.MessageKeyTest do
   test "a v23 state gains an unknown launch folder" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 23, turn: nil}, nil)
 
-    assert upgraded.v == 24
+    assert upgraded.v == 25
     assert upgraded.cwd == nil
+  end
+
+  # A v24 runtime did not keep its last turn's ids: a question asked between turns before
+  # the next one is not shown.
+  test "a v24 state gains no last turn" do
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 24, turn: nil}, nil)
+
+    assert upgraded.v == 25
+    assert upgraded.last_ids == nil
   end
 end
