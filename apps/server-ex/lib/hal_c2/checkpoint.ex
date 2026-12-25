@@ -1116,10 +1116,13 @@ defmodule HalC2.Checkpoint do
   Whether git keeps the folder `inner` apart from the checkout at `outer`, a folder around
   it: a repository or linked worktree of its own starts between them. Restoring one then
   leaves the other's files alone, as git skips a repository inside the one it works on.
-  Not so a populated submodule, which a checkpoint of the checkout takes along, or a
+  Not so a populated submodule, which a checkpoint of the checkout takes along, a
   repository started where the checkout has files of its own (in its index, or at
-  `commit`). A plain folder around a repository is apart from it too. When git cannot
-  say, they are not. Both are real paths (`HalC2.Checkpoint.Restores.real/1`).
+  `commit`), one in place of a file or link `commit` has, which putting that back
+  removes, or one git cleans away as plain files, its git folder being gone or lying in
+  the checkout under another name than `.git`. A plain folder around a repository is
+  apart from it too. When git cannot say, they are not. Both are real paths
+  (`HalC2.Checkpoint.Restores.real/1`).
   """
   @spec separate?(Path.t(), Path.t(), String.t()) :: boolean
   def separate?(outer, inner, commit \\ "HEAD"),
@@ -1150,20 +1153,48 @@ defmodule HalC2.Checkpoint do
     |> Enum.find(&File.exists?(Path.join(&1, ".git")))
   end
 
-  # Whether the checkout at `cwd` has files of its own in the repository `found` inside
-  # it, or takes it as a submodule.
+  # Whether restoring the checkout at `cwd` to `commit` changes the repository `found`
+  # inside it: it has files of its own there, takes it as a submodule, or would remove it.
   defp holds?(cwd, found, commit) do
     name = Path.relative_to(found, cwd)
     commit = resolved(cwd, commit)
     list = ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", ":(literal)" <> name]
 
-    with {:ok, listed} <- git(cwd, list),
+    # A linked worktree goes with its repository, which may be in the checkout too.
+    with {:ok, [^found, repository]} <-
+           git_paths(found, ~w(--show-toplevel), ~w(--git-common-dir)),
+         false <- cleaned?(folders_to(repository, cwd)),
+         {:ok, false} <-
+           replaced?(cwd, folders_to(found, cwd) ++ folders_to(repository, cwd), commit),
+         {:ok, listed} <- git(cwd, list),
          true <- listed |> String.split(<<0>>, trim: true) |> Enum.all?(&(&1 == name)),
          {:ok, recorded} <- recorded_submodules(cwd, [commit]),
          {:ok, captured} <- captured_submodules(cwd) do
       Enum.any?(recorded ++ captured, fn {_name, sub} -> sub == found end)
     else
       _ -> true
+    end
+  end
+
+  # `git clean` keeps what is in a `.git`, and takes any other git folder (a bare
+  # repository, a `--separate-git-dir`) for plain files.
+  defp cleaned?([]), do: false
+  defp cleaned?(folders), do: not Enum.any?(folders, &(Path.basename(&1) == ".git"))
+
+  # Whether `commit` has a file or link where one of these folders is.
+  defp replaced?(cwd, folders, commit) do
+    specs = folders |> Enum.uniq() |> Enum.map(&(":(literal)" <> &1))
+
+    with {:ok, out} <- git(cwd, ["ls-tree", "-z", commit, "--" | specs]),
+         do: {:ok, Enum.any?(files_listed(out), &(&1 in folders))}
+  end
+
+  # The names in `cwd` of the folders on the way to `path`, itself the last; none for a
+  # path elsewhere.
+  defp folders_to(path, cwd) do
+    case Path.relative_to(path, cwd) do
+      "/" <> _ -> []
+      name -> name |> Path.split() |> Enum.scan(&Path.join(&2, &1))
     end
   end
 

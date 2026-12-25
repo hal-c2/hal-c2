@@ -151,6 +151,41 @@ defmodule HalC2.RollbackOverlapTest do
     end
   end
 
+  # The checkpoint has a file or a link where another thread's repository now stands: git
+  # removed the repository, its `.git` included, to write that back.
+  describe "a repository that stands where the checkpoint has" do
+    test "a file is not restored over", %{context: context, worktree: worktree} do
+      File.write!(Path.join(worktree, "nest"), "a file\n")
+      assert_kept(context, worktree, "nest", "nest")
+    end
+
+    test "a file at a folder above it is not restored over",
+         %{context: context, worktree: worktree} do
+      File.write!(Path.join(worktree, "above"), "a file\n")
+      assert_kept(context, worktree, "above", "above/in/nest")
+    end
+
+    test "a symlink is not restored over", %{context: context, worktree: worktree} do
+      File.ln_s!("packages", Path.join(worktree, "nest"))
+      assert_kept(context, worktree, "nest", "nest")
+    end
+  end
+
+  # Cleaning up what came after the checkpoint removes a repository's folder that is not
+  # named `.git`, and then every linked worktree of it.
+  test "a worktree of a bare repository inside the checkout is not cleaned away",
+       %{context: context, worktree: worktree, root: root} do
+    context = rewindable(context, "t1", worktree)
+    bare = Path.join(worktree, "bare.git")
+    git(root, ["clone", "-q", "--bare", root, bare])
+    git(bare, ~w(worktree add -q -b in-bare main))
+    context = working(context, "t2", Path.join(bare, "main"))
+    result = rewind(context, "t1")
+    assert File.exists?(Path.join(bare, "main/.git"))
+    assert File.exists?(Path.join(bare, "HEAD"))
+    assert {:error, _} = result
+  end
+
   # Whether a folder is a checkout was yes or no, so one git failed on, or ran past its
   # limit on, read as a plain folder, whose idle thread shares nothing.
   test "a folder around the checkout that git cannot tell of is shared",
@@ -172,10 +207,7 @@ defmodule HalC2.RollbackOverlapTest do
   describe "what git keeps apart" do
     setup %{worktree: worktree} do
       lib = Path.join(worktree, "vendor/lib")
-      File.mkdir_p!(lib)
-      git(lib, ~w(init -q -b main))
-      File.write!(Path.join(lib, "lib.txt"), "lib\n")
-      commit(lib)
+      repository(lib)
       {:ok, lib: Restores.real(lib), outer: Restores.real(worktree)}
     end
 
@@ -192,6 +224,55 @@ defmodule HalC2.RollbackOverlapTest do
       git(root, ["clone", "-q", "--bare", root, bare])
       git(bare, ~w(worktree add -q -b in-bare main))
       assert Checkpoint.separate?(Restores.real(bare), Restores.real(Path.join(bare, "main")))
+    end
+
+    # Asked for from a folder inside the checkout, as a thread may work in one.
+    test "is not one where the checkpoint has a file, whatever its name", %{outer: outer} do
+      app = Path.join(outer, "packages/app")
+
+      for {name, n} <- Enum.with_index(["a b", "a\nb", "a\tb", "þ", "[ab]*?", ":(top)c", "\"q\""]) do
+        nest = Path.join([app, name, "nest"])
+        File.write!(Path.join(app, name), "a file\n")
+        commit(outer)
+        File.rm!(Path.join(app, name))
+        repository(nest)
+        refute Checkpoint.separate?(app, nest), inspect(name)
+        refute Checkpoint.separate?(outer, nest), inspect(name)
+
+        # One beside it, which a glob would take for it.
+        beside = Path.join(app, "a#{n}")
+        repository(beside)
+        assert Checkpoint.separate?(app, beside), inspect(name)
+      end
+    end
+
+    # Git cleans such a folder away as it does any other.
+    test "is not a worktree whose repository is gone", %{outer: outer, lib: lib} do
+      File.rm_rf!(Path.join(lib, ".git"))
+      File.write!(Path.join(lib, ".git"), "gitdir: #{outer}/gone/.git/worktrees/lib\n")
+      refute Checkpoint.separate?(outer, lib)
+    end
+
+    test "is not one whose git folder lies elsewhere in the checkout", %{outer: outer} do
+      nest = Path.join(outer, "nest")
+      git(outer, ["init", "-q", "--separate-git-dir=" <> Path.join(outer, "git-folder"), nest])
+      refute Checkpoint.separate?(outer, nest)
+    end
+
+    test "is a worktree of a repository beside it, unless the checkpoint has a file there",
+         %{outer: outer, lib: lib} do
+      beside = Path.join(outer, "beside")
+      git(lib, ["worktree", "add", "-q", "-b", "beside", beside])
+      assert Checkpoint.separate?(outer, beside)
+
+      moved = Path.join(outer, "moved")
+      File.write!(moved, "a file\n")
+      git(outer, ~w(add moved))
+      git(outer, ~w(-c user.name=t -c user.email=t@t commit -q -m moved))
+      File.rm!(moved)
+      File.rename!(lib, moved)
+      git(moved, ["worktree", "repair", beside])
+      refute Checkpoint.separate?(outer, beside)
     end
 
     test "is nothing when git cannot say what is around it",
@@ -222,6 +303,27 @@ defmodule HalC2.RollbackOverlapTest do
       refute Checkpoint.separate?(outer, lib)
       assert asked |> File.read!() |> String.split("\n", trim: true) |> length() < 20
     end
+  end
+
+  # `entry`, in the checkpoint, makes way for a repository at `nest`, where another
+  # thread's turn works.
+  defp assert_kept(context, worktree, entry, nest) do
+    context = rewindable(context, "t1", worktree)
+    nest = Path.join(worktree, nest)
+    File.rm!(Path.join(worktree, entry))
+    repository(nest)
+    context = working(context, "t2", nest)
+    result = rewind(context, "t1")
+    assert File.exists?(Path.join(nest, ".git")), "the repository is gone"
+    assert {:error, message} = result
+    assert message =~ ~s("t2")
+  end
+
+  defp repository(path) do
+    File.mkdir_p!(path)
+    git(path, ~w(init -q -b main))
+    File.write!(Path.join(path, "file.txt"), "a file\n")
+    commit(path)
   end
 
   # Every git of the MC runs `script` first.
