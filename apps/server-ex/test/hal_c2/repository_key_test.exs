@@ -20,6 +20,8 @@ defmodule HalC2.RepositoryKeyTest do
 
     assert RepositoryKey.of("https://github.com/acme/my.git.git") == "github.com/acme/my.git"
     assert RepositoryKey.of("git@github.com:acme/my.git.git") == "github.com/acme/my.git"
+    # A name can end in anything an escape stands for, a line break too.
+    assert RepositoryKey.of("https://github.com/acme/a%0a.git") == "github.com/acme/a%0a"
   end
 
   # Upstream #36547

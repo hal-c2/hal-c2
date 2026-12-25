@@ -53,7 +53,7 @@ defmodule HalC2.RepositoryKey do
   defp without_suffix(segments) do
     if segments |> Enum.at(-2) |> String.downcase() == "_git",
       do: segments,
-      else: List.update_at(segments, -1, &String.replace(&1, ~r/(?<=.)\.git\z/i, ""))
+      else: List.update_at(segments, -1, &String.replace(&1, ~r/(?<=.)\.git\z/is, ""))
   end
 
   defp split(address) do
