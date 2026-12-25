@@ -117,6 +117,17 @@ defmodule HalC2.HiddenTextTest do
       assert delivery() == "pending"
     end
 
+    test "not by reading an answer that has no text", %{dir: dir} do
+      answered_child(dir, "answer 1")
+
+      commit("child", [{"message", "ma1", %{"u" => ["text"]}}])
+
+      assert %{"items" => [%{"type" => "assistant_message", "text" => ""}]} =
+               read("child", %{"afterPosition" => 0, "limit" => 1})
+
+      assert delivery() == "pending"
+    end
+
     test "with what the MC adds to the answer around it", %{dir: dir} do
       answered_child(
         dir,

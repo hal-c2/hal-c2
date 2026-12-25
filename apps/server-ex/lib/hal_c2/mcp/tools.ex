@@ -542,7 +542,8 @@ defmodule HalC2.Mcp.Tools do
       answers_read =
         for {item, _, %{"type" => "assistant_message", "truncated" => false}} <- read,
             item["hidden"] == nil,
-            do: messages[item["messageId"]]["text"] || item["text"]
+            text = messages[item["messageId"]]["text"] || item["text"],
+            do: text
 
       if me["id"] != nil and answers_read != [] do
         observed =
