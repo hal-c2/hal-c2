@@ -181,9 +181,13 @@ defmodule HalC2.CommandTurnsTest do
 
   @tag overdue: 0
   test "commands that hang stop counting" do
-    for n <- 1..20, do: command(n)
-    HalC2.Test.StateWait.until(CommandTurns, &(&1.kinds.git.waiting == []), 5_000)
-    assert length(running()) == 20
+    test = self()
+    hangs = fn n -> fn -> send(test, {:runs, n}) && Process.sleep(:infinity) end end
+
+    for n <- 1..20,
+        do: start_supervised!({Task, fn -> CommandTurns.run(:git, hangs.(n)) end}, id: n)
+
+    for n <- 1..20, do: assert_receive({:runs, ^n}, 5_000)
   end
 
   test "those waiting run when the server goes away" do
