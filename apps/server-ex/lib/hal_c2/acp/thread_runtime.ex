@@ -37,10 +37,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
+  alias HalC2.Acp.Form
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 24
+  @state_version 25
   @registry HalC2.Acp.Registry
 
   # Grok's background task notifications.
@@ -266,6 +267,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        # The run the latest turn ran as, also one that failed to start: the run a
        # client names to stop the work left running between turns.
        last_run: nil,
+       # That turn's ids: what OpenCode asks after it, woken by its own background work,
+       # is shown with it (`ask_form/4`).
+       last_ids: nil,
        # Whether the turn's prompt is out, or its answer waits for its steers'.
        prompt: nil,
        # The turn's prompts the agent has not answered (`Connection.request/5`): its own
@@ -281,7 +285,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # Updates `session/load` replays are history, not this turn.
        replaying: false,
        # Open prompts: request id -> {:permission, rpc id, options, {kind, prompt}}
-       # or {:question, rpc id, params} ({rpc id, options} before v4).
+       # or {:question, rpc id, params} ({rpc id, options} before v4), or OpenCode's
+       # {:form, rpc id, params, the ids it is shown with}.
        requests: %{},
        # Tools the user allowed for the session: {request kind, prompt}.
        allowed: MapSet.new(),
@@ -668,6 +673,25 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:reply, :ok,
          resolve_request(%{state | requests: requests}, request_id, response, status)}
 
+      {{:form, rpc_id, params, ids}, requests} ->
+        dismissed = response["dismissed"] || !is_map(response["answers"])
+        content = if dismissed, do: %{}, else: Form.content(params, response["answers"])
+
+        if content do
+          {answer, status} =
+            if dismissed,
+              do: {%{"action" => "cancel"}, "cancelled"},
+              else: {%{"action" => "accept", "content" => content}, "resolved"}
+
+          Connection.respond(state.conn, rpc_id, {:ok, answer})
+          state = %{state | requests: requests}
+
+          {:reply, :ok,
+           shown_with(state, ids, &resolve_request(&1, request_id, response, status))}
+        else
+          {:reply, {:error, "the answer does not match the question's options"}, state}
+        end
+
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
@@ -840,10 +864,15 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # HAL-C2 advertises only URL elicitations; any other mode is invalid params.
+  # HAL-C2 advertises only URL elicitations, and forms to OpenCode; any other mode is
+  # invalid params.
   def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
-    {:noreply, state}
+    if params["mode"] == "form" and opencode?(state) do
+      {:noreply, ask_form(conn, id, params, state)}
+    else
+      Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+      {:noreply, state}
+    end
   end
 
   # Grok's questions for the user.
@@ -1105,6 +1134,19 @@ defmodule HalC2.Acp.ThreadRuntime do
            prompt: nil,
            server: nil
        })}
+    end
+  end
+
+  # A turn stuck in a provider retry past its window stops as the user's Stop does, and
+  # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
+  def handle_info({:retry_deadline, token}, state) do
+    case retry_deadline(state, token) do
+      {:stop, state} ->
+        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:noreply, state}
+
+      state ->
+        {:noreply, state}
     end
   end
 
@@ -1527,6 +1569,59 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp usage_limit(_state, _error), do: nil
 
+  # The turn's one retry row, on its latest attempt. OpenCode takes a retry back
+  # (`"opencode/retry": null`) as each attempt's step starts, which a failed attempt's does
+  # right before the next retry is announced, so that says nothing of how it went: the row
+  # settles on what the turn does next, or with it (`TurnWriter.retrying/2`).
+  defp opencode_retry(%{interrupted: true} = state, _attempt, _retry), do: state
+
+  defp opencode_retry(state, attempt, retry) do
+    error = if is_map(retry["error"]), do: retry["error"], else: %{}
+    message = meta(error["message"], "The model request failed.")
+
+    # As the failure of a turn that runs out of retries is read.
+    failure =
+      usage_limit(state, %{
+        "message" => message,
+        "data" => %{"errorName" => error["type"], "status" => error["status"]}
+      }) ||
+        %{
+          "class" => "provider_error",
+          "message" => message,
+          "code" => meta(error["type"], nil)
+        }
+
+    fields = %{
+      "title" => "Provider retry",
+      "failure" => Map.put(failure, "retryable", true),
+      "retry" => %{
+        "attempt" => attempt,
+        "maxAttempts" => nil,
+        "retryDelayMs" => retry_delay(retry["nextRetryAt"])
+      }
+    }
+
+    native = "terminal-failure:#{state.turn.ids.provider_turn}"
+    state = state |> next_segment(native) |> flush() |> ensure_item(native, :error, fields)
+    %{id: item_id} = state.items[native]
+    running = Map.merge(fields, %{"status" => "running", "updatedAt" => Entities.now()})
+
+    commit(state, fn stream ->
+      [Orchestration.upsert(stream, "turn-item", item_id, &Map.merge(&1, running))]
+    end)
+
+    retrying(state, native)
+  end
+
+  defp retry_delay(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, next, _} -> max(DateTime.diff(next, DateTime.utc_now(), :millisecond), 0)
+      _ -> nil
+    end
+  end
+
+  defp retry_delay(_at), do: nil
+
   # A failed Cursor run fails the turn with Cursor's own message, as an error
   # item a thread that delegated the turn reads its result from.
   defp cursor_failure(state, %{"message" => message} = error) when is_binary(message) do
@@ -1744,6 +1839,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # turn's with, so its live session is kept.
   defp migrate(%{v: 23} = state),
     do: state |> Map.put_new(:cwd, nil) |> Map.put(:v, 24) |> migrate()
+
+  defp migrate(%{v: 24} = state),
+    do: state |> Map.put_new(:last_ids, nil) |> Map.put(:v, 25) |> migrate()
 
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
@@ -3156,6 +3254,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     call = grok_call(call, state)
 
     cond do
+      quiet_call?(call, state) -> quiet_call(state, id, call)
       plan_call?(call, state) -> plan_call(state, id, call)
       subagent_call?(call, state) -> subagent_call(state, id, call)
       true -> tool(state, id, call)
@@ -3167,6 +3266,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     call = grok_call(call, state)
 
     cond do
+      quiet_call?(call, state) -> quiet_call(state, id, call)
       plan_call?(call, state) -> plan_call(state, id, call)
       Map.has_key?(state.items, id) -> tool_update(state, id, call)
       subagent_call?(call, state) -> subagent_call(state, id, call)
@@ -3175,34 +3275,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # The agent's task list for the turn (ACP `plan`), replaced whole on each update.
-  # A cancelled item is left out rather than left pending, so the list can finish;
-  # an item with no text is numbered, as OpenCode numbers its to-dos.
   defp update(%{"sessionUpdate" => "plan", "entries" => entries}, state)
-       when is_list(entries) and entries != [] do
-    fallback =
-      if HalC2.Acp.driver(state.agent) == "opencode",
-        do: fn index -> "Todo #{index}" end,
-        else: fn index -> "Step #{index}" end
-
-    steps =
-      entries
-      |> Enum.reject(&(&1["status"] in ["cancelled", "canceled"]))
-      |> Enum.with_index(1)
-      |> Enum.map(fn {entry, index} ->
-        %{
-          "id" => "step-#{index}",
-          "text" => non_empty(entry["content"], fallback.(index)),
-          "status" =>
-            case entry["status"] do
-              "completed" -> "completed"
-              "in_progress" -> "running"
-              _ -> "pending"
-            end
-        }
-      end)
-
-    state |> flush() |> write_todo("acp-plan:#{state.turn.ids.run}", steps)
-  end
+       when is_list(entries) and entries != [],
+       do: checklist(state, entries)
 
   # A plan the agent proposes (HAL-C2's own update, which the Cursor agent sends for
   # Cursor's plan tool): a proposed plan the user can implement once it is whole.
@@ -3253,6 +3328,18 @@ defmodule HalC2.Acp.ThreadRuntime do
          state
        ),
        do: compaction(state)
+
+  # OpenCode 2 waits to send a failed model request again. OpenCode 1 says nothing of its
+  # retries over ACP.
+  defp update(
+         %{
+           "sessionUpdate" => "session_info_update",
+           "_meta" => %{"opencode/retry" => %{"attempt" => attempt} = retry}
+         },
+         state
+       )
+       when is_integer(attempt) and attempt > 0,
+       do: opencode_retry(state, attempt, retry)
 
   # How full the session's context is, for the context meter.
   defp update(%{"sessionUpdate" => "usage_update", "used" => used} = u, state)
@@ -3425,6 +3512,82 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
     end
   end
+
+  # A cancelled item is left out rather than left pending, so the list can finish;
+  # an item with no text is numbered, as OpenCode numbers its to-dos. An empty list
+  # clears the one before it.
+  defp checklist(state, entries) do
+    fallback = if opencode?(state), do: &"Todo #{&1}", else: &"Step #{&1}"
+
+    steps =
+      entries
+      |> Enum.reject(&(&1["status"] in ["cancelled", "canceled"]))
+      |> Enum.with_index(1)
+      |> Enum.map(fn {entry, index} ->
+        %{
+          "id" => "step-#{index}",
+          "text" => non_empty(entry["content"], fallback.(index)),
+          "status" =>
+            case entry["status"] do
+              "completed" -> "completed"
+              "in_progress" -> "running"
+              _ -> "pending"
+            end
+        }
+      end)
+
+    state |> flush() |> write_todo("acp-plan:#{state.turn.ids.run}", steps)
+  end
+
+  # OpenCode's `todowrite` and `question` calls are shown as the checklist and the
+  # question they are for, not as tools. Neither version sends an ACP `plan`: the call's
+  # result carries the to-dos, at the same place in both, though OpenCode 1 retitles the
+  # finished call ("2 todos"). Only OpenCode 2 offers `question` over ACP.
+  @quiet_calls ~w(todowrite question)
+
+  defp quiet_call?(%{"toolCallId" => id} = call, state) do
+    opencode?(state) and not Map.has_key?(state.items, id) and
+      (Map.has_key?(quiet(state), id) or (call["name"] || call["title"]) in @quiet_calls)
+  end
+
+  # Held until it ends. One that failed, or brought no list, is a tool call after all.
+  defp quiet_call(state, id, call) do
+    held = quiet(state)[id]
+    state = if held, do: state, else: state |> next_segment(id) |> flush() |> went_on()
+    call = Map.merge(held || %{}, Map.reject(call, fn {_, value} -> value == nil end))
+    state = put_in(state.turn[:quiet], Map.put(quiet(state), id, call))
+
+    todos =
+      case call["rawOutput"] do
+        %{"metadata" => %{"todos" => todos}} -> todos
+        _ -> nil
+      end
+
+    cond do
+      call["status"] not in ["completed", "failed", "cancelled"] ->
+        state
+
+      call[:asked] ->
+        state
+
+      call["status"] == "completed" and is_list(todos) and Enum.all?(todos, &is_map/1) ->
+        checklist(state, todos)
+
+      true ->
+        state = put_in(state.turn[:quiet], Map.delete(quiet(state), id))
+        tool(state, id, call)
+    end
+  end
+
+  defp quiet(state), do: Map.get(state.turn, :quiet, %{})
+
+  # The call a question came from, which the question itself now shows however it ends.
+  defp asked(state, id) when is_binary(id) do
+    call = Map.get(quiet(state), id, %{"toolCallId" => id, "name" => "question"})
+    put_in(state.turn[:quiet], Map.put(quiet(state), id, Map.put(call, :asked, true)))
+  end
+
+  defp asked(state, _id), do: state
 
   # A new tool ends the message before it.
   defp next_segment(state, id) do
@@ -3840,8 +4003,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  defp newest([]), do: nil
-  defp newest(calls), do: Enum.max_by(calls, fn {_id, entry} -> Map.get(entry, :seq, 0) end)
+  defp newest(calls), do: Enum.max_by(calls, &seq/1, fn -> nil end)
+
+  defp seq(nil), do: 0
+  defp seq({_id, entry}), do: Map.get(entry, :seq, 0)
 
   # A subagent's own tool call, in its child thread, in the same item shapes
   # the parent thread's calls take.
@@ -4071,8 +4236,8 @@ defmodule HalC2.Acp.ThreadRuntime do
             parent: state.session_id,
             done: false,
             named: prompt != nil,
-            # The order calls were made in, for `child_call/2`.
-            seq: System.unique_integer([:monotonic, :positive])
+            # The order calls were made in, for `child_call/2`, also across an MC restart.
+            seq: seq(newest(state.subagents)) + 1
           }
 
         # OpenCode 2 opens its call before its input has streamed in.
@@ -4515,9 +4680,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # Between turns a question still open is OpenCode's, asked by a turn it woke itself for.
   defp work?(state),
     do:
-      state.tasks != %{} or
+      state.tasks != %{} or state.requests != %{} or
         Enum.any?(state.subagents, fn {_, e} -> background?(e) and not e.done end)
 
   # Ends all background work, running subagents with it, as `status`.
@@ -4541,8 +4707,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  # Ends the process-bound background tool tasks, keeping session-bound subagents.
+  # Ends the process-bound background tool tasks, and the questions OpenCode waits on,
+  # keeping session-bound subagents.
   defp end_tool_tasks(state, status) do
+    {forms, requests} = Map.split_with(state.requests, &match?({_, {:form, _, _, _}}, &1))
+    state = %{cancel_requests(%{state | requests: forms}) | requests: requests}
     Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
   end
 
@@ -4564,12 +4733,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp reported_session(_raw), do: nil
 
-  # OpenCode asks for its child sessions' own reports (`opencode_child/2`), and Copilot
+  # OpenCode asks for its child sessions' own reports (`opencode_child/2`) and, as
+  # OpenCode 2 does, its questions as forms (`HalC2.Acp.Form`); Copilot
   # sends the session events it is asked for (`copilot_event/2`).
   defp own_capabilities(instance) do
     cond do
       HalC2.Acp.driver(instance) == "opencode" ->
-        %{"_meta" => %{"opencode/child-session-updates" => true}}
+        %{
+          "_meta" => %{"opencode/child-session-updates" => true},
+          "elicitation" => %{"url" => %{}, "form" => %{}}
+        }
 
       HalC2.Acp.copilot?(instance) ->
         %{"_meta" => %{"github.com/copilot" => %{"events" => @copilot_events}}}
@@ -4601,11 +4774,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp subagent_result(nil), do: nil
 
-  # OpenCode 2 wraps a subagent's answer: `<subagent sessionID="…" state="…">…</subagent>`.
+  # OpenCode 2 wraps a subagent's answer: `<subagent sessionID="…" state="…">…</subagent>`,
+  # and OpenCode 1 its own: `<task id="…" state="…"><task_result>…</task_result></task>`.
   defp subagent_result(output) do
     output
     |> String.replace(
       ~r/\A\s*<subagent sessionID="[^"]*"[^>]*>\n?(.*?)\n?<\/subagent>\s*\z/s,
+      "\\1"
+    )
+    |> String.replace(
+      ~r/\A\s*<task id="[^"]*"[^>]*>\n<task_result>\n?(.*?)\n?<\/task_result>\n<\/task>\s*\z/s,
       "\\1"
     )
     |> String.replace(~r/(?:^|\n)\s*(?:Agent ID|subagent_id):\s*#{@uuid}[^\n]*(?:\n|$)/i, "\n")
@@ -5418,6 +5596,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     Enum.reduce(state.requests, %{state | requests: %{}}, fn {request_id, request}, state ->
       answer =
         case request do
+          {:form, rpc_id, _params, _ids} ->
+            {rpc_id, %{"action" => "cancel"}}
+
           {:question, rpc_id, _params} ->
             {rpc_id, %{"outcome" => "cancelled"}}
 
@@ -5433,9 +5614,45 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       {rpc_id, result} = answer
       Connection.respond(state.conn, rpc_id, {:ok, result})
-      resolve_request(state, request_id, nil, "cancelled")
+
+      ids = if match?({:form, _, _, _}, request), do: elem(request, 3), else: state.turn.ids
+      shown_with(state, ids, &resolve_request(&1, request_id, nil, "cancelled"))
     end)
   end
+
+  # OpenCode 2's questions for the user. It also asks between HAL-C2's turns, in a turn
+  # its own background work woke it for; nothing marks where that one starts, so the
+  # question is shown with the thread's last turn. A stopped turn asks nothing more.
+  defp ask_form(conn, id, params, state) do
+    ids = if state.turn, do: state.turn.ids, else: state.last_ids
+    questions = Form.questions(params)
+
+    if ids == nil or questions == nil or (state.turn != nil and state.interrupted) do
+      Connection.respond(conn, id, {:ok, %{"action" => "cancel"}})
+      state
+    else
+      state =
+        if state.turn,
+          do: state |> flush() |> went_on() |> asked(params["toolCallId"]),
+          else: state
+
+      {state, request_id} =
+        shown_with(state, ids, &open_question(&1, "form:#{ids.run}:#{id}", questions))
+
+      request = {:form, id, params, ids}
+      %{state | requests: Map.put(state.requests, request_id, request)}
+    end
+  end
+
+  # Runs a write that goes by the turn's ids, also when that turn is over.
+  defp shown_with(%{turn: nil} = state, ids, write) do
+    case write.(%{state | turn: %{ids: ids}}) do
+      {state, result} -> {%{state | turn: nil}, result}
+      state -> %{state | turn: nil}
+    end
+  end
+
+  defp shown_with(state, _ids, write), do: write.(state)
 
   # `/compact` alone in an Antigravity, OpenCode 1, Cursor or Grok thread compacts its
   # conversation, and none of them says so; the work log does, when the turn completes.
@@ -5501,6 +5718,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     %{
       state
       | turn: nil,
+        last_ids: state.turn.ids,
         items: %{},
         prompts: :gen_server.reqids_new(),
         answer: nil,
