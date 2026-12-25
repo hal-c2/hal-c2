@@ -383,8 +383,8 @@ defmodule HalC2.Orchestration.Handoff do
           provider_thread != nil,
           run["providerThreadId"] == provider_thread["id"],
           is_integer(run["sentTokens"]),
-          # A run that ended before its turn began sent nothing.
-          run["startedAt"] != nil or run["status"] not in @finished,
+          # A run that ended before its turn began sent nothing, taken back since or not.
+          run["startedAt"] != nil or run["status"] not in ["rolled_back" | @finished],
           (ordinal = run["ordinal"] || 0) > from,
           reduce: 0,
           do: (sum -> sum + run["sentTokens"] + reserve * unanswered(run, turns[ordinal]))
@@ -723,16 +723,20 @@ defmodule HalC2.Orchestration.Handoff do
   defp unsent_mark(_state, provider_thread), do: provider_thread
 
   # Whether a run other than `run_id` began a turn in the provider thread
-  # (`TurnWriter.started/1`), so that its session may hold a conversation. A revert
-  # took back the runs it rolled back, with their conversation (`Rollback`).
+  # (`TurnWriter.started/1`), so that its session may hold a conversation. A rewind of
+  # its own took back the runs it dropped with their conversation, and says the next one
+  # begins after them (`Rollback`). One of another provider's left it theirs (#3815).
   defp began_in?(_state, nil, _run_id), do: false
 
   defp began_in?(state, provider_thread, run_id) do
+    since = provider_thread["nativeSinceRunOrdinal"] || 0
+
     state
     |> StreamState.list("run")
     |> Enum.any?(
       &(&1["providerThreadId"] == provider_thread["id"] and &1["id"] != run_id and
-          &1["startedAt"] != nil and &1["status"] != "rolled_back")
+          &1["startedAt"] != nil and
+          (&1["status"] != "rolled_back" or &1["ordinal"] >= since))
     )
   end
 
@@ -749,7 +753,7 @@ defmodule HalC2.Orchestration.Handoff do
       &(&1["id"] == provider_thread["id"] or
           (native != nil and get_in(&1, ["nativeThreadRef", "nativeId"]) == native))
     )
-    |> Enum.all?(&took_none?(state, held(state, &1, clears), run_id))
+    |> Enum.all?(&took_none?(state, held(state, &1, clears), run_id, clears))
   end
 
   # No run of its own began a turn there up to the last one it was sent
@@ -759,9 +763,10 @@ defmodule HalC2.Orchestration.Handoff do
   # whether it may hold nothing. The agent's own session a thread was imported from holds
   # the messages imported with it, and one forked from the source's all that one held, but
   # for a `/clear` of its own (`held/3`).
-  defp took_none?(state, provider_thread, run_id) do
+  defp took_none?(state, provider_thread, run_id, clears) do
     cond do
       own_session?(provider_thread) -> lost_all?(provider_thread)
+      keeps_taken_back?(state, provider_thread, clears) -> false
       provider_thread["unconfirmedRunId"] -> (provider_thread["unconfirmedSince"] || 0) == 0
       forked?(state, provider_thread) -> false
       true -> not took_run?(state, provider_thread, run_id)
@@ -780,6 +785,31 @@ defmodule HalC2.Orchestration.Handoff do
     )
   end
 
+  # Whether a conversation the thread counts as empty still has runs that the rewind of
+  # another provider took out of the thread, and so what they were handed. Codex keeps
+  # its thread when it is rewound to its start, with the runs before the first it drops
+  # (`conversation/2`). While a mark stands, a run that failed may never have arrived.
+  defp keeps_taken_back?(state, provider_thread, clears) do
+    marked? = provider_thread["unconfirmedRunId"] != nil
+    mark = if marked?, do: "unconfirmedSince", else: "lastRunOrdinal"
+
+    if Map.get(provider_thread, mark) in [nil, 0] do
+      {sent, _began} = conversation(provider_thread, StreamState.list(state, "run"))
+      attempts = StreamState.get(state, "run-attempt")
+
+      kept =
+        for %{"startedAt" => at} = run when at != nil <- sent,
+            # One from before runs said when they were taken back may be its own's.
+            rewound?(run),
+            not marked? or attempts[run["activeAttemptId"]]["status"] == "completed",
+            do: run
+
+      place(state, kept, clears, 0, false) > 0
+    else
+      false
+    end
+  end
+
   # `HalC2.AgentSessions` makes the provider thread of the session it imports, which no
   # run created. Imports before `importedTranscript` left only that to tell it by.
   defp own_session?(provider_thread),
@@ -796,7 +826,8 @@ defmodule HalC2.Orchestration.Handoff do
 
   # The run whose native fork opened the provider thread's conversation, if one did: no
   # later run began another, or a rewind of Codex went back to this one. A run that ended
-  # before its turn began may have opened none, and a later run its own, unless the provider
+  # before its turn began may have opened none, and a later run its own (one that began, or
+  # was handed the whole thread, as only a new conversation is), unless the provider
   # thread says it was forked (`forkedRunId`): Codex does at once
   # (`HalC2.Codex.ThreadRuntime`), the others as the next run goes on in it (`goes_on/2`).
   defp fork_run(state, provider_thread) do
@@ -811,7 +842,7 @@ defmodule HalC2.Orchestration.Handoff do
       &(&1 != nil and &1["providerThreadId"] == provider_thread["id"] and
           since <= &1["ordinal"] and
           (&1["startedAt"] != nil or provider_thread["forkedRunId"] == &1["id"] or
-             not later_began?(runs, &1)))
+             not later_opened?(state, runs, &1)))
     )
   end
 
@@ -841,12 +872,16 @@ defmodule HalC2.Orchestration.Handoff do
 
   def goes_on(_state, _provider_thread), do: []
 
-  defp later_began?(runs, run) do
+  defp later_opened?(state, runs, run) do
+    handoffs = StreamState.get(state, "context-handoff")
+
     Enum.any?(
       runs,
-      fn {_id, later} ->
-        later["providerThreadId"] == run["providerThreadId"] and later["startedAt"] != nil and
-          later["ordinal"] > run["ordinal"]
+      fn {id, later} ->
+        later["providerThreadId"] == run["providerThreadId"] and
+          later["ordinal"] > run["ordinal"] and
+          (later["startedAt"] != nil or
+             handoffs["context-handoff:#{id}"]["strategy"] == "full_thread_summary")
       end
     )
   end
@@ -862,10 +897,25 @@ defmodule HalC2.Orchestration.Handoff do
         nil
 
       %{"ordinal" => fork} = run ->
-        if Enum.any?(clears, &(&1["ordinal"] < fork)),
+        point = fork_point(state, run) || fork - 1
+
+        if Enum.any?(clears, &(&1["ordinal"] <= point)),
           do: 0,
           else: fork_held(state, run)["through"] || fork - 1
     end
+  end
+
+  # The ordinal of the source's run that fork run `run` forked at. A fork made again after a
+  # rewind to its start has runs of its own between the two, taken back with their `/clear`s.
+  defp fork_point(state, run) do
+    runs = StreamState.get(state, "run")
+
+    state
+    |> StreamState.list("context-transfer")
+    |> Enum.find_value(
+      &(&1["type"] == "fork" and &1["targetRunId"] == run["id"] and
+          runs[&1["sourcePoint"]["runId"]]["ordinal"])
+    )
   end
 
   # What the source's conversation lacked as fork run `run` forked it (`source_held/3`).
@@ -910,16 +960,39 @@ defmodule HalC2.Orchestration.Handoff do
   # messages stands on its own.
   defp held(_state, nil, _clears), do: nil
 
+  # A mark outlives a rewind of its own conversation (`Rollback`), which may then hold less
+  # than the mark says: up to the run it went back to, or what a fork began it with (#3815).
+  # Until a rewind, a mark never stands past the last run.
+  defp held(
+         state,
+         %{"unconfirmedRunId" => _, "unconfirmedSince" => since, "lastRunOrdinal" => last} =
+           provider_thread,
+         clears
+       )
+       when is_number(since) and (since > last or (last == nil and since > 0)) do
+    since = last || min(since, base(state, provider_thread, clears) || 0)
+
+    held(
+      state,
+      %{provider_thread | "unconfirmedSince" => since, "lastRunOrdinal" => since},
+      clears
+    )
+  end
+
   defp held(state, provider_thread, []) do
     # With no `/clear` taken back, only a fork stands elsewhere than its place says: at the
     # fork point while it records no run, and before it when the source's conversation
-    # lacked some of the thread and the fork's own first turn is taken back.
+    # lacked some of the thread and the fork's own first turn is taken back. Any other
+    # lacks the runs of its own from before it began (#3815).
     run = fork_run(state, provider_thread)
     none? = Map.get(provider_thread, "lastRunOrdinal", :unrecorded) == nil
 
-    if run && (none? or fork_held(state, run)),
-      do: placed(state, provider_thread, []),
-      else: provider_thread
+    if run && (none? or fork_held(state, run)) do
+      placed(state, provider_thread, [])
+    else
+      {_sent, began} = conversation(provider_thread, StreamState.list(state, "run"))
+      Map.put(provider_thread, :lost_before, began)
+    end
   end
 
   defp held(state, provider_thread, clears), do: placed(state, provider_thread, clears)
@@ -1096,25 +1169,34 @@ defmodule HalC2.Orchestration.Handoff do
 
   # The provider thread's runs that were sent to the conversation it has now, newest
   # first, and the run that began it (0 for the thread's first). A rewind of its own
-  # dropped its later runs from the conversation too, one of another provider's only from
-  # the thread. A run sent nothing (a wake, a command) says nothing of what it holds; one
-  # that never started did not move it, but may be where the thread says it stands.
+  # dropped its later runs from the conversation too, with all that was sent after the
+  # first of them; one of another provider's only from the thread. A run sent nothing (a
+  # wake, a command) says nothing of what it holds; one that never started did not move
+  # it, but may be where the thread says it stands.
   defp conversation(provider_thread, runs) do
     # A rewind goes back in the conversation the last run it drops was sent to.
     own_rewinds =
       for {at, dropped} <- runs |> Enum.filter(&rewound?/1) |> Enum.group_by(& &1["completedAt"]),
           latest = dropped |> Enum.filter(&sent?/1) |> Enum.max_by(& &1["ordinal"], fn -> nil end),
           latest["providerThreadId"] == provider_thread["id"],
-          do: at
+          do: {at, first_began(dropped, provider_thread)}
+
+    dropped? = fn run ->
+      Enum.any?(own_rewinds, fn {at, first} ->
+        run["completedAt"] == at or (run["completedAt"] < at and run["ordinal"] > first)
+      end)
+    end
 
     {dropped, kept} =
       runs
       |> Enum.filter(&(&1["providerThreadId"] == provider_thread["id"]))
-      |> Enum.split_with(&(rewound?(&1) and &1["completedAt"] in own_rewinds))
+      |> Enum.split_with(&(rewound?(&1) and dropped?.(&1)))
 
-    # With its first run dropped, the conversation is the one from before it again.
+    # With its first run dropped, the conversation is the one from before it again. A Codex
+    # one is where `Rollback` says: rewound to its start it is the same one, emptied.
     since = provider_thread["nativeSinceRunOrdinal"] || 0
-    began = if Enum.any?(dropped, &(&1["ordinal"] == since)), do: 0, else: since
+    resumed? = provider_thread["driver"] != "codex"
+    began = if resumed? and Enum.any?(dropped, &(&1["ordinal"] == since)), do: 0, else: since
 
     sent =
       kept
@@ -1122,6 +1204,15 @@ defmodule HalC2.Orchestration.Handoff do
       |> Enum.sort_by(& &1["ordinal"], :desc)
 
     {sent, began}
+  end
+
+  # The first of the runs a rewind dropped that the provider thread began a turn in: any
+  # number is less than an atom, so none cuts nothing.
+  defp first_began(dropped, provider_thread) do
+    dropped
+    |> Enum.filter(&(&1["providerThreadId"] == provider_thread["id"] and &1["startedAt"] != nil))
+    |> Enum.map(& &1["ordinal"])
+    |> Enum.min(fn -> :none end)
   end
 
   # Not one refused, or cancelled from the queue.
