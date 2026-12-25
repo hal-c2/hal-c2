@@ -254,7 +254,9 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
 
   # The run's end TurnWatch holds leaves a completed turn's subagents running, as its
   # recorded end would; an app-server that exits before the store recovers takes them
-  # with it, and the run's end ends them, its provider turn still as Codex ended it.
+  # with it, and the run's end ends them, its provider turn still as Codex ended it. A
+  # try already under way as the app-server exits took the runtime for alive: it ends
+  # the run alone, and the try after it the subagents, so these tests wait for both.
   test "a completed run the store failed ends the subagents its app-server took with it",
        %{work: work} do
     {pid, runtime, run} = running_turn(work)
@@ -275,9 +277,12 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
 
     HalC2.Test.Machines.refuse_changes(nil)
-    await(fn -> match?([%{"status" => "failed"}], list(@tid, "run")) end)
 
-    assert [%{"status" => "failed"}] = list(@tid, "subagent")
+    await(fn ->
+      match?([%{"status" => "failed"}], list(@tid, "run")) and
+        match?([%{"status" => "failed"}], list(@tid, "subagent"))
+    end)
+
     assert %{"status" => "failed"} = item(@tid, "subagent")
     assert %{"status" => "failed"} = command(child)
 
@@ -313,9 +318,12 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
 
     HalC2.Test.Machines.refuse_changes(nil)
-    await(fn -> match?([%{"status" => "completed"}, %{"status" => "failed"}], runs(@tid)) end)
 
-    assert [%{"status" => "failed"}] = list(@tid, "subagent")
+    await(fn ->
+      match?([%{"status" => "completed"}, %{"status" => "failed"}], runs(@tid)) and
+        match?([%{"status" => "failed"}], list(@tid, "subagent"))
+    end)
+
     assert %{"status" => "failed"} = item(@tid, "subagent")
     assert %{"status" => "failed"} = command(child)
   end
@@ -345,8 +353,11 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
     HalC2.Test.Machines.refuse_changes(nil)
     :sys.resume(TurnWatch)
 
-    await(fn -> match?([%{"status" => "failed"}], list(@tid, "run")) end)
-    assert [%{"status" => "failed"}] = list(@tid, "subagent")
+    await(fn ->
+      match?([%{"status" => "failed"}], list(@tid, "run")) and
+        match?([%{"status" => "failed"}], list(@tid, "subagent"))
+    end)
+
     assert %{"status" => "failed"} = command(child)
   end
 
