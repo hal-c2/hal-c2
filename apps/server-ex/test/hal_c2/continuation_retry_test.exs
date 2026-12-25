@@ -4,7 +4,9 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{ContinuationRetry, Delegation, Recovery, TurnWriter}
+  alias HalC2.Orchestration.{ContinuationRetry, Delegation, LimitRecovery, Recovery, TurnWriter}
+  alias HalC2.Projection.PullRequests
+  alias HalC2.PullRequests.Wakes
   alias HalC2.{Settings, Shell, Store, Streams, StreamState, ThreadArchive}
 
   @moduletag :tmp_dir
@@ -282,6 +284,149 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
     assert task()["status"] == "cancelled"
   end
 
+  test "a task cancelled while its thread waits starts nothing, and is told once" do
+    parent_of("t1")
+    fail(2)
+    due = due_in("t1", 1)
+    retry = Recovery.retry("t1", "r2")
+
+    assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("parent", "task")
+
+    # Neither the sweep nor a retry it had already decided comes after the cancel, and the
+    # end of the wait, reported as the failure it was, is no second word.
+    assert_given_up("r2")
+    assert {:error, %{"code" => "continuation-retry-withdrawn"}} = dispatched(retry)
+    assert %{sent: []} = ContinuationRetry.sweep(due)
+    Delegation.report("t1", "r2", "failed")
+    assert runs_after(2) == []
+    assert %{"status" => "cancelled", "completionDelivery" => %{"state" => "disposed"}} = task()
+    assert results() == []
+  end
+
+  test "a caller stopped with its work while the child waits ends the wait, and is not woken" do
+    parent_of("t1")
+    fail(2)
+    due = due_in("t1", 1)
+
+    # The caller has no turn of its own to stop, only what it delegated.
+    Orchestration.dispatch(%{
+      "type" => "run.interrupt",
+      "threadId" => "parent",
+      "stopDelegated" => true
+    })
+
+    # Each task is cancelled in a process of its own, which clears its mark last.
+    HalC2.Test.Mc.World.await_stream("parent", fn state ->
+      task = StreamState.get(state, "subagent")["task"]
+      task["status"] == "cancelled" and task["stopRequestedAt"] == nil
+    end)
+
+    assert_given_up("r2")
+    assert %{sent: []} = ContinuationRetry.sweep(due)
+    Delegation.report("t1", "r2", "failed")
+    assert runs_after(2) == []
+    assert task()["status"] == "cancelled"
+    assert results() == []
+  end
+
+  test "a resume at a usage limit's reset cut off by a restart leaves one wait, and one word" do
+    parent_of("t1")
+    # The limit stopped r2; its resume r3 was cut off, and that one's continuation refused.
+    limit = %{"class" => "usage_limit", "message" => "Limit", "resetAt" => "2020-01-01T00:00:00Z"}
+
+    commit("t1", [
+      run(2, "failed", "msg-2", %{"failure" => limit}),
+      run(3, "interrupted", "message:usage-limit-continuation:r2", %{"cutOffBy" => "restart"})
+    ])
+
+    patch("t1", %{
+      "limitRecovery" => %{
+        "runId" => "r2",
+        "resetAt" => limit["resetAt"],
+        "autoResume" => true,
+        "snooze" => false
+      }
+    })
+
+    fail(4)
+    due = due_in("t1", 1)
+    assert LimitRecovery.resumes_at(Streams.state("t1")) == nil
+    Delegation.report("t1", "r4", "failed")
+    assert task()["status"] == "running"
+
+    # The retry reaches the limit again: that is a limit's wait, not one to continue again.
+    assert %{sent: ["t1"]} = ContinuationRetry.sweep(due)
+    [%{"id" => retry}] = runs_after(4)
+    later = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.to_iso8601()
+    failure = %{limit | "resetAt" => later} |> Map.merge(%{"code" => "usage_limit"})
+    TurnWriter.abandon("t1", retry, "failed", failure)
+    refute ContinuationRetry.waiting?(Streams.state("t1"))
+
+    # Nothing resumes it at the reset, so the task ends, and its caller is told once.
+    for _ <- 1..2, do: Delegation.report("t1", retry, "failed")
+    assert task()["status"] == "failed"
+    assert [_one] = results()
+  end
+
+  test "a subagent that waits is not done: it keeps its pull requests, and hears no news" do
+    parent_of("t1")
+    fail(2)
+    due = due_in("t1", 1)
+    link("passing")
+    # The first snapshot is what later news is measured against.
+    assert Wakes.check("t1") == :quiet
+    refute Delegation.quiet?(Streams.state("t1"))
+    refute Delegation.quiet?(Streams.state("t1"), :stop)
+
+    sync("failing")
+    assert Wakes.check("t1") == :quiet
+    assert runs_after(2) == []
+    assert [%{"heard" => %{"checksState" => "passing"}}] = links("t1")
+    assert links("parent") == []
+
+    # Done once the retry is given up: the caller has them now, news and all.
+    setting(false)
+    ContinuationRetry.sweep(due)
+    Delegation.report("t1", "r2", "failed")
+    assert Delegation.quiet?(Streams.state("t1"))
+    assert [%{"heard" => %{"checksState" => "passing"}}] = links("parent")
+    assert links("t1") == []
+  end
+
+  test "its caller hears of its held queue only once nothing continues it" do
+    parent_of("t1")
+    fail(2)
+    due = due_in("t1", 1)
+    commit("t1", [run(3, "queued", "msg-3", %{"queueHeld" => true, "startedAt" => nil})])
+
+    Delegation.held_queue("t1")
+    assert notices() == []
+
+    setting(false)
+    ContinuationRetry.sweep(due)
+    Delegation.held_queue("t1")
+    assert [_one] = notices()
+  end
+
+  test "a thread that waits does not settle on its own, and the user may still settle it" do
+    fail(2)
+    due_in("t1", 1)
+
+    settle = fn ->
+      Streams.flush_shell("t1")
+
+      Orchestration.dispatch(%{
+        "type" => "thread.auto-settle",
+        "threadId" => "t1",
+        "snapshotAt" => row("t1")["updatedAt"]
+      })
+    end
+
+    assert {:error, "Thread t1 is about to be continued again."} = settle.()
+    assert {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => "t1"})
+    assert {:ok, _} = settle.()
+  end
+
   # --- helpers ------------------------------------------------------------------------
 
   defp boot do
@@ -319,6 +464,8 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
          "driver" => "claudeAgent",
          "childThreadId" => child,
          "status" => "running",
+         "completionWake" => "always",
+         "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
          "startedAt" => now()
        }},
       {"node", "task", %{"id" => "task", "kind" => "subagent", "status" => "running"}}
@@ -330,6 +477,57 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
   end
 
   defp task, do: StreamState.get(Streams.state("parent"), "subagent")["task"]
+
+  # What the caller was told: of its task's end, and of its child's held queue.
+  defp results, do: told("message:delegate-result:")
+  defp notices, do: told("message:delegate-held:")
+
+  defp told(prefix) do
+    for {id, message} <- StreamState.get(Streams.state("parent"), "message"),
+        String.starts_with?(id, prefix),
+        do: message
+  end
+
+  @link %{"host" => "github.com", "repository" => "acme/app", "number" => 12}
+
+  # The child links a pull request whose checks are `checks`.
+  defp link(checks) do
+    command = %{
+      "type" => "thread.pull-request.link",
+      "threadId" => "t1",
+      "url" => "https://github.com/acme/app/pull/12",
+      "source" => "manual"
+    }
+
+    {:ok, _} = Orchestration.dispatch(Map.merge(command, @link))
+    sync(checks)
+  end
+
+  defp sync(checks) do
+    snapshot = %{
+      "state" => "open",
+      "title" => "PR",
+      "isDraft" => false,
+      "updatedAt" => "2030-01-01T00:00:00Z",
+      "checksState" => checks,
+      "mergeability" => "mergeable",
+      "activities" => [],
+      "ownActivities" => []
+    }
+
+    command = %{
+      "type" => "thread.pull-request-link.sync",
+      "threadId" => "t1",
+      "snapshot" => snapshot,
+      "stack" => nil
+    }
+
+    {:ok, _} = Orchestration.dispatch(Map.merge(command, @link))
+  end
+
+  defp links(id),
+    do:
+      PullRequests.visible(StreamState.get(Streams.state(id), "thread")[id]["pullRequests"] || [])
 
   # The continuation of run `n - 1` starts as run `n` and fails there.
   defp fail(n, opts \\ []) do

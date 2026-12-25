@@ -6812,10 +6812,14 @@ defmodule HalC2.Orchestration do
   defp unsettleable(thread_id, :owed),
     do: "Thread #{thread_id} has not been given a delegated task's result yet."
 
+  defp unsettleable(thread_id, :continuing),
+    do: "Thread #{thread_id} is about to be continued again."
+
   # The first work in the way of settling at `at`, or nil: a request waiting on the user
   # (for an automatic settle, any one), a run going or the user's newest message still
   # waiting for the run that takes it, then a run queued for the user, held or not. An
-  # automatic settle also waits for the result of a task the thread delegated to reach it.
+  # automatic settle also waits for the result of a task the thread delegated to reach it,
+  # and for a continuation to be tried again: settled, the thread would not be continued.
   defp settle_blocker(state, at, mode) do
     runs = StreamState.list(state, "run")
 
@@ -6834,6 +6838,9 @@ defmodule HalC2.Orchestration do
 
       mode == :automatic and Enum.any?(StreamState.list(state, "subagent"), &owed_result?/1) ->
         :owed
+
+      mode == :automatic and ContinuationRetry.waiting?(state) ->
+        :continuing
 
       true ->
         nil

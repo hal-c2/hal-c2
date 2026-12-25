@@ -291,16 +291,23 @@ defmodule HalC2.ThreadMove do
   end
 
   # A subagent whose task waits for its usage limit to reset (`LimitRecovery.will_resume?/1`)
-  # stays, as one still running does: its caller would hear of its end from nobody.
+  # or for its continuation to be tried again (`ContinuationRetry.waiting?/1`) stays, as one
+  # still running does: its caller would hear of its end from nobody.
   defp unawaited(state, thread, true) do
-    if Orchestration.LimitRecovery.will_resume?(state) do
-      error(
-        :thread_not_movable,
-        "#{thread["title"]} goes on with its task once its usage limit resets. Stop it before moving it."
-      )
-    else
-      :ok
-    end
+    goes_on =
+      cond do
+        Orchestration.LimitRecovery.will_resume?(state) -> "once its usage limit resets"
+        Orchestration.ContinuationRetry.waiting?(state) -> "when HAL-C2 continues it again"
+        true -> nil
+      end
+
+    if goes_on,
+      do:
+        error(
+          :thread_not_movable,
+          "#{thread["title"]} goes on with its task #{goes_on}. Stop it before moving it."
+        ),
+      else: :ok
   end
 
   defp unawaited(_state, _thread, false), do: :ok
