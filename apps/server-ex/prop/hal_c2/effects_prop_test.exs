@@ -22,7 +22,8 @@ defmodule HalC2.EffectsPropTest do
   @bound ~w(provider-turn.start provider-turn.interrupt provider-turn.steer
             provider-turn.restart runtime-request.respond)
   @safe ~w(provider-runtime.continue provider-session.detach provider-thread.rollback
-           checkpoint.capture terminal.cleanup attachment.cleanup device.cleanup thread-title.generate)
+           checkpoint.capture terminal.cleanup attachment.cleanup device.cleanup scheduled-tasks.cleanup
+           thread-title.generate)
   @process_ended "Cancelled because the server process ended before the effect completed."
 
   # The effects hook: what ran, in the order it ran.

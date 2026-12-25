@@ -318,6 +318,32 @@ defmodule HalC2.SettingsSharedTest do
       assert {%{}, 2} = Settings.get()
     end
 
+    # The value stands for the retired one, with the stamp the choice was made at.
+    test "a retired value is read as its nearest, here and from a member, and not restamped",
+         %{path: path, records: records} do
+      {:ok, 1} = Settings.put(%{"responseStreamingMode" => "turn"}, 0)
+      %{"responseStreamingMode" => made} = Settings.shared_records()
+      :ok = stop_supervised(Settings)
+      retired = %{made | "value" => "token"}
+      File.write!(path, JSON.encode!(%{"responseStreamingMode" => "token"}))
+      File.touch!(path, div(made["at"], 1000) + 3600)
+      File.write!(records, JSON.encode!(%{"responseStreamingMode" => retired}))
+      start_supervised!(Settings)
+
+      assert Settings.shared_records() == %{
+               "responseStreamingMode" => %{made | "value" => "paragraph"}
+             }
+
+      later = %{"at" => made["at"] + 10, "by" => "zz", "value" => "token"}
+      Settings.merge_shared(%{"responseStreamingMode" => later})
+      _ = :sys.get_state(Settings)
+      assert {%{"responseStreamingMode" => "paragraph"}, _} = Settings.get()
+
+      assert Settings.shared_records() == %{
+               "responseStreamingMode" => %{later | "value" => "paragraph"}
+             }
+    end
+
     test "keybindings travel as one unit", %{id: id} do
       :ok = Settings.watch(self())
       rules = [%{"key" => "mod+k", "command" => "commandPalette.toggle"}]
@@ -567,6 +593,34 @@ defmodule HalC2.SettingsSharedTest do
 
       assert %{id: ^id, held: false, shared: %{"worktreeSubmodules" => %{"value" => true}}} =
                :sys.get_state(Settings)
+    end
+
+    test "a settings server updated in place reads the values this version retired" do
+      {:ok, 1} = Settings.put(%{"responseStreamingMode" => "final"}, 0)
+      %{"responseStreamingMode" => %{"at" => at}} = Settings.shared_records()
+
+      # The release before kept "token" as it was, in the file and in its state.
+      path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+      File.write!(path, JSON.encode!(%{"responseStreamingMode" => "token"}))
+
+      :sys.replace_state(Settings, fn state ->
+        %{
+          state
+          | settings: %{"responseStreamingMode" => "token"},
+            shared: put_in(state.shared, ["responseStreamingMode", "value"], "token")
+        }
+      end)
+
+      :ok = :sys.suspend(Settings)
+      :ok = :sys.change_code(Settings, Settings, nil, :hot)
+      :ok = :sys.resume(Settings)
+      send(Settings, :check)
+      :sys.get_state(Settings)
+
+      assert %{"responseStreamingMode" => "paragraph"} = Settings.settings()
+
+      assert %{"responseStreamingMode" => %{"value" => "paragraph", "at" => ^at}} =
+               Settings.shared_records()
     end
   end
 end

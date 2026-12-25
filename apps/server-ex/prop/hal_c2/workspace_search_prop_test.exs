@@ -35,6 +35,9 @@ defmodule HalC2.WorkspaceSearchPropTest do
   property "every way to look for files finds the same ones, and none that is not the project's",
     numtests: HalC2.Prop.numtests(60),
     max_size: 30 do
+    # Without it the MC searches with git grep, which would be held to ripgrep's model.
+    System.find_executable("rg") || flunk("this property needs ripgrep (rg) on the PATH")
+
     forall layout <- oneof(@layouts) do
       forall cmds <- commands(__MODULE__, state(layout)) do
         trap_exit do

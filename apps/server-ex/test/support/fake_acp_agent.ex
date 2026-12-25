@@ -469,7 +469,7 @@ defmodule HalC2.Test.FakeAcp do
   Waits for a `config.providers` push on the config subscription whose list
   satisfies `fun`; returns `{providers, context}`.
   """
-  def await_providers(context, fun, timeout \\ 5_000) do
+  def await_providers(context, fun, timeout \\ HalC2.Test.Wait.ms()) do
     context = if context[:config_sub], do: context, else: elem(open_config(context), 1)
     id = context.config_sub
 

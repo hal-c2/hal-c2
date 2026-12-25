@@ -3,6 +3,8 @@ defmodule HalC2.OpenCodeCarryTest do
   # with an OpenCode 1 or 2 of its own (`fake_opencode_cli.py`) and a store of its own.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.{PortableSessions, StreamState}
 
   @moduletag :tmp_dir
@@ -13,6 +15,11 @@ defmodule HalC2.OpenCodeCarryTest do
                   "info" => %{"id" => "msg_#{n}", "role" => role, "sessionID" => @id},
                   "parts" => [%{"type" => "text", "text" => text}]
                 }
+
+  @said_here %{
+    "info" => %{"id" => "msg_3", "role" => "user", "sessionID" => @id},
+    "parts" => [%{"type" => "text", "text" => "said here"}]
+  }
 
   setup %{tmp_dir: dir} do
     before = Application.get_env(:hal_c2, :acp_commands)
@@ -140,7 +147,7 @@ defmodule HalC2.OpenCodeCarryTest do
     assert_no_scratch(dir)
   end
 
-  test "OpenCode 1 to OpenCode 1: the commands are only its export and its import", %{
+  test "OpenCode 1 to OpenCode 1: it is asked twice whether it has the session", %{
     tmp_dir: dir
   } do
     from = dir |> machine("laptop", "1.19.0") |> keep()
@@ -150,7 +157,7 @@ defmodule HalC2.OpenCodeCarryTest do
     assert held(to) == {@messages, to.root}
     assert held(from) == {@messages, from.root}
     assert commands(from) == [["export", @id]]
-    assert [["export", @id], ["import", _file]] = commands(to)
+    assert [["export", @id], ["db", _query, "--format", "json"], ["import", _file]] = commands(to)
     assert_no_scratch(dir)
   end
 
@@ -211,23 +218,41 @@ defmodule HalC2.OpenCodeCarryTest do
         assert log(to, "imports.jsonl") == []
       end
 
-      test "what a failed import is cleared by never takes the machine's own work", ctx do
+      # A thread moved back finds the older part of its conversation: every message the
+      # machine has is then in the carried copy too, as if the import had put it there.
+      for {what, own} <- [
+            {"the messages that were carried", @messages},
+            {"fewer messages than were carried", Enum.take(@messages, 1)},
+            {"a message that was not carried", @messages ++ [@said_here]}
+          ] do
+        @tag own: own
+        test "a machine that wrongly says it has no session keeps its own, with #{what}", ctx do
+          from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+          elsewhere = Path.join(ctx.tmp_dir, "elsewhere")
+
+          to =
+            ctx.tmp_dir
+            |> machine("desktop", ctx.version, fault: "forgets,half")
+            |> keep(ctx.own, elsewhere)
+
+          capture_log(fn -> assert carry(from, to) == {nil, []} end)
+          assert held(to) == {ctx.own, elsewhere}
+          assert_no_scratch(ctx.tmp_dir)
+        end
+      end
+
+      test "an import that works never writes over a session the machine missed", ctx do
         from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        elsewhere = Path.join(ctx.tmp_dir, "elsewhere")
+        older = Enum.take(@messages, 1)
 
-        own =
-          @messages ++
-            [
-              %{
-                "info" => %{"id" => "msg_3", "role" => "user", "sessionID" => @id},
-                "parts" => [%{"type" => "text", "text" => "said here"}]
-              }
-            ]
-
-        to = ctx.tmp_dir |> machine("desktop", ctx.version, fault: "forgets") |> keep(own)
+        to =
+          ctx.tmp_dir
+          |> machine("desktop", ctx.version, fault: "forgets")
+          |> keep(older, elsewhere)
 
         assert carry(from, to) == {nil, []}
-        assert [_] = log(to, "imports.jsonl")
-        assert held(to) == {own, to.root}
+        assert held(to) == {older, elsewhere}
       end
 
       test "a long conversation is carried whole", ctx do
@@ -317,15 +342,48 @@ defmodule HalC2.OpenCodeCarryTest do
     assert held(to) == nil
   end
 
-  test "a session OpenCode 2 first missed and then says it has is the machine's own, and stays",
+  test "OpenCode 1 that cannot say for certain that it lacks the session is given none",
        %{tmp_dir: dir} do
-    from = dir |> machine("laptop", "2.4.5") |> keep()
+    no_query = ~S|case "$*" in *" db "*) exit 1;; esac; exec "$@"|
+    from = dir |> machine("laptop", "1.19.0") |> keep()
     older = Enum.take(@messages, 1)
-    to = dir |> machine("desktop", "2.4.5", fault: "forgets") |> keep(older)
+    to = dir |> machine("desktop", "1.19.0", fault: "forgets", wrapper: no_query) |> keep(older)
 
     assert carry(from, to) == {nil, []}
-    assert [_] = log(to, "imports.jsonl")
+    assert log(to, "imports.jsonl") == []
     assert held(to) == {older, to.root}
+  end
+
+  test "OpenCode 1 is never asked about an id that would change the question", %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "1.19.0") |> keep()
+    to = machine(dir, "desktop", "1.19.0")
+    id = "ses_x' OR 'a' = 'a"
+    session = %{"files" => [file]} = export(from)
+    data = String.replace(file["data"], @id, id)
+
+    assert place(%{session | "nativeId" => id, "files" => [%{file | "data" => data}]}, to) ==
+             {nil, []}
+
+    assert commands(to) == [["export", id]]
+  end
+
+  test "an import OpenCode 1 stored without saying so is taken back", %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "1.19.0") |> keep()
+    to = machine(dir, "desktop", "1.19.0", fault: "late")
+
+    assert capture_log(fn -> assert carry(from, to) == {nil, []} end) == ""
+    assert held(to) == nil
+  end
+
+  test "a session OpenCode 2 may have had before is left, and logged as maybe left over",
+       %{tmp_dir: dir} do
+    from = dir |> machine("laptop", "2.4.5") |> keep()
+    to = machine(dir, "desktop", "2.4.5", fault: "late")
+
+    log = capture_log(fn -> assert carry(from, to) == {nil, []} end)
+    assert log =~ "may be left over"
+    assert log =~ @id
+    assert held(to) == {@messages, to.root}
   end
 
   for {fault, what} <- [{"elsewhere", "put in another folder"}, {"short", "kept only part of"}] do
