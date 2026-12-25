@@ -439,7 +439,7 @@ defmodule HalC2.Space.PageAgent do
   end
 
   defp launcher, do: Application.get_env(:hal_c2, :page_agent_launch, &launch_thread/1)
-  defp launch_thread(input), do: Orchestration.launch_thread(input)
+  defp launch_thread(input), do: Orchestration.launch_thread(input, context_checked: true)
 
   defp after_launch(space_id, %{"pageId" => page_id, "threadId" => thread_id}) do
     retrying(thread_id, fn ->

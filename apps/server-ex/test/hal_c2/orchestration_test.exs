@@ -8063,6 +8063,59 @@ defmodule HalC2.OrchestrationTest do
       assert resent["context"] == annotated(@over_limit)
     end
 
+    # Every other kind's limits hold on each way in as the comment's does (#3785).
+    test "and any other context over its limit is refused on each way in" do
+      excerpt = &%{"contextId" => "a1", "kind" => "terminal", "text" => String.duplicate("a", &1)}
+      with_excerpt = &%{"version" => 1, "records" => [excerpt.(&1)]}
+      refused = {:error, "A terminal excerpt's text can be at most 64,000 characters."}
+      {thread_id, run_id} = recorded_run("queued")
+      before = current(thread_id)
+
+      for mode <- ~w(start_immediately queue_after_active steer_active restart_active) do
+        assert rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-over",
+                 "text" => @link,
+                 "attachments" => [],
+                 "context" => with_excerpt.(64_001),
+                 # A client cannot say its context was checked.
+                 "contextChecked" => true,
+                 "dispatchMode" => %{"type" => mode, "targetRunId" => run_id}
+               }) == refused
+      end
+
+      edit = &%{"runId" => run_id, "text" => @link, "context" => with_excerpt.(&1)}
+      assert rpc("queued-run.edit", thread_id, edit.(64_001)) == refused
+      assert StreamState.get(current(thread_id), "message") == StreamState.get(before, "message")
+      assert runs(current(thread_id)) == runs(before)
+
+      assert {:ok, _} = rpc("queued-run.edit", thread_id, edit.(64_000))
+
+      assert StreamState.get(current(thread_id), "message")["m1"]["context"] ==
+               with_excerpt.(64_000)
+
+      launched = "thread-#{System.unique_integer([:positive])}"
+      :ok = HalC2.Streams.subscribe(launched, self(), nil)
+
+      assert Orchestration.handle("orchestration.launchThread", %{
+               "commandId" => "cmd-#{System.unique_integer([:positive])}",
+               "threadId" => launched,
+               "projectId" => "project-1",
+               "title" => "Excerpt",
+               "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+               "workspaceStrategy" => %{"type" => "root"},
+               "contextChecked" => true,
+               "initialMessage" => %{
+                 "messageId" => "m-launch",
+                 "text" => @link,
+                 "attachments" => [],
+                 "contextChecked" => true,
+                 "context" => with_excerpt.(64_001)
+               }
+             }) == refused
+
+      assert StreamState.get(current(launched), "thread") == %{}
+    end
+
     # The request is sent again as stored, so what comes with the resume is no part of it.
     test "handed in with a resume is not taken" do
       {thread_id, run_id} = recorded_run("interrupted")

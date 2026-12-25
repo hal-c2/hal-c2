@@ -181,6 +181,110 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
+  # Which document the start took up is read off its icon, so this says nothing about how
+  # often a start should read, only that the secrets kept belong to that document.
+  property "a start among hand edits keeps the secrets of the document it takes up",
+    numtests: HalC2.Prop.numtests(100) do
+    forall texts <- resize(6, non_empty(list(secrets()))) do
+      texts = Enum.take(texts, 6)
+
+      HalC2.Prop.explain(
+        fn ->
+          {taken, made, stored, file} = start_among(texts)
+          wanted = for {:plain, n} <- Enum.at(texts, taken), do: "typed-#{taken}-#{n}"
+
+          (stored == expected_secrets(Enum.at(texts, taken), taken) and
+             taken in [made, made - 1] and
+             (made == taken + 1 or not (file =~ "typed-")) and
+             (made == taken or wanted == []))
+          |> when_fail(IO.inspect({taken, made, stored, file}))
+          |> aggregate([{:taken, taken}])
+        end,
+        fn -> texts end
+      )
+    end
+  end
+
+  # What a document says of the provider variable, the OpenCode server password and the
+  # connector variable: another secret typed in, or the one kept.
+  defp secrets, do: vector(3, oneof([{:plain, range(1, 3)}, :kept]))
+
+  defp expected_secrets(secrets, at) do
+    Enum.map(secrets, fn
+      {:plain, n} -> "typed-#{at}-#{n}"
+      :kept -> "kept"
+    end)
+  end
+
+  # Starts on the first of `texts`, the next one saved over it each time the start has read
+  # it, before it writes. Answers which one it took up, how many were saved, the secrets
+  # then kept and the file.
+  defp start_among(texts) do
+    Application.put_env(:hal_c2, :settings_check_ms, nil)
+    home = HalC2.Prop.scratch_home("settings-start")
+    path = Path.join(home, "settings.json")
+    [first | later] = texts |> Enum.with_index() |> Enum.map(fn {doc, at} -> typed(doc, at) end)
+
+    File.write!(path, typed([{:plain, 0}, {:plain, 0}, {:plain, 0}], "kept"))
+    init(fn -> :ok end)
+    File.write!(path, first)
+    # After the start's read, not after the one that compares before it writes.
+    texts = Enum.flat_map(later, &[&1, nil])
+
+    {edits, icon} =
+      init(fn -> if texts != [], do: AfterRead.write_each(self(), path, texts) end)
+
+    [id, name] = Enum.map(["c1", "TOKEN"], &Base.url_encode64(&1, padding: false))
+
+    stored = [
+      HalC2.ProviderSecrets.value("work", "TOKEN"),
+      File.read!(password_path()),
+      HalC2.Secrets.get("mcp-connector-#{id}-env-#{name}")
+    ]
+
+    {String.to_integer(icon), edits, stored, File.read!(path)}
+  end
+
+  # Runs the server's start in a process of its own, `before` run there first.
+  defp init(before) do
+    fn ->
+      edits = before.()
+      {:ok, state, _} = Settings.init(nil)
+
+      {if(is_reference(edits), do: AfterRead.made(edits), else: 0),
+       state.settings["environmentIcon"]}
+    end
+    |> Task.async()
+    |> Task.await(HalC2.Test.Wait.ms())
+  end
+
+  defp typed(secrets, at) do
+    [variable, password, connector] =
+      Enum.map(secrets, fn
+        {:plain, 0} -> "kept"
+        {:plain, n} -> "typed-#{at}-#{n}"
+        :kept -> :kept
+      end)
+
+    entry = fn
+      :kept -> %{"name" => "TOKEN", "value" => "", "sensitive" => true, "valueRedacted" => true}
+      value -> %{"name" => "TOKEN", "value" => value, "sensitive" => true}
+    end
+
+    JSON.encode!(%{
+      "environmentIcon" => "#{at}",
+      "providers" => %{
+        "opencode" => %{"serverPassword" => if(password == :kept, do: "••••••", else: password)}
+      },
+      "providerInstances" => %{
+        "work" => %{"driver" => "codex", "environment" => [entry.(variable)]}
+      },
+      "mcpConnectors" => [
+        %{"id" => "c1", "name" => "docs", "command" => "docs", "env" => [entry.(connector)]}
+      ]
+    })
+  end
+
   # The file check is driven by hand (`check/0`), never by a timer.
   defp setup do
     disconnect_all()
