@@ -9,6 +9,8 @@ defmodule Mix.Tasks.HalC2.Thread.Import do
   Without `--project` the thread goes into the one project that is a checkout of the
   same repository. Nothing is written unless the whole file checks out, and an import
   that fails part way removes the files it copied.
+
+  Stop the MC of the home first: the import refuses while one runs.
   """
 
   use Mix.Task
@@ -19,14 +21,20 @@ defmodule Mix.Tasks.HalC2.Thread.Import do
 
     case OptionParser.parse(args, strict: [project: :string]) do
       {opts, [file], []} ->
-        Mix.Tasks.HalC2.Thread.Export.start_store()
+        Mix.Task.run("app.config")
 
-        case HalC2.ThreadArchive.import_file(file, project: opts[:project]) do
+        imported =
+          HalC2.StoreGuard.writing(HalC2.Store.home_path(), fn ->
+            with {:ok, result} <- HalC2.ThreadArchive.import_file(file, project: opts[:project]),
+                 do: {:ok, Map.update!(result, :project, &project_title/1)}
+          end)
+
+        case imported do
           {:ok, result} ->
-            Mix.shell().info("Imported #{result.title} into #{project_title(result.project)}.")
+            Mix.shell().info("Imported #{result.title} into #{result.project}.")
             Enum.each(result.notes, fn note -> Mix.shell().info(note) end)
 
-          {:error, message} ->
+          {reason, message} when reason in [:error, :refused] ->
             Mix.raise(message)
         end
 

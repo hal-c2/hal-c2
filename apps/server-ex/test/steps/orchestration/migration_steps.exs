@@ -1085,7 +1085,6 @@ defmodule HalC2.Steps.Orchestration.Migration do
       Mix.Tasks.HalC2.Import.run([source])
     after
       Mix.shell(shell)
-      GenServer.stop(HalC2.Store)
     end
 
     assert_received {:mix_shell, :info, [output]}
