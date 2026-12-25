@@ -2165,6 +2165,8 @@ export function createHost(options: HostOptions): Host {
       plugins.dispose();
       pluginParts.dispose();
       disposeStatusRow();
+      disposeKeyHints();
+      disposeRebind();
       clientActivity.dispose();
       unsubscribeConnection();
       cancelDropNotice?.();
