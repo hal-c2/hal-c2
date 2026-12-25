@@ -91,7 +91,9 @@ waits even when you trust the signer, and a verified commit whose signer Forgejo
 does not name counts as unsigned. On GitHub a commit GitHub signed for a bot,
 such as Dependabot, has no known supplier either. Any other commit counts as whoever can push to the
 branch: on a branch of the repository itself only people with write access can,
-so it adds no one; on a fork, its owner. A pull request with a commit supplied by
+so it adds no one; on a fork, its owner. The owner may have let others push
+there, though, so a pull request with unsigned commits on a fork is always
+reviewed in a sandbox, and its review waits for you to publish it. A pull request with a commit supplied by
 someone the repository does not trust, or by a fork that is gone, is treated like
 one from a stranger, whoever opened it. On GitHub so is one last force-pushed by someone
 untrusted, or by an account that is gone; Forgejo does not say who force-pushed.
@@ -156,19 +158,22 @@ retried: publish it again once the limit resets.
 
 ## Reviews in a sandbox
 
-Every review runs in a sandbox. A sandbox needs [OpenShell on the MC](openshell.md),
-which **Settings › Review sandboxes** installs, and its agent must be Claude or Codex
-with an API key, or **Claude via CLIProxyAPI** or **Codex via CLIProxyAPI** from the
-[CLIProxyAPI plugin](plugins.md#cliproxyapi). Any other agent, a provider that sends
-its agent to a base URL of its own, or an MC without OpenShell fails the review and
-says what to set up. A review never falls back to running on your machine. A sign-in
+Every review runs in a sandbox. **Review sandbox** picks which: the OS sandbox, a
+microVM or OpenShell. The first two are HAL-C2's own
+[agent sandbox](project-settings.md#agent-sandbox), whose agent reaches its model
+through the [CLIProxyAPI plugin](plugins.md#cliproxyapi). OpenShell needs
+[OpenShell on the MC](openshell.md), which **Settings › Review sandboxes** installs,
+and its agent must be Claude or Codex with an API key, or **Claude via CLIProxyAPI**
+or **Codex via CLIProxyAPI** from that plugin. An agent the chosen sandbox cannot run,
+or an MC that cannot make that sandbox, fails the review and says what to set up. A review never falls back to running on your machine. A sign-in
 to Claude or Codex on this machine does not reach the sandbox, so an agent signed in
 without an API key fails its reviews too: **Settings › Code review** says so when you
 pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
 **Review trusted pull requests on this machine** opts out for the pull requests
 HAL-C2 trusts: those opened by a member or collaborator of the repository, or by one
-of your **Trusted logins**, unless their commits come from someone else's fork. With
+of your **Trusted logins**, unless their commits come from someone else's fork or are
+unsigned on any fork. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
@@ -256,7 +261,8 @@ repository:
 - **Wait for me to publish** keeps the review until you publish it. Dismiss the
   comments you do not want first.
 - **Post automatically** posts it as soon as the agent is done. A pull request
-  from someone the repository does not trust waits for you to publish instead.
+  from someone the repository does not trust, or with unsigned commits on a fork,
+  waits for you to publish instead.
 
 **Review heading** sets the first line of every posted review, so readers can tell an agent wrote it; leave it empty to skip the heading.
 

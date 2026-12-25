@@ -506,6 +506,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
     assert trust["committers"] == []
     assert trust["committersComplete"] == true
+    assert trust["committersInferred"] == false
   end
 
   test "unsigned commits on a fork are its owner's, never the email-linked member", context do
@@ -520,7 +521,9 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
              trust["committers"]
   end
 
-  test "unsigned commits on the author's own fork are the author's", context do
+  # Anyone the author lets push to their fork can add a commit there, and no signature
+  # tells whose it is, so naming the author is a guess and says so.
+  test "unsigned commits on the author's own fork are put down to the author", context do
     owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
     edit = &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => owner})
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
@@ -528,7 +531,29 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert [%{"login" => "olafura", "id" => "U_1", "association" => "MEMBER"}] =
              trust["committers"]
 
+    assert trust["committersInferred"] == true
     assert permission_reads(context) == []
+  end
+
+  test "a head whose every commit on the author's fork is signed is not a guess", context do
+    owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    signature = %{"isValid" => true, "wasSignedByGitHub" => false, "signer" => owner}
+    signed = %{"commit" => %{"committer" => %{"user" => owner}, "signature" => signature}}
+    nodes = ["data", "repository", "pullRequest", "commits", "nodes"]
+
+    fork =
+      &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => owner})
+
+    trust = &trust(context, "hal-c2_hal-c2_1423", nil, %{}, &1)
+
+    all_signed = trust.(&(&1 |> fork.() |> put_in(nodes, [signed])))
+    assert [%{"login" => "olafura"}] = all_signed["committers"]
+    assert all_signed["committersInferred"] == false
+
+    # One unsigned commit among them is enough, whoever's account it falls together with.
+    one_unsigned = trust.(&(&1 |> fork.() |> update_in(nodes, fn all -> [signed | all] end)))
+    assert [%{"login" => "olafura"}] = one_unsigned["committers"]
+    assert one_unsigned["committersInferred"] == true
   end
 
   test "unsigned commits on a fork that is gone are no one's", context do

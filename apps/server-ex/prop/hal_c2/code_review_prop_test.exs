@@ -84,7 +84,10 @@ defmodule HalC2.CodeReviewPropTest do
   - an automatic review of a pull request nobody trusted waits for the user, as a draft
     does, and so does one whose author is trusted but whose commits a stranger
     supplied (`supply/1`); a trusted one is checked out only at a head whose suppliers
-    a look read, so a push no look read since it started fails its run; a pull ref that
+    a look read, so a push no look read since it started fails its run; one with
+    unsigned commits on its author's own fork (`guessed?/1`), where others may push, is
+    reviewed without asking, but in a sandbox whatever the settings, and waits for the
+    user as a draft does; a pull ref that
     lags is no push, and its run is checked out at the head GitHub lists under the same
     rule (#3714);
   - a new push that only rebased the change a review published or kept, under settings
@@ -704,6 +707,25 @@ defmodule HalC2.CodeReviewPropTest do
       {:save, [{"activation", "automatic"}]},
       {:refresh, []}
     ])
+  end
+
+  # Four edits make GitHub show the head unsigned on its author's own fork, where anyone
+  # the author lets push may have made it: its review starts, in a sandbox (which fails
+  # on this MC, which has none). One already running when a look reads so is not posted.
+  test "unsigned commits on the author's fork are never reviewed here nor posted" do
+    edits = List.duplicate({:comment, ["acme/api#1"]}, 4)
+
+    replay(edits ++ [{:start, ["acme/api#1"]}, {:refresh, []}])
+
+    replay(
+      [{:save, [{"publishing", "automatic"}]}, {:start, ["acme/api#1"]}] ++
+        edits ++ [{:refresh, []}, {:report, [{"acme/api#1", 1}, :findings]}, {:refresh, []}]
+    )
+
+    replay(
+      [{:hold, [true]}, {:start, ["acme/api#1"]}, {:push, ["acme/api#1"]}] ++
+        edits ++ [{:refresh, []}, {:hold, [false]}]
+    )
   end
 
   # #2732: one repository reviews every new pull request under a selective default,
@@ -1451,10 +1473,11 @@ defmodule HalC2.CodeReviewPropTest do
           {verdict, comments} =
             if kind == :findings, do: {"request-changes", [false, false]}, else: {"approve", []}
 
-          # A pull request nobody trusted is never posted on its own: an automatic
-          # review of one waits for the user, as a draft does.
+          # A pull request nobody trusted, or whose commits are its author's by guess,
+          # is never posted on its own: an automatic review of one waits for the user,
+          # as a draft does.
           mode =
-            if m.settings.publishing == "automatic" and not r.trusted,
+            if m.settings.publishing == "automatic" and (not r.trusted or r.guessed),
               do: "draft",
               else: m.settings.publishing
 
@@ -1654,6 +1677,7 @@ defmodule HalC2.CodeReviewPropTest do
     do: %{
       m.reviews[key]
       | trusted: m.prs[key].trusted and m.prs[key].supplied,
+        guessed: guessed?(m.prs[key]),
         read: m.prs[key].head,
         trust_label: m.settings.label,
         actor: acting(m)
@@ -1793,7 +1817,9 @@ defmodule HalC2.CodeReviewPropTest do
       # Whether who stands behind it is trusted — its author a member and its
       # commits supplied by its author — as the plugin last read it, the head it read
       # that at, the head the user approved, and those as its run started with them.
+      # `guessed`: whether its commits were put down to its author with no signature.
       trusted: m.prs[key].trusted and m.prs[key].supplied,
+      guessed: guessed?(m.prs[key]),
       read: m.prs[key].head,
       approved: nil,
       launched: nil,
@@ -1882,6 +1908,13 @@ defmodule HalC2.CodeReviewPropTest do
            known.read == m.prs[key].head)
   end
 
+  # Whether a pull request's commits are its author's only by their being on its
+  # author's fork: unsigned ones, on some edits (`trust/1`).
+  defp guessed?(pr), do: pr.supplied and rem(pr.edits, 6) in [4, 5]
+
+  # Whether `r` is reviewed on this machine once trusted, as things are now.
+  defp here?(m, r), do: m.settings.here and r[:sandbox] != true and not r.guessed
+
   # What a look learns of who stands behind `key`, read for the label `read_label` and
   # applied under the settings as they are: whether it read GitHub again and what it
   # keeps. A read for another label than the trigger is now is not known.
@@ -1892,11 +1925,12 @@ defmodule HalC2.CodeReviewPropTest do
     facts =
       cond do
         read_label != m.settings.label ->
-          %{trusted: false, read: nil, seen_at: nil, trust_label: nil, actor: nil}
+          %{trusted: false, guessed: false, read: nil, seen_at: nil, trust_label: nil, actor: nil}
 
         read? ->
           %{
             trusted: pr.trusted and pr.supplied,
+            guessed: guessed?(pr),
             read: pr.head,
             seen_at: pr.edits,
             trust_label: read_label,
@@ -1904,7 +1938,7 @@ defmodule HalC2.CodeReviewPropTest do
           }
 
         true ->
-          Map.take(known, [:trusted, :read, :seen_at, :trust_label, :actor])
+          Map.take(known, [:trusted, :guessed, :read, :seen_at, :trust_label, :actor])
       end
 
     # hubot's command asks once it is trusted, if it came after the review last started.
@@ -2101,7 +2135,7 @@ defmodule HalC2.CodeReviewPropTest do
                model: m.settings.model,
                run: length(runs),
                launched:
-                 {r.trusted, r.approved, m.settings.here and r[:sandbox] != true,
+                 {r.trusted, r.approved, here?(m, r),
                   m.settings.new_pushes and not m.settings.rebases, r.read, r.seen},
                started: m.tick,
                stopped: false,
@@ -2193,14 +2227,15 @@ defmodule HalC2.CodeReviewPropTest do
   # The head the run of `key` is checked out at, or nil: what it fetched, or else the
   # head GitHub lists, whichever it may review first. Nobody trusted, that is only the
   # head the user approved. Trusted, only one whose suppliers a look read: the one it
-  # began at, or one a look read as it fetched while the review is still trusted (#1796).
+  # began at, or one a look read as it fetched while the review is still trusted (#1796)
+  # and, for a run on this machine, still one to review here.
   defp checked_out(m, key) do
     r = m.reviews[key]
-    {trusted, approved, _, _, read, _} = r.launched
+    {trusted, approved, here, _, read, _} = r.launched
 
     Enum.find([fetched(m, key), m.prs[key].head], fn head ->
       if trusted,
-        do: head == read or (head == r.read and r.trusted),
+        do: head == read or (head == r.read and r.trusted and (here?(m, r) or not here)),
         else: head == approved
     end)
   end
@@ -4261,10 +4296,12 @@ defmodule HalC2.CodeReviewPropTest do
       supplied = world.prs[key].supplied
       # Who supplied its commits, as GitHub shows it, varies with each edit: signed by
       # its supplier; or unsigned, or signed by GitHub for an account it links to no
-      # committer (as for a bot, #2207), and on a branch only its writers can push to
-      # (the author's) or on the stranger's fork (the stranger's).
+      # committer (as for a bot, #2207), and on a branch only its writers can push to or,
+      # on some edits, on the author's fork (the author's, `guessed?/1`), or on the
+      # stranger's fork (the stranger's).
       shape = Enum.at([:signed, :unsigned, :github], rem(world.prs[key].edits, 3))
       unsigned = shape != :signed
+      fork = if unsigned and not supplied, do: stranger, else: guessed?(world.prs[key]) && author
 
       [
         %{
@@ -4281,15 +4318,11 @@ defmodule HalC2.CodeReviewPropTest do
                 "pullRequest" => %{
                   "author" => author,
                   "authorAssociation" => if(world.prs[key].trusted, do: "MEMBER", else: "NONE"),
-                  "isCrossRepository" => unsigned and not supplied,
+                  "isCrossRepository" => fork != false,
                   "headRefOid" => head,
                   "baseRefName" => "main",
                   "baseRef" => %{"target" => %{"oid" => git_main(repo)}},
-                  "headRepositoryOwner" =>
-                    if(unsigned and not supplied,
-                      do: stranger,
-                      else: account("Organization", "acme")
-                    ),
+                  "headRepositoryOwner" => fork || account("Organization", "acme"),
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
                     "nodes" => [

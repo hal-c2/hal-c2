@@ -1733,7 +1733,8 @@ defmodule HalC2Plugins.CodeReview do
   # An automatic post is answered once it is over, so the agent hears how it went. A
   # run reports once: its first report is final, so what the user publishes is what
   # the agent reported, and a later report cannot change it under them. A pull request
-  # the watch does not trust is never posted on its own: its review waits for the user.
+  # the watch does not trust, or whose supplier no signature vouches for (`vouched?/2`),
+  # is never posted on its own: its review waits for the user.
   def handle_call({:report, thread_id, findings}, from, state) do
     case by_thread(state, thread_id) do
       # A sandboxed agent reports once, while its review runs: a stopped or failed
@@ -1752,7 +1753,7 @@ defmodule HalC2Plugins.CodeReview do
         mode = publishing(state.settings, review["repository"])
 
         mode =
-          if mode == "automatic" and untrusted(state.settings, review), do: "draft", else: mode
+          if mode == "automatic" and not vouched?(state.settings, review), do: "draft", else: mode
 
         status =
           case mode do
@@ -1853,13 +1854,15 @@ defmodule HalC2Plugins.CodeReview do
   # Whether `sha` is the head the run of `thread_id` may check out as trusted: the
   # head whose suppliers the last look read, of a review the watch still trusts. A
   # push the fetch met that a look has read since is reviewed; one it has not is
-  # refused (`prepare/5`).
-  def handle_call({:trusted_at, key, thread_id, sha}, _from, state) do
+  # refused (`prepare/6`), as is one that calls for a sandbox when the run began
+  # without (`sandboxed`).
+  def handle_call({:trusted_at, key, thread_id, sha, sandboxed}, _from, state) do
     reply =
       case state.reviews[key] do
         %{"threadId" => ^thread_id, "status" => "running", "trust" => %{"headSha" => ^sha}} =
             review ->
-          untrusted(state.settings, review) == nil
+          untrusted(state.settings, review) == nil and
+            (sandboxed or not sandboxed?(state.settings, review))
 
         _ ->
           false
@@ -2784,21 +2787,22 @@ defmodule HalC2Plugins.CodeReview do
   # the label whose adder `labeled` names. `host` is the server it was read from, whose
   # accounts its ids are. `v` is the shape of these facts: 2 added the server, who
   # supplied the head, the base as read and every account's immutable id, and 3 the
-  # head they were read at, which facts kept before do not have, so they are read
+  # head they were read at, and 4 whether a fork's owner was named for commits no
+  # signature vouches for, which facts kept before do not have, so they are read
   # again (`read_for?/2`).
   defp facts(trust, label) do
     trust
     |> Map.take(~w(host viewer viewerId author isCrossRepository headOwner headOwnerId
-         headOwnerType headSha baseRef mergeBase committers committersComplete pusher
-         labeled requested))
+         headOwnerType headSha baseRef mergeBase committers committersComplete
+         committersInferred pusher labeled requested))
     |> Map.put("label", label)
-    |> Map.put("v", 3)
+    |> Map.put("v", 4)
   end
 
   # Whether what `known` keeps of who stands behind its pull request still holds for
   # `pr`: read at its last update and at its head, for the trigger label `label`. A
   # head the facts were not read at is read again even when the update time did not
-  # move, as a run checks out only a head whose suppliers were read (`prepare/5`). A
+  # move, as a run checks out only a head whose suppliers were read (`prepare/6`). A
   # read that got no merge-base is read again, as no approval can bind one until a
   # read does.
   defp read_already?(known, pr, label) do
@@ -2811,7 +2815,7 @@ defmodule HalC2Plugins.CodeReview do
   # without who supplied the head say nothing of that either.
   defp read_for?(trust, label),
     do:
-      is_map(trust) and trust["v"] == 3 and
+      is_map(trust) and trust["v"] == 4 and
         String.downcase(trust["label"] || "") == String.downcase(label)
 
   # The comments starting with the review command `command`, who wrote each and when,
@@ -3864,7 +3868,7 @@ defmodule HalC2Plugins.CodeReview do
            path = checkout_path(review, thread_id),
            clone = clone_path(project, review),
            {:ok, remote} <- remote(project, review),
-           {:ok, checkout} <- prepare(settings, review, clone, path, remote),
+           {:ok, checkout} <- prepare(settings, review, clone, path, remote, sandboxed),
            # A push that only rebased what was reviewed is claimed, as a run would
            # claim it, and goes no further.
            carried = carry?(settings, review, clone, checkout),
@@ -4036,12 +4040,12 @@ defmodule HalC2Plugins.CodeReview do
   # look read is refused the same way (`{:stale_trust, why}`), and who supplied it is
   # read at the next look. A head ref the forge left behind its branch is no push: the
   # commit the forge lists is fetched instead (`current/5`).
-  defp prepare(settings, review, clone, path, remote) do
+  defp prepare(settings, review, clone, path, remote, sandboxed) do
     trusted? = untrusted(settings, review) == nil
 
     only =
       if trusted?,
-        do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
+        do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1, sandboxed)),
         else: approval(review)
 
     # The head its suppliers were read at, which the list may not show yet.
@@ -4116,9 +4120,9 @@ defmodule HalC2Plugins.CodeReview do
   defp allowed?(%{"headSha" => head}, sha), do: head == sha
 
   @doc """
-  Whether the review of pull request `review` runs in an OpenShell sandbox: always,
-  unless the user chose to review trusted pull requests on this machine and the
-  watch trusts this one (`untrusted/2`). A sandbox that cannot open fails the review;
+  Whether the review of pull request `review` runs in a sandbox: always, unless the
+  user chose to review trusted pull requests on this machine, the watch trusts this
+  one and its commits are vouched for (`vouched?/2`). A sandbox that cannot open fails the review;
   it never runs here instead.
 
   The opt-out is a key of its own so that no stored value of the old
@@ -4128,7 +4132,7 @@ defmodule HalC2Plugins.CodeReview do
   def sandboxed?(settings, review),
     do:
       review["sandbox"] == true or settings["reviewTrustedOnThisMachine"] != true or
-        untrusted(settings, review) != nil
+        not vouched?(settings, review)
 
   defp sandbox_tier(settings), do: settings["sandbox"] || "os"
 
@@ -5125,7 +5129,7 @@ defmodule HalC2Plugins.CodeReview do
           review["autoPost"] != false,
           republishable?(state, review, error),
           publishing(settings, review["repository"]) == "automatic",
-          untrusted(settings, review) == nil,
+          vouched?(settings, review),
           reduce: state do
         state ->
           retried =
@@ -6436,6 +6440,16 @@ defmodule HalC2Plugins.CodeReview do
 
   defp untrusted(_settings, _review), do: "Who opened it has not been read yet."
 
+  # Whether the watch trusts `review`'s pull request and knows who supplied its head.
+  # An unsigned commit on a trusted person's fork is put down to that person, which is
+  # enough to review it without asking. Yet anyone they let push to their fork may have
+  # made it, so its review runs in a sandbox and is not posted on its own. Facts that do
+  # not say which it was are not vouched for.
+  defp vouched?(settings, review),
+    do:
+      untrusted(settings, review) == nil and
+        get_in(review, ["trust", "committersInferred"]) == false
+
   defp with_reason(base, settings, host, actor) do
     case trusted_login_reason(settings, host, actor) do
       nil -> base
@@ -6656,8 +6670,10 @@ defmodule HalC2Plugins.CodeReview do
     )
   end
 
-  defp trusted_at?(review, sha),
-    do: is_binary(sha) and server({:trusted_at, review["key"], review["threadId"], sha}) == true
+  defp trusted_at?(review, sha, sandboxed),
+    do:
+      is_binary(sha) and
+        server({:trusted_at, review["key"], review["threadId"], sha, sandboxed}) == true
 
   defp key(repository, number), do: "#{repository}##{number}"
 

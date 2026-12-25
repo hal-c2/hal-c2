@@ -1049,6 +1049,7 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
        %{tmp_dir: tmp} do
     trust = unsigned_trust(tmp, %{"id" => 1, "owner" => %{"id" => 1, "login" => "acme"}})
     assert trust["committers"] == []
+    assert trust["committersInferred"] == false
     assert trust["isCrossRepository"] == false
   end
 
@@ -1060,12 +1061,36 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
              trust["committers"]
   end
 
-  test "unsigned Forgejo commits on a collaborator's fork are the collaborator's",
+  test "unsigned Forgejo commits on a collaborator's fork are put down to the collaborator",
        %{tmp_dir: tmp} do
     trust = unsigned_trust(tmp, %{"id" => 2, "owner" => %{"id" => 2, "login" => "maint"}})
 
     assert [%{"login" => "maint", "id" => "2", "association" => "COLLABORATOR"}] =
              trust["committers"]
+
+    assert trust["committersInferred"] == true
+  end
+
+  test "Forgejo commits signed by a collaborator on their fork are no guess", %{tmp_dir: tmp} do
+    signed = [
+      %{
+        "committer" => %{"id" => 2, "login" => "maint"},
+        "commit" => %{
+          "verification" => %{"verified" => true, "signer" => %{"username" => "maint"}}
+        }
+      }
+    ]
+
+    trust =
+      unsigned_trust(
+        tmp,
+        %{"id" => 2, "owner" => %{"id" => 2, "login" => "maint"}},
+        %{"id" => 1, "owner" => %{"login" => "acme"}},
+        signed
+      )
+
+    assert [%{"login" => "maint"}] = trust["committers"]
+    assert trust["committersInferred"] == false
   end
 
   test "an unsigned Forgejo head repository without an id is never the repository itself",

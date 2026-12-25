@@ -3138,6 +3138,83 @@ defmodule HalC2.CodeReviewTest do
     assert why =~ "stranger"
   end
 
+  # A trusted person's fork takes pushes from anyone they let in, and an unsigned commit
+  # there says nothing of who made it: it is reviewed on its own, but never here as the
+  # user, and what the review says is the user's to post.
+  test "unsigned commits on a trusted person's own fork are reviewed only in a sandbox, and wait for the user to publish",
+       context do
+    octocat = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    save_settings(%{"publishing" => "automatic"})
+    review = start_review()
+
+    sandboxed? =
+      &apply(@server, :sandboxed?, [%{"reviewTrustedOnThisMachine" => true}, &1])
+
+    # Signed, on a branch of the repository or on their fork, it runs here.
+    refute sandboxed?.(review)
+    rules!(context, head: 1, cross: true, head_owner: octocat, updated: "2026-09-02T00:00:00Z")
+    refresh()
+    assert review()["trust"]["isCrossRepository"] == true
+    refute sandboxed?.(review())
+
+    rules!(context,
+      head: 1,
+      committers: [{:unsigned, octocat}],
+      cross: true,
+      head_owner: octocat,
+      updated: "2026-09-03T00:00:00Z"
+    )
+
+    refresh()
+    assert %{"untrusted" => nil} = review()
+    assert sandboxed?.(review())
+
+    # Facts kept from before the host said which it was vouch for nothing.
+    {_, unsaid} = pop_in(review, ["trust", "committersInferred"])
+    assert sandboxed?.(unsaid)
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "verdict" => "approve", "publishError" => nil} = review()
+    assert posts(context) == []
+    refresh()
+    assert %{"status" => "waiting"} = review()
+    assert posts(context) == []
+  end
+
+  # The run chose its lane from the commits read when it began. A push read while it
+  # fetched must not reach that lane if it would not have been given it.
+  test "a run on this machine does not take up an unsigned push to a fork", context do
+    octocat = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    review = start_review()
+    head = context.shas[2]
+    at = &GenServer.call(@server, {:trusted_at, @key, review["threadId"], head, &1})
+
+    push!(context, 2)
+    rules!(context, head: 2, cross: true, head_owner: octocat, updated: "2026-09-02T00:00:00Z")
+    refresh()
+    assert at.(false)
+
+    rules!(context,
+      head: 2,
+      committers: [{:unsigned, octocat}],
+      cross: true,
+      head_owner: octocat,
+      updated: "2026-09-03T00:00:00Z"
+    )
+
+    refresh()
+    refute at.(false)
+    assert at.(true)
+  end
+
+  # On its own, though only in a sandbox, which this MC cannot open.
   test "unsigned commits on the fork of someone with write access are reviewed", context do
     member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
     custodian = %{"__typename" => "User", "login" => "custodian", "id" => "id-custodian"}
@@ -3153,8 +3230,8 @@ defmodule HalC2.CodeReviewTest do
     save_settings(%{"activation" => "automatic"})
     refresh()
 
-    assert %{"status" => status} = review()
-    assert status in ~w(queued running)
+    assert %{"untrusted" => nil, "status" => "failed", "error" => error} = review()
+    assert error =~ "Review sandboxes are not running"
   end
 
   # A fork's owner the user trusts by login, whose lookup failed, is no one trusted

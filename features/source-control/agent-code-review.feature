@@ -404,10 +404,12 @@ Feature: Agent code review
       And #12 is listed as not reviewed, saying "stranger"
 
     @mc
-    Scenario: Unsigned commits on a trusted person's fork are reviewed on their own
+    Scenario: Unsigned commits on a trusted person's fork are reviewed on their own, only in a sandbox
       Given "code-review" watches "acme/api" automatically and trusts "custodian"
+      And review sandboxes can run on this MC
+      And "code-review" reviews trusted pull requests on this machine
       When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
-      Then a review of #12 starts
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
 
     @mc
     Scenario: A commit an untrusted person signed on a branch of the repository is not reviewed on its own
@@ -865,6 +867,8 @@ Feature: Agent code review
     its report tool and none of HAL-C2's others, and whose prompt quotes only the review
     comments of people HAL-C2 trusts, since anyone may comment; one it does not trust, as the rule on who gets reviews says, is sandboxed whatever
     the setting says, and its review still waits for the user's approval of its head.
+    So is one with unsigned commits on a fork: they count as the fork owner's, but anyone
+    the owner lets push there may have made them.
     The setting replaces "Sandbox every review", whose stored value is not read: a
     saved form stored its old default of off.
 
@@ -1674,6 +1678,16 @@ Feature: Agent code review
       Given the publishing mode for "acme/api" is "automatic"
       And review sandboxes can run on this MC
       And the user approved #12 by "stranger", who is not a member or collaborator, and its review is running
+      When the agent of #12 reports two comments
+      Then the review waits for the user to publish it
+
+    @mc
+    Scenario: A review of unsigned commits on a trusted person's fork is not posted on its own
+      Given the publishing mode for "acme/api" is "automatic"
+      And review sandboxes can run on this MC
+      And "code-review" watches "acme/api" automatically and trusts "custodian"
+      When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
       When the agent of #12 reports two comments
       Then the review waits for the user to publish it
 

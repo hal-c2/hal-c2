@@ -76,10 +76,10 @@ Feature: Agent code review on Forgejo
     And Forgejo pull request #7 is listed as not reviewed, saying "stranger"
 
   @mc
-  Scenario: Unsigned commits on a collaborator's fork are reviewed
+  Scenario: Unsigned commits on a collaborator's fork are reviewed only in a sandbox
     Given the commits of Forgejo pull request #7 are unsigned, on the fork of "maint"
     When the user asks for a review of Forgejo pull request #7
-    Then its thread works in a checkout of the head of Forgejo pull request #7
+    Then the review of Forgejo pull request #7 fails, saying "Review sandboxes are not running on this MC."
 
   @mc
   Scenario: A commit someone untrusted signed on a branch of the repository waits for the user
