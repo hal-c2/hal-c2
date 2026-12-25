@@ -16,7 +16,8 @@
 #   apps/server-ex/lib/hal_c2/thread_archive.ex (what the destination writes of a thread: a plugin's
 #     mark stays behind)
 #   apps/server-ex/lib/hal_c2/portable_sessions.ex (a session the destination already has is its own:
-#     an import leaves it as it is, also where OpenCode wrongly says it is not there)
+#     an import leaves it as it is, also where OpenCode wrongly says it is not there, and an import that
+#     fails takes back only a session it made)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (threadsStay read from the package on disk; an install
 #     cut off at any point leaves the package installed or aside, never missing)
 #   apps/server-ex/lib/hal_c2/project_environment.ex (a session loads the environment of the project it
@@ -1054,6 +1055,34 @@ Feature: Moving a thread and its agent to another machine
         | version |
         | 1       |
         | 2       |
+
+    @mc @plugin-opencode
+    Scenario Outline: An import that fails part way removes the OpenCode session it placed
+      Given "laptop" has OpenCode <version> and "desktop" has OpenCode <version>
+      And "Alpha" runs on OpenCode with a native session on "laptop"
+      And the destination cannot take the thread's events after its files were copied
+      When the user imports the file on "desktop"
+      Then the user is told the import failed
+      And the session the import placed in OpenCode on "desktop" is removed
+      And "desktop" lists no thread "Alpha"
+
+      Examples:
+        | version |
+        | 1       |
+        | 2       |
+
+    # OpenCode 1 only: OpenCode 2 refuses to import a session it was given meanwhile.
+    @mc @plugin-opencode
+    Scenario: Of two imports at once, one that OpenCode stops part way never removes the session of the other
+      Given "laptop" has OpenCode 1 and "desktop" has OpenCode 1
+      And "Alpha" runs on OpenCode with a native session on "laptop"
+      And the file "alpha.hal-c2-thread" was exported from "laptop"
+      And an import of the file on "desktop" waits for OpenCode, which will stop part way
+      When the user imports the file on "desktop" into the project "shop"
+      And the destination cannot take the thread's events after its files were copied
+      And the waiting import goes on
+      Then "Alpha" on "desktop" continues no session that OpenCode there lacks
+      And on the next message a new OpenCode session starts on "desktop" with the handoff
 
     @mc
     Scenario: An import of the previous server's file that fails part way leaves the destination as it was
