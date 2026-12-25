@@ -369,7 +369,8 @@ Feature: Where HAL-C2 keeps its files
       Given a Linux user with no XDG variables and no HAL-C2 home configured
 
     # The MC keeps its files under an "elixir" level in each kind so it never collides
-    # with the server the desktop app hosts, which uses the same root.
+    # with the server the desktop app hosts, which uses the same root. The "*" is the scan
+    # cache's version: each has a file of its own (features/providers/usage.feature).
     @mc
     Scenario Outline: Each of the MC's files lives in the kind it belongs to
       When a user starts the MC from a release
@@ -399,7 +400,7 @@ Feature: Where HAL-C2 keeps its files
         | downloaded tools                | ~/.cache/hal-c2/elixir/tools                      |
         | the ACP registry                | ~/.cache/hal-c2/elixir/acp-registry               |
         | the Pi cache                    | ~/.cache/hal-c2/elixir/pi                         |
-        | the usage scan cache            | ~/.cache/hal-c2/elixir/usage-scan-cache.v4.bin    |
+        | the usage scan cache            | ~/.cache/hal-c2/elixir/usage-scan-cache.v*.bin    |
         | model rates for usage           | ~/.cache/hal-c2/elixir/usage-model-rates.json     |
         | temporary files                 | ~/.cache/hal-c2/elixir/tmp                        |
 

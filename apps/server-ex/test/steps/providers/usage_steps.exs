@@ -886,7 +886,11 @@ defmodule HalC2.Steps.Providers.Usage do
   step "the older MC's saved scan is unchanged, for an MC rolled back to read", context do
     {older, bytes} = context.older_cache
     assert File.read!(older) == bytes
-    assert %{version: 4} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    # The newer MC saved a scan of its own, in another file.
+    assert HalC2.Usage.cache_path() != older
+    %{version: older_version} = :erlang.binary_to_term(bytes)
+    %{version: version} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    assert version > older_version
     context
   end
 

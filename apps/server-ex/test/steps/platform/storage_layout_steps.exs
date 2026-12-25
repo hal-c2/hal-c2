@@ -636,7 +636,9 @@ defmodule HalC2.Steps.Platform.StorageLayout do
         assert under.(HalC2.Pi.extension_path())
 
       "the usage scan cache" ->
-        assert HalC2.Usage.cache_path() == expected
+        # The path's `*` is the cache's version, a number a new scan format raises.
+        pattern = expected |> Regex.escape() |> String.replace("\\*", "\\d+")
+        assert HalC2.Usage.cache_path() =~ Regex.compile!("\\A#{pattern}\\z")
 
       "model rates for usage" ->
         assert HalC2.Usage.Pricing.snapshot_path() == expected
