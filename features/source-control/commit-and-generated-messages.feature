@@ -26,6 +26,7 @@
 #   apps/server-ex/lib/hal_c2/text_generation.ex (pr_content)
 #   apps/web/src/components/GitActionsControl.tsx (commit dialog)
 #   packages/qml/HalC2/Bricks/GitActions.qml (commit dialog)
+#   packages/qml/HalC2/Bricks/js/commitFiles.js (which files a commit takes)
 #   apps/desktop-qt/src/native/GitController.cpp (runs the desktop's actions through gitAction, its toasts)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (a cluster member's requests)
 #   apps/desktop-qt/tests/tst_GitActions.qml
@@ -129,14 +130,14 @@ Feature: Committing with written or generated messages
       | commits it                          |
       | switches to another thread and back |
 
-  @tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: A file left out stays out while the list of changes moves
     When the user leaves "src/tax.ts" out of the commit and "src/total.ts" changes
     And the user finishes the commit
     Then the commit holds "src/cart.ts" and "src/total.ts"
 
   # The MC lists a folder of very many new files as one row, "new/".
-  @tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: A file left out stays out when its folder is listed as one row
     When the user leaves "new/key.pem" out of the commit and "new/" is listed as one row
     And the user finishes the commit
