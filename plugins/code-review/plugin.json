@@ -214,7 +214,7 @@
       "label": "Review sandbox",
       "type": "choice",
       "options": [
-        { "value": "os", "label": "OS sandbox (Bubblewrap / Seatbelt)" },
+        { "value": "os", "label": "OS sandbox (Linux Bubblewrap)" },
         { "value": "microvm", "label": "MicroVM (Linux KVM)" },
         { "value": "openshell", "label": "OpenShell (Claude / Codex)" }
       ],

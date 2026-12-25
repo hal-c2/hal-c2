@@ -1,7 +1,7 @@
 defmodule HalC2.ReviewSandbox do
   @moduledoc """
   Code-review sandboxes backed by HAL-C2's built-in `HalC2.AgentSandbox` (`"os"`
-  Bubblewrap/Seatbelt or Linux KVM `"microvm"`), with ALL model inference
+  Bubblewrap or KVM `"microvm"`, both on Linux), with ALL model inference
   abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`.
 
   Every built-in agent whose runtime supports `:contain` (`codex`, `claudeAgent`,
@@ -70,10 +70,10 @@ defmodule HalC2.ReviewSandbox do
   @spec tier?(term) :: boolean
   def tier?(tier), do: tier in @tiers
 
-  @doc "Whether this machine can run `tier` (`\"os\"` or `\"microvm\"`)."
+  @doc "Whether this machine can run a review in `tier` (`\"os\"` or `\"microvm\"`)."
   @spec check(String.t()) :: {:ok, module} | {:error, String.t()}
   def check(tier \\ "os")
-  def check(tier) when tier in @tiers, do: AgentSandbox.machine(tier)
+  def check(tier) when tier in @tiers, do: AgentSandbox.review_machine(tier)
   def check(tier), do: {:error, "Unknown agent sandbox tier: #{inspect(tier)}."}
 
   @doc """

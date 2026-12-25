@@ -851,7 +851,7 @@ Feature: Agent code review
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
     The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"
-    setting picks: the OS sandbox (Bubblewrap or Seatbelt, the default), a microVM, or
+    setting picks: the OS sandbox (Bubblewrap, the default), a microVM, or
     OpenShell. Each gives it a checkout of the pull request whose repository has that
     pull request's history and no other's, a home of its own, no
     credential in its environment, and a network that reaches only its model and the one
@@ -1256,8 +1256,8 @@ Feature: Agent code review
       When the MC starts again
       Then that sandbox and its provider are deleted
 
-    # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap or
-    # Seatbelt, the default) or "microvm"; "openshell" is the OpenShell sandbox above.
+    # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap,
+    # the default) or "microvm"; "openshell" is the OpenShell sandbox above.
     # Every provider reaches its model only through the MC's per-review CLIProxyAPI
     # gateway on loopback. The MC carries these (test/hal_c2/review_sandbox_test.exs,
     # prop/hal_c2/review_sandbox_prop_test.exs,
@@ -1299,6 +1299,21 @@ Feature: Agent code review
       When #12 is reviewed
       Then its agent can read the history of the head and base of #12
       And it can read no commit only #13 has, nor any submodule the MC fetched
+
+    # No Mac has shown that its Seatbelt profile holds an agent that works for whoever
+    # wrote the pull request. test/hal_c2/review_sandbox_test.exs
+    @mc @backlog-mc
+    Scenario Outline: The built-in sandbox holds no review on a Mac
+      Given an MC on macOS
+      And pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And <machine>
+      When "code-review" reviews #12
+      Then <outcome>
+
+      Examples:
+        | machine                                                     | outcome                                                         |
+        | no other machine of the cluster can open a review's sandbox | the review of #12 is failed saying to choose OpenShell          |
+        | a Linux machine of the cluster can open a review's sandbox  | the Linux machine reviews #12                                   |
 
     @mc @backlog-mc
     Scenario: Cursor cannot review in the built-in sandbox

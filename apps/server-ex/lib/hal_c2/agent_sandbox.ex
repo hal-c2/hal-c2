@@ -169,6 +169,30 @@ defmodule HalC2.AgentSandbox do
     with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
+  # A review's agent works for whoever wrote the pull request, and no Mac has shown that
+  # the Seatbelt profile holds such an agent: it denies files and the network, but a
+  # program there may still ask launchd or LaunchServices to start one outside it, and
+  # signal the user's others.
+  @no_seatbelt_review "HAL-C2's own sandbox does not hold a review on macOS yet. " <>
+                        "Choose OpenShell under Settings › Code review › Review sandbox, " <>
+                        "or review on a Linux machine."
+
+  @doc """
+  Whether this machine can make `tier` for a review of code nobody here vouched for
+  (`review_spec/1`), as `machine/1` answers for a project's own agents.
+  """
+  @spec review_machine(String.t()) :: {:ok, module} | {:error, String.t()}
+  def review_machine(tier) do
+    with {:ok, driver} <- review_driver(tier), :ok <- driver.check(), do: {:ok, driver}
+  end
+
+  defp review_driver(tier) do
+    case driver(tier) do
+      {:ok, HalC2.AgentSandbox.Seatbelt} -> {:error, @no_seatbelt_review}
+      answer -> answer
+    end
+  end
+
   @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
   @type machine_answer :: {:ok, module} | {:error, String.t()}
 
@@ -240,9 +264,10 @@ defmodule HalC2.AgentSandbox do
   @doc """
   A hardened containment spec for an untrusted code-review thread:
   - Model inference is abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`
-    on the MC loopback port (`mc_port`), which is bridged into OS sandboxes (bubblewrap,
-    Seatbelt) and KVM microVMs alike. Egress allows ONLY loopback `mc_port` (plus any
-    explicit `extra_hosts`); no direct upstream model hosts and no git forges.
+    on the MC loopback port (`mc_port`), which is bridged into bubblewrap and KVM microVMs
+    alike; a Mac's Seatbelt is refused (`review_machine/1`). Egress allows ONLY loopback
+    `mc_port` (plus any explicit `extra_hosts`); no direct upstream model hosts and no git
+    forges.
   - No host provider credential directories (`~/.claude`, `~/.codex`, `~/.gemini`,
     `~/.config/opencode`, etc.) are mounted; only an ephemeral per-review `review_home`
     directory is writable.
@@ -261,7 +286,7 @@ defmodule HalC2.AgentSandbox do
     tier = tier(Map.get(args, :tier, "os"))
     mc_port = HalC2.Web.port()
 
-    with {:ok, driver} <- driver(tier),
+    with {:ok, driver} <- review_driver(tier),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = review_hosts(provider, [mc_port], Map.get(args, :extra_hosts, [])),

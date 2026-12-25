@@ -620,7 +620,7 @@ Column {
                 objectName: "codeReviewSetting:sandbox"
                 Layout.fillWidth: true
                 options: [
-                    { value: "os", label: qsTr("OS sandbox (Bubblewrap / Seatbelt)") },
+                    { value: "os", label: qsTr("OS sandbox (Linux Bubblewrap)") },
                     { value: "microvm", label: qsTr("MicroVM (Linux KVM)") },
                     { value: "openshell", label: qsTr("OpenShell (Claude / Codex)") }
                 ]

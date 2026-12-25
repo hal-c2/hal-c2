@@ -241,7 +241,8 @@ agent, or in the microVM tier, use HTTPS remotes. A provider's own sandbox still
 one.
 
 The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
-allowed. macOS has a sandbox profile that has not been tested yet, and Windows has no OS sandbox.
+allowed. macOS has a sandbox profile that has not been tested yet, so
+[code reviews](code-review.md#reviews-in-a-sandbox) do not use it. Windows has no OS sandbox.
 
 The microVM tier currently needs x86_64 Linux, `/dev/kvm`, and HAL-C2's pinned VMM and guest image in
 the MC's cache. The image builder is in the MC's `priv/agent-microvm` directory; a maintainer must

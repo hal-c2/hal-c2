@@ -799,6 +799,23 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, ^message} = HalC2.Subprocess.start(["true"], contain: spec)
     end
 
+    # Its Seatbelt profile has held no such agent on a Mac yet, so a review there fails, or
+    # goes to a machine of the cluster that is ready. A project's own agents still use it.
+    test "a Mac is not ready for a review and opens no sandbox for one",
+         %{checkout: checkout, clone: clone} do
+      HalC2.Test.Env.put_app(:os_type, {:unix, :darwin})
+
+      refute ReviewSandbox.ready?("os")
+      assert %{"ready" => false, "reason" => reason} = ReviewSandbox.machine_status("os")
+      assert reason =~ "macOS"
+      assert reason =~ "OpenShell"
+
+      thread_id = "review-mac-#{System.unique_integer([:positive])}"
+      assert {:error, ^reason} = open_review(thread_id, checkout, clone, 0)
+      assert ReviewSandbox.binding(thread_id) == nil
+      refute match?({:error, ^reason}, AgentSandbox.machine("os"))
+    end
+
     # From the main check on 2d99163fa0 (code-review claims properties): with no review
     # sandbox server, `open/1` exited its caller, so the review failed as a crash rather
     # than for want of a sandbox, and was never offered to a machine that has one.

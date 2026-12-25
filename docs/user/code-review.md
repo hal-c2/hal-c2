@@ -161,7 +161,9 @@ retried: publish it again once the limit resets.
 Every review runs in a sandbox. **Review sandbox** picks which: the OS sandbox, a
 microVM or OpenShell. The first two are HAL-C2's own
 [agent sandbox](project-settings.md#agent-sandbox), whose agent reaches its model
-through the [CLIProxyAPI plugin](plugins.md#cliproxyapi). None of the arguments,
+through the [CLIProxyAPI plugin](plugins.md#cliproxyapi). Both need
+Linux: a Mac reviews in OpenShell, or leaves the review to a Linux machine of your
+cluster. None of the arguments,
 variables or keys you set for that agent reach the review. Cursor cannot use that
 plugin, so it cannot review in a sandbox. OpenShell needs
 [OpenShell on the MC](openshell.md), which **Settings › Review sandboxes** installs,
