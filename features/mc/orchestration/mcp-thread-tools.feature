@@ -117,6 +117,14 @@ Feature: Agents working with threads through MCP tools
     And messages the user typed name no sending thread
 
   @mc
+  Scenario: Reading a rolled-back thread marks the messages it no longer shows
+    Given "t2" has 5 messages
+    And "t2" is rolled back to its first turn
+    When the agent of "caller" reads all of "t2"
+    Then the two messages of the second turn are marked as rolled back and the rest are not marked
+    And every message keeps its position
+
+  @mc
   Scenario: The activity view includes tool work, not just messages
     When the agent of "caller" reads "t2" in the activity view
     Then commands, file changes and other items are included

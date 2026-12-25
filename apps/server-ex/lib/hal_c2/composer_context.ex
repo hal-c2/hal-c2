@@ -25,93 +25,194 @@ defmodule HalC2.ComposerContext do
   # JavaScript's Number.MAX_SAFE_INTEGER, the contract's limit on an offset.
   @citation_offset_max 9_007_199_254_740_991
 
-  # The limits `OrchestrationMessageContext` puts on the records of a context and on a
-  # preview annotation's fields, as `composerContext.ts` states them: a number is the
-  # most UTF-16 code units of a text, `{count, limit}` the most entries of a list and
-  # the limit on each.
+  # The limits `OrchestrationMessageContext` puts on a context and on the fields of each
+  # kind of record, as `composerContext.ts` states them: a number is the most UTF-16 code
+  # units of a text, `{:trimmed, max}` the same without the space around it, `{:json, max}`
+  # the most of a value as JSON, and `{count, limit}` the most entries of a list and the
+  # limit on each.
   @max_records 200
+  @max_context 16_000_000
   @short 2_048
+  @id_limit {:trimmed, 128}
+  @attachment %{
+    "attachmentId" => @id_limit,
+    "name" => {:trimmed, 255},
+    "mimeType" => {:trimmed, 100}
+  }
   @element %{
     "pageUrl" => @short,
     "pageTitle" => @short,
-    "tagName" => 255,
+    "tagName" => {:trimmed, 255},
     "selector" => @short,
     "htmlPreview" => 8_000,
     "componentName" => @short,
     "source" => %{"functionName" => @short, "fileName" => @short},
     "styles" => 8_000
   }
-  @preview_annotation %{
-    "label" => @label_max,
-    "annotationId" => @short,
-    "pageUrl" => @short,
-    "pageTitle" => @short,
-    "comment" => 8_000,
-    "targetSummary" => @short,
-    "styleChanges" => {200, @short},
-    "elements" => {50, @element},
-    "elementIds" => {50, @short},
-    "styleChangeDetails" =>
-      {200,
+  # What a refusal calls each kind, and its limits beside those of every record.
+  @known_records %{
+    "image" => {"An image", @attachment},
+    "file" => {"A file", @attachment},
+    "terminal" =>
+      {"A terminal excerpt",
        %{
-         "targetId" => @short,
-         "selector" => @short,
-         "property" => @short,
-         "previousValue" => 8_000,
-         "value" => 8_000
-       }}
+         "terminalId" => {:trimmed, 255},
+         "terminalLabel" => {:trimmed, 255},
+         "text" => 64_000
+       }},
+    "element" => {"A picked element", @element},
+    "preview-annotation" =>
+      {"A preview annotation",
+       %{
+         "annotationId" => @short,
+         "pageUrl" => @short,
+         "pageTitle" => @short,
+         "comment" => 8_000,
+         "targetSummary" => @short,
+         "styleChanges" => {200, @short},
+         "elements" => {50, @element},
+         "elementIds" => {50, @short},
+         "styleChangeDetails" =>
+           {200,
+            %{
+              "targetId" => @short,
+              "selector" => @short,
+              "property" => @short,
+              "previousValue" => 8_000,
+              "value" => 8_000
+            }},
+         "screenshotContextId" => @id_limit
+       }},
+    "review-comment" =>
+      {"A review comment",
+       %{
+         "sectionId" => {:trimmed, 255},
+         "sectionTitle" => @short,
+         "filePath" => {:trimmed, @short},
+         "rangeLabel" => @short,
+         "text" => 16_000,
+         "diff" => 32_000,
+         "fenceLanguage" => 64,
+         "pullRequest" => %{
+           "title" => @short,
+           "url" => @short,
+           "headBranch" => @short,
+           "baseBranch" => @short
+         }
+       }},
+    "mention" => {"A mention", %{"path" => {:trimmed, @short}}},
+    "skill" => {"A skill", %{"name" => {:trimmed, 255}}},
+    "thread" => {"A thread", %{"title" => @label_max}}
   }
+  @every_record %{"contextId" => @id_limit, "label" => @label_max}
+  @records Map.new(@known_records, fn {kind, {name, limits}} ->
+             {kind, {name, Map.merge(limits, @every_record)}}
+           end)
+  @other_record {"A context record",
+                 Map.merge(@every_record, %{
+                   "kind" => {:trimmed, 40},
+                   "payload" => {:json, 64_000}
+                 })}
 
   # What the agent reads for a message of attachments and no words (upstream #16480).
   @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
 
   @doc """
   `:ok` for a context a client hands in that is within the contract's limits on its
-  number of records and on its preview annotations, else `{:error, message}` naming the
-  one it is over. Stored messages are not checked: they are read as they are.
+  number of records, on their fields and on its size as a whole, else `{:error, message}`
+  naming what is over and the limit. Stored messages are not checked: they are read as
+  they are.
   """
   @spec check(term) :: :ok | {:error, String.t()}
   def check(%{"records" => records}) when is_list(records) do
     if length(records) > @max_records do
       {:error, "A message can carry at most #{@max_records} context records."}
     else
-      Enum.find_value(records, :ok, fn
-        %{"kind" => "preview-annotation"} = record ->
-          with {field, max, unit} <- over(record, @preview_annotation, nil) do
-            {:error, "A preview annotation's #{field} can be at most #{delimited(max)} #{unit}."}
-          end
-
-        _ ->
-          nil
+      # One pass: measuring a record checks its fields and adds up its size.
+      Enum.reduce(records, 1, fn record, size ->
+        {name, limits} = record_limits(record)
+        size = size + measure(record, limits, {name, nil}) + 1
+        within(size, @max_context, {"A message", "context"})
       end)
+
+      :ok
     end
+  catch
+    {:over, message} -> {:error, message}
   end
 
   def check(_context), do: :ok
 
-  # The first `{field, max, unit}` of `value` that is over its limit, else nil. A value
-  # of another type than its limit's is left to `readable?/1`.
-  defp over(value, max, field) when is_integer(max) and is_binary(value) do
-    # The contract trims a tag name before measuring it, and no other field here.
-    value = if field == "tagName", do: String.trim(value), else: value
-    if units(value) > max, do: {field, max, "characters"}
+  defp record_limits(%{"kind" => kind}) when is_map_key(@records, kind), do: @records[kind]
+  defp record_limits(_record), do: @other_record
+
+  # How long `value` is as `JSON.stringify` writes it, throwing `{:over, message}` at the
+  # first text or list in it over its limit. `at` is what a refusal names: the record and
+  # the field. A value of another type than its limit's is only measured.
+  defp measure(text, limit, at) when is_binary(text) do
+    {units, escapes} = lengths(text, 0, 0)
+
+    case limit do
+      {:trimmed, max} when units > max -> within(units(String.trim(text)), max, at)
+      max when is_integer(max) -> within(units, max, at)
+      _ -> :ok
+    end
+
+    within_json(units + escapes + 2, limit, at)
   end
 
-  defp over(values, {count, limit}, field) when is_list(values) do
-    if length(values) > count,
-      do: {field, count, "entries"},
-      else: Enum.find_value(values, &over(&1, limit, field))
+  defp measure(values, limit, at) when is_list(values) do
+    each =
+      case limit do
+        {count, each} when is_integer(count) ->
+          within(length(values), count, at, "entries")
+          each
+
+        _ ->
+          nil
+      end
+
+    values
+    |> Enum.reduce(1, &(measure(&1, each, at) + 1 + &2))
+    |> max(2)
+    |> within_json(limit, at)
   end
 
-  defp over(%{} = value, %{} = limits, _field),
-    do: Enum.find_value(limits, fn {key, limit} -> over(value[key], limit, key) end)
+  defp measure(%{} = value, limit, {name, _field} = at) do
+    limits = if is_map(limit), do: limit, else: %{}
 
-  defp over(_value, _limit, _field), do: nil
+    value
+    |> Enum.reduce(1, fn {key, field}, size ->
+      size + measure(key, nil, at) + 1 + measure(field, limits[key], {name, key}) + 1
+    end)
+    |> max(2)
+    |> within_json(limit, at)
+  end
 
-  defp delimited(number) when number < 1_000, do: Integer.to_string(number)
+  # JavaScript writes a whole number without a fraction, whatever it was read as.
+  defp measure(number, _limit, _at) when is_float(number) do
+    if abs(number) < 1.0e21 and trunc(number) == number,
+      do: byte_size(Integer.to_string(trunc(number))),
+      else: byte_size(Float.to_string(number))
+  end
+
+  defp measure(value, _limit, _at) when is_integer(value),
+    do: byte_size(Integer.to_string(value))
+
+  defp measure(nil, _limit, _at), do: 4
+  defp measure(value, _limit, _at) when is_atom(value), do: byte_size(Atom.to_string(value))
+
+  defp within_json(size, {:json, max}, at), do: within(size, max, at)
+  defp within_json(size, _limit, _at), do: size
+
+  defp within(size, max, at, unit \\ "characters")
+  defp within(size, max, _at, _unit) when size <= max, do: size
+
+  defp within(_size, max, {name, field}, unit),
+    do: throw({:over, "#{name}'s #{field} can be at most #{delimited(max)} #{unit}."})
 
   defp delimited(number),
-    do: "#{div(number, 1_000)},#{String.pad_leading("#{rem(number, 1_000)}", 3, "0")}"
+    do: String.replace(Integer.to_string(number), ~r/\B(?=(\d{3})+$)/, ",")
 
   @doc "The text a provider reads for a message with `context` (or nil)."
   def for_provider(text, context) do
@@ -313,7 +414,25 @@ defmodule HalC2.ComposerContext do
   end
 
   # A length as the contract counts it, in UTF-16 code units.
-  defp units(text), do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
+  defp units(text), do: text |> lengths(0, 0) |> elem(0)
+
+  # A text's UTF-16 code units, and how many more its escapes add to it as JSON
+  # (`JSON.stringify`, the quotes around it aside). A character outside the basic plane,
+  # four bytes of UTF-8, is two units.
+  defp lengths(<<byte, rest::binary>>, units, escapes) when byte in ~c(\b\t\n\f\r"\\),
+    do: lengths(rest, units + 1, escapes + 1)
+
+  defp lengths(<<byte, rest::binary>>, units, escapes) when byte < 0x20,
+    do: lengths(rest, units + 1, escapes + 5)
+
+  defp lengths(<<byte, rest::binary>>, units, escapes) when byte in 0x80..0xBF,
+    do: lengths(rest, units, escapes)
+
+  defp lengths(<<byte, rest::binary>>, units, escapes) when byte >= 0xF0,
+    do: lengths(rest, units + 2, escapes)
+
+  defp lengths(<<_byte, rest::binary>>, units, escapes), do: lengths(rest, units + 1, escapes)
+  defp lengths(<<>>, units, escapes), do: {units, escapes}
 
   @doc "Points image and file records at the ids their uploads were claimed under."
   def remap_attachments(nil, _before, _after), do: nil

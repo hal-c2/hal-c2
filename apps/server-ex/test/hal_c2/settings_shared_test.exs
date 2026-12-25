@@ -244,6 +244,44 @@ defmodule HalC2.SettingsSharedTest do
       assert_received {:hal_c2_keybindings, _, ^theirs}
     end
 
+    test "a member's value in place stays the member's when its records do not follow",
+         %{path: path, records: records} do
+      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
+      incoming = %{"defaultRuntimeMode" => record(at + 1, "zz", "approval-required")}
+      # The records are written beside their file, and then cannot take its place.
+      File.rm!(records)
+      File.mkdir!(records)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Settings.merge_shared(incoming)
+          _ = :sys.get_state(Settings)
+        end)
+
+      assert log =~ "shared settings not saved"
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "approval-required"}
+      assert {%{"defaultRuntimeMode" => "approval-required"}, 2} = Settings.get()
+      assert Settings.shared_records() == incoming
+      refute File.exists?(records <> ".hal-c2.tmp")
+
+      # The next check does not stamp the value as this MC's own edit, made now.
+      File.rmdir!(records)
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert Settings.shared_records() == incoming
+
+      # And the next save of the records writes them.
+      {:ok, 3} =
+        Settings.put(
+          %{"defaultRuntimeMode" => "approval-required", "worktreeSubmodules" => "none"},
+          2
+        )
+
+      assert %{"defaultRuntimeMode" => saved} = JSON.decode!(File.read!(records))
+      assert saved == incoming["defaultRuntimeMode"]
+    end
+
     test "a member's merge whose records cannot be written changes nothing, not even later",
          %{path: path, records: records} do
       {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
@@ -685,15 +723,71 @@ defmodule HalC2.SettingsSharedTest do
           {AfterRead.made?(edit), state}
         end
 
-        # The server it starts as reads the edit at its first check.
+        # The start reads the document again, and writes the edit cleaned up.
         assert {true, state} = start |> Task.async() |> Task.await()
-        assert File.read!(path) == edited
-        assert state.stamp != :erlang.md5(edited)
+        assert state.settings["environmentIcon"] == "laptop"
+        assert JSON.decode!(File.read!(path)) == state.settings
+        assert state.stamp == :erlang.md5(File.read!(path))
       end)
 
       start_supervised!(Settings)
       assert Settings.settings()["environmentIcon"] == "laptop"
       assert Settings.settings()["plugins"]["probe"]["providerInstances"] == []
+    end
+
+    test "a document put back as the MC starts keeps the secrets it stands for", %{path: path} do
+      plain = &%{"name" => "TOKEN", "value" => &1, "sensitive" => true}
+
+      doc = fn entry, password ->
+        %{
+          "providers" => %{"opencode" => %{"serverPassword" => password}},
+          "providerInstances" => %{"work" => %{"driver" => "codex", "environment" => [entry]}},
+          "mcpConnectors" => [
+            %{"id" => "c1", "name" => "docs", "command" => "docs", "env" => [entry]}
+          ]
+        }
+      end
+
+      {:ok, 1} = Settings.put(doc.(plain.("kept"), "kept"), 0)
+      :ok = stop_supervised(Settings)
+      redacted = File.read!(path)
+      refute redacted =~ "kept"
+
+      # Other secrets typed into the file, taken back by hand as the MC starts with them.
+      File.write!(path, JSON.encode!(doc.(plain.("typed"), "typed")))
+
+      start = fn ->
+        edit = AfterRead.write(self(), path, redacted)
+        {:ok, state, _} = Settings.init(nil)
+        {AfterRead.made?(edit), state}
+      end
+
+      assert {true, state} = start |> Task.async() |> Task.await()
+      assert File.read!(path) == redacted
+      assert state.settings == JSON.decode!(redacted)
+
+      assert HalC2.ProviderSecrets.value("work", "TOKEN") == "kept"
+      password = state.settings["providers"]["opencode"]["serverPassword"]
+      assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password) == "kept"
+      [id, name] = Enum.map(["c1", "TOKEN"], &Base.url_encode64(&1, padding: false))
+      assert HalC2.Secrets.get("mcp-connector-#{id}-env-#{name}") == "kept"
+    end
+
+    test "a command's save beside the MC does not touch what the MC is writing", %{path: path} do
+      :ok = stop_supervised(Settings)
+      File.write!(path, JSON.encode!(%{"environmentIcon" => "laptop"}))
+      # The MC's own next document, not in place yet.
+      File.write!(path <> ".hal-c2.tmp", "the MC's")
+
+      assert :ok = Settings.update(&Map.put(&1, "environmentIcon", "desktop"))
+      assert JSON.decode!(File.read!(path)) == %{"environmentIcon" => "desktop"}
+      assert File.read!(path <> ".hal-c2.tmp") == "the MC's"
+
+      # One that fails leaves nothing of its own either.
+      HalC2.Test.Env.put_app(:file_rename, fn _tmp, _path -> {:error, :eio} end)
+      assert {:error, message} = Settings.update(&Map.put(&1, "environmentIcon", "x"))
+      assert message =~ "settings.json"
+      assert Path.wildcard(path <> ".*", match_dot: true) == [path <> ".hal-c2.tmp"]
     end
 
     test "a document an editor moved aside for a moment resets nothing", %{path: path} do
