@@ -198,7 +198,7 @@ defmodule HalC2.Checkpoint do
                [
                  turn_start(cwd, previous, ref),
                  "#{ref}^{tree}",
-                 "--" | Workspace.git_scope(cwd).all
+                 "--" | Workspace.own_scope(cwd).all
                ]
            ) do
       numstat_files(numstat)
@@ -346,7 +346,7 @@ defmodule HalC2.Checkpoint do
              @diff ++
                ~w(--patch --src-prefix=a/ --dst-prefix=b/) ++
                if(ignore_whitespace, do: ["--ignore-all-space"], else: []) ++
-               [start, "#{to_ref}^{tree}", "--" | Workspace.git_scope(cwd).all],
+               [start, "#{to_ref}^{tree}", "--" | Workspace.own_scope(cwd).all],
              max_bytes: @diff_max_bytes
            ) do
       {:ok, diff_result(thread_id, from, to, diff)}
@@ -510,9 +510,43 @@ defmodule HalC2.Checkpoint do
   # A checkpoint with a file where a folder holding the MC's own now is: git would
   # remove that folder, the MC's files with it, to write the file.
   defp mc_kept(cwd, commit) do
-    above = Workspace.git_scope(cwd).held |> Enum.flat_map(&folders_above/1) |> Enum.uniq()
+    held = Workspace.git_scope(cwd).held
+    above = held |> Enum.flat_map(&folders_above/1) |> Enum.uniq()
     specs = Enum.map(above, &(":(top,literal)" <> &1))
 
+    with :ok <- unmarked(cwd, commit, held -- Workspace.own_scope(cwd).held),
+         do: not_above(cwd, commit, above, specs)
+  end
+
+  # A checkpoint with files in a folder that is another MC's now, taken before the folder
+  # was marked as one. They may be that MC's live state, or the user's under a marker put
+  # there since: neither is written over, nor left out of the restore unsaid.
+  defp unmarked(_cwd, _commit, []), do: :ok
+
+  defp unmarked(cwd, commit, others) do
+    list = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit, "--"]
+
+    Enum.reduce_while(others, :ok, fn ":(top,literal)" <> home = spec, :ok ->
+      case git(cwd, list ++ [spec]) do
+        {:ok, ""} ->
+          {:cont, :ok}
+
+        {:ok, _files} ->
+          home = Workspace.OtherHomes.named(home)
+
+          {:halt,
+           {:error,
+            {1,
+             "the checkpoint has files in #{home}, which is marked as another MC's folder. " <>
+               "To restore them, stop that MC and remove #{home}/#{HalC2.HomeMarker.name()}"}}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp not_above(cwd, commit, above, specs) do
     with [_ | _] <- above,
          {:ok, out} <- git(cwd, ["ls-tree", "-z", "--full-tree", commit, "--" | specs]),
          name when name != nil <- Enum.find(above, &(&1 in files_listed(out))) do

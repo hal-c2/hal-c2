@@ -51,7 +51,8 @@ defmodule HalC2.Paths do
   Creates the MC's directories that do not exist yet, and the data directory's
   `secrets`, readable only by the user. One an earlier MC or the installer
   left wider is tightened: the MC's folders are its owner's alone (upstream
-  #27904), their parents are not touched.
+  #27904), their parents are not touched. Each of the four is marked as an MC's
+  (`HalC2.HomeMarker`).
   """
   # The directories are this MC's own, from its configured home.
   # sobelow_skip ["Traversal.FileModule"]
@@ -60,6 +61,11 @@ defmodule HalC2.Paths do
       mkdir_private!(dir)
       File.chmod!(dir, 0o700)
     end
+
+    @kinds
+    |> Enum.map(&Map.fetch!(dirs, &1))
+    |> Enum.uniq()
+    |> Enum.each(&HalC2.HomeMarker.write/1)
   end
 
   @doc """

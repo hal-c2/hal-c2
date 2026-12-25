@@ -10,7 +10,9 @@ defmodule HalC2.Vcs do
 
   alias HalC2.Git
   alias HalC2.Vcs.CheckoutLock
+  alias HalC2.Vcs.Submodules
   alias HalC2.Vcs.UntrackedFailures
+  alias HalC2.Workspace
 
   # A big repository's checkout or removal takes minutes.
   @worktree_timeout 300_000
@@ -115,8 +117,8 @@ defmodule HalC2.Vcs do
       {:ok, %{truncated: true}} ->
         {:error, "git status produced too much output (more than #{max} bytes)"}
 
-      {:ok, %{status: 0, out: status}} ->
-        {:ok, local_status(cwd, status), status}
+      {:ok, %{status: 0, out: status, unchanged: unchanged}} ->
+        {:ok, local_status(cwd, status, unchanged), status}
 
       {:error, reason} ->
         {:error, reason}
@@ -173,14 +175,43 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp status_with(cwd, untracked, opts),
-    do:
-      Git.run(
-        cwd,
-        ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++
-          HalC2.Workspace.git_scope(cwd).all,
-        opts
-      )
+  # `unchanged` are the submodules left out of `out`, for having no change but an MC's own
+  # files. A listing of every untracked file shows by itself whether another MC's
+  # directory is there, which is left out of it after; collapsed roots do not.
+  defp status_with(cwd, untracked, opts) do
+    all? = untracked == "all"
+    scope = if all?, do: Workspace.own_scope(cwd), else: Workspace.git_scope(cwd)
+    args = ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++ scope.all
+
+    with {:ok, %{status: 0, truncated: false, out: out} = read} <- Git.run(cwd, args, opts) do
+      records = String.split(out, <<0>>, trim: true)
+      homes = if all?, do: Workspace.other_homes(cwd, untracked_paths(out)), else: []
+      unchanged = Submodules.unchanged(Workspace.repository_top(Workspace.real(cwd)), records)
+
+      out = if homes == [] and unchanged == [], do: out, else: without(records, homes, unchanged)
+      {:ok, Map.merge(read, %{out: out, unchanged: unchanged})}
+    end
+  end
+
+  # Status `records` without the untracked files in `homes` and the `unchanged` submodules.
+  defp without(records, homes, unchanged) do
+    records
+    |> Enum.chunk_while(
+      nil,
+      fn
+        "2 " <> _ = renamed, nil -> {:cont, renamed}
+        record, nil -> {:cont, [record], nil}
+        old, renamed -> {:cont, [renamed, old], nil}
+      end,
+      &{:cont, &1}
+    )
+    |> Enum.reject(fn
+      ["? " <> path] -> Enum.any?(homes, &Workspace.within?(&1, path))
+      ["1 " <> _ = record] -> unchanged != [] and hd(parse_changed([record], [])) in unchanged
+      _ -> false
+    end)
+    |> Enum.map_join(fn records -> Enum.map_join(records, &(&1 <> <<0>>)) end)
+  end
 
   @doc "The time, in ms, that status's waits are counted in; `:vcs_clock` stands in for it."
   def now do
@@ -203,12 +234,13 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp local_status(cwd, status) do
+  defp local_status(cwd, status, unchanged) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
-    # What the listing left out of `status` is left out of the counts too.
-    scope = HalC2.Workspace.git_scope(cwd).all
-    stats = numstat(cwd, scope)
+    # What the listing left out of `status` is left out of the counts too. Git has no file
+    # in another MC's directory to count.
+    scope = Workspace.own_scope(cwd).all
+    stats = cwd |> numstat(scope) |> Map.drop(unchanged)
     default = default_branch(cwd, @host_default_wait)
 
     # Status lists paths from the repository's top, which a project nested in its
@@ -249,7 +281,8 @@ defmodule HalC2.Vcs do
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => working_tree,
-      "branchChanges" => branch_changes(cwd, scope, branch.head, untracked, working_tree)
+      "branchChanges" =>
+        branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
     }
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
     |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
@@ -277,14 +310,27 @@ defmodule HalC2.Vcs do
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
-  defp branch_changes(cwd, scope, head, untracked, working_tree) do
+  defp branch_changes(cwd, {scope, unchanged}, head, untracked, working_tree) do
     base = head && Git.base_branch(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
          {:ok, merge_base} <- Git.ok(cwd, ["merge-base", "--end-of-options", base, "HEAD"]) do
-      tracked =
-        numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--" | scope])
+      diff = ["diff", String.trim(merge_base), "--numstat", "-z"]
+      tracked = cwd |> numstat_of(diff ++ ["--" | scope]) |> Map.drop(unchanged)
+
+      # The branch may have moved an unchanged submodule to another commit.
+      moved =
+        if unchanged == [],
+          do: %{},
+          else:
+            numstat_of(
+              cwd,
+              diff ++
+                ["--ignore-submodules=dirty", "--" | Enum.map(unchanged, &":(top,literal)#{&1}")]
+            )
+
+      tracked = Map.merge(tracked, moved)
 
       new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
 
@@ -1813,15 +1859,26 @@ defmodule HalC2.Vcs do
     path = Path.expand(path, cwd)
 
     cond do
-      File.exists?(Path.join(path, ".git")) and HalC2.Workspace.git_scope(path).held != [] ->
-        {:error,
-         git_error(cwd, "vcs.removeWorktree", "'#{path}' holds the MC's own files and is kept")}
+      kept = kept_for(path) ->
+        {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
 
       match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
         remove_on_windows(cwd, path, input["force"] == true)
 
       true ->
         git_remove_worktree(cwd, path, input["force"] == true)
+    end
+  end
+
+  # Whose files keep the worktree at `path` from being removed, nil for nobody's.
+  defp kept_for(path) do
+    with true <- File.exists?(Path.join(path, ".git")),
+         [] <- Workspace.own_scope(path).held,
+         [home | _] <- Workspace.other_homes(path) do
+      "the files of another MC in '#{Workspace.OtherHomes.named(home)}' and is kept. Stop that MC and remove the folder first"
+    else
+      [_ | _] -> "the MC's own files and is kept"
+      _ -> nil
     end
   end
 
