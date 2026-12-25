@@ -1283,8 +1283,13 @@ defmodule HalC2.OpenShell.Review do
       try do
         fun.()
       catch
+        :exit, reason ->
+          Logger.info("openshell: a deletion ended early: #{inspect(reason)}")
+
         kind, reason ->
-          Logger.info("openshell: a deletion ended early: #{inspect({kind, reason})}")
+          Logger.error(
+            "openshell: a deletion failed: " <> Exception.format(kind, reason, __STACKTRACE__)
+          )
       end
     end)
   end
