@@ -59,8 +59,17 @@ defmodule HalC2.Acp.OpenCode do
     # The command as it was before it was given a server, should `command` have one.
     command = Process.delete(@asked) || command
 
+    case major(version) do
+      nil -> nil
+      major -> keep(command, major == 1)
+    end
+  end
+
+  @doc "The major of a release's `version`; nil for one that is no release's (see `learn/2`)."
+  @spec major(term) :: pos_integer | nil
+  def major(version) do
     case is_binary(version) && Regex.run(~r/^\s*v?([1-9]\d*)\./, version) do
-      [_, major] -> keep(command, major == "1")
+      [_, major] -> String.to_integer(major)
       _ -> nil
     end
   end

@@ -226,6 +226,9 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
+      "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
+        "arms a taken-over turn's retry budget again, as retrying/2 does; no run changes",
+      "HalC2.Orchestration.TurnWriter.went_on/1" => @items,
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
         "arms a usage limit's recovery on the thread of a run that already finished failed; no run changes",

@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::attachments::{file_records, image_records};
 use super::kept::{self, Attachment, Excerpt, Send, Unsent};
-use super::text::{self, IMPLEMENT_PREFIX, launch_title, newest_user_message};
+use super::text::{self, IMPLEMENT_PREFIX, MAX_TERMINAL_TEXT, launch_title, newest_user_message};
 use super::{
     Composer, SettingMode, back, later, now_iso, setting, stand_on_refusal, string, thread_of,
     toast, toast_error, unanswered, uuid,
@@ -48,12 +48,16 @@ const ANTIGRAVITY_UNAVAILABLE_TITLE: &str = "Antigravity model unavailable";
 const ANTIGRAVITY_UNAVAILABLE_BODY: &str =
     "Set up Antigravity on the desktop, or choose another model.";
 
-fn utf16_size(text: &str) -> usize {
-    if text.is_ascii() {
-        text.len()
-    } else {
-        model::utf16_len(text)
-    }
+/// How long `text` is as the MC measures a context: UTF-16 units of the JSON
+/// it is written as.
+fn json_size(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c < ' ' => 6,
+            c => c.len_utf16(),
+        })
+        .sum()
 }
 
 /// Why a draft cannot be sent for what it carries, else None.
@@ -65,6 +69,7 @@ pub(crate) fn carry_problem(attachments: &[Attachment], excerpts: &[Excerpt]) ->
     }
     // Each excerpt rides as one context record (with_excerpts); a quote rides
     // as a link with none, and a blank terminal excerpt is omitted on send.
+    // A draft kept from before excerpts were cut may hold a longer one.
     let mut records: usize = 0;
     let mut chars: usize = 0;
     for context in excerpts {
@@ -73,16 +78,23 @@ pub(crate) fn carry_problem(attachments: &[Attachment], excerpts: &[Excerpt]) ->
         }
         if !context.review.is_empty() {
             records += 1;
-            chars += utf16_size(&context.text)
-                + utf16_size(field(&context.review, "filePath"))
-                + utf16_size(field(&context.review, "diff"));
+            chars += json_size(&context.text)
+                + json_size(field(&context.review, "filePath"))
+                + json_size(field(&context.review, "diff"));
             continue;
         }
         if context.text.trim().is_empty() {
             continue;
         }
+        if model::utf16_len(&context.text) > MAX_TERMINAL_TEXT {
+            return Some(format!(
+                "The excerpt from {} is longer than the 64,000 characters a message can carry. \
+                 Remove it and add fewer lines.",
+                context.terminal_label
+            ));
+        }
         records += 1;
-        chars += utf16_size(&context.text) + utf16_size(&context.terminal_label);
+        chars += json_size(&context.text) + json_size(&context.terminal_label);
     }
     if records > MAX_CONTEXT_RECORDS {
         return Some(format!(
@@ -2159,16 +2171,37 @@ mod tests {
     }
 
     #[test]
-    fn carry_problem_caps_context_utf16_chars_at_16m() {
-        // Surrogate pairs ("😀") count as 2 UTF-16 code units.
-        let at_limit = vec![excerpt(&"😀".repeat(MAX_CONTEXT_CHARS / 2))];
-        assert_eq!(carry_problem(&[], &at_limit), None);
+    fn carry_problem_caps_context_at_16m_chars_of_json() {
+        // Excerpts within their own limit, whose quotes JSON writes as two.
+        let mut full = vec![excerpt(&"\"".repeat(MAX_TERMINAL_TEXT)); 125];
+        assert_eq!(carry_problem(&[], &full), None);
 
-        let over_limit = vec![excerpt(&"😀".repeat(MAX_CONTEXT_CHARS / 2)), excerpt("x")];
+        full.push(excerpt("x"));
         assert_eq!(
-            carry_problem(&[], &over_limit),
+            carry_problem(&[], &full),
             Some(
                 "This draft has too much context to send. Remove some context items and try again."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn carry_problem_names_an_excerpt_too_long_to_send() {
+        // As a draft kept from before excerpts were cut may hold; an emoji is
+        // two characters.
+        let at_limit = excerpt(&"😀".repeat(MAX_TERMINAL_TEXT / 2));
+        assert_eq!(carry_problem(&[], &[at_limit]), None);
+
+        let over = Excerpt {
+            terminal_label: "Terminal 2".into(),
+            ..excerpt(&format!("x{}", "😀".repeat(MAX_TERMINAL_TEXT / 2)))
+        };
+        assert_eq!(
+            carry_problem(&[], &[excerpt("fine"), over]),
+            Some(
+                "The excerpt from Terminal 2 is longer than the 64,000 characters a message can \
+                 carry. Remove it and add fewer lines."
                     .into()
             )
         );
