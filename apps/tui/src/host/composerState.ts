@@ -2929,7 +2929,7 @@ export function createComposer(options: ComposerOptions): Composer {
             // The user follows the thread: a list scoped to another project would hide it.
             const scope = store.getState().projectScopeId;
             if (scope !== null && scope !== placed.id) store.setProjectScope(placed.id);
-            store.select({ kind: "thread", id: threadId });
+            store.openMade(threadId);
             store.setStatus(
               elsewhere && placed.machine
                 ? `Thread created on ${placed.machine}.`

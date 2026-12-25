@@ -108,6 +108,8 @@ export interface Store {
   /** Select the Nth (1-based) visible thread, like the web's thread-jump 1–9. */
   readonly selectThreadByIndex: (index: number) => void;
   readonly select: (selection: Selection) => void;
+  /** Open a thread the MC just made, which the list may not hold yet. */
+  readonly openMade: (threadId: string) => void;
   readonly toggleProject: (id: string) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
@@ -248,7 +250,16 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     syncVcs();
   };
 
+  // A thread just made stays open until the list has had it once: until then its
+  // absence says nothing, least of all that it was deleted.
+  let unlisted: string | null = null;
+
   const ensureValidSelection = (rows: Row[]) => {
+    if (unlisted !== null) {
+      if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
+      else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
+      else unlisted = null;
+    }
     // Archiving the open thread keeps it open (unlisted) so it can be unarchived.
     if (
       state.selection?.kind === "thread" &&
@@ -345,6 +356,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         if (!listed(state.filter) && listed("")) state = { ...state, filter: "" };
       }
       applySelection(selection);
+    },
+    openMade: (threadId) => {
+      unlisted = threadId;
+      applySelection({ kind: "thread", id: threadId });
     },
     toggleProject: (id) => {
       state = { ...state, projectScopeId: id };
