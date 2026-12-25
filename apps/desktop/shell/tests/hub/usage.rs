@@ -618,6 +618,9 @@ fn each_kind_of_reset_has_a_row_and_is_used_by_its_own_credit() {
     assert_eq!(credits(&hub).len(), 1);
 }
 
+/// A way the limits are read again, and what it is called.
+type ReadAgain<'a> = (&'a str, &'a dyn Fn(&Hub));
+
 /// The page goes on offering the credit just used until the limits are read
 /// again: a press in that time would use another, or say that nothing was
 /// used where the reset had just been applied.
@@ -626,7 +629,7 @@ fn a_reset_is_not_used_again_before_its_limits_are_read() {
     let read = "2026-03-10T11:00:00Z";
     let left = json!([claude_with(read, json!([weekly("w1", 2)]))]);
     let refresh = "server.refreshProviders";
-    let reads: [(&str, &dyn Fn(&Hub)); 3] = [
+    let reads: [ReadAgain<'_>; 3] = [
         ("the MC's own read", &|hub| {
             providers(hub, "env-1", left.clone())
         }),
