@@ -3,7 +3,7 @@ defmodule HalC2.SourceControl.ProbeFailureTest do
   use ExUnit.Case, async: false
 
   alias HalC2.SourceControl
-  alias HalC2.SourceControl.Probe
+  alias HalC2.SourceControl.{Probe, RecentTools}
 
   @moduletag :tmp_dir
   @tools ~w(git jj gh glab az fj tea)
@@ -12,6 +12,7 @@ defmodule HalC2.SourceControl.ProbeFailureTest do
     on_exit(fn ->
       for exe <- @tools, do: Application.delete_env(:hal_c2, :"#{exe}_command")
       Application.delete_env(:hal_c2, :source_control_probe_timeout)
+      Application.delete_env(:hal_c2, :source_control_clock)
       Application.delete_env(:hal_c2, :fj_keys_paths)
     end)
 
@@ -100,6 +101,79 @@ defmodule HalC2.SourceControl.ProbeFailureTest do
   test "a tea that cannot list its logins is unknown", %{tmp_dir: dir} do
     tool(dir, "tea", "*) echo 'config.yml: parse error' >&2; exit 1 ;;")
     assert auth("Forgejo / Gitea") == "unknown"
+  end
+
+  test "each command has its tool's own limit, which the config can replace" do
+    assert for(exe <- ~w(gh az), do: Probe.timeout(exe)) == [5_000, 20_000]
+    Application.put_env(:hal_c2, :source_control_probe_timeout, %{"gh" => 300})
+    assert for(exe <- ~w(gh az glab), do: Probe.timeout(exe)) == [300, 20_000, 5_000]
+    Application.put_env(:hal_c2, :source_control_probe_timeout, 2_000)
+    assert for(exe <- ~w(gh az), do: Probe.timeout(exe)) == [2_000, 2_000]
+  end
+
+  describe "with the memory of working tools" do
+    # The clock stands still, so whatever is kept stays kept.
+    setup do
+      HalC2.Test.Mc.ensure(RecentTools)
+      Application.put_env(:hal_c2, :source_control_clock, fn -> 0 end)
+    end
+
+    @signed_in ~S|*) echo '{"hosts":{"github.com":[{"state":"success","active":true,"login":"octocat","host":"github.com"}]}}' ;;|
+
+    test "a check that hung is asked again at the next scan", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :source_control_probe_timeout, %{"gh" => 1_000})
+      tool(dir, "gh", "*) exec sleep 60 ;;")
+      assert auth("GitHub") == "unknown"
+
+      Application.delete_env(:hal_c2, :source_control_probe_timeout)
+      tool(dir, "gh", @signed_in)
+      assert auth("GitHub") == "authenticated"
+    end
+
+    test "a sign-in shows at the next scan, and a check that then fails does not undo it", %{
+      tmp_dir: dir
+    } do
+      tool(dir, "gh", "*) echo 'X github.com: authentication failed' >&2; exit 1 ;;")
+      assert auth("GitHub") == "unauthenticated"
+
+      tool(dir, "gh", @signed_in)
+      assert auth("GitHub") == "authenticated"
+
+      tool(dir, "gh", "*) echo 'dial tcp: no such host' >&2; exit 1 ;;")
+      assert auth("GitHub") == "authenticated"
+
+      Application.put_env(:hal_c2, :source_control_clock, fn -> 5_000 end)
+      assert auth("GitHub") == "unknown"
+    end
+
+    test "every tool whose check failed is asked again", %{tmp_dir: dir} do
+      failing = "*) echo 'dial tcp: no such host' >&2; exit 1 ;;"
+      for exe <- ~w(glab az tea), do: tool(dir, exe, failing)
+      labels = ["GitLab", "Azure DevOps", "Forgejo / Gitea"]
+      assert Enum.map(labels, &auth/1) == ~w(unknown unknown unknown)
+
+      tool(dir, "glab", "*) echo 'Logged in to gitlab.com as ada (keyring)' >&2 ;;")
+      tool(dir, "az", "*) echo 'ada@example.com' ;;")
+
+      tool(
+        dir,
+        "tea",
+        ~S|*) echo '[{"name":"x","url":"https://git.example","user":"ada","default":"true","valid":"true"}]' ;;|
+      )
+
+      assert Enum.map(labels, &auth/1) == ~w(authenticated authenticated authenticated)
+    end
+  end
+
+  test "a line that prints a token is never what a tool said" do
+    token = "gho_" <> String.duplicate("a", 36)
+
+    assert Probe.said(["X github.com: authentication failed\n- Token: #{token}\n"]) ==
+             "X github.com: authentication failed"
+
+    # GitLab's other token kinds, inside a line.
+    refute Probe.said(["refused gldt-#{String.duplicate("b", 20)}\n"]) =~ "bbbb"
+    assert Probe.said(["- Token: #{token}\n"]) == nil
   end
 
   test "what a tool said is its last two lines, cleaned and bounded" do

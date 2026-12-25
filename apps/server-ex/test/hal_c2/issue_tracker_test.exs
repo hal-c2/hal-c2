@@ -322,6 +322,8 @@ defmodule HalC2.IssueTrackerTest do
 
       assert Triage.branch(7, "Add Limits, please!") == "issue-7-add-limits-please"
       assert Triage.branch(7, nil) == "issue-7"
+      assert Triage.branch(7, "Leiðrétta innskráningu") == "issue-7-leiretta-innskraningu"
+      assert Triage.branch(7, "Résumé für Zoë") == "issue-7-resume-fur-zoe"
     end
   end
 end

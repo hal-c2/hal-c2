@@ -143,10 +143,11 @@ defmodule HalC2.Mcp.OverAcp do
       parent = self()
       ref = make_ref()
       emit = fn payload -> Kernel.send(parent, {ref, payload}) end
+      headers = Map.merge(headers(state, connection), HalC2.Mcp.Protocol.headers(message))
 
       outcome =
         try do
-          state.post.(state.endpoint, headers(state, connection), body, emit)
+          state.post.(state.endpoint, headers, body, emit)
         rescue
           error -> {:error, error}
         catch

@@ -3,7 +3,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   A state machine over one delegated task whose child runs on Claude
   (`HalC2.Claude.ThreadRuntime`), on the fake CLI in `test/support/fake_claude.py`,
   which the driver speaks for as Claude Code 2.1.355 does. In a turn, the child starts
-  background commands, waiting on them (`hal_c2_background_wait`) or not. A command may
+  background commands and subagents of Claude's own, waiting on them
+  (`hal_c2_background_wait`) or not; what follows says "command" for either. A command may
   end at any time, and its notice is due until the turn's next model request hears it;
   one still due when the turn ends gets a turn of Claude's own right after. Of several
   due, all but the last get an empty turn, and the last one's is answered or empty too.
@@ -16,7 +17,10 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   The promise (hal-c2#3649): the task runs while a turn of its child runs, is owed for a
   notice, or waits on a command, and across a restart that continues the child; it ends
   once none of that is so, with the last answer the child gave, as its last turn did when
-  that failed or was cut short, or interrupted when nothing continued the child. Its caller is told once, and nothing changes it after.
+  that failed or was cut short, or interrupted when nothing continued the child. Its caller
+  is told once, and nothing changes it after, nor does a check whether the child is done
+  end it early (hal-c2#3719). The child's process goes once the task completed, unless a
+  monitor, which holds no task, still runs in it (upstream #34934).
   """
 
   use ExUnit.Case, async: false
@@ -82,7 +86,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # notice waits for the model; silent: those whose own turn was empty. n: the number the
   # next answer or command takes. answer: the last answer. ended: how the task ended.
   # said: whether the turn said anything yet. held: whether its run waits for the turn of
-  # a notice that was due as the last one ended.
+  # a notice that was due as the last one ended. monitor: whether one runs. released:
+  # whether the task's end let the process go.
   def initial_state,
     do: %{
       turn: :prompt,
@@ -95,7 +100,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       n: 1,
       answer: nil,
       restarts: 0,
-      ended: nil
+      ended: nil,
+      monitor: false,
+      released: false
     }
 
   def command(state) do
@@ -108,7 +115,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   defp calls(state) do
     [
       {if(length(state.open ++ state.due) < 2, do: 20, else: 2),
-       {:call, __MODULE__, :launch, [state.n, oneof([true, true, false])]}},
+       {:call, __MODULE__, :launch,
+        [state.n, oneof([:command, :subagent]), oneof([true, true, false])]}},
+      {4, {:call, __MODULE__, :monitor, [state.restarts]}},
       {3, {:call, __MODULE__, :request, []}},
       {if(state.open == [] and state.due == [] and not state.held, do: 1, else: 12),
        {:call, __MODULE__, :answer, [state.n, state.turn, ending(state)]}},
@@ -120,7 +129,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
        {:call, __MODULE__, :own_turn, [oneof([true, false, false])]}},
       {4, {:call, __MODULE__, :idle, []}},
       {1, {:call, __MODULE__, :restart, [state.restarts, oneof([true, true, false])]}},
-      {1, {:call, __MODULE__, :look, []}}
+      {1, {:call, __MODULE__, :look, []}},
+      {if(state.due == [], do: 2, else: 8), {:call, __MODULE__, :check, []}}
     ] ++
       Enum.flat_map(state.open, fn id ->
         [
@@ -137,8 +147,11 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     frequency([{12, :said}, {if(state.said, do: 0, else: 24), :result_only}] ++ unfinished)
   end
 
-  def precondition(state, {:call, _, :launch, [n, _waits]}),
+  def precondition(state, {:call, _, :launch, [n, _kind, _waits]}),
     do: state.turn != nil and n == state.n
+
+  def precondition(state, {:call, _, :monitor, [restarts]}),
+    do: state.turn != nil and not state.monitor and restarts == state.restarts
 
   def precondition(state, {:call, _, :request, []}), do: state.turn != nil
 
@@ -163,20 +176,21 @@ defmodule HalC2.ClaudeChildTaskPropTest do
         id in state.open
 
   def precondition(state, {:call, _, :idle, []}),
-    do: state.turn == nil and state.due == [] and not state.idle
+    do: state.turn == nil and state.due == [] and not state.idle and not state.released
 
   def precondition(state, {:call, _, :restart, [restarts, _continue]}),
     do: restarts == state.restarts and restarts < @max_restarts
 
   def precondition(state, {:call, _, :command_ends, [id]}), do: id in state.open
-  def precondition(_state, {:call, _, :look, []}), do: true
+  def precondition(_state, {:call, _, look, []}) when look in [:look, :check], do: true
 
-  def next_state(state, _result, {:call, _, :launch, [n, _waits]}),
+  def next_state(state, _result, {:call, _, :launch, [n, _kind, _waits]}),
     do: %{state | n: n + 1, open: state.open ++ [n]}
 
   def next_state(state, _result, {:call, _, :command_ends, [id]}),
     do: settled(%{state | open: state.open -- [id], due: state.due ++ [id]})
 
+  def next_state(state, _result, {:call, _, :monitor, [_restarts]}), do: %{state | monitor: true}
   def next_state(state, _result, {:call, _, :request, []}), do: %{state | due: []}
 
   def next_state(state, _result, {:call, _, :answer, [n, _turn, how]})
@@ -214,7 +228,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def next_state(%{ended: nil} = state, _result, {:call, _, :restart, [restarts, continue]}) do
     state = %{state | restarts: restarts + 1, open: [], due: [], silent: []}
-    state = %{state | idle: false, held: false, said: false}
+    state = %{state | idle: false, held: false, said: false, monitor: false}
 
     if continue,
       do: %{state | turn: :prompt},
@@ -222,34 +236,45 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   end
 
   def next_state(state, _result, {:call, _, :restart, [restarts, _continue]}),
-    do: %{state | restarts: restarts + 1, idle: true}
+    do: %{state | restarts: restarts + 1, idle: true, monitor: false}
 
-  def next_state(state, _result, {:call, _, :look, []}), do: state
+  def next_state(state, _result, {:call, _, look, []}) when look in [:look, :check], do: state
 
   defp unfinished(state, how) do
     {_, status} = @unfinished[how]
 
     %{state | turn: nil, held: false, idle: true, open: [], due: [], silent: []}
-    |> Map.put(:ended, status)
+    |> Map.merge(%{ended: status, monitor: false})
   end
 
   defp settled(%{ended: nil} = state),
-    do: if(owed?(state), do: state, else: %{state | ended: "completed"})
+    do:
+      if(owed?(state),
+        do: state,
+        else: %{state | ended: "completed", released: not state.monitor}
+      )
 
   defp settled(state), do: state
 
   defp owed?(state),
     do: state.turn != nil or state.open != [] or state.due != [] or state.silent != []
 
+  def postcondition(state, call, result) do
+    next = next_state(state, result, call)
+
+    shown?(call, result, expected(next)) and
+      cond do
+        next.released -> runtime_pid() == nil
+        next.monitor -> runtime_pid() != nil
+        true -> true
+      end
+  end
+
   # A turn that answered shows its own context, not that of the turn its run held on from.
-  def postcondition(state, {:call, _, :answer, [n, _turn, how]} = call, {seen, used})
-      when how in [:said, :result_only],
-      do: used == used(n, how) and seen == expected(next_state(state, seen, call))
+  defp shown?({:call, _, :answer, [n, _turn, how]}, {seen, used}, expected),
+    do: seen == expected and (how not in [:said, :result_only] or used == used(n, how))
 
-  def postcondition(state, {:call, _, :answer, _} = call, {seen, _used}),
-    do: seen == expected(next_state(state, seen, call))
-
-  def postcondition(state, call, seen), do: seen == expected(next_state(state, seen, call))
+  defp shown?(_call, seen, expected), do: seen == expected
 
   # What the context holds after answer `n`: as the request that gave it says, or, with
   # the answer only in the result, as that says.
@@ -264,10 +289,10 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  # The child starts a background command, and says it waits on it
+  # The child starts a command or a subagent in the background, and says it waits on it
   # (`hal_c2_background_wait`) or does not.
-  def launch(n, waits) do
-    seen = says(launched(n))
+  def launch(n, kind, waits) do
+    seen = says(launched(n, kind))
     task = "task-#{n}"
 
     if waits,
@@ -279,6 +304,36 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # A command ends. Claude, idle, starts on its notice.
   def command_ends(id), do: says([notice(id)])
 
+  # The child starts a monitor, and does not say it waits on it.
+  def monitor(restarts) do
+    id = "mon-#{restarts}"
+
+    says([
+      assistant(%{
+        "type" => "tool_use",
+        "id" => id,
+        "name" => "Monitor",
+        "input" => %{"command" => "tail -f dev.log", "persistent" => false}
+      }),
+      %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => "task-#{id}",
+        "tool_use_id" => id,
+        "description" => "Watch the dev log",
+        "task_type" => "monitor"
+      },
+      %{
+        "type" => "user",
+        "message" => %{
+          "content" => [
+            %{"type" => "tool_result", "tool_use_id" => id, "content" => "Monitor started"}
+          ]
+        }
+      }
+    ])
+  end
+
   # The turn asks the model again, which hears the notices due.
   def request, do: says([requesting()])
 
@@ -289,7 +344,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   def ends_as_idle(id, false) do
     HalC2.Prop.put_env(:claude_notice_hold_ms, 0)
     says([notice(id), activity("idle")])
-    await(@child, fn -> runtime().notices == [] end)
+    await(@child, fn -> match?(none when none in [nil, []], runtime()[:notices]) end)
     HalC2.Prop.put_env(:claude_notice_hold_ms, 30_000)
     look()
   end
@@ -372,6 +427,13 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     end
   end
 
+  # Whether the child is done is looked at anew, as `HalC2.Orchestration.IdleSessions`
+  # does at any time: a task that still runs goes on.
+  def check do
+    Orchestration.Delegation.settle_if_quiet(@child)
+    look()
+  end
+
   # The task once everything asked for so far is done.
   def look do
     quiesce()
@@ -396,7 +458,10 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     child = stream(@child)
 
     running =
-      for %{"status" => "running"} = item <- StreamState.list(child, "turn-item"), do: item
+      for kind <- ["turn-item", "subagent"],
+          %{"status" => "running"} = item <- StreamState.list(child, kind),
+          not (state.monitor and item["toolName"] == "Monitor"),
+          do: item
 
     runs = for run <- StreamState.list(child, "run"), run["completedAt"] == nil, do: run
 
@@ -553,7 +618,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # Until nothing the runtime asked for is under way: a wake's delivery, the start of its
   # run, and the checks a run's end starts, each of which may ask for the next.
   defp quiesce(deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
-    if pid = runtime_pid(), do: :sys.get_state(pid)
+    runtime()
     :ok = Orchestration.Wake.drain()
     refs = for pid <- Task.Supervisor.children(Streams.Tasks), do: Process.monitor(pid)
 
@@ -565,7 +630,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       end
     end
 
-    state = if pid = runtime_pid(), do: :sys.get_state(pid)
+    state = runtime()
     # A wake between turns has a run on its way (`Wake`).
     waiting = match?(%{turn: nil, wake: %{buffer: [_ | _]}}, state)
     if refs != [] or waiting, do: quiesce(deadline), else: :ok
@@ -575,7 +640,12 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     @child |> await(&runtime_pid/0) |> StateWait.until(&World.prompt_started?/1, @wait_ms)
   end
 
-  defp runtime, do: :sys.get_state(runtime_pid())
+  # Nil once the runtime is gone, which the end of the task lets go at any time.
+  defp runtime do
+    with pid when pid != nil <- runtime_pid(), do: :sys.get_state(pid)
+  catch
+    :exit, {reason, {:sys, :get_state, _}} when reason != :timeout -> nil
+  end
 
   defp runtime_pid do
     case Registry.lookup(HalC2.Claude.Registry, @child) do
@@ -609,7 +679,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # What a wait that ran out names: the thread's runs, and the prompt its runtime is at.
   defp whereabouts(id) do
     runs = for run <- StreamState.list(stream(id), "run"), do: Map.take(run, ~w(status error))
-    state = if pid = runtime_pid(), do: :sys.get_state(pid)
+    state = runtime()
     {runs, state && state.turn && state.turn[:prompt], state && state.notices}
   end
 
@@ -623,21 +693,32 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   defp init, do: %{"type" => "system", "subtype" => "init", "session_id" => "s-1"}
   defp requesting, do: %{"type" => "system", "subtype" => "status", "status" => "requesting"}
 
-  defp launched(n) do
+  defp launched(n, kind) do
+    {name, input, type, launched} =
+      case kind do
+        :command ->
+          {"Bash", %{"command" => "run #{n}"}, "local_bash",
+           "Command running in background with ID: task-#{n}"}
+
+        :subagent ->
+          {"Agent", %{"description" => "run #{n}", "prompt" => "run #{n}"}, "local_agent",
+           "Async agent launched"}
+      end
+
     [
       assistant(%{
         "type" => "tool_use",
-        "id" => "bash-#{n}",
-        "name" => "Bash",
-        "input" => %{"command" => "run #{n}", "run_in_background" => true}
+        "id" => "tool-#{n}",
+        "name" => name,
+        "input" => Map.put(input, "run_in_background", true)
       }),
       %{
         "type" => "system",
         "subtype" => "task_started",
         "task_id" => "task-#{n}",
-        "tool_use_id" => "bash-#{n}",
+        "tool_use_id" => "tool-#{n}",
         "description" => "run #{n}",
-        "task_type" => "local_bash",
+        "task_type" => type,
         "is_backgrounded" => true
       },
       %{
@@ -646,8 +727,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
           "content" => [
             %{
               "type" => "tool_result",
-              "tool_use_id" => "bash-#{n}",
-              "content" => "Command running in background with ID: task-#{n}"
+              "tool_use_id" => "tool-#{n}",
+              "content" => launched
             }
           ]
         }
@@ -660,7 +741,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       "type" => "system",
       "subtype" => "task_notification",
       "task_id" => "task-#{n}",
-      "tool_use_id" => "bash-#{n}",
+      "tool_use_id" => "tool-#{n}",
       "status" => "completed",
       "summary" => "run #{n} completed (exit code 0)"
     }

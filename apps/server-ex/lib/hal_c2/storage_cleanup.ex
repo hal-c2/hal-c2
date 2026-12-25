@@ -35,6 +35,7 @@ defmodule HalC2.StorageCleanup do
   require Logger
 
   alias HalC2.Git
+  alias HalC2.Orchestration.LimitRecovery
 
   @day_ms 86_400_000
   # Gives a project's settle script time to open the terminal that protects its worktree.
@@ -709,7 +710,7 @@ defmodule HalC2.StorageCleanup do
         thread["branch"] == nil or
             not Enum.all?(
               group,
-              &(idle?(&1) and not limit_pending?(&1, context.settings, context.now))
+              &(idle?(&1) and not LimitRecovery.pending?(&1, context.settings, context.now))
             ) ->
           "Thread is running or has pending work"
 
@@ -751,33 +752,6 @@ defmodule HalC2.StorageCleanup do
       not running_background?(thread) and thread["pendingRuntimeRequest"] == nil
   end
 
-  # Stopped on a usage limit with a continuation still to come: an auto-resume or a
-  # snooze armed for this failure (a snooze of the user's own in its place holds the
-  # worktree until the reset all the same), or one the settings will arm (as
-  # `HalC2.Orchestration.LimitRecovery.command/5` does): an auto-resume for a reset at
-  # most a day past, a snooze for a reset still ahead.
-  defp limit_pending?(thread, settings, now) do
-    reset = millis(thread["usageLimitResetAt"])
-    stopped = millis(thread["latestRunCompletedAt"] || thread["updatedAt"])
-    recovery = thread["limitRecovery"] || %{}
-
-    armed? =
-      recovery["runId"] == thread["latestRunId"] and
-        recovery["resetAt"] == thread["usageLimitResetAt"]
-
-    thread["status"] == "failed" and thread["lastErrorClass"] == "usage_limit" and
-      thread["latestRunId"] != nil and reset != nil and thread["archivedAt"] == nil and
-      thread["settledOverride"] != "settled" and
-      if armed? do
-        recovery["autoResume"] == true or
-          ((recovery["snooze"] == true or thread["snoozedUntil"] != nil) and reset > now)
-      else
-        (stopped == nil or reset > stopped) and
-          ((settings["autoResumeLimitedThreads"] == true and reset > now - @day_ms) or
-             (settings["snoozeLimitedThreads"] == true and reset > now))
-      end
-  end
-
   # A row stored before `runningBackgroundTasks` listed all of it as pending.
   defp running_background?(thread),
     do: (thread["runningBackgroundTasks"] || thread["pendingBackgroundTasks"] || []) != []
@@ -792,30 +766,34 @@ defmodule HalC2.StorageCleanup do
       end)
   end
 
-  # When `thread` counts as settled, in ms, or nil: its own settlement, else, for a
-  # subagent, whose own thread never settles, that of the nearest ancestor that did,
-  # reached through subagents that are all idle (upstream #30026). A thread pinned or
-  # kept active stops the climb.
+  # When `thread` counts as settled, in ms, or nil. A subagent's thread settles with the
+  # thread that started it and stays settled when that one is active again
+  # (`HalC2.Orchestration.Settlement`), which may still use its work: it counts as settled
+  # while every thread above it does, since the last of them settled (upstream #30026). One
+  # the user settled by hand reads the same, so it waits for them too. The climb goes
+  # through idle subagents that never settled themselves; a thread pinned, kept active or
+  # woken since it settled stops it, and so does a deleted one. A subagent whose parent is
+  # not on this MC goes by its own settlement, as any other thread.
   defp settled_at(thread, seen \\ []) do
     line = thread["lineage"] || %{}
-    parent = line["parentThreadId"]
+    parent = line["relationshipToParent"] == "subagent" && line["parentThreadId"]
+    own = millis(thread["settledAt"])
 
-    cond do
-      at = millis(thread["settledAt"]) ->
-        at
+    case parent && HalC2.Shell.row(node(), parent) do
+      {"thread", row} ->
+        woken? = own == nil and thread["unsettledAt"] != nil
 
-      thread["pinnedAt"] != nil or thread["settledOverride"] == "active" or
-        line["relationshipToParent"] != "subagent" or parent == nil or parent in seen ->
-        nil
-
-      true ->
-        case HalC2.Shell.row(node(), parent) do
-          {"thread", %{"deletedAt" => nil} = row} ->
-            if idle?(row), do: settled_at(row, [thread["id"] | seen])
-
-          _ ->
-            nil
+        with false <-
+               thread["pinnedAt"] != nil or thread["settledOverride"] == "active" or woken?,
+             true <- row["deletedAt"] == nil and parent not in seen and idle?(row),
+             at when at != nil <- settled_at(row, [thread["id"] | seen]) do
+          max(own || at, at)
+        else
+          _ -> nil
         end
+
+      _ ->
+        own
     end
   end
 
@@ -925,8 +903,15 @@ defmodule HalC2.StorageCleanup do
   # staged files, untracked ones (whatever the repository's own status settings
   # hide) unless only tracked edits count, and, for "any-local-files", ignored
   # files besides installed dependencies, which can be secrets or local data. Nil
-  # when it has none.
+  # when it has none. One that holds the MC's own files always does, and is asked no
+  # more: the reasons below name files.
   defp local_changes(path, keep_when) do
+    if HalC2.Workspace.git_scope(path).held == [],
+      do: other_changes(path, keep_when),
+      else: "Holds the MC's own files"
+  end
+
+  defp other_changes(path, keep_when) do
     untracked = if keep_when == "tracked-changes", do: "no", else: "all"
     status = ~w(status --porcelain=v1 -z --ignore-submodules=none --untracked-files=#{untracked})
 
@@ -1346,7 +1331,7 @@ defmodule HalC2.StorageCleanup do
 
       Enum.any?(
         latest,
-        &limit_pending?(&1, HalC2.Settings.settings(), System.system_time(:millisecond))
+        &LimitRecovery.pending?(&1, HalC2.Settings.settings(), System.system_time(:millisecond))
       ) ->
         "Thread is running or has pending work"
 

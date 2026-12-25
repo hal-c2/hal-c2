@@ -5,6 +5,7 @@
 # the first rule whose substrings all appear in the joined argv (and stdin) wins.
 # A rule with "cmd" only answers when the fake runs under that name (it can be
 # symlinked as glab, tea, az, ... so one rules file serves every host CLI).
+# A rule with "cwd" (a folder) only answers a call made in it.
 # A rule with "run" (a /bin/sh script) runs it in the call's cwd first, for commands
 # such as `gh pr checkout` whose effect is on the checkout.
 # A rule with "since" answering a GraphQL issue listing keeps only the issues whose
@@ -15,7 +16,8 @@
 # with "commentsUnreadable" is answered without its comments, and with the error
 # GitHub gives for a field it could not resolve at that alias's comments. One with
 # "accessRefused" is answered null, with the FORBIDDEN error GitHub gives a token or
-# an organization's SAML enforcement that refuses it.
+# an organization's SAML enforcement that refuses it. One with "unresolved" is answered
+# with no repository, and the NOT_FOUND error GitHub gives for one the account cannot see.
 # A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
 # GraphQL `nodes(ids:)` read of comments and reviews with the "body" of the
 # comment and review nodes whose "id" it asks for, in order; one it does not know is null.
@@ -63,6 +65,11 @@ def summaries(rule, stdin):
             pr = None
             errors.append({"type": "FORBIDDEN", "path": [alias, "pullRequest"],
                            "message": "Resource not accessible by integration"})
+        if pr and pr.get("unresolved"):
+            data[alias] = None
+            errors.append({"type": "NOT_FOUND", "path": [alias],
+                           "message": f"Could not resolve to a Repository with the name '{owner}/{name}'."})
+            continue
         if pr and pr.get("commentsUnreadable"):
             pr = {**pr, "comments": None}
             del pr["commentsUnreadable"]
@@ -144,10 +151,17 @@ stdin = sys.stdin.read() if "-" in args else ""
 if "--in-file" in args:
     with open(args[args.index("--in-file") + 1]) as f:
         stdin = f.read()
+# A body handed over in a file is gone once the caller is done: log what it held.
+body_file = None
+if "--body-file" in args and args[args.index("--body-file") + 1] != "-":
+    path = args[args.index("--body-file") + 1]
+    with open(path) as f:
+        body_file = {"path": path, "mode": oct(os.stat(path).st_mode & 0o777), "text": f.read()}
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
 os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                           "bodyFile": body_file,
                            "gitlabHost": os.environ.get("GITLAB_HOST"),
                            "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
 os.close(log)
@@ -157,7 +171,7 @@ with open(os.environ["FAKE_GH_RULES"]) as f:
     rules = json.load(f)
 
 def matches(rule):
-    return rule.get("cmd", cmd) == cmd and all(s in joined for s in rule.get("args", [])) and all(s in stdin for s in rule.get("stdin", [])) and ("repository" not in rule or lists(rule["repository"], stdin))
+    return rule.get("cmd", cmd) == cmd and all(s in joined for s in rule.get("args", [])) and all(s in stdin for s in rule.get("stdin", [])) and ("repository" not in rule or lists(rule["repository"], stdin)) and ("cwd" not in rule or os.path.realpath(rule["cwd"]) == os.path.realpath(os.getcwd()))
 
 head = next((r["head"] for r in rules if "head" in r and matches(r)), None)
 

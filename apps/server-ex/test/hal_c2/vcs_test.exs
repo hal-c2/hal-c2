@@ -142,6 +142,27 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  # Upstream #36716: staged and unstaged counts were added together before the first commit.
+  test "before the first commit a file counts what it holds, not each edit of it", %{
+    tmp_dir: dir
+  } do
+    repo = Path.join(dir, "unborn")
+    git!(dir, ["init", "-q", "-b", "main", repo])
+
+    for name <- ~w(edited.txt staged.txt deleted.txt),
+        do: File.write!(Path.join(repo, name), "one\n")
+
+    git!(repo, ~w(add .))
+    File.write!(Path.join(repo, "edited.txt"), "two\nthree\n")
+    File.rm!(Path.join(repo, "deleted.txt"))
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 3, "deletions" => 0}} =
+             Vcs.local_status(repo)
+
+    assert %{"edited.txt" => {2, 0}, "staged.txt" => {1, 0}, "deleted.txt" => {0, 0}} ==
+             Map.new(files, &{&1["path"], {&1["insertions"], &1["deletions"]}})
+  end
+
   test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
        %{repo: repo} do
     sub = Path.join(repo, "sub")
@@ -695,6 +716,82 @@ defmodule HalC2.VcsTest do
     assert %{"hasUpstream" => true} = Vcs.remote_status(repo)
   end
 
+  # A git that fails in a repository is not "no repository here", which offers to make one.
+  test "refs git cannot read are an error with what git said", %{repo: repo} do
+    File.write!(Path.join(repo, ".git/refs/heads/broken"), String.duplicate("1", 40) <> "\n")
+
+    assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+             Vcs.list_refs(%{"cwd" => repo})
+
+    assert detail =~ "missing object"
+    assert detail =~ "refs/heads/broken"
+  end
+
+  test "a repository with a broken config is an error, not a folder without a repository",
+       %{repo: repo} do
+    File.write!(Path.join(repo, ".git/config"), "[bad\n", [:append])
+
+    assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+             Vcs.list_refs(%{"cwd" => repo})
+
+    assert detail =~ "bad config line"
+  end
+
+  test "a git that cannot be started is an error only where there is a repository",
+       %{repo: repo} do
+    plain = Path.join(outside_any_repository(), "plain")
+    File.mkdir_p!(plain)
+    previous = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, "/nonexistent/hal-c2-git")
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :git_command, previous),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    assert {:ok, %{"isRepo" => false}} = Vcs.list_refs(%{"cwd" => plain})
+
+    assert {:error, %{"detail" => "git could not be started" <> _}} =
+             Vcs.list_refs(%{"cwd" => repo})
+  end
+
+  test "folders without a checkout list no refs and are no repository", %{repo: repo} do
+    dir = outside_any_repository()
+    plain = Path.join(dir, "plain")
+    bare = Path.join(dir, "bare.git")
+    # A worktree whose repository is gone.
+    orphan = Path.join(dir, "orphan")
+    Enum.each([plain, orphan], &File.mkdir_p!/1)
+    File.write!(Path.join(orphan, ".git"), "gitdir: #{dir}/gone/.git/worktrees/orphan\n")
+    git!(dir, ["init", "-q", "--bare", bare])
+
+    for cwd <- [plain, bare, orphan, Path.join(repo, ".git"), Path.join(dir, "missing")] do
+      assert {:ok, %{"isRepo" => false, "refs" => []}} = Vcs.list_refs(%{"cwd" => cwd})
+    end
+  end
+
+  # `tmp_dir` is inside this checkout, which a folder in it would read as its own.
+  defp outside_any_repository do
+    dir = Path.join(System.tmp_dir!(), "hal-c2-refs-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+
+  test "a remote ref without a commit date is listed after the ones that have it",
+       %{repo: repo} do
+    git!(repo, ~w(-c user.name=T -c user.email=t@example.com tag -a v1 -m v1))
+    tag = repo |> git!(~w(rev-parse refs/tags/v1)) |> String.trim()
+    git!(repo, ["update-ref", "refs/remotes/origin/v1", tag])
+    git!(repo, ~w(update-ref refs/remotes/origin/topic main))
+
+    assert {:ok, %{"refs" => refs}} = Vcs.list_refs(%{"cwd" => repo, "refKind" => "remote"})
+
+    assert ["origin/v1", "origin/topic"] =
+             refs |> Enum.map(& &1["name"]) |> Enum.reverse() |> Enum.take(2)
+  end
+
   test "pull fast-forwards, and says when there is nothing to pull", %{repo: repo, other: other} do
     assert {:ok, %{"status" => "skipped_up_to_date"}} = Vcs.pull(%{"cwd" => repo})
 
@@ -888,6 +985,16 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(branch temp))
     assert {:ok, "hal-c2-fix-cart"} = Vcs.rename_branch(repo, "temp", "hal-c2/fix-cart")
     assert {:ok, "feature/cart"} = Vcs.rename_branch(repo, "hal-c2-fix-cart", "feature/cart")
+  end
+
+  test "two titles that make the same branch name each get a branch", %{repo: repo} do
+    [one, two] =
+      Enum.map(["fix/Café", "fix/cafe"], &HalC2.TextGeneration.branch_fragment/1)
+
+    assert one == two
+    for n <- 1..2, do: git!(repo, ["branch", "temp-#{n}"])
+    assert {:ok, "fix/cafe"} = Vcs.rename_branch(repo, "temp-1", one)
+    assert {:ok, "fix/cafe-1"} = Vcs.rename_branch(repo, "temp-2", two)
   end
 
   # `:global`'s lock let waiters retry after random sleeps of up to 8 s, in any order: a
@@ -1294,6 +1401,169 @@ defmodule HalC2.VcsTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
   end
 
+  describe "asking GitHub again after a failure" do
+    setup %{repo: repo} do
+      git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+      git!(repo, ~w(checkout -q -b feature/x))
+      publish!(repo, "feature/x")
+
+      clock = :atomics.new(1, signed: true)
+      put_app_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+      %{pass: &:atomics.add(clock, 1, &1)}
+    end
+
+    # hal-c2#3201: the refresh was answered by the failure held for the automatic readers.
+    test "a refresh by hand passes a held failure, an automatic read waits it out", %{
+      repo: repo,
+      pass: pass
+    } do
+      test = self()
+      up = :atomics.new(1, [])
+
+      read = fn answer ->
+        send(test, :asked)
+        if :atomics.get(up, 1) == 1, do: answer, else: {:error, {:failed, "offline"}}
+      end
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch -> read.({:ok, open_pull(7, "feature/x")}) end,
+         fetch_open: fn _cwd, _host, _repository ->
+           read.({:ok, %{pulls: [open_pull(7, "feature/x")], complete: true}})
+         end}
+      )
+
+      # The branch's own read fails and is held, as a turn's end (`pr: :fresh`) finds it.
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+
+      :atomics.put(up, 1, 1)
+      assert %{"pr" => nil} = Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      refute_received :asked
+
+      # Refreshes that fail late in the wait leave the automatic reads due when they were:
+      # 20 seconds after the first failure, however often the refresh is pressed.
+      :atomics.put(up, 1, 0)
+      assert {:ok, _} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      pass.(19_000)
+      for _ <- 1..4, do: assert({:ok, _} = Vcs.refresh_status(%{"cwd" => repo}))
+      for _ <- 1..4, do: assert_received(:asked)
+
+      :atomics.put(up, 1, 1)
+      pass.(999)
+      Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+      pass.(1)
+      assert %{"pr" => %{"number" => 7}} = Vcs.remote_status(repo, pr: :fresh)
+      assert_received :asked
+    end
+
+    test "refreshes asked for while one is read share its read", %{repo: repo} do
+      test = self()
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, _branch ->
+           send(test, {:reading, self()})
+           receive do: (:answer -> {:ok, open_pull(7, "feature/x")})
+         end}
+      )
+
+      refreshes = for _ <- 1..3, do: Task.async(fn -> Vcs.refresh_status(%{"cwd" => repo}) end)
+      assert_receive {:reading, reader}, 10_000
+      wait_for_readers(3)
+      send(reader, :answer)
+
+      for refresh <- refreshes,
+          do: assert({:ok, %{"pr" => %{"number" => 7}}} = Task.await(refresh))
+
+      refute_received {:reading, _}
+    end
+
+    test "a refresh by hand sends nothing while GitHub's rate limit is waited out", %{
+      repo: repo,
+      tmp_dir: dir,
+      pass: pass
+    } do
+      rules = Path.join(dir, "gh-rules.json")
+      log = Path.join(dir, "gh.log")
+      put_app_env(:gh_command, @fake_gh)
+      put_os_env("FAKE_GH_RULES", rules)
+      put_os_env("FAKE_GH_LOG", log)
+      start_supervised!(HalC2.GitHub.Limits)
+      start_supervised!(HalC2.PullRequests.Branches)
+
+      limited = %{"args" => [], "stderr" => "HTTP 429: API rate limit exceeded", "exit" => 1}
+      File.write!(rules, JSON.encode!([limited]))
+
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      sent = gh_calls(log, fn _ -> true end)
+      assert sent != []
+
+      merged = %{
+        "number" => 7,
+        "title" => "PR 7",
+        "url" => "https://github.com/acme/app/pull/7",
+        "baseRefName" => "main",
+        "headRefName" => "feature/x",
+        "state" => "MERGED",
+        "isDraft" => false,
+        "isCrossRepository" => false,
+        "updatedAt" => "2026-08-24T00:00:00Z"
+      }
+
+      File.write!(rules, JSON.encode!([%{"args" => ["pr list"], "stdout" => [merged]}]))
+      assert {:ok, %{"pr" => nil}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert gh_calls(log, fn _ -> true end) == sent
+
+      # Once GitHub may be asked again, the refresh asks it, whatever is held here.
+      pass.(900_000)
+      assert {:ok, %{"pr" => %{"number" => 7}}} = Vcs.refresh_status(%{"cwd" => repo})
+    end
+  end
+
+  defp open_pull(number, branch) do
+    %{
+      "number" => number,
+      "title" => "PR #{number}",
+      "url" => "https://github.com/acme/app/pull/#{number}",
+      "baseRef" => "main",
+      "headRef" => branch,
+      "state" => "open"
+    }
+  end
+
+  # Until `n` callers wait on the one read under way.
+  defp wait_for_readers(n) do
+    waiting =
+      :sys.get_state(HalC2.PullRequests.Branches).readers |> Map.values() |> List.flatten()
+
+    if length(waiting) < n, do: wait_for_readers(n)
+  end
+
+  defp put_app_env(key, value) do
+    prior = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case prior do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
+  end
+
+  defp put_os_env(name, value) do
+    prior = System.get_env(name)
+    System.put_env(name, value)
+    on_exit(fn -> if prior, do: System.put_env(name, prior), else: System.delete_env(name) end)
+  end
+
   defp gh_calls(log, pred) do
     if File.exists?(log) do
       log
@@ -1334,8 +1604,10 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # Without this machine's global git settings, which CI does not have.
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: dir, env: env, stderr_to_stdout: true)
     out
   end
 end

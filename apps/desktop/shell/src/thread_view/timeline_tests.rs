@@ -867,7 +867,7 @@ fn a_plan_is_a_card_titled_by_its_heading() {
 fn a_subagent_shows_its_status() {
     for (status, label) in [
         ("running", "Working"),
-        ("waiting", "Working"),
+        ("waiting", "Needs approval"),
         ("idle", "Idle · resumable"),
         ("completed", "Completed"),
         ("failed", "Failed"),
@@ -886,6 +886,35 @@ fn a_subagent_shows_its_status() {
         assert_eq!(w.role(row, Role::Title), "Tax tests");
         assert_eq!(w.role(row, Role::Thread), "thread-child");
         assert_eq!(w.role(row, Role::Icon), "bot");
+    }
+}
+
+// plans-and-subagents.feature: "A waiting subagent says whether it waits on an
+// approval or a question", its entity still "running" as the MC leaves it.
+#[test]
+fn a_subagent_waiting_on_the_user_says_what_it_needs() {
+    for (waiting_on, label, state) in [
+        (json!("approval"), "Needs approval", "approval"),
+        (json!("question"), "Needs answer", "input"),
+        (json!(null), "Needs approval", "approval"),
+    ] {
+        let mut w = World::new();
+        w.open();
+        w.start_run(Some(0), "running");
+        w.set(
+            "subagent",
+            "task-1",
+            json!({"id": "task-1", "status": "running"}),
+        );
+        w.add_item(
+            "subagent",
+            json!({"status": "waiting", "waitingOn": waiting_on, "subagentId": "task-1",
+                   "title": "Tax tests"}),
+        );
+        let row = w.last_of("subagent");
+        assert_eq!(w.role(row, Role::StatusLabel), label);
+        assert_eq!(w.role(row, Role::AgentState), state);
+        assert_eq!(w.role(row, Role::Status), "waiting");
     }
 }
 

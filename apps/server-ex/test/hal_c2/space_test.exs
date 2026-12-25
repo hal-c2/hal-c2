@@ -112,6 +112,40 @@ defmodule HalC2.SpaceTest do
       assert {:ok, %{"status" => "stopping"}} = Space.stop_page_agent(space, page)
     end
 
+    test "a preview comment over the limit refuses the ask, and nothing is recorded",
+         %{space: space} do
+      page = page!(space, "Roadmap")
+      test = self()
+
+      launch = fn input ->
+        send(test, {:launched, input})
+        receive do: (:never -> {:ok, nil})
+      end
+
+      Application.put_env(:hal_c2, :page_agent_launch, launch)
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_agent_launch) end)
+
+      target = fn _ ->
+        {:ok, %{project_id: nil, model: nil, runtime_mode: nil, interaction_mode: nil}}
+      end
+
+      ask = fn comment ->
+        record = %{"contextId" => "a1", "kind" => "preview-annotation", "comment" => comment}
+        choices = %{"context" => %{"version" => 1, "records" => [record]}}
+        Space.PageAgent.ask(space, page, "tidy", choices, target)
+      end
+
+      assert ask.(String.duplicate("a", 7_999) <> "😀") ==
+               {:error, :invalid,
+                "A preview annotation's comment can be at most 8,000 characters."}
+
+      refute_received {:launched, _}
+
+      # Nothing was recorded on the page, so it is free for the ask at the limit.
+      assert {:ok, _} = ask.(String.duplicate("a", 7_998) <> "😀")
+      assert_receive {:launched, _}
+    end
+
     test "what the page's prompt chose reaches the thread, and a refused ask keeps no image",
          %{space: space, tmp_dir: dir} do
       page = page!(space, "Roadmap")

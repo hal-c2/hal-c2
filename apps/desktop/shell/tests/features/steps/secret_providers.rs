@@ -190,6 +190,20 @@ fn listed(world: &World, label: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits for the last save's answer: until then the page's edit and remove
+/// buttons are off.
+fn saved_all(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| secrets(w)["busy"] == json!(false),
+        |w| {
+            format!(
+                "the last save to be answered; the page is {}",
+                show(&secrets(w))
+            )
+        },
+    )
+}
+
 fn saved_providers(world: &mut World) -> Map<String, Value> {
     fake_config(&mut world.mc)
         .settings
@@ -218,6 +232,26 @@ fn visible(world: &World, brick: &Brick, object_name: &str) -> Outcome<bool> {
 fn type_into(world: &mut World, brick: &Brick, object_name: &str, value: &str) -> Outcome {
     let item = brick.item(world, object_name)?;
     brick.write(world, item, "text", QmlValue::from(value))
+}
+
+/// Clicks a provider's button once it can be clicked: Edit and Remove are
+/// disabled while a change is saved, which lasts until the MC's reply
+/// reaches the page, later than the MC holds the change.
+fn click_when_enabled(world: &mut World, brick: &Brick, object_name: &str) -> Outcome {
+    world.wait_for_with(
+        |w| {
+            brick
+                .find(w, object_name)
+                .is_ok_and(|item| item.is_some_and(|item| brick.flag(w, item, "enabled")))
+        },
+        |w| {
+            format!(
+                "{object_name} to be enabled; the page is {}",
+                show(&secrets(w))
+            )
+        },
+    )?;
+    brick.click(world, object_name)
 }
 
 /// Points the row `row` of the instance `instance` at `reference` in the
@@ -419,9 +453,10 @@ pub fn register(steps: &mut Steps) {
         &format!("the user can edit or remove {Q}"),
         |world, c, _| {
             let id = text(&listed(world, &c[0])["id"]);
+            saved_all(world)?;
             let brick = page(world)?;
             // Editing keeps the id and changes the account.
-            brick.click(world, &format!("editSecretProvider_{id}"))?;
+            click_when_enabled(world, &brick, &format!("editSecretProvider_{id}"))?;
             let name = shown_text(world, &brick, "secretProviderName")?;
             expect!(name == c[0], "the form holds \"{name}\", not \"{}\"", c[0]);
             type_into(
@@ -442,8 +477,9 @@ pub fn register(steps: &mut Steps) {
                 },
                 |w| format!("the edit to be saved; the page is {}", show(&secrets(w))),
             )?;
+            saved_all(world)?;
             let brick = page(world)?;
-            brick.click(world, &format!("removeSecretProvider_{id}"))?;
+            click_when_enabled(world, &brick, &format!("removeSecretProvider_{id}"))?;
             let label = c[0].clone();
             world.wait_for_with(
                 move |w| {

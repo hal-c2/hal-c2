@@ -40,9 +40,10 @@ defmodule HalC2.UsageLimitSources do
 
   @doc "Reads every plugin's sources now."
   def refresh do
-    GenServer.call(__MODULE__, :refresh, 120_000)
+    wait = Application.get_env(:hal_c2, :limits_refresh_wait_ms, 120_000)
+    GenServer.call(__MODULE__, :refresh, wait)
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, _ -> :ok
   end
 
   @doc "Reads every plugin's sources soon, such as after a plugin changed them."

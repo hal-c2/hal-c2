@@ -183,6 +183,7 @@ SettingsPage {
                     objectName: "mcPluginToggle"
                     text: card.off ? qsTr("Enable") : qsTr("Disable")
                     enabled: card.plugin.status !== "incompatible"
+                    disabledReason: qsTr("This version does not run on this environment")
                     onClicked: Shell.dispatch(card.off ? "mcPlugins.enable" : "mcPlugins.disable", { environment: card.plugin.environment, id: card.plugin.id })
                 }
             }
@@ -459,6 +460,7 @@ SettingsPage {
             objectName: "pluginLoad"
             text: qsTr("Load from URL")
             enabled: address.text.trim().length > 0
+            disabledReason: qsTr("Paste the plugin's address first")
             onClicked: {
                 Shell.dispatch("plugins.install", { url: address.text.trim() });
                 address.clear();

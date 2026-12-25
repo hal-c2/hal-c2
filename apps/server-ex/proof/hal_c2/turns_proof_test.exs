@@ -138,6 +138,8 @@ defmodule HalC2.TurnsProofTest do
         "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, :limits_read, _}}" =>
+        "names when the limit a stopped turn hit resets, as Codex's own report of it does; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>
         "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
       "HalC2.Orchestration.TurnWatch.watch_stop/3" => @stop_watch,
@@ -175,6 +177,8 @@ defmodule HalC2.TurnsProofTest do
       # nothing once the run has left the queue, so a run that started is never failed.
       "HalC2.Orchestration.fail_queued/4" =>
         "the model sends no restart, and has no failure of one queued run: it only shortens the queue",
+      "HalC2.Orchestration.give_up_resume/3" =>
+        "takes back the resume due at a usage limit's reset: thread data, no run changes",
       "HalC2.Orchestration.warn_prepared/4" => @items,
       # Cancels a thread's open message questions (a delegated task's end): request items only.
       "HalC2.Orchestration.dismiss_questions/1" => @items,

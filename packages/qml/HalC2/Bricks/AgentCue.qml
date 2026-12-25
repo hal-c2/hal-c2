@@ -7,27 +7,38 @@ import HalC2.Shell
 // PreviewAutomation.activity; `pageScale` maps the page's CSS pixels onto
 // this item, whose origin is the page's.
 //
-//   AgentCue { x: webView.x; y: webView.y; entry: PreviewAutomation.activity[tabId]; pageScale: zoom * webView.scale }
+//   AgentCue { x: webView.x; y: webView.y; entry: PreviewAutomation.activity[page.tabId] ?? null; pageScale: zoom * webView.scale }
 Item {
     id: root
 
     property var entry: null
     property real pageScale: 1
-    property bool reduceMotion: false
+    property bool reduceMotion: Terminals.reduceMotion
 
     readonly property bool acting: !!entry && !!entry.label
     readonly property var pointer: entry && entry.pointer ? entry.pointer : null
     readonly property color accent: Theme.palette.color("accent", "#3b82f6")
+    // The entry's `clicks` when last seen, -1 while the tab has no entry.
+    property int clicksSeen: -1
 
     objectName: "agentCue"
 
-    // Rings once at a click's point: one short animation, none with reduced motion.
-    onPointerChanged: {
-        if (!pointer || reduceMotion || !entry || entry.operation !== "click")
+    // Rings once where a click landed, as `clicks` grows: one short animation,
+    // none with reduced motion, nor for a click made before the tab showed. A
+    // link's click lands once its page, and the pointer with it, is gone.
+    onEntryChanged: {
+        const clicks = entry ? (entry.clicks ?? 0) : -1;
+        const landed = clicksSeen >= 0 && clicks > clicksSeen;
+        clicksSeen = clicks;
+        if (!landed || !visible || reduceMotion || !entry.clicked)
             return;
-        ripple.x = pointer.x * pageScale - ripple.width / 2;
-        ripple.y = pointer.y * pageScale - ripple.height / 2;
+        ripple.x = entry.clicked.x * pageScale - ripple.width / 2;
+        ripple.y = entry.clicked.y * pageScale - ripple.height / 2;
         rippling.restart();
+    }
+    onReduceMotionChanged: {
+        if (reduceMotion)
+            rippling.complete();
     }
 
     Rectangle {
@@ -75,7 +86,7 @@ Item {
         }
         Behavior on opacity {
             enabled: !root.reduceMotion
-            NumberAnimation { duration: 250 }
+            NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
         }
     }
 
@@ -94,8 +105,8 @@ Item {
         ParallelAnimation {
             id: rippling
 
-            NumberAnimation { target: ripple; property: "scale"; from: 0.3; to: 1.4; duration: 400; easing.type: Easing.OutCubic }
-            NumberAnimation { target: ripple; property: "opacity"; from: 0.7; to: 0; duration: 400 }
+            NumberAnimation { target: ripple; property: "scale"; from: 0.5; to: 1.4; duration: 400; easing.type: Easing.OutCubic }
+            NumberAnimation { target: ripple; property: "opacity"; from: 0.7; to: 0; duration: 400; easing.type: Easing.InOutQuad }
         }
     }
 }

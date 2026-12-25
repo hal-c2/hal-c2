@@ -72,7 +72,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #27438: the MC answered from a two-minute snapshot of the branches, so a branch
   # created or deleted in a terminal or by an agent was missing or still listed.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Opening the branch list shows branches created and deleted outside HAL-C2
     Given the user opened the branch list of "shop" a moment ago
     And the user ran "git branch round-1 && git branch -D feature/old" in a terminal
@@ -92,7 +92,7 @@ Feature: Picking, switching and creating branches
     And a worktree reached through a symlinked path follows the switch too
 
   # Upstream #31599: detached checkouts and the project folder keep what they showed.
-  @backlog @mc
+  @mc
   Scenario: A detached checkout in a worktree leaves its threads' branch
     Given the thread "Tax" is in a worktree on "hal-c2/bfc349ae"
     When a commit is checked out detached in that worktree
@@ -160,7 +160,7 @@ Feature: Picking, switching and creating branches
     Then the repository's refs are read once for all the pages
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (withListRefsInvalidation)
-  @mc @backlog
+  @mc
   Scenario Outline: A branch change made through HAL-C2 shows in the next list
     Given the branch list of "shop" was read a moment ago
     When the user <change>
@@ -362,7 +362,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #27274: accented letters were dropped from generated and typed branch names, which
   # split words: "Añadir validación" became "a-adir-validaci-n".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A branch name keeps accented letters as their plain letters
     When a branch name is made from "<words>"
     Then the branch is named "<branch>"
@@ -557,14 +557,14 @@ Feature: Picking, switching and creating branches
     And local changes and the existing branch are untouched
 
   # Upstream #36626: cached refs include a newly checked-out external branch.
-  @backlog @mc
+  @mc
   Scenario: A branch checked out elsewhere appears as current
     Given the list of branches was cached before a new branch was created and checked out outside HAL-C2
     When an agent lists worktrees
     Then the new branch appears as current
 
   # Upstream #36347: the previous branch can be selected after an outside checkout.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: The previous branch can be selected after an outside checkout
     Given the thread last showed main but the shell switched to topic
     When the user chooses main in the thread
@@ -601,7 +601,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #30107: after an agent ran "git switch" itself, cached ref metadata still mapped the
   # previously checked-out branch to the current worktree so picking it in the branch picker did nothing.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: Picking the previous branch after an agent switches branches checks it out again
     Given a thread was on branch "main" and the agent ran "git switch feature" inside the workspace
     When the user picks "main" in the branch picker

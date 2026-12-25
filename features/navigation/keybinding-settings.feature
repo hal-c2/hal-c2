@@ -45,6 +45,19 @@ Feature: Keybindings settings
       Then the number of bindings is shown
 
     @desktop
+    Scenario: The list of bindings is one Tab stop
+      When the user tabs to the list of bindings
+      Then the keyboard is on the first binding
+      When the user moves to the second binding and opens it from the keyboard
+      Then the keyboard is on the second binding's shortcut
+      When the user tabs on once
+      Then the keyboard is on another control of the second binding
+      When the user leaves the binding with Escape
+      Then the keyboard is on the second binding
+      When the user tabs on once
+      Then the keyboard has left the list of bindings
+
+    @desktop
     Scenario Outline: Searching filters bindings
       When the user searches keybindings for "<query>"
       Then only bindings whose <field> matches are listed

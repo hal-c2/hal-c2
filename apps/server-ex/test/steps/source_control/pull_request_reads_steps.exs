@@ -432,6 +432,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReads do
     World.cli_rules(context, [
       %{"args" => ["pr comment #{number}"], "stdout" => ""},
       %{"args" => ["pr diff #{number}"], "stdout" => @patch},
+      %{"args" => ["pulls/#{number}/commits?"], "stdout" => [@commit]},
       %{
         "args" => ["repos/acme/shop/commits/#{@commit}?"],
         "stdout" => [

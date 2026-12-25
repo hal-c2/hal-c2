@@ -506,6 +506,17 @@ Feature: Delegating tasks to subagents
     Then "parent" hears once that the subagent's queue is held, and how to resume it
     And the task is still "running"
 
+  # A thread that is moving to another machine takes no message (hal-c2#3759).
+  @mc
+  Scenario: An agent whose thread was moving hears of its subagent's held queue once the move is called off
+    Given the agent in "parent" delegated a task
+    And "parent" is moving to another machine
+    When the subagent's turn ends with its queue held
+    Then "parent" hears nothing of the subagent's queue
+    When the move of "parent" is called off
+    Then "parent" hears once that the subagent's queue is held, and how to resume it
+    And the task is still "running"
+
   # A restart holds a queue behind a turn it ends; with the turn not continued, no run
   # of the subagent ends to tell its caller.
   @mc
@@ -611,6 +622,19 @@ Feature: Delegating tasks to subagents
   Scenario: A task whose end never reached its caller settles when the MC starts
     Given the agent in "parent" delegated a task that completed
     And the caller was never told the task ended
+    When the MC restarts
+    Then the task, its node and its turn item are "completed"
+    And the task summary is "Done"
+    And the task ended when its child's turn did
+    And the task delivery is "disposed"
+
+  # With that turn gone, nothing the caller's thread shows says it has a task to settle
+  # (hal-c2#3760).
+  @mc
+  Scenario: A task whose end never reached its caller settles when the MC starts, the turn that delegated it rolled back
+    Given the agent in "parent" delegated a task that completed
+    And the caller was never told the task ended
+    And the turn that delegated the task was rolled back since
     When the MC restarts
     Then the task, its node and its turn item are "completed"
     And the task summary is "Done"
@@ -1224,6 +1248,19 @@ Feature: Delegating tasks to subagents
       | archived by an earlier MC |
       | deleted                   |
 
+  # The turn the result starts fails, so the agent never read it (hal-c2#3759).
+  @mc
+  Scenario: A task result that came while the caller's provider was turned off is delivered once it is on again
+    Given the agent in "parent" delegated a task that takes a while
+    And the turn of "parent" ended
+    And "Codex" is turned off for the project of "parent"
+    When the subagent finishes its turn
+    Then the turn the result started in "parent" fails, as "Codex" is turned off
+    And the agent of "parent" is not given the result
+    When "Codex" is turned on again for the project of "parent"
+    Then the agent of "parent" is given the result once
+    And the task delivery is "delivered"
+
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
     Given the agent in "parent" delegated tasks "one" and "two" without waiting
@@ -1681,6 +1718,53 @@ Feature: Delegating tasks to subagents
       | the child finishes           |
       | its question is answered     |
       | its question is closed       |
+
+  # hal-c2/hal-c2#3175: a question the child works on past is answered with a message, and
+  # stays open for the user once the child finished. Its wake then still ran.
+  @mc
+  Scenario Outline: A wake about a question the child worked on past is dropped once nobody needs the answer
+    Given a delegated child asked a question without stopping and a wake about it is queued on its busy parent
+    When <gone> before the parent's turn ends
+    Then the parent is not woken about that question
+
+    Examples:
+      | gone                     |
+      | the child finishes       |
+      | its question is answered |
+      | its question is closed   |
+
+  # hal-c2/hal-c2#3720: a message sent as the parent's turn ended started the queue without
+  # looking at the wake first in it.
+  @mc
+  Scenario Outline: A wake about an answered question gives way to the user's messages however the queue starts
+    Given a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user
+    When <start>
+    Then the wake leaves the queue without running
+    And the user's messages start instead, in the order they were sent
+
+    Examples:
+      | start                                                              |
+      | the parent's turn ends                                             |
+      | the user sends the parent another message just as its turn ends    |
+      | the parent's turn ends with its queue held and the user resumes it |
+
+  @mc
+  Scenario: A wake about an answered question does not run when the MC starts again
+    Given a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user
+    When the MC stops as that wake is about to start, and starts again
+    Then the wake leaves the queue without running
+    And the user's messages wait, held, until the user resumes the queue
+
+  @mc
+  Scenario Outline: A wake about a question that is still open runs in its turn
+    Given a wake about a child's open question is queued on its busy parent, ahead of two messages of the user
+    When <start>
+    Then the parent is woken about that question before the user's messages start
+
+    Examples:
+      | start                                                           |
+      | the parent's turn ends                                          |
+      | the user sends the parent another message just as its turn ends |
 
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
   # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the

@@ -1149,14 +1149,22 @@ defmodule HalC2.ProviderUpdates do
              String.ends_with?(path, "/.local/bin/claude")) ->
         [path, "update"]
 
-      # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself.
+      # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself,
+      # and refuses when it cannot tell for itself that its curl installer put it there.
+      # That installer leaves a program: it would write over a script of the user's, which
+      # may start an OpenCode something else installed.
       driver == "opencode" and String.contains?(real, "/.opencode/bin/") ->
-        [path, "upgrade"]
+        if script?(real), do: [path, "upgrade"], else: [path, "upgrade", "--method", "curl"]
 
       true ->
         nil
     end
   end
+
+  # Reads two bytes of the provider's own program.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp script?(real),
+    do: match?({:ok, "#!"}, File.open(real, [:read, :binary], &IO.binread(&1, 2)))
 
   # The scripts Volta generates for a package's command on Windows: a `.cmd` for
   # cmd.exe and a Bash script for Git Bash, each a line that hands the call to Volta.
@@ -1368,7 +1376,10 @@ defmodule HalC2.ProviderUpdates do
   # sobelow_skip ["CI.System"]
   defp read_cask(brew, name) do
     with {out, 0} <-
-           System.cmd(brew, ["info", "--cask", "--json=v2", name], stderr_to_stdout: true),
+           System.cmd(brew, ["info", "--cask", "--json=v2", name],
+             stderr_to_stdout: true,
+             env: HalC2.Subprocess.Env.overlay()
+           ),
          {:ok, %{"casks" => [%{"version" => version} | _]}} <- JSON.decode(out) do
       HalC2.PersistentTerm.put(
         {__MODULE__, {:cask, name}},
@@ -1525,7 +1536,11 @@ defmodule HalC2.ProviderUpdates do
 
   defp run_text(argv, env, statuses) do
     argv
-    |> Exile.stream(stderr: :disable, ignore_epipe: true, env: env)
+    |> Exile.stream(
+      stderr: :disable,
+      ignore_epipe: true,
+      env: HalC2.Subprocess.Env.overlay(env)
+    )
     |> Enum.reduce({[], nil}, fn
       {:exit, status}, {out, _} -> {out, status}
       data, {out, status} when is_binary(data) -> {[out, data], status}

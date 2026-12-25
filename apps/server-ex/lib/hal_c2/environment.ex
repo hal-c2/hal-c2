@@ -171,7 +171,8 @@ defmodule HalC2.Environment do
       # Antigravity's and Claude's skills come from the workspace's folders
       # (`HalC2.Acp.Antigravity.skills/2`, `HalC2.Claude.Skills`), Codex's from
       # its app-server for that folder (`HalC2.Codex.Provider.refresh_workspace/2`),
-      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`).
+      # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
+      # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
         cond do
           HalC2.Acp.driver(id) == "cursor" ->
@@ -212,6 +213,22 @@ defmodule HalC2.Environment do
 
           HalC2.Acp.driver(id) == "pi" ->
             case HalC2.Pi.refresh_workspace(id, cwd) do
+              :ok ->
+                :ok
+
+              {:error, detail} ->
+                {:error,
+                 %{
+                   "_tag" => "ProviderSetupError",
+                   "instanceId" => id,
+                   "operation" => "refresh",
+                   "detail" => detail,
+                   "message" => detail
+                 }}
+            end
+
+          HalC2.Acp.driver(id) == "opencode" ->
+            case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
               :ok ->
                 :ok
 
@@ -291,6 +308,53 @@ defmodule HalC2.Environment do
 
         :ok
     end
+  end
+
+  @doc """
+  The providers of project `project_id` (`HalC2.Settings.providers_for/1`) for work given
+  to `targets`, each the `target` of an agent's tool: a `providerInstanceId`, else a
+  `driverKind`, else the caller's own instance `inherited`. A failed provider they name is
+  probed once more first, since the user may have mended it after the probe it is known
+  by. A target a working provider takes probes nothing.
+  """
+  def providers_for_targets(project_id, targets, inherited) do
+    providers = HalC2.Settings.providers_for(project_id)
+
+    case Enum.uniq(Enum.flat_map(targets, &failed(providers, &1 || %{}, inherited))) do
+      [] ->
+        providers
+
+      ids ->
+        codex = Enum.filter(ids, &HalC2.Settings.known_instance?(&1, "codex"))
+        # Before Codex's check too: its CLI may be one that was passed over.
+        HalC2.ProviderCli.forget()
+        if codex != [], do: HalC2.Codex.Provider.load(codex)
+        probe(ids -- codex, false)
+        HalC2.Settings.providers_for(project_id)
+    end
+  end
+
+  defp failed(providers, target, inherited) do
+    named =
+      case target do
+        %{"providerInstanceId" => id} when is_binary(id) ->
+          Enum.filter(providers, &(&1["instanceId"] == id))
+
+        %{"driverKind" => driver} when is_binary(driver) ->
+          Enum.filter(providers, &(&1["driver"] == driver and &1["enabled"] != false))
+
+        _ ->
+          Enum.filter(providers, &(&1["instanceId"] == inherited))
+      end
+
+    if Enum.all?(named, &failed?/1), do: Enum.map(named, & &1["instanceId"]), else: []
+  end
+
+  # Not one that is switched off or signed out: a probe mends neither.
+  defp failed?(provider) do
+    provider["enabled"] != false and
+      get_in(provider, ["auth", "status"]) != "unauthenticated" and
+      (provider["installed"] == false or provider["status"] == "error")
   end
 
   # Agents are probed apart, so one slow agent does not hold up the others.
@@ -578,10 +642,34 @@ defmodule HalC2.Environment do
           if Enum.any?(models ++ added, &(&1["slug"] == slug)), do: added, else: added ++ [model]
       end
 
-    if added == [], do: entry, else: Map.put(entry, "models", models ++ added)
+    models = if driver == "claudeAgent", do: renamed_aliases(models, custom, id), else: models
+    if models ++ added == [], do: entry, else: Map.put(entry, "models", models ++ added)
   end
 
   defp with_custom_models(entry), do: entry
+
+  # A row Claude Code lists for an alias the user gave a model of their own
+  # (`HalC2.Claude.Provider.custom_alias?/2`) shows that model, which is what it runs.
+  # Every other row stays as it is, one without a slug too.
+  defp renamed_aliases(models, custom, id) do
+    for row <- models do
+      with %{"slug" => slug} <- row,
+           true <- HalC2.Claude.Provider.custom_alias?(slug, id),
+           %{} = model <-
+             Enum.find_value(List.wrap(custom), fn setting ->
+               with %{"slug" => ^slug} = model <- custom_model(setting, "claudeAgent", nil),
+                    do: model,
+                    else: (_ -> nil)
+             end) do
+        row
+        |> Map.delete("resolvedModel")
+        |> Map.merge(model)
+        |> Map.update("aliases", [], &Enum.filter(&1, fn name -> name == "default" end))
+      else
+        _ -> row
+      end
+    end
+  end
 
   defp custom_model(slug, driver, fallback) when is_binary(slug),
     do: custom_model(%{"slug" => slug}, driver, fallback)

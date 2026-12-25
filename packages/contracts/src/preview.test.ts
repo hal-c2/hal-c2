@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "bun:test";
 
+import { ThreadId } from "./baseSchemas.ts";
 import {
   ConfiguredLocalServerUrls,
   CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS,
@@ -9,6 +10,7 @@ import {
   PreviewEvent,
   PreviewNavStatus,
   PreviewSessionSnapshot,
+  PreviewStopLocalServerInput,
   PreviewViewportSetting,
 } from "./preview.ts";
 import {
@@ -24,6 +26,7 @@ const decodePreviewEvent = Schema.decodeUnknownSync(PreviewEvent);
 const decodeSnapshot = Schema.decodeUnknownSync(PreviewSessionSnapshot);
 const decodeNavStatus = Schema.decodeUnknownSync(PreviewNavStatus);
 const decodeServer = Schema.decodeUnknownSync(DiscoveredLocalServer);
+const decodeStopInput = Schema.decodeUnknownSync(PreviewStopLocalServerInput);
 const decodeConfiguredLocalServerUrls = Schema.decodeUnknownSync(ConfiguredLocalServerUrls);
 const decodeViewport = Schema.decodeUnknownSync(PreviewViewportSetting);
 const decodeResizeInput = Schema.decodeUnknownSync(PreviewAutomationResizeInput);
@@ -321,6 +324,37 @@ describe("DiscoveredLocalServer", () => {
       terminal: null,
     });
     expect(server.processName).toBeNull();
+  });
+
+  it("keeps the thread that started a server and what a stop names it by", () => {
+    const server = decodeServer({
+      host: "localhost",
+      port: 5173,
+      url: "http://localhost:5173",
+      processName: "node",
+      pid: 12345,
+      terminal: null,
+      threadId: "thread-1",
+      processStart: "8412093",
+    });
+    expect(server.threadId).toBe(ThreadId.make("thread-1"));
+    expect(
+      decodeStopInput({
+        threadId: server.threadId,
+        port: server.port,
+        pid: server.pid,
+        processStart: server.processStart,
+      }),
+    ).toEqual({
+      threadId: ThreadId.make("thread-1"),
+      port: 5173,
+      pid: 12345,
+      processStart: "8412093",
+    });
+  });
+
+  it("refuses a stop that does not say when the process started", () => {
+    expect(() => decodeStopInput({ threadId: "thread-1", port: 5173, pid: 12345 })).toThrow();
   });
 
   it("rejects invalid ports", () => {

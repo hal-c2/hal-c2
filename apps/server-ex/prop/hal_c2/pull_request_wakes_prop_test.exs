@@ -21,6 +21,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     its task, so a check hands its links to its caller, with what it missed;
   - a wake tells what changed since the thread was last told (`news/2`), all of it,
     and never what it already heard, a link's first snapshot, or a restart;
+  - a link removed and added back is another link: what a read begun before says is for
+    the one that is gone, so the new one stays unread, heard nothing and is not waited
+    on, whatever was pushed to the old one, until a read of its own, its baseline;
   - a merged pull request stays merged: a sync answering otherwise is a read that
     started before the merge, which the MC drops, so the model keeps the link as
     it was and nothing of that sync is ever told;
@@ -209,6 +212,7 @@ defmodule HalC2.PullRequestWakesPropTest do
           linked ->
             [
               {1, {:call, __MODULE__, :unlink, [oneof(linked)]}},
+              {3, relink_call(state, linked)},
               {16, sync_call(state, linked)},
               {2, {:call, __MODULE__, :notify, [oneof(linked), notify()]}}
             ]
@@ -290,6 +294,13 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
+  # A sync as any other, of a read that was out as its link was removed and added back.
+  defp relink_call(state, linked) do
+    let {:call, module, :sync, args} <- sync_call(state, linked) do
+      {:call, module, :relink_late, args}
+    end
+  end
+
   # The sync ending the watch of a pull request the host refused from its first read.
   defp refuse_call(unread),
     do:
@@ -335,6 +346,9 @@ defmodule HalC2.PullRequestWakesPropTest do
       Enum.all?(@timed, &(snapshot[&1] in [new, last.(&1)])) and
       Enum.count(@timed, &(snapshot[&1] == new)) <= 1
   end
+
+  def precondition(state, {:call, module, :relink_late, args}),
+    do: precondition(state, {:call, module, :sync, args})
 
   # The MC refuses to settle a thread with work running, and to settle or unsettle an
   # archived one.
@@ -403,6 +417,9 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   def next_state(state, _result, {:call, _, :unlink, [n]}),
     do: %{state | links: List.keydelete(state.links, n, 0)}
+
+  def next_state(state, _result, {:call, _, :relink_late, [n, _snapshot]}),
+    do: %{state | links: List.keydelete(state.links, n, 0) ++ [{n, new_link()}]}
 
   # A merged pull request stays merged: a sync answering otherwise is a read that
   # started before the merge, which the MC drops (`HalC2.Orchestration.dispatch/1`
@@ -919,9 +936,31 @@ defmodule HalC2.PullRequestWakesPropTest do
     end)
   end
 
+  # The link to `n` is removed and added back, and then the read that was out for the one
+  # removed answers `snapshot`.
+  def relink_late(n, snapshot) do
+    thread = StreamState.get(stream(), "thread")[@thread]
+    links = HalC2.Projection.PullRequests.of(thread)
+    old = Enum.find(links, &(&1["number"] == n))
+    if old, do: after_ms(old["linkedAt"])
+    {_, _, _, _, _} = unlink(n)
+    {_, _, _, _, _} = link(n)
+
+    # A thread that handed its links over (`notify/2`) had none to read for.
+    if old,
+      do: sync(n, snapshot, %{"expectedLinkedAt" => old["linkedAt"]}),
+      else: observe(fn -> :ok end)
+  end
+
+  # Until the clock is past the millisecond `at`, which tells a link from the one before
+  # it: no read is out and answered within the one its link was made in.
+  defp after_ms(at) do
+    if HalC2.Projection.JS.iso(System.system_time(:millisecond)) <= at, do: after_ms(at)
+  end
+
   # What `HalC2.PullRequests.Sync` writes of what the host said; the signed-in account
   # is monalisa.
-  def sync(n, snapshot) do
+  def sync(n, snapshot, read_for \\ %{}) do
     activities =
       activities(snapshot.review, effective(snapshot, :comment), "owner-1")
 
@@ -961,6 +1000,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         "readAt" => at(if(snapshot.read == :before_push, do: 0, else: 60))
       }
       |> then(&if(snapshot.refused, do: Map.put(&1, "accessRefused", snapshot.refused), else: &1))
+      |> Map.merge(read_for)
       |> dispatch()
     end)
   end

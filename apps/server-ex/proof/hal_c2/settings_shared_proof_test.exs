@@ -53,13 +53,15 @@ defmodule HalC2.SettingsSharedProofTest do
         "names the keys never shared, which a compile-time check keeps out of the list",
       "HalC2.Settings.Shared.sanitize/1" =>
         "drops what a member sends that this MC does not share or cannot hold; the model's records are all well formed",
+      "HalC2.Settings.Shared.current_value/2" =>
+        "reads a retired value as its nearest and keeps its stamp; the model's values are only compared",
       "HalC2.Settings handle_call {:watch, _, _}" => @watch,
       "HalC2.Settings handle_cast {:unwatch, _, _}" => @watch,
       "HalC2.Settings handle_cast :providers_changed" => @watch,
       "HalC2.Settings handle_info :providers_changed" => @watch,
       "HalC2.Settings handle_cast {:usage_limit_sources_changed, _}" => @watch,
       "HalC2.Settings handle_cast {:upgraded, _}" => @watch,
-      "HalC2.Settings handle_cast {:themes_changed, _}" => @watch,
+      "HalC2.Settings handle_cast :themes_changed" => @watch,
       "HalC2.Settings handle_cast :discovered" => @watch,
       "HalC2.Settings handle_info {:DOWN, _, :process, _, _}" => @watch,
       "HalC2.Settings handle_info {:\"ETS-TRANSFER\", _, _, _}" =>

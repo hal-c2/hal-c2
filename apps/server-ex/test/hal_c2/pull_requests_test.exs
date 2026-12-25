@@ -836,6 +836,379 @@ defmodule HalC2.PullRequestsTest do
     assert calls(dir, "merge-async") == []
   end
 
+  describe "approving a fork's workflows" do
+    @seen String.duplicate("a", 40)
+    @pushed String.duplicate("b", 40)
+
+    test "approves every waiting run of the commit the user saw", %{dir: dir} do
+      rules!(dir, fork_rules([11, 12]))
+      assert {:ok, nil} = approve(@seen)
+      assert approved(dir) == [11, 12]
+      # Without a commit from the client, the head when the request arrives stands in.
+      assert {:ok, nil} = approve(nil)
+      assert approved(dir) == [11, 12, 11, 12]
+    end
+
+    test "approves nothing when the head moved before the request arrived", %{dir: dir} do
+      rules!(dir, fork_rules([11], @pushed))
+
+      assert approval_refusal(@seen) ==
+               "The head revision of #5 changed before its workflows could be approved."
+
+      # Nor is it called done when the new commit has nothing waiting.
+      rules!(dir, fork_rules([], @pushed))
+      assert approval_refusal(@seen) =~ "changed before its workflows could be approved"
+      assert approved(dir) == []
+    end
+
+    # The push lands after the runs were listed for the commit seen, before any approval.
+    test "approves nothing when the head moves between the read and the approval", %{dir: dir} do
+      [runs | rules] = fork_rules([11, 12])
+      rules!(dir, [Map.put(runs, "run", push()) | rules])
+
+      assert approval_refusal(@seen) =~ "changed before its workflows could be approved"
+      assert approved(dir) == []
+      assert [_] = calls(dir, "run list")
+    end
+
+    test "stops at the run a push came before", %{dir: dir} do
+      first = %{
+        "args" => ["--method POST", "actions/runs/11/approve"],
+        "run" => push(),
+        "stdout" => ""
+      }
+
+      rules!(dir, [first | fork_rules([11, 12])])
+      assert approval_refusal(@seen) =~ "changed before its workflows could be approved"
+      assert approved(dir) == [11]
+    end
+
+    test "says why a head that cannot be told apart is not approved", %{dir: dir} do
+      head = fork_head(5)
+      many = for n <- 1..1001, do: %{head | "number" => n, "headRefOid" => "#{n}"}
+      list = &%{"args" => ["pr list"], "stdout" => &1}
+      gone = %{fork_view(@seen) | "headRepositoryOwner" => nil}
+
+      for {rule, said} <- [
+            {list.(many), "GitHub returned more than 1000 pull requests for this head branch."},
+            {list.([head, %{head | "number" => 6}]),
+             "The head revision matched 2 pull requests instead of uniquely matching #5."},
+            {list.([]),
+             "The head revision matched 0 pull requests instead of uniquely matching #5."},
+            {%{
+               "args" => ["run list"],
+               "stdout" => for(id <- 1..1001, do: %{"databaseId" => id})
+             }, "GitHub returned more than 1000 workflow runs awaiting approval."},
+            {%{"args" => ["pr view 5"], "stdout" => gone},
+             "GitHub did not report a complete head revision for #5."}
+          ] do
+        rules!(dir, [rule | fork_rules([11])])
+        assert approval_refusal(@seen) == said
+      end
+
+      assert approved(dir) == []
+    end
+
+    test "asks nothing of a pull request from the repository itself", %{dir: dir} do
+      own = %{fork_view(@seen) | "isCrossRepository" => false}
+      rules!(dir, [%{"args" => ["pr view 5"], "stdout" => own} | fork_rules([11])])
+      assert {:ok, nil} = approve(@seen)
+      assert approved(dir) == []
+    end
+  end
+
+  test "a permission GitHub does not report is not write access, and is said to be missing",
+       %{dir: dir} do
+    rules!(dir, [permissions_rule(nil), core_rule(nil), viewer_rule()])
+
+    assert {:ok, %{"viewerPermissions" => viewer}} = PullRequests.detail(@ref)
+    assert viewer["notice"] =~ "GitHub did not report which access you have"
+    refute "merge" in viewer["actions"]
+    refute viewer["labels"]
+    refute viewer["requestReviewers"]
+
+    for reply <- [
+          PullRequests.run_action(Map.put(@ref, "action", "merge")),
+          PullRequests.set_labels(Map.merge(@ref, %{"labels" => ["bug"], "applied" => true}))
+        ] do
+      assert {:error, %{"detail" => detail}} = reply
+      assert detail =~ "GitHub did not report which access you have"
+    end
+
+    assert calls(dir, "pr merge") == []
+    assert calls(dir, "issues/5/labels") == []
+
+    # A permission it does report needs no such word.
+    rules!(dir, [permissions_rule("READ"), core_rule("READ"), viewer_rule()])
+    {:ok, nil} = PullRequests.invalidate(%{})
+    assert {:ok, %{"viewerPermissions" => viewer}} = PullRequests.detail(@ref)
+    refute Map.has_key?(viewer, "notice")
+  end
+
+  test "an app's token, which GitHub reports no permission to, may try what takes write access",
+       %{dir: dir} do
+    app = %{"args" => ["auth token"], "stdout" => "ghs_123_eyJhbGciOi"}
+    rules!(dir, [app, permissions_rule(nil), core_rule(nil), %{"args" => ["pr merge 5"]}])
+
+    assert {:ok, %{"viewerPermissions" => viewer}} = PullRequests.detail(@ref)
+    assert "merge" in viewer["actions"]
+    assert viewer["labels"]
+    refute Map.has_key?(viewer, "notice")
+    assert {:ok, nil} = PullRequests.run_action(Map.put(@ref, "action", "merge"))
+    assert [_] = calls(dir, "pr merge 5")
+
+    # Someone's own token says nothing of the kind.
+    rules!(dir, [%{app | "stdout" => "ghp_abc"}, permissions_rule(nil)])
+    assert {:error, _} = PullRequests.run_action(Map.put(@ref, "action", "merge"))
+    assert [_] = calls(dir, "pr merge 5")
+  end
+
+  test "an app rebases a stack only where each branch is its installation's owner's or open to edits",
+       %{dir: dir} do
+    layer = %{"number" => 5, "state" => "open", "head" => %{"ref" => "l5", "sha" => "aaa"}}
+
+    input = %{
+      "action" => "update-branch",
+      "updateMethod" => "rebase",
+      "stackNumber" => 3,
+      "expectedStackHeads" => [%{"number" => 5, "headSha" => "aaa"}]
+    }
+
+    rebase = fn token, owner, maintainer? ->
+      File.write!(Path.join(dir, "gh.log"), "")
+
+      rules!(dir, [
+        %{"args" => ["auth token"], "stdout" => token},
+        permissions_rule(nil),
+        core_rule(nil),
+        %{
+          "args" => ["stacks?pull_request=5"],
+          "stdout" => [%{"number" => 3, "pull_requests" => [layer]}]
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["maintainerCanModify"],
+          "stdout" => %{
+            "data" => %{
+              "repository" => %{
+                "pr5" => %{
+                  "headRepository" => %{
+                    "viewerPermission" => nil,
+                    "owner" => %{"login" => owner}
+                  },
+                  "maintainerCanModify" => maintainer?
+                }
+              }
+            }
+          }
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["processed"],
+          "stdout" => %{
+            "data" => %{
+              "processed" => [],
+              "repository" => %{
+                "pullRequest" => %{
+                  "id" => "PR_5",
+                  "headRefOid" => "aaa",
+                  "baseRef" => %{"compare" => %{"behindBy" => 1}}
+                }
+              }
+            }
+          }
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["updatePullRequestBranch"],
+          "stdout" => %{
+            "data" => %{
+              "updatePullRequestBranch" => %{"pullRequest" => %{"headRefOid" => "bbb"}}
+            }
+          }
+        }
+      ])
+
+      reply = PullRequests.run_action(Map.merge(@ref, input))
+      sent = for c <- calls(dir, "graphql"), c["stdin"] =~ "updatePullRequestBranch", do: c
+      {with({:error, %{"detail" => detail}} <- reply, do: detail), length(sent)}
+    end
+
+    assert rebase.("ghs_abc", "Acme", false) == {{:ok, nil}, 1}
+    assert {refusal, 0} = rebase.("ghs_abc", "forker", false)
+    assert is_binary(refusal)
+    assert {refusal, 0} = rebase.("ghp_abc", "acme", false)
+    assert is_binary(refusal)
+    # A fork's author may let the base repository's maintainers edit the branch.
+    assert rebase.("ghs_abc", "forker", true) == {{:ok, nil}, 1}
+  end
+
+  test "labels come off by id in a body, whatever they are called, and the rest stay",
+       %{dir: dir} do
+    worn =
+      for {id, name} <- [
+            {"L1", "Bug"},
+            {"L2", "."},
+            {"L3", "a/b%2F"},
+            {"L4", "-X"},
+            {"L5", "keep"}
+          ],
+          do: %{"id" => id, "name" => name}
+
+    rules!(dir, [
+      permissions_rule("TRIAGE"),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["labels(first:"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{"pullRequest" => %{"id" => "PR_5", "labels" => %{"nodes" => worn}}}
+          }
+        }
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["removeLabelsFromLabelable"],
+        "stdout" => %{"data" => %{"removeLabelsFromLabelable" => %{"clientMutationId" => nil}}}
+      },
+      %{"args" => ["--method POST", "issues/5/labels"], "stdout" => []}
+    ])
+
+    set = &PullRequests.set_labels(Map.merge(@ref, %{"labels" => &1, "applied" => &2}))
+    taken = fn -> for c <- calls(dir, "graphql"), c["stdin"] =~ "removeLabels", do: c end
+
+    assert {:ok, nil} = set.(["bug", ".", "a/b%2F", "-X", "gone"], false)
+    assert [call] = taken.()
+
+    assert JSON.decode!(call["stdin"])["variables"] ==
+             %{"labelableId" => "PR_5", "labelIds" => ["L1", "L2", "L3", "L4"]}
+
+    # One somebody else already took off is nothing to do.
+    assert {:ok, nil} = set.(["gone"], false)
+    assert [_] = taken.()
+
+    # Adding never replaces the list, and carries the names in the body.
+    assert {:ok, nil} = set.(["-X", "../a"], true)
+    assert [added] = calls(dir, "issues/5/labels")
+    assert JSON.decode!(added["stdin"]) == %{"labels" => ["-X", "../a"]}
+    refute Enum.any?(added["args"], &(&1 =~ "-X" or &1 =~ ".."))
+  end
+
+  test "a label past those that can be read is never said to be off", %{dir: dir} do
+    rules!(dir, [
+      permissions_rule("TRIAGE"),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["labels(first:"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{
+              "pullRequest" => %{
+                "id" => "PR_5",
+                "labels" => %{
+                  "pageInfo" => %{"hasNextPage" => true},
+                  "nodes" => [%{"id" => "L1", "name" => "bug"}]
+                }
+              }
+            }
+          }
+        }
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["removeLabelsFromLabelable"],
+        "stdout" => %{"data" => %{"removeLabelsFromLabelable" => %{"clientMutationId" => nil}}}
+      }
+    ])
+
+    off = &PullRequests.set_labels(Map.merge(@ref, %{"labels" => &1, "applied" => false}))
+    taken = fn -> for c <- calls(dir, "graphql"), c["stdin"] =~ "removeLabels", do: c end
+
+    assert {:error, %{"detail" => detail}} = off.(["bug", "far-down"])
+    assert detail =~ "more labels than can be read"
+    assert taken.() == []
+
+    assert {:ok, nil} = off.(["bug"])
+    assert [_] = taken.()
+  end
+
+  test "a reviewer search is GitHub's own, and people already asked are narrowed with it",
+       %{dir: dir} do
+    person = &%{"login" => &1, "name" => &2, "avatarUrl" => nil}
+
+    rules!(dir, [
+      permissions_rule("WRITE"),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["assignableUsers"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{
+              "assignableUsers" => %{
+                "pageInfo" => %{"hasNextPage" => false},
+                "nodes" => [person.("zed", "Zed"), person.("someone", "Zed Too")]
+              },
+              "pullRequest" => %{
+                "author" => %{"login" => "someone"},
+                "reviewRequests" => %{
+                  "nodes" => [
+                    %{"requestedReviewer" => person.("hubot", "Hub")},
+                    %{"requestedReviewer" => person.("mz", "ZED Major")}
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    ])
+
+    asked = fn ->
+      dir |> calls("graphql") |> List.last() |> then(&JSON.decode!(&1["stdin"])["variables"])
+    end
+
+    logins = fn {:ok, list} -> for c <- list["candidates"], do: {c["id"], c["isRequested"]} end
+
+    assert logins.(PullRequests.reviewer_candidates(Map.put(@ref, "query", " zed "))) ==
+             [{"mz", true}, {"zed", false}]
+
+    assert asked.()["query"] == "zed"
+
+    # Nothing typed is no search at all.
+    assert {"hubot", true} in logins.(
+             PullRequests.reviewer_candidates(Map.put(@ref, "query", " "))
+           )
+
+    refute Map.has_key?(asked.(), "query")
+  end
+
+  test "what a host does not have is refused without asking it", %{dir: dir} do
+    rules!(dir, [])
+
+    for {id, remote, action} <- [
+          {"bb", "https://bitbucket.org/acme/widgets.git", "reopen"},
+          {"gl", "https://gitlab.com/acme/widgets.git", "revert"}
+        ] do
+      project!(dir, id, remote)
+      ref = %{@ref | "projectId" => id}
+
+      assert {:error, %{"_tag" => "PullRequestOperationError", "detail" => said}} =
+               PullRequests.run_action(Map.put(ref, "action", action))
+
+      assert said == "This host cannot #{action} a change request."
+    end
+
+    bitbucket = %{@ref | "projectId" => "bb"}
+    no_labels = "This host cannot change the labels on a change request."
+
+    assert {:error, %{"detail" => ^no_labels}} = PullRequests.label_candidates(bitbucket)
+
+    assert {:error, %{"detail" => ^no_labels}} =
+             PullRequests.set_labels(
+               Map.merge(bitbucket, %{"labels" => ["x"], "applied" => true})
+             )
+  end
+
   test "activity joins the conversation with its threads, reactions and dismissals", %{dir: dir} do
     at = &"2026-01-0#{&1}T00:00:00Z"
 
@@ -1429,10 +1802,60 @@ defmodule HalC2.PullRequestsTest do
         "workspaceRoot" => repo
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
   end
 
   defp rules!(dir, rules), do: File.write!(Path.join(dir, "rules.json"), JSON.encode!(rules))
+
+  # Pull request 5 comes from forker's fork at `head`, where `runs` wait for approval.
+  defp fork_rules(runs, head \\ @seen) do
+    approvals =
+      for id <- runs,
+          do: %{"args" => ["--method POST", "actions/runs/#{id}/approve"], "stdout" => ""}
+
+    [
+      %{
+        "args" => ["run list", "--commit #{head}", "--status action_required"],
+        "stdout" => for(id <- runs, do: %{"databaseId" => id, "workflowName" => "CI"})
+      },
+      permissions_rule("WRITE"),
+      %{"args" => ["pr view 5"], "stdout" => fork_view(head)},
+      %{
+        "args" => ["pr list", "--head feature"],
+        "stdout" => [%{fork_head(5) | "headRefOid" => head}]
+      }
+    ] ++ approvals
+  end
+
+  defp fork_view(head),
+    do: Map.merge(fork_head(5), %{"headRefOid" => head, "headRefName" => "feature"})
+
+  defp fork_head(number),
+    do: %{
+      "number" => number,
+      "headRefOid" => @seen,
+      "isCrossRepository" => true,
+      "headRepositoryOwner" => %{"login" => "forker"}
+    }
+
+  # From the call it answers on, GitHub's answers name the pushed commit as the head.
+  defp push, do: "sed -i s/#{@seen}/#{@pushed}/g \"$FAKE_GH_RULES\""
+
+  defp approve(seen) do
+    input = %{"action" => "approve-workflows", "expectedHeadSha" => seen}
+    PullRequests.run_action(Map.merge(@ref, input))
+  end
+
+  defp approval_refusal(seen) do
+    assert {:error, %{"_tag" => "PullRequestOperationError", "detail" => detail}} = approve(seen)
+    detail
+  end
+
+  defp approved(dir) do
+    for call <- calls(dir, "/approve"),
+        [_, id] = Regex.run(~r{runs/(\d+)/approve}, Enum.join(call["args"], " ")),
+        do: String.to_integer(id)
+  end
 
   # The GraphQL pull request listings sent so far, oldest first.
   defp listings(dir) do

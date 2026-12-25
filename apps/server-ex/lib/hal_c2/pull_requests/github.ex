@@ -259,9 +259,9 @@ defmodule HalC2.PullRequests.GitHub do
   """
 
   @reviewer_candidates_query """
-  query($owner: String!, $name: String!, $number: Int!) {
+  query($owner: String!, $name: String!, $number: Int!, $query: String) {
     repository(owner: $owner, name: $name) {
-      assignableUsers(first: #{@page}) { pageInfo { hasNextPage } nodes { login name avatarUrl } }
+      assignableUsers(first: #{@page}, query: $query) { pageInfo { hasNextPage } nodes { login name avatarUrl } }
       pullRequest(number: $number) {
         author { login }
         reviewRequests(first: #{@page}) {
@@ -1626,8 +1626,8 @@ defmodule HalC2.PullRequests.GitHub do
           do: pr["baseRef"]["compare"]["behindBy"]
 
       access =
-        repo
-        |> access(pr["viewerCanUpdate"], pr["viewerDidAuthor"])
+        ctx
+        |> access(repo, pr["viewerCanUpdate"], pr["viewerDidAuthor"])
         |> Map.put(:can_update_branch, comparison != nil and pr["viewerCanUpdateBranch"] == true)
         |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
         |> Map.put(:maintainer_edits, maintainer_edits(pr))
@@ -1758,8 +1758,9 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # Runs of the head commit waiting on approval. Refused unless the head names this
-  # pull request alone, so a run belonging to another one is never approved.
+  # Runs of the head commit waiting on approval, `pr` naming the head as GitHub does
+  # (`headRefOid`, `headRefName`, `headRepositoryOwner`). Refused unless the head names
+  # this pull request alone, so a run belonging to another one is never approved.
   defp approval_runs(ctx, pr) do
     sha = trimmed(pr["headRefOid"])
     owner = String.downcase(get_in(pr, ["headRepositoryOwner", "login"]) || "")
@@ -1785,14 +1786,12 @@ defmodule HalC2.PullRequests.GitHub do
         ~w(--event pull_request --status action_required --limit) ++
         [limit, "--json", "databaseId,workflowName,url"]
 
-    with true <- sha != nil and owner != "",
-         {:ok, heads} when length(heads) <= @approval_limit <- gh_json(ctx.cwd, heads),
-         [%{"number" => number}] when number == ctx.number <-
-           Enum.filter(heads, fn head ->
-             head["headRefOid"] == sha and head["isCrossRepository"] == true and
-               String.downcase(get_in(head, ["headRepositoryOwner", "login"]) || "") == owner
-           end),
-         {:ok, runs} when length(runs) <= @approval_limit <- gh_json(ctx.cwd, runs) do
+    with :ok <- complete_head(ctx, sha, owner, branch),
+         {:ok, heads} <- gh_json(ctx.cwd, heads),
+         :ok <- within_limit(heads, "pull requests for this head branch"),
+         :ok <- only_head(ctx, heads, sha, owner),
+         {:ok, runs} <- gh_json(ctx.cwd, runs),
+         :ok <- within_limit(runs, "workflow runs awaiting approval") do
       {:ok,
        for %{"databaseId" => id} = run <- runs, is_integer(id) do
          %{
@@ -1801,15 +1800,36 @@ defmodule HalC2.PullRequests.GitHub do
            url: trimmed(run["url"])
          }
        end}
-    else
-      {:error, _} = error ->
-        error
+    end
+  end
 
-      _ ->
+  # A deleted fork leaves the head without an owner.
+  defp complete_head(ctx, sha, owner, branch) do
+    if sha == nil or owner == "" or trimmed(branch) == nil,
+      do:
+        {:error, {:failed, "GitHub did not report a complete head revision for ##{ctx.number}."}},
+      else: :ok
+  end
+
+  defp within_limit(found, what) do
+    if length(found) > @approval_limit,
+      do: {:error, {:failed, "GitHub returned more than #{@approval_limit} #{what}."}},
+      else: :ok
+  end
+
+  defp only_head(ctx, heads, sha, owner) do
+    same =
+      for head <- heads,
+          head["headRefOid"] == sha and head["isCrossRepository"] == true and
+            String.downcase(get_in(head, ["headRepositoryOwner", "login"]) || "") == owner,
+          do: head["number"]
+
+    if same == [ctx.number],
+      do: :ok,
+      else:
         {:error,
          {:failed,
-          "The workflow runs awaiting approval could not be matched to this pull request."}}
-    end
+          "The head revision matched #{length(same)} pull requests instead of uniquely matching ##{ctx.number}."}}
   end
 
   # Whether maintainers may edit the branch, known only to the author of an open pull
@@ -1820,19 +1840,32 @@ defmodule HalC2.PullRequests.GitHub do
        do: pr["maintainerCanModify"]
   end
 
-  defp access(repo, can_update, did_author) do
-    permission = up(repo["viewerPermission"])
-    can_write = permission in ~w(ADMIN MAINTAIN WRITE)
+  # GitHub answers no `viewerPermission` to a GitHub App ("Will return null if
+  # authenticated as an GitHub App"), whose own permissions it does not say either: an
+  # app is offered what takes write access, and GitHub refuses what it was not given.
+  # Any other account without one is not taken to have write access, and is told so.
+  defp access(ctx, repo, can_update, did_author) do
+    permission = trimmed(repo["viewerPermission"]) && up(repo["viewerPermission"])
+    app? = permission == nil and app_token?(ctx)
+    can_write = app? or permission in ~w(ADMIN MAINTAIN WRITE)
 
     %{
       can_write: can_write,
-      can_triage: can_write or permission == "TRIAGE",
+      can_triage: can_write or permission in ~w(TRIAGE TRIAGE_PLUS MODERATE),
+      unreported: permission == nil and not app?,
       can_update: can_update != false,
       did_author: did_author == true,
       can_update_branch: false,
       maintainer_edits: nil
     }
   end
+
+  @doc """
+  Whether `gh` calls the pull request's host with a GitHub App installation token, told
+  by its published prefix alone: the rest of its format changes.
+  """
+  def app_token?(ctx),
+    do: String.starts_with?(HalC2.GitHub.token(ctx.cwd, ctx.host) || "", "ghs_")
 
   # Auto-merge is worth arming only where GitHub would wait: the repository allows it,
   # and the pull request is not mergeable this moment (`CLEAN`, or `UNSTABLE` with only
@@ -1849,9 +1882,13 @@ defmodule HalC2.PullRequests.GitHub do
       "rebase" => repo["rebaseMergeAllowed"] == true
     }
 
+  @unreported_access "GitHub did not report which access you have on this repository, so " <>
+                       "what needs write or triage access is not offered."
+
   @doc """
   `PullRequestViewerPermissions`. Merging needs write; the author may also close,
   reopen and move a draft; anyone may comment; an author may not approve their own.
+  `notice` says why something is missing when GitHub did not say what the account may do.
   """
   def permissions(access) do
     %{
@@ -1878,6 +1915,7 @@ defmodule HalC2.PullRequests.GitHub do
       "labels" => access.can_triage
     }
     |> put_present("stackRebase", if(access.can_write, do: true))
+    |> put_present("notice", if(access.unreported, do: @unreported_access))
     |> put_present("updateMethods", if(access.can_update_branch, do: ~w(merge rebase)))
   end
 
@@ -1896,8 +1934,8 @@ defmodule HalC2.PullRequests.GitHub do
 
         # The detail's own answer, so `runAction` refuses what the detail does not offer.
         access =
-          repo
-          |> access(pr["viewerCanUpdate"], pr["viewerDidAuthor"])
+          ctx
+          |> access(repo, pr["viewerCanUpdate"], pr["viewerDidAuthor"])
           |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
           |> Map.put(:maintainer_edits, maintainer_edits(pr))
 
@@ -2797,25 +2835,6 @@ defmodule HalC2.PullRequests.GitHub do
   def action(ctx, "allow-maintainer-edits", _merge, _update), do: maintainer_edits(ctx, true)
   def action(ctx, "stop-maintainer-edits", _merge, _update), do: maintainer_edits(ctx, false)
 
-  def action(ctx, "approve-workflows", _merge, _update) do
-    with {:ok, _detail, pr} <- detail(ctx) do
-      cond do
-        pr["isCrossRepository"] != true ->
-          :ok
-
-        true ->
-          with {:ok, runs} <- approval_runs(ctx, pr) do
-            Enum.reduce_while(runs, :ok, fn run, :ok ->
-              case rest(ctx, "actions/runs/#{run.id}/approve", method: "POST") do
-                {:ok, _} -> {:cont, :ok}
-                error -> {:halt, error}
-              end
-            end)
-          end
-      end
-    end
-  end
-
   def action(ctx, action, merge, update) do
     [sub | flags] =
       case action do
@@ -2830,6 +2849,54 @@ defmodule HalC2.PullRequests.GitHub do
       end
 
     done(gh(ctx.cwd, ["pr", sub, "#{ctx.number}"] ++ repo_args(ctx) ++ flags))
+  end
+
+  @approval_head "headRefOid,headRefName,isCrossRepository,headRepositoryOwner"
+
+  @doc """
+  Approves the workflow runs of a fork's pull request that wait for a maintainer, for
+  `seen` alone: the head commit the user was shown, or the head GitHub has now when the
+  client named none. The head is read again before each run, so a push in between stops
+  there. Every run is one GitHub lists for that commit, which is what approving it lets
+  run. A pull request from the repository itself has none to approve.
+  """
+  def approve_workflows(ctx, seen \\ nil) do
+    with {:ok, pr} <- view(ctx, @approval_head) do
+      if pr["isCrossRepository"] == false,
+        do: :ok,
+        else: approve_runs(ctx, pr, trimmed(seen) || trimmed(pr["headRefOid"]))
+    end
+  end
+
+  defp approve_runs(ctx, pr, seen) do
+    with :ok <- same_head(ctx, pr, seen),
+         {:ok, runs} <- approval_runs(ctx, pr) do
+      Enum.reduce_while(runs, :ok, fn run, :ok ->
+        with {:ok, now} <- view(ctx, @approval_head),
+             :ok <- same_head(ctx, now, seen),
+             {:ok, _} <- rest(ctx, "actions/runs/#{run.id}/approve", method: "POST") do
+          {:cont, :ok}
+        else
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  # A head GitHub does not report is `approval_runs/2`'s to refuse in its own words.
+  defp same_head(ctx, pr, seen) do
+    if trimmed(pr["headRefOid"]) in [nil, seen],
+      do:
+        complete_head(
+          ctx,
+          trimmed(pr["headRefOid"]),
+          get_in(pr, ["headRepositoryOwner", "login"]) || "",
+          pr["headRefName"]
+        ),
+      else:
+        {:error,
+         {:failed,
+          "The head revision of ##{ctx.number} changed before its workflows could be approved."}}
   end
 
   defp maintainer_edits(ctx, allow) do
@@ -3288,9 +3355,15 @@ defmodule HalC2.PullRequests.GitHub do
 
   defp same_login?(_a, _b), do: false
 
-  @doc "Who a review may be asked of, whoever is already asked first; never the author."
-  def reviewer_candidates(ctx) do
-    with {:ok, data} <- graphql(ctx, @reviewer_candidates_query, vars(ctx)),
+  @doc """
+  Who a review may be asked of, whoever is already asked first; never the author. With a
+  `query`, GitHub searches everyone by name and login, past the first page.
+  """
+  def reviewer_candidates(ctx, query \\ nil) do
+    query = trimmed(query)
+    variables = put_present(vars(ctx), "query", query)
+
+    with {:ok, data} <- graphql(ctx, @reviewer_candidates_query, variables),
          %{} = repo <- data["repository"] do
       author = trimmed(get_in(repo, ["pullRequest", "author", "login"]))
 
@@ -3298,7 +3371,8 @@ defmodule HalC2.PullRequests.GitHub do
         for r <-
               nodes(repo["pullRequest"] || %{}, ["reviewRequests", "nodes"], "requestedReviewer"),
             r,
-            id = trimmed(r["slug"]) || trimmed(r["login"]) do
+            id = trimmed(r["slug"]) || trimmed(r["login"]),
+            query == nil or named?([id, r["name"]], query) do
           candidate(r, id, if(trimmed(r["slug"]), do: "team", else: "user"), true)
         end
 
@@ -3321,6 +3395,9 @@ defmodule HalC2.PullRequests.GitHub do
       _ -> not_found(ctx)
     end
   end
+
+  defp named?(names, query),
+    do: Enum.any?(names, &String.contains?(String.downcase(&1 || ""), String.downcase(query)))
 
   defp candidate(raw, id, kind, requested?),
     do: %{
@@ -3384,7 +3461,27 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # A pull request is an issue to the labels API; taking a label off is one delete each.
+  @worn_labels_query """
+  query($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) {
+      pullRequest(number: $number) { id labels(first: #{@page}) { pageInfo { hasNextPage } nodes { id name } } }
+    }
+  }
+  """
+  @remove_labels_mutation """
+  mutation($labelableId: ID!, $labelIds: [ID!]!) {
+    removeLabelsFromLabelable(input: { labelableId: $labelableId, labelIds: $labelIds }) {
+      clientMutationId
+    }
+  }
+  """
+
+  @doc """
+  Puts `labels` on the pull request, or takes them off, leaving every other label as it
+  is. A pull request is an issue to the labels API. Taking off goes by label id: REST
+  names the label in the path, where one called `.` would mean every label. One already
+  gone is nothing to do.
+  """
   def set_labels(ctx, labels, true),
     do:
       done(
@@ -3395,14 +3492,31 @@ defmodule HalC2.PullRequests.GitHub do
       )
 
   def set_labels(ctx, labels, false) do
-    Enum.reduce_while(labels, :ok, fn label, :ok ->
-      path = "issues/#{ctx.number}/labels/#{encode(label)}"
+    named = MapSet.new(labels, &String.downcase/1)
 
-      case rest(ctx, path, method: "DELETE") do
-        {:ok, _} -> {:cont, :ok}
-        error -> {:halt, error}
+    with {:ok, data} <- graphql(ctx, @worn_labels_query, vars(ctx)),
+         %{"id" => id} = pr <- get_in(data, ["repository", "pullRequest"]) do
+      worn = for l <- get_in(pr, ["labels", "nodes"]) || [], do: l
+      found = Enum.filter(worn, &(String.downcase(&1["name"]) in named))
+      more? = get_in(pr, ["labels", "pageInfo", "hasNextPage"]) == true
+
+      cond do
+        more? and length(found) < MapSet.size(named) ->
+          {:error,
+           {:failed,
+            "This pull request has more labels than can be read here. Take the label off on GitHub."}}
+
+        found == [] ->
+          :ok
+
+        true ->
+          ids = for l <- found, do: l["id"]
+          done(graphql(ctx, @remove_labels_mutation, %{"labelableId" => id, "labelIds" => ids}))
       end
-    end)
+    else
+      {:error, _} = error -> error
+      _ -> not_found(ctx)
+    end
   end
 
   defp node_id(ctx) do

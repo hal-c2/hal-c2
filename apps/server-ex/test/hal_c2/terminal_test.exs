@@ -449,6 +449,17 @@ defmodule HalC2.TerminalTest do
       await_output("still-here")
     end
 
+    # An MC started from a git hook has GIT_DIR in its environment (#3101).
+    test "a terminal's shell is told of no repository", %{input: input} do
+      HalC2.Test.Mc.World.put_env("GIT_DIR", "/elsewhere/.git")
+      HalC2.Test.Mc.World.put_env("GIT_WORK_TREE", "/elsewhere")
+
+      assert {:ok, %{"status" => "running"}} = Terminal.attach(input, self())
+      write = "echo \"names=[${GIT_DIR-unset} ${GIT_WORK_TREE-unset}]\"\n"
+      {:ok, nil} = Terminal.write(Map.put(input, "data", write))
+      await_output("names=[unset unset]")
+    end
+
     # The error an attach's failed start produces reaches the attacher once:
     # as the plain event the attach handler sends, not again as a capture.
     test "a shell that cannot start tells the attaching pid its error once", %{input: input} do

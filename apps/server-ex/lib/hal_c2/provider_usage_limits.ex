@@ -18,25 +18,40 @@ defmodule HalC2.ProviderUsageLimits do
   service publishes what it is given; a probe sweep drops published entries
   for instances settings no longer have.
 
-  A probe that fails keeps the last good windows; `unsupported` (an API key account)
-  replaces them. `HalC2.Environment.providers/0` reads the published limits from ETS, so
+  A probe that fails keeps the last good windows, unless Codex's saved login has moved to
+  another workspace since; `unsupported` (an API key account) replaces them. `HalC2.Environment.providers/0` reads the published limits from ETS, so
   it never waits on a probe, and every change makes clients read the provider list
   again (`HalC2.Settings.notify_providers/0`).
 
-  `provider.consumeResetCredit` redeems a reset credit of a Codex instance here, or
-  a hub account's through `HalC2.UsageLimitSources`. Clients that answer `/usage-limits`
-  themselves see it offered by every provider with limits to show (`with_command/2`).
+  `provider.consumeResetCredit` redeems a reset credit of a Codex or Claude instance
+  here, or a hub account's through `HalC2.UsageLimitSources`. A credit is worth
+  something, so each time a user asks spends at most one:
+
+    * An attempt's idempotency key is on disk before the provider is asked, and stays
+      until the provider says what came of it. Asking again after a lost answer, or after
+      this MC restarted, repeats that attempt. Nothing is ever asked again unprompted.
+    * Requests made while an attempt for the same credit was under way get its answer
+      rather than an attempt of their own.
+
+  Clients that answer `/usage-limits` themselves see it offered by every provider with
+  limits to show (`with_command/2`).
   """
 
   use GenServer
 
   require Logger
 
-  alias HalC2.ProviderUsageLimits.{Acp, Claude, Codex}
+  alias HalC2.Paths
+  alias HalC2.ProviderUsageLimits.{Acp, Claude, ClaudeResetCredits, Codex}
 
   @instances ["codex", "claudeAgent"]
   @kind_order %{"session" => 0, "weekly" => 1, "monthly" => 2, "other" => 3}
   @probe_timeout 30_000
+  # A redemption asks the provider once and reads the limits up to three times, which
+  # `@redeem_timeout` leaves room for after the longest it may wait for its turn. So a
+  # request is always answered, and none is acted on after its caller gave up.
+  @redeem_wait 60_000
+  @redeem_timeout 240_000
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -49,6 +64,10 @@ defmodule HalC2.ProviderUsageLimits do
   rescue
     ArgumentError -> nil
   end
+
+  @doc "Whether `instance`'s account has no limits of its own to read (an API key, another endpoint)."
+  def unsupported?(instance),
+    do: match?(%{"unavailable" => %{"reason" => "unsupported"}}, get(instance))
 
   @doc """
   A provider entry with its published `usageLimits`, the slash commands its CLI
@@ -99,6 +118,18 @@ defmodule HalC2.ProviderUsageLimits do
     do: GenServer.cast(__MODULE__, {:account, instance, account, key})
 
   @doc """
+  Records the workspace `instance`'s limits were just read for, nil when that is not
+  known. Only a short hash of it is kept, and it is never published.
+  """
+  def remember_workspace(instance, workspace),
+    do: GenServer.cast(__MODULE__, {:workspace, instance, workspace_hash(workspace)})
+
+  defp workspace_hash(id) when is_binary(id) and id != "",
+    do: binary_part(:crypto.hash(:sha256, id), 0, 8)
+
+  defp workspace_hash(_), do: nil
+
+  @doc """
   The sign-in status a probe last recorded for `instance`
   (`"unauthenticated"` for a signed-out account), or nil when none has.
   """
@@ -118,12 +149,17 @@ defmodule HalC2.ProviderUsageLimits do
     ArgumentError -> nil
   end
 
-  @doc "Probes the given instances now and publishes what they report."
+  @doc """
+  Probes the given instances and publishes what they report. Always `:ok`: while the
+  service is busy past the wait (a redemption reads limits again too), the probe stays
+  queued and is made when the service gets to it, and a restarted service probes at boot.
+  """
   def refresh(instances \\ nil) do
     instances = if instances, do: Enum.filter(instances, &(&1 in all())), else: all()
-    GenServer.call(__MODULE__, {:refresh, instances}, 60_000)
+    wait = Application.get_env(:hal_c2, :limits_refresh_wait_ms, 60_000)
+    GenServer.call(__MODULE__, {:refresh, instances}, wait)
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, _ -> :ok
   end
 
   @doc "Merges a turn's sparse window update (`[ServerProviderUsageWindow]`) into `instance`."
@@ -138,21 +174,32 @@ defmodule HalC2.ProviderUsageLimits do
   def consume_reset_credit(%{"sourceId" => _} = input),
     do: HalC2.UsageLimitSources.consume_reset_credit(input)
 
-  # A Codex instance that is off or missing is not probed, so it has no credits to
-  # show and a redemption could never be confirmed.
-  def consume_reset_credit(%{"instanceId" => instance}) do
-    codex? = driver(instance) == "codex"
+  # An instance that is off or missing is not probed, so it has no credits to show and a
+  # redemption could never be confirmed.
+  def consume_reset_credit(%{"instanceId" => instance} = input) do
+    driver = driver(instance)
 
     cond do
-      codex? and probed?(instance) ->
-        GenServer.call(__MODULE__, {:consume_codex, instance}, 90_000)
+      driver != nil and probed?(instance) ->
+        # Codex picks the credit itself, so naming one makes no request of its own.
+        redeem(instance, driver, if(driver != "codex", do: input["creditId"]))
 
-      not codex? and Enum.any?(HalC2.Environment.providers(), &(&1["instanceId"] == instance)) ->
+      driver == nil and
+          Enum.any?(HalC2.Environment.providers(), &(&1["instanceId"] == instance)) ->
         setup_error(instance, "This provider does not bank reset credits.")
 
       true ->
         setup_error(instance, "Provider instance not found.")
     end
+  end
+
+  # The time of asking goes along, so the server can tell a request made while another
+  # one was under way from one made after its answer.
+  defp redeem(instance, driver, credit) do
+    request = {:redeem, instance, driver, credit, System.monotonic_time()}
+    GenServer.call(__MODULE__, request, @redeem_timeout)
+  catch
+    :exit, _ -> setup_error(instance, unanswered(driver))
   end
 
   @doc """
@@ -424,7 +471,8 @@ defmodule HalC2.ProviderUsageLimits do
     {:ok,
      %{
        claude_names: %{},
-       redeem_keys: %{},
+       redeem_keys: load_attempts(),
+       redeemed: %{},
        providers: provider_settings(HalC2.Settings.settings())
      }, {:continue, :boot}}
   end
@@ -443,13 +491,19 @@ defmodule HalC2.ProviderUsageLimits do
        nil -> %{}
        name -> %{"claudeAgent" => name}
      end)
-     |> upgrade_redeem_key()}
+     |> upgrade_attempts()}
   end
 
-  # The one pending attempt from when only the built-in instance could redeem.
-  defp upgrade_redeem_key(state) do
+  # From when attempts were kept in memory only: one key per Codex instance, and before
+  # that a single one for the built-in instance.
+  defp upgrade_attempts(%{redeemed: _} = state), do: state
+
+  defp upgrade_attempts(state) do
     {key, state} = Map.pop(state, :redeem_key)
-    Map.put_new(state, :redeem_keys, if(key, do: %{"codex" => key}, else: %{}))
+    keys = Map.get(state, :redeem_keys) || if(key, do: %{"codex" => key}, else: %{})
+    attempts = Map.new(keys, fn {instance, key} -> {{instance, nil}, key} end)
+    save_attempts(attempts)
+    Map.merge(state, %{redeem_keys: attempts, redeemed: %{}})
   end
 
   @impl true
@@ -463,45 +517,186 @@ defmodule HalC2.ProviderUsageLimits do
   def handle_call({:refresh, instances}, _from, state),
     do: {:reply, :ok, probe(state, instances)}
 
-  # A call queued across a hot upgrade, from when only the built-in instance redeemed.
+  # Calls queued across a hot upgrade, from when only Codex redeemed.
   def handle_call(:consume_codex, from, state),
     do: handle_call({:consume_codex, "codex"}, from, state)
 
-  # One redemption at a time, with one idempotency key per instance kept until Codex
-  # reports an outcome, so a retry after a timeout is the same attempt rather than a
-  # second credit.
-  def handle_call({:consume_codex, instance}, _from, state) do
-    key = state.redeem_keys[instance] || HalC2.Environment.uuid4()
+  def handle_call({:consume_codex, instance}, from, state),
+    do: handle_call({:redeem, instance, "codex", nil, System.monotonic_time()}, from, state)
 
-    case run(fn -> Codex.consume(key, instance) end, 25_000) do
-      {:ok, outcome} ->
-        before = get(instance)
-        state = probe(%{state | redeem_keys: Map.delete(state.redeem_keys, instance)}, [instance])
-        now = get(instance)
+  # One redemption at a time.
+  def handle_call({:redeem, instance, driver, credit, asked_at}, _from, state) do
+    with nil <- answered(state, instance, credit, asked_at),
+         nil <- waited_too_long(instance, asked_at),
+         {:ok, credit} <- credit(state, instance, driver, credit) do
+      {reply, state} = attempt(state, instance, driver, credit)
+      answer = {System.monotonic_time(), reply}
+      {:reply, reply, put_in(state.redeemed[{instance, credit}], answer)}
+    else
+      reply -> {:reply, reply, state}
+    end
+  end
 
-        if now == nil or now["checkedAt"] == (before || %{})["checkedAt"] or
-             get_in(now, ["unavailable", "reason"]) == "probeFailed" do
-          {:reply, setup_error(instance, unconfirmed(outcome)), state}
-        else
-          {:reply, {:ok, %{"outcome" => outcome}}, state}
+  # The answer of an attempt that was still under way when this request was made: for the
+  # credit it names, or for the last one used when it names none.
+  defp answered(state, instance, credit, asked_at) do
+    answers =
+      for {{^instance, used}, {at, _reply} = answer} <- state.redeemed,
+          at > asked_at and credit in [nil, used],
+          do: answer
+
+    with [_ | _] <- answers, do: answers |> Enum.max() |> elem(1), else: (_ -> nil)
+  end
+
+  defp waited_too_long(instance, asked_at) do
+    waited = System.monotonic_time() - asked_at
+
+    if System.convert_time_unit(waited, :native, :millisecond) > @redeem_wait,
+      do: setup_error(instance, "HAL-C2 was busy, so no credit was used. Try again.")
+  end
+
+  # Codex picks the credit itself. Claude is told which of the offered ones to use; an
+  # attempt whose answer was lost comes first, though its credit may no longer be offered.
+  defp credit(_state, _instance, "codex", _credit), do: {:ok, nil}
+
+  defp credit(state, instance, "claudeAgent", credit) do
+    banked = (get(instance) || %{})["resetCredits"] || %{}
+    offered = Enum.map(banked["options"] || [], & &1["creditId"])
+    pending = for {{^instance, credit}, _key} when credit != nil <- state.redeem_keys, do: credit
+
+    cond do
+      credit == nil and pending != [] -> {:ok, hd(pending)}
+      credit == nil and banked["nextCreditId"] != nil -> {:ok, banked["nextCreditId"]}
+      credit != nil and credit in (pending ++ offered) -> {:ok, credit}
+      true -> setup_error(instance, unconfirmed("noCredit", "claudeAgent"))
+    end
+  end
+
+  # The key is saved before the provider is asked. Only an outcome clears it, once the
+  # limits were read again: if this process dies before that, nobody was told.
+  defp attempt(state, instance, driver, credit) do
+    key = state.redeem_keys[{instance, credit}] || HalC2.Environment.uuid4()
+    attempts = Map.put(state.redeem_keys, {instance, credit}, key)
+
+    case save_attempts(attempts) do
+      :ok ->
+        state = %{state | redeem_keys: attempts}
+
+        case run(fn -> consume(driver, key, credit, instance) end, 45_000) do
+          {:ok, outcome} ->
+            {reply, state} = confirm(state, instance, driver, outcome)
+            {reply, forget(state, {instance, credit})}
+
+          {:refused, message} ->
+            {setup_error(instance, message), state}
+
+          {:error, reason} ->
+            Logger.warning("#{name(driver)} reset credit answer lost: #{inspect(reason)}")
+            {setup_error(instance, unanswered(driver)), state}
         end
 
-      failure ->
-        Logger.warning("Codex reset credit redemption failed: #{inspect(failure)}")
+      {:error, reason} ->
+        Logger.warning("Reset credit attempt not saved: #{inspect(reason)}")
 
-        {:reply, setup_error(instance, "Codex could not redeem the reset credit."),
-         %{state | redeem_keys: Map.put(state.redeem_keys, instance, key)}}
+        {setup_error(instance, "HAL-C2 could not save the attempt, so no credit was used."),
+         state}
+    end
+  end
+
+  defp consume("codex", key, _credit, instance), do: Codex.consume(key, instance)
+
+  defp consume("claudeAgent", key, credit, instance),
+    do: ClaudeResetCredits.consume(key, credit, instance)
+
+  # A key that stays on disk by mistake is harmless: the provider answers its attempt again.
+  defp forget(state, attempt) do
+    attempts = Map.delete(state.redeem_keys, attempt)
+    save_attempts(attempts)
+    %{state | redeem_keys: attempts}
+  end
+
+  # A reset is reported once the limits were read again. The windows shown until then are
+  # known to be stale, so a read that fails is repeated, twice at most.
+  defp confirm(state, instance, driver, outcome) do
+    waits =
+      if outcome == "reset",
+        do: Application.get_env(:hal_c2, :reset_confirm_waits_ms, [1_000, 2_000]),
+        else: []
+
+    before = (get(instance) || %{})["checkedAt"]
+
+    case read_again(state, instance, before, waits) do
+      {true, state} -> {{:ok, %{"outcome" => outcome}}, state}
+      {false, state} -> {setup_error(instance, unconfirmed(outcome, driver)), state}
+    end
+  end
+
+  defp read_again(state, instance, before, waits) do
+    state = probe(state, [instance])
+    now = get(instance)
+
+    read? =
+      now != nil and now["checkedAt"] != before and
+        get_in(now, ["unavailable", "reason"]) != "probeFailed"
+
+    case {read?, waits} do
+      {false, [wait | waits]} ->
+        Process.sleep(wait)
+        read_again(state, instance, before, waits)
+
+      _ ->
+        {read?, state}
     end
   end
 
   # Only a redemption that reset the limit needs its new limits confirmed; a refused one
   # says why, since nothing was applied.
-  defp unconfirmed("alreadyRedeemed"), do: "That credit was already redeemed."
-  defp unconfirmed("nothingToReset"), do: "Nothing to reset right now."
-  defp unconfirmed("noCredit"), do: "No reset credit left."
+  defp unconfirmed("alreadyRedeemed", _driver), do: "That credit was already redeemed."
+  defp unconfirmed("nothingToReset", _driver), do: "Nothing to reset right now."
+  defp unconfirmed("noCredit", _driver), do: "No reset credit left."
 
-  defp unconfirmed(_),
-    do: "The reset was applied, but Codex could not confirm the new limits. Refresh to check."
+  defp unconfirmed(_, driver) do
+    "The reset was applied, but #{name(driver)} could not confirm the new limits. " <>
+      "Refresh to check."
+  end
+
+  defp unanswered(driver) do
+    "#{name(driver)} did not say whether the reset credit was used. Check your limits first; " <>
+      "using it again repeats this attempt and spends no second credit."
+  end
+
+  defp name("codex"), do: "Codex"
+  defp name("claudeAgent"), do: "Claude"
+
+  # The attempts no provider has answered yet, as `[instance, credit, key]` rows.
+  defp attempts_file, do: Path.join(Paths.data_dir(), "reset-credit-attempts.json")
+
+  # The MC's own data directory; nothing from a request is part of the path.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp save_attempts(attempts) do
+    rows = for {{instance, credit}, key} <- attempts, do: [instance, credit, key]
+
+    with :ok <- File.mkdir_p(Paths.data_dir()),
+         do: Paths.write_replace(attempts_file(), JSON.encode!(rows), 0o600)
+  end
+
+  # The MC's own file, under its data directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp load_attempts do
+    with {:ok, content} <- File.read(attempts_file()),
+         {:ok, rows} when is_list(rows) <- JSON.decode(content) do
+      for [instance, credit, key] when is_binary(instance) and is_binary(key) <- rows,
+          into: %{},
+          do: {{instance, credit}, key}
+    else
+      {:error, :enoent} ->
+        %{}
+
+      _ ->
+        Logger.warning("The unanswered reset credit attempts could not be read.")
+        %{}
+    end
+  end
 
   @impl true
   def handle_cast({:account, instance, account, key}, state) do
@@ -518,6 +713,11 @@ defmodule HalC2.ProviderUsageLimits do
   # A cast queued across a hot upgrade, from before accounts carried a key.
   def handle_cast({:account, instance, account}, state),
     do: handle_cast({:account, instance, account, nil}, state)
+
+  def handle_cast({:workspace, instance, hash}, state) do
+    :ets.insert(__MODULE__, {{:workspace, instance}, hash})
+    {:noreply, state}
+  end
 
   def handle_cast({:commands, instance, value}, state) do
     if lookup({:commands, instance}) != value do
@@ -612,10 +812,15 @@ defmodule HalC2.ProviderUsageLimits do
 
     # Its probed bucket name and pending redemption go too, so a later instance
     # reusing the id never acts under the previous account's.
+    kept = fn attempts -> Map.filter(attempts, fn {{id, _credit}, _} -> id in all end) end
+    attempts = kept.(state.redeem_keys)
+    if attempts != state.redeem_keys, do: save_attempts(attempts)
+
     state = %{
       state
       | claude_names: Map.take(claude_names(state), all),
-        redeem_keys: Map.take(state.redeem_keys, all)
+        redeem_keys: attempts,
+        redeemed: kept.(state.redeemed)
     }
 
     probes =
@@ -645,10 +850,26 @@ defmodule HalC2.ProviderUsageLimits do
             {unavailable(checked_at, "probeFailed"), state}
         end
 
-      publish(instance, after_probe(get(instance), probed))
+      publish(instance, after_probe(last_good(instance, probed), probed))
       state
     end)
   end
+
+  # What a failed check may keep showing: nothing once the login moved to another
+  # workspace, whose limits are its own. Told once, so what its turns report stays.
+  defp last_good(instance, %{"unavailable" => %{"reason" => "probeFailed"}}) do
+    read_for = lookup({:workspace, instance})
+    now = if read_for, do: workspace_hash(Codex.login_workspace(instance))
+
+    if now in [nil, read_for] do
+      get(instance)
+    else
+      :ets.delete(__MODULE__, {:workspace, instance})
+      nil
+    end
+  end
+
+  defp last_good(instance, _probed), do: get(instance)
 
   # Each Codex and Claude instance is read through its own executable and variables.
   defp probe_instance(instance, checked_at) do
@@ -697,7 +918,7 @@ defmodule HalC2.ProviderUsageLimits do
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
-      {:exit, reason} -> {:error, reason}
+      {:exit, _reason} -> {:error, :crashed}
       nil -> {:error, :timeout}
     end
   end

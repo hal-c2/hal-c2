@@ -115,48 +115,51 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
 
   step "pull request {int} comes from a fork and its workflows wait for approval",
        %{args: [number]} = context do
+    fork_awaiting(context, number, [991])
+  end
+
+  step "pull request {int} comes from a fork and {int} of its workflows wait for approval",
+       %{args: [number, count]} = context do
+    fork_awaiting(context, number, Enum.take([991, 992, 993], count))
+  end
+
+  # Approving the first run moves the head in every answer after it.
+  step "the fork owner pushes a new revision after the first workflow was approved", context do
+    World.cli_rules(context, %{
+      "args" => ["--method POST", "actions/runs/991/approve"],
+      "run" => "sed -i s/#{@sha}/#{String.duplicate("9", 40)}/g \"$FAKE_GH_RULES\"",
+      "stdout" => ""
+    })
+  end
+
+  step "GitHub lists more than 1000 open pull requests from that head branch", context do
+    head = fork_head(context.pr_number)
+    others = for n <- 1001..2000, do: %{head | "number" => n, "headRefOid" => "#{n}"}
+    answer_heads(context, [head | others])
+  end
+
+  step "another pull request shares the same head revision", context do
+    head = fork_head(context.pr_number)
+    answer_heads(context, [head, %{head | "number" => 43}])
+  end
+
+  step "GitHub lists more than 1000 workflow runs awaiting approval", context do
+    answer_runs(context, Enum.to_list(1..1001))
+  end
+
+  step "GitHub does not report the fork's head revision", context do
+    Shared.reshape_pr(context, %{"headRefOid" => nil})
+  end
+
+  # A run waits on its head all the same, so approving one would show.
+  step "pull request {int} comes from a branch in {string} itself",
+       %{args: [number, @repository]} = context do
     assert number == context.pr_number
 
-    context =
-      context
-      |> World.cli_rules([
-        %{
-          "args" => ["pr list", "--head feature/#{number}"],
-          "stdout" => [
-            %{
-              "number" => number,
-              "headRefOid" => @sha,
-              "isCrossRepository" => true,
-              "headRepositoryOwner" => %{"login" => "forker"}
-            }
-          ]
-        },
-        %{
-          "args" => ["run list", "--commit #{@sha}", "--status action_required"],
-          "stdout" => [
-            %{
-              "databaseId" => 991,
-              "workflowName" => "CI",
-              "url" => "https://github.com/#{@repository}/actions/runs/991"
-            }
-          ]
-        },
-        %{"args" => ["--method POST", "actions/runs/991/approve"], "stdout" => ""}
-      ])
-      |> Shared.reshape_pr(%{
-        "isCrossRepository" => true,
-        "headRepositoryOwner" => %{"login" => "forker"}
-      })
-
-    detail = Shared.pr_detail!(context)
-    assert detail["workflowApprovalsRequired"] == 1
-
-    assert Enum.any?(
-             detail["checks"],
-             &(&1["name"] == "CI" and &1["status"] == "action-required")
-           )
-
     context
+    |> answer_heads([fork_head(number)])
+    |> answer_runs([991])
+    |> Shared.reshape_pr(%{"isCrossRepository" => false})
   end
 
   step "pull request {int} was opened by {string}", %{args: [number, author]} = context do
@@ -197,7 +200,27 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
       context
       |> World.cli_rules([
         %{"args" => ["--method POST", "issues/#{number}/labels"], "stdout" => "[]"},
-        %{"args" => ["--method DELETE", "issues/#{number}/labels/"], "stdout" => ""},
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["labels(first: 100) { nodes { id name } }"],
+          "stdout" => %{
+            "data" => %{
+              "repository" => %{
+                "pullRequest" => %{
+                  "id" => Shared.pr_node_id(),
+                  "labels" => %{"nodes" => [%{"id" => "LA_#{label}", "name" => label}]}
+                }
+              }
+            }
+          }
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["removeLabelsFromLabelable("],
+          "stdout" => %{
+            "data" => %{"removeLabelsFromLabelable" => %{"clientMutationId" => nil}}
+          }
+        },
         %{
           "args" => ["api graphql"],
           "stdin" => ["orderBy: { field: NAME"],
@@ -359,6 +382,30 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
     |> Shared.reshape_pr(%{"viewerDidAuthor" => true, "viewerCanUpdate" => true})
   end
 
+  step "the user has triage access to {string}", %{args: [@repository]} = context do
+    context |> Map.put(:permission, "TRIAGE") |> Shared.answer_pr()
+  end
+
+  step "GitHub does not report the user's permission on {string} at all",
+       %{args: [@repository]} = context do
+    context
+    |> Map.put(:permission, nil)
+    |> Shared.reshape_pr(%{
+      "viewerCanUpdate" => true,
+      "viewerCanUpdateBranch" => true,
+      "baseRef" => %{"compare" => %{"behindBy" => 3}},
+      "mergeStateStatus" => "BLOCKED"
+    })
+  end
+
+  # GitHub tells an app neither its permission nor, through `gh`, anything but its token.
+  step "the MC's GitHub credential is a GitHub App installation token", context do
+    context
+    |> World.cli_rules(%{"args" => ["auth token"], "stdout" => "ghs_1234_a.b.c\n"})
+    |> Map.put(:permission, nil)
+    |> Shared.reshape_pr(%{"viewerCanUpdate" => true, "mergeStateStatus" => "BLOCKED"})
+  end
+
   @tries %{
     "mark pull request 42 ready for review" => "ready",
     "return pull request 42 to draft" => "draft",
@@ -385,6 +432,61 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
       refute action in context.viewer["actions"]
     end
 
+    context
+  end
+
+  @write_actions ~w(merge enable-auto-merge disable-auto-merge revert approve-workflows)
+
+  step "merging, auto-merge, reverting, approving workflows and asking for reviews are not offered",
+       context do
+    assert context.viewer["actions"] -- @write_actions == context.viewer["actions"]
+    refute context.viewer["requestReviewers"]
+    refute context.viewer["labels"]
+    assert context.viewer["notice"] =~ "GitHub did not report which access you have"
+
+    # Nor done when asked anyway, which says why.
+    context = act(context, 42, "merge", %{"mergeMethod" => "merge"})
+    assert World.failure(context) =~ "GitHub did not report which access you have"
+    assert World.cli_calls(context, "pr merge") == []
+    context
+  end
+
+  step "the permissions GitHub does report one by one are taken as they are", context do
+    assert ~w(ready draft close reopen update-branch) -- context.viewer["actions"] == []
+
+    context =
+      Shared.reshape_pr(context, %{"viewerCanUpdate" => false, "viewerCanUpdateBranch" => false})
+
+    assert Shared.pr_detail!(context)["viewerPermissions"]["actions"] == []
+    context
+  end
+
+  step "changing labels is offered", context do
+    assert context.viewer["labels"]
+    context
+  end
+
+  step "merging and asking for reviews are not offered", context do
+    refute "merge" in context.viewer["actions"]
+    refute context.viewer["requestReviewers"]
+    context
+  end
+
+  step "merging, auto-merge, reverting, approving workflows, labels and reviewer requests are offered",
+       context do
+    assert @write_actions -- context.viewer["actions"] == []
+    assert context.viewer["labels"]
+    assert context.viewer["requestReviewers"]
+    refute Map.has_key?(context.viewer, "notice")
+    context
+  end
+
+  step "rebasing a stack whose head repository the app owns goes ahead", context do
+    {context, rebased} =
+      HalC2.Steps.SourceControl.StackedPullRequests.rebase_unreported(context, "acme")
+
+    assert {:ok, _} = context.reply
+    assert length(rebased) == 3
     context
   end
 
@@ -482,13 +584,18 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
   end
 
   step "the user approves its workflows", context do
-    act(context, context.pr_number, "approve-workflows")
+    act(context, context.pr_number, "approve-workflows", %{"expectedHeadSha" => @sha})
   end
 
   step ~r/^the user tries to (?<action>merge|revert|enable auto-merge on) pull request (?<number>\d+)$/,
        %{args: [action, number]} = context do
     action = %{"enable auto-merge on" => "enable-auto-merge"}[action] || action
     act(context, number, action)
+  end
+
+  step "the user looks at the actions of pull request {int}", %{args: [number]} = context do
+    assert number == context.pr_number
+    Map.put(context, :viewer, Shared.pr_detail!(context)["viewerPermissions"])
   end
 
   step "the user looks at its actions", context do
@@ -598,6 +705,22 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
     context
   end
 
+  step ~r/^(?:nothing|no workflow) is approved$/, context do
+    assert World.cli_calls(context, "/approve") == []
+    context
+  end
+
+  step "the remaining workflow is not approved", context do
+    assert [_] = World.cli_calls(context, "actions/runs/991/approve")
+    assert [_] = World.cli_calls(context, "/approve")
+    context
+  end
+
+  step "the user is not shown an error", context do
+    assert {:ok, _} = context.reply
+    context
+  end
+
   step "enabling auto-merge on pull request {int} is not offered", %{args: [number]} = context do
     assert number == context.pr_number
     viewer = Shared.pr_detail!(context)["viewerPermissions"]
@@ -653,9 +776,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
 
     assert JSON.decode!(added["stdin"]) == %{"labels" => [label]}
 
-    removed = World.cli_calls(context, "--method DELETE repos/acme/shop/issues/#{number}/labels/")
-    assert [%{"args" => args}] = removed
-    assert List.last(args -- ["--include"]) == "repos/acme/shop/issues/#{number}/labels/bug"
+    assert [removed] =
+             context
+             |> World.cli_calls("api graphql")
+             |> Enum.filter(&(&1["stdin"] =~ "removeLabelsFromLabelable("))
+
+    assert JSON.decode!(removed["stdin"])["variables"] ==
+             %{"labelableId" => Shared.pr_node_id(), "labelIds" => ["LA_bug"]}
+
     context
   end
 
@@ -881,6 +1009,65 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  # Pull request `number` of forker's fork, whose workflow `runs` wait for approval.
+  defp fork_awaiting(context, number, runs) do
+    assert number == context.pr_number
+
+    approvals =
+      for id <- runs,
+          do: %{"args" => ["--method POST", "actions/runs/#{id}/approve"], "stdout" => ""}
+
+    context =
+      context
+      |> World.cli_rules(approvals)
+      |> answer_heads([fork_head(number)])
+      |> answer_runs(runs)
+      |> Shared.reshape_pr(%{
+        "isCrossRepository" => true,
+        "headRepositoryOwner" => %{"login" => "forker"}
+      })
+
+    detail = Shared.pr_detail!(context)
+    assert detail["workflowApprovalsRequired"] == length(runs)
+
+    assert Enum.any?(
+             detail["checks"],
+             &(&1["name"] == "CI" and &1["status"] == "action-required")
+           )
+
+    context
+  end
+
+  defp fork_head(number),
+    do: %{
+      "number" => number,
+      "headRefOid" => @sha,
+      "isCrossRepository" => true,
+      "headRepositoryOwner" => %{"login" => "forker"}
+    }
+
+  defp answer_heads(context, heads),
+    do:
+      World.cli_rules(context, %{
+        "args" => ["pr list", "--head feature/#{context.pr_number}"],
+        "stdout" => heads
+      })
+
+  defp answer_runs(context, ids),
+    do:
+      World.cli_rules(context, %{
+        "args" => ["run list", "--commit #{@sha}", "--status action_required"],
+        "stdout" =>
+          for(
+            id <- ids,
+            do: %{
+              "databaseId" => id,
+              "workflowName" => "CI",
+              "url" => "https://github.com/#{@repository}/actions/runs/#{id}"
+            }
+          )
+      })
 
   defp act(context, number, action, extra \\ %{}) do
     number = if is_binary(number), do: String.to_integer(number), else: number

@@ -324,14 +324,14 @@ Feature: Home screen and thread list on a phone
       Then the thread is labelled "<label>"
 
       Examples:
-        | state                                    | label    |
-        | waits for the user to approve a command  | Approval |
-        | asks the user a question                 | Input    |
-        | has a turn running                       | Working  |
-        | has a queued turn waiting to start       | Waiting  |
-        | ended its last turn with an error        | Failed   |
-        | hit a provider usage limit               | Limited  |
-        | finished work the user has not looked at | Done     |
+        | state                                    | label          |
+        | waits for the user to approve a command  | Needs approval |
+        | asks the user a question                 | Needs answer   |
+        | has a turn running                       | Working        |
+        | has a queued turn waiting to start       | Queued         |
+        | ended its last turn with an error        | Failed         |
+        | hit a provider usage limit               | Limited        |
+        | finished work the user has not looked at | Done           |
 
     # Upstream #17368: working and waiting rows fade, the selected row never does
     @backlog @mobile

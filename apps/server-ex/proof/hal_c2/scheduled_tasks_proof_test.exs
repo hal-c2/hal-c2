@@ -16,6 +16,8 @@ defmodule HalC2.ScheduledTasksProofTest do
     covers: %{
       "HalC2.ScheduledTasks.upsert/1" => "upsert",
       "HalC2.ScheduledTasks.delete/1" => "delete",
+      # Each task bound to a deleted thread, as delete/1 does.
+      "HalC2.ScheduledTasks.delete_bound/1" => "delete",
       "HalC2.ScheduledTasks.set_enabled/1" => "set-enabled",
       "HalC2.ScheduledTasks.prune_disable/1" => "set-enabled",
       "HalC2.ScheduledTasks.run_now/1" => ~w(run-now run-now-gone run-now-running),
@@ -52,6 +54,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.page_tasks/0" => @plain,
       "HalC2.ScheduledTasks.flow_tasks/0" => @plain,
       "HalC2.ScheduledTasks.run_timeout_ms/0" => @plain,
+      "HalC2.ScheduledTasks.not_found/0" => "words a refusal: #{@plain}",
       # A scheduled task is a flow now; its save builds and edits that flow
       # in the caller and arms this process through `put-flow-task`, which the
       # model's `upsert` stands for (covers, on `upsert/1` above). The timer
@@ -97,7 +100,8 @@ defmodule HalC2.ScheduledTasksProofTest do
         "saved records this MC cannot read, written back as they are and never run; the model has only tasks it can read",
       # A webhook request starts a run as `run-now` does, in one call and only when
       # the task has no run (else it answers busy), but answers at once and leaves no
-      # caller waiting on the run; the run itself is the modelled one from there on.
+      # caller waiting on the run; the run itself is the modelled one from there on. One
+      # whose duplicate key cannot be saved starts none, and changes no task or run.
       # prop/hal_c2/scheduled_task_webhooks_prop_test.exs checks what it lets through.
       "HalC2.ScheduledTasks.deliver/3" =>
         "starts a run under run-now's guard with no caller waiting; its checks are the webhook property's",

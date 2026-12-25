@@ -128,6 +128,7 @@ defmodule HalC2.PullRequests do
     "update-branch" => "You need write access on this repository to update its branch.",
     "requestReviewers" =>
       "You need write access on this repository, or to have opened this change request, to ask for a review.",
+    "labels" => "You need write access on this repository to change its labels.",
     "comment" =>
       "This conversation is locked: only people with write access on this repository can comment.",
     "archived" => "This repository is archived, so nothing in it can be changed."
@@ -137,7 +138,8 @@ defmodule HalC2.PullRequests do
   # What a host cannot do at all, said as the user is told it (`PullRequestCapabilities`
   # of the removed server's providers): Azure DevOps writes no remark of any kind,
   # Forgejo has no thread replies or resolution, Bitbucket and Azure DevOps have no
-  # reactions, and a host no provider claims cannot be rewritten on. A host that can
+  # reactions or labels, and a host no provider claims cannot be rewritten on. `actions`
+  # lists what a host with no action provider here has, so the rest is refused. A host that can
   # do a thing but has no MC provider yet still answers `provider-unsupported`.
   @host_capabilities %{
     "azure-devops" => %{
@@ -148,9 +150,14 @@ defmodule HalC2.PullRequests do
       reactions: false,
       verdicts: [],
       edit_comment: false,
-      reviewer_candidates: false
+      reviewer_candidates: false,
+      labels: false
     },
-    "bitbucket" => %{reactions: false},
+    "bitbucket" => %{reactions: false, labels: false, actions: ~w(merge close)},
+    "gitlab" => %{
+      actions:
+        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge)
+    },
     "forgejo" => %{reply: false, resolve: false},
     "unknown" => %{edit_change_request: false, edit_comment: false}
   }
@@ -163,7 +170,8 @@ defmodule HalC2.PullRequests do
     reactions: "This host has no reactions.",
     edit_change_request: "This host cannot rewrite a change request.",
     edit_comment: "This host cannot rewrite a comment.",
-    reviewer_candidates: "This host cannot say who may review a change request."
+    reviewer_candidates: "This host cannot say who may review a change request.",
+    labels: "This host cannot change the labels on a change request."
   }
 
   @methods %{
@@ -267,9 +275,9 @@ defmodule HalC2.PullRequests do
   `handle/2` as a plugin asks it (`HalC2.Plugins.Host.pull_requests/3`). A plugin also
   reads and reviews a Forgejo pull request: `detail`, `activity`, `routing` and
   `submitReview` answer it in the fields of GitHub's answers a reviewer uses
-  (`HalC2.PullRequests.Forgejo`). The review page does not ask them for Forgejo yet,
-  as they leave out most of what it shows. A plugin acts on what it reads, so `:fresh`
-  has the host asked each time (`remembered/6`).
+  (`HalC2.PullRequests.Forgejo`), whose `activity` has authors' standing in the
+  repository where the review page's (`Forgejo.conversation/1`) has reactions. A plugin
+  acts on what it reads, so `:fresh` has the host asked each time (`remembered/6`).
   """
   def plugin_handle(method, input) when is_map(input) do
     if method in ~w(detail activity routing submitReview) and ref_kind(input) == "forgejo",
@@ -535,6 +543,9 @@ defmodule HalC2.PullRequests do
             nil
           else
             case viewers[host] do
+              {:error, {:unauthenticated, _detail}} when first.kind == "gitlab" ->
+                @gitlab_requirements.unauthenticated
+
               {:error, {reason, _detail}} when reason in [:missing, :unauthenticated] ->
                 "This host cannot be browsed here yet."
 
@@ -1330,11 +1341,14 @@ defmodule HalC2.PullRequests do
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
 
+        %{kind: "forgejo"}, ctx ->
+          Forgejo.checks(ctx)
+
         project, ctx ->
           with {:ok, detail, _at} <- read_detail(project, ctx, ref),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "forgejo"]
     )
   end
 
@@ -1346,9 +1360,10 @@ defmodule HalC2.PullRequests do
         fn
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
           %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
+          %{kind: "forgejo"}, ctx -> Forgejo.conversation(ctx)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab", "azure-devops"]
+        ["github", "gitlab", "azure-devops", "forgejo"]
       )
 
   @doc """
@@ -1487,18 +1502,22 @@ defmodule HalC2.PullRequests do
   Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud, Azure
   DevOps and GitLab hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
   when known, and `"knownActivities"` for GitHub activities that quote what was said,
-  `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per host through any checkout
-  there; on Forgejo through the ref's own checkout when it is on that server, else any
+  `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per checkout, up to
+  four at once: the one of the ref's project when that is on its host, else any there, so
+  refs naming no project share one batch per host; on Forgejo through the ref's own checkout when it is on that server, else any
   checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
   no checkout (`HalC2.PullRequests.Bitbucket`); on Azure DevOps through a checkout of
   the ref's repository (`HalC2.PullRequests.Azure`); on GitLab with `glab` through a
   checkout on its host (`HalC2.PullRequests.GitLab.summary/2`). A ref the host left unanswered is
   absent; one no checkout here can answer for, or whose read failed (the host
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
-  saying nothing from not being heard. Bitbucket answers every ref: a pull request it
-  does not have is `{:error, :unreadable}` there, like a failed read.
+  saying nothing from not being heard. Bitbucket, Azure DevOps and GitLab answer every
+  ref: a pull request they do not have is `{:error, :not_found}` there.
+
+  Option `checks: false`, for a caller that only acts on a pull request's state, leaves
+  out the reads only the checks need where they are ones of their own: Azure's policies.
   """
-  def summaries(refs) do
+  def summaries(refs, opts \\ []) do
     # A host whose plugin is off answers no summaries, so thread wakes and
     # linked-PR sync go quiet for it until the plugin is on again; the links
     # and subscriptions themselves are kept.
@@ -1517,7 +1536,7 @@ defmodule HalC2.PullRequests do
       [
         forgejo_summaries(on_forgejo, forgejo),
         bitbucket_summaries(on_bitbucket),
-        azure_summaries(on_azure, azure),
+        azure_summaries(on_azure, azure, opts),
         gitlab_summaries(on_gitlab, gitlab)
       ],
       github_summaries(
@@ -1536,7 +1555,10 @@ defmodule HalC2.PullRequests do
 
   defp bitbucket_summaries(refs) do
     found =
-      HalC2.PullRequests.Bitbucket.summaries(Enum.map(refs, &{&1["repository"], &1["number"]}))
+      refs
+      |> Enum.map(&{String.downcase(&1["repository"]), &1["number"]})
+      |> Enum.uniq()
+      |> HalC2.PullRequests.Bitbucket.summaries()
 
     Map.new(refs, fn ref ->
       {ref, found[{String.downcase(ref["repository"]), ref["number"]}]}
@@ -1544,24 +1566,39 @@ defmodule HalC2.PullRequests do
   end
 
   # An Azure DevOps pull request is read through a checkout of its own repository: the
-  # same organization, project and repository however its remote spells them.
-  defp azure_summaries(refs, projects) do
+  # same organization, project and repository however its remote spells them. Four are read
+  # at once, as GitHub's are.
+  defp azure_summaries(refs, projects, opts) do
+    refs
+    |> Task.async_stream(&{&1, azure_summary(&1, projects, opts)},
+      max_concurrency: 4,
+      timeout: :infinity
+    )
+    |> Map.new(fn {:ok, read} -> read end)
+  end
+
+  # A crash is this pull request's failed read: the stream's tasks are linked to the
+  # caller, so it would otherwise take the sweep with it.
+  defp azure_summary(ref, projects, opts) do
     alias HalC2.Projection.PullRequests, as: Links
     place = &Links.normalize(%{"host" => &1, "repository" => &2})
+    wanted = place.(ref["host"], ref["repository"])
+    own = Enum.filter(projects, &(place.(&1.host, &1.repository) == wanted))
+    project = Enum.find(own, &(&1.id == ref["projectId"])) || List.first(own)
+    number = ref["number"]
 
-    Map.new(refs, fn ref ->
-      wanted = place.(ref["host"], ref["repository"])
-      own = Enum.filter(projects, &(place.(&1.host, &1.repository) == wanted))
-      project = Enum.find(own, &(&1.id == ref["projectId"])) || List.first(own)
+    cond do
+      project == nil -> {:error, :no_checkout}
+      not (is_integer(number) and number > 0) -> {:error, :unreadable}
+      true -> Azure.summary(project, number, opts)
+    end
+  catch
+    kind, reason ->
+      Logger.warning(
+        "reading an Azure pull request failed: #{Exception.format_banner(kind, reason)}"
+      )
 
-      number = ref["number"]
-
-      cond do
-        project == nil -> {ref, {:error, :no_checkout}}
-        not (is_integer(number) and number > 0) -> {ref, {:error, :unreadable}}
-        true -> {ref, Azure.summary(project, number)}
-      end
-    end)
+      {:error, :failed}
   end
 
   # A GitLab merge request is read with `glab` through a checkout on its host: its own
@@ -1636,52 +1673,64 @@ defmodule HalC2.PullRequests do
 
   defp github_summaries(refs, checkouts) do
     refs
-    |> Enum.group_by(&String.downcase(&1["host"] || ""))
-    |> Enum.flat_map(fn {host, refs} ->
-      case checkouts[host] do
-        [project | _] ->
-          # A ref's `"knownActivities"` (`HalC2.PullRequests.Sync`) asks for quotes.
-          known =
-            for %{"knownActivities" => seen} = ref <- refs,
-                is_list(seen),
-                into: %{},
-                do: {{ref["repository"], ref["number"]}, seen}
-
-          token = Reads.token()
-          at = now()
-
-          found =
-            GitHub.summaries(
-              ctx(project, nil),
-              Enum.map(refs, &{&1["repository"], &1["number"]}),
-              known
-            )
-
-          keyed = keyed(project)
-
-          for {{repository, number}, summary} <- found do
-            case summary do
-              %{} ->
-                observed(%{keyed | repository: repository}, number, summary, at, token)
-
-              # Access that was taken away.
-              {:error, {:forbidden, _}} ->
-                Reads.forget(project.host, repository, number)
-
-              _ ->
-                :ok
-            end
-          end
-
-          for ref <- refs,
-              summary = found[{String.downcase(ref["repository"]), ref["number"]}],
-              do: {ref, summary}
-
-        nil ->
-          for ref <- refs, do: {ref, {:error, :no_checkout}}
-      end
+    |> Enum.group_by(fn ref ->
+      on_host = checkouts[String.downcase(ref["host"] || "")] || []
+      Enum.find(on_host, &(&1.id == ref["projectId"])) || List.first(on_host)
     end)
-    |> Map.new()
+    |> Task.async_stream(fn {project, refs} -> github_batch(project, refs) end,
+      max_concurrency: 4,
+      timeout: :infinity
+    )
+    |> Enum.reduce(%{}, fn {:ok, read}, all -> Map.merge(all, read) end)
+  end
+
+  defp github_batch(nil, refs), do: Map.new(refs, &{&1, {:error, :no_checkout}})
+
+  # A crash is this checkout's failed read (`azure_summary/3`).
+  defp github_batch(project, refs) do
+    # A ref's `"knownActivities"` (`HalC2.PullRequests.Sync`) asks for quotes.
+    known =
+      for %{"knownActivities" => seen} = ref <- refs, is_list(seen), reduce: %{} do
+        known -> Map.update(known, {ref["repository"], ref["number"]}, seen, &(&1 ++ seen))
+      end
+
+    token = Reads.token()
+    at = now()
+
+    found =
+      GitHub.summaries(
+        ctx(project, nil),
+        Enum.map(refs, &{&1["repository"], &1["number"]}),
+        known
+      )
+
+    keyed = keyed(project)
+
+    for {{repository, number}, summary} <- found do
+      case summary do
+        %{} ->
+          observed(%{keyed | repository: repository}, number, summary, at, token)
+
+        # Access that was taken away.
+        {:error, {:forbidden, _}} ->
+          Reads.forget(project.host, repository, number)
+
+        _ ->
+          :ok
+      end
+    end
+
+    for ref <- refs,
+        summary = found[{String.downcase(ref["repository"]), ref["number"]}],
+        into: %{},
+        do: {ref, summary}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "reading GitHub pull requests failed: #{Exception.format_banner(kind, reason)}"
+      )
+
+      Map.new(refs, &{&1, {:error, :failed}})
   end
 
   # --- changes ----------------------------------------------------------------------
@@ -1690,35 +1739,48 @@ defmodule HalC2.PullRequests do
   defp refusal("enable-auto-merge", viewer) do
     if "merge" in viewer["actions"],
       do: @auto_merge_refusal,
-      else: @action_refusals["enable-auto-merge"]
+      else: refusal_default("enable-auto-merge", viewer)
   end
 
   # The toggle offered follows the current state, so a request that already holds
   # (the page was stale) is answered as such, not as a lack of rights.
-  defp refusal("allow-maintainer-edits", %{"actions" => actions} = viewer) do
+  defp refusal("allow-maintainer-edits", %{"actions" => actions}) do
     if "stop-maintainer-edits" in actions,
       do: "Maintainers can already edit this branch.",
-      else: refusal_default("allow-maintainer-edits", viewer)
+      else: @action_refusals["allow-maintainer-edits"]
   end
 
-  defp refusal("stop-maintainer-edits", %{"actions" => actions} = viewer) do
+  defp refusal("stop-maintainer-edits", %{"actions" => actions}) do
     if "allow-maintainer-edits" in actions,
       do: "Maintainers already can't edit this branch.",
-      else: refusal_default("stop-maintainer-edits", viewer)
+      else: @action_refusals["stop-maintainer-edits"]
   end
 
   defp refusal(action, viewer), do: refusal_default(action, viewer)
-  defp refusal_default(action, _viewer), do: @action_refusals[action]
+  defp refusal_default(action, viewer), do: with_notice(@action_refusals[action], viewer)
+
+  # A refusal for want of an access the host never reported says that too.
+  defp with_notice(refusal, viewer),
+    do: Enum.join([refusal | List.wrap(viewer["notice"])], " ")
 
   @doc """
   `pullRequests.runAction`: refused when the host cannot do it or this account may not,
   asked of the host fresh. Stack actions are served on GitHub alone.
   """
   def run_action(input) do
-    if(ref_kind(input) == "forgejo",
-      do: run_forgejo_action(input),
-      else: run_host_action(input)
-    )
+    kind = ref_kind(input)
+    has = get_in(@host_capabilities, [Access.key(kind, %{}), :actions])
+
+    cond do
+      has != nil and input["action"] not in has ->
+        refuse("runAction", "This host cannot #{input["action"]} a change request.")
+
+      kind == "forgejo" ->
+        run_forgejo_action(input)
+
+      true ->
+        run_host_action(input)
+    end
     # Linked threads show what the action did without waiting for the next sweep.
     |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
   end
@@ -1859,6 +1921,9 @@ defmodule HalC2.PullRequests do
 
             input["stackNumber"] != nil ->
               HalC2.PullRequests.GitHubStack.run(ctx, input)
+
+            action == "approve-workflows" ->
+              GitHub.approve_workflows(ctx, input["expectedHeadSha"])
 
             true ->
               GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"])
@@ -2028,19 +2093,39 @@ defmodule HalC2.PullRequests do
   # Anyone who can read a pull request may react to it.
   def set_reaction(input) do
     host_refusal(input, "setReaction", :reactions) ||
-      change(input, "setReaction", fn _project, ctx ->
-        GitHub.react(ctx, input["subjectId"], input["content"], input["reacted"])
-      end)
+      change(
+        input,
+        "setReaction",
+        fn project, ctx ->
+          host = if project.kind == "forgejo", do: Forgejo, else: GitHub
+          host.react(ctx, input["subjectId"], input["content"], input["reacted"])
+        end,
+        ["github", "forgejo"]
+      )
   end
 
-  @doc "Who a review may be asked of, only for someone who may ask."
+  @doc """
+  Who a review may be asked of, only for someone who may ask. A `query` searches the
+  host for people past the first page.
+  """
   def reviewer_candidates(ref) do
     host_refusal(ref, "reviewerCandidates", :reviewer_candidates) ||
-      read(ref, "reviewerCandidates", fn _project, ctx ->
-        permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
-          GitHub.reviewer_candidates(ctx)
-        end)
-      end)
+      read(
+        ref,
+        "reviewerCandidates",
+        fn
+          %{kind: "forgejo"}, ctx ->
+            forgejo_may(ctx, "reviewerCandidates", "requestReviewers", fn ->
+              Forgejo.reviewer_candidates(ctx, ref["query"])
+            end)
+
+          _project, ctx ->
+            permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
+              GitHub.reviewer_candidates(ctx, ref["query"])
+            end)
+        end,
+        ["github", "forgejo"]
+      )
   end
 
   # Azure says nothing of who may ask, so it is asked and its refusal shown.
@@ -2050,13 +2135,9 @@ defmodule HalC2.PullRequests do
       "requestReviewers",
       fn
         %{kind: "forgejo"}, ctx ->
-          forgejo_permitted(
-            ctx,
-            "requestReviewers",
-            & &1["requestReviewers"],
-            @forgejo_refusals["requestReviewers"],
-            fn _, _ -> Forgejo.request_reviewers(ctx, input["reviewers"], input["requested"]) end
-          )
+          forgejo_may(ctx, "requestReviewers", "requestReviewers", fn ->
+            Forgejo.request_reviewers(ctx, input["reviewers"], input["requested"])
+          end)
 
         %{kind: "azure-devops"} = project, ctx ->
           Azure.request_reviewers(project, ctx.number, input["reviewers"], input["requested"])
@@ -2071,19 +2152,49 @@ defmodule HalC2.PullRequests do
   end
 
   def label_candidates(ref) do
-    read(ref, "labelCandidates", fn _project, ctx ->
-      permitted(ctx, "labelCandidates", "labels", @label_refusal, fn ->
-        GitHub.label_candidates(ctx)
-      end)
-    end)
+    host_refusal(ref, "labelCandidates", :labels) || read_label_candidates(ref)
+  end
+
+  defp read_label_candidates(ref) do
+    read(
+      ref,
+      "labelCandidates",
+      fn
+        %{kind: "forgejo"}, ctx ->
+          forgejo_may(ctx, "labelCandidates", "labels", fn -> Forgejo.label_candidates(ctx) end)
+
+        _project, ctx ->
+          permitted(ctx, "labelCandidates", "labels", @label_refusal, fn ->
+            GitHub.label_candidates(ctx)
+          end)
+      end,
+      ["github", "forgejo"]
+    )
   end
 
   def set_labels(input) do
-    change(input, "setLabels", fn _project, ctx ->
-      permitted(ctx, "setLabels", "labels", @label_refusal, fn ->
-        GitHub.set_labels(ctx, input["labels"], input["applied"] == true)
-      end)
-    end)
+    host_refusal(input, "setLabels", :labels) || change_labels(input)
+  end
+
+  defp change_labels(input) do
+    applied = input["applied"] == true
+
+    change(
+      input,
+      "setLabels",
+      fn
+        %{kind: "forgejo"}, ctx ->
+          forgejo_may(ctx, "setLabels", "labels", fn ->
+            Forgejo.set_labels(ctx, input["labels"], applied)
+          end)
+
+        _project, ctx ->
+          permitted(ctx, "setLabels", "labels", @label_refusal, fn ->
+            GitHub.set_labels(ctx, input["labels"], applied)
+          end)
+      end,
+      ["github", "forgejo"]
+    )
   end
 
   @doc """
@@ -2419,18 +2530,19 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  # A remote spelled as an SSH alias (`git@work-gitlab:acme/infra.git`) names no
-  # host the kind rules know; the alias's `HostName` in `~/.ssh/config` does, so
-  # the project is read as that host's kind. An alias that resolves to nothing
-  # recognisable stays unknown.
-  defp resolve_ssh_alias(%{kind: "unknown", host: host} = remote) do
+  @doc """
+  `remote` (`parse_remote/1`) on the host its SSH alias stands for: one spelled
+  `git@work-gitlab:acme/infra.git` names no host the kind rules know, and the alias's
+  `HostName` in `~/.ssh/config` does. An alias that resolves to nothing stays unknown.
+  """
+  def resolve_ssh_alias(%{kind: "unknown", host: host} = remote) do
     case ssh_hostname(host) do
       nil -> remote
       hostname -> %{remote | host: hostname, kind: kind(hostname)}
     end
   end
 
-  defp resolve_ssh_alias(remote), do: remote
+  def resolve_ssh_alias(remote), do: remote
 
   # Resolving an alias can start `ssh` (and evaluate the user's config), and
   # `projects/0` asks once per project on unrecognised hosts on every list
@@ -2629,6 +2741,10 @@ defmodule HalC2.PullRequests do
 
       host == "bitbucket.org" or "bitbucket" in labels ->
         "bitbucket"
+
+      # An Enterprise server need not have "github" in its name.
+      github_enterprise?(host) ->
+        "github"
 
       true ->
         "unknown"
@@ -2921,7 +3037,9 @@ defmodule HalC2.PullRequests do
 
   defp permitted(ctx, operation, permission, refusal, fun) do
     with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
-      if viewer[permission] == false, do: refuse(operation, refusal), else: fun.()
+      if viewer[permission] == false,
+        do: refuse(operation, with_notice(refusal, viewer)),
+        else: fun.()
     end
   end
 
@@ -2935,6 +3053,12 @@ defmodule HalC2.PullRequests do
         true -> refuse(operation, refusal)
       end
     end
+  end
+
+  # `forgejo_permitted/5` for a permission the account has or has not (`"labels"`).
+  defp forgejo_may(ctx, operation, permission, fun) do
+    refusal = @forgejo_refusals[permission]
+    forgejo_permitted(ctx, operation, & &1[permission], refusal, fn _, _ -> fun.() end)
   end
 
   # Markdown keeps its whitespace, so a body of nothing but whitespace is refused here.

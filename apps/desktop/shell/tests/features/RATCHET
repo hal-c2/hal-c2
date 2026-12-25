@@ -1100,6 +1100,12 @@ navigation/appearance.feature: A fresh install shows the standard theme as chose
 navigation/appearance.feature: A layout is tried before it is kept
 navigation/appearance.feature: A light or dark theme choice that names a theme that is gone is ignored
 navigation/appearance.feature: A new interface font reaches the text already on screen
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Cluster]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Diagnostics]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [General]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Integrations]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Keybindings]
+navigation/appearance.feature: A settings page fits a small window at twice the text size [Source Control]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Artwork, the sidebar shows a "Dev" pill above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [None, the sidebar shows no stage above the list]
 navigation/appearance.feature: A shell without the brand band still shows which build it is [Version pill, the sidebar shows a "Dev" pill above the list]
@@ -1123,6 +1129,8 @@ navigation/appearance.feature: Clearing one appearance's theme returns it to the
 navigation/appearance.feature: Clearing the theme choice returns to the standard theme
 navigation/appearance.feature: Composer context retreats by default
 navigation/appearance.feature: Composer context stays visible after the first message
+navigation/appearance.feature: Controls grow with larger text [the system asks for text twice as large]
+navigation/appearance.feature: Controls grow with larger text [the user sets the interface font size to 20]
 navigation/appearance.feature: Diff colors can be changed [Blue & orange, blue and orange]
 navigation/appearance.feature: Diff colors can be changed [Red & green, green and red]
 navigation/appearance.feature: Different themes for light and dark
@@ -1141,6 +1149,8 @@ navigation/appearance.feature: Putting the standard theme on one appearance keep
 navigation/appearance.feature: Settings › Appearance marks the theme in use, the standard theme included
 navigation/appearance.feature: Switching threads never replays panel transitions
 navigation/appearance.feature: System appearance follows the operating system as it changes
+navigation/appearance.feature: Text fields can be made out in light and dark [Dark]
+navigation/appearance.feature: Text fields can be made out in light and dark [Light]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Dev, HAL-C2 (Dev)]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Latest, HAL-C2]
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Nightly, HAL-C2 (Nightly)]
@@ -1311,6 +1321,7 @@ navigation/keybinding-settings.feature: Searching filters bindings [terminal.spl
 navigation/keybinding-settings.feature: Searching filters bindings [terminalFocus, condition]
 navigation/keybinding-settings.feature: The file cannot be opened
 navigation/keybinding-settings.feature: The file opens in the preferred editor
+navigation/keybinding-settings.feature: The list of bindings is one Tab stop
 navigation/keybindings.feature: A binding outside its context does nothing
 navigation/keybindings.feature: A command with no default binding can still be bound [rightPanel.toggleMaximized, mod+alt+m]
 navigation/keybindings.feature: A command with no default binding can still be bound [script.test.run, mod+alt+r]
@@ -1674,6 +1685,7 @@ navigation/windows.feature: Holding the quit shortcut quits
 navigation/windows.feature: Maximize restores a maximized window
 navigation/windows.feature: Pressing the quit shortcut twice quits
 navigation/windows.feature: Quit from the command palette is immediate
+navigation/windows.feature: Tab passes the window controls by
 navigation/windows.feature: The settings shortcut opens settings
 navigation/windows.feature: The window controls act on the window [Close, closes]
 navigation/windows.feature: The window controls act on the window [Maximize, is maximized]
@@ -1815,6 +1827,7 @@ plugins/plugin-contributions.feature: The UI part of an MC plugin can call its M
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the next tab, Threads]
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the previous tab, Threads]
 plugins/plugin-contributions.feature: The keyboard moves between the tabs [Threads, the next tab, Reviews]
+plugins/plugin-contributions.feature: The mark goes under the thread's title at a large text size
 plugins/plugin-contributions.feature: The plugin list shows what each MC plugin is
 plugins/plugin-contributions.feature: The same plugin in two versions is a tab for each version
 plugins/plugin-contributions.feature: The same plugin on two environments is one tab
@@ -1879,6 +1892,7 @@ preview/devices.feature: A device powered off from a thread the user left closes
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [Android Emulator "Pixel 9", the device has no 3D model]
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [iOS Simulator "iPhone 18 Pro", the 3D model cannot be downloaded]
 preview/devices.feature: A device shown in 3D keeps a plain body when its own model is missing [iOS Simulator "iPhone 18 Pro", the 3D model file is not a valid model]
+preview/devices.feature: A device tab is renamed from the keyboard
 preview/devices.feature: A device tab names the machine and the device's version
 preview/devices.feature: A device tab the user closed does not come back on its own
 preview/devices.feature: A device that cannot be powered off stays open and says why
@@ -2196,6 +2210,7 @@ providers/provider-setup.feature: Signing out asks for confirmation and keeps hi
 providers/usage-limits.feature: A Grok account with no metered usage yet stays in Limits
 providers/usage-limits.feature: An account named by its email is hidden in the /usage-limits answer until asked for
 providers/usage-limits.feature: Automatic checks wait at least five minutes per environment
+providers/usage-limits.feature: Each kind of Claude reset is used on its own
 providers/usage-limits.feature: The /usage-limits answer is dismissed without sending anything
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [a second Codex instance named "Work", Codex · Work]
 providers/usage-limits.feature: The /usage-limits answer says whose limits it shows [the one Codex account on the "Pro" plan, Codex · Pro]
@@ -2567,6 +2582,7 @@ settings/search-and-navigation.feature: Device-only sections do not ask where se
 settings/search-and-navigation.feature: Environment settings are found without a primary environment
 settings/search-and-navigation.feature: Escape clears the search
 settings/search-and-navigation.feature: Escape leaves settings when nothing else takes it
+settings/search-and-navigation.feature: Every settings navigation group has an accessible name for screen readers
 settings/search-and-navigation.feature: Every word of the search must match
 settings/search-and-navigation.feature: Keyboard commands are found by name, id or default key [sidebar.toggle]
 settings/search-and-navigation.feature: Keyboard commands are found by name, id or default key [toggle sidebar]
@@ -2597,6 +2613,11 @@ settings/search-and-navigation.feature: The page names where the user is [the Ke
 settings/search-and-navigation.feature: The page names where the user is [the Providers section, Providers]
 settings/search-and-navigation.feature: The page names where the user is [the open source licenses page, Open source licenses]
 settings/search-and-navigation.feature: The project section appears only while editing a project
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Agents, Providers, Integrations, MCP connectors, Scheduled Tasks, Archive]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [App, General, Snooze options, Appearance, Keybindings]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Code, New threads, Review sandboxes, Source Control, Storage]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Connections, Connections, Cluster]
+settings/search-and-navigation.feature: The settings navigation lists each section under its concern [Plugins, Plugins, SnapShots]
 settings/search-and-navigation.feature: The slash key starts a settings search
 settings/search-and-navigation.feature: Thread confirmations are listed in the order of the page
 settings/snap-shot.feature: A GNOME version the extension does not support falls back to choosing a window
@@ -4030,6 +4051,7 @@ threads/sidebar-list.feature: A project rename the environment refuses is report
 threads/sidebar-list.feature: A remembered project filter waits until every environment has reported
 threads/sidebar-list.feature: A settled thread's age counts from when it settled
 threads/sidebar-list.feature: A thread row reads its title first, then its project and branch
+threads/sidebar-list.feature: A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [it asks for approval, moves to the inbox at once]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [its next run starts, never leaves the Working section]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [nothing else happens, moves to the inbox once the two seconds are up]
@@ -4161,11 +4183,11 @@ threads/unread-and-status.feature: A project shows the most urgent state of its 
 threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A thread row names its state [finished work the user has not seen, Done]
 threads/unread-and-status.feature: A thread row names its state [had its last run fail, Failed]
-threads/unread-and-status.feature: A thread row names its state [has a queued turn waiting to start, Waiting]
+threads/unread-and-status.feature: A thread row names its state [has a queued turn waiting to start, Queued]
 threads/unread-and-status.feature: A thread row names its state [has an agent working, Working]
 threads/unread-and-status.feature: A thread row names its state [has hit a usage limit, Limited]
-threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Input]
-threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Approval]
+threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Needs answer]
+threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Needs approval]
 threads/unread-and-status.feature: A thread row names its state [woke early from a snooze, Woke]
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature: A working thread shows how long it has been working
@@ -4313,10 +4335,10 @@ timeline/plans-and-subagents.feature: A finished task's result is kept apart fro
 timeline/plans-and-subagents.feature: A fork learns where it came from after its history loaded
 timeline/plans-and-subagents.feature: A fork marker leads to the other end of the fork [another thread was forked from this one, Conversation fork, Open fork]
 timeline/plans-and-subagents.feature: A fork marker leads to the other end of the fork [this thread was forked from another, Forked from conversation, Open source conversation]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is waiting for the user and one is not started yet, 2 working]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are working and one is done, 2 working · 1 done]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is waiting for the user and one is not started yet, 1 needs you · 1 queued]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are working and one is done, 2 working · 1 done]
 timeline/plans-and-subagents.feature: A group of subagents shows one span from the first launch to the last finish
 timeline/plans-and-subagents.feature: A group of subagents shows three avatars and how many more
 timeline/plans-and-subagents.feature: A group's span is withheld while a finished subagent has no end time
@@ -4350,6 +4372,7 @@ timeline/plans-and-subagents.feature: A result waiting to wake the parent names 
 timeline/plans-and-subagents.feature: A subagent row shows its latest word while it works and its answer when it ends
 timeline/plans-and-subagents.feature: A subagent shows the model it runs on
 timeline/plans-and-subagents.feature: A subagent that only ended is not given a note instead of an answer
+timeline/plans-and-subagents.feature: A subagent waiting on a request is shown as needing approval
 timeline/plans-and-subagents.feature: A subagent without a summary still shows its status
 timeline/plans-and-subagents.feature: A subagent without a thread cannot be opened
 timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
@@ -4372,13 +4395,14 @@ timeline/plans-and-subagents.feature: A subagent's status is shown in the parent
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [failed, Failed]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [idle and resumable, Idle · resumable]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [running, Working]
-timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [waiting on a request, Working]
 timeline/plans-and-subagents.feature: A subagent's thread opens from the Agents tab
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/baz_qux, Baz Qux]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/team/review_docs/, Review Docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Review the docs, Review the docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Subagent: Fix the cart, Fix the cart]
 timeline/plans-and-subagents.feature: A thread created without a title is still named
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [a question, Needs answer]
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [an approval, Needs approval]
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working group's span keeps counting until the group is done
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress

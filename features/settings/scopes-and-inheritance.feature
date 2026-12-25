@@ -88,7 +88,7 @@ Feature: Settings scopes and inheritance
       Then the default model is the environment's default model
 
     # Upstream #16581: a project's new model kept the previous model's options.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: A project's new model does not keep the old model's options
       Given the project "hal-c2" overrides the default model with "gpt-6-astra" at extra high effort
       When the user changes the project's default model to "gpt-6-luna"
@@ -180,7 +180,7 @@ Feature: Settings scopes and inheritance
       Then the settings keep no provider switch for "hal-c2"
 
     # Upstream #24472: a client older than its MC erased project overrides it did not know about.
-    @backlog @mc @priority-high
+    @mc
     Scenario: A project edit from an older client keeps the overrides it does not know
       Given the project "hal-c2" overrides the thread title instructions
       And a client built before that setting existed
@@ -272,48 +272,48 @@ Feature: Settings scopes and inheritance
       When the MC upgrades to the newer version
       Then the effective value of the setting the user never changed is the newer version's default
 
-    @backlog @mc @priority-low
+    @mc
     Scenario Outline: A retired streaming mode becomes the nearest current one
-      Given settings.json sets the response streaming mode to "token"<where>
+      Given settings.json sets the response streaming mode to "token" <where>
       When the MC reads the settings
       Then the streaming mode is "paragraph"
       And every other setting is as it was written
 
       Examples:
         | where                         |
-        |                               |
+        | for every project             |
         | for the project "shop" only   |
 
-    @backlog @mc
+    @mc
     Scenario: An optional provider that threads already used stays available after an upgrade
       Given settings.json has no choice recorded for Grok
       And threads of this MC ran on Grok
       When the MC reads the settings
       Then Grok is enabled
 
-    @backlog @mc
+    @mc
     Scenario: A provider the user turned off stays off even if threads used it
       Given settings.json turns Grok off
       And threads of this MC ran on Grok
       When the MC reads the settings
       Then Grok is not enabled
 
-    @backlog @mc
+    @mc
     Scenario: A fresh install leaves the optional providers off
       Given no thread has run on Grok, Cursor or OpenCode
       When the MC reads the settings
       Then those providers are not enabled
 
-    @backlog @mc
+    @mc
     Scenario: Settings kept per project by an older version are carried over once
       Given settings.json holds settings an older version kept on each project
       When the MC reads the settings for the first time
       Then those settings are kept as that project's overrides
       And they are not carried over again after the user changes the overrides
 
-    @backlog @mc
+    @mc
     Scenario: A provider secret is not kept when the settings cannot be saved
-      Given the MC's settings cannot be written
+      Given the MC holds a provider secret but can no longer write its settings
       When a client saves a provider instance with a new secret value
       Then the save is refused
       And the secret store holds the earlier value

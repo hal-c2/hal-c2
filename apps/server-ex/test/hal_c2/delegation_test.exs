@@ -1,7 +1,9 @@
 defmodule HalC2.Orchestration.DelegationTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Orchestration.{Delegation, Recovery}
+  import ExUnit.CaptureLog
+
+  alias HalC2.Orchestration.{Delegation, LimitRecovery, Recovery}
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.StreamState
 
@@ -34,6 +36,20 @@ defmodule HalC2.Orchestration.DelegationTest do
 
   defp hook_with(fun),
     do: Application.put_env(:hal_c2, :delegation_hook, {__MODULE__, :hook, [fun]})
+
+  # Has `act` happen while this test's own process is on its way to stream `id`, between
+  # two steps of the code under test: once, the first time `act` answers true.
+  defp meanwhile(id, act),
+    do: HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :on_the_way, [self(), id, act]})
+
+  def on_the_way(test, id, act, :ensured, id) when test == self() do
+    unless Process.put(:on_the_way, true) do
+      acted? = act.()
+      Process.put(:on_the_way, acted?)
+    end
+  end
+
+  def on_the_way(_test, _id, _act, _stage, _stream_id), do: :ok
 
   defp thread(id, extra \\ %{}) do
     {"thread", id,
@@ -153,6 +169,67 @@ defmodule HalC2.Orchestration.DelegationTest do
     |> HalC2.Streams.Server.state()
     |> StreamState.get("turn-item")
     |> Map.get("turn-item:subagent:task")
+  end
+
+  # The reset of the limits below, well ahead of any clock a test runs on.
+  @reset "2099-01-01T07:00:00.000Z"
+
+  # Run `run_id` of the child ended on a usage limit the provider named the reset of.
+  defp limit(run_id, ordinal \\ 1, reset \\ @reset) do
+    failure = %{
+      "class" => "usage_limit",
+      "message" => "You've hit your limit",
+      "resetAt" => reset
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit("c", :thread, [
+        run(run_id, ordinal, "failed", %{
+          "completedAt" => @at,
+          "rootNodeId" => "root:" <> run_id,
+          "failure" => failure["message"]
+        }),
+        {"turn-item", "turn-item:limit:" <> run_id,
+         %{
+           "s" => %{
+             "id" => "turn-item:limit:" <> run_id,
+             "runId" => run_id,
+             "nodeId" => "root:" <> run_id,
+             "ordinal" => ordinal * 10,
+             "type" => "error",
+             "status" => "failed",
+             "failure" => failure
+           }
+         }}
+      ])
+
+    :ok
+  end
+
+  # The child's continuation ran and ended `status`, its answer "All done.".
+  defp resumed(status) do
+    {:ok, _} =
+      HalC2.Streams.commit("c", :thread, [
+        run("cr2", 2, status, %{"completedAt" => "2099-01-01T07:05:00.000Z"}),
+        {"message", "answer",
+         %{
+           "s" => %{
+             "id" => "answer",
+             "runId" => "cr2",
+             "role" => "assistant",
+             "text" => "All done.",
+             "createdAt" => "2099-01-01T07:04:00.000Z"
+           }
+         }}
+      ])
+
+    :ok
+  end
+
+  defp settings(change) do
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.merge(settings, change), version)
+    :ok
   end
 
   defp woken?(id \\ "task") do
@@ -409,6 +486,48 @@ defmodule HalC2.Orchestration.DelegationTest do
       refute woken?()
     end
 
+    # hal-c2#3760: nothing in the caller's row said that the boot had a task to settle.
+    test "settles, and wakes nobody, when its turn was rolled back after the child had ended" do
+      delegate("completed")
+      roll_back_caller()
+      stop_and_boot()
+
+      assert %{"status" => "completed", "completionDelivery" => %{"state" => "disposed"}} =
+               task()
+
+      refute woken?()
+    end
+
+    # hal-c2#3759: the MC stopped between the end of the caller's move and its telling.
+    test "reaches a caller whose move was over when the MC stopped, once" do
+      delegate("completed")
+      moving(%{"id" => "move", "label" => "desktop"})
+      Delegation.finished("c", "cr", "completed")
+      assert delivery() == "pending"
+      commit_p([{"thread", "p", %{"u" => ["moving"]}}])
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      stop_and_boot()
+      assert delivery() == "delivered"
+      assert [_] = messages("message:delegate-result:")
+
+      stop_and_boot()
+      assert [_] = messages("message:delegate-result:")
+    end
+
+    test "leaves the notice of its held queue to the boot when the caller's move was over" do
+      delegate("failed")
+      moving(%{"id" => "move", "label" => "desktop"})
+      hold_queue()
+      Delegation.finished("c", "cr", "failed")
+      commit_p([{"thread", "p", %{"u" => ["moving"]}}])
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      stop_and_boot()
+      assert [_] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+    end
+
     # A monitor runs until it is stopped, so the child had ended all the same.
     test "wakes nobody when all the child had left was a monitor" do
       delegate("completed")
@@ -478,6 +597,24 @@ defmodule HalC2.Orchestration.DelegationTest do
       Recovery.continue()
 
       assert %{"status" => "interrupted"} = task()
+      assert woken?()
+    end
+
+    # The cancelled message was the child's latest run, so the second boot took it for how
+    # the task ended, before the stop, and told nobody.
+    test "wakes its caller when the MC stops again as it boots, a message queued for the child cancelled" do
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("queued", 2, "cancelled", %{"completedAt" => @at})
+        ])
+
+      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.run()
+      Recovery.continue()
+      assert %{"completionDelivery" => %{"state" => "delivered"}} = task()
       assert woken?()
     end
 
@@ -1016,6 +1153,84 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert Delegation.reconcile("p") == 1
       assert %{"status" => "completed", "result" => "done"} = task()
+    end
+  end
+
+  describe "a task that finishes while Claude's runtimes are down" do
+    # A settled Claude child's process is given back, looked up where it may not be.
+    test "settles as it would with them up" do
+      :ok = delegate("completed")
+      :ok = stop_supervised(HalC2.Claude.Registry)
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+  end
+
+  describe "a finished task's Claude process" do
+    # The monitor belongs to an old run, whose items a long child keeps out of memory.
+    test "stays while a monitor of a run long over still runs in it" do
+      finish_with_old_monitor("running")
+      refute_received :released
+    end
+
+    test "goes once that monitor is over too" do
+      finish_with_old_monitor("completed")
+      assert_received :released
+    end
+
+    defp finish_with_old_monitor(status) do
+      HalC2.Test.Env.put_app(:stream_hot_items, 1)
+      start_supervised!(HalC2.Mcp)
+      :ok = delegate("completed")
+
+      item = fn id, run, ordinal, fields ->
+        {"turn-item", id,
+         %{"s" => Map.merge(%{"id" => id, "runId" => run, "ordinal" => ordinal}, fields)}}
+      end
+
+      monitor = %{
+        "type" => "dynamic_tool",
+        "toolName" => "Monitor",
+        "title" => "Monitor",
+        "status" => status
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          item.("monitor", "cr", 1, monitor),
+          run("cr2", 2, "completed", completed("completed"))
+          | for(n <- 2..5, do: item.("i#{n}", "cr2", n, %{"status" => "completed"}))
+        ])
+
+      state = HalC2.Streams.Server.state(HalC2.Streams.ensure("c"))
+      refute Map.has_key?(StreamState.get(state, "turn-item"), "monitor")
+      assert %{"status" => ^status} = StreamState.fetch(state, "turn-item", "monitor")
+
+      runtime_stand_in("c")
+      assert :ok = Delegation.finished("c", "cr2", "completed")
+      assert %{"status" => "completed"} = task()
+    end
+
+    # In the registry as the child's Claude runtime; says when it is told to stop.
+    defp runtime_stand_in(thread_id) do
+      test = self()
+
+      start_supervised!(
+        {Task,
+         fn ->
+           {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+           send(test, :registered)
+
+           receive do
+             {:"$gen_call", from, :release} ->
+               send(test, :released)
+               GenServer.reply(from, :ok)
+           end
+         end}
+      )
+
+      assert_receive :registered, HalC2.Test.Wait.ms()
     end
   end
 
@@ -1840,14 +2055,22 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "a queued notice of a child's question (Upstream #25680)" do
-    # The caller's queue holds a notice of the child's request `req` in `status`.
-    defp queue_notice(status) do
+    # The caller's queue holds a notice of the child's request `req` in `status`, one
+    # the child's turn stops on, or with `capability` "message" one it works on past.
+    defp queue_notice(status, capability \\ "live") do
       delegate("running")
 
       {:ok, _} =
         HalC2.Streams.commit("c", :thread, [
           {"runtime-request", "req",
-           %{"s" => %{"id" => "req", "kind" => "user_input", "status" => status}}}
+           %{
+             "s" => %{
+               "id" => "req",
+               "kind" => "user_input",
+               "status" => status,
+               "responseCapability" => %{"type" => capability}
+             }
+           }}
         ])
 
       {:ok, _} =
@@ -1913,6 +2136,167 @@ defmodule HalC2.Orchestration.DelegationTest do
       queue_notice("pending")
       HalC2.Orchestration.start_next("p")
       assert notice_status() == "queued"
+    end
+
+    # Takes each turn the MC starts and never drives it, so the queue stays behind it.
+    defmodule HeldTurns do
+      use GenServer
+
+      def start_link(_),
+        do: GenServer.start_link(__MODULE__, nil, name: HalC2.Orchestration.Effects)
+
+      @impl true
+      def init(nil), do: {:ok, nil}
+
+      # No rewind is left to finish (`Rollback.finish_left/1`).
+      @impl true
+      def handle_call({:unfinished, _thread_id}, _from, state), do: {:reply, [], state}
+      def handle_call(_request, _from, state), do: {:reply, :ok, state}
+    end
+
+    defp end_caller_turn do
+      start_supervised!(HeldTurns)
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"run", "pr", %{"s" => %{"status" => "completed", "completedAt" => @at}}}
+        ])
+
+      :ok
+    end
+
+    defp send_to_caller(id) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "commandId" => "command:" <> id,
+          "threadId" => "p",
+          "messageId" => id,
+          "text" => id,
+          "attachments" => [],
+          "dispatchMode" => %{"type" => "queue_after_active"},
+          "createdBy" => "user",
+          "creationSource" => "web"
+        })
+
+      :ok
+    end
+
+    # The run of message `id`.
+    defp run_of(id) do
+      "p"
+      |> HalC2.Streams.state()
+      |> StreamState.list("run")
+      |> Enum.find(&(&1["userMessageId"] == id))
+    end
+
+    for status <- ["resolved", "cancelled"] do
+      test "is dropped when the question, answered with a message, was #{status} (#3175)" do
+        queue_notice(unquote(status), "message")
+        HalC2.Orchestration.start_next("p")
+        assert notice_status() == "cancelled"
+      end
+    end
+
+    # A question answered with a message outlives the child's turn, for the user.
+    test "is dropped when its child finished with the question open (#3175)" do
+      queue_notice("pending", "message")
+      end_child("completed")
+      :ok = Delegation.finished("c", "cr", "completed")
+      end_caller_turn()
+      HalC2.Orchestration.start_next("p")
+      assert notice_status() == "cancelled"
+      assert run_of("message:delegate-result:task")["status"] == "starting"
+    end
+
+    # Its end and its wake are one transaction, so the wake must not start the notice.
+    test "is dropped when the end of its child starts the queue (#3175)" do
+      queue_notice("pending", "message")
+      end_caller_turn()
+      end_child("completed")
+      :ok = Delegation.finished("c", "cr", "completed")
+      assert notice_status() == "cancelled"
+      assert run_of("message:delegate-result:task")["status"] == "starting"
+    end
+
+    test "starts while its child works on and the question, answered with a message, is open" do
+      queue_notice("pending", "message")
+      end_caller_turn()
+      HalC2.Orchestration.start_next("p")
+      assert notice_status() == "starting"
+    end
+
+    # The send lands after the run ended and before the queue moved on (`start_next/1`).
+    test "is dropped by a send as the caller's turn ends, and what waited behind it starts (#3720)" do
+      queue_notice("resolved")
+      send_to_caller("first")
+      end_caller_turn()
+      send_to_caller("second")
+
+      assert notice_status() == "cancelled"
+      assert run_of("first")["status"] == "starting"
+      assert %{"status" => "queued", "queuePosition" => 1} = run_of("second")
+      assert HalC2.Streams.get("p", "run", "notice")["queuePosition"] == nil
+    end
+
+    test "is started by a send as the caller's turn ends while its question is open" do
+      queue_notice("pending")
+      end_caller_turn()
+      send_to_caller("second")
+      assert notice_status() == "starting"
+      assert %{"status" => "queued", "queuePosition" => 1} = run_of("second")
+    end
+
+    test "is dropped when the user resumes the queue it is held in (#3720)" do
+      queue_notice("resolved")
+      send_to_caller("first")
+
+      {:ok, _} =
+        HalC2.Streams.commit(
+          "p",
+          :thread,
+          for(
+            id <- ["notice", run_of("first")["id"]],
+            do: {"run", id, %{"s" => %{"queueHeld" => true}}}
+          )
+        )
+
+      end_caller_turn()
+      {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "queue.resume", "threadId" => "p"})
+      assert notice_status() == "cancelled"
+      assert run_of("first")["status"] == "starting"
+    end
+
+    # A child's stream that is slow to answer holds the caller's no longer than its limit,
+    # and a question that may still be open is not dropped.
+    test "starts when its child does not say in time whether the question is open" do
+      queue_notice("resolved")
+      end_caller_turn()
+      HalC2.Test.Env.put_app(:delegation_origin_timeout, 50)
+      child = HalC2.Streams.ensure("c")
+      :sys.suspend(child)
+
+      try do
+        HalC2.Orchestration.start_next("p")
+        assert notice_status() == "starting"
+      after
+        :sys.resume(child)
+      end
+    end
+
+    # A read of a stream asks for its server (`HalC2.Streams.with_server/3`).
+    def note_read(test, :ensured, id), do: send(test, {:read, id})
+    def note_read(_test, _stage, _id), do: :ok
+
+    test "is not looked at by a send that starts no queue (#3720)" do
+      queue_notice("resolved")
+      Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :note_read, [self()]})
+      on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+      send_to_caller("behind")
+      assert_received {:read, "p"}
+      refute_received {:read, "c"}
+      assert run_of("behind")["status"] == "queued"
     end
   end
 
@@ -3180,6 +3564,39 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert woken?()
     end
 
+    # hal-c2#3759: the refusal was kept as the notice's receipt, so it was never sent again.
+    test "hears that its child's queue is held once it takes messages again" do
+      hold_queue()
+      Delegation.finished("c", "cr", "completed")
+      Delegation.flush_pending("p")
+      assert messages("message:delegate-held:") == []
+
+      stay()
+      Delegation.flush_pending("p")
+      assert [_] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+
+      Delegation.flush_pending("p")
+      Delegation.finished("c", "cr", "completed")
+      assert [_] = messages("message:delegate-held:")
+    end
+
+    test "hears nothing of a queue that is not held any more" do
+      hold_queue()
+      Delegation.finished("c", "cr", "completed")
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("q1", 2, "running")])
+
+      stay()
+      Delegation.flush_pending("p")
+      assert messages("message:delegate-held:") == []
+    end
+
+    # The child is left with only a queued message that nothing starts.
+    defp hold_queue do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [run("q1", 2, "queued", %{"queueHeld" => true})])
+    end
+
     # Its own task waits on what it is owed, and no run of it may end again.
     test "gets it at the periodic check when it is a subagent itself" do
       Application.put_env(:hal_c2, :idle_session_check_ms, nil)
@@ -3619,6 +4036,742 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # hal-c2#3188: a child the MC goes on with at its limit's reset is not done yet.
+  describe "a child stopped by a usage limit" do
+    setup %{tmp_dir: dir} do
+      # The settings are files of this test's own.
+      home = Application.get_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+      start_supervised!(HalC2.Settings)
+      delegate("running")
+      agent("codex")
+      limit("cr")
+      # Arming reads whether the caller was put away from its sidebar row.
+      for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+      :ok
+    end
+
+    test "that resumes at the reset reports the resumed run's end, once" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      assert task()["status"] == "running"
+      refute woken?()
+
+      resumed("completed")
+      Delegation.finished("c", "cr2", "completed")
+      Delegation.finished("c", "cr2", "completed")
+
+      assert %{"status" => "completed", "result" => "All done."} = task()
+      assert [_one] = messages("message:delegate-result:")
+    end
+
+    test "says until when it waits, and a wait for it ends at its own time limit" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      waiting = %{"workState" => "waiting_for_usage_limit", "resumesAt" => @reset}
+      assert {:ok, status} = Delegation.task_status("p", "task")
+      assert Map.take(status, Map.keys(waiting)) == waiting
+      assert status["status"] == "running"
+
+      assert {:ok, %{"waitTimedOut" => true} = waited} = Delegation.wait("p", "task", 1)
+      assert Map.take(waited, Map.keys(waiting)) == waiting
+      assert task()["status"] == "running"
+
+      resumed("running")
+      assert {:ok, %{"workState" => "working"} = status} = Delegation.task_status("p", "task")
+      refute Map.has_key?(status, "resumesAt")
+    end
+
+    test "that nothing resumes ends its task with the limit" do
+      Delegation.finished("c", "cr", "failed")
+      ended_by_limit()
+    end
+
+    test "whose provider named no reset ends its task with the limit" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      limit("cr", 1, nil)
+      Delegation.finished("c", "cr", "failed")
+      ended_by_limit()
+    end
+
+    # As a resume the provider rejects at once is: its limit keeps the reset just past.
+    test "whose reset had passed when it stopped ends its task with the limit" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      limit("cr", 1, "2026-09-23T10:00:00.000Z")
+      Delegation.finished("c", "cr", "failed")
+      ended_by_limit()
+    end
+
+    test "that is only snoozed until the reset ends its task with the limit" do
+      settings(%{"snoozeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      ended_by_limit()
+    end
+
+    test "that hits the limit again when resumed waits for the new reset, or ends if not resumed" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      later = "2099-01-01T12:00:00.000Z"
+      limit("cr2", 2, later)
+      Delegation.finished("c", "cr2", "failed")
+      assert {:ok, %{"resumesAt" => ^later}} = Delegation.task_status("p", "task")
+      refute woken?()
+
+      settings(%{"autoResumeLimitedThreads" => false})
+      limit("cr3", 3, "2099-01-01T17:00:00.000Z")
+      Delegation.finished("c", "cr3", "failed")
+      ended_by_limit()
+    end
+
+    for {how, command} <- [
+          {"stopped", %{"type" => "run.interrupt"}},
+          {"told not to resume",
+           %{
+             "type" => "thread.metadata.update",
+             "limitRecovery" => %{"runId" => "cr", "resetAt" => @reset, "autoResume" => false}
+           }},
+          {"archived", %{"type" => "thread.archive"}},
+          {"deleted", %{"type" => "thread.delete"}},
+          {"settled", %{"type" => "thread.settle"}},
+          {"switched to another agent",
+           %{
+             "type" => "thread.model-selection.set",
+             "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "m"}
+           }}
+        ] do
+      test "that is #{how} while it waits ends its task with the limit, at once" do
+        settings(%{"autoResumeLimitedThreads" => true})
+        Delegation.finished("c", "cr", "failed")
+        assert task()["status"] == "running"
+
+        assert {:ok, _} =
+                 HalC2.Orchestration.dispatch(
+                   Map.merge(unquote(Macro.escape(command)), %{
+                     "threadId" => "c",
+                     "commandId" => "give-up"
+                   })
+                 )
+
+        await_ended()
+        ended_by_limit()
+      end
+    end
+
+    test "whose recovery choice is cleared with the setting off ends its task" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      settings(%{"autoResumeLimitedThreads" => false})
+      assert task()["status"] == "running"
+
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "thread.metadata.update",
+                 "commandId" => "clear",
+                 "threadId" => "c",
+                 "limitRecovery" => nil
+               })
+
+      await_ended()
+      ended_by_limit()
+    end
+
+    test "whose resume the MC refuses ends its task with the limit" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      # Its agent is one this MC no longer has.
+      agent("gone")
+      Delegation.finished("c", "cr", "failed")
+      HalC2.Streams.flush_shell("c")
+
+      {:ok, reset, _} = DateTime.from_iso8601(@reset)
+
+      log =
+        capture_log(fn ->
+          assert LimitRecovery.sweep(DateTime.to_unix(reset, :millisecond)) == []
+        end)
+
+      assert log =~ "limit recovery for c failed"
+
+      await_ended()
+      ended_by_limit()
+      refute child()["limitRecovery"]["autoResume"]
+    end
+
+    test "whose resume is refused as the user chooses to resume again keeps the new one" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      agent("gone")
+      Delegation.finished("c", "cr", "failed")
+      HalC2.Streams.flush_shell("c")
+      refused = child()["limitRecovery"]["requestId"]
+
+      # The caller's stream is read once the resume was refused, before it is given up.
+      meanwhile("p", fn ->
+        choose_resume(true)
+        true
+      end)
+
+      sweep_refused()
+      assert %{"autoResume" => true, "requestId" => chosen} = child()["limitRecovery"]
+      assert chosen != refused
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+      refute woken?()
+
+      # The new choice is refused in its turn, and is the one given up.
+      HalC2.Streams.flush_shell("c")
+      sweep_refused()
+      await_ended()
+      ended_by_limit()
+    end
+
+    # A choice an older MC saved names no request.
+    test "whose resume saved without a request is refused ends its task with the limit" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      agent("gone")
+      Delegation.finished("c", "cr", "failed")
+      saved = Map.delete(child()["limitRecovery"], "requestId")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"thread", "c", %{"s" => %{"limitRecovery" => saved}}}
+        ])
+
+      refute child()["limitRecovery"]["requestId"]
+      HalC2.Streams.flush_shell("c")
+      sweep_refused()
+      await_ended()
+      ended_by_limit()
+    end
+
+    test "keeps its resume and its task when a stop cut its report off" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.continue()
+
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+
+      # And once more, now that it is armed.
+      for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.continue()
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+    end
+
+    test "ends its task at boot when the stop cut off the end of its dropped resume" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      # As the stop committed it, the report that follows lost with the MC.
+      HalC2.Orchestration.give_up_resume("c")
+      for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.continue()
+      # Ended before the MC was back, as any end a stop cut off: it wakes nobody.
+      assert %{"status" => "failed", "completionDelivery" => %{"state" => "disposed"}} = task()
+      refute woken?()
+    end
+
+    # As any child that ended just before the stop: the next boot ends its task, and its
+    # caller, whose turn is long over, is not woken for it.
+    for how <- ["resume was refused", "run failed"] do
+      test "whose #{how} just before the MC stopped has its task ended at boot, waking nobody" do
+        test = self()
+
+        hook_with(fn
+          :reporting, "c" ->
+            send(test, {:reporting, self()})
+            Process.sleep(:infinity)
+
+          _, _ ->
+            :ok
+        end)
+
+        case unquote(how) do
+          "resume was refused" ->
+            settings(%{"autoResumeLimitedThreads" => true})
+            agent("gone")
+            Delegation.finished("c", "cr", "failed")
+            HalC2.Streams.flush_shell("c")
+            sweep_refused()
+
+          "run failed" ->
+            spawn(fn -> Delegation.report("c", "cr", "failed") end)
+        end
+
+        assert_receive {:reporting, reporting}, 5_000
+        ref = Process.monitor(reporting)
+        Process.exit(reporting, :kill)
+        assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+        Application.delete_env(:hal_c2, :delegation_hook)
+        assert task()["status"] == "running"
+
+        for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+        Recovery.run()
+        Recovery.continue()
+        assert %{"status" => "failed", "completionDelivery" => %{"state" => "disposed"}} = task()
+        refute woken?()
+      end
+    end
+
+    test "loses its resume with its task when the caller cancels it" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      test = self()
+
+      # Given up before the task ends, so no stop between the two leaves it resuming.
+      hook_with(fn
+        :cancelling, _ -> send(test, {:cancelling, child()["limitRecovery"]["autoResume"]})
+        _, _ -> :ok
+      end)
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      assert_received {:cancelling, false}
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == nil
+      Delegation.finished("c", "cr", "failed")
+      assert task()["status"] == "cancelled"
+      refute woken?()
+    end
+
+    test "is cancelled, waking nobody, though a check finds its resume given up first" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      meanwhile("p", fn ->
+        given_up? = not child()["limitRecovery"]["autoResume"]
+        if given_up?, do: Delegation.settle_if_quiet("c")
+        given_up?
+      end)
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      assert %{"status" => "cancelled"} = task = task()
+      assert task["completionDelivery"]["state"] == "disposed"
+      refute Map.has_key?(task, "stopRequestedAt")
+      refute woken?()
+    end
+
+    test "is cancelled without a word of the queue its limit held" do
+      hold_queue()
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      meanwhile("p", fn ->
+        given_up? = not child()["limitRecovery"]["autoResume"]
+        if given_up?, do: Delegation.finished("c", "cr", "failed")
+        given_up?
+      end)
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      assert messages("message:delegate-") == []
+      assert child_runs()["q1"] == "cancelled"
+    end
+
+    # News a stop held for the user is no work, so a check finds the child quiet with it.
+    test "leaves no held news queued when a check ends its cancelled task" do
+      news = %{"id" => "news", "role" => "user", "runId" => "q1", "notification" => %{}}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", "news", %{"s" => news}},
+          run("q1", 2, "queued", %{"queueHeld" => true, "userMessageId" => "news"})
+        ])
+
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+
+      meanwhile("p", fn ->
+        given_up? = not child()["limitRecovery"]["autoResume"]
+        if given_up?, do: Delegation.settle_if_quiet("c")
+        given_up?
+      end)
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      assert child_runs()["q1"] == "cancelled"
+      refute woken?()
+    end
+
+    # The canceller died, or its MC did, between giving the resume up and ending the task.
+    for how <- ["the next check", "the next boot"] do
+      test "whose cancel was cut off is cancelled by #{how}, waking nobody" do
+        settings(%{"autoResumeLimitedThreads" => true})
+        Delegation.finished("c", "cr", "failed")
+
+        meanwhile("p", fn ->
+          unless child()["limitRecovery"]["autoResume"], do: throw(:cut_off)
+        end)
+
+        assert catch_throw(Delegation.cancel("p", "task")) == :cut_off
+        assert task()["status"] == "running"
+
+        case unquote(how) do
+          "the next check" ->
+            Delegation.settle_if_quiet("c")
+
+          "the next boot" ->
+            for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+            Recovery.run()
+            Recovery.continue()
+            refute Map.has_key?(task(), "stopRequestedAt")
+        end
+
+        assert %{"status" => "cancelled", "completionDelivery" => %{"state" => "disposed"}} =
+                 task()
+
+        refute woken?()
+      end
+    end
+
+    test "keeps the resume of the follow-up that began as its ended task was cancelled" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      later = "2099-01-01T12:00:00.000Z"
+
+      # The canceller read the task open. Before it reads the child, the child resumes and
+      # answers, and a follow-up starts in it and stops on a limit of its own.
+      meanwhile("c", fn ->
+        resumed("completed")
+        Delegation.finished("c", "cr2", "completed")
+        assert task()["status"] == "completed"
+        follow_up_limited(later)
+        true
+      end)
+
+      assert {:error, "task_not_cancellable", _} = Delegation.cancel("p", "task")
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == later
+      assert {:ok, %{"resumesAt" => ^later}} = Delegation.task_status("p", "again")
+      assert %{"status" => "completed", "result" => "All done."} = task()
+    end
+
+    test "tells its caller of a held queue only when nothing resumes it at the reset" do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [run("q1", 2, "queued", %{"queueHeld" => true})])
+
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      assert messages("message:delegate-held:") == []
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+
+      HalC2.Orchestration.give_up_resume("c")
+      Delegation.finished("c", "cr", "failed")
+      assert [_one] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+    end
+
+    test "tells a caller that was moving of its held queue only once nothing resumes it" do
+      hold_queue()
+      moving(%{"id" => "move", "label" => "desktop"})
+      Delegation.finished("c", "cr", "failed")
+      assert task()["heldNoticeOwed"]
+
+      # The user has it resumed before the caller takes messages again.
+      choose_resume(true)
+      stay()
+      Delegation.flush_pending("p")
+      assert messages("message:delegate-held:") == []
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+
+      choose_resume(false)
+      HalC2.Test.Mc.World.await_stream("p", &(held_notices(&1) != []))
+      Delegation.flush_pending("p")
+      assert [_one] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+    end
+
+    test "tells its caller nothing of a held queue at boot while it waits, and once after" do
+      hold_queue()
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      stop_and_boot()
+      assert messages("message:delegate-") == []
+      assert {:ok, %{"resumesAt" => @reset}} = Delegation.task_status("p", "task")
+
+      # As the stop committed it, the report that follows lost with the MC.
+      HalC2.Orchestration.give_up_resume("c")
+      stop_and_boot()
+      stop_and_boot()
+      assert [_one] = messages("message:delegate-held:")
+      assert task()["status"] == "running"
+    end
+
+    test "that resumes while its caller is moving reports the resumed run's end, once" do
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr", "failed")
+      moving(%{"id" => "move", "label" => "desktop"})
+
+      resumed("completed")
+      Delegation.finished("c", "cr2", "completed")
+      assert %{"status" => "completed", "result" => "All done."} = task()
+      assert delivery() == "pending"
+      refute woken?()
+
+      stay()
+      Delegation.flush_pending("p")
+      Delegation.flush_pending("p")
+      assert delivery() == "delivered"
+      assert [%{"text" => text}] = messages("message:delegate-result:")
+      assert text =~ "All done."
+    end
+
+    # The follow-up `again` runs in the child as cr3, stopped on a limit until `reset`.
+    defp follow_up_limited(reset) do
+      follow_up = %{
+        "id" => "again",
+        "origin" => "app_owned",
+        "childThreadId" => "c",
+        "followUpMessageId" => "again-message",
+        "completionWake" => "always",
+        "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+        "status" => "running",
+        "startedAt" => @at
+      }
+
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [{"subagent", "again", %{"s" => follow_up}}])
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", "again-message",
+           %{"s" => %{"id" => "again-message", "role" => "user", "runId" => "cr3"}}}
+        ])
+
+      limit("cr3", 3, reset)
+      Delegation.finished("c", "cr3", "failed")
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == reset
+    end
+
+    # A sweep past the reset whose resume the MC refuses.
+    defp sweep_refused do
+      {:ok, reset, _} = DateTime.from_iso8601(@reset)
+
+      log =
+        capture_log(fn ->
+          assert LimitRecovery.sweep(DateTime.to_unix(reset, :millisecond)) == []
+        end)
+
+      assert log =~ "limit recovery for c failed"
+    end
+
+    defp choose_resume(resume) do
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "thread.metadata.update",
+                 "commandId" => "choose-#{resume}",
+                 "threadId" => "c",
+                 "limitRecovery" => %{
+                   "runId" => "cr",
+                   "resetAt" => @reset,
+                   "autoResume" => resume
+                 }
+               })
+    end
+
+    defp held_notices(state) do
+      for {"message:delegate-held:" <> _, message} <- StreamState.get(state, "message"),
+          do: message
+    end
+
+    defp agent(instance) do
+      selection = %{"instanceId" => instance, "model" => "m"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"thread", "c", %{"s" => %{"modelSelection" => selection}}}
+        ])
+    end
+
+    defp child, do: StreamState.get(HalC2.Streams.state("c"), "thread")["c"]
+
+    defp await_ended,
+      do:
+        HalC2.Test.Mc.World.await_stream(
+          "p",
+          &(StreamState.get(&1, "subagent")["task"]["status"] != "running")
+        )
+
+    defp ended_by_limit do
+      assert %{"status" => "failed", "result" => result} = task()
+      assert result =~ "hit your limit"
+      assert [_one] = messages("message:delegate-result:")
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == nil
+    end
+  end
+
+  # The user's turn hit its limit with the follow-up and a message of the user's behind it.
+  describe "a follow-up to a child stopped by a usage limit" do
+    setup %{tmp_dir: dir} do
+      home = Application.get_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+      start_supervised!(HalC2.Settings)
+      id = queued_follow_up()
+      agent("codex")
+      limit("cr2", 2)
+      hold(["cr3", "cr4"], true)
+      for id <- ["p", "c"], do: HalC2.Streams.flush_shell(id)
+      settings(%{"autoResumeLimitedThreads" => true})
+      Delegation.finished("c", "cr2", "failed")
+      {:ok, id: id}
+    end
+
+    test "waits in its queue until the reset, and ends once, with its own run's answer", %{id: id} do
+      assert {:ok, status} = Delegation.task_status("p", id)
+
+      assert %{
+               "status" => "queued",
+               "workState" => "waiting_for_usage_limit",
+               "resumesAt" => @reset
+             } = status
+
+      assert {:ok, %{"waitTimedOut" => true}} = Delegation.wait("p", id, 1)
+      assert messages("message:delegate-") == []
+
+      {:ok, reset, _} = DateTime.from_iso8601(@reset)
+
+      assert %{"type" => "queue.resume"} =
+               LimitRecovery.decide("c", DateTime.to_unix(reset, :millisecond))
+
+      hold(["cr3", "cr4"], false)
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr3", 3, "running")])
+      Delegation.finished("c", "cr2", "failed")
+
+      assert {:ok, %{"status" => "running", "workState" => "working"}} =
+               Delegation.task_status("p", id)
+
+      ended(id, "cr3")
+      assert %{"status" => "completed", "result" => "final"} = subagent(id)
+    end
+
+    test "is cancelled without the resume of the user's turn before it", %{id: id} do
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+      left_to_the_user(id)
+    end
+
+    test "is cancelled by the caller's Stop without the resume of the user's turn", %{id: id} do
+      assert :ok = Delegation.stop_delegated("p")
+
+      HalC2.Test.Mc.World.await_stream(
+        "p",
+        &(StreamState.get(&1, "subagent")[id]["completionDelivery"]["state"] == "disposed")
+      )
+
+      HalC2.Test.Mc.World.await_stream(
+        "c",
+        &(StreamState.get(&1, "run")["cr3"]["status"] == "cancelled")
+      )
+
+      left_to_the_user(id)
+    end
+
+    test "whose message the user removed ends cancelled, once, with the user's turn", %{id: id} do
+      for run_id <- ["cr3", "cr4"] do
+        assert {:ok, _} =
+                 HalC2.Orchestration.dispatch(%{
+                   "type" => "queued-run.cancel",
+                   "commandId" => "remove-" <> run_id,
+                   "threadId" => "c",
+                   "runId" => run_id
+                 })
+      end
+
+      # The user's turn has yet to go on, as when it was running.
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "running"} = subagent(id)
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == @reset
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [run("cr5", 5, "completed", %{"completedAt" => @at})])
+
+      for _ <- 1..2, do: Delegation.finished("c", "cr5", "completed")
+      assert %{"status" => "cancelled"} = subagent(id)
+      assert length(messages("message:delegate-result:")) <= 1
+    end
+
+    test "tells its caller once when nothing will resume its queue, and stays open", %{id: id} do
+      HalC2.Orchestration.give_up_resume("c")
+      assert :ok = Delegation.resume_dropped("c")
+
+      HalC2.Test.Mc.World.await_stream("p", fn state ->
+        Enum.any?(
+          StreamState.list(state, "message"),
+          &String.starts_with?(&1["id"], "message:delegate-held:")
+        )
+      end)
+
+      Delegation.finished("c", "cr2", "failed")
+      assert [_one] = messages("message:delegate-held:")
+      assert {:ok, %{"status" => "queued"} = status} = Delegation.task_status("p", id)
+      refute Map.has_key?(status, "resumesAt")
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+      assert messages("message:delegate-result:") == []
+    end
+
+    test "whose own run hits the limit waits for that reset, and ends once, resumed", %{id: id} do
+      own_run_limited()
+
+      assert {:ok, %{"status" => "running", "resumesAt" => @reset}} =
+               Delegation.task_status("p", id)
+
+      ended(id, "cr5")
+      assert %{"status" => "completed", "result" => "final"} = subagent(id)
+    end
+
+    test "whose own run hit the limit takes its resume with it when cancelled", %{id: id} do
+      own_run_limited()
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == nil
+      Delegation.finished("c", "cr3", "failed")
+      assert %{"status" => "cancelled"} = subagent(id)
+      refute woken?(id)
+    end
+
+    defp hold(run_ids, held) do
+      {:ok, _} =
+        HalC2.Streams.commit(
+          "c",
+          :thread,
+          for(id <- run_ids, do: {"run", id, %{"s" => %{"queueHeld" => held}}})
+        )
+    end
+
+    # The follow-up's own run started at the reset, and hit the limit in its turn.
+    defp own_run_limited do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr4", 4, "cancelled", %{"queueHeld" => true, "completedAt" => @at})
+        ])
+
+      hold(["cr3"], false)
+      limit("cr3", 3)
+      Delegation.finished("c", "cr3", "failed")
+    end
+
+    # Run `run_id` ended the child's work, its answer "final": the caller hears it once.
+    defp ended(id, run_id) do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run(run_id, 5, "completed", %{"completedAt" => @at}),
+          run("cr4", 4, "cancelled", %{"queueHeld" => true, "completedAt" => @at}),
+          {"message", "m2",
+           %{"s" => %{"id" => "m2", "runId" => run_id, "role" => "assistant", "text" => "final"}}}
+        ])
+
+      for _ <- 1..2, do: Delegation.finished("c", run_id, "completed")
+      assert [_one] = messages("message:delegate-result:" <> id)
+    end
+
+    # The follow-up is over; the user's turn resumes at its reset, their message behind it.
+    defp left_to_the_user(id) do
+      assert %{"cr2" => "failed", "cr3" => "cancelled", "cr4" => "queued"} = child_runs()
+      assert LimitRecovery.resumes_at(HalC2.Streams.state("c")) == @reset
+      Delegation.finished("c", "cr2", "failed")
+      assert %{"status" => "cancelled"} = subagent(id)
+      assert messages("message:delegate-") == []
+    end
+  end
+
   describe "a delegation without a task" do
     # An agent that names the prompt `prompt` instead of `task` (hal-c2/hal-c2#258) started
     # a child that was sent an empty message and answered that it came through empty.
@@ -3751,7 +4904,7 @@ defmodule HalC2.Orchestration.DelegationTest do
           trusted: true
         )
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, HalC2.Test.Wait.ms()
 
       %{
         repo: repo,

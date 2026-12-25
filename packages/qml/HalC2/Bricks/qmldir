@@ -27,6 +27,7 @@ PanelTabDrag 1.0 PanelTabDrag.qml
 PanelBodySlot 1.0 PanelBodySlot.qml
 PanelBodies 1.0 PanelBodies.qml
 SettingsNav 1.0 SettingsNav.qml
+SettingsTitle 1.0 SettingsTitle.qml
 SettingsWindow 1.0 SettingsWindow.qml
 ShellErrorOverlay 1.0 ShellErrorOverlay.qml
 ConnectionNotice 1.0 ConnectionNotice.qml
@@ -87,6 +88,7 @@ BackgroundActivityRow 1.0 BackgroundActivityRow.qml
 TextGenerationRow 1.0 TextGenerationRow.qml
 ProjectActionsSettings 1.0 ProjectActionsSettings.qml
 SettingsBreadcrumb 1.0 SettingsBreadcrumb.qml
+SettingsControls 1.0 SettingsControls.qml
 GeneralSettings 1.0 GeneralSettings.qml
 AppearanceSettings 1.0 AppearanceSettings.qml
 LayoutPicker 1.0 LayoutPicker.qml
@@ -215,3 +217,4 @@ BrowserDeviceToolbar 1.0 BrowserDeviceToolbar.qml
 BrowserResizeHandles 1.0 BrowserResizeHandles.qml
 DevicesPicker 1.0 DevicesPicker.qml
 AgentCue 1.0 AgentCue.qml
+AgentTally 1.0 AgentTally.qml

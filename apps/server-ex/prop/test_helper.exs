@@ -5,6 +5,7 @@
 # as 1000 before a release or 20 while writing a model.
 HalC2.Test.StopSignal.fail_run()
 HalC2.Test.TmpDir.ensure_short!()
+HalC2.Test.TmpDir.own_egress!()
 
 # One counterexample file per property, so runs sharing a checkout don't empty one
 # another's store.
@@ -12,6 +13,7 @@ HalC2.Prop.CounterExamples.install(Path.join(Path.dirname(Mix.Project.build_path
 
 ExUnit.start(
   exclude: [:slow],
+  assert_receive_timeout: HalC2.Test.Wait.ms(),
   formatters: [ExUnit.CLIFormatter, HalC2.Prop.CounterExamples.Formatter]
 )
 

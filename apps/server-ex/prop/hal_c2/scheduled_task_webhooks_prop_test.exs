@@ -22,7 +22,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   written tells the watchers, so an open editor lists it as it happens (#2849), and a
   request turned away past the minute's 10 tells nothing. A restart
   forgets the minute's counts and keeps the log and the keys; a delivery whose run was
-  in flight shows as failed after it, its key still held. A new token turns the
+  in flight shows as failed after it, its key still held. While the tasks file cannot be
+  written (`unsaved/1`) a request with a new duplicate key is refused (500, counted
+  toward the 60) with no run, no entry and its key not seen, so its retry runs once the
+  file can be written; one that carries no key runs as ever. A new token turns the
   old one away at once, for a request already past the URL check too, and no request on
   any URL the task had before is ever let in again; the new token tells the task's
   watchers, with nothing of the URL, and is answered even while the scheduler that
@@ -218,6 +221,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       {3, {:call, __MODULE__, :advance, [advance()]}},
       {2, {:call, __MODULE__, :restart, []}},
       {1, {:call, __MODULE__, :stopped, [key()]}},
+      {3, {:call, __MODULE__, :unsaved, [key()]}},
       {1,
        {:call, __MODULE__, :rotate,
         [oneof([:current, :stale]), frequency([{3, :up}, {1, :down}])]}},
@@ -276,6 +280,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :stopped, [key]}),
     do: elem(stopped_model(state, key), 0)
 
+  def next_state(state, _result, {:call, _, :unsaved, [key]}),
+    do: elem(unsaved_model(state, key), 0)
+
   # A rotation with the scheduler down restarts it, which forgets the minute's counts.
   def next_state(state, _result, {:call, _, :rotate, [_seen, :down]}),
     do: %{state | hits: [], logged: []}
@@ -319,6 +326,13 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def postcondition(state, {:call, _, :stopped, [key]}, {outcome, log}) do
     {next, expected} = stopped_model(state, key)
     outcome == expected and log == log_of(next)
+  end
+
+  def postcondition(state, {:call, _, :unsaved, [key]}, {outcomes, fired, log}) do
+    {next, expected} = unsaved_model(state, key)
+
+    outcomes == expected and fired == Enum.count(expected, &(&1 == :accepted)) and
+      log == log_of(next)
   end
 
   # Asked against the URL shown: the old token is turned away, a request that passed the
@@ -456,6 +470,18 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
         else: next
 
     {%{next | hits: [], logged: []}, outcome}
+  end
+
+  # Two matching requests with one key while the file cannot be written: the first finds
+  # it out, the second comes with that known.
+  defp unsaved_model(state, key) do
+    Enum.reduce(1..2, {state, []}, fn _, {state, outcomes} ->
+      {next, outcome} = delivered(state, :match, key)
+
+      if outcome == :accepted and state.task.replay,
+        do: {%{state | hits: next.hits}, outcomes ++ [:unsaved]},
+        else: {next, outcomes ++ [outcome]}
+    end)
   end
 
   defp recent(times, now), do: Enum.filter(times, &(now - &1 < @minute))
@@ -644,6 +670,19 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     {outcome, log}
   end
 
+  # The same matching request twice while a directory is in the way of the tasks file,
+  # which is then writable again, and written.
+  def unsaved(key) do
+    flush()
+    in_the_way = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json.tmp")
+    File.mkdir!(in_the_way)
+    outcomes = for _ <- 1..2, do: request(:match, key)
+    File.rmdir!(in_the_way)
+    send(ScheduledTasks, :tick)
+    :sys.get_state(ScheduledTasks)
+    {outcomes, fired(), log()}
+  end
+
   # A rotation asked against the URL the client was shown: the current one, or the
   # last one the task had before it (one never seen when it had none), with the
   # scheduler up or stopped across the call.
@@ -740,6 +779,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
       {:refused, 503, _} ->
         :busy
+
+      {:refused, 500, _} ->
+        :unsaved
 
       other ->
         other

@@ -19,10 +19,20 @@ defmodule HalC2.GitActions do
   """
 
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.{Git, GitHub, PullRequests, Scratch, TextGeneration, Vcs}
+  alias HalC2.{Git, GitHub, Paths, PullRequests, Scratch, TextGeneration, Vcs, Workspace}
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
   alias HalC2.TextGeneration.Style
+
+  # Paths from the repository's top, whatever the user's `diff.relative` says.
+  @top_relative ~w(-c diff.relative=false)
+
+  # The pseudorefs of an operation in progress, and what it is called.
+  @operations [
+    {"MERGE_HEAD", "merge"},
+    {"CHERRY_PICK_HEAD", "cherry-pick"},
+    {"REVERT_HEAD", "revert"}
+  ]
 
   @commit_actions ~w(commit commit_push commit_push_pr)
   # A commit and a push run the repository's hooks, which may run a project's tests, and
@@ -517,9 +527,16 @@ defmodule HalC2.GitActions do
   # renames left are taken out of it. The real index is reset with
   # `git reset`; a scratch one (`env` names it) with `read-tree`, which leaves the
   # repository's state files (`SQUASH_MSG`, `MERGE_MSG`) alone.
-  defp stage!(cwd, nil, env), do: git!(cwd, ~w(add -A), env: env)
+  # None of it takes in the MC's own files (`HalC2.Workspace.git_scope/1`), which no
+  # client was shown.
+  defp stage!(cwd, nil, env) do
+    scope = Workspace.git_scope(cwd)
+    unstage_mc!(cwd, scope.held, env)
+    git!(cwd, ["add", "-A", "--" | scope.all], env: env)
+  end
 
   defp stage!(cwd, {:whole, paths}, env) do
+    unstage_mc!(cwd, Workspace.git_scope(cwd).held, env)
     picked = picked(paths)
 
     add!(
@@ -548,12 +565,42 @@ defmodule HalC2.GitActions do
     add!(cwd, paths, env)
   end
 
+  # Puts the MC's own files someone staged by hand back to HEAD's in the index. One
+  # staged as deleted stays so, which is how a tracked one is taken out of the
+  # repository, and so does what a merge in progress brings.
+  defp unstage_mc!(_cwd, [], _env), do: :ok
+
+  defp unstage_mc!(cwd, held, env) do
+    list = fn args ->
+      case Git.run(cwd, args, env: env) do
+        {:ok, %{status: 0, truncated: false, out: out}} -> String.split(out, <<0>>, trim: true)
+        _ -> fail!("Cannot commit: the staged files could not be read.")
+      end
+    end
+
+    merged =
+      for {ref, _name} <- @operations,
+          ref?(cwd, ref),
+          path <- list.(["ls-tree", "-r", "-z", "--name-only", "--full-tree", ref, "--" | held]),
+          into: MapSet.new(),
+          do: path
+
+    (@top_relative ++ ~w(diff --cached --name-only -z --no-renames --diff-filter=d --) ++ held)
+    |> list.()
+    |> Enum.reject(&MapSet.member?(merged, &1))
+    |> Enum.map(&top_literal/1)
+    |> batches()
+    |> Enum.each(&(&1 != [] and git!(cwd, ["reset", "-q", "--" | &1], env: env)))
+  end
+
   # The path each picked rename left. Status lists a rename as its new path, and that
   # one alone would commit a copy. Read before the index is reset, which ends the
   # rename, and as status reads it: with `diff.renames` off both paths are listed, and
-  # picked, on their own.
+  # picked, on their own, and a file that left the MC's own is listed as a new one.
   defp moved_from(cwd, paths) do
-    args = ~w(-c diff.relative=false diff HEAD --name-status -z --diff-filter=R --)
+    args =
+      ~w(-c diff.relative=false diff HEAD --name-status -z --diff-filter=R --) ++
+        Workspace.git_scope(cwd).all
 
     with true <- committed?(cwd),
          {:ok, %{status: 0, truncated: false, out: out}} <- Git.run(cwd, args) do
@@ -592,15 +639,17 @@ defmodule HalC2.GitActions do
 
   defp add!(cwd, paths, env) do
     specs = Enum.map(paths, &top_literal/1)
+    exclude = Workspace.git_scope(cwd).exclude
     args = ~w(add -A --pathspec-from-file=- --pathspec-file-nul)
 
-    case Git.run(cwd, args, env: env, input: Enum.map(specs, &(&1 <> <<0>>))) do
+    case Git.run(cwd, args, env: env, input: Enum.map(specs ++ exclude, &(&1 <> <<0>>))) do
       {:ok, %{status: 0}} ->
         :ok
 
       {:ok, %{err: err}} ->
         if err =~ "pathspec-from-file",
-          do: Enum.each(batches(specs), &git!(cwd, ["add", "-A", "--" | &1], env: env)),
+          do:
+            Enum.each(batches(specs), &git!(cwd, ["add", "-A", "--"] ++ &1 ++ exclude, env: env)),
           else: fail!("git add failed: #{last_lines(err)}")
 
       {:error, reason} ->
@@ -634,14 +683,26 @@ defmodule HalC2.GitActions do
       (String.contains?(path, "/") and covered?(Path.dirname(path), picked))
   end
 
+  # What the writer reads covers the whole repository: a user's `diff.relative` would
+  # leave out what changed outside a project's subfolder.
+  @whole_diff ~w(-c diff.relative=false diff)
+
   defp staged_summary(cwd, env) do
-    {:ok, summary} = Git.ok(cwd, ~w(diff --cached --name-status), env: env)
+    scope = Workspace.git_scope(cwd).all
+
+    {:ok, summary} =
+      Git.ok(cwd, @whole_diff ++ ~w(--cached --name-status --) ++ scope, env: env)
+
     String.trim(summary)
   end
 
   defp write_message(cwd, branch, summary, include_branch, env) do
     {:ok, %{out: patch}} =
-      Git.run(cwd, ~w(diff --no-ext-diff --no-textconv --cached --patch --minimal),
+      Git.run(
+        cwd,
+        @whole_diff ++
+          ~w(--no-ext-diff --no-textconv --cached --patch --minimal --) ++
+          Workspace.git_scope(cwd).all,
         max_bytes: 200_000,
         env: env
       )
@@ -717,12 +778,6 @@ defmodule HalC2.GitActions do
     String.replace_suffix(top, "\n", "")
   end
 
-  @operations [
-    {"MERGE_HEAD", "merge"},
-    {"CHERRY_PICK_HEAD", "cherry-pick"},
-    {"REVERT_HEAD", "revert"}
-  ]
-
   # The merge, cherry-pick or revert in progress, or nil. `git reset` ends any of
   # them, and committing part of one drops the rest of it (upstream #24744, #35120).
   # A cherry-pick or revert of several commits keeps the rest in the sequencer,
@@ -783,7 +838,8 @@ defmodule HalC2.GitActions do
   # hide the paths past it, so it refuses instead.
   defp changes(cwd, env) do
     args =
-      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\))
+      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames --) ++
+        with([] <- Workspace.git_scope(cwd).all, do: [":(top)"])
 
     case Git.run(cwd, args, env: env) do
       {:ok, %{status: 0, truncated: false, out: out}} ->
@@ -810,10 +866,17 @@ defmodule HalC2.GitActions do
     # may be more of them than fit in its arguments. A listing cut at git's output
     # bound could hide a picked one, so it refuses instead.
     picked = paths && picked(paths)
-    args = ~w(-c diff.relative=false diff --name-only -z --diff-filter=U)
+    scope = Workspace.git_scope(cwd)
+    args = @top_relative ++ ~w(diff --name-only -z --diff-filter=U --)
+
+    if scope.held != [] and Git.ok(cwd, args ++ scope.held) != {:ok, ""},
+      do:
+        fail!(
+          "Cannot commit: a file of the MC's own is in conflict. Resolve it with git in a terminal first."
+        )
 
     out =
-      case Git.run(cwd, args) do
+      case Git.run(cwd, args ++ scope.all) do
         {:ok, %{status: 0, truncated: false, out: out}} ->
           out
 
@@ -1172,11 +1235,14 @@ defmodule HalC2.GitActions do
 
         head = if fork_owner, do: "#{fork_owner}:#{head_branch}", else: head_branch
 
-        args =
-          ["pr", "create", "--base", base, "--head", head, "--title", title] ++
-            ["--body-file", "-"]
+        args = ["pr", "create", "--base", base, "--head", head, "--title", title]
 
-        case GitHub.gh(cwd, args, input: body, timeout: 120_000) do
+        created =
+          with_body_file(body, fn path ->
+            GitHub.gh(cwd, args ++ ["--body-file", path], timeout: 120_000)
+          end)
+
+        case created do
           {:ok, out} ->
             case Regex.run(~r{https://\S+/pull/(\d+)}, out) do
               [url, number] ->
@@ -1200,6 +1266,20 @@ defmodule HalC2.GitActions do
             end
         end
     end
+  end
+
+  # Runs `fun` with a file that holds the written description, readable by its owner
+  # alone, in a folder of the MC's scratch that is removed afterwards whatever happens.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_body_file(body, fun) do
+    Scratch.with_dir("pr-body", fn dir ->
+      path = Path.join(dir, "body.md")
+      Paths.create_private!(path)
+      File.write!(path, body)
+      fun.(path)
+    end)
+  rescue
+    File.Error -> fail!("Failed to write pull request body temp file.")
   end
 
   # The head owners an existing pull request may be from, in the order to
@@ -1531,13 +1611,21 @@ defmodule HalC2.GitActions do
   defp pr_content(cwd, base, base_qualified, branch, kind) do
     base_ref = base_ref(cwd, base_qualified)
     range = "#{base_ref}...HEAD"
-    {:ok, commits} = Git.ok(cwd, ["log", "--oneline", String.replace(range, "...", "..")])
-    {:ok, %{out: stat}} = Git.run(cwd, ["diff", "--stat", range], max_bytes: 100_000)
+
+    # A user's `log.showSignature` would put gpg's lines among the commits.
+    {:ok, commits} =
+      Git.ok(cwd, ~w(log --oneline --no-decorate --no-show-signature) ++ ["#{base_ref}..HEAD"])
+
+    scope = Workspace.git_scope(cwd).all
+
+    {:ok, %{out: stat}} =
+      Git.run(cwd, @whole_diff ++ ["--stat", range, "--" | scope], max_bytes: 100_000)
 
     {:ok, %{out: patch}} =
       Git.run(
         cwd,
-        ["diff", "--no-ext-diff", "--no-textconv", "--patch", "--minimal", range],
+        @whole_diff ++
+          ~w(--no-ext-diff --no-textconv --patch --minimal) ++ [range, "--" | scope],
         max_bytes: 200_000
       )
 

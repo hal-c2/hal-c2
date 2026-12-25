@@ -27,6 +27,7 @@ import {
   subagentStateKey,
   subagentStateWord,
 } from "./agentStates.ts";
+import { printable, printableEntity } from "./controlCharacters.ts";
 import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
@@ -182,7 +183,7 @@ function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadSh
         : (thread.activeRunId as unknown as NonNullable<
             OrchestrationThreadShell["session"]
           >["activeTurnId"]),
-    lastError: (thread.lastError ?? null) as NonNullable<
+    lastError: (thread.lastError ? printable(thread.lastError) : null) as NonNullable<
       OrchestrationThreadShell["session"]
     >["lastError"],
     updatedAt: iso(thread.updatedAt),
@@ -572,10 +573,10 @@ function itemPayload(
     case "todo_list": {
       const plan = projection.plans.find((candidate) => candidate.id === item.planId);
       return {
-        explanation: plan?.kind === "todo_list" ? (plan.explanation ?? null) : null,
+        explanation: plan?.kind === "todo_list" ? printableEntity(plan.explanation ?? null) : null,
         plan:
           plan?.kind === "todo_list"
-            ? plan.steps.map((step) => ({
+            ? printableEntity(plan.steps).map((step) => ({
                 step: step.text,
                 status: step.status === "running" ? "inProgress" : step.status,
               }))
@@ -686,7 +687,11 @@ function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationThreadActivity | null {
-  const item = projected.item;
+  // A request's answers go back to the MC as they are, so what draws them cleans them.
+  const item =
+    projected.item.type === "approval_request" || projected.item.type === "user_input_request"
+      ? projected.item
+      : printableEntity(projected.item);
   const kind = itemActivityKind(item, projection);
   if (kind === null) return null;
   const createdAt =
@@ -704,7 +709,7 @@ function presentActivity(
             : "tool",
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
-    // The call as the MC sent it, which a settled group's summary reads.
+    // The call's own fields, made safe to draw, which a settled group's summary reads.
     payload: { ...itemPayload(item, projection), turnItem: item },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
@@ -822,6 +827,16 @@ export interface TuiQueuedMessage {
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
 export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
+
+/** What the adapter adds to a user's message that holds control characters. */
+interface DrawnMessage {
+  /** The message without them; `text` stays as the user sent it. */
+  readonly drawnText?: string;
+}
+
+/** A message as it is drawn and copied: without control characters. */
+export const drawnMessageText = (message: OrchestrationThread["messages"][number]): string =>
+  (message as DrawnMessage).drawnText ?? message.text;
 
 type ProjectedMessage = OrchestrationV2ThreadProjection["messages"][number];
 
@@ -1075,6 +1090,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         id: plan.id as unknown as OrchestrationThread["proposedPlans"][number]["id"],
         turnId: plan.runId as unknown as OrchestrationThread["proposedPlans"][number]["turnId"],
         planMarkdown: plan.markdown as OrchestrationThread["proposedPlans"][number]["planMarkdown"],
+        // The plan as written is what gets implemented and saved.
+        ...(printableEntity(plan) === plan
+          ? {}
+          : { drawnMarkdown: printableEntity(plan).markdown }),
         implementedAt:
           plan.status === "completed" || plan.status === "superseded" ? updatedAt : null,
         implementationThreadId: null,
@@ -1098,7 +1117,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
           activeTurnId: runtime.activeRunId as unknown as NonNullable<
             OrchestrationThread["session"]
           >["activeTurnId"],
-          lastError: runtime.lastError as NonNullable<OrchestrationThread["session"]>["lastError"],
+          lastError: (runtime.lastError ? printable(runtime.lastError) : null) as NonNullable<
+            OrchestrationThread["session"]
+          >["lastError"],
           updatedAt: runtime.updatedAt,
         };
   return {
@@ -1161,7 +1182,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     messages: projection.messages.filter(isConversation).map((message) => ({
       id: message.id,
       role: message.role,
-      text: message.text,
+      // The user's own words go back to the prompt as they were (a rewind, a queued edit).
+      ...(message.role === "user"
+        ? {
+            text: message.text,
+            ...(printableEntity(message) === message
+              ? {}
+              : { drawnText: printableEntity(message).text }),
+          }
+        : { text: printableEntity(message).text }),
       attachments: message.attachments,
       turnId: message.runId as unknown as OrchestrationThread["messages"][number]["turnId"],
       streaming: message.streaming,
@@ -1216,7 +1245,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(providerThread?.goal
       ? {
           goal: {
-            objective: providerThread.goal.objective,
+            objective: printable(providerThread.goal.objective),
             status: providerThread.goal.status,
             ...(providerThread.goal.checks === undefined
               ? {}
@@ -1226,7 +1255,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       : {}),
     ...(projection.subagents.length > 0
       ? {
-          subagents: projection.subagents.map((entry): TuiSubagent => ({
+          subagents: projection.subagents.map(printableEntity).map((entry): TuiSubagent => ({
             id: entry.id,
             childThreadId: entry.childThreadId,
             title: entry.title,

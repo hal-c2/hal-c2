@@ -406,4 +406,33 @@ defmodule HalC2.Acp.CatalogTest do
 
     assert %{name: "Kimi Code", version: "2.3.1"} = HalC2.Acp.Catalog.describe("kimi")
   end
+
+  # Upstream #22889: a server lists every release of a model's family.
+  test "an OpenCode server's superseded and deprecated models are legacy" do
+    models = %{
+      "glm-5" => %{"family" => "glm", "release_date" => "2026-02-11"},
+      "glm-4.5" => %{"family" => "glm", "release_date" => "2025-07-28"},
+      # Newest of its family, but not a release to move to.
+      "glm-6" => %{"family" => "glm", "release_date" => "2026-09-01", "status" => "deprecated"},
+      "kimi" => %{"family" => "kimi", "release_date" => "2024-01-01"},
+      "plain" => %{}
+    }
+
+    named =
+      Map.new(models, fn {id, model} -> {id, Map.merge(model, %{"id" => id, "name" => id})} end)
+
+    all = [%{"id" => "zen", "name" => "Zen", "models" => named}]
+    body = %{"all" => all, "connected" => ["zen"]}
+    {url, _log} = HalC2.Test.FakeHttp.start(%{"/provider" => {200, body}})
+
+    settings = %{"providers" => %{"opencode" => %{"enabled" => true, "serverUrl" => url}}}
+    {:ok, 1} = HalC2.Settings.put(settings, 0)
+    :ok = HalC2.Settings.watch(self())
+    on_exit(fn -> HalC2.Acp.forget("opencode") end)
+    HalC2.Acp.reload("opencode")
+    assert_receive {:hal_c2_providers_changed, _}, 5_000
+
+    assert for(m <- HalC2.Acp.entry("opencode")["models"], m["isLegacy"], do: m["slug"]) ==
+             ["zen/glm-4.5", "zen/glm-6"]
+  end
 end

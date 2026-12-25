@@ -331,13 +331,21 @@ defmodule HalC2.ProviderSecrets do
     _ -> %{}
   end
 
+  # `path` is `password_path/1`'s or a file under the provider secrets, its name encoded.
+  # sobelow_skip ["Traversal.FileModule"]
   defp write_file(path, value) do
     File.mkdir_p!(Path.dirname(path))
     File.chmod!(Path.dirname(path), 0o700)
     tmp = path <> ".tmp"
-    File.write!(tmp, value)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path)
+
+    try do
+      File.write!(tmp, value)
+      File.chmod!(tmp, 0o600)
+      File.rename!(tmp, path)
+    after
+      # Gone once moved into place; a secret that could not be stored leaves no copy.
+      File.rm(tmp)
+    end
   end
 
   defp password_path(scope) do

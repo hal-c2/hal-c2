@@ -173,6 +173,15 @@ Feature: Settling threads
       | was closed without merging                | stays active for the agent |
       | merged and the agent waits on CI after it | stays active               |
 
+  # hal-c2#3104: the wait outlives the turn, and nothing but its end releases the thread.
+  @mc @priority-high
+  Scenario: A thread that waited on CI after its merge settles as the wait ends
+    Given the agent in "Ship checkout" is watching its pull request with checks pending
+    And the pull request merged and the agent waits on CI after it
+    When the agent's turn ends
+    And the agent's wait on CI ends
+    Then "Ship checkout" is settled right away
+
   @mc
   Scenario Outline: Work in progress keeps a thread from settling on its own
     Given "Ship checkout" has had no activity for 3 days
@@ -202,7 +211,7 @@ Feature: Settling threads
     Then "Ship checkout" stays active
 
   # Upstream #16674: inactivity restarts after a snoozed thread wakes
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A snoozed thread that wakes starts its quiet spell again
     Given the auto-settle rule is "after 1 day of inactivity"
     And "Ship checkout" has been snoozed for 3 days with no activity
@@ -277,7 +286,7 @@ Feature: Settling threads
 
   # Upstream #15024: threads settle as soon as an agent merges their pull request
   # Upstream #24760: the pull request is read when the merge command ends, not when the run ends.
-  @backlog @mc
+  @mc
   Scenario: A thread settles when the agent merges its own pull request from a shell
     Given the agent ran gh pr merge or close, or the glab equivalent
     When the command ends
@@ -285,7 +294,7 @@ Feature: Settling threads
     And the thread settles as soon as its turn ends
 
   # Upstream #32400: glab's "mr accept" alias for "mr merge" was not seen as a merge.
-  @backlog @mc
+  @mc
   Scenario Outline: A GitLab merge by any of glab's spellings counts as a shell merge
     Given the thread is linked to an open merge request
     When the agent runs "<command>" and the command ends
@@ -297,7 +306,7 @@ Feature: Settling threads
       | glab mr accept 7 |
 
   # Upstream #32401: tea's "pull" and "m" aliases were not seen as a merge or close.
-  @backlog @mc @plugin-forgejo
+  @mc @plugin-forgejo
   Scenario Outline: A Forgejo or Gitea merge by any of tea's spellings counts as a shell merge
     Given the thread is linked to an open pull request on Forgejo
     When the agent runs "<command>" and the command ends
@@ -312,7 +321,7 @@ Feature: Settling threads
 
   # Upstream #24830: a branch pull request the thread never linked was read from a minute-old
   # cache, so the thread showed in the inbox and only settled later.
-  @backlog @mc
+  @mc
   Scenario: A thread settles at once after a shell merge of a pull request it never linked
     Given the thread's branch has an open pull request that is not linked to it
     When the agent merges it with gh pr merge and the turn ends
@@ -320,14 +329,14 @@ Feature: Settling threads
     And the thread settles within two seconds of its turn ending
 
   # Upstream #24760: background work ending only got noticed by the once-a-minute sweep.
-  @backlog @mc
+  @mc
   Scenario: A thread is checked for settling as soon as its background work ends
     Given a thread whose turn ended while a subagent still worked
     When the subagent finishes
     Then the thread is checked for settling at once, without waiting for the next sweep
   # Upstream #21271: subagent threads copied the parent's pin, so they never settled and the
   # sidebar, which hides them, gave no way to unpin them.
-  @backlog @mc
+  @mc
   Scenario: A subagent thread of a pinned thread is not pinned
     Given "Cart totals" is pinned
     When its agent starts a subagent thread or delegates a task
@@ -345,7 +354,7 @@ Feature: Settling threads
     And "Follow settings" is chosen
   # Upstream #19665: subagent threads were swept on their own, empty ones never settled, and their
   # pull requests were looked up for nothing. They now settle with their parent.
-  @backlog @mc
+  @mc
   Scenario Outline: A subagent thread settles once its parent <ends> and it is idle
     Given "Cart totals" has an idle subagent thread
     When "Cart totals" <ends>
@@ -360,7 +369,7 @@ Feature: Settling threads
       | is settled by the user while settling on its own is off |
   # Upstream #33095: settled threads are left out of the pull request sweep, so a thread settled
   # just before its pull request merged kept showing it open.
-  @backlog @mc
+  @mc
   Scenario: Settling a thread reads its pull request's state once more
     Given thread "Cart totals" is linked to pull request 42, which merges as the thread is settled
     When the user settles "Cart totals"

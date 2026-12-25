@@ -406,9 +406,13 @@ defmodule HalC2.UsageTest do
     FakePriceHosts.hold("/raw", self())
     FakePriceHosts.answer("/api", 200, @priced)
     load = Task.async(fn -> Pricing.load(Pricing.empty(), false) end)
-    assert_receive {:held, "/raw", _}, 5_000
-    assert {:ok, %{status: "fresh"}} = Task.yield(load, 5_000) || Task.shutdown(load)
-    assert Enum.map(FakePriceHosts.asked(), &elem(&1, 0)) == ["/raw", "/api"]
+    assert_receive {:held, "/raw", _}, HalC2.Test.Wait.ms()
+
+    assert {:ok, %{status: "fresh"}} =
+             Task.yield(load, HalC2.Test.Wait.ms()) || Task.shutdown(load)
+
+    # Both are asked a millisecond apart, so either may be heard first.
+    assert FakePriceHosts.asked() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == ["/api", "/raw"]
   end
 
   test "the first price host's head start leaves half of a scan's wait" do
@@ -424,12 +428,12 @@ defmodule HalC2.UsageTest do
 
     load = fn answers ->
       task = Task.async(fn -> Pricing.load(Pricing.empty(), true) end)
-      assert_receive {:held, "/raw", raw}, 5_000
-      assert_receive {:held, "/api", api}, 5_000
+      assert_receive {:held, "/raw", raw}, HalC2.Test.Wait.ms()
+      assert_receive {:held, "/api", api}, HalC2.Test.Wait.ms()
 
       held = %{raw: raw, api: api}
       for {path, status, body} <- answers, do: send(held[path], {:answer, status, body})
-      rates = Task.await(task)
+      rates = Task.await(task, HalC2.Test.Wait.ms())
       # One still held lets go of its connection, which the next request may be sent on.
       for {_, pid} <- Map.drop(held, Enum.map(answers, &elem(&1, 0))),
           do: send(pid, {:answer, 503, "late"})

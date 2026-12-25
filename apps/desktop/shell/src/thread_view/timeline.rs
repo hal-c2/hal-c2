@@ -112,6 +112,8 @@ pub enum Role {
     Status,
     /// What the row's status reads as ("Working", "Failed", ...).
     StatusLabel,
+    /// The key of a subagent's state in the QML's AgentState.
+    AgentState,
     /// How a user message reached the agent, when not as a new turn.
     Marker,
     /// A work group's calls on screen: [{id, type, label, detail, command,
@@ -191,6 +193,7 @@ impl Role {
         Role::Title,
         Role::Status,
         Role::StatusLabel,
+        Role::AgentState,
         Role::Marker,
         Role::Entries,
         Role::HiddenCount,
@@ -234,6 +237,7 @@ impl Role {
             Role::Title => "title",
             Role::Status => "status",
             Role::StatusLabel => "statusLabel",
+            Role::AgentState => "agentState",
             Role::Marker => "marker",
             Role::Entries => "entries",
             Role::HiddenCount => "hiddenCount",
@@ -909,16 +913,6 @@ fn call_status_label(status: &str) -> &'static str {
         "declined" => "Declined",
         "completed" => "",
         _ => "Running",
-    }
-}
-
-fn subagent_status_label(status: &str) -> &'static str {
-    match status {
-        "idle" => "Idle · resumable",
-        "completed" => "Completed",
-        "failed" => "Failed",
-        "cancelled" | "interrupted" => "Stopped",
-        _ => "Working",
     }
 }
 
@@ -2388,7 +2382,13 @@ impl Timeline {
                     self.out.push(Out::DataChanged {
                         first: row,
                         last: row,
-                        roles: vec![Role::Model, Role::Status, Role::StatusLabel, Role::Text],
+                        roles: vec![
+                            Role::Model,
+                            Role::Status,
+                            Role::StatusLabel,
+                            Role::AgentState,
+                            Role::Text,
+                        ],
                     });
                 }
             }
@@ -2552,9 +2552,9 @@ impl Timeline {
             self.workspace_touched = true;
         }
         let replaced = flag(patch, "d");
-        // A command or a background tool starting, settling or going away;
-        // not its streamed output.
-        if (is_command || kind_of_item == "dynamic_tool")
+        // A command or a background tool starting, settling or going away, or
+        // a subagent coming to wait on the user; not its streamed output.
+        if (is_command || kind_of_item == "dynamic_tool" || kind_of_item == "subagent")
             && (!existed
                 || next.is_none()
                 || replaced
@@ -4023,6 +4023,12 @@ impl Timeline {
                 agent.insert(key.clone(), value.clone());
             }
         }
+        let (status, _) = summary::subagent_standing(
+            self.entity("subagent", &subagent),
+            self.entity("turn-item", id),
+        );
+        let status = Json::from(status);
+        agent.insert("status".into(), status);
         agent
     }
 
@@ -4205,14 +4211,7 @@ impl Timeline {
         } else {
             &NONE
         };
-        let status = text(
-            if agent.contains_key("status") {
-                agent
-            } else {
-                item
-            },
-            "status",
-        );
+        let (status, waiting_on) = summary::subagent_standing(agent, item);
         let failure = object(item, "failure");
         let usage_limit = text(failure, "class") == "usage_limit";
         let value: Json = match role {
@@ -4302,7 +4301,12 @@ impl Timeline {
             }),
             Role::Time => Json::from(self.stamp(self.row_time(row))),
             Role::StatusLabel => Json::from(if row.kind == "subagent" {
-                subagent_status_label(status)
+                summary::subagent_label(status, waiting_on)
+            } else {
+                ""
+            }),
+            Role::AgentState => Json::from(if row.kind == "subagent" {
+                summary::agent_state(status, waiting_on)
             } else {
                 ""
             }),

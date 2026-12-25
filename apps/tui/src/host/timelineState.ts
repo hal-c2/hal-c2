@@ -7,10 +7,11 @@ import type {
 } from "@hal-c2/contracts";
 
 import { splitCitations, type CitedPlace } from "../citation.ts";
-import type {
-  TuiMessageIntent,
-  TuiQueuedMessage,
-  TuiThreadExtras,
+import {
+  drawnMessageText,
+  type TuiMessageIntent,
+  type TuiQueuedMessage,
+  type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
@@ -1075,8 +1076,8 @@ function pushFoldable(
   }
   const message = row.message;
   // A sent message's quotes are drawn as their own lines, under the user's words.
-  const sent =
-    message.role === "user" ? splitCitations(message.text) : { words: message.text, citations: [] };
+  const text = drawnMessageText(message);
+  const sent = message.role === "user" ? splitCitations(text) : { words: text, citations: [] };
   const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
   const quotes = sent.citations.map((citation) =>

@@ -178,10 +178,10 @@ defmodule HalC2.AcpTest do
     assert Enum.sort(Enum.map(HalC2.Acp.CursorSkills.workspaces("cursor"), & &1["cwd"])) ==
              Enum.sort(folders)
 
-    epoch = HalC2.Acp.workspaces_epoch("cursor")
+    read = HalC2.Acp.workspace_read("cursor")
     HalC2.Acp.drop("cursor")
     assert HalC2.Acp.CursorSkills.workspaces("cursor") == []
-    assert :dropped = HalC2.Acp.put_workspace("cursor", hd(folders), %{}, epoch)
+    assert :dropped = HalC2.Acp.put_workspace("cursor", hd(folders), %{}, read)
     assert HalC2.Acp.CursorSkills.workspaces("cursor") == []
   end
 
@@ -380,6 +380,44 @@ defmodule HalC2.AcpTest do
     assert :persistent_term.get({HalC2.Acp, "grok", :error}, nil) == nil
     assert :persistent_term.get({HalC2.Acp, "grok", :unauthenticated}, false) == false
     assert :persistent_term.get({HalC2.Acp, "grok", :models}, nil) != nil
+  end
+
+  # An MC started from a git hook has GIT_DIR in its environment (#3101). This probe runs
+  # under erlexec, which sets a blank variable where the other spawn APIs unset it.
+  test "the version probe is told of no repository, and keeps its own settings",
+       %{tmp_dir: dir} do
+    grok = Path.join(dir, "grok")
+    seen = Path.join(dir, "seen")
+
+    File.write!(grok, """
+    #!/bin/sh
+    [ "$1" = --version ] || exit 1
+    echo "${GIT_DIR-unset} ${GIT_AUTHOR_NAME-unset} ${GROK_DISABLE_AUTOUPDATER-unset}" > '#{seen}'
+    echo "grok 9.9.9"
+    """)
+
+    File.chmod!(grok, 0o755)
+    HalC2.Test.Mc.World.put_env("GIT_DIR", "/elsewhere/.git")
+    HalC2.Test.Mc.World.put_env("GIT_AUTHOR_NAME", "me")
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{
+          "providerInstances" => %{
+            "grok" => %{
+              "driver" => "grok",
+              "enabled" => true,
+              "config" => %{"binaryPath" => grok}
+            }
+          }
+        },
+        0
+      )
+
+    on_exit(fn -> HalC2.Acp.forget("grok") end)
+    HalC2.Acp.load()
+
+    assert File.read!(seen) == "unset me 1\n"
   end
 
   test "a read that raises leaves the next listing to read again", %{tmp_dir: dir} do

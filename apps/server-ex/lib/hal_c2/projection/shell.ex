@@ -24,7 +24,7 @@ defmodule HalC2.Projection.Shell do
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     moving movedTo plugin watchesStoppedAt)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do
@@ -100,9 +100,12 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if automatic_run?(state, latest_run), do: %{"latestRunAutomatic" => true}, else: %{}
     )
+    |> Map.merge(
+      if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
+    )
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
-    |> Map.merge(if omitted > 0, do: %{"pullRequestsOmitted" => omitted}, else: %{})
+    |> Map.merge(omitted)
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),

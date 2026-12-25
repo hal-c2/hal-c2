@@ -1,0 +1,165 @@
+// The one place every text a brick, a user's shell or a plugin draws passes on its way to
+// OpenTUI, which writes the characters it is given to the terminal unchanged. The QML types that
+// draw text are replaced by ones that clean it (controlCharacters.ts) as it is set, so nothing
+// is read again per frame.
+//
+// Not covered: a `Window`'s title, which goes to the terminal by another way (no brick sets one).
+import {
+  OptimizedBuffer,
+  RGBA,
+  type Renderable,
+  type SelectOption,
+  type StyledText,
+  type TextTableContent,
+} from "@opentui/core";
+import { createQmlEngine, type Item, type QmlEngine, type QmlTypeFactory } from "opentui-qml";
+import {
+  hasControls,
+  printable,
+  printableChunks,
+  printableContent,
+  printableSource,
+} from "../controlCharacters.ts";
+
+type Guard = (renderable: Renderable) => void;
+
+/** Run what `name` of a renderable is set to through `clean`. */
+function cleanSet<Value>(name: string, clean: (value: Value) => Value): Guard {
+  return (renderable) => {
+    let owner: object | null = renderable;
+    let accessor: PropertyDescriptor | undefined;
+    while (owner !== null && accessor === undefined) {
+      accessor = Object.getOwnPropertyDescriptor(owner, name);
+      owner = Object.getPrototypeOf(owner) as object | null;
+    }
+    const { get, set } = accessor ?? {};
+    // An OpenTUI that renamed it would draw the text uncleaned: say so rather than let it.
+    if (!get || !set) throw new Error(`${renderable.constructor.name} has no ${name} to clean`);
+    Object.defineProperty(renderable, name, {
+      configurable: true,
+      get: () => get.call(renderable) as Value,
+      set(value: Value) {
+        set.call(renderable, clean(value));
+      },
+    });
+  };
+}
+
+const cleanOptions = (options: SelectOption[]): SelectOption[] =>
+  options.map((option) => ({
+    ...option,
+    name: printable(option.name),
+    description: printable(option.description),
+  }));
+
+const cleanTable = (rows: TextTableContent): TextTableContent =>
+  rows.map((row) => row.map((cell) => (cell ? printableChunks(cell) : cell)));
+
+const cleanTitle = (title: string | undefined) =>
+  title === undefined ? undefined : printable(title);
+
+// How a cell of OpenTUI's buffer holds a one-column character that is not one plain code point:
+// a control character other than DEL, or a letter with combining marks.
+const CELL_KIND = 0xf0000000;
+const NARROW_GRAPHEME = 0x80000000;
+const DEL = 0x7f;
+
+/** U+2400–U+2421 picture the control characters: `␛` for an escape. */
+const picture = (control: string): string => {
+  const code = control.codePointAt(0)!;
+  return code < 0x20 ? String.fromCodePoint(0x2400 + code) : code === 0x7f ? "␡" : "�";
+};
+
+/**
+ * A text field's value is the user's to edit and send, so it is never changed: its control
+ * characters are drawn as their pictures instead. This reads only the cells the field drew,
+ * however long the value is, and plain text costs no more than looking at them.
+ */
+const pictureControls: Guard = (renderable) => {
+  const field = renderable as Renderable & { renderSelf(buffer: OptimizedBuffer): void };
+  const draw = field.renderSelf;
+  field.renderSelf = (buffer) => {
+    draw.call(field, buffer);
+    const { char, fg, bg, attributes } = buffer.buffers;
+    const right = Math.min(buffer.width, field.screenX + field.width);
+    const bottom = Math.min(buffer.height, field.screenY + field.height);
+    const suspects: Array<readonly [x: number, y: number]> = [];
+    for (let y = Math.max(0, field.screenY); y < bottom; y += 1) {
+      for (let x = Math.max(0, field.screenX); x < right; x += 1) {
+        const held = char[y * buffer.width + x]!;
+        if (held === DEL || (held & CELL_KIND) >>> 0 === NARROW_GRAPHEME) {
+          suspects.push([x, y]);
+        }
+      }
+    }
+    if (suspects.length === 0) return;
+    const decoder = new TextDecoder();
+    if (!hasControls(decoder.decode(buffer.getRealCharBytes()))) return;
+    // The buffer has no way to ask for one cell's character, so each is copied out to read it.
+    const cell = OptimizedBuffer.create(1, 1, buffer.widthMethod);
+    try {
+      for (const [x, y] of suspects) {
+        cell.drawFrameBuffer(0, 0, buffer, x, y, 1, 1);
+        const drawn = decoder.decode(cell.getRealCharBytes());
+        if (!hasControls(drawn)) continue;
+        const at = y * buffer.width + x;
+        const colour = (channel: Uint16Array) => RGBA.fromArray(channel.slice(at * 4, at * 4 + 4));
+        buffer.setCell(x, y, picture(drawn), colour(fg), colour(bg), attributes[at]);
+      }
+    } finally {
+      cell.destroy();
+    }
+  };
+};
+
+const content = cleanSet<string | StyledText>("content", printableContent);
+const field = [
+  cleanSet<string | StyledText | null>("placeholder", (text) => text && printableContent(text)),
+  pictureControls,
+];
+
+/** Each QML type that draws text, and what of its renderable carries it. */
+const GUARDS: Readonly<Record<string, ReadonlyArray<Guard>>> = {
+  Text: [content],
+  Label: [content],
+  Markdown: [cleanSet("content", printable)],
+  Code: [cleanSet("content", printableSource)],
+  Diff: [cleanSet("diff", printableSource)],
+  TextTable: [cleanSet("content", cleanTable)],
+  AsciiText: [cleanSet("text", printable)],
+  BigText: [cleanSet("text", printable)],
+  ListView: [cleanSet("options", cleanOptions)],
+  TabBar: [
+    (renderable) => {
+      const tabs = renderable as Renderable & { setOptions(options: SelectOption[]): void };
+      const setOptions = tabs.setOptions;
+      tabs.setOptions = (options) => setOptions.call(tabs, cleanOptions(options));
+    },
+  ],
+  Rectangle: [cleanSet("title", cleanTitle), cleanSet("bottomTitle", cleanTitle)],
+  TextInput: field,
+  TextField: field,
+  TextArea: field,
+};
+
+/** The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw. */
+export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
+  // opentui-qml does not export its text types; an engine knows them by name.
+  const engine = createQmlEngine();
+  const types = Object.entries(GUARDS).map(([name, guards]) => {
+    const Base = engine.getType(name) as unknown as new (
+      engine: QmlEngine,
+      typeName: string,
+    ) => Item;
+    const Drawn = class extends Base {
+      protected override createRenderable(owner: QmlEngine, typeName: string): Renderable {
+        const renderable = super.createRenderable(owner, typeName);
+        for (const guard of guards) guard(renderable);
+        return renderable;
+      }
+    };
+    return [name, Drawn as unknown as QmlTypeFactory] as const;
+  });
+  engine.destroy();
+  return Object.fromEntries(types);
+})();

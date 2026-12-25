@@ -88,7 +88,7 @@ defmodule HalC2.Mcp.ProjectConfig do
 
   @doc "`read/1` on `.mcp.json`'s text."
   def parse(text) when is_binary(text) do
-    case JSON.decode(text) do
+    case HalC2.TextJSON.decode_file(text) do
       {:ok, %{"mcpServers" => %{} = servers}} ->
         {parsed, errors} =
           servers

@@ -73,6 +73,20 @@ defmodule HalC2.Acp.OpenCodeTest do
              OpenCode.retitle(server, "ses_gone", "Fix login")
   end
 
+  test "a session is deleted, and a refusal says why" do
+    {server, log} =
+      server(%{
+        "/session/ses_a" => {200, true},
+        "/session/ses_gone" => {404, %{"data" => %{"message" => "no such session"}}}
+      })
+
+    assert OpenCode.delete(server, "ses_a") == :ok
+    assert [%{"method" => "DELETE"} | _] = FakeHttp.requests(log)
+
+    assert {:error, "OpenCode could not delete the session (HTTP 404): no such session"} =
+             OpenCode.delete(server, "ses_gone")
+  end
+
   test "a turn's message is the first user message after the leaf it started from" do
     {server, _} =
       server(%{
@@ -90,6 +104,44 @@ defmodule HalC2.Acp.OpenCodeTest do
     assert OpenCode.turn_message(server, "ses_a", "msg_2") == "msg_3"
     assert OpenCode.turn_message(server, "ses_a", nil) == "msg_1"
     assert OpenCode.turn_message(server, "ses_a", "msg_5") == nil
+  end
+
+  test "a turn's message asked for among the newest few is not looked for further back" do
+    {server, log} = server(%{"/session/ses_a/message" => newest(@source)})
+
+    assert OpenCode.turn_message(server, "ses_a", "msg_3", %{recent: 3}) == "msg_4"
+    assert OpenCode.turn_message(server, "ses_a", "msg_2", %{recent: 3}) == nil
+    assert length(FakeHttp.requests(log)) == 2
+  end
+
+  # A full page may start after the turn's own message, at one that was steered in.
+  test "a full page does not say which message a session's first turn started with" do
+    {server, log} = server(%{"/session/ses_a/message" => newest(@source)})
+
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 3}) == nil
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 100}) == "msg_1"
+    assert length(FakeHttp.requests(log)) == 2
+
+    long =
+      for n <- 1..150,
+          do: %{
+            "info" => %{
+              "id" => "msg_#{n}",
+              "role" => if(rem(n, 2) == 1, do: "user", else: "assistant")
+            }
+          }
+
+    {server, _} = server(%{"/session/ses_a/message" => newest(long)})
+    assert OpenCode.turn_message(server, "ses_a", nil, %{recent: 10}) == nil
+    assert OpenCode.turn_message(server, "ses_a", nil) == "msg_1"
+  end
+
+  test "a read of the session that hangs is given up after its timeout" do
+    {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(silent)
+    server = %{url: "http://127.0.0.1:#{port}", password: "secret"}
+
+    assert OpenCode.turn_message(server, "ses_a", nil, %{timeout: 50}) == nil
   end
 
   describe "whether a program has a server" do
@@ -143,6 +195,13 @@ defmodule HalC2.Acp.OpenCodeTest do
       OpenCode.serve(command, [])
       refute OpenCode.refused?(died())
       refute OpenCode.refused?(died())
+    end
+
+    test "without one, a session cannot be deleted through it" do
+      command = command()
+      OpenCode.learn(command, "2.4.5")
+      {_, _, server} = OpenCode.serve(command, [])
+      assert {:error, "OpenCode could not delete the session" <> _} = OpenCode.delete(server, "s")
     end
 
     test "is kept for each program apart" do
