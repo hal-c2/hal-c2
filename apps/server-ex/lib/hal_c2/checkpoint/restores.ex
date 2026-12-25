@@ -19,9 +19,11 @@ defmodule HalC2.Checkpoint.Restores do
   waits. What is written down is only where a run went to work, not that it still does:
   the thread's stream says that (`HalC2.Orchestration.run_under_way?/1`), so a run that
   ends, however it ends, has nothing to give back here. One run is kept for each thread.
-  A registry that starts while turns run (it crashed, or an upgrade brought this in)
-  takes them from the sidebar rows and the turn watch, and where each went to work from
-  its thread's checkpoint scope.
+  A registry that starts while turns run (it crashed, or an upgrade brought this in) does
+  not know them. The next claim reads them, from the sidebar rows and the turn watch, and
+  where each went to work from its thread's checkpoint scope. It does so itself, with its
+  checkout held, so a stream that does not answer keeps nobody else waiting here. What it
+  cannot read it is told of, and the claim after it asks for again.
   """
 
   use GenServer
@@ -49,10 +51,13 @@ defmodule HalC2.Checkpoint.Restores do
 
   @typedoc """
   What overlapped a checkout as it was claimed: the turns last let go in one that overlaps
-  it, each its thread's latest and perhaps over, and the folders other restores hold.
+  it, each its thread's latest and perhaps over, the threads whose running turn may be
+  anywhere as it could not be read where (nil: nor which turns run), and the folders other
+  restores hold.
   """
   @type others :: %{
           turns: [%{thread: String.t(), run: String.t(), path: Path.t()}],
+          unplaced: [String.t() | nil],
           holds: [Path.t()]
         }
 
@@ -63,10 +68,26 @@ defmodule HalC2.Checkpoint.Restores do
   """
   @spec claim(Path.t(), (others -> result)) :: result | {:error, String.t()} when result: var
   def claim(cwd, fun) do
-    case register({:claim, real(cwd), self()}) do
-      nil -> fun.(%{turns: [], holds: []})
+    path = real(cwd)
+
+    case register({:claim, path, self()}) do
+      nil -> fun.(%{turns: [], unplaced: [], holds: []})
       :restarting -> {:error, @restarting}
-      {server, {ref, others}} -> held(server, ref, fn -> fun.(others) end)
+      {server, {ref, others}} -> held(server, ref, fn -> told(server, path, others, fun) end)
+    end
+  end
+
+  # `known` is nil once the turns from before the registry started are all read.
+  defp told(_server, _path, %{known: nil} = others, fun),
+    do: others |> Map.delete(:known) |> Map.put(:unplaced, []) |> fun.()
+
+  defp told(server, path, %{known: known, holds: holds}, fun) do
+    {read, unplaced} = running(known)
+
+    # Another registry than the one that holds the checkout does not hold it.
+    case register({:placed, path, read, unplaced}) do
+      {^server, {turns, unplaced}} -> fun.(%{turns: turns, unplaced: unplaced, holds: holds})
+      _ -> {:error, @restarting}
     end
   end
 
@@ -134,89 +155,123 @@ defmodule HalC2.Checkpoint.Restores do
     end
   end
 
+  # `unread`: turns from before this started may run that `turns` has not.
   @impl true
-  def init(nil), do: {:ok, %{holds: %{}, waiters: [], turns: running()}}
+  def init(nil), do: {:ok, %{holds: %{}, waiters: [], turns: %{}, unread: true}}
 
-  # The version before wrote no turns down. The turn watch and the streams are suspended by
-  # the same upgrade and cannot be asked, so the turns are read (nil until then) at the
-  # first call, which every turn that begins after makes before it is written down.
+  # The first version wrote no turns down, and named none for a waiter; the second had nil
+  # for turns it had not read yet.
   @impl true
-  def code_change(_old, %{turns: _} = state, _extra), do: {:ok, state}
+  def code_change(_old, %{unread: _} = state, _extra), do: {:ok, state}
 
-  def code_change(_old, %{waiters: waiters} = state, _extra) do
-    waiters = for {from, path} <- waiters, do: {from, path, nil}
-    {:ok, Map.merge(state, %{waiters: waiters, turns: nil})}
+  def code_change(_old, state, _extra) do
+    waiters =
+      for waiter <- state.waiters,
+          do: with({from, path} <- waiter, do: {from, path, nil})
+
+    turns = state[:turns]
+    {:ok, Map.merge(state, %{waiters: waiters, turns: turns || %{}, unread: turns == nil})}
   end
 
-  # The runs under way on this MC, by thread. One waiting for a restore as this starts is
-  # among them: it no longer waits, or is let go with the rest. A row follows its thread a
-  # moment later, so the turn watch adds the turns a process already drives. The row names
-  # the folder its thread has now, but the thread or its project may have moved since the
-  # run began, so `went_to/1` is asked first.
-  defp running do
+  # The runs under way on this MC, by thread, but for the threads in `known`, and the
+  # threads whose folder could not be read. A row follows its thread a moment later, so
+  # the turn watch adds the turns a process already drives; without it the rows may name a
+  # run that is over. The row names the folder its thread has now, but the thread or its
+  # project may have moved since the run began, so it is taken only where `went_to/1`
+  # finds no folder written down.
+  defp running(known) do
+    case ask([nil], fn _ -> HalC2.Orchestration.TurnWatch.drivers() end) do
+      [{:ok, drivers}] -> placed(under_way(drivers, known))
+      [:unread] -> {%{}, [nil]}
+    end
+  end
+
+  defp under_way(drivers, known) do
     rows = HalC2.Shell.query(mc: :local)
     roots = for {{_mc, id}, {"project", row}} <- rows, into: %{}, do: {id, row["workspaceRoot"]}
-    [drivers] = ask([:drivers], fn _ -> HalC2.Orchestration.TurnWatch.drivers() end)
-    driven = Map.new(drivers || [], fn {run, thread, _pid} -> {thread, run} end)
+    driven = Map.new(drivers, fn {run, thread, _pid} -> {thread, run} end)
 
-    runs =
-      for {{_mc, id}, {"thread", row}} <- rows,
-          run = driven[id] || row["activeRunId"],
-          do: {id, run, row["worktreePath"] || roots[row["projectId"]]}
-
-    for {{id, run, folder}, went_to} <- Enum.zip(runs, ask(runs, &went_to/1)),
-        cwd = went_to || folder,
-        into: %{},
-        do: {id, {run, real(cwd)}}
+    for {{_mc, id}, {"thread", row}} <- rows,
+        id not in known,
+        run = driven[id] || row["activeRunId"],
+        do: {id, run, row["worktreePath"] || roots[row["projectId"]]}
   end
 
-  # What `fun` gives for each, all asked at once; nil for one that takes too long (a process
-  # suspended or stuck), which must keep neither the MC from starting nor a caller waiting.
+  defp placed(runs) do
+    asked = Enum.zip(runs, ask(runs, &went_to/1))
+
+    turns =
+      for {{id, run, folder}, {:ok, went_to}} <- asked,
+          cwd = went_to || folder,
+          into: %{},
+          do: {id, {run, real(cwd)}}
+
+    {turns, for({{id, _run, _folder}, :unread} <- asked, do: id)}
+  end
+
+  # The folder the run was started in, which its thread's root scope keeps for its latest
+  # run; nil when it has none for this one.
+  defp went_to({thread, run, _folder}) do
+    case HalC2.Streams.get(thread, "checkpoint-scope", HalC2.Checkpoint.scope_id(thread)) do
+      %{"runId" => ^run, "cwd" => cwd} -> cwd
+      _ -> nil
+    end
+  end
+
   @ask_ms 1_500
-  defp ask(things, fun) do
+
+  @doc """
+  What `fun`, which asks another process, gives for each of `things`, all asked at once:
+  `:unread` for one that fails or takes too long (a process suspended or stuck).
+  """
+  @spec ask([thing], (thing -> answer)) :: [{:ok, answer} | :unread]
+        when thing: var, answer: var
+  def ask(things, fun) do
     things
-    |> Task.async_stream(fun,
+    |> Task.async_stream(&answer(fun, &1),
       max_concurrency: max(length(things), 1),
       timeout: @ask_ms,
       on_timeout: :kill_task
     )
     |> Enum.map(fn
       {:ok, answer} -> answer
-      {:exit, _} -> nil
+      {:exit, _} -> :unread
     end)
   end
 
-  # The folder the run was started in, which its thread's root scope keeps for its latest
-  # run; nil when the stream cannot be read.
-  defp went_to({thread, run, _folder}) do
-    case HalC2.Streams.get(thread, "checkpoint-scope", HalC2.Checkpoint.scope_id(thread)) do
-      %{"runId" => ^run, "cwd" => cwd} -> cwd
-      _ -> nil
-    end
+  defp answer(fun, thing) do
+    {:ok, fun.(thing)}
   rescue
-    _ -> nil
+    _ -> :unread
   catch
-    :exit, _ -> nil
+    :exit, _ -> :unread
   end
 
   @impl true
-  def handle_call(request, from, %{turns: nil} = state),
-    do: handle_call(request, from, %{state | turns: running()})
-
   def handle_call({:hold, path, pid}, _from, state) do
     ref = Process.monitor(pid)
     {:reply, ref, put_in(state.holds[ref], path)}
   end
 
   def handle_call({:claim, path, pid}, from, state) do
-    turns =
-      for {thread, {run, at}} <- state.turns,
-          overlap?(at, path),
-          do: %{thread: thread, run: run, path: at}
+    others = %{
+      turns: turns_in(state, path),
+      holds: state.holds |> Map.values() |> Enum.filter(&overlap?(&1, path)),
+      known: if(state.unread, do: known(state))
+    }
 
-    holds = state.holds |> Map.values() |> Enum.filter(&overlap?(&1, path))
     {:reply, ref, state} = handle_call({:hold, path, pid}, from, state)
-    {:reply, {ref, %{turns: turns, holds: holds}}, state}
+    {:reply, {ref, others}, state}
+  end
+
+  # What a claim of `path` read of the turns from before. A thread that went on since
+  # tells where it works itself.
+  def handle_call({:placed, path, read, unplaced}, _from, state) do
+    known = known(state)
+    turns = Map.merge(state.turns, Map.drop(read, known))
+    unplaced = unplaced -- known
+    state = %{state | turns: turns, unread: state.unread and unplaced != []}
+    {:reply, {turns_in(state, path), unplaced}, state}
   end
 
   # A call a client of the version before sent.
@@ -242,6 +297,16 @@ defmodule HalC2.Checkpoint.Restores do
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state),
     do: {:noreply, release(state, ref)}
+
+  defp turns_in(state, path) do
+    for {thread, {run, at}} <- state.turns,
+        overlap?(at, path),
+        do: %{thread: thread, run: run, path: at}
+  end
+
+  # The threads whose latest turn went through here, let go or still waiting.
+  defp known(state),
+    do: Map.keys(state.turns) ++ for({_from, _path, {thread, _run}} <- state.waiters, do: thread)
 
   defp release(state, ref) do
     case Map.pop(state.holds, ref) do
