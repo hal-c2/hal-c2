@@ -398,8 +398,7 @@ Feature: Integrations settings
       Then the required version is installed
 
     # Legacy: apps/server/src/device/DeviceService.test.ts (manual updates, failed installs, retry, inspect)
-    # Likely already implemented: apps/server-ex/lib/hal_c2/devices.ex (updateTool, inspectOnly, retryHostId)
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Updating one device tool starts nothing and changes no permission
       Given device support and agent device access are off
       When the user updates the agent device tool
@@ -407,7 +406,7 @@ Feature: Integrations settings
       And no helper is started and no device is listed
       And device support and agent device access stay off
 
-    @backlog @mc
+    @mc
     Scenario: A failed device tool update changes nothing and can be tried again
       Given the agent device tool update fails once
       When the user updates the agent device tool
@@ -416,7 +415,7 @@ Feature: Integrations settings
       When the user updates it again
       Then the tool is installed
 
-    @backlog @mc
+    @mc
     Scenario Outline: Retrying the device hub starts only what the user allowed
       Given <allowed>
       When the user retries the device hub
@@ -428,7 +427,7 @@ Feature: Integrations settings
         | device support is on, agent access is off | the hub starts and agent tools do not |
         | device support and agent access are on    | the hub and the agent tools start     |
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A failed version check keeps what was known
       Given the device hub is off and its tools are installed
       And the MC cannot read the installed tool versions
@@ -437,7 +436,7 @@ Feature: Integrations settings
       And the device hub stays off
       And the installed tools are still listed as installed
 
-    @backlog @mc
+    @mc
     Scenario: Updating a device tool removes old versions except the previous one and any still running
       Given older versions of the device hub tool are installed
       And one of the older versions is running a hub
@@ -448,14 +447,14 @@ Feature: Integrations settings
       And the other older versions are removed
 
     # Legacy: apps/server/src/device/deviceToolMaintenance.test.ts (pruneTools)
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Old device tool versions stay until the required version has finished installing
       Given only an older version of the device hub tool is completely installed
       When the MC prunes old device tool versions
       Then the older version is not removed
 
     # Legacy: apps/server/src/device/deviceToolMaintenance.test.ts (process scan failure)
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Nothing is pruned when the MC cannot tell which versions are running
       Given older versions of the device hub tool are installed
       And the MC cannot list the machine's processes
@@ -463,8 +462,7 @@ Feature: Integrations settings
       Then every installed version stays
 
     # Legacy: apps/server/src/device/DeviceToolchain.test.ts, deviceToolMaintenance.test.ts
-    # Likely already implemented: apps/server-ex/lib/hal_c2/devices.ex (installed?, tool_version)
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A tool version that did not finish installing is not reported or removed
       Given a device tool folder for a version that never wrote its completion mark
       And a staging folder from an interrupted install
@@ -473,7 +471,7 @@ Feature: Integrations settings
       And pruning leaves both alone
 
     # Legacy: apps/server/src/device/deviceToolMaintenance.test.ts (maintenance lock)
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Two MCs pruning one tool folder take turns
       Given two MC processes share a tool folder
       And a previous prune died holding the maintenance lock
@@ -483,8 +481,7 @@ Feature: Integrations settings
       And no lock is left behind
 
     # Legacy: apps/server/src/device/DeviceToolchain.test.ts (ensureDeviceHub)
-    # Likely already implemented: apps/server-ex/lib/hal_c2/devices.ex (ensure_tool staging)
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A failed tool install names its step and leaves no half-installed tree
       Given the registry rejects the install with a message that contains an address with a password
       When the MC installs the device hub tool
@@ -538,8 +535,8 @@ Feature: Integrations settings
       Then the user is told to check this host's network connection and try again
 
     # Upstream #17569: a failed device tool update says what failed, not to check the network.
-    # Replaces the scenario above once the MC and the desktop carry it.
-    @backlog @mc @desktop @priority-low
+    # Replaces the scenario above once the desktop shows the MC's message.
+    @mc @desktop @backlog-desktop @priority-low
     Scenario: A failed device tool update says the command failed and how
       Given updating a device tool runs a command that exits with code 1
       When the user updates the device tool

@@ -43,7 +43,7 @@ Rectangle {
     // A shell whose header is its toolbar band gives the band's height.
     property int headerHeight: Theme.headerHeight
 
-    // The tab being renamed in place (double-click its title), else "".
+    // The tab being renamed in place (double-click its title, or F2 on the tab), else "".
     property string editingId: ""
 
     // Whether the panel draws its own open/close button. A layout that puts
@@ -207,7 +207,21 @@ Rectangle {
                     Accessible.name: modelData.title
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_F2 && panel.editingId !== tab.modelData.id) {
+                            tab.rename();
+                            event.accepted = true;
+                        }
+                    }
                     onClicked: Shell.dispatch("rightPanel.activate", { id: tab.modelData.id })
+
+                    function rename() {
+                        panel.editingId = modelData.id;
+                        renameField.text = modelData.title;
+                        renameField.forceActiveFocus();
+                        renameField.selectAll();
+                    }
+
                     // A pill inset in the strip; the shown tab is raised and outlined.
                     background: Rectangle {
                         anchors.fill: parent
@@ -234,9 +248,9 @@ Rectangle {
                         readonly property real labelW: renameField.visible ? renameField.width : titleText.width
 
                         anchors.centerIn: parent
-                        implicitWidth: labelX + labelW + Theme.space.sm + tabCloseBtn.width
+                        implicitWidth: labelX + labelW + Theme.space.sm + tabCloseBtn.drawn
                         width: implicitWidth
-                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, renameField.visible ? renameField.height : titleText.implicitHeight, tabCloseBtn.height)
+                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, renameField.visible ? renameField.height : titleText.implicitHeight, tabCloseBtn.drawn)
                         height: implicitHeight
 
                         ShellIcon {
@@ -261,14 +275,11 @@ Rectangle {
                             color: tab.active ? panel.foreground : panel.muted
                             font.pixelSize: Theme.type.meta.size
                             anchors.verticalCenter: parent.verticalCenter
+                            // The tab says the title, and F2 on it renames without a pointer.
+                            Accessible.ignored: true
 
                             TapHandler {
-                                onDoubleTapped: {
-                                    panel.editingId = tab.modelData.id;
-                                    renameField.text = tab.modelData.title;
-                                    renameField.forceActiveFocus();
-                                    renameField.selectAll();
-                                }
+                                onDoubleTapped: tab.rename()
                             }
                         }
 
@@ -281,13 +292,9 @@ Rectangle {
                             width: 3.5 * Theme.space.xxl
                             anchors.verticalCenter: parent.verticalCenter
                             property bool cancelled: false
-                            onAccepted: {
-                                Shell.dispatch("rightPanel.rename", {
-                                    id: tab.modelData.id,
-                                    title: text
-                                });
-                                panel.editingId = "";
-                            }
+                            // The focus leaving the field is what sends the name, below.
+                            onAccepted: tab.forceActiveFocus(Qt.ShortcutFocusReason)
+                            // Return too, not only when the focus leaves.
                             onEditingFinished: {
                                 if (panel.editingId === tab.modelData.id && !cancelled) {
                                     Shell.dispatch("rightPanel.rename", {
@@ -302,21 +309,29 @@ Rectangle {
                             Keys.onEscapePressed: {
                                 cancelled = true;
                                 panel.editingId = "";
+                                tab.forceActiveFocus(Qt.ShortcutFocusReason);
                             }
                         }
 
                         ShellButton {
                             id: tabCloseBtn
 
+                            // Drawn smaller than it is to press.
+                            readonly property real drawn: Theme.icon.md + Theme.space.xs
+                            readonly property real reach: (Theme.control.sm - drawn) / 2
+
                             objectName: "panelClose-" + tab.modelData.id
-                            x: tabRow.labelX + tabRow.labelW + Theme.space.sm
+                            x: tabRow.labelX + tabRow.labelW + Theme.space.sm - reach
                             subtle: true
                             iconName: "x"
                             iconSize: Theme.icon.sm
                             iconTint: panel.muted
-                            width: Theme.icon.md + Theme.space.xs
-                            height: Theme.icon.md + Theme.space.xs
-                            padding: Theme.space.xs
+                            width: Theme.control.sm
+                            height: Theme.control.sm
+                            topInset: reach
+                            bottomInset: reach
+                            leftInset: reach
+                            rightInset: reach
                             Accessible.name: qsTr("Close %1").arg(tab.modelData.title)
                             anchors.verticalCenter: parent.verticalCenter
                             onClicked: Shell.dispatch("rightPanel.close", { id: tab.modelData.id })

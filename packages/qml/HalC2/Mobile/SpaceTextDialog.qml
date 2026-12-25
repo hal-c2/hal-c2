@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import HalC2.Shell
+import HalC2.Bricks
 
 // Asks for a name, a block's text, a comment or Markdown to import: `ask` shows
 // it with the words given ({ title, placeholder, text, action, multiline }) and
@@ -72,7 +73,7 @@ Dialog {
             Layout.minimumHeight: 48
             Layout.preferredHeight: dialog.multiline ? 200 : 56
 
-            TextArea {
+            ShellTextArea {
                 id: field
 
                 objectName: "spaceTextField"

@@ -151,11 +151,14 @@ Reads a delegated task from the parent thread's durable projection. A task ID
 from another parent thread is rejected. `childRunId` identifies the original
 run. A task ends only once its child is quiet: no run active or queued and no
 background work owed (the child's sidebar Waiting pill), so a turn that left a
-command or task running is not its end. `status` is `queued` while a follow-up
-waits behind another turn of the child. `workState` is `preparing` while the
+command or task running is not its end. Nor is one a usage limit stopped, while its
+resume at the reset is armed (by the settings or the user): the task reports the
+resumed run's end, and ends with the limit once nothing resumes it. `status` is
+`queued` while a follow-up waits behind another turn of the child. `workState` is `preparing` while the
 child's first turn waits on its workspace, with `preparation` naming the stage and
 since when, `working` while the child has a run, `waiting_for_children` while it
-has none but still owes work, `result_available` once the task ended, and
+has none but still owes work, `waiting_for_usage_limit` while it waits for its limit
+to reset, with `resumesAt` saying when it goes on, `result_available` once the task ended, and
 `interrupted` when its child stopped before it finished, whose `summary` is then
 the child's last words rather than an answer. Reading an ended task acknowledges
 its result, so it does not wake the caller again. `hasPendingChildRuns` reports whether the

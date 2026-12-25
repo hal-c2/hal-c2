@@ -2021,8 +2021,11 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"nextRunAt" => nil, "lastRunStatus" => "never"} = task
 
-    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded", "runCount" => 1}}} =
-             HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
+    assert {:ok,
+            %{
+              "task" => %{"lastRunStatus" => "succeeded", "runCount" => 1},
+              "threadId" => ^thread_id
+            }} = HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
 
     state = await_statuses(thread_id, ["completed", "completed"])
     assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "where are we"))
