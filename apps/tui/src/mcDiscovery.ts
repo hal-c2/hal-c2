@@ -11,7 +11,8 @@
  * bearer session labelled "HAL-C2 TUI" and saves it under HAL-C2's data dir,
  * keyed by the environment's origin. An MC does not let a session revoke
  * itself and a link works once, so the session is kept for later launches
- * (`--url <origin>`) until the environment revokes it.
+ * (`--url <origin>`) until the environment revokes it. The running client pairs
+ * and comes back through the same functions (`environments.ts`).
  *
  * Every failure is a {@link LaunchError} whose message is shown as is.
  */
@@ -25,6 +26,7 @@ import {
 import { orchestrationProtocolCompatibilityError } from "@hal-c2/client-runtime/connection";
 import { fetchRemoteEnvironmentDescriptor } from "@hal-c2/client-runtime/environment";
 import { remoteHttpClientLayer } from "@hal-c2/client-runtime/rpc";
+import type { EnvironmentMachineKind, ExecutionEnvironmentDescriptor } from "@hal-c2/contracts";
 import { resolveRemotePairingTarget } from "@hal-c2/shared/remote";
 import {
   absoluteEnvPath,
@@ -43,6 +45,32 @@ const START_HINT = "Start one with `mise run mc` first.";
 
 export class LaunchError extends Error {}
 
+/**
+ * Why an environment cannot be used. `unreachable`: nothing answered;
+ * `untrusted`: something answered but its secure connection failed; `spent`: the
+ * link or code was refused; `revoked`: it no longer accepts the saved session;
+ * `unpaired`: there is no session for it.
+ */
+export type EnvironmentProblem =
+  | "notALink"
+  | "unreachable"
+  | "untrusted"
+  | "notHalC2"
+  | "incompatible"
+  | "refused"
+  | "spent"
+  | "revoked"
+  | "unpaired";
+
+/** A failure to reach or pair with an environment. Its message never holds what the user entered. */
+export class EnvironmentError extends LaunchError {
+  readonly problem: EnvironmentProblem;
+  constructor(problem: EnvironmentProblem, message: string) {
+    super(message);
+    this.problem = problem;
+  }
+}
+
 /** An MC the client can connect to: where it is and who the client is there. */
 export interface McTarget {
   /** `http(s)://host:port`, no trailing slash. */
@@ -51,6 +79,11 @@ export interface McTarget {
   readonly environmentId: string;
   readonly label: string;
   readonly orchestrationProtocolVersion: number | undefined;
+  /** The hardware it runs on and that machine's id, when it says. */
+  readonly machine: EnvironmentMachineKind | undefined;
+  readonly machineId: string | undefined;
+  /** Signed in with the access token in this machine's files, not a paired session. */
+  readonly local: boolean;
 }
 
 export interface LaunchArgs {
@@ -136,9 +169,13 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-interface Io {
+export interface Io {
   readonly fetch?: typeof globalThis.fetch;
+  /** How long one address gets to answer. */
+  readonly timeoutMs?: number;
 }
+
+const ANSWER_TIMEOUT_MS = 10_000;
 
 /** Runs a client-runtime HTTP call; a failure rejects with the call's own error. */
 const runHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>, io: Io): Promise<A> =>
@@ -146,52 +183,112 @@ const runHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>, io: I
     effect.pipe(Effect.provide(remoteHttpClientLayer(io.fetch ?? globalThis.fetch))),
   );
 
-function reason(error: unknown): string {
-  const message =
-    typeof error === "object" && error !== null && "message" in error
-      ? String((error as { message: unknown }).message)
-      : String(error);
-  return message.replace(/\.$/, "");
-}
+const tagOf = (error: unknown) => (error as { _tag?: unknown } | null)?._tag;
 
-/** A failure to talk to the MC at all, as opposed to the MC saying no. */
-function isTransportError(error: unknown): boolean {
-  const tag = (error as { _tag?: unknown } | null)?._tag;
-  return tag === "RemoteEnvironmentAuthFetchError" || tag === "RemoteEnvironmentAuthTimeoutError";
-}
-
-async function describe(origin: string, io: Io) {
-  try {
-    const descriptor = await runHttp(fetchRemoteEnvironmentDescriptor({ httpBaseUrl: origin }), io);
-    const blocked = orchestrationProtocolCompatibilityError(descriptor);
-    if (blocked) throw new LaunchError(blocked.detail);
-    return descriptor;
-  } catch (error) {
-    if (error instanceof LaunchError) throw error;
-    throw new LaunchError(`The HAL-C2 MC at ${origin} could not be reached: ${reason(error)}.`);
+/** The code Bun gave the failed connection (`ECONNREFUSED`), under the wrappers of the HTTP client. */
+function connectionCode(error: unknown): string | null {
+  let at = error as { code?: unknown; cause?: unknown; reason?: unknown } | null | undefined;
+  for (let depth = 0; at && typeof at === "object" && depth < 8; depth++) {
+    if (typeof at.code === "string") return at.code;
+    at = (at.cause ?? at.reason) as typeof at;
   }
+  return null;
 }
 
-async function target(origin: string, bearerToken: string, io: Io): Promise<McTarget> {
-  const descriptor = await describe(origin, io);
-  return {
-    origin,
-    bearerToken,
-    environmentId: descriptor.environmentId,
-    label: descriptor.label,
-    orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
-  };
+// What a connection fails with when no MC is behind the address, and how that
+// reads. EPROTO and ECONNRESET are what HTTPS meets at a server that only speaks
+// HTTP. Any other code (a certificate's, above all) means something did answer.
+const NO_ANSWER: Readonly<Record<string, string>> = {
+  ECONNREFUSED: "nothing is listening there",
+  ConnectionRefused: "nothing is listening there",
+  ECONNRESET: "it closed the connection",
+  EPROTO: "it does not speak HTTPS",
+  ENOTFOUND: "no machine has that name",
+  EAI_AGAIN: "its name could not be looked up",
+  ETIMEDOUT: "it did not answer in time",
+  EHOSTUNREACH: "there is no route to it",
+  ENETUNREACH: "there is no route to it",
+};
+
+/** Turns a failed call into what the user is told; `answered` words a reply that is not the wanted one. */
+function asEnvironmentError(
+  origin: string,
+  error: unknown,
+  answered: () => EnvironmentError,
+): EnvironmentError {
+  if (error instanceof EnvironmentError) return error;
+  const tag = tagOf(error);
+  const unreachable = (why: string) =>
+    new EnvironmentError("unreachable", `The HAL-C2 MC at ${origin} could not be reached: ${why}.`);
+  if (tag === "RemoteEnvironmentAuthTimeoutError") return unreachable(NO_ANSWER.ETIMEDOUT!);
+  if (tag !== "RemoteEnvironmentAuthFetchError") return answered();
+  const code = connectionCode(error);
+  if (code !== null && code in NO_ANSWER) return unreachable(NO_ANSWER[code]!);
+  return new EnvironmentError(
+    "untrusted",
+    `The connection to ${origin} failed${code === null ? "" : ` (${code})`}. If its certificate is not trusted here, use the address it was issued for.`,
+  );
 }
 
-interface RuntimeRecord {
+const mcTarget = (
+  origin: string,
+  bearerToken: string,
+  descriptor: ExecutionEnvironmentDescriptor,
+): McTarget => ({
+  origin,
+  bearerToken,
+  environmentId: descriptor.environmentId,
+  label: descriptor.label,
+  orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
+  machine: descriptor.platform.machine,
+  machineId: descriptor.platform.machineId,
+  local: false,
+});
+
+/**
+ * The MC among `origins`, by its descriptor, not signed in yet. Only an origin
+ * that does not answer at all passes the question on to the next: an answer of
+ * any kind stands, and so does a certificate this machine does not trust.
+ */
+async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget> {
+  let failure: EnvironmentError | undefined;
+  for (const origin of origins) {
+    try {
+      const descriptor = await runHttp(
+        fetchRemoteEnvironmentDescriptor({
+          httpBaseUrl: origin,
+          timeoutMs: io.timeoutMs ?? ANSWER_TIMEOUT_MS,
+        }),
+        io,
+      );
+      const blocked = orchestrationProtocolCompatibilityError(descriptor);
+      if (blocked) throw new EnvironmentError("incompatible", blocked.detail);
+      return mcTarget(origin, "", descriptor);
+    } catch (error) {
+      failure = asEnvironmentError(
+        origin,
+        error,
+        () => new EnvironmentError("notHalC2", `${origin} answered, but not as a HAL-C2 MC.`),
+      );
+      if (failure.problem !== "unreachable") throw failure;
+    }
+  }
+  throw failure!;
+}
+
+export interface RuntimeRecord {
   readonly pid: number;
   readonly origin: string;
 }
 
-function readRuntimeRecord(path: string): RuntimeRecord | null {
+const runtimeRecordPath = (dirs: { state: string }) =>
+  NodePath.join(dirs.state, "server-runtime.json");
+
+/** What the MC of these dirs wrote about itself while it serves; null for none. */
+export function readRuntimeRecord(dirs: { state: string }): RuntimeRecord | null {
   let text: string;
   try {
-    text = NodeFS.readFileSync(path, "utf8");
+    text = NodeFS.readFileSync(runtimeRecordPath(dirs), "utf8");
   } catch {
     return null;
   }
@@ -213,19 +310,20 @@ export async function findLocalMc(
     readonly isAlive?: (pid: number) => boolean;
   } & Io,
 ): Promise<McTarget> {
-  const recordPath = NodePath.join(input.dirs.state, "server-runtime.json");
-  const record = readRuntimeRecord(recordPath);
+  const record = readRuntimeRecord(input.dirs);
   if (!record) {
-    throw new LaunchError(
-      `No running HAL-C2 MC was found. ${START_HINT}\n(looked for ${recordPath})`,
+    throw new EnvironmentError(
+      "unreachable",
+      `No running HAL-C2 MC was found. ${START_HINT}\n(looked for ${runtimeRecordPath(input.dirs)})`,
     );
   }
   if (!(input.isAlive ?? isProcessAlive)(record.pid)) {
-    throw new LaunchError(
+    throw new EnvironmentError(
+      "unreachable",
       `The recorded HAL-C2 MC (pid ${record.pid}) is no longer running. ${START_HINT}`,
     );
   }
-  const mc = await target(record.origin, "", input);
+  const mc = await findMc([record.origin], input);
   const tokenPath = NodePath.join(input.dirs.data, "access-token");
   let token = "";
   try {
@@ -236,105 +334,223 @@ export async function findLocalMc(
   if (!token) {
     throw new LaunchError(`The HAL-C2 MC at ${record.origin} has no access token at ${tokenPath}.`);
   }
-  return { ...mc, bearerToken: token };
+  return { ...mc, bearerToken: token, local: true };
+}
+
+/** A paired session and what its environment last said about itself. */
+export interface SavedSession {
+  readonly bearerToken: string;
+  readonly pairedAt: string;
+  // Absent in sessions saved by a terminal client that did not keep them.
+  readonly environmentId?: string | undefined;
+  readonly label?: string | undefined;
+  readonly machine?: EnvironmentMachineKind | undefined;
+  readonly machineId?: string | undefined;
 }
 
 interface SavedSessions {
   readonly version: 1;
-  readonly sessions: Record<string, { readonly bearerToken: string; readonly pairedAt: string }>;
+  readonly sessions: Readonly<Record<string, SavedSession>>;
 }
 
-function readSaved(path: string): SavedSessions {
+/** The paired sessions by origin. */
+export function readSavedSessions(path: string): SavedSessions["sessions"] {
   try {
     const saved = JSON.parse(NodeFS.readFileSync(path, "utf8")) as SavedSessions;
     if (saved.version === 1 && typeof saved.sessions === "object" && saved.sessions !== null) {
-      return saved;
+      return saved.sessions;
     }
   } catch {
     // Missing or unreadable: nothing saved.
   }
-  return { version: 1, sessions: {} };
+  return {};
 }
 
-function writeSaved(path: string, saved: SavedSessions): void {
+function writeSavedSessions(path: string, sessions: SavedSessions["sessions"]): void {
+  const saved: SavedSessions = { version: 1, sessions };
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${process.pid}.tmp`;
   NodeFS.writeFileSync(temp, `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });
   NodeFS.renameSync(temp, path);
 }
 
-function withSession(
-  saved: SavedSessions,
-  origin: string,
-  bearerToken: string | null,
-): SavedSessions {
-  const sessions = { ...saved.sessions };
-  if (bearerToken === null) delete sessions[origin];
-  else sessions[origin] = { bearerToken, pairedAt: new Date().toISOString() };
-  return { version: 1, sessions };
+/** Forget the sessions saved for these origins. */
+export function forgetSessions(path: string, origins: ReadonlyArray<string>): void {
+  const kept = Object.entries(readSavedSessions(path)).filter(([at]) => !origins.includes(at));
+  writeSavedSessions(path, Object.fromEntries(kept));
 }
 
-/** Pair with (or come back to) a remote environment from a pairing link or its origin. */
-export async function connectRemoteMc(
-  input: { readonly url: string; readonly credentialsPath: string } & Io,
-): Promise<McTarget> {
-  let origin: string;
-  let credential: string | null = null;
-  try {
-    const pairing = resolveRemotePairingTarget({ pairingUrl: input.url });
-    origin = new URL(pairing.httpBaseUrl).origin;
-    credential = pairing.credential;
-  } catch (error) {
-    const tag = (error as { _tag?: unknown })._tag;
-    if (tag !== "RemotePairingTokenMissingError") {
-      throw new LaunchError(`${input.url} is not a HAL-C2 pairing link.`);
-    }
-    origin = new URL(input.url).origin;
+/** Save `mc`'s session, or bring a saved one's name and machine up to date. */
+function saveSession(path: string, mc: McTarget): void {
+  const sessions = readSavedSessions(path);
+  const known = sessions[mc.origin];
+  const { bearerToken, environmentId, label, machine, machineId } = mc;
+  const facts = { bearerToken, environmentId, label, machine, machineId };
+  if (
+    known !== undefined &&
+    (Object.keys(facts) as Array<keyof typeof facts>).every((key) => known[key] === facts[key])
+  ) {
+    return;
   }
+  const pairedAt = known?.bearerToken === bearerToken ? known.pairedAt : new Date().toISOString();
+  writeSavedSessions(path, { ...sessions, [mc.origin]: { ...facts, pairedAt } });
+}
 
-  const mc = await target(origin, "", input);
-  let saved = readSaved(input.credentialsPath);
-  const savedToken = saved.sessions[origin]?.bearerToken;
-  if (savedToken) {
+/** Whether the environment still accepts a session; throws when it could not be asked. */
+async function sessionHolds(origin: string, bearerToken: string, io: Io): Promise<boolean> {
+  try {
     const state = await runHttp(
-      fetchRemoteSessionState({ httpBaseUrl: origin, bearerToken: savedToken }),
-      input,
-    ).catch((error: unknown) => {
-      if (isTransportError(error)) {
-        throw new LaunchError(`The HAL-C2 MC at ${origin} could not be reached: ${reason(error)}.`);
-      }
-      return { authenticated: false };
-    });
-    if (state.authenticated) return { ...mc, bearerToken: savedToken };
-    saved = withSession(saved, origin, null);
-    writeSaved(input.credentialsPath, saved);
-    if (credential === null) {
-      throw new LaunchError(
-        `${origin} revoked this terminal client's access. Start it again with a new pairing link: --url <pairing link>.`,
-      );
-    }
-  }
-  if (credential === null) {
-    throw new LaunchError(
-      `This terminal client is not paired with ${origin}. Start it with a pairing link from that environment: --url <pairing link>.`,
+      fetchRemoteSessionState({
+        httpBaseUrl: origin,
+        bearerToken,
+        timeoutMs: io.timeoutMs ?? ANSWER_TIMEOUT_MS,
+      }),
+      io,
+    );
+    return state.authenticated;
+  } catch (error) {
+    if (refusesCredential(error)) return false;
+    throw asEnvironmentError(
+      origin,
+      error,
+      () =>
+        new EnvironmentError("refused", `${origin} could not check this terminal client's access.`),
     );
   }
+}
 
+/** The environment turned the credential down, as opposed to failing to answer about it. */
+function refusesCredential(error: unknown): boolean {
+  const tag = tagOf(error);
+  if (tag === "RemoteEnvironmentAuthUndeclaredStatusError") {
+    const { status } = error as { status: number };
+    return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  }
+  return (
+    tag === "EnvironmentAuthInvalidError" ||
+    tag === "EnvironmentRequestInvalidError" ||
+    tag === "EnvironmentHttpBadRequestError" ||
+    tag === "EnvironmentHttpUnauthorizedError"
+  );
+}
+
+/** Comes back to a paired environment with its saved session, and nothing else. */
+export async function resumeSession(
+  input: { readonly origin: string; readonly credentialsPath: string } & Io,
+): Promise<McTarget> {
+  const { origin } = input;
+  const mc = await findMc([origin], input);
+  const known = readSavedSessions(input.credentialsPath)[origin];
+  // Another environment can answer at an address that changed hands: the session is not for it.
+  const other = known?.environmentId !== undefined && known.environmentId !== mc.environmentId;
+  if (known === undefined || other) {
+    throw new EnvironmentError(
+      "unpaired",
+      other
+        ? `Another environment, ${mc.label}, now answers at ${origin}. Pair with a new pairing link.`
+        : `This terminal client is not paired with ${origin}. Pair with a link from that environment.`,
+    );
+  }
+  if (!(await sessionHolds(origin, known.bearerToken, input))) {
+    throw new EnvironmentError(
+      "revoked",
+      `${origin} revoked this terminal client's access. Pair again with a new pairing link.`,
+    );
+  }
+  const signedIn = { ...mc, bearerToken: known.bearerToken };
+  saveSession(input.credentialsPath, signedIn);
+  return signedIn;
+}
+
+/** What the user can pair with: a pairing link, or a host and the code its environment shows. */
+export type PairingInput =
+  | { readonly pairingUrl: string }
+  | { readonly host: string; readonly pairingCode: string };
+
+/**
+ * Pairs with an environment and saves the session. The link or code is only
+ * sent to an MC this client can speak to, so any other outcome leaves it unspent.
+ * A host typed without a scheme is asked over HTTPS, then over HTTP.
+ */
+export async function pairWithEnvironment(
+  input: { readonly pair: PairingInput; readonly credentialsPath: string } & Io,
+): Promise<McTarget> {
+  const what = "pairingUrl" in input.pair ? "link" : "code";
+  let pairing: ReturnType<typeof resolveRemotePairingTarget>;
+  try {
+    pairing = resolveRemotePairingTarget(input.pair);
+  } catch {
+    throw new EnvironmentError(
+      "notALink",
+      what === "link"
+        ? "That is not a pairing link. Paste the whole link the environment gave you."
+        : "Enter the environment's address, like 192.168.1.20:3780, and its pairing code.",
+    );
+  }
+  const mc = await findMc(
+    [pairing.httpBaseUrl, ...(pairing.httpFallback ? [pairing.httpFallback.httpBaseUrl] : [])].map(
+      (url) => new URL(url).origin,
+    ),
+    input,
+  );
   const issued = await runHttp(
     bootstrapRemoteBearerSession({
-      httpBaseUrl: origin,
-      credential,
+      httpBaseUrl: mc.origin,
+      credential: pairing.credential,
       clientMetadata: { label: TUI_CLIENT_LABEL },
+      timeoutMs: input.timeoutMs ?? ANSWER_TIMEOUT_MS,
     }),
     input,
   ).catch((error: unknown) => {
-    if (isTransportError(error)) {
-      throw new LaunchError(`The HAL-C2 MC at ${origin} could not be reached: ${reason(error)}.`);
-    }
-    throw new LaunchError(
-      `The pairing link for ${origin} was already used or has expired. Ask that environment for a new one.`,
+    throw asEnvironmentError(mc.origin, error, () =>
+      refusesCredential(error)
+        ? new EnvironmentError(
+            "spent",
+            `The pairing ${what} for ${mc.origin} is invalid, was already used or has expired. Ask that environment for a new one.`,
+          )
+        : new EnvironmentError(
+            "refused",
+            `${mc.origin} is not pairing right now. Wait a moment and try again.`,
+          ),
     );
   });
-  writeSaved(input.credentialsPath, withSession(saved, origin, issued.access_token));
-  return { ...mc, bearerToken: issued.access_token };
+  const paired = { ...mc, bearerToken: issued.access_token };
+  saveSession(input.credentialsPath, paired);
+  return paired;
+}
+
+/** Pair with (or come back to) a remote environment from a pairing link or its origin, at launch. */
+export async function connectRemoteMc(
+  input: { readonly url: string; readonly credentialsPath: string } & Io,
+): Promise<McTarget> {
+  let url: URL;
+  let linked = true;
+  try {
+    url = new URL(resolveRemotePairingTarget({ pairingUrl: input.url }).httpBaseUrl);
+  } catch (error) {
+    if (tagOf(error) !== "RemotePairingTokenMissingError") {
+      throw new LaunchError(`${input.url} is not a HAL-C2 pairing link.`);
+    }
+    url = new URL(input.url);
+    linked = false;
+  }
+  const { origin } = url;
+  // A session that still holds leaves the link unspent.
+  if (!linked || readSavedSessions(input.credentialsPath)[origin] !== undefined) {
+    try {
+      return await resumeSession({ ...input, origin });
+    } catch (error) {
+      const problem = error instanceof EnvironmentError ? error.problem : null;
+      if (problem !== "revoked" && problem !== "unpaired") throw error;
+      if (problem === "revoked") forgetSessions(input.credentialsPath, [origin]);
+      if (!linked) {
+        throw new LaunchError(
+          problem === "revoked"
+            ? `${origin} revoked this terminal client's access. Start it again with a new pairing link: --url <pairing link>.`
+            : `This terminal client is not paired with ${origin}. Start it with a pairing link from that environment: --url <pairing link>.`,
+        );
+      }
+    }
+  }
+  return pairWithEnvironment({ ...input, pair: { pairingUrl: input.url } });
 }

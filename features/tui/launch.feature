@@ -349,8 +349,9 @@ Feature: Launching and leaving the terminal client
     Then the client says its access was revoked and asks for a new pairing link
     And it forgets the saved credential
 
-  # The TUI reaches only the MC it connected to: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one MC).
+  # The TUI lists this machine's MC, paired ones and ones forwarded over SSH, and switches
+  # between them (connections/environments.feature). A cloud environment came from HAL-C2
+  # Connect, which was removed, so nothing can save one.
   @backlog @tui @priority-high
   Scenario: The user lists environments and activates a reachable one
     Given local, remote and cloud environments are saved
@@ -365,8 +366,8 @@ Feature: Launching and leaving the terminal client
     When the user checks relay status from the terminal client
     Then the client says the relay is missing and offers to install it
 
-  # The TUI reaches only the MC it connected to: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one MC).
+  # The TUI's Access management page does this (connections/pairing.feature); no step drives
+  # this scenario yet.
   @backlog @tui @priority-high
   Scenario: The user reviews and revokes other clients' access
     Given other clients are paired with this environment

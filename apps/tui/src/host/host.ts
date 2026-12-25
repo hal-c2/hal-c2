@@ -12,6 +12,7 @@ import { createComputed, createPropertyMap, createRoot, type PropertyMap } from 
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import type { TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
+import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
 import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
 import {
@@ -40,7 +41,7 @@ import { createAsk } from "./askState.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
-import { createComposer } from "./composerState.ts";
+import { createComposer, type KeptDrafts } from "./composerState.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
@@ -91,7 +92,8 @@ import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
 import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
-import { createThreadView } from "./threadView.ts";
+import { createThreadView, type HeldAnswers } from "./threadView.ts";
+import type { TuiGitState } from "./gitState.ts";
 import type { CellPixels } from "./timelineState.ts";
 import type { InlineImageProtocol, InlineImageTransport } from "../terminalGraphics.ts";
 
@@ -123,15 +125,6 @@ export type TuiPageState =
 /** Published under `connection`: how the client reaches its environment. */
 export interface TuiConnectionState {
   readonly state: TuiConnectionPhase;
-  /** The environments this client knows; the TUI has one, the local server it was launched for. */
-  readonly environments: ReadonlyArray<{
-    readonly id: string;
-    readonly label: string;
-    readonly kind: "local";
-    readonly connected: boolean;
-  }>;
-  /** How to reach another environment; null while the TUI only knows the MC it connected to. */
-  readonly pairingHint: string | null;
 }
 
 /**
@@ -151,8 +144,18 @@ export interface TuiShellSingleton {
   readonly dispatch: (action: string, payload?: unknown) => boolean;
 }
 
+/** What the user wrote in an environment and has not sent, while the client is on another one. */
+export interface KeptText {
+  readonly composer: KeptDrafts;
+  readonly answers: HeldAnswers;
+}
+
 export interface HostOptions {
   readonly client: TuiClient;
+  /** The environments the client can switch to; without them Settings has no Environments page. */
+  readonly environments?: Environments;
+  /** What `Host.kept` gave when the client last left this environment. */
+  readonly kept?: KeptText | undefined;
   readonly size: TuiSize;
   /** `app.quit`: the entry tears the renderer down. */
   readonly onQuit?: () => void;
@@ -282,6 +285,8 @@ export interface Host {
   readonly reportError: (error: unknown, where?: string) => void;
   /** A QML runtime or config warning (`onWarning`): logged and published under `problems`. */
   readonly reportWarning: (message: string) => void;
+  /** The user's unsent text, for the host that takes over when the client comes back here. */
+  readonly kept: () => KeptText;
   readonly destroy: () => void;
 }
 
@@ -330,6 +335,7 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "section.open",
   "settings.open",
   "settings.importSessions",
+  "settings.environments",
   "files.open",
   "space.open",
   "flows.open",
@@ -391,7 +397,7 @@ export function createHost(options: HostOptions): Host {
     plannerHeader: null,
     reviewHeader: null,
     problems: { items: [] },
-    connection: connectionState("connecting"),
+    connection: { state: "connecting" } satisfies TuiConnectionState,
     graphics: {
       inlineImages: options.inlineImages ?? null,
       protocol: options.imageProtocol ?? "kitty",
@@ -525,6 +531,7 @@ export function createHost(options: HostOptions): Host {
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
+    answers: options.kept?.answers,
   });
   let layout: TuiLayoutState;
   // The rows each popover above the prompt asks for, as ChatView sums them.
@@ -612,6 +619,14 @@ export function createHost(options: HostOptions): Host {
         vcsStatus: current.vcsStatus,
         cluster: cluster.state(),
         extra: [
+          ...(options.environments
+            ? [
+                {
+                  title: "Environments",
+                  rows: [["press e", "switch to another environment, or pair with one"] as const],
+                },
+              ]
+            : []),
           ...features.settingsGroups(),
           ...(problems.length > 0
             ? [
@@ -1111,7 +1126,25 @@ export function createHost(options: HostOptions): Host {
       palette.sync();
     },
   });
+  /** Why the client cannot leave this environment now: what is not saved or sent would be lost. */
+  const cannotLeave = (): string | null => {
+    const unsaved = files.unsaved();
+    if (unsaved !== null) return `Save ${unsaved} before leaving this environment.`;
+    if ((state.get("git") as TuiGitState).commitPrompt !== null) {
+      return "Finish or cancel the commit before leaving this environment.";
+    }
+    return composer!.sending() && !offline()
+      ? "Your message is still being sent. Try again once it has gone."
+      : null;
+  };
   registerSettingsSections(sections, {
+    environments: options.environments
+      ? {
+          environments: options.environments,
+          phase: () => connectionPhase,
+          blocked: cannotLeave,
+        }
+      : null,
     appVersion: options.appVersion ?? null,
     usageView: options.usageView ?? memoryUsageView(),
     diagrams,
@@ -1203,6 +1236,7 @@ export function createHost(options: HostOptions): Host {
     state,
     effortDisplay: () => effortDisplay,
     page: () => space.prompt(),
+    kept: options.kept?.composer,
     mode: () => mode,
     setMode,
     chatWidth: () => layout.chatWidth,
@@ -1610,6 +1644,10 @@ export function createHost(options: HostOptions): Host {
         return sections!.dispatch(action, payload);
       case "settings.importSessions":
         return dispatch("section.open", { id: "agentImport" });
+      case "settings.environments":
+        return (
+          options.environments !== undefined && dispatch("section.open", { id: "environments" })
+        );
       case "settings.open":
         if (mode === "diff") dispatch("diff.close");
         sections!.close();
@@ -2013,7 +2051,8 @@ export function createHost(options: HostOptions): Host {
   const unsubscribeConnection = client.subscribeConnection((phase) => {
     const before = connectionPhase;
     connectionPhase = phase;
-    state.set("connection", connectionState(phase));
+    state.set("connection", { state: phase } satisfies TuiConnectionState);
+    sections!.relayout();
     if (phase === "reconnecting") space.connectionLost();
     if (before === "connected" && phase === "reconnecting") {
       cancelDropNotice?.();
@@ -2098,7 +2137,9 @@ export function createHost(options: HostOptions): Host {
         where: where ?? null,
       }),
     reportWarning: (message) => addProblem({ level: "warning", message, where: null }),
+    kept: () => ({ composer: composer!.kept(), answers: threadView.answers() }),
     destroy: () => {
+      sections!.close();
       plugins.dispose();
       pluginParts.dispose();
       disposeStatusRow();
@@ -2118,16 +2159,6 @@ export function createHost(options: HostOptions): Host {
 
 /** How long a dropped connection may take to come back before the status line says so. */
 const RECONNECT_GRACE_MS = 1500;
-
-function connectionState(phase: TuiConnectionPhase): TuiConnectionState {
-  return {
-    state: phase,
-    environments: [
-      { id: "local", label: "This machine", kind: "local", connected: phase === "connected" },
-    ],
-    pairingHint: null,
-  };
-}
 
 function pageFor(state: StoreState, selectedThreadId: string | null): TuiPageState {
   if (selectedThreadId === null) return { kind: "none" };

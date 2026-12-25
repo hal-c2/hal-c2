@@ -6,13 +6,13 @@ import * as NodeURL from "node:url";
 
 import { createCliRenderer, type KeyEvent } from "@opentui/core";
 import { installKittyClipboardExtension } from "@hal-c2/opentui-image";
-import { runShell } from "opentui-qml";
+import { runShell, type ShellApp } from "opentui-qml";
 
 import { bundledAppVersion, resolveAppVersion } from "./appVersion.ts";
 import { connectTui } from "./clusterClient.ts";
-import type { TuiOptions } from "./connection.ts";
+import { createEnvironments } from "./environments.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
-import { createHost } from "./host/host.ts";
+import { createHost, type KeptText } from "./host/host.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
@@ -29,10 +29,13 @@ import {
   credentialsPath,
   findLocalMc,
   LaunchError,
+  type McTarget,
   parseLaunchArgs,
   resolveMcDirs,
 } from "./mcDiscovery.ts";
 import { makeHttpSocketTicketMinter } from "./socketTicket.ts";
+import { currentColourTheme, environmentThemeKey, setColourTheme } from "./theme.ts";
+import { thisMachineId } from "./thisMachine.ts";
 import {
   ensureColorCapabilityEnv,
   prepareTerminalViewport,
@@ -45,12 +48,11 @@ const hostPlatform = process.platform;
 
 // The Bun entry point (`mise run tui`). It finds the MC on this machine, or pairs
 // with a remote one from `--url` (mcDiscovery.ts), and buys its socket tickets
-// over HTTP.
+// over HTTP. Switching environments ends one run of the client and starts the
+// next on the same renderer (`runEnvironment`).
 
-/** Where to connect and as whom: the local MC, or a paired remote. */
-async function resolveConnection(): Promise<
-  Pick<TuiOptions, "origin" | "bearerToken" | "environmentId" | "orchestrationProtocolVersion">
-> {
+/** Where to connect first and as whom, and where this machine's MC and the saved sessions are. */
+async function resolveConnection() {
   const args = parseLaunchArgs(process.argv.slice(2));
   const dirs = {
     baseDir: args.baseDir,
@@ -59,17 +61,16 @@ async function resolveConnection(): Promise<
     homeDir: NodeOS.homedir(),
     platform: hostPlatform,
   };
+  const places = { dirs: resolveMcDirs(dirs), credentialsPath: credentialsPath(dirs) };
   const mc =
     args.url === undefined
-      ? await findLocalMc({ dirs: resolveMcDirs(dirs) })
-      : await connectRemoteMc({ url: args.url, credentialsPath: credentialsPath(dirs) });
-  return {
-    origin: mc.origin,
-    bearerToken: mc.bearerToken,
-    environmentId: mc.environmentId,
-    orchestrationProtocolVersion: mc.orchestrationProtocolVersion,
-  };
+      ? await findLocalMc(places)
+      : await connectRemoteMc({ ...places, url: args.url });
+  return { mc, places };
 }
+
+/** How long an environment that is not connected gets to answer before it counts as offline. */
+const REACH_TIMEOUT_MS = 5_000;
 
 /**
  * Dev mode (`HAL_C2_TUI_DEV=1`): tell the host when one of the loaded plugin
@@ -152,14 +153,6 @@ async function main(): Promise<void> {
     process.stderr.write(`hal-c2 tui: ${error.message}\n`);
     process.exit(1);
   }
-  const { origin } = connection;
-
-  const options: TuiOptions = {
-    ...connection,
-    mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken: connection.bearerToken }),
-    logPath,
-  };
-  const client = connectTui(options);
 
   // A tmux pane can still be showing scrollback when this child starts. Return it
   // to the live screen before entering OpenTUI's alternate screen so the complete
@@ -195,127 +188,171 @@ async function main(): Promise<void> {
     resolveDone();
   };
 
+  // Raw mode usually delivers Ctrl+C as a keystroke (the shell dispatches
+  // `app.quit`), but some terminals/multiplexers send a real signal — handle
+  // both so one press quits. `Qt.quit()` from a user shell destroys the renderer.
+  process.once("SIGINT", handleExit);
+  process.once("SIGTERM", handleExit);
+  renderer.once("destroy", handleExit);
+
   // The renderer reads keys from here on, but the shell's keymap (which turns ^C
   // into `app.quit`) only exists once the shell has loaded. Until then this
   // listener is what lets the user out; the race below stops waiting for the load.
   const quitWhileShellLoads = (key: KeyEvent) => {
     if (key.ctrl && key.name === "c") handleExit();
   };
-  renderer.keyInput.on("keypress", quitWhileShellLoads);
 
-  let shellRoot: Parameters<typeof movePromptCursorToEnd>[0] | null = null;
-  const host = createHost({
-    client,
-    origin,
-    size: { columns: renderer.width, rows: renderer.height },
-    onQuit: handleExit,
-    log: appendLog,
-    startupWarnings: configWarnings,
-    keymapOverrides: userConfig.keymap,
-    promptCursorToEnd: (text) => {
-      if (shellRoot) movePromptCursorToEnd(shellRoot, text);
-    },
-    features: {
-      saveKeymap: (overrides) => saveKeymapOverrides(configDir, overrides),
-    },
-    inlineImages,
-    imageProtocol: inlineImageProtocol(process.env),
-    // Cell pixels size image previews; unknown until the terminal reports them.
-    cellPixels: () =>
-      renderer.resolution && renderer.width > 0 && renderer.height > 0
-        ? {
-            width: renderer.resolution.width / renderer.width,
-            height: renderer.resolution.height / renderer.height,
-          }
-        : null,
-    copyToClipboard: (text) => {
-      renderer.copyToClipboardOSC52(text);
-      return renderer.isOsc52Supported();
-    },
-    // The HAL-C2 release this client is; servers behind it are offered an update.
-    appVersion: resolveAppVersion(process.env, bundledAppVersion),
-    dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
-    // Plugins turned off, and where downloaded ones came from, are this device's too.
-    pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
-    pluginDir: NodePath.join(configDir, PLUGINS_DIR),
-    ...(process.env.HAL_C2_TUI_DEV === "1" ? { watchPlugins: watchPluginFiles } : {}),
-    // Muted threads are this device's: they live beside the user's shell config.
-    mutedThreads: fileMutedThreads(NodePath.join(configDir, MUTED_THREADS_FILE)),
-    timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
-    effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
-    workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
-    colourTheme: fileColourTheme(
-      NodePath.join(configDir, COLOUR_THEME_FILE),
-      connection.environmentId,
-    ),
-    usageView: fileUsageView(NodePath.join(configDir, USAGE_VIEW_FILE)),
-    // So are the Space pane's project sections the user expanded.
-    projectSections: fileMutedThreads(NodePath.join(configDir, "space-sections.json")),
-    // ^G: hand the terminal to the editor, then take the screen back.
-    runEditor: async ({ cmd, args }, file) => {
-      renderer.suspend();
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const child = NodeChildProcess.spawn(cmd, [...args, file], { stdio: "inherit" });
-          child.once("exit", () => resolve());
-          child.once("error", reject);
-        });
-      } finally {
-        renderer.resume();
-        renderer.requestRender();
-      }
-    },
+  let current = connection.mc;
+  /** Ends the run of the current environment, and starts one on the target. */
+  let open: (target: McTarget) => void = () => {};
+  const environments = createEnvironments({
+    ...connection.places,
+    current: () => current,
+    open: (target) => open(target),
+    thisMachineId,
+    timeoutMs: REACH_TIMEOUT_MS,
   });
+  /** What the user has not sent, by environment, for when the client comes back to it. */
+  const kept = new Map<string, KeptText>();
 
-  try {
-    // Raw mode usually delivers Ctrl+C as a keystroke (the shell dispatches
-    // `app.quit`), but some terminals/multiplexers send a real signal — handle
-    // both so one press quits. `Qt.quit()` from a user shell destroys the renderer.
-    process.once("SIGINT", handleExit);
-    process.once("SIGTERM", handleExit);
-    renderer.once("destroy", handleExit);
-    renderer.on("resize", (columns: number, rows: number) => host.resize({ columns, rows }));
-
-    const qmlDir = resolveQmlDir();
-    const shell = runShell({
-      appId: "hal-c2",
-      renderer,
-      defaultShell: NodePath.join(qmlDir, "HalC2/Tui/DefaultShell.qml"),
-      modules: { "HalC2.Tui": NodePath.join(qmlDir, "HalC2/Tui") },
-      importPaths: [qmlDir],
-      configDir,
-      plugins: [...userConfig.plugins],
-      pluginDirs: [...userConfig.pluginDirs],
-      ...(userConfig.keymap ? { keymap: userConfig.keymap } : {}),
-      singletons: { Shell: host.Shell, Theme: host.Theme },
-      types: drawnTypes,
-      watch: process.env.HAL_C2_TUI_DEV === "1",
-      onWarning: host.reportWarning,
-      onError: host.reportError,
+  /**
+   * Runs the client on `current` until the user quits (null) or switches (where to).
+   * Everything it made is gone when it returns: only the renderer and `kept` last.
+   */
+  const runEnvironment = async (): Promise<McTarget | null> => {
+    const { promise: left, resolve: leave } = Promise.withResolvers<McTarget | null>();
+    open = leave;
+    void done.then(() => leave(null));
+    const { origin, bearerToken, environmentId, orchestrationProtocolVersion } = current;
+    const client = connectTui({
+      origin,
+      bearerToken,
+      environmentId,
+      orchestrationProtocolVersion,
+      mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken }),
+      logPath,
     });
-    const app = await Promise.race([shell, done]);
-    renderer.keyInput.off("keypress", quitWhileShellLoads);
-    if (app) {
-      shellRoot = app.root;
-      host.attachPlugins(enginePluginPort(app.engine, () => app.root));
-    }
+    renderer.keyInput.on("keypress", quitWhileShellLoads);
+    // A theme the last environment published is not this one's.
+    if (currentColourTheme().startsWith(environmentThemeKey(""))) setColourTheme("terminal");
 
-    await done;
-  } catch (error) {
-    // Restore the terminal before the error propagates — otherwise it's left in
-    // raw/alt-screen mode with a garbled message.
-    handleExit();
-    throw error;
-  } finally {
-    host.destroy();
-  }
-  // The renderer is already torn down (handleExit). Dispose the RPC runtime, then
-  // force-exit: the live WebSocket would otherwise keep Bun's event loop alive,
+    let shellRoot: Parameters<typeof movePromptCursorToEnd>[0] | null = null;
+    const host = createHost({
+      client,
+      environments,
+      kept: kept.get(environmentId),
+      origin,
+      size: { columns: renderer.width, rows: renderer.height },
+      onQuit: handleExit,
+      log: appendLog,
+      startupWarnings: configWarnings,
+      keymapOverrides: userConfig.keymap,
+      promptCursorToEnd: (text) => {
+        if (shellRoot) movePromptCursorToEnd(shellRoot, text);
+      },
+      features: {
+        saveKeymap: (overrides) => saveKeymapOverrides(configDir, overrides),
+      },
+      inlineImages,
+      imageProtocol: inlineImageProtocol(process.env),
+      // Cell pixels size image previews; unknown until the terminal reports them.
+      cellPixels: () =>
+        renderer.resolution && renderer.width > 0 && renderer.height > 0
+          ? {
+              width: renderer.resolution.width / renderer.width,
+              height: renderer.resolution.height / renderer.height,
+            }
+          : null,
+      copyToClipboard: (text) => {
+        renderer.copyToClipboardOSC52(text);
+        return renderer.isOsc52Supported();
+      },
+      // The HAL-C2 release this client is; servers behind it are offered an update.
+      appVersion: resolveAppVersion(process.env, bundledAppVersion),
+      dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
+      // Plugins turned off, and where downloaded ones came from, are this device's too.
+      pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
+      pluginDir: NodePath.join(configDir, PLUGINS_DIR),
+      ...(process.env.HAL_C2_TUI_DEV === "1" ? { watchPlugins: watchPluginFiles } : {}),
+      // Muted threads are this device's: they live beside the user's shell config.
+      mutedThreads: fileMutedThreads(NodePath.join(configDir, MUTED_THREADS_FILE)),
+      timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
+      effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
+      workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
+      colourTheme: fileColourTheme(NodePath.join(configDir, COLOUR_THEME_FILE), environmentId),
+      usageView: fileUsageView(NodePath.join(configDir, USAGE_VIEW_FILE)),
+      // So are the Space pane's project sections the user expanded.
+      projectSections: fileMutedThreads(NodePath.join(configDir, "space-sections.json")),
+      // ^G: hand the terminal to the editor, then take the screen back.
+      runEditor: async ({ cmd, args }, file) => {
+        renderer.suspend();
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const child = NodeChildProcess.spawn(cmd, [...args, file], { stdio: "inherit" });
+            child.once("exit", () => resolve());
+            child.once("error", reject);
+          });
+        } finally {
+          renderer.resume();
+          renderer.requestRender();
+        }
+      },
+    });
+
+    const resize = (columns: number, rows: number) => host.resize({ columns, rows });
+    let app: ShellApp | null = null;
+    try {
+      renderer.on("resize", resize);
+
+      const qmlDir = resolveQmlDir();
+      const shell = runShell({
+        appId: "hal-c2",
+        renderer,
+        defaultShell: NodePath.join(qmlDir, "HalC2/Tui/DefaultShell.qml"),
+        modules: { "HalC2.Tui": NodePath.join(qmlDir, "HalC2/Tui") },
+        importPaths: [qmlDir],
+        configDir,
+        plugins: [...userConfig.plugins],
+        pluginDirs: [...userConfig.pluginDirs],
+        ...(userConfig.keymap ? { keymap: userConfig.keymap } : {}),
+        singletons: { Shell: host.Shell, Theme: host.Theme },
+        types: drawnTypes,
+        watch: process.env.HAL_C2_TUI_DEV === "1",
+        onWarning: host.reportWarning,
+        onError: host.reportError,
+      });
+      app = (await Promise.race([shell, done])) ?? null;
+      renderer.keyInput.off("keypress", quitWhileShellLoads);
+      const loaded = app;
+      if (loaded) {
+        shellRoot = loaded.root;
+        host.attachPlugins(enginePluginPort(loaded.engine, () => loaded.root));
+      }
+
+      const next = await left;
+      kept.set(environmentId, host.kept());
+      return next;
+    } catch (error) {
+      // Restore the terminal before the error propagates — otherwise it's left in
+      // raw/alt-screen mode with a garbled message.
+      handleExit();
+      throw error;
+    } finally {
+      renderer.off("resize", resize);
+      renderer.keyInput.off("keypress", quitWhileShellLoads);
+      app?.destroy();
+      host.destroy();
+      // A socket that does not close in time closes behind the next environment, or at exit.
+      await Promise.race([
+        client.dispose().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 300)),
+      ]);
+    }
+  };
+
+  for (let next: McTarget | null = current; next; next = await runEnvironment()) current = next;
+  // Force the exit: a socket still closing would keep Bun's event loop alive,
   // so a single Ctrl+C wouldn't fully quit.
-  await Promise.race([
-    client.dispose().catch(() => {}),
-    new Promise((resolve) => setTimeout(resolve, 300)),
-  ]);
   process.exit(0);
 }
 

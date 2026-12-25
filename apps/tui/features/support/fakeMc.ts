@@ -4,11 +4,19 @@
 // HTTP: the environment descriptor, `/oauth/token` (a pairing token for a bearer
 // session), `/api/auth/session` and `/api/auth/websocket-ticket`, which accept the
 // MC's access token or a session's bearer. Socket: `/ws?wsTicket=` (single use),
-// a `hello`, a `config` frame for any config subscription, an empty `shell`, and
+// a `hello`, a `config` frame for any config subscription, a `shell` snapshot, and
 // `unsupported` for every RPC. It records what the client did so steps can check
 // it, and can drop every socket. The real MC is covered by `mix features`
 // (mc/platform/*.feature).
 import type { Server, ServerWebSocket } from "bun";
+
+import { OrchestrationProjectShell, OrchestrationV2ThreadShell } from "@hal-c2/contracts";
+import * as Schema from "effect/Schema";
+
+import {
+  v2Project,
+  v2ThreadShell,
+} from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures.ts";
 
 export const FAKE_MC_ENVIRONMENT_ID = "fake-mc-environment";
 const MC_NAME = "fake@mc";
@@ -21,24 +29,24 @@ const AUTH = {
 };
 const SCOPES = ["orchestration:read", "orchestration:operate", "access:write", "terminal:operate"];
 
-function descriptor(origin: string, protocol = 3) {
+function descriptor(origin: string, options: FakeMcOptions) {
   return {
-    environmentId: FAKE_MC_ENVIRONMENT_ID,
-    label: `Fake MC ${new URL(origin).port}`,
-    platform: { os: "linux", arch: "x64" },
+    environmentId: options.environmentId ?? FAKE_MC_ENVIRONMENT_ID,
+    label: options.label ?? `Fake MC ${new URL(origin).port}`,
+    platform: { os: "linux", arch: "x64", ...options.platform },
     serverVersion: "0.0.0",
-    orchestrationProtocolVersion: protocol,
+    orchestrationProtocolVersion: options.protocol ?? 3,
     capabilities: {},
   };
 }
 
 /** The smallest config a protocol-3 client decodes (captured from a real MC, trimmed). */
-function config(origin: string) {
+function config(origin: string, options: FakeMcOptions) {
   return {
     auth: AUTH,
     availableEditors: [],
     cwd: "/tmp/fake-mc",
-    environment: descriptor(origin),
+    environment: descriptor(origin, options),
     issues: [],
     keybindingRules: [],
     keybindings: [],
@@ -80,6 +88,8 @@ export interface FakeMc {
    */
   readonly ticketRequests: Array<{ readonly startedAt: number; endedAt?: number }>;
   readonly sockets: FakeSocket[];
+  /** How many of them are open now. */
+  readonly openSockets: () => number;
   /** Pairing tokens the MC still accepts (each works once). */
   readonly pairingTokens: Set<string>;
   readonly tokenExchanges: number;
@@ -104,7 +114,35 @@ export interface FakeMcOptions {
   readonly holdShell?: boolean;
   /** The orchestration protocol the descriptor declares (3 by default). */
   readonly protocol?: number;
+  readonly environmentId?: string;
+  readonly label?: string;
+  /** What the descriptor adds about the machine (`machine`, `machineId`). */
+  readonly platform?: Readonly<Record<string, string>>;
+  /** The projects of the `shell` snapshot and the titles of their threads; none by default. */
+  readonly projects?: ReadonlyArray<FakeProject>;
 }
+
+interface FakeProject {
+  readonly title: string;
+  readonly threads: ReadonlyArray<string>;
+}
+
+const encodeProject = Schema.encodeSync(Schema.toCodecJson(OrchestrationProjectShell));
+const encodeThread = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
+
+/** The `shell` rows of the projects and their threads, `[mc, id, kind, row]` each. */
+const shellRows = (projects: ReadonlyArray<FakeProject>) =>
+  projects.flatMap(({ title, threads }) => {
+    const project = { ...v2Project, id: `project-${title}` as never, title };
+    return [
+      [MC_NAME, project.id, "project", encodeProject(project)],
+      ...threads.map((name) => {
+        const id = `thread-${name}` as never;
+        const thread = { ...v2ThreadShell, id, projectId: project.id, title: name };
+        return [MC_NAME, id, "thread", encodeThread(thread)];
+      }),
+    ];
+  });
 
 interface SocketData {
   readonly record: FakeSocket;
@@ -133,6 +171,7 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
   // Sockets whose `shell` snapshot is held back, with the frame id to answer.
   const heldShells: Array<{ ws: ServerWebSocket<SocketData>; id: number | undefined }> = [];
   let shellReleased = !options.holdShell;
+  const rows = shellRows(options.projects ?? []);
   let tokenExchanges = 0;
   let nextId = 1;
   const waiters = new Set<() => void>();
@@ -152,11 +191,14 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
     const origin = `http://127.0.0.1:${url.port}`;
     switch (url.pathname) {
       case "/.well-known/hal-c2/environment":
-        return Response.json(descriptor(origin, options.protocol));
+        return Response.json(descriptor(origin, options));
       case "/oauth/token": {
         tokenExchanges++;
         const body = await formOrJson(request);
-        const token = body.subject_token ?? "";
+        // A typed code is folded as HalC2.Auth folds it; a link's token is taken as it is.
+        const given = body.subject_token ?? "";
+        const folded = given.replace(/[\s-]/g, "").toUpperCase();
+        const token = pairingTokens.has(folded) ? folded : given;
         if (!pairingTokens.delete(token)) {
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
@@ -244,6 +286,7 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
         for (let i = heldShells.length - 1; i >= 0; i--) {
           if (heldShells[i]!.ws === ws) heldShells.splice(i, 1);
         }
+        changed();
       },
       message: (ws, raw) => {
         const frame = JSON.parse(String(raw)) as {
@@ -261,12 +304,17 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
         changed();
         if (frame.shape.type === "config") {
           ws.send(
-            JSON.stringify({ t: "config", id: frame.id, mc: MC_NAME, config: config(origin) }),
+            JSON.stringify({
+              t: "config",
+              id: frame.id,
+              mc: MC_NAME,
+              config: config(origin, options),
+            }),
           );
         }
         if (frame.shape.type === "shell") {
           if (shellReleased) {
-            ws.send(JSON.stringify({ t: "shell", id: frame.id, rows: [], mcs: [] }));
+            ws.send(JSON.stringify({ t: "shell", id: frame.id, rows: rows, mcs: [] }));
           } else heldShells.push({ ws, id: frame.id });
         }
       },
@@ -280,6 +328,7 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
     ticketBearers,
     ticketRequests,
     sockets,
+    openSockets: () => open.size,
     pairingTokens,
     get tokenExchanges() {
       return tokenExchanges;
@@ -290,7 +339,7 @@ export function startFakeMc(options: FakeMcOptions = {}): FakeMc {
     releaseShell: () => {
       shellReleased = true;
       for (const { ws, id } of heldShells.splice(0)) {
-        ws.send(JSON.stringify({ t: "shell", id, rows: [], mcs: [] }));
+        ws.send(JSON.stringify({ t: "shell", id, rows: rows, mcs: [] }));
       }
     },
     until: (check, what, timeoutMs = UNTIL_TIMEOUT_MS) =>
