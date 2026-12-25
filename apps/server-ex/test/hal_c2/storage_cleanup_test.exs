@@ -135,6 +135,10 @@ defmodule HalC2.StorageCleanupTest do
     start_supervised!({HalC2.Orchestration.Settlement, interval: nil})
     :ok = HalC2.Orchestration.Settlement.sweep()
     :ok = stop_supervised(HalC2.Orchestration.Settlement)
+
+    # A row still to be written would come between the clean-up's two looks, which then
+    # rightly holds back.
+    for {{_mc, id}, _row} <- HalC2.Shell.query(mc: :local, kind: "thread"), do: row(id)
   end
 
   # The thread's latest run stopped at `at` on a usage limit that resets at `reset`.
