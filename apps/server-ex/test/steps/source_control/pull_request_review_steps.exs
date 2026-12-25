@@ -2203,11 +2203,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     ])
   end
 
-  # `gh pr view --json <detail fields>`, as `pullRequests.summary` reads it.
+  # Both reads a verdict comes from: the detail read, and `gh pr view --json <detail
+  # fields>`, as `pullRequests.summary` reads it by itself.
   defp answer_summary(context, latest_reviews) do
     number = context.pr_number
 
-    World.cli_rules(context, [
+    context
+    |> Shared.reshape_pr(%{"latestReviews" => %{"nodes" => latest_reviews}})
+    |> World.cli_rules([
       %{
         "args" => ["pr view #{number}", "latestReviews,labels,statusCheckRollup,body"],
         "stdout" => %{
@@ -2236,6 +2239,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     expected = %{"approved" => "approved", "needing changes" => "changes-requested"}[verdict]
     {reply, context} = World.call(context, "pullRequests.summary", Shared.pr_ref(context))
     assert {:ok, %{"reviewDecision" => ^expected}} = reply
+    assert World.cli_calls(context, "pr view") == []
+
+    # Once what opening it read is too old to answer, the summary is read by itself.
+    context = Shared.clock_at(context, 16_000)
+    {reply, context} = World.call(context, "pullRequests.summary", Shared.pr_ref(context))
+    assert {:ok, %{"reviewDecision" => ^expected}} = reply
+    assert [_] = World.cli_calls(context, "pr view")
     context
   end
 
