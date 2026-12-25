@@ -183,7 +183,7 @@ machine, its files and its credentials. The agent still gets only its tool to re
 with, none of HAL-C2's others, and of the review comments already on the pull
 request, HAL-C2 puts only those left by people it trusts in the agent's prompt.
 The agent runs commands as you, though, so it could still fetch the others with
-your GitHub login. Every other pull request is
+your GitHub login, or post to GitHub with it, whatever **Publishing** says. Every other pull request is
 reviewed in a sandbox either way. The old **Sandbox every review** switch is gone,
 and whatever it was set to, reviews start out sandboxed.
 
@@ -276,6 +276,10 @@ repository:
 - **Post automatically** posts it as soon as the agent is done. A pull request
   from someone the repository does not trust, or with unsigned commits on a fork,
   waits for you to publish instead.
+
+What a pull request says can sway the agent that reviews it, its verdict included. If
+an approval from your account counts toward merging, use **Post verdicts as comments**
+with **Post automatically**, or publish approvals yourself.
 
 **Review heading** sets the first line of every posted review, so readers can tell an agent wrote it; leave it empty to skip the heading.
 
