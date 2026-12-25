@@ -169,10 +169,12 @@ defmodule HalC2.AgentSandbox do
     with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
-  # A review's agent works for whoever wrote the pull request, and no Mac has shown that
-  # the Seatbelt profile holds such an agent: it denies files and the network, but a
-  # program there may still ask launchd or LaunchServices to start one outside it, and
-  # signal the user's others.
+  # A review's agent works for whoever wrote the pull request, and the Seatbelt profile does
+  # not hold such an agent: tried on a Mac, a program under it signals the user's others,
+  # opens apps, controls launchd's jobs and writes to the shared temp folder. Stricter rules
+  # held all of that, but a Mac also lacks what ends a review's detached programs (`/proc`,
+  # see `HalC2.Subprocess.Orphans`) and what measures its storage (GNU `du`, see
+  # `HalC2.ReviewSandbox.Storage`).
   @no_seatbelt_review "HAL-C2's own sandbox does not hold a review on macOS yet. " <>
                         "Choose OpenShell under Settings › Code review › Review sandbox, " <>
                         "or review on a Linux machine."

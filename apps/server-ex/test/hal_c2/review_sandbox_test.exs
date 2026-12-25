@@ -928,7 +928,7 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, ^message} = HalC2.Subprocess.start(["true"], contain: spec)
     end
 
-    # Its Seatbelt profile has held no such agent on a Mac yet, so a review there fails, or
+    # Its Seatbelt profile does not hold such an agent on a Mac, so a review there fails, or
     # goes to a machine of the cluster that is ready. A project's own agents still use it.
     test "a Mac is not ready for a review and opens no sandbox for one",
          %{checkout: checkout, clone: clone} do

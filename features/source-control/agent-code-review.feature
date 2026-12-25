@@ -1300,7 +1300,7 @@ Feature: Agent code review
       Then its agent can read the history of the head and base of #12
       And it can read no commit only #13 has, nor any submodule the MC fetched
 
-    # No Mac has shown that its Seatbelt profile holds an agent that works for whoever
+    # Tried on a Mac, its Seatbelt profile does not hold an agent that works for whoever
     # wrote the pull request. test/hal_c2/review_sandbox_test.exs
     @mc @backlog-mc
     Scenario Outline: The built-in sandbox holds no review on a Mac
