@@ -318,6 +318,33 @@ describe("orchestration V2 contracts", () => {
     expect(checkpoint.appRunOrdinal).toBeNull();
     expect(checkpoint.scopeId).toBe(CheckpointScopeId.make("scope-child-1"));
     expect(checkpoint.parentCheckpointId).toBe(CheckpointId.make("checkpoint-root-1"));
+    expect("leftOut" in checkpoint).toBe(false);
+  });
+
+  it("decodes what a checkpoint left out", () => {
+    const leftOut = [
+      { path: "model.bin", reason: "large" },
+      { path: "target", reason: "cache" },
+    ];
+    const checkpoint = decodeOrchestrationV2Checkpoint({
+      id: "checkpoint-1",
+      threadId: "thread-1",
+      scopeId: "scope-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      parentCheckpointId: null,
+      ordinalWithinScope: 1,
+      appRunOrdinal: 1,
+      ref: "git-ref-1",
+      status: "ready",
+      files: [],
+      leftOut,
+      leftOutTotal: 26,
+      capturedAt: now,
+    });
+
+    expect(checkpoint.leftOut).toEqual(leftOut);
+    expect(checkpoint.leftOutTotal).toBe(26);
   });
 
   it("keeps the whitespace around a changed file's name", () => {
