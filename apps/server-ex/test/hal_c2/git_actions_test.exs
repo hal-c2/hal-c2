@@ -6,6 +6,8 @@ defmodule HalC2.GitActionsTest do
 
   @moduletag :tmp_dir
   @fake_claude Path.expand("../support/fake_claude_text.sh", __DIR__)
+  # What these tests' own git does must not depend on this machine's settings.
+  @no_global [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
 
   setup %{tmp_dir: dir} do
     previous = Application.get_env(:hal_c2, :text_claude_command)
@@ -219,15 +221,7 @@ defmodule HalC2.GitActionsTest do
     """)
 
     File.chmod!(german, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, german)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    stand_in_git!(german)
 
     assert {{:error, message}, _} = run(%{"cwd" => repo, "action" => "push"})
 
@@ -279,6 +273,202 @@ defmodule HalC2.GitActionsTest do
 
     assert message =~ "no git remote"
     assert %{"kind" => "action_failed", "phase" => "push"} = List.last(events)
+  end
+
+  # hal-c2#3777: the picked files were staged in the checkout's own index, so a file
+  # another git staged before `git commit` read it went into the commit.
+  describe "a commit of picked files" do
+    setup %{repo: repo} do
+      File.write!(Path.join(repo, "a.txt"), "two\n")
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+      :ok
+    end
+
+    for {name, input} <- [
+          {"with the user's message", %{"commitMessage" => "Change a"}},
+          {"with a generated message", %{}},
+          {"on a new branch", %{"commitMessage" => "Change a", "featureBranch" => true}}
+        ] do
+      test "#{name} leaves out a file another git stages right before it", %{repo: repo} do
+        done = meanwhile!(repo, "commit", "git add b.txt")
+
+        input = Map.merge(unquote(Macro.escape(input)), %{"filePaths" => ["a.txt"]})
+        assert {{:ok, result}, _} = run(Map.merge(input, %{"cwd" => repo, "action" => "commit"}))
+
+        assert File.exists?(done)
+        assert result["commit"]["status"] == "created"
+        assert committed(repo) == ["M\ta.txt"]
+        # The other process's staging is its own.
+        assert git!(repo, ~w(status --porcelain)) == "A  b.txt\n"
+      end
+    end
+
+    test "leaves out a file staged between the staging and the commit's own check", %{repo: repo} do
+      done = meanwhile!(repo, "symbolic-ref -q HEAD", "git add b.txt")
+
+      assert {{:ok, _}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Change a",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert File.exists?(done)
+      assert committed(repo) == ["M\ta.txt"]
+      assert git!(repo, ~w(status --porcelain)) == "A  b.txt\n"
+    end
+
+    test "keeps a picked rename's old name out when another git stages it again", %{repo: repo} do
+      git!(repo, ~w(mv a.txt c.txt))
+
+      done =
+        meanwhile!(
+          repo,
+          "symbolic-ref -q HEAD",
+          "printf 'secret\\n' > a.txt; git add a.txt b.txt"
+        )
+
+      File.write!(Path.join(repo, "c.txt"), "one\n")
+
+      assert {{:ok, _}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Move a",
+                 "filePaths" => ["c.txt"]
+               })
+
+      assert File.exists?(done)
+      assert committed(repo) == ["D\ta.txt", "A\tc.txt"]
+      assert git!(repo, ~w(status --porcelain)) == "A  a.txt\nA  b.txt\n"
+    end
+
+    test "holds what its hook stages, and leaves the index as the commit has it", %{repo: repo} do
+      hook = Path.join([repo, ".git", "hooks", "pre-commit"])
+
+      File.write!(hook, """
+      #!/bin/sh
+      echo formatting
+      printf 'formatted\\n' > a.txt
+      git add a.txt
+      """)
+
+      File.chmod!(hook, 0o755)
+
+      assert {{:ok, _}, events} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Change a",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert git!(repo, ~w(show HEAD:a.txt)) == "formatted\n"
+      assert git!(repo, ~w(status --porcelain)) == "?? b.txt\n"
+
+      # git's own summary of the commit follows.
+      assert ["hook_started", "hook_output", "hook_finished" | _] =
+               for(%{"kind" => "hook_" <> _ = kind} <- events, do: kind)
+    end
+
+    test "stands when its hook commits on top of it", %{repo: repo} do
+      hook = Path.join([repo, ".git", "hooks", "post-commit"])
+
+      File.write!(hook, """
+      #!/bin/sh
+      rm "$0"
+      echo 2 > version
+      git add version
+      git commit -qm bump
+      """)
+
+      File.chmod!(hook, 0o755)
+
+      assert {{:ok, _}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Change a",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert git!(repo, ~w(log -2 --format=%s)) == "bump\nChange a\n"
+      assert git!(repo, ~w(status --porcelain)) == "?? b.txt\n"
+    end
+
+    test "is taken back when another commit lands right before it", %{repo: repo} do
+      meanwhile!(repo, "commit", "git reset -q; git add b.txt; git commit -qm theirs -- b.txt")
+
+      assert {{:error, message}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit_push",
+                 "commitMessage" => "Change a",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert message =~ "Another commit was made"
+      assert git!(repo, ~w(log -1 --format=%s)) == "theirs\n"
+      assert git!(repo, ~w(show HEAD:b.txt)) == "b\n"
+      assert File.read!(Path.join(repo, "a.txt")) == "two\n"
+      assert git!(repo, ~w(log -1 --format=%s origin/main)) == "init\n"
+    end
+  end
+
+  # hal-c2#3776: with nothing to commit in the picked files, the action went on and
+  # pushed commits the user had not asked about.
+  describe "picked files without a change" do
+    setup %{repo: repo} do
+      File.write!(Path.join(repo, "a.txt"), "two\n")
+      git!(repo, ~w(commit -q -am unpushed))
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+      File.write!(Path.join(repo, "c.txt"), "c\n")
+      git!(repo, ~w(add b.txt))
+      :ok
+    end
+
+    for action <- ~w(commit commit_push commit_push_pr),
+        {name, input} <- [
+          {"the user's message", %{"commitMessage" => "Change a"}},
+          {"a generated message", %{}},
+          {"a new branch", %{"commitMessage" => "Change a", "featureBranch" => true}}
+        ] do
+      test "stop #{action} with #{name}", %{repo: repo, origin: origin, tmp_dir: dir} do
+        fake_gh!(dir, "gh must not run")
+        input = Map.merge(unquote(Macro.escape(input)), %{"filePaths" => ["a.txt"]})
+        input = Map.merge(input, %{"cwd" => repo, "action" => unquote(action)})
+
+        assert {{:error, message}, events} = run(input)
+        assert message =~ "changes to commit"
+        assert %{"kind" => "action_failed"} = List.last(events)
+
+        assert git!(repo, ~w(log -1 --format=%s)) == "unpushed\n"
+        assert git!(origin, ~w(log -1 --format=%s main)) == "init\n"
+        assert git!(repo, ~w(branch --format=%\(refname:short\))) == "main\n"
+        assert git!(repo, ~w(status --porcelain)) == "A  b.txt\n?? c.txt\n"
+      end
+    end
+
+    test "still conclude a merge resolved to what the branch had", %{repo: repo} do
+      git!(repo, ~w(rm -q --cached b.txt))
+      for name <- ~w(b.txt c.txt), do: File.rm!(Path.join(repo, name))
+      git!(repo, ~w(checkout -q -b other HEAD~1))
+      File.write!(Path.join(repo, "a.txt"), "theirs\n")
+      git!(repo, ~w(commit -q -am theirs))
+      git!(repo, ~w(checkout -q main))
+      git!(repo, ~w(merge -q -s ours --no-commit other))
+
+      assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Merge",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert [_, _, _] = repo |> git!(~w(rev-list --parents -1 HEAD)) |> String.split()
+    end
   end
 
   # Upstream #24473: a git outside the MC switched the branch while the commit message was
@@ -1578,7 +1768,7 @@ defmodule HalC2.GitActionsTest do
     assert git!(shared, ~w(status --porcelain)) == ""
 
     assert {{:ok, %{"commit" => %{"status" => "skipped_no_changes"}}}, _} =
-             run(%{"cwd" => shared, "action" => "commit", "filePaths" => ["a.txt"]})
+             run(%{"cwd" => shared, "action" => "commit"})
 
     assert git!(shared, ~w(rev-list --count HEAD)) == "1\n"
   end
@@ -1669,6 +1859,38 @@ defmodule HalC2.GitActionsTest do
     """)
 
     File.chmod!(script, 0o755)
+    stand_in_git!(script)
+  end
+
+  # Stands in a git that runs the shell `script` in `repo`, as another process would,
+  # right before the first command that has the argument `command`.
+  defp meanwhile!(repo, command, script) do
+    dir = Path.dirname(repo)
+    file = Path.join(dir, "meanwhile-git")
+    once = Path.join(dir, "meanwhile-done")
+
+    File.write!(file, """
+    #!/bin/sh
+    case " $* " in
+      *" "#{sh(command)}" "*)
+        if mkdir #{sh(once)} 2>/dev/null; then
+          (
+            unset GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+            unset GIT_TRACE2_EVENT
+            cd #{sh(repo)} && { #{script}
+            }
+          ) >/dev/null 2>&1 3>&- || exit 99 ;
+        fi ;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(file, 0o755)
+    stand_in_git!(file)
+    once
+  end
+
+  defp stand_in_git!(script) do
     previous = Application.fetch_env(:hal_c2, :git_command)
     Application.put_env(:hal_c2, :git_command, script)
 
@@ -1679,6 +1901,12 @@ defmodule HalC2.GitActionsTest do
       end
     end)
   end
+
+  defp committed(repo),
+    do:
+      repo
+      |> git!(~w(show --format= --name-status --no-renames HEAD))
+      |> String.split("\n", trim: true)
 
   defp merge_in_progress!(repo) do
     git!(repo, ~w(checkout -q -b other))
@@ -1835,7 +2063,7 @@ defmodule HalC2.GitActionsTest do
     do: match?({_, 0}, System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid]))
 
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true, env: @no_global)
     out
   end
 end

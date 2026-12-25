@@ -310,19 +310,91 @@ defmodule HalC2.GitActions do
       nil ->
         %{"status" => "skipped_no_changes"}
 
-      %{"subject" => subject, "body" => body} ->
+      %{"subject" => subject, "body" => body, "picks" => picks} ->
         phase!(emit, "commit", "Committing...")
         on_branch!(cwd, branch)
         args = ["commit", "-m", subject] ++ if(body == "", do: [], else: ["-m", body])
 
-        case traced_commit(cwd, args, emit) do
-          {0, _err} ->
+        case commit_picks(cwd, picks, &traced_commit(cwd, args, &1, emit)) do
+          {0, _err, _sha} ->
             {:ok, sha} = Git.ok(cwd, ~w(rev-parse HEAD))
             %{"status" => "created", "commitSha" => String.trim(sha), "subject" => subject}
 
-          {_status, err} ->
+          {_status, err, _sha} ->
             fail!("git commit failed: #{last_lines(err)}")
         end
+    end
+  end
+
+  # Runs `commit`, given the environment its git needs, on what `suggestion/4` staged.
+  # Picked files (`:only`) are committed from a copy of the index that holds them and
+  # nothing else: another git can stage a file, or commit, at any moment, and the
+  # checkout's own index is read only when `git commit` starts (hal-c2#3777).
+  # `git commit --only` is not used: it commits a file made again under a picked
+  # rename's old name, and Git before 2.25 takes its paths only as arguments.
+  defp commit_picks(cwd, {:only, paths, moved}, commit) do
+    base =
+      with {:ok, sha} <- Git.ok(cwd, ~w(rev-parse -q --verify HEAD)),
+           do: [String.trim(sha)],
+           else: (_ -> [])
+
+    with_index_copy(cwd, fn _scratch, env ->
+      unstage_unpicked!(cwd, paths, moved, env)
+      staged = write_tree!(cwd, env)
+      {status, _err, sha} = committed = commit.(env)
+      if status == 0, do: settle_index!(cwd, base, staged, sha || "HEAD")
+      committed
+    end)
+  end
+
+  defp commit_picks(_cwd, _picks, commit), do: commit.([])
+
+  # Takes what is staged beside the picked files out of the index `env` names.
+  defp unstage_unpicked!(cwd, paths, moved, env) do
+    unstage_mc!(cwd, Workspace.git_scope(cwd).held, env)
+    picked = picked(paths)
+
+    cwd
+    |> staged_paths!(["--ignore-submodules=none"], env)
+    |> Enum.reject(&(covered?(&1, picked) or &1 in moved))
+    |> then(&unstage!(cwd, &1, env))
+
+    remove!(cwd, Enum.reject(moved, &covered?(&1, picked)), env)
+  end
+
+  # After the commit `sha` was made from a copy of the index that held the tree `staged`:
+  # what its hooks staged or committed is put in the checkout's index as it was
+  # committed. A commit made on one another git added since the copy (HEAD was `base`
+  # then) undoes that one's changes, so it is taken back and the action fails.
+  defp settle_index!(cwd, base, staged, sha) do
+    {:ok, out} = Git.ok(cwd, ~w(log -1 --no-show-signature --format=%H%n%P) ++ [sha])
+    [ours | parents] = String.split(out)
+
+    if parents != [] and parents != base do
+      git!(cwd, ["update-ref", "-m", "commit: taken back", "HEAD", hd(parents), ours])
+
+      fail!(
+        "Another commit was made in this checkout at the same moment, so this one was taken back. Try again."
+      )
+    end
+
+    # The commit stands even when another git holds the index now: its hooks' files then
+    # show as staged back.
+    with {:ok, out} <-
+           Git.ok(cwd, ~w(diff-tree -r -z --name-only --no-renames) ++ [staged, "HEAD"]),
+         :ok <- unstage(cwd, String.split(out, <<0>>, trim: true), []) do
+      :ok
+    else
+      {:error, reason} ->
+        require Logger
+        Logger.warning("the index was not updated after a commit in #{cwd}: #{inspect(reason)}")
+    end
+  end
+
+  defp write_tree!(cwd, env) do
+    case Git.ok(cwd, ~w(write-tree), env: env) do
+      {:ok, tree} -> String.trim(tree)
+      {:error, reason} -> fail!("git write-tree failed: #{inspect(reason)}")
     end
   end
 
@@ -332,25 +404,30 @@ defmodule HalC2.GitActions do
   # exit arrive in the order they happened; a trace file read beside the pipe could
   # show the exit first. Not fd 2: a git a hook runs inherits the target, and would
   # write its trace into output the hook reads. Returns `{exit status, stderr without
-  # the trace}`.
+  # the trace, the commit}`, the last as git's own summary abbreviates it (a hook's
+  # output is on stderr), nil when it printed none.
   # A commit past `hook_timeout/0` is stopped, the hook it was running with it.
-  defp traced_commit(cwd, args, emit) do
-    argv = HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args]
+  defp traced_commit(cwd, args, env, emit) do
+    git = Application.get_env(:hal_c2, :git_command, "git")
+    argv = HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec "$0" "$@" 3>&2), git | args]
 
     streamed =
-      Git.stopping(argv, hook_timeout(), fn argv, env ->
+      Git.stopping(argv, hook_timeout(), fn argv, run_env ->
         argv
         |> Exile.stream(
           cd: cwd,
-          env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"} | env]),
+          env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"} | run_env ++ env]),
           stderr: :consume,
           ignore_epipe: true
         )
-        |> Enum.reduce({nil, %{sid: nil, hook: nil, children: %{}, err: [], pending: %{}}}, fn
-          {:exit, {:status, status}}, {_, trace} -> {status, trace}
-          {:exit, _}, {_, trace} -> {1, trace}
-          {stream, data}, {status, trace} -> {status, trace_chunk(emit, trace, stream, data)}
-        end)
+        |> Enum.reduce(
+          {nil, %{sid: nil, hook: nil, children: %{}, err: [], sha: nil, pending: %{}}},
+          fn
+            {:exit, {:status, status}}, {_, trace} -> {status, trace}
+            {:exit, _}, {_, trace} -> {1, trace}
+            {stream, data}, {status, trace} -> {status, trace_chunk(emit, trace, stream, data)}
+          end
+        )
         |> then(&{:ok, &1})
       end)
 
@@ -369,7 +446,7 @@ defmodule HalC2.GitActions do
     if trace.hook,
       do: hook_finished(emit, trace.hook, nil)
 
-    {status, trace.err |> Enum.reverse() |> Enum.join("\n")}
+    {status, trace.err |> Enum.reverse() |> Enum.join("\n"), trace.sha}
   end
 
   defp trace_chunk(emit, trace, stream, data) do
@@ -429,7 +506,17 @@ defmodule HalC2.GitActions do
       })
     end
 
-    if stream == :stderr, do: %{trace | err: [line | trace.err]}, else: trace
+    cond do
+      stream == :stderr ->
+        %{trace | err: [line | trace.err]}
+
+      # `[main 1a2b3c4] subject`
+      sha = Regex.run(~r/^\[[^\]]+ ([0-9a-f]{4,})\] /, line) ->
+        %{trace | sha: trace.sha || List.last(sha)}
+
+      true ->
+        trace
+    end
   end
 
   defp trace_event(emit, trace, %{"event" => "child_start", "child_class" => "hook"} = record) do
@@ -473,13 +560,16 @@ defmodule HalC2.GitActions do
     })
   end
 
-  # Stages the chosen files (or everything) and writes the message; nil when
-  # nothing is staged. Picked paths are relative to the repository's top, as status
+  # Stages the chosen files (or everything) and writes the message, with what was
+  # staged as `"picks"` for `commit_picks/3`; nil when there is nothing to commit, and
+  # an error when files were named, as the action would go on to push or open a pull
+  # request the user meant for them (hal-c2#3776). Picked paths are relative to the
+  # repository's top, as status
   # lists them, whichever folder of it the project is (upstream #20175); a picked
-  # rename brings the path it left (`moved_from/2`). A message
-  # the writer model writes is written from a scratch copy of the index, and the
-  # real index is staged only once there is one: a writer that fails leaves the
-  # user's staging as it was (upstream #15532).
+  # rename brings the path it left (`moved_from/2`). The files are staged in a scratch
+  # copy of the index first, and in the real one only once there is something to commit
+  # and a message for it: a writer that fails, or picked files without a change, leave
+  # the user's staging as it was (upstream #15532).
   defp suggestion(cwd, branch, input, include_branch) do
     paths = with [_ | _] = paths <- input["filePaths"], do: paths, else: (_ -> nil)
     refuse_conflict_markers!(cwd, paths)
@@ -487,31 +577,44 @@ defmodule HalC2.GitActions do
     whole? = paths != nil and refuse_partial!(cwd, paths ++ moved)
     picks = paths && if(whole?, do: {:whole, paths ++ moved}, else: {:only, paths, moved})
 
-    case custom_message(input["commitMessage"]) do
-      {subject, body} ->
-        stage!(cwd, picks, [])
+    suggestion =
+      case custom_message(input["commitMessage"]) do
+        {subject, body} ->
+          suggestion = %{"subject" => subject, "body" => body}
 
-        if committable?(cwd, staged_summary(cwd, [])) do
-          %{"subject" => subject, "body" => body}
-          |> then(
-            &if(include_branch, do: Map.put(&1, "branch", feature_branch_name(subject)), else: &1)
-          )
-        end
+          suggestion =
+            if include_branch,
+              do: Map.put(suggestion, "branch", feature_branch_name(subject)),
+              else: suggestion
 
-      nil ->
-        generated =
-          with_scratch_index(cwd, fn env ->
-            stage!(cwd, picks, env)
+          # Everything is staged at once: finding nothing leaves the index as it was.
+          if paths == nil or with_scratch_index(cwd, &staged(cwd, picks, &1)),
+            do: staged(cwd, picks, []) && suggestion
 
-            summary = staged_summary(cwd, env)
+        nil ->
+          generated =
+            with_scratch_index(cwd, fn env ->
+              if summary = staged(cwd, picks, env),
+                do: write_message(cwd, branch, summary, include_branch, env)
+            end)
 
-            if committable?(cwd, summary),
-              do: write_message(cwd, branch, summary, include_branch, env)
-          end)
+          if generated, do: stage!(cwd, picks, [])
+          generated
+      end
 
-        if generated, do: stage!(cwd, picks, [])
-        generated
+    cond do
+      suggestion -> Map.put(suggestion, "picks", picks)
+      paths -> fail!("None of the chosen files has changes to commit, so the action stopped.")
+      true -> nil
     end
+  end
+
+  # Stages `picks` and tells what is staged then (`staged_summary/2`); nil when there is
+  # nothing to commit.
+  defp staged(cwd, picks, env) do
+    stage!(cwd, picks, env)
+    summary = staged_summary(cwd, env)
+    if committable?(cwd, summary), do: summary
   end
 
   # Something to commit: a staged change, or a merge, which records its second
@@ -571,26 +674,46 @@ defmodule HalC2.GitActions do
   defp unstage_mc!(_cwd, [], _env), do: :ok
 
   defp unstage_mc!(cwd, held, env) do
-    list = fn args ->
-      case Git.run(cwd, args, env: env) do
-        {:ok, %{status: 0, truncated: false, out: out}} -> String.split(out, <<0>>, trim: true)
-        _ -> fail!("Cannot commit: the staged files could not be read.")
-      end
-    end
-
     merged =
       for {ref, _name} <- @operations,
           ref?(cwd, ref),
-          path <- list.(["ls-tree", "-r", "-z", "--name-only", "--full-tree", ref, "--" | held]),
+          path <-
+            listed!(cwd, ~w(ls-tree -r -z --name-only --full-tree) ++ [ref, "--" | held], env),
           into: MapSet.new(),
           do: path
 
-    (@top_relative ++ ~w(diff --cached --name-only -z --no-renames --diff-filter=d --) ++ held)
-    |> list.()
+    cwd
+    |> staged_paths!(["--diff-filter=d", "--" | held], env)
     |> Enum.reject(&MapSet.member?(merged, &1))
+    |> then(&unstage!(cwd, &1, env))
+  end
+
+  # Puts `paths` back to HEAD's in the index `env` names (the checkout's own for `[]`).
+  defp unstage(_cwd, [], _env), do: :ok
+
+  defp unstage(cwd, paths, env) do
+    paths
     |> Enum.map(&top_literal/1)
     |> batches()
-    |> Enum.each(&(&1 != [] and git!(cwd, ["reset", "-q", "--" | &1], env: env)))
+    |> Enum.find_value(:ok, fn specs ->
+      with {:ok, _} <- Git.ok(cwd, ["reset", "-q", "--" | specs], env: env), do: nil
+    end)
+  end
+
+  defp unstage!(cwd, paths, env) do
+    with {:error, reason} <- unstage(cwd, paths, env),
+         do: fail!("git reset failed: #{inspect(reason)}")
+  end
+
+  # The staged paths, from the repository's top, both of a rename; `args` go to git diff.
+  defp staged_paths!(cwd, args, env),
+    do: listed!(cwd, @top_relative ++ ~w(diff --cached --name-only -z --no-renames) ++ args, env)
+
+  defp listed!(cwd, args, env) do
+    case Git.run(cwd, args, env: env) do
+      {:ok, %{status: 0, truncated: false, out: out}} -> String.split(out, <<0>>, trim: true)
+      _ -> fail!("Cannot commit: the staged files could not be read.")
+    end
   end
 
   # The path each picked rename left. Status lists a rename as its new path, and that
@@ -718,30 +841,40 @@ defmodule HalC2.GitActions do
   end
 
   # Runs `fun` with the environment of a copy of the checkout's index
-  # (`GIT_INDEX_FILE`) and an object directory of its own that reads the
+  # (`with_index_copy/2`) and an object directory of its own that reads the
   # repository's (`GIT_OBJECT_DIRECTORY`), so the files staged there leave nothing
-  # in the repository when no commit follows (upstream #34595). Both are in a
-  # private folder of the MC's scratch (`HalC2.Scratch`), removed afterwards
-  # whatever happens.
+  # in the repository when no commit follows (upstream #34595).
   # sobelow_skip ["Traversal.FileModule"]
   defp with_scratch_index(cwd, fun) do
-    [index, objects] = git_paths(cwd, ["index", "objects"])
+    [objects] = git_paths(cwd, ["objects"])
 
     # The repository's own alternates are named here, deepest first, rather than
     # reached through its objects: that would take one level more of git's five,
     # and git past them reads a repository with missing objects and exits 0.
     alternates = Enum.reverse(alternates(cwd)) ++ [c_quoted(objects)]
 
-    Scratch.with_dir("hal-c2-index", fn scratch ->
+    with_index_copy(cwd, fn scratch, env ->
       File.mkdir!(Path.join(scratch, "objects"))
-      # No index yet is an empty one.
-      File.cp(index, Path.join(scratch, "index"))
 
       fun.([
-        {"GIT_INDEX_FILE", Path.join(scratch, "index")},
         {"GIT_OBJECT_DIRECTORY", Path.join(scratch, "objects")},
-        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Enum.join(alternates, ":")}
+        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Enum.join(alternates, ":")} | env
       ])
+    end)
+  end
+
+  # Runs `fun` with a private folder of the MC's scratch (`HalC2.Scratch`), removed
+  # afterwards whatever happens, and the environment of a copy of the checkout's index
+  # in it (`GIT_INDEX_FILE`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_index_copy(cwd, fun) do
+    [index] = git_paths(cwd, ["index"])
+
+    Scratch.with_dir("hal-c2-index", fn scratch ->
+      copy = Path.join(scratch, "index")
+      # No index yet is an empty one.
+      File.cp(index, copy)
+      fun.(scratch, [{"GIT_INDEX_FILE", copy}])
     end)
   end
 
