@@ -448,10 +448,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # sweep that could read summaries, and so may still show their old branch's pull
   # request; old: branches whose pull request merged before the threads were made;
   # checked_out: {checkout, branch} pairs the branch's pull request was checked out
-  # onto; sub: what the subagent's thread shows; sub_asked: what it showed when it last
-  # had its branch asked about alone, `:never` when no such answer is held; last: what the
-  # last sweep returned (known only as the commands run); past: {branch, number, head} of the merged pull requests a branch had before the one
-  # in `world`; heads: worktree thread => the branch its checkout is on and the commit of
+  # onto; sub: what the subagent's thread shows; sub_asked: what it showed once its
+  # branch was last asked about alone, `:never` when no such answer is held; last: what the
+  # last sweep returned (known only as the commands run); past: {branch, number, head} of
+  # the merged pull requests a branch had before the one in `world`; unseen: branches whose
+  # newest pull request no sweep found open; heads: worktree thread => the branch its checkout is on and the commit of
   # each of its branches; commits: how many were made; from: number => {thread, commit,
   # open?} of the pull requests opened from a worktree's commit; configured: what each
   # configuration file says; project?: whether the project they are of is there.
@@ -476,6 +477,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       sub_asked: :never,
       last: nil,
       past: MapSet.new(),
+      unseen: MapSet.new(),
       heads: Map.new(@worktrees, &{&1, %{on: "main", commits: %{"main" => 0, "side" => 0}}}),
       commits: 0,
       from: %{},
@@ -622,6 +624,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       state
       | world: Map.put(state.world, branch, {number, "open", head}),
         past: MapSet.put(state.past, {branch, merged, merged_head}),
+        unseen: MapSet.put(state.unseen, branch),
         old: MapSet.delete(state.old, branch),
         forgotten: MapSet.delete(state.forgotten, branch),
         checked_out: MapSet.reject(state.checked_out, &(elem(&1, 1) == branch)),
@@ -672,9 +675,16 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # it shows no open pull request and the thread has not had that answer as it is.
   def next_state(state, _result, {:call, _, :rename_subagent, []}) do
     case state.world[@sub_branch] do
-      {n, "open", _} -> %{state | sub: n, sub_asked: :never}
-      _ when state.sub_asked == state.sub -> state
-      _ -> %{state | sub: finished_answer(state, state.sub), sub_asked: state.sub}
+      {n, "open", _} ->
+        %{state | sub: n, sub_asked: :never}
+
+      _ when state.sub_asked == state.sub ->
+        state
+
+      # The answer holds for what the thread shows from it.
+      _ ->
+        shown = finished_answer(state, state.sub)
+        %{state | sub: shown, sub_asked: shown}
     end
   end
 
@@ -728,6 +738,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         switched: MapSet.new(),
         restarted: false,
         stale: if(state.failing, do: state.stale, else: MapSet.new()),
+        unseen: MapSet.filter(state.unseen, &(not match?({_, "open", _}, state.world[&1]))),
         last: result
     }
 
@@ -783,12 +794,14 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       end)
 
     # A settled thread is not swept, so it may still show the merged one its branch had
-    # before.
+    # before. So may one whose branch opened and merged its next between two sweeps: the
+    # answer its branch gave is believed a while.
     ours? =
       Enum.all?(@threads, fn t ->
         result.records[t] in [nil, number(state.world[state.on[t]])] or
           (state.failing and MapSet.member?(state.stale, t)) or
-          (MapSet.member?(result.settled, t) and past?(state, state.on[t], result.records[t]))
+          ((MapSet.member?(result.settled, t) or MapSet.member?(state.unseen, state.on[t])) and
+             past?(state, state.on[t], result.records[t]))
       end)
 
     # Nothing changed for two sweeps: git has nothing new to say, but where a condition
@@ -888,7 +901,12 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
           MapSet.member?(MapSet.union(merged, past), before.record) and
           not match?({_, "open", _}, state.world[state.on[t]])
 
-      settled? == (before.override == "settled" or settles?) or
+      # One that recorded none asks its branch, which may still answer from before the merge.
+      branch? =
+        before.override == nil and before.auto? and not before.links? and
+          before.record == nil and match?({_, "merged", _}, state.world[state.on[t]])
+
+      settled? == (before.override == "settled" or settles?) or branch? or
         (settles? and MapSet.member?(past, before.record))
     end)
   end
@@ -1187,6 +1205,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # counts the reads of.
   def auto_settle do
     settle()
+    # Settlement goes by the threads' sidebar rows, which discovery's last writes reach later.
+    flush()
     before = Map.new(@threads, &{&1, thread(&1)})
     {:ok, _} = Supervisor.start_child(HalC2.Prop.Services, {Settlement, interval: nil})
     :ok = Settlement.sweep()
