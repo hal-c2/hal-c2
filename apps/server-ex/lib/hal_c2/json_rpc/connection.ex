@@ -70,8 +70,12 @@ defmodule HalC2.JsonRpc.Connection do
   # `Connection` code meanwhile: a `try` here kept every caller on the old version
   # across an upgrade, and the next one killed them. A call that reaches a
   # connection already stopped exits (`:noproc`); `HalC2.Acp` treats that as closed.
-  def call(conn, method, params, timeout \\ 30_000),
+  def call(conn, method, params, timeout \\ call_wait()),
     do: GenServer.call(conn, {:call, method, params}, timeout)
+
+  # How long a request waits for its answer; a turn's prompt is sent with `request/5`,
+  # which waits as long as the turn takes.
+  defp call_wait, do: Application.get_env(:hal_c2, :json_rpc_call_ms, 30_000)
 
   @doc """
   What a `call/4` that exited because the connection was gone failed with, for the
