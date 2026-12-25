@@ -99,7 +99,7 @@ defmodule HalC2.CodexDelegatedLimitPropTest do
 
   # n: the latest child; phase: nil before one, then `:running`, `:asked` (its turn
   # stopped, the reset still to come), `:waiting` (for the reset), `:failed` or `:done` as
-  # its caller was told; windows: whether Codex reported a used-up window to its session.
+  # its caller was told; windows: whether Codex's newest report has a used-up window.
   def initial_state, do: %{n: 0, phase: nil, windows: false}
 
   def command(%{phase: phase} = state) when phase in [nil, :failed, :done] do
@@ -151,9 +151,8 @@ defmodule HalC2.CodexDelegatedLimitPropTest do
     do: %{n: n, phase: :running, windows: false}
 
   def next_state(state, _result, {:call, _, :report, [_, used_up?]}) do
-    windows = state.windows or used_up?
-    phase = if state.phase == :asked and windows, do: :waiting, else: state.phase
-    %{state | windows: windows, phase: phase}
+    phase = if state.phase == :asked and used_up?, do: :waiting, else: state.phase
+    %{state | windows: used_up?, phase: phase}
   end
 
   def next_state(state, _result, {:call, _, :stop_on_limit, _}),
