@@ -1817,11 +1817,15 @@ defmodule HalC2.TextGeneration do
     |> MapSet.difference(MapSet.new(@empty_words))
   end
 
-  @doc "A git branch name fragment from free text (`update` when nothing is left)."
+  @doc """
+  A git branch name fragment from free text (`update` when nothing is left). Accented
+  letters keep their plain letter; a Latin letter without one (`ß`) is left out, so it
+  does not split its word.
+  """
   def branch_fragment(raw) do
     raw
     |> String.trim()
-    |> String.downcase()
+    |> HalC2.TextFold.fold_name()
     |> String.replace(~r/['"`]/, "")
     |> String.replace(~r{^[./\s_-]+|[./\s_-]+$}, "")
     |> String.replace(~r{[^a-z0-9/_-]+}, "-")

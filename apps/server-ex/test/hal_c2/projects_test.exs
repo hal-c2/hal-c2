@@ -32,7 +32,9 @@ defmodule HalC2.ProjectsTest do
              })
 
     assert File.dir?(root)
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"title" => "app"}}}]}}, 1_000
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"title" => "app"}}}]}},
+                   HalC2.Test.Wait.ms()
 
     # Results are complete `Project`s, null fields included.
     assert {:ok, %{"title" => "Renamed", "deletedAt" => nil, "scripts" => []}} =
@@ -499,7 +501,7 @@ defmodule HalC2.ProjectsTest do
     git!(root, ~w(checkout -q --detach))
     :ok = HalC2.Shell.subscribe(self())
     assert {:ok, _} = create("p1", root)
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", _}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", _}}]}}, HalC2.Test.Wait.ms()
 
     assert {:ok, %{"status" => "remote_added"}} =
              HalC2.SourceControl.publish(%{

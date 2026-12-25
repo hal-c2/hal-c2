@@ -1719,6 +1719,53 @@ Feature: Delegating tasks to subagents
       | its question is answered     |
       | its question is closed       |
 
+  # hal-c2/hal-c2#3175: a question the child works on past is answered with a message, and
+  # stays open for the user once the child finished. Its wake then still ran.
+  @mc
+  Scenario Outline: A wake about a question the child worked on past is dropped once nobody needs the answer
+    Given a delegated child asked a question without stopping and a wake about it is queued on its busy parent
+    When <gone> before the parent's turn ends
+    Then the parent is not woken about that question
+
+    Examples:
+      | gone                     |
+      | the child finishes       |
+      | its question is answered |
+      | its question is closed   |
+
+  # hal-c2/hal-c2#3720: a message sent as the parent's turn ended started the queue without
+  # looking at the wake first in it.
+  @mc
+  Scenario Outline: A wake about an answered question gives way to the user's messages however the queue starts
+    Given a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user
+    When <start>
+    Then the wake leaves the queue without running
+    And the user's messages start instead, in the order they were sent
+
+    Examples:
+      | start                                                              |
+      | the parent's turn ends                                             |
+      | the user sends the parent another message just as its turn ends    |
+      | the parent's turn ends with its queue held and the user resumes it |
+
+  @mc
+  Scenario: A wake about an answered question does not run when the MC starts again
+    Given a wake about a child's answered question is queued on its busy parent, ahead of two messages of the user
+    When the MC stops as that wake is about to start, and starts again
+    Then the wake leaves the queue without running
+    And the user's messages wait, held, until the user resumes the queue
+
+  @mc
+  Scenario Outline: A wake about a question that is still open runs in its turn
+    Given a wake about a child's open question is queued on its busy parent, ahead of two messages of the user
+    When <start>
+    Then the parent is woken about that question before the user's messages start
+
+    Examples:
+      | start                                                           |
+      | the parent's turn ends                                          |
+      | the user sends the parent another message just as its turn ends |
+
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
   # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the
   # parent's MC; a send to a child that moved away runs there, where the parent is unknown.
