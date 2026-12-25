@@ -150,6 +150,9 @@ def refusal(name):
     with open(path) as f:
         return f.read()
 
+# The code Codex's refusals carry: FAKE_CODEX_REFUSE_CODE, or JSON-RPC's invalid request.
+REFUSE_CODE = int(os.environ.get("FAKE_CODEX_REFUSE_CODE", "-32600"))
+
 
 def limits_fail():
     """Whether this quota read, after a redemption, is one FAKE_CODEX_LIMITS_FAIL still fails."""
@@ -497,7 +500,7 @@ for line in sys.stdin:
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
     elif method in ("thread/start", "thread/resume") and refusal("FAKE_CODEX_REFUSE_OPEN") is not None:
         # While the file FAKE_CODEX_REFUSE_OPEN names exists, opening a thread is refused with its text.
-        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
+        send({"id": mid, "error": {"code": REFUSE_CODE, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
     elif method in ("thread/start", "thread/resume"):
         # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
         # answered, as an app-server slow to open one.
@@ -574,7 +577,7 @@ for line in sys.stdin:
         # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
         refused = refusal("FAKE_CODEX_REFUSE_START")
         if refused is not None:
-            send({"id": mid, "error": {"code": -32600, "message": refused}})
+            send({"id": mid, "error": {"code": REFUSE_CODE, "message": refused}})
             continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".

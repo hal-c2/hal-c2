@@ -39,6 +39,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   alias HalC2.Orchestration.{
     AppliedModel,
+    ContinuationRetry,
     Entities,
     NativeSubagent,
     UnreadSteers,
@@ -608,13 +609,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     case opened do
       {:error, {:refused, message}} ->
         unsent(state, turn)
-        finish(state, "failed", message)
+        finish(ContinuationRetry.refused(state), "failed", message)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
 
       # The session kept, with what it now knows of its launch (`retune/2`).
       {:error, {:refused, message, kept}} ->
         unsent(kept, turn)
-        finish(kept, "failed", message)
+        finish(ContinuationRetry.refused(kept), "failed", message)
         {:reply, :ok, %{kept | turn: nil, last_ids: last_ids}}
 
       {:ok, state, turn} ->

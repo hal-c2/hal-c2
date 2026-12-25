@@ -19,14 +19,14 @@ use hal_c2_mobile::push_inbox::{self, ActivityRow, Device, Inbox};
 use hal_c2_mobile::push_system::{Answered, Changed, Distributor, Permission, PushSystem};
 use hal_c2_shell::bridge::Bridge;
 use ljos::ljos_engine::WeakEngine;
-use ljos::prelude::{ApplicationState, Engine, ObjectId};
+use ljos::prelude::{ApplicationState, Engine};
 use serde_json::{Map, Value as Json, json};
 
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::gherkin::Table;
 use crate::harness::{Captures, Failure, Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
-use crate::phone::home::home_more;
+use crate::phone::home::{home_more, settings_row_name};
 use crate::phone::pairing::thread_list;
 use crate::phone::thread::{data_of, have_thread, open_thread, shown_thread};
 use crate::world::World;
@@ -827,12 +827,6 @@ fn go_home(world: &mut World) -> Outcome {
     })
 }
 
-fn object_name(engine: &Engine, item: ObjectId) -> String {
-    engine
-        .to_js_string(&engine.read_by_name(item, "objectName"))
-        .to_string()
-}
-
 /// Home's More, Settings, and its Notifications page.
 fn open_notification_settings(world: &mut World) -> Outcome {
     open_settings_page(world, "/settings/notifications", "notificationsSettings")
@@ -852,7 +846,7 @@ pub fn open_settings_page(world: &mut World, to: &str, page: &str) -> Outcome {
     )?;
     let find = |world: &World| {
         world.find_where(|engine, item| {
-            object_name(engine, item).starts_with("settingsRow")
+            settings_row_name(engine, item).is_some()
                 && data_of(world, item, "modelData")["to"] == to
         })
     };

@@ -26,6 +26,12 @@ name: CI
 # organisation's two free runners have hundreds of jobs queued. A push to main, the main check, the
 # nightly run and a dispatch run every job to its end, so the `main-check` issue lists every
 # break.
+#
+# The MC jobs run with Mix's build lock off (MIX_OS_CONCURRENCY_LOCK): each runs one mix at a
+# time on its own machine, and before Elixir 1.21 a lock taken again can draw the TCP port it
+# had before, take its own socket for another holder's, and wait for itself until the job
+# times out (#3344). Turn it on again with Elixir 1.21. The TUI's job starts MCs through mix
+# side by side, so it keeps the lock.
 
 on:
   pull_request:
@@ -185,6 +191,7 @@ jobs:
     timeout-minutes: 20
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
     defaults:
       run:
         working-directory: apps/server-ex
@@ -245,17 +252,6 @@ jobs:
           # maude.install asks the GitHub API for releases; unauthenticated, runners hit its rate limit.
           GITHUB_TOKEN: ${{ github.token }}
 
-      # Mix prints the OS pid that holds the build lock but not what it is. A step that
-      # timed out waiting (#3344) leaves this as the only record of the holder; the
-      # runner kills it as an orphan right after. Its start time names the step that
-      # left it, since an orphan's parent is init.
-      - name: Who holds the build lock
-        if: failure() || cancelled()
-        working-directory: ${{ github.workspace }}
-        run: |
-          pids=$(pgrep -d, -f 'beam|erl_child|mix') || exit 0
-          ps -o pid,ppid,lstart,args -p "$pids" || true
-
       # Only main's, which every branch can restore; a pull request's serves that pull
       # request alone, and fills the repository's 10 GB with copies of main's.
       - name: Save deps, build and Maude
@@ -292,6 +288,7 @@ jobs:
     timeout-minutes: 10
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
     defaults:
       run:
         working-directory: apps/server-ex
@@ -341,6 +338,7 @@ jobs:
     timeout-minutes: 210
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
       HAL_C2_TEST_SLOWEST: 10
     defaults:
       run:
@@ -487,6 +485,7 @@ jobs:
         shard: [1, 2, 3, planner]
     env:
       MIX_ENV: prop
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
     defaults:
       run:
         working-directory: apps/server-ex
@@ -589,6 +588,7 @@ jobs:
         proof: ${{ fromJSON(needs.changes.outputs.proofs) }}
     env:
       MIX_ENV: proof
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
     defaults:
       run:
         working-directory: apps/server-ex
@@ -648,6 +648,7 @@ jobs:
         dirs: ${{ fromJSON(needs.changes.outputs.scenarios) }}
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # the header
       NAMED: ${{ needs.changes.outputs.named }}
     defaults:
       run:

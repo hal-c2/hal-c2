@@ -247,6 +247,7 @@ defmodule HalC2.Muse.ThreadRuntime do
       {:error, reason, state} ->
         Logger.warning("muse turn failed to start: #{HalC2.Acp.Stderr.redact(inspect(reason))}")
         failure = start_failure("Muse Code", format(reason))
+        state = HalC2.Orchestration.ContinuationRetry.refused(state, reason)
         finish(state, "failed", HalC2.Acp.Stderr.last_words(failure, reason))
         {:reply, :ok, %{state | turn: nil}}
     end

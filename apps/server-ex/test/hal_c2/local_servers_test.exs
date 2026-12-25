@@ -68,6 +68,20 @@ defmodule HalC2.LocalServersTest do
     reason
   end
 
+  # The MC's scan asks the listeners of this VM for a page, a test's own end among them.
+  test "a fake server is awaited past connections that are not its own" do
+    server = FakeServer.open()
+    connect = fn -> :gen_tcp.connect({127, 0, 0, 1}, server.control, [:binary]) end
+    {:ok, page} = connect.()
+    :ok = :gen_tcp.send(page, "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
+    {:ok, silent} = connect.()
+    :ok = :gen_tcp.close(silent)
+
+    {"", 0} = System.cmd("sh", ["-c", FakeServer.command(server) <> " >/dev/null 2>&1 &"])
+    assert %{processes: [%{pid: pid}]} = FakeServer.await(server)
+    assert is_integer(pid)
+  end
+
   # --- what is sent to a listener --------------------------------------------------------
 
   test "a thread's server that appears while someone watches is sent nothing" do

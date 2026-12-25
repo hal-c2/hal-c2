@@ -18,11 +18,15 @@ defmodule HalC2.SettlementPropTest do
     last wake when it was snoozed, and never by them while they are off;
   - each does so by itself, with no sweep, once the last of its work, or its parent,
     ends; a pin, an owed result, a snooze or an age that goes is left for a sweep,
-    which settles all that is left.
+    which settles all that is left;
+  - a thread its stream refused to settle, as its row did not show a change or the
+    result it is owed, is judged again at its next change, whatever that is.
 
-  After every command the test waits for the service to have judged what the command
-  changed, and compares which threads are settled with the model. The work is written as
-  the turn writer and the delegation would leave it; no provider is behind it.
+  A change may reach a thread's stream and not yet its sidebar row (`touch/1`), so the
+  next check may judge it by the row before. After every other command the test waits for
+  the service to have judged what the command changed. After each it compares which threads
+  are settled with the model. The work is written as the turn writer and the delegation
+  would leave it; no provider is behind it.
   """
 
   use ExUnit.Case, async: false
@@ -81,7 +85,9 @@ defmodule HalC2.SettlementPropTest do
   # --- model ----------------------------------------------------------------------
 
   # rules: whether the settings settle quiet threads; threads: what holds each, by name,
-  # `work` being the kinds of `@work` it has; `quiet`, whether it woke or was made days ago.
+  # `work` being the kinds of `@work` it has; `quiet`, whether it woke or was made days ago;
+  # `refused`, whether it was due when last judged but for a result it is owed; touched:
+  # the thread the last command left with a row to come, or nil.
   def initial_state do
     thread = %{
       settled: false,
@@ -92,17 +98,31 @@ defmodule HalC2.SettlementPropTest do
       snoozed: false,
       off: false,
       quiet: true,
+      refused: false,
       work: MapSet.new()
     }
 
-    %{rules: false, threads: Map.new(@threads, &{&1, thread})}
+    %{rules: false, touched: nil, threads: Map.new(@threads, &{&1, thread})}
   end
 
   # A thread that is snoozed is mostly woken next: only a wake with the rules on, before
-  # its quiet days pass again, shows that the wake counts.
+  # its quiet days pass again, shows that the wake counts. A touch is mostly followed by
+  # what judges the thread, as any other command brings its row.
   def command(state) do
     snoozed = for {id, %{snoozed: true}} <- state.threads, do: id
     wake = if snoozed != [], do: [{12, {:call, __MODULE__, :wake, [oneof(snoozed)]}}], else: []
+
+    judged =
+      case state.touched do
+        nil ->
+          []
+
+        @parent ->
+          [{40, {:call, __MODULE__, :rules, [true]}}]
+
+        _child ->
+          for end_ <- ~w(settle archive delete)a, do: {15, {:call, __MODULE__, end_, [@parent]}}
+      end
 
     frequency([
       {8, {:call, __MODULE__, :start, [oneof(@threads), oneof(@work)]}},
@@ -118,8 +138,9 @@ defmodule HalC2.SettlementPropTest do
       {2, {:call, __MODULE__, :age, [oneof(@threads)]}},
       {2, {:call, __MODULE__, :auto_settle, [oneof(@threads), bool()]}},
       {4, {:call, __MODULE__, :rules, [bool()]}},
+      {6, {:call, __MODULE__, :touch, [oneof(@threads)]}},
       {5, {:call, __MODULE__, :sweep, []}}
-      | wake
+      | wake ++ judged
     ])
   end
 
@@ -157,16 +178,23 @@ defmodule HalC2.SettlementPropTest do
   defp allowed?(:age, [], t), do: not t.quiet and not t.snoozed
   defp allowed?(:auto_settle, [on?], t), do: t.off == on? and not t.archived
 
+  defp allowed?(:touch, [], _t), do: true
+
   # The threads a command changes in a way the service watches are checked at once, with
   # the subagents of one that ended; those that settle are changes of their own.
-  def next_state(state, _result, {:call, _, :sweep, []}), do: compare(state, @threads)
+  def next_state(state, _result, {:call, _, fun, args}) do
+    touched = if fun == :touch, do: hd(args)
+    next(%{state | touched: touched}, fun, args)
+  end
 
-  def next_state(state, _result, {:call, _, :rules, [on?]}),
-    do: compare(%{state | rules: on?}, @threads)
+  defp next(state, :sweep, []), do: judge(state, @threads)
+  defp next(state, :rules, [on?]), do: judge(%{state | rules: on?}, @threads)
 
-  def next_state(state, _result, {:call, _, fun, [id | args]}) do
-    state = %{state | threads: Map.update!(state.threads, id, &change(fun, args, &1))}
-    if watched?(fun, args), do: compare(state, [id | children(id)]), else: state
+  defp next(state, fun, [id | args]) do
+    judged? = watched?(fun, args) or state.threads[id].refused
+    change = &%{change(fun, args, &1) | refused: false}
+    state = %{state | threads: Map.update!(state.threads, id, change)}
+    if judged?, do: judge(state, [id | children(id)]), else: state
   end
 
   defp change(:start, [kind], t), do: %{t | work: MapSet.put(t.work, kind)}
@@ -185,34 +213,41 @@ defmodule HalC2.SettlementPropTest do
   defp change(:wake, [], t), do: woken(t)
   defp change(:age, [], t), do: %{t | quiet: true}
   defp change(:auto_settle, [on?], t), do: %{t | off: not on?}
+  defp change(:touch, [], t), do: t
 
-  defp settled(t), do: %{woken(t) | settled: true, kept: false, pinned: false}
+  defp settled(t), do: %{woken(t) | settled: true, kept: false, pinned: false, refused: false}
   defp woken(t), do: %{t | snoozed: false, quiet: t.quiet and not t.snoozed}
 
   # An owed result, a pin, a snooze and time passing are left for the sweep.
   defp watched?(fun, [kind]) when fun in [:start, :finish], do: kind != :owed
-  defp watched?(fun, _args), do: fun not in ~w(pin unpin snooze wake age)a
+  defp watched?(fun, _args), do: fun not in ~w(pin unpin snooze wake age touch)a
 
   defp children(@parent), do: @children
   defp children(_id), do: []
 
-  defp compare(state, ids) do
-    case Enum.find(ids, &settles?(state, &1)) do
+  # Settles those of `ids` that are due, and what their ends make due.
+  defp judge(state, ids) do
+    case Enum.find(ids, &(due?(state, &1) and not owed?(state, &1))) do
       nil ->
-        state
+        for id <- ids, due?(state, id), reduce: state do
+          state -> put_in(state.threads[id].refused, true)
+        end
 
       id ->
         state = %{state | threads: Map.update!(state.threads, id, &settled/1)}
-        compare(state, Enum.uniq(ids ++ children(id)))
+        judge(state, Enum.uniq(ids ++ children(id)))
     end
   end
 
-  defp settles?(state, id) do
+  defp owed?(state, id), do: :owed in state.threads[id].work
+
+  # Whether nothing its row shows holds the thread: a result it is owed is not on it.
+  defp due?(state, id) do
     t = state.threads[id]
 
     held? =
       t.settled or t.kept or t.archived or t.deleted or t.pinned or t.snoozed or t.off or
-        MapSet.size(t.work) > 0
+        MapSet.size(MapSet.delete(t.work, :owed)) > 0
 
     parent = state.threads[@parent]
 
@@ -318,6 +353,13 @@ defmodule HalC2.SettlementPropTest do
   # Days pass since the thread woke.
   def age(id), do: commit(id, "thread", id, %{"lastSnoozeWakeAt" => days_ago(8)})
 
+  # A change the service does not watch, left for its row to follow when it does.
+  def touch(id) do
+    title = "touched #{System.unique_integer([:positive])}"
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"title" => title}}}])
+    :ok
+  end
+
   def rules(on?) do
     {settings, version} = HalC2.Settings.get()
 
@@ -401,13 +443,16 @@ defmodule HalC2.SettlementPropTest do
 
   # Each round carries one change to the sidebar, the service's check of it, and what
   # that settles back to the sidebar; a parent's end settles its subagents in the next.
+  # The parent's row comes alone, so its subagents may be judged before theirs come.
   defp settle_down do
     for _round <- 1..4 do
-      for id <- @threads, do: HalC2.Streams.flush_shell(id)
-      :ok = GenServer.call(HalC2.Shell, :sync)
-      # The rows, then the check they had it send itself.
-      _ = :sys.get_state(Settlement)
-      _ = :sys.get_state(Settlement)
+      for id <- @threads do
+        HalC2.Streams.flush_shell(id)
+        :ok = GenServer.call(HalC2.Shell, :sync)
+        # The row, then the check it had it send itself.
+        _ = :sys.get_state(Settlement)
+        _ = :sys.get_state(Settlement)
+      end
     end
 
     :ok

@@ -5173,14 +5173,16 @@ defmodule HalC2.Steps.Providers.Opencode do
     FakeAcp.await_run(context, "completed")
     assert server_names(context) == ["hal-c2"]
 
-    # The idle eviction: the thread's agent process is gone.
+    # The idle eviction: the thread's agent process is gone. No stream state names it, so
+    # the runtime has seen it once the connection is down and the runtime answered after
+    # that. A turn sent sooner would go to the connection that is ending.
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, World.thread_id(context, @thread))
     %{conn: conn} = :sys.get_state(runtime)
     %{sub: sub} = :sys.get_state(conn)
+    ref = Process.monitor(conn)
     {_, 0} = System.cmd("kill", ["-9", "#{HalC2.Subprocess.os_pid(sub)}"])
-
-    # No stream state names the eviction: the next turn finds the agent gone
-    # and must open (and register the tools on) a fresh session.
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+    assert %{conn: nil} = :sys.get_state(runtime)
 
     Map.put(context, :thread, @thread)
   end
