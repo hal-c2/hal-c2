@@ -83,6 +83,8 @@ defmodule HalC2.Application do
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.
       HalC2.AgentSandbox.Proxy,
+      # Removes the folders of microVM launches that are over, an earlier MC's first.
+      {HalC2.AgentSandbox.MicroVM.RunDirs, []},
       # Turns for the git and `gh` commands, so asking at once does not flood the machine.
       HalC2.CommandTurns,
       # Turns for the streams migrating an older MC's long snapshot, one at a time.

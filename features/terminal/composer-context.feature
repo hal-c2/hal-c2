@@ -34,8 +34,8 @@ Feature: Adding terminal output to a message
     Then the draft gains an excerpt labelled "Terminal 2 line 7"
 
   # Upstream #29804: a terminal selection over the 64,000 character limit made the message fail
-  # to send.
-  @backlog @desktop @tui
+  # to send. The marker counts within the 64,000.
+  @desktop @tui
   Scenario: A very large terminal selection is cut so the message still sends
     Given the user added 90,000 characters of a build log from "Terminal 1" to the chat
     When the user sends the message

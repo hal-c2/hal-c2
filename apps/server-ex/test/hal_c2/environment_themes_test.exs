@@ -145,7 +145,7 @@ defmodule HalC2.EnvironmentThemesTest do
     write(tmp, "elsewhere.json", theme("Linked"))
     File.ln_s!(Path.join(tmp, "elsewhere.json"), Path.join(dir, "linked.json"))
     earlier = File.read!(Path.join(dir, "desk.json"))
-    File.mkdir_p!(Path.join(tmp, "settings.json.hal-c2.tmp"))
+    HalC2.Test.Env.put_app(:file_rename, fn _tmp, _path -> {:error, :eio} end)
 
     for id <- ~w(desk linked fresh) do
       assert {:error, message} =
