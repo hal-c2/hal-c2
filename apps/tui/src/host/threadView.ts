@@ -60,6 +60,7 @@ import {
   type TimelineView,
   planLimitRecovery,
 } from "./timelineState.ts";
+import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The open thread's view state (port of the timeline, approval, question,
 // plan, revert and diff parts of ChatView). Publishes `timeline`,
@@ -74,6 +75,8 @@ const CITATION_PAGES = 20;
 const COPIED_MARK_MS = 2000;
 
 export interface ThreadViewOptions {
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName?: KeyNameOf;
   readonly store: Store;
   readonly client: TuiClient;
   readonly state: PropertyMap;
@@ -139,6 +142,8 @@ export interface ThreadView {
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
+  /** The keys were rebound: redraw the hints that name them. */
+  readonly keysChanged: () => void;
   /** Stop the timers the view started. */
   readonly dispose: () => void;
   /** The open thread's palette entries (copy the reply, …). */
@@ -243,6 +248,7 @@ const toggled = (set: ReadonlySet<string>, id: string): Set<string> => {
 
 export function createThreadView(options: ThreadViewOptions): ThreadView {
   const { store, client, state } = options;
+  const keyName = options.keyName ?? DEFAULT_KEY_NAMES;
   const palette = options.palette ?? THEME;
 
   let detail: OrchestrationThread | null = null;
@@ -430,7 +436,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const publishTimeline = () => {
     linkedUrls.clear();
+    const threadKeys = keyPair(keyName("thread.previous"), keyName("thread.next"));
     timeline = buildTimelineState({
+      keyName,
       detail,
       hasOlderTurns: page?.hasMore ?? false,
       loadingOlderTurns: page?.loadingOlder ?? false,
@@ -455,7 +463,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       timestampFormat: options.timestampFormat?.() ?? "locale",
       palette,
       emptyHint: projectHint
-        ? `${projectHint} — Enter to expand, then Alt+↑/↓ to pick a thread.`
+        ? `${projectHint} — Enter to expand, then ${threadKeys ? `${threadKeys} to pick a thread` : "pick a thread"}.`
         : "Select a thread to view its conversation.",
       error: threadError(),
       attachments: attachments.get,
@@ -889,7 +897,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const options = (active?.options ?? []).map((option) => ({
       decision: option.decision,
       label: option.label,
-      key: approvalKey(option.decision),
+      key: approvalKey(option.decision, keyName),
       warning: option.warning ?? "",
     }));
     const canRespond = active !== null && !active.notResumable;
@@ -919,11 +927,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       problem: active?.notResumable ? PROVIDER_GONE : "",
       hint: canRespond
         ? [
-            ...(count > 1 ? ["↑/↓ select"] : []),
-            ...options.map((option) => `${option.key} ${option.label}`),
+            ...(count > 1
+              ? keyed(keyPair(keyName("approval.previous"), keyName("approval.next")), "select")
+              : []),
+            ...options.map((option) => [option.key, option.label].filter(Boolean).join(" ")),
             // The prompt's text goes with a decline as the reply.
             ...(options.some((option) => option.decision === "decline")
-              ? ["Alt+R Deny with reply"]
+              ? keyed(keyName("approval.reply"), "Deny with reply")
               : []),
           ].join(" · ")
         : "",
@@ -1032,14 +1042,19 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** Key hints the thread adds to the prompt's own (^Y, ^A/^R, a set-aside question). */
   const publishHints = () => {
     const plan = detail ? latestActionableProposedPlan(detail) : null;
+    const approve = keyPair(keyName("approval.approve"), keyName("approval.decline"));
+    const walk = keyPair(keyName("approval.previous"), keyName("approval.next"));
     const items = [
-      ...(plan ? ["^Y implement"] : []),
+      ...(plan ? keyed(keyName("plan.implement"), "implement") : []),
       ...(approvals.length > 0
-        ? [approvals.length > 1 ? "^A/^R approve (↑/↓)" : "^A/^R approve"]
+        ? keyed(approve, approvals.length > 1 && walk ? `approve (${walk})` : "approve")
         : []),
     ];
+    const reopen = keyName("userInput.reopen");
     const banner =
-      activeQuestion() && question.deferred ? "⚠ question pending — ^U to answer" : null;
+      activeQuestion() && question.deferred
+        ? `⚠ question pending${reopen === null ? "" : ` — ${reopen} to answer`}`
+        : null;
     state.set("threadHints", { items, text: items.join(" · "), banner });
   };
 
@@ -2134,6 +2149,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   return {
     sync,
+    keysChanged: () => {
+      publishInteraction();
+      publishTimeline();
+    },
     setPaneWidth: (width) => {
       const nextComposerWidth = options.composerWidth?.() ?? 0;
       if (nextComposerWidth !== composerWidth) {

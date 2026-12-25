@@ -5,6 +5,7 @@ import type { MutedThreadsStore } from "../mutedThreads.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { environmentOf, errorText, type Machine } from "./shared.ts";
+import { DEFAULT_KEY_NAMES, type KeyNameOf } from "../../keymap.ts";
 
 // Updating servers and their providers. The app and a server can be on
 // different versions: a server behind this app is offered its update where the
@@ -97,6 +98,7 @@ export function createUpdateNotice(ctx: {
   readonly appVersion: string | null;
   readonly dismissed: MutedThreadsStore;
   readonly publish: (notice: TuiUpdateNotice | null) => void;
+  readonly keyName?: KeyNameOf;
 }) {
   let current: TuiUpdateNotice | null = null;
   const pending = new Set<Promise<unknown>>();
@@ -108,6 +110,7 @@ export function createUpdateNotice(ctx: {
   let checking = 0;
   /** The scopes the last session read answered, and the machine it was for. */
   let knownScopes: { machineId: string; scopes: ReadonlyArray<string> } | null = null;
+  const palette = () => (ctx.keyName ?? DEFAULT_KEY_NAMES)("palette.open");
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
@@ -146,7 +149,9 @@ export function createUpdateNotice(ctx: {
             ? `${behind} Checking whether this session may update it…`
             : blockedReason !== null
               ? `${behind} ${blockedReason}`
-              : `${behind} Update it: ^K, "Updates".`;
+              : palette()
+                ? `${behind} Update it: ${palette()}, "Updates".`
+                : `${behind} Update it on the Updates page.`;
           set({
             machineId,
             label,

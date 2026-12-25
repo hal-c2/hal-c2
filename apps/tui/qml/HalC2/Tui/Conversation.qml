@@ -177,7 +177,7 @@ Rectangle {
             objectName: "scrollToEnd"
             visible: timelineView.visible && timelineView.awayFromEnd
             flexShrink: 0
-            text: "[ ▾ Scroll to end · ^End ]"
+            text: "[ ▾ Scroll to end" + Shell.state.keyHints.scrollEnd + " ]"
             color: Theme.colors.accent
             onMouseDown: Qt.callLater(Shell.dispatch, "timeline.showEnd")
         }

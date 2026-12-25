@@ -1,10 +1,11 @@
 import {
   chordLabel,
   describeAction,
-  KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
   LEADER_ACTIONS,
+  liveGroups,
+  mergedLayer,
   normalizeChord,
   rebindLayers,
   type KeymapLayer,
@@ -13,7 +14,7 @@ import type { TuiMode } from "../layoutState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
- * The keys themselves: help for what has focus (F1), the leader layer (^X)
+ * The keys themselves: help for what has focus (F1), the leader layer (the leader key)
  * and rebinding a chord from the client. Owns the published `keybindings`
  * layers, which ShellKeymap binds, so a rebind is live at once.
  */
@@ -28,14 +29,14 @@ export function createKeysFeature(
   const publish = () =>
     kit.state.set("keybindings", {
       layers,
-      groups: KEYBINDING_GROUPS,
+      groups: liveGroups(layers, kit.keymapOverrides),
       parity: KEYMAP_PARITY,
     });
 
   /** The chords live in `mode`: its layer, over the global one everywhere but the terminal. */
   const chordsFor = (mode: TuiMode): Array<[string, string]> => {
-    const own = Object.entries(layers[mode] ?? {});
-    const global = mode === "terminal" ? [] : Object.entries(layers.global ?? {});
+    const own = mergedLayer(layers[mode] ?? {}, kit.keymapOverrides);
+    const global = mode === "terminal" ? [] : mergedLayer(layers.global ?? {}, kit.keymapOverrides);
     const seen = new Set(own.map(([chord]) => chord));
     return [...own, ...global.filter(([chord]) => !seen.has(chord))];
   };
@@ -54,14 +55,20 @@ export function createKeysFeature(
     });
   };
 
+  /** The open leader menu's title, which is also what closes it. */
+  let leaderTitle = "";
   const openLeader = () => {
     const returnMode = kit.mode();
+    leaderTitle = kit.keyName("leader.open") ?? "leader";
+    const then = mergedLayer(layers.leader ?? {}, kit.keymapOverrides);
     kit.menu({
-      title: "^X",
-      options: LEADER_ACTIONS.map((entry) => ({
-        label: `${entry.key}  ${entry.title}`,
-        value: entry.key,
-      })),
+      title: leaderTitle,
+      options: LEADER_ACTIONS.flatMap((entry) => {
+        const chord = then.find(([, action]) => action === `leader.run.${entry.key}`)?.[0];
+        if (chord === undefined) return [];
+        const key = chord.length === 1 ? chord : chordLabel(chord);
+        return [{ label: `${key}  ${entry.title}`, value: entry.key }];
+      }),
       onChoose: (key) => runLeader(key),
       mode: "leader",
       returnMode,
@@ -69,7 +76,7 @@ export function createKeysFeature(
   };
   const runLeader = (key: string) => {
     const entry = LEADER_ACTIONS.find((candidate) => candidate.key === key);
-    kit.closeMenu("^X");
+    kit.closeMenu(leaderTitle);
     if (entry) kit.dispatch(entry.action);
   };
 
@@ -140,7 +147,12 @@ export function createKeysFeature(
   publish();
   return {
     commands: () => [
-      { id: "help.open", title: "Keys for what has focus", hint: "F1", action: "help.open" },
+      {
+        id: "help.open",
+        title: "Keys for what has focus",
+        keyOf: "help.open",
+        action: "help.open",
+      },
       {
         id: "keymap.rebind",
         title: "Rebind a key…",
@@ -162,7 +174,7 @@ export function createKeysFeature(
           openLeader();
           return true;
         case "leader.cancel":
-          kit.closeMenu("^X");
+          kit.closeMenu(leaderTitle);
           return true;
         case "keymap.rebind.open":
           openRebind();

@@ -1,4 +1,5 @@
 import { clip, oneLine } from "../format.ts";
+import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 import type { StatusKind } from "../store.ts";
 import { statusGlyphColor } from "../theme.ts";
 
@@ -8,19 +9,19 @@ export interface TuiStatusRowInput {
   readonly status: { readonly kind: StatusKind; readonly text: string };
   readonly imagePreview: boolean;
   readonly addingProject: boolean;
-  /** A question set aside ("⚠ question pending — ^U to answer"), or null. */
+  /** A question set aside, with the key that reopens it (threadView.ts), or null. */
   readonly questionBanner: string | null;
   /** The selected thread's terminal drawer is open. */
   readonly terminalOpen: boolean;
-  /** The thread's own keys: ^Y with a plan, ^A/^R with approvals. */
+  /** The thread's own keys: with a plan, with approvals. */
   readonly threadHints: readonly string[];
   readonly sourceControlOpen: boolean;
   readonly working: boolean;
   readonly draft: boolean;
   /** The error the user has not acknowledged yet (statusLog.ts), or null. */
   readonly pinnedError: string | null;
-  /** The key that opens the palette at the prompt ("^K"), or null with none (host.ts). */
-  readonly paletteKey?: string | null;
+  /** The keys as they are bound now; a command without one is not promised one. */
+  readonly keyName?: KeyNameOf;
   /** Whether a key opens the palette in the active keymap layer (host.ts). */
   readonly paletteAvailable?: boolean;
 }
@@ -50,29 +51,65 @@ const dismissHint = (paletteKey: string) => `click error or ${paletteKey} to dis
 const DISMISS_HINT_CLICK_ONLY = "click error to dismiss";
 
 export function buildStatusRow(input: TuiStatusRowInput): TuiStatusRowState {
-  const paletteKey = input.paletteKey === undefined ? "^K" : input.paletteKey;
+  const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
+  // This row has no room for a leader sequence here: an unbound palette is not offered.
+  const paletteKey = keyName("palette.open", "compose", true);
+  const threads = keyPair(keyName("thread.previous"), keyName("thread.next"));
+  const size = keyPair(keyName("composer.grow"), keyName("composer.shrink"));
+  const stop = keyName("composer.escape");
+  const quit = keyed(keyName("quit"), "quit");
   const composeHint = [
-    "Alt+↑/↓ threads",
-    "Enter send",
-    "^G editor",
-    "^↑/^↓ size",
-    "^N new",
-    "^E term",
+    ...keyed(threads, "threads"),
+    ...keyed(keyName("composer.submit"), "send"),
+    ...keyed(keyName("composer.editor.open"), "editor"),
+    ...keyed(size, "size"),
+    ...keyed(keyName("thread.new"), "new"),
+    ...keyed(keyName("terminal.toggle"), "term"),
     ...(input.draft ? [] : input.threadHints),
-    ...(paletteKey === null ? [] : [`${paletteKey} commands`]),
-    "^F find",
-    `^L panel ${input.sourceControlOpen ? "▾" : "▸"}`,
-    ...(input.working ? ["Esc stop"] : input.draft ? ["Esc clear"] : []),
-    "^C quit",
+    ...keyed(paletteKey, "commands"),
+    ...keyed(keyName("sidebar.filter.focus"), "find"),
+    ...keyed(keyName("rightPanel.toggle"), `panel ${input.sourceControlOpen ? "▾" : "▸"}`),
+    ...(input.working ? keyed(stop, "stop") : input.draft ? keyed(stop, "clear") : []),
+    ...quit,
   ].join(" · ");
+  const terminalSize = keyPair(
+    keyName("terminal.grow", "terminal"),
+    keyName("terminal.shrink", "terminal"),
+  );
+  const image = keyName("image.close", "imagePreview");
   const hint = input.imagePreview
-    ? "image preview · Esc or click to close · ^C quit"
+    ? [
+        "image preview",
+        image === null ? "click to close" : `${image} or click to close`,
+        ...keyed(keyName("quit", "imagePreview"), "quit"),
+      ].join(" · ")
     : input.addingProject
-      ? "↑/↓ navigate · Enter select · Ctrl+Enter action · Esc back · ^C quit"
+      ? [
+          ...keyed(
+            keyPair(
+              keyName("project.add.previous", "project"),
+              keyName("project.add.next", "project"),
+            ),
+            "navigate",
+          ),
+          ...keyed(keyName("project.add.activate", "project"), "select"),
+          // Spelled out: this row has the room.
+          ...keyed(
+            keyName("project.add.action", "project")?.replace(/^\^/, "Ctrl+") ?? null,
+            "action",
+          ),
+          ...keyed(keyName("project.add.back", "project"), "back"),
+          ...keyed(keyName("quit", "project"), "quit"),
+        ].join(" · ")
       : !input.draft && input.questionBanner !== null
-        ? `${input.questionBanner} · ^C quit`
+        ? [input.questionBanner, ...quit].join(" · ")
         : input.terminalOpen
-          ? "^P prompt · ^E close term · ^↑/^↓ size term · keys → shell"
+          ? [
+              ...keyed(keyName("terminal.focus.toggle", "terminal"), "prompt"),
+              ...keyed(keyName("terminal.toggle", "terminal"), "close term"),
+              ...keyed(terminalSize, "size term"),
+              "keys → shell",
+            ].join(" · ")
           : composeHint;
   const statusLabel = `${statusGlyphColor(input.status.kind).glyph} ${oneLine(input.status.text)}`;
   const beside =

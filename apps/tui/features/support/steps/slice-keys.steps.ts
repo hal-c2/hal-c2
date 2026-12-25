@@ -2,6 +2,8 @@
 // overrides (checked the way the entry checks them) and rebinding from the client.
 import { expect } from "bun:test";
 
+import type { OrchestrationThread } from "@hal-c2/contracts";
+
 import { step } from "../../steps.ts";
 import { KEYMAP_LAYERS, LEADER_ACTIONS, chordLabel } from "../../../src/keymap.ts";
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
@@ -9,8 +11,9 @@ import { readUserConfig } from "../../../src/host/userConfig.ts";
 import { objectRows } from "../design.ts";
 import { actionNamed } from "../keyNames.ts";
 import { configDir, writeFile, type PluginWorld } from "../pluginWorld.ts";
-import { boot, findObject, pressKey, settle, typeText, type World } from "../world.ts";
+import { boot, findObject, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 import { composer, openOnThread, type ComposerWorld } from "./composer.steps.ts";
+import { waitingThread } from "./keymap.steps.ts";
 
 interface KeysWorld extends ComposerWorld, PluginWorld {
   keymapConflicts?: string[];
@@ -35,7 +38,7 @@ const sawAction = (ctx: World, action: string) =>
  * directory: read it (which checks it), hand the warnings to the host and the
  * bindings to the QML engine.
  */
-async function startWithKeymap(ctx: KeysWorld): Promise<void> {
+async function startWithKeymap(ctx: KeysWorld, detail?: OrchestrationThread): Promise<void> {
   writeFile(ctx, "config/keymap.json", JSON.stringify(ctx.keymapFile ?? {}, null, 2));
   const warnings: string[] = [];
   const config = readUserConfig({
@@ -47,9 +50,13 @@ async function startWithKeymap(ctx: KeysWorld): Promise<void> {
   ctx.prepare = () => {
     planned?.();
     ctx.qml = { ...ctx.qml, ...(config.keymap ? { keymap: config.keymap } : {}) };
-    ctx.hostOptions = { ...ctx.hostOptions, startupWarnings: warnings };
+    ctx.hostOptions = {
+      ...ctx.hostOptions,
+      startupWarnings: warnings,
+      keymapOverrides: config.keymap,
+    };
   };
-  await openOnThread(ctx);
+  await openOnThread(ctx, detail);
   await settle(ctx);
 }
 
@@ -288,4 +295,36 @@ step("a chord already in use is refused with the action that owns it", async (ct
   await pressKey(ctx, "Ctrl+K");
   await settle(ctx);
   expect(mode(ctx)).toBe("command");
+});
+
+step(
+  /^the user starts the terminal client with that keymap file on a thread with (a proposed plan|a request for approval|a question the user set aside)$/,
+  async (ctx: KeysWorld, waiting: string) => {
+    await startWithKeymap(ctx, waitingThread(waiting));
+    // Setting a question aside is Esc on its form.
+    if (waiting === "a question the user set aside") await pressKey(ctx, "Esc");
+    await settle(ctx);
+  },
+);
+
+step("the user rebinds {string} to {string} in the client", async (ctx: World, name, chord) => {
+  await settle(ctx);
+  ctx.host!.dispatch("keymap.rebind", { action: hostAction(name), chord });
+  await settle(ctx);
+});
+
+step("the client's screen reads {string}", async (ctx: World, text: string) => {
+  await settle(ctx);
+  expect(await snapshot(ctx)).toContain(text);
+});
+
+step("the key hint row does not promise {string}", async (ctx: World, hint: string) => {
+  await settle(ctx);
+  expect((ctx.host!.state.get("statusRow") as { hint: string }).hint).not.toContain(hint);
+});
+
+step("the help lists {string} for {string}", async (ctx: World, chord, description) => {
+  await settle(ctx);
+  const row = select(ctx).options.find((option) => option.label === chord);
+  expect(row?.description).toBe(description);
 });

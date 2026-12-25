@@ -755,9 +755,39 @@ export function rebindLayers(
   return { layers: next, freed: [...freed] };
 }
 
+const chordId = (chords: string) =>
+  splitChords(chords)
+    .map((chord) => normalizeChord(chord) ?? chord)
+    .join(",");
+
+/** A binding's action: the plain form, or the object form that also describes it. */
+const actionOf = (value: unknown): unknown =>
+  value && typeof value === "object" && "action" in value ? value.action : value;
+
 /**
- * The first chord that runs `action` in `mode` once `overrides` (keymap.json's
- * entries, as the engine merges them into every unnamed Keymap) sit over the
+ * A layer as the engine reads it: `overrides` (keymap.json's entries, merged into
+ * every unnamed Keymap) over its own bindings; a null action unbinds the chord.
+ */
+export function mergedLayer(
+  layer: KeymapLayer,
+  overrides: Record<string, unknown> | undefined,
+): Array<[chords: string, action: string]> {
+  const merged = new Map(
+    Object.entries(layer).map(([chords, bound]) => [chordId(chords), bound as unknown]),
+  );
+  for (const [chords, value] of Object.entries(overrides ?? {})) {
+    // A section for a named keymap, not a binding.
+    if (value && typeof value === "object" && !("action" in value)) continue;
+    merged.set(chordId(chords), value);
+  }
+  return [...merged].flatMap(([chords, value]): Array<[string, string]> => {
+    const action = actionOf(value);
+    return typeof action === "string" ? [[chords, action]] : [];
+  });
+}
+
+/**
+ * The first chord that runs `action` in `mode` once `overrides` sit over the
  * live `layers`; null when none does. ShellKeymap keeps the global layer under
  * every mode but the terminal drawer.
  */
@@ -767,33 +797,122 @@ export function effectiveChord(
   mode: string,
   action: string,
 ): string | null {
-  const id = (chords: string) =>
-    splitChords(chords)
-      .map((chord) => normalizeChord(chord) ?? chord)
-      .join(",");
-  // A binding's action: the plain form, or the object form that also describes it.
-  const actionOf = (value: unknown) =>
-    value && typeof value === "object" && "action" in value ? value.action : value;
   for (const layer of [layers[mode], mode === "terminal" ? undefined : layers.global]) {
     if (!layer) continue;
-    const merged = new Map(
-      Object.entries(layer).map(([chords, bound]) => [id(chords), bound as unknown]),
-    );
-    for (const [chords, value] of Object.entries(overrides ?? {})) {
-      // A section for a named keymap, not a binding.
-      if (value && typeof value === "object" && !("action" in value)) continue;
-      merged.set(id(chords), value);
-    }
-    for (const [chords, value] of merged) {
-      if (actionOf(value) === action) return chords.split(",")[0]!;
+    for (const [chords, bound] of mergedLayer(layer, overrides)) {
+      if (bound === action) return chords.split(",")[0]!;
     }
   }
   return null;
 }
 
-/** A chord as the key-hint row spells it: "ctrl+k" → "^K", "f2" → "F2". */
+const HINT_KEYS: Record<string, string> = {
+  Up: "↑",
+  Down: "↓",
+  Left: "←",
+  Right: "→",
+  Pageup: "PgUp",
+  Pagedown: "PgDn",
+  Escape: "Esc",
+  Return: "Enter",
+};
+
+/** A chord as a key hint spells it: "ctrl+k" → "^K", "alt+up" → "Alt+↑", "f2" → "F2". */
 export function chordHint(chord: string): string {
-  return chordLabel(chord).replace(/^Ctrl\+/, "^");
+  return chordLabel(chord)
+    .split("+")
+    .map((part) => HINT_KEYS[part] ?? part)
+    .join("+")
+    .replace(/^Ctrl\+Shift\+/, "^⇧")
+    .replace(/^Ctrl\+/, "^");
+}
+
+/**
+ * The key to name for an action right now, or null when none runs it: its chord
+ * in `mode` (the prompt's by default), else the leader and the letter after it.
+ * `chordOnly` leaves the leader out.
+ */
+export type KeyNameOf = (action: string, mode?: string, chordOnly?: boolean) => string | null;
+
+export function keyNameOf(
+  layers: () => Record<string, KeymapLayer>,
+  overrides?: Record<string, unknown>,
+): KeyNameOf {
+  return (action, mode = "compose", chordOnly = false) => {
+    const current = layers();
+    const direct = effectiveChord(current, overrides, mode, action);
+    if (direct !== null) return chordHint(direct);
+    const entry = LEADER_ACTIONS.find((candidate) => candidate.action === action);
+    if (!entry || chordOnly || mode === "terminal") return null;
+    const leader = effectiveChord(current, overrides, mode, "leader.open");
+    const then = effectiveChord(current, overrides, "leader", `leader.run.${entry.key}`);
+    if (leader === null || then === null) return null;
+    // The letter after the leader is typed as it is, not as a chord's capital.
+    return `${chordHint(leader)} ${then.length === 1 ? then : chordHint(then)}`;
+  };
+}
+
+/** The keys of a keymap nobody has changed. */
+export const DEFAULT_KEY_NAMES: KeyNameOf = keyNameOf(() => KEYMAP_LAYERS);
+
+/** Two keys that go together: "Alt+↑" and "Alt+↓" → "Alt+↑/↓", "^A" and "^R" → "^A/^R". */
+export function keyPair(first: string | null, second: string | null): string | null {
+  if (first === null || second === null) return first ?? second;
+  const prefix = first.slice(0, first.lastIndexOf("+") + 1);
+  return prefix !== "" && second.startsWith(prefix)
+    ? `${first}/${second.slice(prefix.length)}`
+    : `${first}/${second}`;
+}
+
+/** `text` with the key before it ("^N new"), or nothing when the action has no key. */
+export const keyed = (key: string | null, text: string): string[] =>
+  key === null ? [] : [`${key} ${text}`];
+
+/** The layers whose chords each reference group lists. */
+const GROUP_MODES: Record<string, ReadonlyArray<string>> = {
+  Global: ["global", "compose", "leader"],
+  Conversation: ["compose", "userInput"],
+  Terminal: ["terminal"],
+  "Source control": ["panel", "commit"],
+  Agents: ["agents", "global", "compose", "leader"],
+};
+
+/**
+ * The reference as it reads now: an entry whose chords still do what they did
+ * keeps its own spelling; one that was moved or unbound names the keys its
+ * actions have, or "unbound".
+ */
+export function liveGroups(
+  layers: Record<string, KeymapLayer>,
+  overrides: Record<string, unknown> | undefined,
+): ReadonlyArray<KeyBindingGroup> {
+  const keyName = keyNameOf(() => layers, overrides);
+  const boundIn = (mode: string, chord: string, bindings: Array<[string, string]>) =>
+    bindings.find(([chords]) => splitChords(chords).includes(chord))?.[1];
+  return KEYBINDING_GROUPS.map((group) => {
+    const modes = GROUP_MODES[group.title] ?? Object.keys(KEYMAP_LAYERS);
+    return {
+      title: group.title,
+      bindings: group.bindings.map((binding) => {
+        let moved = false;
+        const keys = (binding.chords ?? []).flatMap((chord) => {
+          for (const mode of modes) {
+            const standard = KEYMAP_LAYERS[mode as keyof typeof KEYMAP_LAYERS] as KeymapLayer;
+            const action = boundIn(mode, chord, Object.entries(standard));
+            if (action === undefined) continue;
+            const now = boundIn(mode, chord, mergedLayer(layers[mode] ?? {}, overrides));
+            if (now === action) return [chordHint(chord)];
+            moved = true;
+            const key = keyName(action, mode === "leader" || mode === "global" ? "compose" : mode);
+            return key === null ? [] : [key];
+          }
+          return [];
+        });
+        if (!moved) return binding;
+        return { ...binding, keys: [...new Set(keys)].join(" · ") || "unbound" };
+      }),
+    };
+  });
 }
 
 /**

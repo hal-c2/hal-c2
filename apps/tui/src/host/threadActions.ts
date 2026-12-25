@@ -510,7 +510,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     list.push({
       id: "filter",
       title: "Filter threads",
-      hint: "^F",
+      keyOf: "sidebar.filter.focus",
       keywords: "search",
       action: "sidebar.filter.focus",
     });

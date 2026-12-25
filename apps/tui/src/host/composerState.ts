@@ -111,7 +111,7 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
-import { fitHint } from "../keymap.ts";
+import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
@@ -165,6 +165,8 @@ export interface ComposerOptions {
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName?: KeyNameOf;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -692,6 +694,20 @@ type ThreadKey = OrchestrationThread["id"];
 export function createComposer(options: ComposerOptions): Composer {
   const { client, store, state } = options;
   const palette = options.palette ?? THEME;
+  const keyName = options.keyName ?? DEFAULT_KEY_NAMES;
+  const threadKeys = () => keyPair(keyName("thread.previous"), keyName("thread.next"));
+  const newThreadKey = () => {
+    const key = keyName("thread.new");
+    return key === null ? "" : ` (${key})`;
+  };
+  /** What leads the caption of a prompt without the keys: the key that brings them back. */
+  const promptKey = () => {
+    const key =
+      options.mode() === "terminal"
+        ? keyName("terminal.focus.toggle", "terminal")
+        : keyName("composer.focus", "global");
+    return key === null ? "" : `${key} prompt · `;
+  };
   const decode = options.decodeImage;
 
   const drafts = new Map<string, Draft>();
@@ -1278,8 +1294,12 @@ export function createComposer(options: ComposerOptions): Composer {
         : detail
           ? "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
-            ? "Enter to expand · Alt+↑/↓ to pick a thread"
-            : "Select a thread with Alt+↑/↓ or click";
+            ? threadKeys()
+              ? `Enter to expand · ${threadKeys()} to pick a thread`
+              : "Enter to expand, then pick a thread"
+            : threadKeys()
+              ? `Select a thread with ${threadKeys()} or click`
+              : "Click a thread to select it";
     const surfaceWidth = composerSurfaceWidth(options.chatWidth());
     const compact = surfaceWidth < COMPACT_SURFACE_WIDTH;
     // A page's agent asks its questions in its thread.
@@ -1416,7 +1436,7 @@ export function createComposer(options: ComposerOptions): Composer {
       caption: answering
         ? styled(chunk("pick an option above, then Enter to submit", { fg: palette.dim }))
         : styled(
-            chunk("^P prompt · ", { fg: palette.accent }),
+            chunk(promptKey(), { fg: palette.accent }),
             draft.text.length > 0
               ? chunk(draft.text, { fg: palette.text })
               : chunk(placeholder, { fg: palette.dim }),
@@ -1429,10 +1449,18 @@ export function createComposer(options: ComposerOptions): Composer {
       footer: {
         model: footerChip("model", modelButtonLabel(model), { muted: !model, dropdown: true }),
         effort: effortChip(),
-        access: footerChip("^O", runtimeModeLabel(runtimeMode), { dropdown: true }),
-        mode: footerChip("^B", interactionModeLabel(interactionMode), {
-          active: interactionMode === "plan",
-        }),
+        access: footerChip(
+          keyName("composer.runtimePicker.toggle"),
+          runtimeModeLabel(runtimeMode),
+          { dropdown: true },
+        ),
+        mode: footerChip(
+          keyName("composer.interactionMode.toggle"),
+          interactionModeLabel(interactionMode),
+          {
+            active: interactionMode === "plan",
+          },
+        ),
         compactModel: styled(
           chunk("model ", { fg: palette.dim }),
           chunk(clip(modelButtonLabel(model), Math.max(1, footerWidth - (showOptions ? 18 : 8))), {
@@ -1491,7 +1519,8 @@ export function createComposer(options: ComposerOptions): Composer {
       : undefined;
     if (!provider) return null;
     const name = providerName(provider);
-    const then = "then ^K → Refresh providers";
+    const palette = keyName("palette.open");
+    const then = `then ${palette === null ? "" : `${palette} → `}Refresh providers`;
     if (provider.enabled === false) {
       return `${name} is disabled: enable it in provider settings, ${then}.`;
     }
@@ -1503,12 +1532,12 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** ComposerFooter's Chip: a dim (accent when active) key hint, then the label. */
   const footerChip = (
-    keyHint: string,
+    keyHint: string | null,
     label: string,
     flags: { readonly active?: boolean; readonly muted?: boolean; readonly dropdown?: boolean },
   ): StyledText =>
     styled(
-      chunk(`${keyHint} `, { fg: flags.active ? palette.accent : palette.dim }),
+      keyHint !== null && chunk(`${keyHint} `, { fg: flags.active ? palette.accent : palette.dim }),
       chunk(`${label}${flags.dropdown ? " ▾" : ""}`, {
         fg: flags.active ? palette.accent : flags.muted ? palette.dim : palette.text,
       }),
@@ -2385,7 +2414,7 @@ export function createComposer(options: ComposerOptions): Composer {
         );
       if (started && changes && (locked(current) || locked(selection))) {
         store.setStatus(
-          `Start a new thread (^N) to use ${option.label}: ${option.providerLabel} cannot change models once a conversation has started.`,
+          `Start a new thread${newThreadKey()} to use ${option.label}: ${option.providerLabel} cannot change models once a conversation has started.`,
           "warning",
         );
         return;
@@ -2951,7 +2980,9 @@ export function createComposer(options: ComposerOptions): Composer {
     )
       return;
     if (!detail || !key) {
-      store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
+      store.setStatus(
+        `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+      );
       return;
     }
     if (draft.editing && typed.length > 0) {
@@ -3005,7 +3036,8 @@ export function createComposer(options: ComposerOptions): Composer {
       ? providers.find((candidate) => candidate.instanceId === runsOn.instanceId)
       : undefined;
     if (account && !providerReady(account)) {
-      const reason = `${providerName(account)} cannot run a turn now. Pick a model (Ctrl+Shift+M) to send.`;
+      const picker = keyName("composer.modelPicker.toggle");
+      const reason = `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to send.`;
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
       publish();

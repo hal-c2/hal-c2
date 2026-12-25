@@ -5,6 +5,7 @@ import type {
 } from "@hal-c2/contracts";
 
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
+import { DEFAULT_KEY_NAMES, type KeyNameOf } from "./keymap.ts";
 
 export interface PendingApproval {
   readonly requestId: string;
@@ -63,19 +64,20 @@ export function fullAccessExplanation(override: "provider_check" | "ask_rule"): 
     : "Full access still asks: your ask rule";
 }
 
-/** The chord that answers with a decision, as the panel shows it. */
-export function approvalKey(decision: ProviderApprovalDecision): string {
-  switch (decision) {
-    case "accept":
-      return "^A";
-    case "acceptForSession":
-    case "acceptAlways":
-      return "^S";
-    case "decline":
-      return "^R";
-    case "cancel":
-      return "^X";
-  }
+const DECISION_ACTIONS: Record<ProviderApprovalDecision, string> = {
+  accept: "approval.approve",
+  acceptForSession: "approval.approveSession",
+  acceptAlways: "approval.approveSession",
+  decline: "approval.decline",
+  cancel: "approval.cancel",
+};
+
+/** The key that answers with a decision, as the panel shows it; "" with none bound. */
+export function approvalKey(
+  decision: ProviderApprovalDecision,
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+): string {
+  return keyName(DECISION_ACTIONS[decision]) ?? "";
 }
 
 function parseOptions(value: unknown): ReadonlyArray<ProviderApprovalOption> {

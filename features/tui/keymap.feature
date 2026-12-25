@@ -203,6 +203,61 @@ Feature: Keyboard map of the terminal client
     And both actions keep their default chords
 
   @tui
+  Scenario: The key hints name the keys a keymap file gives
+    Given a keymap file that binds "new thread" to "Ctrl+T"
+    And a keymap file that sets "toggle terminal" to null
+    When the user starts the terminal client with that keymap file
+    And the terminal is 160 columns wide
+    Then the key hint row promises "^T new"
+    And the key hint row promises "^X e term"
+
+  @tui
+  Scenario: A command without a key is not promised one
+    Given a keymap file that sets "open the editor" to null
+    And a keymap file that sets "command palette" to null
+    When the user starts the terminal client with that keymap file
+    And the terminal is 160 columns wide
+    Then the key hint row does not promise "editor"
+    And the key hint row does not promise "commands"
+
+  @tui
+  Scenario: The terminal drawer names the keys a keymap file gives
+    Given a keymap file that binds "toggle terminal" to "Ctrl+T"
+    When the user starts the terminal client with that keymap file
+    And the terminal is 160 columns wide
+    And the user presses "Ctrl+T"
+    Then the client's screen reads "^T close"
+
+  @tui
+  Scenario Outline: What a thread waits on names the keys a keymap file gives
+    Given a keymap file that binds "<action>" to "Ctrl+T"
+    When the user starts the terminal client with that keymap file on a thread with <waiting>
+    And the terminal is 160 columns wide
+    Then the key hint row promises "<hint>"
+    And the client's screen reads "<text>"
+
+    Examples:
+      | action              | waiting                       | hint          | text               |
+      | implement the plan  | a proposed plan               | ^T implement  | proposed plan · ^T |
+      | approve             | a request for approval        | ^T/^R approve | ^T Approve         |
+      | reopen the question | a question the user set aside | ^T to answer  | ^T to answer       |
+
+  @tui
+  Scenario: Rebinding in the client changes what the thread's hints name at once
+    Given the thread has a proposed plan
+    And the terminal is 160 columns wide
+    When the user rebinds "implement the plan" to "Ctrl+T" in the client
+    Then the key hint row promises "^T implement"
+    And the client's screen reads "proposed plan · ^T implement"
+
+  @tui
+  Scenario: Help lists the keys a keymap file gives
+    Given a keymap file that binds "new thread" to "Ctrl+T"
+    When the user starts the terminal client with that keymap file
+    And the user asks for help
+    Then the help lists "Ctrl+T" for "New thread"
+
+  @tui
   Scenario: Custom keybindings are edited from the client with conflict checks
     When the user rebinds "toggle terminal" from settings
     Then the new chord takes effect immediately
