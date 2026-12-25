@@ -191,11 +191,17 @@ defmodule HalC2.GitActions do
       action == "create_pr" and status["mergeInProgress"] == true ->
         fail!("Commit the merge before creating a PR.")
 
-      action == "create_pr" and status["hasWorkingTreeChanges"] ->
+      # The pull request is the branch's commits; changed files beside them stay as they
+      # are. With none, the changes are what it was wanted for.
+      action == "create_pr" and status["hasWorkingTreeChanges"] and
+          not own_commits?(cwd, branch) ->
         fail!("Commit local changes before creating a PR.")
 
       remote_name != nil and remote_name not in Git.remotes(cwd) ->
         fail!("Cannot push to #{remote_name}: no such git remote.")
+
+      pr? and not feature? ->
+        refuse_base_branch!(cwd, branch, remote_name, push?)
 
       true ->
         :ok
@@ -665,7 +671,39 @@ defmodule HalC2.GitActions do
     end
 
     remove!(cwd, moved, env)
-    add!(cwd, paths, env)
+    add!(cwd, there(cwd, paths, env), env)
+  end
+
+  # `paths` without those neither on disk nor in the index, on which `git add` fails: a
+  # file staged as new and deleted since, which status lists, or the path a picked rename
+  # left, already taken out.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp there(cwd, paths, env) do
+    top = top(cwd)
+
+    case Enum.filter(paths, &match?({:error, _}, File.lstat(Path.join(top, &1)))) do
+      [] ->
+        paths
+
+      missing ->
+        # The files in the index and every folder that holds one.
+        indexed =
+          missing
+          |> Enum.map(&top_literal/1)
+          |> batches()
+          |> Enum.flat_map(&listed!(cwd, ~w(ls-files -z --full-name --) ++ &1, env))
+          |> Enum.flat_map(
+            &(&1
+              |> Path.split()
+              |> Enum.scan(fn part, dir -> dir <> "/" <> part end))
+          )
+          |> MapSet.new()
+
+        gone =
+          missing |> MapSet.new() |> MapSet.reject(&(String.trim_trailing(&1, "/") in indexed))
+
+        Enum.reject(paths, &(&1 in gone))
+    end
   end
 
   # Puts the MC's own files someone staged by hand back to HEAD's in the index. One
@@ -1319,13 +1357,11 @@ defmodule HalC2.GitActions do
   # upstream lives. Below, `pushed?` is `:republished` for that push (truthy).
   defp pull_request(cwd, branch, pushed?, republished?) do
     pushed? = if pushed? and republished?, do: :republished, else: pushed?
-    remote = Git.primary_remote(cwd)
-    url = remote && Git.remote_url(cwd, remote)
-    target = url && PullRequests.parse_remote(url)
+    target = pr_target(cwd)
 
     case target do
       %{kind: "forgejo"} ->
-        forgejo_pull_request(cwd, branch, Map.put(target, :url, url), pushed?)
+        forgejo_pull_request(cwd, branch, target, pushed?)
 
       %{kind: kind} when kind not in ["unknown"] ->
         github_pull_request(cwd, branch, kind, target, pushed?)
@@ -1334,6 +1370,56 @@ defmodule HalC2.GitActions do
         github_pull_request(cwd, branch, "github", target, pushed?)
     end
   end
+
+  # The repository pull requests are opened in, as the primary remote names it
+  # (`PullRequests.parse_remote/1`, with the remote's `:url`), or nil.
+  defp pr_target(cwd) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         url when is_binary(url) <- Git.remote_url(cwd, remote),
+         %{} = target <- PullRequests.parse_remote(url),
+         do: Map.put(target, :url, url),
+         else: (_ -> nil)
+  end
+
+  # Whether the branch has commits the base of its pull request lacks.
+  defp own_commits?(cwd, branch) do
+    {_name, base} = pr_base(cwd, branch)
+
+    case Git.ok(cwd, ~w(rev-list --count --end-of-options) ++ ["#{base_ref(cwd, base)}..HEAD"]) do
+      {:ok, count} -> String.trim(count) != "0"
+      _ -> false
+    end
+  end
+
+  # A pull request from the base branch into itself cannot be opened, so it is refused
+  # before the commit and the push that would land on the base. A fork's base branch is
+  # another branch, and one with an open pull request into a third (a release) has that
+  # one to show.
+  defp refuse_base_branch!(cwd, branch, remote_name, push?) do
+    {base, _qualified} = pr_base(cwd, branch)
+    head = pr_head(cwd, branch)
+    target = pr_target(cwd)
+
+    if head == base and
+         fork_at(
+           cwd,
+           remote_name || published_remote(cwd, branch, push?),
+           target && target.repository
+         ) == nil and
+         not own_pull_request_open?(cwd, branch, head, target, push?),
+       do: fail!("#{base} is the base branch. Work on another branch to open a pull request.")
+  end
+
+  defp own_pull_request_open?(cwd, branch, head, %{kind: "forgejo"} = target, push?),
+    do: existing_forgejo_pull_request(cwd, branch, head, target, nil, push?) != []
+
+  defp own_pull_request_open?(cwd, _branch, head, target, _push?) do
+    GitHub.asked(fn -> existing_github_pull_request(cwd, head, target_owners(target)) end) != nil
+  end
+
+  # For a lookup that a fork's branch of the same name must not answer.
+  defp target_owners(nil), do: nil
+  defp target_owners(%{repository: repository}), do: [repository |> String.split("/") |> hd()]
 
   # The user asked for this pull request: its reads and the create go through a pause.
   # `kind` is the remote's host, which decides the change request template the text follows;
@@ -1377,20 +1463,17 @@ defmodule HalC2.GitActions do
 
         case created do
           {:ok, out} ->
-            case Regex.run(~r{https://\S+/pull/(\d+)}, out) do
-              [url, number] ->
-                %{
-                  "status" => "created",
-                  "url" => url,
-                  "number" => String.to_integer(number),
-                  "baseBranch" => base,
-                  "headBranch" => head_branch,
-                  "title" => title
-                }
+            found =
+              case Regex.run(~r{https://\S+/pull/(\d+)}, out) do
+                [url, number] ->
+                  %{"url" => url, "number" => String.to_integer(number)}
 
-              nil ->
-                fail!("gh pr create failed: #{last_lines(out)}")
-            end
+                nil ->
+                  owners = lookup_owners || target_owners(target)
+                  existing_github_pull_request(cwd, head_branch, owners)
+              end
+
+            created(found, base, head_branch, title)
 
           {:error, {reason, detail}} ->
             case HostError.of_create_reason(reason) do
@@ -1399,6 +1482,20 @@ defmodule HalC2.GitActions do
             end
         end
     end
+  end
+
+  # The pull request the host has just opened. `found` is where, as the host's answer or
+  # one look at its list says; nil when neither does, and it is reported as created
+  # without a link: asking for it again could open a second one (upstream #23242).
+  defp created(found, base, head_branch, title) do
+    (found || %{})
+    |> Map.take(["url", "number"])
+    |> Map.merge(%{
+      "status" => "created",
+      "baseBranch" => base,
+      "headBranch" => head_branch,
+      "title" => title
+    })
   end
 
   # Runs `fun` with a file that holds the written description, readable by its owner
@@ -1485,8 +1582,11 @@ defmodule HalC2.GitActions do
   # The fork the branch was published to as `owner/name` (nil when that is the
   # base repository itself), read from the published remote's push URL: git
   # pushes to `pushurl` when one is set, whatever the fetch URL names.
-  defp fork_repository(cwd, branch, base_repository, pushed?) do
-    with remote when is_binary(remote) <- published_remote(cwd, branch, pushed?),
+  defp fork_repository(cwd, branch, base_repository, pushed?),
+    do: fork_at(cwd, published_remote(cwd, branch, pushed?), base_repository)
+
+  defp fork_at(cwd, remote, base_repository) do
+    with true <- is_binary(remote),
          url when is_binary(url) <- push_url(cwd, remote),
          %{repository: repository} <- PullRequests.parse_remote(url),
          false <- same_repository?(repository, base_repository),
@@ -1654,23 +1754,26 @@ defmodule HalC2.GitActions do
 
         path = "repos/#{Forgejo.encode_repository(target.repository)}/pulls"
 
-        with {:ok, out, _} <-
-               Forgejo.api(cwd, [repository: target.repository, remote_url: target.url], path,
-                 method: "POST",
-                 body: request
-               ),
-             {:ok, %{"number" => number} = pr} <- JSON.decode(out) do
-          %{
-            "status" => "created",
-            "url" => pr["html_url"],
-            "number" => number,
-            "baseBranch" => base,
-            "headBranch" => head_branch,
-            "title" => title
-          }
-        else
-          {:error, {_reason, detail}} -> fail!("Forgejo could not create the PR: #{detail}")
-          _ -> fail!("Forgejo answered the new PR in an unexpected shape.")
+        case Forgejo.api(cwd, [repository: target.repository, remote_url: target.url], path,
+               method: "POST",
+               body: request
+             ) do
+          {:ok, out, _} ->
+            found =
+              case JSON.decode(out) do
+                {:ok, %{"number" => number, "html_url" => url}} ->
+                  %{"url" => url, "number" => number}
+
+                _ ->
+                  cwd
+                  |> existing_forgejo_pull_request(branch, head_branch, target, fork, pushed?)
+                  |> List.first()
+              end
+
+            created(found, base, head_branch, title)
+
+          {:error, {_reason, detail}} ->
+            fail!("Forgejo could not create the PR: #{detail}")
         end
     end
   end
@@ -1725,8 +1828,9 @@ defmodule HalC2.GitActions do
   # remote it was read from, which need not be the primary one) for `--base`,
   # and qualified with that remote for local git work, or the primary
   # remote's branch of the same name would be compared against instead.
+  # The repository's default branch has no other to merge into, so its base is itself.
   defp pr_base(cwd, branch) do
-    base = Git.base_branch(cwd, branch) || "main"
+    base = Git.base_branch(cwd, branch) || default_base(cwd, branch)
 
     name =
       Enum.find_value(Git.remotes(cwd), base, fn remote ->
@@ -1736,7 +1840,12 @@ defmodule HalC2.GitActions do
         end
       end)
 
-    if name == branch, do: {"main", "main"}, else: {name, base}
+    {name, base}
+  end
+
+  defp default_base(cwd, branch) do
+    Vcs.local_status(cwd)["defaultRefName"] ||
+      if(Vcs.default_ref?(branch, nil), do: branch, else: "main")
   end
 
   # The title and body the text generator writes for the branch's commits
