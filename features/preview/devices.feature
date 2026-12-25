@@ -120,6 +120,12 @@ Feature: Device panel
       And the tab keeps that name when the device list is read again
 
     @desktop
+    Scenario: A device tab is renamed from the keyboard
+      Given the thread has "iPhone 17" open in a tab
+      When the user renames the tab to "Checkout flow" with F2
+      Then the tab is named "Checkout flow"
+
+    @desktop
     Scenario: Escape leaves a device tab's name as it was
       Given the user is renaming the tab "iPhone 17"
       When the user types "Checkout flow" and presses Escape

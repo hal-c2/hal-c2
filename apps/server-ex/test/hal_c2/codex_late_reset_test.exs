@@ -116,6 +116,97 @@ defmodule HalC2.CodexLateResetTest do
              thread()
   end
 
+  # hal-c2#3188: a delegated task is reported from the moment its child's run ends. One
+  # whose limit named no reset yet told its caller it failed, and the child resumed all the
+  # same.
+  test "a limit whose reset Codex names before the turn ends has it as the run ends",
+       %{work: work} do
+    {pid, runtime} = running_turn(work)
+
+    notify(pid, runtime, "error", %{
+      "turnId" => runtime.turn.native_turn_id,
+      "willRetry" => false,
+      "error" => %{
+        "message" => "You've hit your usage limit.",
+        "codexErrorInfo" => "usageLimitExceeded"
+      }
+    })
+
+    reset = in_hours(2)
+    windows(pid, runtime, reset)
+    commits = relay_commits()
+
+    notify(pid, runtime, "turn/completed", %{
+      "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
+    })
+
+    # The commit that ends the run is the one that first has its failure.
+    assert_receive {:committed, ^commits, %{"class" => "usage_limit"} = failure}, 5_000
+    assert is_binary(failure["resetAt"])
+    assert unix(failure["resetAt"]) == reset
+    assert failure["message"] =~ "weekly limit resets in"
+  end
+
+  # The same for Codex's own retries of a limit, stopped at their deadline.
+  test "a retried limit whose reset Codex names before the deadline has it as the run ends",
+       %{work: work} do
+    {pid, runtime} = running_turn(work)
+
+    notify(pid, runtime, "error", %{
+      "turnId" => runtime.turn.native_turn_id,
+      "willRetry" => true,
+      "error" => %{
+        "message" => "Reconnecting... 1/5",
+        "codexErrorInfo" => "usageLimitExceeded"
+      }
+    })
+
+    %{turn: %{retry_window: %{token: token, timer: timer}}} =
+      await_state(pid, &match?(%{turn: %{retry_window: %{}}}, &1))
+
+    reset = in_hours(2)
+    windows(pid, runtime, reset)
+    commits = relay_commits()
+
+    Process.cancel_timer(timer)
+    send(pid, {:retry_deadline, token})
+
+    assert_receive {:committed, ^commits, %{"class" => "usage_limit"} = failure}, 5_000
+    assert is_binary(failure["resetAt"])
+    assert unix(failure["resetAt"]) == reset
+  end
+
+  # Sends this test each failure the thread's commits write from here on.
+  defp relay_commits do
+    test = self()
+
+    relay =
+      start_supervised!(
+        {Task,
+         fn ->
+           :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+           send(test, {:relaying, self()})
+           relay(test)
+         end}
+      )
+
+    assert_receive {:relaying, ^relay}, 5_000
+    relay
+  end
+
+  defp relay(test) do
+    receive do
+      {:hal_c2_stream, @tid, {:events, events}} ->
+        for %{kind: "turn-item", patch: %{"s" => %{"failure" => %{} = failure}}} <- events,
+            do: send(test, {:committed, self(), failure})
+
+      _ ->
+        :ok
+    end
+
+    relay(test)
+  end
+
   defp running_turn(work) do
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
 

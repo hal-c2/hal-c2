@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, LimitRecovery}
   alias HalC2.Projection.PullRequests, as: Links
 
   @active ~w(preparing starting running waiting)
@@ -418,31 +418,113 @@ defmodule HalC2.Orchestration.Delegation do
   The child's interrupt stops what the child delegated in turn, as the user's Stop does,
   unless `stop_delegated: false`: a caller that stops the child's tasks itself
   (`Orchestration.stop_plugin_thread/3`) asks for one cascade, not two.
+
+  The task is marked first (`stopRequestedAt`, as the user's Stop marks it): whatever ends
+  it from then on ends it cancelled and wakes nobody (`settle/8`), so neither a check that
+  finds the child quiet meanwhile nor a crash undoes the cancel.
   """
   def cancel(thread_id, ref, opts \\ []) do
     task_id = task_id(thread_id, ref)
     task = subagent(thread_id, task_id)
     result = cancel(thread_id, task_id, task, opts)
-    # The Stop's mark (`stop_delegated/1`) is done with once the cancel has gone
-    # through, or found the task ended; a crash before this leaves it for the boot.
-    if is_binary(task["stopRequestedAt"]), do: unmark_stop(thread_id, task_id)
+    # The mark is done with once the cancel has gone through, or found the task ended;
+    # a crash before this leaves it for the boot.
+    if is_map(task), do: unmark_stop(thread_id, task_id)
     result
   end
 
   defp cancel(thread_id, task_id, task, opts) do
+    # The run a limit may have stopped, read before the mark finds the task open: a later
+    # task of the child starts only once this one ended, so the run is not that one's.
+    run_id = is_map(task) && limited_run(task)
+
     with %{} = task <- task || not_found(thread_id),
+         :ok <- mark_stop(thread_id, task_id),
+         # Before the task ends: a stop in between leaves an open task whose child nothing
+         # resumes, which the next boot ends, not a child resuming for a task that is over.
+         _ = run_id && Orchestration.give_up_resume(task["childThreadId"], run_id),
          # Settled before the child is interrupted, so the report of the interrupted run
-         # finds the task ended and wakes nobody; a task that ended meanwhile is not
-         # cancelled.
+         # finds the task ended and wakes nobody.
          {:settled, _, _} <-
            settle(thread_id, task, "cancelled", task["result"], "disposed", :once) do
       if unqueued?(task),
         do: {:ok, status(thread_id, task_id)},
         else: stop_child(thread_id, task_id, task, opts)
     else
-      :already -> {:error, "task_not_cancellable", "The task has already finished."}
-      error -> error
+      # A check, which found the child with nothing but what is held for the user, or
+      # another cancel ended the marked task.
+      :already ->
+        unqueue_stopped(subagent(thread_id, task_id))
+        {:ok, status(thread_id, task_id)}
+
+      error ->
+        error
     end
+  end
+
+  @doc """
+  Cancels what the child of `task` had queued when a Stop or a cancel marked the task
+  (`stopRequestedAt`), as `cancel/3` does: for one that something else ended as cancelled
+  before the cancel came to it.
+  """
+  def unqueue_stopped(%{"stopRequestedAt" => at, "childThreadId" => child_id})
+      when is_binary(at) do
+    for run <- StreamState.list(stream(child_id), "run"),
+        run["status"] == "queued",
+        (run["createdAt"] || run["updatedAt"] || "") <= at,
+        do:
+          Orchestration.dispatch(%{
+            "type" => "queued-run.cancel",
+            "threadId" => child_id,
+            "runId" => run["id"]
+          })
+
+    :ok
+  end
+
+  def unqueue_stopped(_task), do: :ok
+
+  # The child's latest run, whose resume at a usage limit's reset is given up with `task`.
+  # Nil for a follow-up still in the queue, which has no turn a limit stopped: the resume
+  # is the user's.
+  defp limited_run(%{"childThreadId" => child_id} = task) when is_binary(child_id) do
+    child = stream(child_id)
+    run = HalC2.Projection.Shell.latest_run(StreamState.list(child, "run"))
+    if run != nil and not unstarted?(child, task), do: run["id"]
+  end
+
+  defp limited_run(_task), do: nil
+
+  defp mark_stop(thread_id, task_id) do
+    at = Entities.now()
+
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      case StreamState.get(state, "subagent")[task_id] do
+        %{"status" => status} when status in @terminal ->
+          {[], {:error, "task_not_cancellable", "The task has already finished."}}
+
+        %{"stopRequestedAt" => _} ->
+          {[], :ok}
+
+        _ ->
+          {[{"subagent", task_id, %{"s" => %{"stopRequestedAt" => at}}}], :ok}
+      end
+    end)
+  end
+
+  @doc """
+  Called when `thread_id` may have lost the resume it had at a usage limit's reset
+  (cancelled, archived, deleted, settled, switched to another agent, refused): with none
+  left, the task it works on ends. No run ends to report it.
+  """
+  def resume_dropped(thread_id) do
+    with %{"lineage" => %{"relationshipToParent" => "subagent"}} <-
+           HalC2.Streams.get(thread_id, "thread", thread_id),
+         true <- LimitRecovery.stays_limited?(stream(thread_id)) do
+      HalC2.Streams.Tasks.start(fn -> report(thread_id, nil, "failed") end)
+    end
+
+    :ok
   end
 
   # Takes a follow-up's run (`follow_up/5`) out of the child's queue: true when that ended
@@ -472,6 +554,11 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp follow_up_run_of(_child, _task), do: nil
+
+  defp unstarted?(child, task) do
+    run = follow_up_run_of(child, task)
+    run != nil and (run["status"] == "queued" or never_started?(run))
+  end
 
   defp never_started?(run), do: run["status"] == "cancelled" and run["startedAt"] == nil
 
@@ -522,8 +609,9 @@ defmodule HalC2.Orchestration.Delegation do
   Tells the caller of `child_id` once that its child is left with only a held queue
   (a usage limit, a stop, a restart held it): nothing will start it and its task does
   not end, so the caller resumes or cancels it. A run of the child that ends asks
-  (`finished/3`); Recovery asks for a child it held whose turn it does not continue.
-  A caller that takes no message now is told by the next `flush_pending/1`, if the
+  (`finished/3`); Recovery asks for a child it held whose turn it does not continue. A
+  queue that a usage limit's reset resumes needs neither, and a task being cancelled tells
+  nobody. A caller that takes no message now is told by the next `flush_pending/1`, if the
   queue is still held then.
   """
   def held_queue(child_id) do
@@ -544,8 +632,10 @@ defmodule HalC2.Orchestration.Delegation do
            Enum.find(
              StreamState.list(parent, "subagent"),
              &(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id and
-                 &1["status"] not in @terminal)
-           ) do
+                 &1["status"] not in @terminal and &1["stopRequestedAt"] == nil)
+           ),
+         :ok <- LimitRecovery.arm(child),
+         nil <- LimitRecovery.resumes_at(stream(child_id)) do
       command = held_command(parent_id, task, held, latest(runs -- held))
       tell_held(parent_id, task, command)
     end
@@ -712,7 +802,9 @@ defmodule HalC2.Orchestration.Delegation do
   a command it never marked; a monitor it did not mark is the exception, as one
   never finishes by itself). Until then the task works on, however many turns the
   child takes. It ends as the child's last run that was not rolled back did, with
-  the child's last answer in such a run, and wakes the caller once.
+  the child's last answer in such a run, and wakes the caller once. A child stopped by a
+  usage limit works on while a resume at the reset is armed, which this arms where the
+  settings ask for it (`LimitRecovery.arm/1`); with none the task ends with the limit.
 
   Called at the end of each child run, when a task of the child's settles (it may
   have been all the child waited on), when background work ends on a provider that
@@ -758,6 +850,7 @@ defmodule HalC2.Orchestration.Delegation do
     with [_ | _] <- StreamState.list(child, "run"),
          true <- begun?(child, task),
          true <- quiet?(child, mode),
+         :ok <- LimitRecovery.arm(child),
          {child, continuations} = continuations(child_id),
          [_ | _] = runs <- StreamState.list(child, "run"),
          true <- quiet?(child, mode),
@@ -1068,6 +1161,7 @@ defmodule HalC2.Orchestration.Delegation do
   # A follow-up whose message never reached the child (the MC stopped between recording
   # it and sending it) failed at boot; later its message may be about to land.
   defp stopped(child_id, task, boot?) do
+    LimitRecovery.arm(stream(child_id))
     {child, continuations} = continuations(child_id)
     runs = StreamState.list(child, "run")
 
@@ -1186,7 +1280,8 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc """
   Whether a child's stream `child` is quiet: no run active or queued (a wake held for
-  the user aside), and no background work owed, which is when its task ends. Persistent monitors never finish, so they
+  the user aside), no background work owed, and no resume due at a usage limit's reset
+  (`LimitRecovery.resumes_at/1`), which is when its task ends. Persistent monitors never finish, so they
   are not owed (`BackgroundWork`).
   """
   def quiet?(child), do: quiet?(child, :quiet)
@@ -1198,10 +1293,15 @@ defmodule HalC2.Orchestration.Delegation do
   end (upstream #32307). Everything else still is: a background command, what its
   provider's roster still lists, a result still to reach the child.
   """
-  def quiet?(child, :quiet), do: not working?(owed_runs(child)) and owed(child) == []
+  def quiet?(child, :quiet),
+    do:
+      not working?(owed_runs(child)) and owed(child) == [] and
+        LimitRecovery.resumes_at(child) == nil
 
   def quiet?(child, :stop),
-    do: not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == []
+    do:
+      not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == [] and
+        LimitRecovery.resumes_at(child) == nil
 
   # A provider's subagent turn item still running (`BackgroundWork` names it `subagent`;
   # a provider roster's task keeps the provider's own type).
@@ -1560,9 +1660,9 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Clears the Stop's mark (`stopRequestedAt`) from `thread_id`'s task `task_id` once
-  the Stop is finished, by `cancel/3` or by the boot (`HalC2.Orchestration.Recovery`),
-  so no later boot finishes it again.
+  Clears the mark of a Stop or a cancel (`stopRequestedAt`) from `thread_id`'s task
+  `task_id` once it is finished, by `cancel/3` or by the boot
+  (`HalC2.Orchestration.Recovery`), so no later boot finishes it again.
   """
   def unmark_stop(thread_id, task_id) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -1840,7 +1940,9 @@ defmodule HalC2.Orchestration.Delegation do
   # decides it inside the transaction. With `:once`, a task that already ended is left
   # as it is and `:already` is returned, decided in the same transaction. With `wake?`,
   # a delivered result's message is recorded with the end, and `sent` is what
-  # `Orchestration.decide_dispatch/3` decided for it.
+  # `Orchestration.decide_dispatch/3` decided for it. An open task marked to stop
+  # (`stopRequestedAt`) ends cancelled and wakes nobody, whatever ends it: its canceller
+  # may be on its way to end it, or gone.
   defp settle(
          parent_id,
          task,
@@ -1896,12 +1998,27 @@ defmodule HalC2.Orchestration.Delegation do
            ])
         |> Enum.reject(&(&1 in [nil, false]))
 
-      if how == :once and current["status"] in @terminal,
-        do: {[], :already},
-        else: {changes, {:settled, delivery, sent}}
+      cond do
+        how == :once and current["status"] in @terminal ->
+          {[], :already}
+
+        current["status"] not in @terminal and is_binary(current["stopRequestedAt"]) and
+            (wake? or status != "cancelled") ->
+          {[], {:stopping, current}}
+
+        true ->
+          {changes, {:settled, delivery, sent}}
+      end
     end)
-    |> tap(&close_questions(&1, status, task["childThreadId"]))
-    |> tap(&stop_failed(&1, status, task["childThreadId"]))
+    |> case do
+      {:stopping, task} ->
+        settle(parent_id, task, "cancelled", task["result"], "disposed", :once, at)
+
+      settled ->
+        close_questions(settled, status, task["childThreadId"])
+        stop_failed(settled, status, task["childThreadId"])
+        settled
+    end
   end
 
   # A task told failed has a child that does no more work: its provider is stopped,
@@ -2458,12 +2575,17 @@ defmodule HalC2.Orchestration.Delegation do
       pending = working?(owed_runs(child))
       preparing = Enum.find(runs, &(&1["status"] == "preparing"))
 
+      resumes_at =
+        if task["status"] not in @terminal and settled?(child),
+          do: LimitRecovery.resumes_at(child)
+
       work_state =
         cond do
           # Stopped partway: what it said last is not an answer (hal-c2#619).
           task["status"] == "interrupted" -> "interrupted"
           task["status"] in @terminal -> "result_available"
           preparing -> "preparing"
+          resumes_at -> "waiting_for_usage_limit"
           pending -> "working"
           owed(child) != [] -> "waiting_for_children"
           true -> "working"
@@ -2495,6 +2617,7 @@ defmodule HalC2.Orchestration.Delegation do
         "branch" => thread["branch"]
       }
       |> put_preparation(child, preparing)
+      |> put_resumes_at(resumes_at)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
       |> put_latest(answer(child, task))
@@ -2534,6 +2657,10 @@ defmodule HalC2.Orchestration.Delegation do
       "since" => (item && item["updatedAt"]) || run["requestedAt"]
     })
   end
+
+  # When a child that waits for its usage limit to reset goes on.
+  defp put_resumes_at(status, nil), do: status
+  defp put_resumes_at(status, at), do: Map.put(status, "resumesAt", at)
 
   # The child's last answer, only when it is not the summary already: said after the
   # task ended (a later turn of the child), or so far in a task still working.

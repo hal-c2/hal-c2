@@ -8,6 +8,7 @@ MobileIconButton 1.0 MobileIconButton.qml
 MobileMenu 1.0 MobileMenu.qml
 MobileShell 1.0 MobileShell.qml
 MobileSurface 1.0 MobileSurface.qml
+MobileTextField 1.0 MobileTextField.qml
 PairingScreen 1.0 PairingScreen.qml
 RenameThreadDialog 1.0 RenameThreadDialog.qml
 ScanScreen 1.0 ScanScreen.qml

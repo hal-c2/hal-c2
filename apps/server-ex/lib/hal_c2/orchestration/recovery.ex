@@ -793,19 +793,10 @@ defmodule HalC2.Orchestration.Recovery do
     HalC2.Orchestration.Delegation.unmark_stop(parent, task["id"])
   end
 
-  # A task the boot already settled cancelled, its child having no run to report, still
-  # loses what its child had queued when the Stop came, as the cancel would have done.
-  defp stop(_parent, %{"status" => "cancelled", "childThreadId" => child} = task) do
-    for run <- StreamState.list(HalC2.Streams.state(child), "run"),
-        run["status"] == "queued",
-        (run["createdAt"] || run["updatedAt"] || "") <= task["stopRequestedAt"],
-        do:
-          HalC2.Orchestration.dispatch(%{
-            "type" => "queued-run.cancel",
-            "threadId" => child,
-            "runId" => run["id"]
-          })
-  end
+  # A task the boot already settled cancelled, its child being done, still loses what its
+  # child had queued when the Stop came, as the cancel would have done.
+  defp stop(_parent, %{"status" => "cancelled"} = task),
+    do: HalC2.Orchestration.Delegation.unqueue_stopped(task)
 
   defp stop(parent, task) do
     if task["status"] not in ~w(completed failed interrupted cancelled),

@@ -668,6 +668,8 @@ defmodule HalC2.Orchestration do
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id, stop: stop)
       if retry_run, do: ContinuationRetry.given_up(thread_id, retry_run)
+      # The resume given up may have been all the child's task waited for.
+      if limited? and not active?, do: HalC2.Orchestration.Delegation.resume_dropped(thread_id)
 
       # A run that ended interrupted under this stop is stopped, though its runtime
       # had no turn left to stop: one ended before its prompt went out
@@ -1060,6 +1062,8 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
+        # On its own lane: ending a task's run waits on that run's thread.
+        HalC2.Orchestration.Effects.enqueue(thread_id, "scheduled-tasks.cleanup", %{}, "tasks")
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -1113,6 +1117,9 @@ defmodule HalC2.Orchestration do
       # that lists them next sees the change.
       if type in ~w(thread.archive thread.unarchive thread.delete thread.runtime-mode.set),
         do: HalC2.Streams.flush_shell(thread_id)
+
+      # Any of these can end the resume a delegated child waits for, and its task with it.
+      HalC2.Orchestration.Delegation.resume_dropped(thread_id)
 
       {:ok,
        %{"sequence" => sequence(thread_id)}
@@ -4883,6 +4890,16 @@ defmodule HalC2.Orchestration do
           end
         end
 
+      # The tasks bound to a deleted thread go with it (upstream #22070). One a boot runs
+      # again waits for the boot to end: the scheduler and the flows start after effects.
+      "scheduled-tasks.cleanup" ->
+        if effect["interrupted"] && Process.whereis(HalC2.Supervisor),
+          do: Supervisor.count_children(HalC2.Supervisor)
+
+        if Process.whereis(HalC2.ScheduledTasks),
+          do: HalC2.ScheduledTasks.delete_bound(thread_id),
+          else: :ok
+
       "thread-title.generate" ->
         title_effect(effect, will_retry)
 
@@ -5261,6 +5278,28 @@ defmodule HalC2.Orchestration do
           %{"holdQueue" => true},
           items["turn-item:run:#{run["id"]}:signal:interrupt-request"]
         )
+    end)
+  end
+
+  @doc """
+  Gives up the resume `thread_id` would have at its usage limit's reset, as stopping it
+  does; `run_id` names the run the limit ended, nil for whichever is latest. With
+  `resume`, only while the sweep's command of that id is still the one that would resume
+  it (`LimitRecovery.resume_id/1`): a choice made since stands. A thread that is not on a
+  limit is left as it is.
+  """
+  def give_up_resume(thread_id, run_id \\ nil, resume \\ nil) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      if resume == nil or
+           resume ==
+             HalC2.Orchestration.LimitRecovery.resume_id(
+               HalC2.Projection.Shell.thread_shell(state)
+             ) do
+        {changes, _limited?} = cancel_scheduled_resume(state, run_id)
+        {changes, :ok}
+      else
+        {[], :ok}
+      end
     end)
   end
 

@@ -21,7 +21,7 @@ installed, the setup screen says so and reuses it.
 Choose a running device to watch it, or choose **Start** next to a stopped
 device to boot it. The panel shows when you or an agent starts a device.
 Each device opens in its own tab. Use **+ → Device** to open another, and
-double-click a tab name or choose **Rename** from its context menu to rename it.
+double-click a tab name, or press F2 on the tab, to rename it.
 Only the visible tab streams video; switching tabs keeps both devices running.
 Choose **Float device over chat** in the toolbar to keep watching and tapping the
 device in a small window while the right panel shows something else; drag the
@@ -123,6 +123,6 @@ localhost without forwarding or another reachable address.
 
 ## Device tool updates
 
-The connected HAL-C2 server manages the device hub and agent tools on its own machine and configured SSH hosts. Required versions install automatically the next time those tools are used. Settings › Integrations › Check device tool versions reads installed versions without installing tools or starting devices.
+The connected HAL-C2 server manages the device hub and agent tools on its own machine and configured SSH hosts. Required versions install automatically the next time those tools are used. On the server's own machine, older versions are then removed, except the one used before and any still running. Settings › Integrations › Check device tool versions reads installed versions without installing tools or starting devices.
 
 To receive newer tool versions on a remote environment, update that environment's HAL-C2 server. Updating only the desktop or mobile app does not update the remote server. An offline host keeps its installed files, but an update needs network access before device support can start; HAL-C2 does not fall back to an older version. Reconnect the host and use Retry if installation fails. Existing device and agent-access settings are preserved.
