@@ -61,6 +61,10 @@ defmodule HalC2.HandoffHistoryProofTest do
         "puts what history/2 gives ahead of a turn's text, kept apart for a runtime that sends it on its own",
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "where a native fork cuts its conversation; no history is chosen",
+      "HalC2.Orchestration.Handoff.goes_on/2" =>
+        "what a run that goes on in a fork's conversation keeps of it; no history is chosen",
+      "HalC2.Orchestration.Handoff.source_held/3" =>
+        "up to which run a fork's source conversation held the thread; no history is chosen",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
         "where a Pi or OpenCode fork cuts its session; no history is chosen",
       "HalC2.Orchestration.Handoff.latest_run?/2" =>
