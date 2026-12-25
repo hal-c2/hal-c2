@@ -4,6 +4,7 @@ defmodule HalC2.SourceControl.PublishTest do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.SourceControl
+  alias HalC2.SourceControl.HostGate
   alias HalC2.Test.{Env, FakeHttp}
 
   @moduletag :tmp_dir
@@ -131,7 +132,21 @@ defmodule HalC2.SourceControl.PublishTest do
       cli(context, "glab", ~S(echo '{"id":42,"full_path":"someone/else"}'))
 
       assert refusal(cwd, "gitlab", "42/notes") =~ ~s(GitLab has no group "42")
-      assert calls(context.log) == ["api namespaces/42"]
+      assert calls(context.log) == ["api namespaces/42 --include"]
+    end
+
+    test "GitLab is asked while its rate limit pauses background reads",
+         %{cwd: cwd} = context do
+      HalC2.Test.Mc.ensure(HostGate)
+      limited = fn -> {{:limited, 60_000}, :limited} end
+      now = fn -> System.monotonic_time(:millisecond) end
+      assert :limited = HostGate.run("gitlab.com", :background, limited, now)
+
+      cli(context, "glab", "echo 'has already been taken' >&2; exit 1")
+
+      assert {:error, {:rate_limited, _}} = SourceControl.Cli.run("glab", ["api", "user"])
+      assert refusal(cwd, "gitlab", "notes") == "has already been taken"
+      assert ["api --method POST projects " <> _] = calls(context.log)
     end
   end
 

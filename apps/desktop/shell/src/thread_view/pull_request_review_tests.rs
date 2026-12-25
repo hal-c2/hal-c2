@@ -166,6 +166,66 @@ fn back_online_a_failed_read_is_read_again() {
     assert_eq!(asked(&mut review).len(), 5);
 }
 
+/// Turning away ends the reads out, even offline where no new ones go.
+#[test]
+fn a_read_asked_before_turning_away_changes_nothing() {
+    let (mut review, first) = loaded();
+    review.set_online(false);
+    for number in [8, 7] {
+        review.set_pull_request(ENVIRONMENT, "p1", "github.com", "acme/app", number);
+    }
+    assert!(asked(&mut review).is_empty(), "offline");
+    review.answer(then_of(&first, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/old b/old\n"})));
+    assert_eq!((review.status(), review.code_status()), ("idle", "idle"));
+    assert_eq!(review.detail(), &json!({}));
+    assert!(review.take_effects().is_empty(), "no code is put up");
+
+    review.set_online(true);
+    let again = asked(&mut review);
+    assert_eq!(again.len(), 5);
+    let mut newer = detail();
+    newer["title"] = json!("Speed up more");
+    review.answer(then_of(&again, "pullRequests.detail"), Ok(newer));
+    assert_eq!(review.status(), "ready");
+    assert_eq!(review.detail()["title"], "Speed up more");
+}
+
+/// A host's rate limit refuses a refresh: what was read stays, with why.
+#[test]
+fn a_refresh_that_fails_keeps_what_was_read() {
+    let limited = "gitlab.com's API rate limit was reached; calls are paused until it resets at 10:00:45 UTC.";
+    let (mut review, first) = loaded();
+    review.answer(then_of(&first, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/x b/x\n"})));
+    review.take_effects();
+
+    review.reload();
+    let again = asked(&mut review);
+    assert_eq!((review.status(), review.code_status()), ("ready", "ready"));
+    for method in ["pullRequests.detail", "POST /api/pull-requests/diff"] {
+        review.answer(then_of(&again, method), Err(limited.into()));
+    }
+    assert_eq!((review.status(), review.message()), ("ready", limited));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", limited)
+    );
+    assert_eq!(review.detail()["title"], "Speed up");
+    assert!(review.take_effects().is_empty(), "the code stays");
+
+    // Back online it is read again, and what comes takes the reason away.
+    review.set_online(false);
+    review.set_online(true);
+    let last = asked(&mut review);
+    review.answer(then_of(&last, "pullRequests.detail"), Ok(detail()));
+    let code = then_of(&last, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/y b/y\n"})));
+    assert_eq!((review.message(), review.code_message()), ("", ""));
+}
+
 #[test]
 fn the_code_is_read_a_slice_at_a_time() {
     let (mut review, first) = loaded();
@@ -193,6 +253,86 @@ fn the_code_is_read_a_slice_at_a_time() {
         )]
     );
     assert_eq!(review.code_status(), "ready");
+}
+
+/// Ready with `diff --git a/x b/x` on screen, and a refresh asked.
+fn refreshing_code() -> (Review, Then) {
+    let (mut review, first) = loaded();
+    let code = then_of(&first, "POST /api/pull-requests/diff");
+    review.answer(code, Ok(json!({"patch": "diff --git a/x b/x\n"})));
+    review.take_effects();
+    review.reload();
+    let code = then_of(&asked(&mut review), "POST /api/pull-requests/diff");
+    (review, code)
+}
+
+/// The next slice's read, the only thing a slice with more to come asks for
+/// while code is on screen.
+fn only_the_next_slice(review: &mut Review) -> Then {
+    let effects = review.take_effects();
+    let [Effect::Post { then, .. }] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    then.clone()
+}
+
+#[test]
+fn a_refresh_of_the_code_replaces_it_once_the_last_slice_is_in() {
+    let (mut review, code) = refreshing_code();
+    review.answer(code, Err("limited".into()));
+    review.reload();
+    let code = then_of(&asked(&mut review), "POST /api/pull-requests/diff");
+    review.answer(
+        code,
+        Ok(json!({"patch": "diff --git a/y b/y", "nextCursor": "c2"})),
+    );
+    let next = only_the_next_slice(&mut review);
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", "limited")
+    );
+    review.answer(next, Ok(json!({"patch": "diff --git a/z b/z\n"})));
+    assert_eq!(
+        review.take_effects(),
+        vec![Effect::Patch(
+            "diff --git a/y b/y\ndiff --git a/z b/z\n".into()
+        )]
+    );
+    assert_eq!((review.code_status(), review.code_message()), ("ready", ""));
+}
+
+#[test]
+fn a_refresh_that_fails_on_a_later_slice_keeps_the_code() {
+    let (mut review, code) = refreshing_code();
+    review.answer(
+        code,
+        Ok(json!({"patch": "diff --git a/y b/y", "nextCursor": "c2"})),
+    );
+    let next = only_the_next_slice(&mut review);
+    review.answer(next, Err("limited".into()));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("ready", "limited")
+    );
+    assert!(review.take_effects().is_empty(), "the code stays");
+}
+
+#[test]
+fn a_first_read_that_fails_on_a_later_slice_is_an_error() {
+    let (mut review, first) = loaded();
+    review.answer(
+        then_of(&first, "POST /api/pull-requests/diff"),
+        Ok(json!({"patch": "diff --git a/x b/x", "nextCursor": "c2"})),
+    );
+    let effects = review.take_effects();
+    let Some(Effect::Post { then, .. }) = effects.last() else {
+        panic!("{effects:?}");
+    };
+    review.answer(then.clone(), Err("limited".into()));
+    assert_eq!(
+        (review.code_status(), review.code_message()),
+        ("error", "limited")
+    );
 }
 
 #[test]

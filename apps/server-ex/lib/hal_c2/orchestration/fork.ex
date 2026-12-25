@@ -10,7 +10,7 @@ defmodule HalC2.Orchestration.Fork do
   """
 
   alias HalC2.{Orchestration, Patch, StreamState}
-  alias HalC2.Orchestration.{Entities, Rollback}
+  alias HalC2.Orchestration.{Entities, Handoff, Rollback}
 
   # What a thread's history is made of; each belongs to a run, but for the messages a
   # thread was imported with (`imported?/3`).
@@ -57,10 +57,16 @@ defmodule HalC2.Orchestration.Fork do
           # The source's title request lands on the source alone (upstream #24014).
           "titleRegeneration" => nil
         })
+        # The source's own run is what waits to continue again (`ContinuationRetry`).
+        |> Map.delete("continuationRetry")
         |> unwatched()
 
+      {point, provider_thread} = point(source, run)
+
       transfer =
-        transfer(command, "fork", source_id, target_id, point(source, run), nil, run, at)
+        command
+        |> transfer("fork", source_id, target_id, point, nil, run, at)
+        |> lacking(source_id, provider_thread, run)
 
       hook(:reading, source_id)
       read = HalC2.Streams.read(source_id, &history(&1, run["ordinal"], target_id, at))
@@ -159,7 +165,16 @@ defmodule HalC2.Orchestration.Fork do
           end
 
         transfer =
-          transfer(command, "merge_back", fork_id, parent_id, point(fork, run), base, run, at)
+          transfer(
+            command,
+            "merge_back",
+            fork_id,
+            parent_id,
+            elem(point(fork, run), 0),
+            base,
+            run,
+            at
+          )
 
         # A newer merge from the same fork replaces one the parent has not used yet.
         superseded =
@@ -291,15 +306,31 @@ defmodule HalC2.Orchestration.Fork do
     {provider_thread, turn} =
       if ran_in?(provider_thread, run), do: {provider_thread, turn}, else: {nil, nil}
 
-    %{
-      "threadId" => run["threadId"],
-      "runId" => run["id"],
-      "checkpointId" => run["checkpointId"],
-      "providerThreadRef" => provider_thread && provider_thread["nativeThreadRef"],
-      "providerTurnRef" => turn && turn["nativeTurnRef"]
-    }
-    |> Map.reject(fn {_key, value} -> value == nil end)
+    point =
+      %{
+        "threadId" => run["threadId"],
+        "runId" => run["id"],
+        "checkpointId" => run["checkpointId"],
+        "providerThreadRef" => provider_thread && provider_thread["nativeThreadRef"],
+        "providerTurnRef" => turn && turn["nativeTurnRef"]
+      }
+      |> Map.reject(fn {_key, value} -> value == nil end)
+
+    {point, provider_thread}
   end
+
+  # The fork's transfer with what the source's conversation lacked at `run`, which a native
+  # fork of it is handed beside it.
+  defp lacking(transfer, source_id, %{"nativeThreadRef" => %{}, "id" => id}, run) do
+    held = &Handoff.source_held(&1, id, run["ordinal"])
+
+    case HalC2.Streams.read(source_id, held) do
+      nil -> transfer
+      held -> Map.put(transfer, "sourceHeld", held)
+    end
+  end
+
+  defp lacking(transfer, _source_id, _provider_thread, _run), do: transfer
 
   # Whether `run`'s native turn is in `provider_thread`'s native thread, so a fork can
   # start there. In a thread from before each instance had its own provider thread, it
@@ -364,6 +395,7 @@ defmodule HalC2.Orchestration.Fork do
           do: checkpoint["scopeId"]
 
     origin = Enum.find_value(StreamState.list(state, "thread"), & &1["historyOrigin"])
+    provider_threads = StreamState.get(state, "provider-thread")
 
     rows =
       for {kind, id, entity} <- StreamState.rows(state),
@@ -387,6 +419,7 @@ defmodule HalC2.Orchestration.Fork do
               entity
           end
 
+        entity = if kind == "run", do: with_driver(entity, provider_threads), else: entity
         {kind, id, Map.put(entity, "threadId", target_id)}
       end
 
@@ -398,6 +431,16 @@ defmodule HalC2.Orchestration.Fork do
         end)
 
       {:ok, changes, copies}
+    end
+  end
+
+  # The copied run with the driver that ran it (`Handoff` tells a native `/clear` by it): its
+  # provider thread, which says so, stays in the source. A copy of a copy keeps what the
+  # first said.
+  defp with_driver(run, provider_threads) do
+    case provider_threads[run["providerThreadId"]]["driver"] do
+      nil -> run
+      driver -> Map.put(run, "driver", driver)
     end
   end
 

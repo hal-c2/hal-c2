@@ -125,7 +125,7 @@ def set_directory(sid, cwd):
         f.write(cwd)
 
 # OpenCode's own commands over those sessions (`fake_opencode_cli.py`).
-if sys.argv[1:2] and sys.argv[1] in ("db", "export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
+if sys.argv[1:2] and sys.argv[1] in ("api", "db", "export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
     sys.dont_write_bytecode = True
     import fake_opencode_cli
     fake_opencode_cli.run(sys.argv[1:])

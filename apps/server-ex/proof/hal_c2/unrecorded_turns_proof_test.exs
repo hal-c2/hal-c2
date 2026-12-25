@@ -109,6 +109,12 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       # when the retry does not start; a stale one changes nothing.
       "HalC2.Codex.ThreadRuntime handle_info {:overload_retry, _}" =>
         ~w(finish hand-over unrecorded ignored-end),
+      # Or the end of a delegated child's wait to hear when its limit resets: Codex's
+      # answer, or none in time.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:limits_read, _}, _}}" =>
+        ~w(finish hand-over unrecorded ignored-end),
+      "HalC2.Codex.ThreadRuntime handle_info {:reset_unanswered, _}" =>
+        ~w(finish hand-over unrecorded ignored-end),
       # Every message, the wrapper's clause included: one it does not know is ignored.
       "HalC2.Codex.ThreadRuntime handle_info _" =>
         ~w(unrecorded hand-over ignored-end held-start held-deadline leftover-retry),
@@ -128,8 +134,6 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, :limits_read, _}}" =>
-        "names when the limit a stopped turn hit resets, as Codex's own report of it does; ends no run",
       "HalC2.Orchestration.TurnWatch.ending/2" => @partway,
       "HalC2.Orchestration.TurnWatch.ended/1" => @partway,
       "HalC2.Orchestration.TurnWatch.attempted/2" =>

@@ -2391,7 +2391,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   # The server Bitbucket's API calls reach, signed in to with a token of the scenario's
   # own; `:bitbucket` is the log of its requests.
   defp with_bitbucket_api(context, routes) do
-    Mc.ensure(HalC2.SourceControl.BitbucketGate)
+    Mc.ensure(HalC2.SourceControl.HostGate)
     account = %{"/2.0/user" => {200, %{"username" => "ada"}}}
     {base, log} = FakeHttp.start(Map.merge(account, routes))
     for name <- ~w(EMAIL API_TOKEN), do: unset_env("HAL_C2_BITBUCKET_" <> name)

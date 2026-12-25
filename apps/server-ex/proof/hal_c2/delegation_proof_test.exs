@@ -127,9 +127,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.unqueue_stopped/1" =>
         "cancels what the child had queued as its task was marked to stop, for a task something else ended first; the model's child has no queue, and the task has ended",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
-        "reads whether the child has a run, owed work or a resume at a usage limit's reset; changes nothing",
+        "reads whether the child has a run, owed work, a resume at a usage limit's reset or a continuation to try again; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/2" =>
-        "reads whether the child has a run, owed work or a resume at a usage limit's reset, past a provider subagent for the user's Stop (stop-child's not commanding); changes nothing",
+        "reads whether the child has a run, owed work, a resume at a usage limit's reset or a continuation to try again, past a provider subagent for the user's Stop (stop-child's not commanding); changes nothing",
       "HalC2.Orchestration.Delegation.hand_over_pull_requests/2" =>
         "moves a quiet child's pull request links to its caller (quiet as the user's Stop has it, quiet?/2, for the settle stop-child makes); touches no task, run or delivery, so no part of how the task ends, and may be retried",
       "HalC2.Orchestration.Recovery.leaving/1" =>

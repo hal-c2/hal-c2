@@ -342,7 +342,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
   # --- Bitbucket's API, through the MC's request gate ----------------------------------
 
   alias HalC2.SourceControl
-  alias HalC2.SourceControl.BitbucketGate
+  alias HalC2.SourceControl.HostGate
   alias HalC2.Test.FakeHttp
 
   @bb_lookups "/2.0/repositories/acme/shop/pullrequests"
@@ -369,7 +369,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
   # `{:bitbucket_answer, answer}`. It counts the requests out at once (`most`).
   defp fake_bitbucket(context, routes \\ %{}) do
     # Started for the scenario, so a pause on its clock goes with it.
-    HalC2.Test.Mc.ensure(BitbucketGate)
+    HalC2.Test.Mc.ensure(HostGate)
     test = self()
 
     bb =
@@ -472,7 +472,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
 
   step "nothing waits on it any longer", context do
     assert [%{"path" => @bb_pr}] = FakeHttp.requests(context.bb_log)
-    assert %{out: 0} = BitbucketGate.state()
+    assert %{out: 0} = HostGate.state("bitbucket.org")
     context
   end
 
@@ -523,7 +523,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
 
   step "no more than 4 Bitbucket requests are ever out at once", context do
     assert Agent.get(context.bb, & &1.most) == 4
-    assert %{out: 0} = BitbucketGate.state()
+    assert %{out: 0} = HostGate.state("bitbucket.org")
     context
   end
 
