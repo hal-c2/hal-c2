@@ -16,8 +16,8 @@ import { PROVIDERS, project, shell, thread } from "../fakeClient.ts";
 import { THEME } from "../../../src/theme.ts";
 import { block, cellAt, cellOn, expectColour, objectRows, rectOf, textAt } from "../design.ts";
 import { vcsStatus } from "../gitWorld.ts";
-import { clickText } from "../threadUi.ts";
-import { shownText } from "../threadWorld.ts";
+import { chooseCommand, clickText } from "../threadUi.ts";
+import { message, shownText } from "../threadWorld.ts";
 import {
   boot,
   findObject,
@@ -1186,4 +1186,57 @@ step("the thread no longer says the message is sending", async (ctx: World) => {
   await settle(ctx);
   expect(geometry(findObject(ctx, "sendingIndicator")).visible).toBe(false);
   expect(await snapshot(ctx)).not.toContain("Sending…");
+});
+
+// --- Stopping the turn without a queued edit or the draft being in the way
+
+step("the user is editing the queued message {string}", async (ctx: World, text: string) => {
+  await updateThread(ctx, (detail) => ({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      message("queued-a", "user", text, 6, {
+        queued: { runId: "run-a", position: 1, held: false },
+      } as never),
+    ],
+  }));
+  ctx.host!.dispatch("composer.queue.edit", { runId: "run-a" });
+  await settle(ctx);
+  expect(composer(ctx).text).toBe(text);
+});
+
+step(/^the user stops the turn with (the palette|the leader and "i")$/, async (ctx: World, way) => {
+  if (way === "the palette") await chooseCommand(ctx, "Stop the turn");
+  else {
+    await pressKey(ctx, "Ctrl+X");
+    await pressKey(ctx, "i");
+  }
+  await settle(ctx);
+});
+
+step(
+  "the prompt is still editing the queued message {string}",
+  async (ctx: World, text: string) => {
+    await settle(ctx);
+    expect(composer(ctx).text).toBe(text);
+    expect(await snapshot(ctx)).toContain("editing queued message · Esc to cancel");
+  },
+);
+
+step("the turn finishes", async (ctx: World) => {
+  await updateThread(ctx, (detail) => ({
+    ...detail,
+    session: { ...(detail.session as object), status: "ready" } as never,
+  }));
+});
+
+step("the palette offers {string}", async (ctx: World, name: string) => {
+  // The leader opens it from a question's form too, where ^K is not bound.
+  await pressKey(ctx, "Ctrl+X");
+  await pressKey(ctx, "k");
+  await typeText(ctx, name);
+  await settle(ctx);
+  const palette = ctx.host!.state.get("palette") as { commands: Array<{ title: string }> };
+  expect(palette.commands.map((command) => command.title)).toContain(name);
+  await pressKey(ctx, "Esc");
 });

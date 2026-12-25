@@ -642,6 +642,7 @@ export interface Composer {
     readonly threadId: string | null;
     /** The open thread has a turn running (a message can wait behind it). */
     readonly running: boolean;
+    readonly stoppable: boolean;
     /** A queued message is open for editing in the prompt. */
     readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
@@ -3199,7 +3200,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const detail = selectedDetail();
-    if (!detail) return;
+    if (!detail || !isWorking(detail)) return;
     void track(client.interrupt(detail.id).catch(() => {}));
     if (detail.latestTurn) options.onInterrupt?.(detail.latestTurn.turnId);
     store.setStatus("Interrupt sent.", "success");
@@ -4386,6 +4387,7 @@ export function createComposer(options: ComposerOptions): Composer {
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
         running: !newDraft && !page && !!detail && isWorking(detail),
+        stoppable: page ? page.agentActive : !!detail && isWorking(detail),
         editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode

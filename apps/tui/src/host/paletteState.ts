@@ -61,6 +61,8 @@ export interface PaletteContext {
   readonly queueHeld: boolean;
   /** The selected thread has a turn running. */
   readonly running: boolean;
+  /** There is a turn to stop: what the footer's Stop button goes by. */
+  readonly stoppable: boolean;
   /** A queued message is open for editing in the prompt. */
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
@@ -186,6 +188,16 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       title: "Implement plan",
       keyOf: "plan.implement",
       action: "plan.implement",
+    });
+  }
+  // The one way to it from the keyboard that leaves a queued edit and the draft alone.
+  if (context.stoppable) {
+    list.push({
+      id: "stop-turn",
+      title: "Stop the turn",
+      keyOf: "composer.interrupt",
+      keywords: "interrupt cancel agent",
+      action: "composer.interrupt",
     });
   }
   // As the desktop's send menu: a message that waits for the running turn.

@@ -343,6 +343,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "g", title: "Send a queued message now", action: "composer.queue.sendNow" },
   { key: "m", title: "Edit a queued message", action: "composer.queue.edit" },
   { key: "d", title: "Remove a queued message", action: "composer.queue.remove" },
+  { key: "i", title: "Stop the turn", action: "composer.interrupt" },
   { key: "x", title: "Force stop", action: "composer.forceStop" },
   { key: "r", title: "Resume", action: "composer.run.resume" },
   { key: "w", title: "Allow the refused host", action: "composer.notice.allowHost" },
