@@ -1,7 +1,7 @@
 defmodule HalC2.ProjectClonesTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Test.CloneGate
+  alias HalC2.Test.{CallTrace, CloneGate}
 
   @moduletag :tmp_dir
 
@@ -232,6 +232,29 @@ defmodule HalC2.ProjectClonesTest do
 
     assert ended["phase"] == "done", inspect(ended)
     assert ".git" in File.ls!(dest)
+  end
+
+  # A Windows drive root or share refuses to be made, also when it is there
+  # (upstream #18265).
+  test "a clone makes only the folders that are missing", %{origin: origin, dir: dir} do
+    dest = Path.join([dir, "work", "shop"])
+    project!("left", dest)
+    File.rm_rf!(Path.dirname(dest))
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    CallTrace.calls({:file, :make_dir, 1}, [[dir], [Path.dirname(dest)], [dest]])
+
+    assert {:ok, %{"projectId" => "left"}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => phase} = ended]}
+                   when phase in ["done", "failed"],
+                   10_000
+
+    assert ended["phase"] == "done", inspect(ended)
+    CallTrace.delivered()
+    assert_received {:trace, _, :call, {:file, :make_dir, [parent]}}
+    assert parent == Path.dirname(dest)
+    assert_received {:trace, _, :call, {:file, :make_dir, [^dest]}}
+    refute_received {:trace, _, :call, {:file, :make_dir, _}}
   end
 
   test "a clone that fails leaves the folder of the project it was given to, also one that was gone",

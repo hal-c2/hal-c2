@@ -663,9 +663,8 @@ defmodule HalC2.ProjectClones do
   # The folder of a project that was there before its clone can be gone. git removes one
   # it made itself when it fails, and does not start without the folder above it. `dir` is
   # the project's workspace root, which passed `project.create`'s checks.
-  # sobelow_skip ["Traversal.FileModule"]
   defp make_folder(dir) do
-    with {:error, reason} <- File.mkdir_p(dir),
+    with {:error, reason} <- HalC2.Paths.mkdir_missing(dir),
          do: {:error, "#{dir} could not be made: #{:file.format_error(reason)}"}
   end
 

@@ -37,6 +37,9 @@ defmodule HalC2.ProjectClonesPropTest do
   the project moves away just as the clone is about to be its (`start_moved/3`), it is
   neither's. A clone that is refused changes nothing: after every step each project has
   the folder and the trust the model says, and only the clones not done keep threads out.
+
+  The folder the clones' folders are in stands in for a Windows drive, which refuses to be
+  made even though it is there: the MC never tries to make it.
   """
 
   use ExUnit.Case, async: false
@@ -102,6 +105,7 @@ defmodule HalC2.ProjectClonesPropTest do
             ])
 
             {:ok, _} = ProjectClones.subscribe(self())
+            trace = trace_making(root)
             {history, state, result} = run_commands(__MODULE__, cmds)
 
             # Stops every git still running before the services go.
@@ -112,6 +116,7 @@ defmodule HalC2.ProjectClonesPropTest do
 
             for {{:helper, id}, _} <- Process.get(), do: stop_helper(id)
             HalC2.Prop.stop_services()
+            :trace.session_destroy(trace)
             CloneGate.stop()
             unset.()
             drain()
@@ -550,6 +555,7 @@ defmodule HalC2.ProjectClonesPropTest do
 
     Map.merge(folders, %{
       outside: "not a clone's",
+      made_drive: false,
       projects: Map.new(state.projects, fn {id, p} -> {id, {p.slot, p.trusted}} end),
       unfinished: unfinished
     })
@@ -673,7 +679,8 @@ defmodule HalC2.ProjectClonesPropTest do
   end
 
   def user_writes(slot, name) do
-    File.mkdir_p!(folder(slot))
+    # Not `mkdir_p!`, which tries to make the drive too.
+    File.mkdir(folder(slot))
     File.write!(Path.join(folder(slot), name), "the user's")
     {:ok, listing()}
   end
@@ -822,6 +829,7 @@ defmodule HalC2.ProjectClonesPropTest do
 
     Map.merge(folders, %{
       outside: File.read!(Path.join(Process.get(:root), "outside.txt")),
+      made_drive: made_drive?(),
       projects:
         Map.new(HalC2.Projects.stored(), fn project ->
           {project["id"], {Path.basename(project["workspaceRoot"]), project["trusted"]}}
@@ -834,6 +842,36 @@ defmodule HalC2.ProjectClonesPropTest do
           do: {id, phase}
         )
     })
+  end
+
+  # Tells this process of each call that would make the folder `root`.
+  defp trace_making(root) do
+    trace = :trace.session_create(__MODULE__, self(), [])
+    1 = :trace.function(trace, {:file, :make_dir, 1}, [{[root], [], []}], [:global])
+    :trace.process(trace, :all, true, [:call])
+    Process.put(:trace, trace)
+    trace
+  end
+
+  # Whether anything tried to make the drive since this was last asked.
+  defp made_drive? do
+    ref = :trace.delivered(Process.get(:trace), :all)
+
+    receive do
+      {:trace_delivered, _, ^ref} -> :ok
+    after
+      5_000 -> raise "the trace was not delivered"
+    end
+
+    received_making?(false)
+  end
+
+  defp received_making?(made) do
+    receive do
+      {:trace, _, :call, {:file, :make_dir, _}} -> received_making?(true)
+    after
+      0 -> made
+    end
   end
 
   # How many projects the folder has.
