@@ -179,8 +179,7 @@ defmodule HalC2.EnvironmentThemes do
 
   # What the MC publishes for a file's bytes under `id`, or why it publishes nothing.
   defp parse(id, raw) do
-    # A file saved as "UTF-8 with BOM" (Windows editors) is the same JSON.
-    case JSON.decode(String.trim_leading(raw, "\uFEFF")) do
+    case HalC2.TextJSON.decode_file(raw) do
       {:ok, %{} = file} -> theme(id, file)
       {:ok, _} -> {:error, :not_an_object}
       {:error, _} -> {:error, :not_json}

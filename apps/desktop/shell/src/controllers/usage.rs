@@ -37,14 +37,17 @@
 //! costUsd [one per provider], totalTokens [one per provider]}] every period
 //! of the window, oldest first} | null, limits {pools [{driver, label, windows [{key,
 //! label, remainingPercent, resetsAt, accounts [{name, usedPercent,
-//! resetsAt}]}], credits [{key, name, available, nextExpiresAt, busy,
-//! status}]}], notices [text]} ({} unless limits show)}.
+//! resetsAt}]}], credits [{key, account, name, available, nextExpiresAt,
+//! busy, waiting (another of the account's is being used), status, and for one
+//! kind of reset of an account that banks several, creditId, label,
+//! description (what it refills)}]}], notices [text]} ({} unless limits
+//! show)}.
 //!
 //! Actions: `usage.metric {metric}` and `usage.window {days}` (kept on this
 //! device), `usage.environment {id}`, `usage.refresh`, and `usage.resetCredit
-//! {key}`, which spends one of the account's banked reset credits. The
-//! palette's "usage.refresh" opens the page first. `usage.open` is
-//! Navigation's.
+//! {key, creditId?}`, which spends one of the row's banked reset credits: for
+//! a kind, only while `creditId` is still the one it offers. The palette's
+//! "usage.refresh" opens the page first. `usage.open` is Navigation's.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -313,6 +316,63 @@ struct Redeem {
     input: Json,
 }
 
+/// One kind of reset an account banks, and where it is redeemed: always where
+/// it was read.
+#[derive(Clone)]
+struct Kind {
+    credit_id: String,
+    label: String,
+    description: String,
+    available: i64,
+    expires_at: String,
+    redeem: Redeem,
+}
+
+/// The kinds of reset `credits` lists, in the MC's order. Empty when it lists
+/// none that can be used, and the credits are then one total. `account` is
+/// what names the account to `environment_id`.
+fn kinds(credits: &Json, environment_id: &str, account: &Json) -> Vec<Kind> {
+    array(credits, "options")
+        .iter()
+        .filter_map(|option| {
+            let field = |name| Some(text(option, name).trim().to_owned()).filter(|t| !t.is_empty());
+            let credit_id = field("creditId")?;
+            let mut input = account.clone();
+            input["creditId"] = json!(credit_id);
+            Some(Kind {
+                credit_id,
+                label: field("label")?,
+                description: field("description")?,
+                available: option
+                    .get("availableCount")
+                    .and_then(Json::as_i64)
+                    .filter(|n| *n > 0)?,
+                expires_at: text(option, "expiresAt"),
+                redeem: Redeem {
+                    environment_id: environment_id.to_owned(),
+                    input,
+                },
+            })
+        })
+        .collect()
+}
+
+/// A row of banked resets the page has shown since it opened.
+struct Offer {
+    key: String,
+    /// The account it is of, and how that reads.
+    account: String,
+    name: String,
+    /// The kind of reset and its credit; both empty for a total.
+    label: String,
+    credit_id: String,
+    redeem: Redeem,
+    /// Whether the page still offers it.
+    live: bool,
+    /// What came of using it last.
+    status: String,
+}
+
 #[derive(Clone, Default)]
 struct Sum {
     cost: f64,
@@ -342,8 +402,11 @@ struct Account {
     credits_at: String,
     credits: Json,
     redeem: Redeem,
+    kinds: Vec<Kind>,
     /// Redeeming through a hub also clears the cooldown it holds for the
     /// account, so the freshest hub target wins the redemption outright.
+    /// Not over `kinds`: the hub's credit is none of the kinds the user is
+    /// asked about, so each is redeemed where it was read.
     hub_at: String,
     hub_redeem: Redeem,
 }
@@ -372,11 +435,11 @@ pub struct Usage {
     /// flight.
     limits_asked: HashMap<String, DateTime<Utc>>,
     limits_in_flight: HashSet<String>,
-    /// Reset credits: each shown account's redemption target, those being
-    /// spent, and what the last spend said. Bumped on every opening.
-    redeems: HashMap<String, Redeem>,
-    redeeming: HashSet<String>,
-    redeem_status: HashMap<String, String>,
+    /// The rows of reset credits shown since the page opened, and the row
+    /// each account is spending one from: one at a time. Bumped on every
+    /// opening.
+    offers: Vec<Offer>,
+    redeeming: HashMap<String, String>,
     openings: u64,
 }
 
@@ -401,9 +464,8 @@ impl Controller for Usage {
             sources: HashMap::new(),
             limits_asked: HashMap::new(),
             limits_in_flight: HashSet::new(),
-            redeems: HashMap::new(),
-            redeeming: HashSet::new(),
-            redeem_status: HashMap::new(),
+            offers: Vec::new(),
+            redeeming: HashMap::new(),
             openings: 0,
         }
     }
@@ -534,7 +596,7 @@ impl Controller for Usage {
             }
             "usage.resetCredit" => {
                 if self.open {
-                    self.redeem(engine, &text(payload, "key"));
+                    self.redeem(engine, &text(payload, "key"), &text(payload, "creditId"));
                 }
             }
             _ => return false,
@@ -598,7 +660,7 @@ impl Usage {
         if !open {
             self.generation += 1;
             self.openings += 1;
-            self.redeem_status.clear();
+            self.offers.clear();
             self.unfollow();
             self.publish(engine);
             return;
@@ -1309,6 +1371,7 @@ impl Usage {
                 known.credits = next.credits.clone();
                 known.credits_at = next.credits_at.clone();
                 known.redeem = next.redeem.clone();
+                known.kinds = next.kinds.clone();
             }
             if !next.hub_redeem.environment_id.is_empty()
                 && (known.hub_at.is_empty() || later(&next.hub_at, &known.hub_at))
@@ -1376,6 +1439,8 @@ impl Usage {
                     }
                 );
                 let checked_at = text(&limits, "checkedAt");
+                let credits = object(&limits, "resetCredits");
+                let input = json!({"instanceId": text(&provider, "instanceId")});
                 merge(
                     key,
                     Account {
@@ -1384,10 +1449,11 @@ impl Usage {
                         checked_at: checked_at.clone(),
                         windows,
                         credits_at: checked_at,
-                        credits: object(&limits, "resetCredits"),
+                        kinds: kinds(&credits, id, &input),
+                        credits,
                         redeem: Redeem {
                             environment_id: id.clone(),
-                            input: json!({"instanceId": text(&provider, "instanceId")}),
+                            input,
                         },
                         hub_at: String::new(),
                         hub_redeem: Redeem::default(),
@@ -1440,16 +1506,18 @@ impl Usage {
                     let checked_at = text(&limits, "checkedAt");
                     let credits = object(&limits, "resetCredits");
                     let credit_id = text(&credits, "nextCreditId");
+                    let mut input = json!({
+                        "sourceId": text(&source, "id"),
+                        "accountId": account_id,
+                    });
+                    let kinds = kinds(&credits, id, &input);
                     let redeem = if credit_id.is_empty() {
                         Redeem::default()
                     } else {
+                        input["creditId"] = json!(credit_id);
                         Redeem {
                             environment_id: id.clone(),
-                            input: json!({
-                                "sourceId": text(&source, "id"),
-                                "accountId": account_id,
-                                "creditId": credit_id,
-                            }),
+                            input,
                         }
                     };
                     merge(
@@ -1461,6 +1529,7 @@ impl Usage {
                             windows,
                             credits_at: checked_at.clone(),
                             credits,
+                            kinds,
                             redeem: redeem.clone(),
                             hub_at: checked_at,
                             hub_redeem: redeem,
@@ -1498,7 +1567,9 @@ impl Usage {
         }
         // The drivers the page knows come first.
         drivers.sort_by_key(|d| usize::from(driver_label(d).is_none()));
-        self.redeems.clear();
+        for offer in &mut self.offers {
+            offer.live = false;
+        }
         let mut pools = Vec::new();
         for driver in &drivers {
             let mut window_keys: Vec<String> = Vec::new();
@@ -1522,32 +1593,7 @@ impl Usage {
                         "resetsAt": text(window, "resetsAt"),
                     }));
                 }
-                // Banked reset credits, and what came of the last redemption.
-                let available = account
-                    .credits
-                    .get("availableCount")
-                    .and_then(Json::as_i64)
-                    .unwrap_or(0);
-                let status = self.redeem_status.get(key).cloned().unwrap_or_default();
-                if available == 0 && status.is_empty() && !self.redeeming.contains(key) {
-                    continue;
-                }
-                let target = if account.hub_redeem.environment_id.is_empty() {
-                    &account.redeem
-                } else {
-                    &account.hub_redeem
-                };
-                if !target.environment_id.is_empty() {
-                    self.redeems.insert(key.clone(), target.clone());
-                }
-                credits.push(json!({
-                    "key": key,
-                    "name": account.name,
-                    "available": available,
-                    "nextExpiresAt": text(&account.credits, "nextExpiresAt"),
-                    "busy": self.redeeming.contains(key),
-                    "status": status,
-                }));
+                credits.extend(self.credit_rows(key, account));
             }
             window_keys.sort_by(|a, b| {
                 let (left, right) = (&firsts[a], &firsts[b]);
@@ -1594,21 +1640,171 @@ impl Usage {
                 "credits": credits,
             }));
         }
+        // An account whose limits cannot be read any more still says what came
+        // of its reset.
+        for offer in &self.offers {
+            if !offer.label.is_empty()
+                && !offer.status.is_empty()
+                && !accounts.contains_key(&offer.account)
+            {
+                notices.push(format!(
+                    "{} · {}: {}",
+                    offer.name, offer.label, offer.status
+                ));
+            }
+        }
         json!({"pools": pools, "notices": notices})
     }
 
-    /// Spends one banked reset credit of the account `key`, where its credits
-    /// were read. What came of it stays beside the credits until the page
-    /// closes.
-    fn redeem(&mut self, engine: &Engine, key: &str) {
-        let Some(target) = self.redeems.get(key).cloned() else {
+    /// The account's banked reset credits, with what came of using them: a
+    /// row for each kind, and for each kind used up since the page opened,
+    /// or one for the total.
+    fn credit_rows(&mut self, key: &str, account: &Account) -> Vec<Json> {
+        let using = self.redeeming.get(key).cloned();
+        let mut rows = Vec::new();
+        for kind in &account.kinds {
+            // Two of one label are told apart by their credit.
+            let twin = account
+                .kinds
+                .iter()
+                .filter(|k| k.label == kind.label)
+                .count()
+                > 1;
+            let row = if twin {
+                format!("{key}:{}:{}", kind.label, kind.credit_id)
+            } else {
+                format!("{key}:{}", kind.label)
+            };
+            let status = self.offer(Offer {
+                key: row.clone(),
+                account: key.to_owned(),
+                name: account.name.clone(),
+                label: kind.label.clone(),
+                credit_id: kind.credit_id.clone(),
+                redeem: kind.redeem.clone(),
+                live: true,
+                status: String::new(),
+            });
+            rows.push(json!({
+                "key": row,
+                "account": key,
+                "name": account.name,
+                "label": kind.label,
+                "description": kind.description,
+                "creditId": kind.credit_id,
+                "available": kind.available,
+                "nextExpiresAt": kind.expires_at,
+                "busy": using.as_ref() == Some(&row),
+                "waiting": using.as_ref().is_some_and(|used| *used != row),
+                "status": status,
+            }));
+        }
+        for offer in &self.offers {
+            let busy = using.as_ref() == Some(&offer.key);
+            if offer.live
+                || offer.account != key
+                || offer.label.is_empty()
+                || (offer.status.is_empty() && !busy)
+            {
+                continue;
+            }
+            rows.push(json!({
+                "key": offer.key,
+                "account": key,
+                "name": account.name,
+                "label": offer.label,
+                "available": 0,
+                "busy": busy,
+                "waiting": false,
+                "status": offer.status,
+            }));
+        }
+        if !account.kinds.is_empty() {
+            return rows;
+        }
+
+        let available = account
+            .credits
+            .get("availableCount")
+            .and_then(Json::as_i64)
+            .unwrap_or(0);
+        let busy = using.as_deref() == Some(key);
+        let target = if account.hub_redeem.environment_id.is_empty() {
+            &account.redeem
+        } else {
+            &account.hub_redeem
+        };
+        let status = self.offer(Offer {
+            key: key.to_owned(),
+            account: key.to_owned(),
+            name: account.name.clone(),
+            label: String::new(),
+            credit_id: String::new(),
+            redeem: target.clone(),
+            live: true,
+            status: String::new(),
+        });
+        if available > 0 || !status.is_empty() || busy {
+            rows.push(json!({
+                "key": key,
+                "account": key,
+                "name": account.name,
+                "available": available,
+                "nextExpiresAt": text(&account.credits, "nextExpiresAt"),
+                "busy": busy,
+                "waiting": using.is_some() && !busy,
+                "status": status,
+            }));
+        }
+        rows
+    }
+
+    /// Remembers a row the page shows; what came of using it last.
+    fn offer(&mut self, mut offer: Offer) -> String {
+        match self.offers.iter_mut().find(|known| known.key == offer.key) {
+            Some(known) => {
+                offer.status = std::mem::take(&mut known.status);
+                *known = offer;
+                known.status.clone()
+            }
+            None => {
+                self.offers.push(offer);
+                String::new()
+            }
+        }
+    }
+
+    /// Spends one banked reset credit of the row `key`, where its credits
+    /// were read. A kind is spent only by the credit the user was asked
+    /// about, `credit_id`. What came of it stays beside the credits until the
+    /// page closes.
+    fn redeem(&mut self, engine: &Engine, key: &str, credit_id: &str) {
+        let Some(offer) = self.offers.iter_mut().find(|offer| offer.key == key) else {
             return;
         };
-        if self.redeeming.contains(key) {
+        if self.redeeming.contains_key(&offer.account) {
             return;
         }
-        self.redeeming.insert(key.to_owned());
-        self.redeem_status.remove(key);
+        if !offer.live || offer.credit_id != credit_id {
+            if !offer.label.is_empty() {
+                offer.status = "This reset is no longer offered, so nothing was used.".into();
+                self.publish(engine);
+            }
+            return;
+        }
+        if offer.redeem.environment_id.is_empty() {
+            return;
+        }
+        offer.status.clear();
+        let target = offer.redeem.clone();
+        let account = offer.account.clone();
+        // A kind refills only what it says, which need not be every window.
+        let applied = if offer.label.is_empty() {
+            "Reset applied. Your windows have cleared."
+        } else {
+            "Reset applied."
+        };
+        self.redeeming.insert(account.clone(), key.to_owned());
         let session = self.openings;
         let me = self.me.clone();
         let key = key.to_owned();
@@ -1618,8 +1814,10 @@ impl Usage {
             target.input,
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
-                    c.redeeming.remove(&key);
+                    c.redeeming.remove(&account);
                     if session != c.openings {
+                        // Opened again since: the row is free, and says nothing of it.
+                        c.publish(engine);
                         return;
                     }
                     let ok = result.is_ok();
@@ -1631,7 +1829,7 @@ impl Usage {
                         && status.is_empty()
                     {
                         status = match text(answer, "outcome").as_str() {
-                            "reset" => "Reset applied. Your windows have cleared.",
+                            "reset" => applied,
                             "nothingToReset" => "Nothing to reset right now.",
                             "noCredit" => "No reset credit left.",
                             "alreadyRedeemed" => "That credit was already redeemed.",
@@ -1642,7 +1840,9 @@ impl Usage {
                     if status.is_empty() {
                         status = "Could not use the reset credit.".into();
                     }
-                    c.redeem_status.insert(key, status);
+                    if let Some(offer) = c.offers.iter_mut().find(|offer| offer.key == key) {
+                        offer.status = status;
+                    }
                     // The windows and the balance are read again.
                     if ok {
                         c.refresh_limits(engine, true);

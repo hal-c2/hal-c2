@@ -299,12 +299,27 @@ function spendInFake(
   const server = ctx.fake!.settings;
   const spend = (limits: Record<string, unknown>) => {
     const credits = limits.resetCredits as
-      | { availableCount: number; nextCreditId?: string }
+      | {
+          availableCount: number;
+          nextCreditId?: string;
+          options?: Array<{ creditId: string; availableCount: number }>;
+        }
       | undefined;
     if (!credits) return;
-    const { nextCreditId, ...rest } = credits;
+    const { nextCreditId, options, ...rest } = credits;
     limits.resetCredits = {
       ...rest,
+      ...(options === undefined
+        ? {}
+        : {
+            options: options
+              .map((option) =>
+                option.creditId === payload.creditId
+                  ? { ...option, availableCount: option.availableCount - 1 }
+                  : option,
+              )
+              .filter((option) => option.availableCount > 0),
+          }),
       availableCount: Math.max(0, credits.availableCount - 1),
       ...(nextCreditId !== undefined && nextCreditId !== payload.creditId ? { nextCreditId } : {}),
     };
@@ -328,13 +343,102 @@ function spendInFake(
   server.emitUsageLimits();
 }
 
-step("the user uses the reset credit and confirms", async (ctx: LimitsWorld) => {
+/** The MC's answer to a reset credit: `resetOutcome`, or a reset that spends it. */
+function answerResets(ctx: LimitsWorld): void {
   fixture(ctx);
   ctx.fake!.settings.on("provider.consumeResetCredit", (payload) => {
     const outcome = ctx.resetOutcome ?? "reset";
     if (outcome === "reset") spendInFake(ctx, payload ?? {});
     return { outcome };
   });
+}
+
+// --- providers/usage-limits.feature: Claude banks resets by kind ------------------------------
+// The options are worded as the MC words them (`ClaudeResetCredits`).
+
+const HOUR = 3_600_000;
+
+step("Claude has two weekly resets and a Fable reset banked", (ctx: LimitsWorld) => {
+  answerResets(ctx);
+  setProviders(ctx, [
+    {
+      ...codexHere("sam@example.com", {
+        checkedAt: iso(NOW_MS),
+        windows: [limitsWindow(90, HOUR)],
+        resetCredits: {
+          availableCount: 3,
+          nextCreditId: "grant-weekly",
+          nextExpiresAt: iso(NOW_MS + 30 * HOUR),
+          options: [
+            {
+              creditId: "grant-weekly",
+              label: "Weekly reset",
+              description: "Refills your weekly limit.",
+              availableCount: 2,
+              expiresAt: iso(NOW_MS + 75 * HOUR),
+            },
+            {
+              creditId: "grant-fable",
+              label: "Fable reset",
+              description:
+                "Refills your Fable allowance and gives back what Fable used on your weekly limit. It doesn't reset your whole week.",
+              availableCount: 1,
+              expiresAt: iso(NOW_MS + 30 * HOUR),
+            },
+          ],
+        },
+      }),
+      instanceId: "claude",
+      driver: "claudeAgent",
+      displayName: "Claude",
+    },
+  ]);
+});
+
+step(
+  "each kind shows how many are banked and when the next one expires",
+  async (ctx: LimitsWorld) => {
+    const rows = sectionState(ctx).rows.filter((row) => row.id.startsWith("credit-"));
+    expect(rows.map((row) => row.text.trim().replace(/\s+/g, " "))).toEqual([
+      expect.stringContaining("Use Weekly reset for Claude 2 banked · next expires in 3d 3h"),
+      expect.stringContaining("Use Fable reset for Claude 1 banked · next expires in 1d 6h"),
+    ]);
+    const drawn = await paneWords(ctx);
+    expect(drawn).toContain("2 banked · next expires in 3d 3h");
+    expect(drawn).toContain("1 banked · next expires in 1d 6h");
+  },
+);
+
+step("the user chooses to use the Fable reset", async (ctx: LimitsWorld) => {
+  await chooseRow(ctx, "Use Fable reset for Claude");
+});
+
+step(
+  "the user is asked first, and told it refills only the Fable limit",
+  async (ctx: LimitsWorld) => {
+    const asked = sectionState(ctx).confirm?.lines.join(" ") ?? "";
+    expect(asked).toContain("Use Fable reset for Claude? Refills your Fable allowance");
+    expect(asked).toContain("It doesn't reset your whole week.");
+    expect(asked).not.toContain("clears the current limits");
+    expect(await paneWords(ctx)).toContain("Refills your Fable allowance");
+    expect(ctx.fake!.settings.callsTo("provider.consumeResetCredit")).toEqual([]);
+  },
+);
+
+step("the Fable reset is used and no other", async (ctx: LimitsWorld) => {
+  await settle(ctx);
+  expect(
+    ctx.fake!.settings.callsTo("provider.consumeResetCredit").map((call) => call.payload),
+  ).toEqual([{ instanceId: "claude", creditId: "grant-fable" }]);
+  const rows = sectionState(ctx).rows.filter((row) => row.id.startsWith("credit-"));
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.text).toContain("Use Weekly reset for Claude");
+  expect(rows[0]!.text).toContain("2 banked");
+  expect(await paneWords(ctx)).toContain("Fable reset: Reset applied.");
+});
+
+step("the user uses the reset credit and confirms", async (ctx: LimitsWorld) => {
+  answerResets(ctx);
   await openLimits(ctx);
   await chooseRow(ctx, "Use a reset credit for Codex");
   // Spending a credit asks first.

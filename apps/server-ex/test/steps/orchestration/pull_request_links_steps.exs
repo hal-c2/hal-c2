@@ -1230,6 +1230,141 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context |> Map.put(:sync_pr, pr) |> Map.put(:asked_before, summary_calls(context, pr))
   end
 
+  step "pull request {string} is linked to an active thread and its last read said it is missing",
+       %{args: [pr]} = context do
+    gone_link(context, pr, nil)
+  end
+
+  step "the host reported a linked pull request as unavailable", context do
+    gone_link(context, "acme/app#12", %{"unresolved" => true})
+  end
+
+  # A link last read as open, and then not found: the host answers for `pr` with `answer`,
+  # nil for a pull request it does not have.
+  defp gone_link(context, pr, answer) do
+    context = read_link(context, pr, context.thread, "open", nil)
+    context = context |> Map.update!(:pr_nodes, &Map.put(&1, pr, answer)) |> serve(%{})
+    :ok = HalC2.PullRequests.Sync.sweep()
+    assert summary_calls(context, pr) == context.asked_before + 1
+    Map.put(context, :asked_before, summary_calls(context, pr))
+  end
+
+  step "another routine sync runs within 15 minutes", context do
+    # A minute after the read, as the timer does, and shortly before the 15 are over.
+    asked = context.asked_before
+
+    context
+    |> sync_sweep(60_000)
+    |> sync_sweep(14 * 60_000)
+    |> Map.put(:asked_before, asked)
+  end
+
+  step "the MC skips that pull request", context do
+    assert summary_calls(context, context.sync_pr) == context.asked_before
+    # Still watched: the next slow read asks for it.
+    context = sync_sweep(context, 15 * 60_000)
+    assert summary_calls(context, context.sync_pr) == context.asked_before + 1
+    context
+  end
+
+  step "a read a client asks for reaches the host at once", context do
+    before = summary_calls(context, context.sync_pr)
+    context = refresh(context, context.sync_pr)
+    # No sweep runs: the service has no timer here, so only the request reads it.
+    await_cli(context, &(summary_calls(&1, context.sync_pr) > before))
+    context
+  end
+
+  # Two checkouts of the pull request's repository, each a project with a thread that
+  # links it, both last read as open.
+  step "pull request {string} is linked to {string} in project {string} and to {string} in project {string}",
+       %{args: [pr, t1, p1, t2, p2]} = context do
+    {repository, _number} = parse(pr)
+
+    context =
+      for {thread, project} <- [{t1, p1}, {t2, p2}], reduce: context do
+        context ->
+          context = World.create_project(context, project)
+          root = World.project(context, project).root
+          World.git!(root, ["remote", "add", "origin", "git@github.com:#{repository}.git"])
+          World.create_thread(context, thread, project)
+      end
+
+    context =
+      context
+      |> Map.put(:gh_remote, true)
+      |> github_checkout()
+      |> serve_state(pr, "OPEN")
+      |> link(t1, pr, "manual")
+      |> ok!()
+      |> link(t2, pr, "manual")
+      |> ok!()
+
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    flush(context)
+    :ok = HalC2.PullRequests.Sync.sweep()
+    for thread <- [t1, t2], do: assert(link_state(context, thread, pr) == "open")
+    Map.put(context, :sync_pr, pr)
+  end
+
+  step "{string} changed state on the host", %{args: [pr]} = context do
+    serve_state(context, pr, "CLOSED")
+  end
+
+  step "the host cannot be reached through the checkout of {string}",
+       %{args: [project]} = context do
+    World.cli_rules(context, %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "cwd" => World.project(context, project).root,
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1,
+      "outage" => true
+    })
+  end
+
+  step "thread {string} shows the new state of {string}",
+       %{args: [thread, pr]} = context do
+    assert link_state(context, thread, pr) == "closed"
+    context
+  end
+
+  step "{string} is read again through {string} on the next sweep",
+       %{args: [pr, project]} = context do
+    root = World.project(context, project).root
+    id = World.project(context, project).id
+    rows = for {name, _} <- context.threads, do: {name, World.thread(context, name)}
+    [thread] = for {name, %{"projectId" => ^id}} <- rows, do: name
+    # Its read failed, so its thread still shows what the one before said.
+    assert link_state(context, thread, pr) == "open"
+
+    rules = context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["outage"])
+    File.write!(context.cli.rules, JSON.encode!(rules))
+    before = length(summary_folders(context, pr))
+    context = sync_sweep(context, 60_000)
+
+    # Only through it: the other project's read was answered a minute ago.
+    assert [folder] = context |> summary_folders(pr) |> Enum.drop(before)
+    assert same_folder?(folder, root)
+    assert link_state(context, thread, pr) == "closed"
+    context
+  end
+
+  defp link_state(context, thread, pr) do
+    [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    link["snapshot"]["state"]
+  end
+
+  # The checkouts `pr` was asked for from, oldest first.
+  defp summary_folders(context, pr) do
+    {_repository, number} = parse(pr)
+
+    for call <- World.cli_calls(context, "graphql"),
+        call["stdin"] =~ "PullRequestSummaries",
+        call["stdin"] =~ "pullRequest(number: #{number})",
+        do: call["cwd"]
+  end
+
   step "{string} is active", %{args: [thread]} = context do
     assert World.thread(context, thread)["settledOverride"] != "settled"
     assert World.thread(context, thread)["settledAt"] == nil
@@ -1527,7 +1662,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
-  step "a client asks to refresh {string}", %{args: [pr]} = context do
+  step("a client asks to refresh {string}", %{args: [pr]} = context, do: refresh(context, pr))
+
+  defp refresh(context, pr) do
     {repository, number} = parse(pr)
 
     {:ok, _} =

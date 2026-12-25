@@ -61,6 +61,16 @@ defmodule HalC2.ProjectFileSpacesTest do
     assert text(dir) =~ ~s("name": "shop",)
   end
 
+  test "writing the section keeps the file's byte-order mark first", %{tmp_dir: dir} do
+    for text <- ["{}", ~s({"name": "shop"}\n), ~s({"spaces": {"files": []}})] do
+      put(dir, "\uFEFF" <> text)
+      :ok = ProjectFile.put_spaces(dir, @page)
+      assert {:ok, :project, @page} = ProjectFile.spaces(dir)
+      assert "\uFEFF{" <> rest = text(dir)
+      refute rest =~ "\uFEFF"
+    end
+  end
+
   test "writing the section into an empty object", %{tmp_dir: dir} do
     put(dir, "{}")
     :ok = ProjectFile.put_spaces(dir, @page)
