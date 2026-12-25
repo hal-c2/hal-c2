@@ -172,7 +172,14 @@ defmodule HalC2.CodexLaunchArgsPropTest do
     ])
   end
 
-  defp secret, do: elements([@marker, "Bearer #{@marker}", "https://sam:#{@marker}@example.com/"])
+  defp secret do
+    elements([
+      @marker,
+      "Bearer #{@marker}",
+      "https://sam:#{@marker}@example.com/",
+      "https://#{@marker}@example.com/"
+    ])
+  end
 
   defp nest([], value), do: value
   defp nest([:list | path], value), do: ["first", nest(path, value)]

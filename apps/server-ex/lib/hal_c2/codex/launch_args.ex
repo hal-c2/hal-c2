@@ -317,11 +317,13 @@ defmodule HalC2.Codex.LaunchArgs do
     String.ends_with?(name, @secret_names)
   end
 
-  # An address with a password, or with a key in its query.
+  # An address with a password, or with a key in its query. A web address's user name alone
+  # is a token as often as a name.
   defp secret_url?(value) do
     case URI.new(value) do
       {:ok, %URI{host: host} = uri} when is_binary(host) ->
         (uri.userinfo || "") =~ ~r/:./ or
+          (uri.scheme in ~w(http https) and uri.userinfo not in [nil, ""]) or
           Enum.any?(URI.query_decoder(uri.query || ""), fn {name, value} ->
             value != "" and (secret_name?(name) or name == "key")
           end)
