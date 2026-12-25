@@ -9,7 +9,8 @@ defmodule HalC2.OpenCodePlacementPropTest do
   thread's project asks for the sandbox, and reads the project's own configuration
   exactly when the project is trusted; the other project always asks for the opposite.
   Where the sandbox cannot be made none is started, and the thread comes with a note of
-  why instead of its session.
+  why instead of its session. Where a later step of the import fails, OpenCode is started
+  the same way to take the session back, and none is left.
   """
 
   use ExUnit.Case, async: false
@@ -48,7 +49,7 @@ defmodule HalC2.OpenCodePlacementPropTest do
                 "Wrong: #{inspect(wrong, pretty: true)}"
             )
           )
-          |> aggregate(for p <- placements, do: {p.in, contained: p.sandbox, trusted: p.trusted})
+          |> aggregate(for p <- placements, do: {p.in, contained: p.sandbox, fails: p.fails})
         end,
         fn -> %{placements: placements} end
       )
@@ -56,16 +57,17 @@ defmodule HalC2.OpenCodePlacementPropTest do
   end
 
   defp placement do
-    let {project, where, version, sandbox, trusted, bwrap} <-
+    let {project, where, version, sandbox, trusted, bwrap, fails} <-
           {oneof(@projects), oneof([:checkout, :worktree]), oneof(["1.19.0", "2.4.5"]), boolean(),
-           boolean(), frequency([{4, true}, {1, false}])} do
+           boolean(), frequency([{4, true}, {1, false}]), frequency([{2, false}, {1, true}])} do
       %{
         project: project,
         in: where,
         version: version,
         sandbox: sandbox,
         trusted: trusted,
-        bwrap: bwrap
+        bwrap: bwrap,
+        fails: fails
       }
     end
   end
@@ -91,22 +93,32 @@ defmodule HalC2.OpenCodePlacementPropTest do
         worktree: placement.in == :worktree
       )
 
-    {:ok, imported} = ThreadArchive.import_archive(archive, project: project)
-    thread = ThreadArchive.local_thread("th-#{n}")
-    folder = thread["worktreePath"] || root(home, project)
-    starts = FakeBwrap.starts(log, folder)
+    Machines.refuse_changes(if(placement.fails, do: "th-#{n}"))
+    imported = ThreadArchive.import_archive(archive, project: project)
+    Machines.refuse_changes(nil)
+    folder = imported_in(store) || ThreadArchive.local_thread("th-#{n}")["worktreePath"]
+    root = root(home, project)
+    starts = FakeBwrap.starts(log, folder || root)
 
     elsewhere =
-      for path <- Enum.map(@projects, &root(home, &1)) -- [folder],
+      for path <- Enum.map(@projects, &root(home, &1)) -- [folder || root],
           start <- FakeBwrap.starts(log, path),
           do: start
 
+    # A refused start and a failed import together leave no trace of the folder.
+    worktree? = placement.in == :worktree and not (refused? and placement.fails)
     notes = if refused?, do: ["OpenCode's session was not carried. #{missing}"], else: []
 
+    answer =
+      if placement.fails,
+        do: {:error, "The import of Cart failed: the disk is full. Nothing was imported."},
+        else: {:ok, not refused?, notes}
+
     for {what, is, should} <- [
-          {:in_worktree, is_binary(thread["worktreePath"]), placement.in == :worktree},
-          {:session, imported.session, not refused?},
-          {:notes, imported.notes, notes},
+          {:in_worktree, folder not in [nil, root], worktree?},
+          {:answer, with({:ok, %{session: s, notes: n}} <- imported, do: {:ok, s, n}), answer},
+          {:kept, Path.wildcard(Path.join(store, "ses_*.json")) != [],
+           not (refused? or placement.fails)},
           {:started, starts != [], not refused?},
           {:contained, said(starts, :contained), said(refused?, placement.sandbox)},
           {:project_config, said(starts, :project_config), said(refused?, placement.trusted)},
@@ -114,6 +126,13 @@ defmodule HalC2.OpenCodePlacementPropTest do
         ],
         is != should,
         do: %{what: what, is: is, should_be: should}
+  end
+
+  # The folder OpenCode imported the session in, nil when it imported none.
+  defp imported_in(store) do
+    with {:ok, import} <- File.read(Path.join(store, "imports.jsonl")),
+         do: JSON.decode!(import)["cwd"],
+         else: (_ -> nil)
   end
 
   defp said(starts, key) when is_list(starts), do: starts |> Enum.map(& &1[key]) |> Enum.uniq()

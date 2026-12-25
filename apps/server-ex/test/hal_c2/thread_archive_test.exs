@@ -632,6 +632,32 @@ defmodule HalC2.ThreadArchiveTest do
       assert Enum.filter(starts, & &1.project_config) == []
       assert FakeBwrap.starts(log, root) == []
     end
+
+    @tag version: version
+    test "a failed import takes the session of OpenCode #{version} back as its project asks",
+         %{context: context, root: root, version: version} do
+      store = Mc.tmp_dir(context.mc, "opencode")
+      log = Path.join(store, "starts")
+      agent = OpenCodeArchive.agent(store, version)
+      Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(agent, log)})
+      start_supervised!(HalC2.Settings)
+      FakeBwrap.sandbox(context.mc.home, "shop")
+      trust("shop", false)
+      archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", version, worktree: true)
+      Machines.refuse_changes("th-cart")
+
+      assert ThreadArchive.import_archive(archive, project: "shop") ==
+               {:error, "The import of Cart failed: the disk is full. Nothing was imported."}
+
+      assert [import] = store |> Path.join("imports.jsonl") |> File.stream!() |> Enum.to_list()
+      assert %{"cwd" => worktree} = JSON.decode!(import)
+      starts = FakeBwrap.starts(log, worktree)
+      assert List.last(starts).command =~ "session delete"
+      assert Enum.reject(starts, & &1.contained) == []
+      assert Enum.filter(starts, & &1.project_config) == []
+      assert Path.wildcard(Path.join(store, "ses_*")) == []
+      refute File.exists?(worktree)
+    end
   end
 
   # One from an MC that knows no `sessionNote` has none, and an MC that knows none reads

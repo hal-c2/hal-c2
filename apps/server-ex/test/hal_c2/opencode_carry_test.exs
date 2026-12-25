@@ -726,7 +726,68 @@ defmodule HalC2.OpenCodeCarryTest do
                end) =~ "left over"
 
         assert log(to, "imports.jsonl") == []
+        refute Enum.any?(commands(to), &("delete" in &1))
         assert held(to) == nil
+      end
+
+      # A later step of the thread's import failed: what brought the session takes it back,
+      # whatever the settings say by then.
+      @tag version: version
+      test "what OpenCode #{version} imported contained is taken back contained", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = ctx.tmp_dir |> machine("desktop", ctx.version) |> logged()
+        project(from)
+        project(to, %{"trusted" => false})
+        session = export(from)
+        FakeBwrap.sandbox(ctx.tmp_dir, "desktop")
+        assert {placed, []} = bring(session, to)
+        assert held(to) == {@messages, to.root}
+        File.rm!(to.log)
+        tier("desktop", "off")
+        trust = %{"type" => "project.update", "projectId" => "desktop", "trusted" => true}
+        {:ok, _} = HalC2.Projects.mutate(trust)
+
+        assert PortableSessions.unplace(placed) == :ok
+        assert held(to) == nil
+        starts = FakeBwrap.starts(to.log, to.root)
+        assert List.last(starts).command =~ "session delete #{@id}"
+        assert Enum.all?(starts, & &1.contained)
+        refute Enum.any?(starts, & &1.project_config)
+      end
+
+      @tag version: version
+      test "a microVM that will not start leaves the session OpenCode #{version} has", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+        for machine <- [from, to], do: project(machine)
+        session = export(from)
+        microvm(ctx.tmp_dir, "desktop")
+        assert {placed, []} = bring(session, to)
+        File.rm!(Path.join(ctx.tmp_dir, "image/vmlinux"))
+        asked = commands(to)
+
+        log = capture_log(fn -> assert PortableSessions.unplace(placed) == :ok end)
+        assert log =~ ~r/session #{@id} was not taken back\. .*has no vmlinux/
+        assert log =~ "session #{@id} may be left over"
+        assert commands(to) == asked
+        assert held(to) == {@messages, to.root}
+      end
+
+      # The import failed, which is not the sandbox's doing.
+      @tag version: version
+      test "a failed import OpenCode #{version} cannot be started to take back is logged", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        gone = ~s(case "$*" in *" import "*\) rm #{ctx.tmp_dir}/image/vmlinux;; esac; exec "$@")
+        fault = if ctx.version == "2.4.5", do: "short", else: "half"
+        to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: gone, fault: fault)
+        for machine <- [from, to], do: project(machine)
+        session = export(from)
+        microvm(ctx.tmp_dir, "desktop")
+
+        log = capture_log(fn -> assert place(session, to) == {nil, []} end)
+        assert log =~ ~r/session #{@id} was not taken back\. .*has no vmlinux/
+        assert log =~ "may be left over"
+        assert held(to) == {Enum.take(@messages, 1), to.root}
       end
     end
   end
