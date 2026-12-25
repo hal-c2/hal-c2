@@ -313,7 +313,7 @@ Feature: Settings scopes and inheritance
 
     @mc
     Scenario: A provider secret is not kept when the settings cannot be saved
-      Given the MC's settings cannot be written
+      Given the MC holds a provider secret but can no longer write its settings
       When a client saves a provider instance with a new secret value
       Then the save is refused
       And the secret store holds the earlier value

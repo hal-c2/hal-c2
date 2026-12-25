@@ -851,7 +851,9 @@ for line in sys.stdin:
                 {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
                 for name in ["Color", "Trim"]]}})
             continue
-        if "ask" in text:
+        # Said by the user: where a message's file is saved can have the letters too
+        # (a checkout named "scheduled-tasks").
+        if "ask" in re.sub(r"\[Attached \w+ \".*?\" is saved at: [^\]]*\]", "", text):
             pending_ctx = ctx
             hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [

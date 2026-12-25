@@ -1507,9 +1507,8 @@ defmodule HalC2.Steps.Platform.Upgrades do
     context
   end
 
-  # Trace files kept beside their backups are diagnostics' step, not versions.
-  step ~r/^(?!"server\.trace\.ndjson)(?<versions>".+) (?:is|are) kept$/,
-       %{args: [versions]} = context do
+  # Versions only: trace files and scheduled tasks are kept too, in their own steps.
+  step ~r/^(?<versions>"\d.+) (?:is|are) kept$/, %{args: [versions]} = context do
     versions = Regex.scan(~r/"([^"]+)"/, versions, capture: :all_but_first) |> List.flatten()
 
     for version <- versions,

@@ -1637,6 +1637,40 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
+  step "a webhook task", context do
+    save_hook(context, %{"dedupe" => %{"replayKey" => "{{headers.x-github-delivery}}"}})
+  end
+
+  # A directory where the MC writes its tasks file, so it cannot save the delivery's id.
+  step "the MC fails to accept a delivery and answers 500", context do
+    in_the_way = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json.tmp")
+    File.mkdir!(in_the_way)
+    context = deliver(context, %{"action" => "opened"}, [{"x-github-delivery", "abc"}])
+    assert {500, _, message} = context.response
+    assert message =~ "Send it again later."
+    assert %{"runCount" => 0, "lastRunStatus" => "never"} = task(context)
+    assert deliveries(context) == []
+    File.rmdir!(in_the_way)
+    context
+  end
+
+  step "the sender retries the same delivery", context do
+    deliver(context, %{"action" => "opened"}, [{"x-github-delivery", "abc"}])
+  end
+
+  step "the task runs once for it", context do
+    assert {202, _, %{"outcome" => "accepted", "deliveryId" => id}} = context.response
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    assert [%{"id" => ^id, "outcome" => "accepted"}] = deliveries(context)
+    context
+  end
+
+  step "a second retry of that delivery is answered as a duplicate", context do
+    context = deliver(context, %{"action" => "opened"}, [{"x-github-delivery", "abc"}])
+    assert {202, _, %{"outcome" => "duplicate"}} = context.response
+    no_webhook_run(context)
+  end
+
   step "two deliveries without that header arrive", context do
     context
     |> deliver(%{"action" => "opened"})

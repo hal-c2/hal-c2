@@ -5,7 +5,9 @@
 use ljos::prelude::{Cx, Engine, ObjectId, QmlObject, QmlType, qml_impl};
 
 /// One step of the type ramp: pixel size and line height, already scaled by
-/// the interface size, and a weight for `font.weight`.
+/// the interface size, and a weight for `font.weight`. The line height is for
+/// `Text.FixedHeight` and follows the system's text size too; the size does
+/// not, as Ljós draws text at it on its own.
 #[derive(Debug, QmlObject)]
 #[qml(module = "HalC2.Shell", name = "ThemeTypeStep", uncreatable)]
 pub struct ThemeTypeStep {
@@ -172,7 +174,7 @@ impl Tokens {
                 let _ = cx.set(field, step);
             }
         }
-        let [sm, md, lg, xl] = controls(1.0);
+        let [sm, md, lg, xl] = controls(1.0, 1.0);
         Tokens {
             ramp,
             space: made(engine, parent, ThemeSpace::default()),
@@ -193,11 +195,13 @@ impl Tokens {
 
     /// Scales the ramp by the interface size; a monospace face gets two more
     /// pixels of leading on every step and a smaller display, since its
-    /// glyphs run wide. The control heights follow `system` too, the text
-    /// size the system asks for: Ljós lays text out at it on its own, so the
-    /// ramp leaves it out.
+    /// glyphs run wide. The line heights and the control heights follow
+    /// `system` too, the text size the system asks for: Ljós lays text out at
+    /// it on its own, so the ramp's sizes leave it out.
     pub fn apply_type(&self, engine: &Engine, scale: f64, system: f64, monospace: bool) {
-        for (step, (size, line_height, weight)) in self.steps.iter().zip(ramp(scale, monospace)) {
+        for (step, (size, line_height, weight)) in
+            self.steps.iter().zip(ramp(scale, system, monospace))
+        {
             let Some(step) = *step else { continue };
             let cx = Cx::new(engine, step);
             let _ = cx.set(ThemeTypeStep::SIZE, size);
@@ -205,7 +209,7 @@ impl Tokens {
             let _ = cx.set(ThemeTypeStep::WEIGHT, weight);
         }
         if let Some(control) = self.control {
-            let [sm, md, lg, xl] = controls(scale * system);
+            let [sm, md, lg, xl] = controls(scale, system);
             let cx = Cx::new(engine, control);
             let _ = cx.set(ThemeControls::SM, sm);
             let _ = cx.set(ThemeControls::MD, md);
@@ -215,19 +219,22 @@ impl Tokens {
     }
 }
 
-/// The control heights, sm to xl, at a scale of the text. Text smaller than
-/// the default leaves them as they are: they are pointer targets too.
-fn controls(scale: f64) -> [i32; 4] {
-    let line = ramp(scale, false)[2].1;
-    let grown = (line - ramp(1.0, false)[2].1).max(0);
+/// The control heights, sm to xl, at the interface's and the system's scale
+/// of the text. Text smaller than the default leaves them as they are: they
+/// are pointer targets too.
+fn controls(scale: f64, system: f64) -> [i32; 4] {
+    let line = ramp(scale, system, false)[2].1;
+    let grown = (line - ramp(1.0, 1.0, false)[2].1).max(0);
     [24, 28, 32, 36].map(|height| height + grown)
 }
 
-/// Each step's size, line height and weight, caption to display.
-fn ramp(scale: f64, monospace: bool) -> [(i32, i32, i32); 6] {
+/// Each step's size, line height and weight, caption to display. `system`
+/// scales the line heights alone.
+fn ramp(scale: f64, system: f64, monospace: bool) -> [(i32, i32, i32); 6] {
     let leading = if monospace { 2 } else { 0 };
     let px = |v: i32| (f64::from(v) * scale).round() as i32;
-    let step = |size, line_height, weight| (px(size), px(line_height) + leading, weight);
+    let line = |v: i32| (f64::from(v) * scale * system).round() as i32;
+    let step = |size, line_height, weight| (px(size), line(line_height) + leading, weight);
     [
         step(11, 16, 500),
         step(12, 16, 400),
@@ -235,7 +242,7 @@ fn ramp(scale: f64, monospace: bool) -> [(i32, i32, i32); 6] {
         step(14, 22, 400),
         step(16, 22, 600),
         if monospace {
-            (px(22), px(28), 600)
+            (px(22), line(28), 600)
         } else {
             step(24, 30, 600)
         },
@@ -248,20 +255,46 @@ mod tests {
 
     #[test]
     fn the_ramp_scales_and_a_monospace_face_reads_looser() {
-        assert_eq!(ramp(1.0, false)[2], (13, 18, 400));
-        assert_eq!(ramp(1.25, false)[3], (18, 28, 400));
-        assert_eq!(ramp(1.0, true)[2], (13, 20, 400));
-        assert_eq!(ramp(1.0, true)[5], (22, 28, 600));
+        assert_eq!(ramp(1.0, 1.0, false)[2], (13, 18, 400));
+        assert_eq!(ramp(1.25, 1.0, false)[3], (18, 28, 400));
+        assert_eq!(ramp(1.0, 1.0, true)[2], (13, 20, 400));
+        assert_eq!(ramp(1.0, 1.0, true)[5], (22, 28, 600));
+    }
+
+    #[test]
+    fn the_systems_text_size_scales_the_line_heights_alone() {
+        assert_eq!(ramp(1.0, 2.0, false)[2], (13, 36, 400));
+        assert_eq!(ramp(1.25, 1.5, false)[3], (18, 41, 400));
+        // A monospace face's leading stays two pixels.
+        assert_eq!(ramp(1.0, 2.0, true)[2], (13, 38, 400));
+        assert_eq!(ramp(1.0, 2.0, true)[5], (22, 56, 600));
+        for scale in [0.75, 1.0, 1.25] {
+            for system in [0.85, 1.0, 1.3, 1.5, 2.0] {
+                for monospace in [false, true] {
+                    let plain = ramp(scale, 1.0, monospace);
+                    let steps = ramp(scale, system, monospace);
+                    for ((size, line_height, _), (written, ..)) in steps.into_iter().zip(plain) {
+                        assert_eq!(size, written, "Ljós scales the size itself");
+                        let drawn = f64::from(size) * system;
+                        assert!(
+                            f64::from(line_height) >= drawn * 1.2,
+                            "{scale} x {system}: {drawn}px text in {line_height}px"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn controls_keep_their_room_around_larger_text() {
-        assert_eq!(controls(1.0), [24, 28, 32, 36]);
-        assert_eq!(controls(0.75), controls(1.0));
-        assert_eq!(controls(2.0), [42, 46, 50, 54]);
+        assert_eq!(controls(1.0, 1.0), [24, 28, 32, 36]);
+        assert_eq!(controls(0.75, 1.0), controls(1.0, 1.0));
+        assert_eq!(controls(2.0, 1.0), [42, 46, 50, 54]);
+        assert_eq!(controls(1.0, 2.0), controls(2.0, 1.0));
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let line = ramp(scale, true)[2].1;
-            assert!(controls(scale)[0] >= line, "{scale}: body text is cut");
+            let line = ramp(scale, 1.0, true)[2].1;
+            assert!(controls(scale, 1.0)[0] >= line, "{scale}: body text is cut");
         }
     }
 }

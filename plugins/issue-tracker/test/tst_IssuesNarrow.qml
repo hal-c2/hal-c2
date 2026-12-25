@@ -2,6 +2,7 @@
 //   ljos test --import apps/desktop/shell/tests/imports --import packages/qml \
 //     plugins/issue-tracker/test/tst_IssuesNarrow.qml
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import HalC2.Shell
 import "../ui" as Parts
@@ -13,6 +14,10 @@ Item {
 
     // The page has a `plugin` of its own, which hides the id below.
     readonly property QtObject host: plugin
+
+    readonly property string body: "Every client may ask as often as it likes, and one of them does."
+    // What the page reads of an issue it opens.
+    property string description: body
 
     function issue(number, title, more) {
         return Object.assign({
@@ -121,8 +126,8 @@ Item {
         }
 
         function call(method, input, callback, environment) {
-            callback(method === "issue" ? Object.assign({}, test.tracker.issues.find(each => each.number === input.number), {
-                body: "Every client may ask as often as it likes, and one of them does."
+            callback(method === "issue" ? Object.assign({}, test.tracker.issues.find(each => each.number === input.number) ?? test.issue(input.number, ""), {
+                body: test.description
             }) : null, null);
         }
     }
@@ -163,6 +168,7 @@ Item {
             Theme.fontScale = 1;
             loader.width = 1280;
             loader.height = 900;
+            test.description = test.body;
         }
 
         // What of the page lies outside it, or is a control with its words cut. A row
@@ -254,6 +260,71 @@ Item {
             }, test.tracker);
             verify(find("issueTrackerList").height >= 60, "the list is " + find("issueTrackerList").height + " high");
             verify(find("issueTrackerDetail").height >= 200, "the issue is " + find("issueTrackerDetail").height + " high");
+        }
+
+        function test_each_scrollbar_takes_the_pointer_data() {
+            return [
+                {
+                    tag: "a wide page",
+                    width: 1280,
+                    height: 700,
+                    scrolls: false
+                },
+                {
+                    tag: "a narrow page that fits",
+                    width: 412,
+                    height: 1100,
+                    scrolls: false
+                },
+                {
+                    tag: "a narrow page that scrolls",
+                    width: 412,
+                    height: 480,
+                    scrolls: true
+                }
+            ];
+        }
+
+        // The page scrolls beside the lists and the issue, not over their bars.
+        function test_each_scrollbar_takes_the_pointer(data) {
+            loader.height = data.height;
+            test.description = "The limiter counts each client. ".repeat(400);
+            const issues = [];
+            const runs = [];
+            for (let i = 0; i < 40; i++) {
+                issues.push(test.issue(100 + i, "Limit how often a client may ask"));
+                runs.push(test.run("run" + i, "proposed"));
+            }
+            openPage({
+                width: data.width,
+                scale: 1
+            }, Object.assign({}, test.tracker, {
+                issues: issues,
+                runs: runs
+            }));
+            let page = find("issueTrackerList").parent;
+            while (page.interactive === undefined)
+                page = page.parent;
+            compare(page.interactive, data.scrolls);
+            page.contentY = page.contentHeight - page.height;
+            for (const name of ["issueTrackerList", "issueTrackerDetail", "issueTrackerRuns"]) {
+                if (name === "issueTrackerRuns")
+                    find("issueTrackerProposals").clicked();
+                const area = find(name);
+                const bar = area.ScrollBar.vertical;
+                tryVerify(() => area.visible && bar.size < 1, 1000, name + " does not scroll");
+                const y = area.height - 12;
+                mousePress(area, area.width - bar.width / 2, y);
+                verify(bar.pressed, "the bar of " + name + " does not take the pointer");
+                mouseRelease(area, area.width - bar.width / 2, y);
+            }
+            const bar = page.ScrollBar.vertical;
+            compare(bar.visible, data.scrolls);
+            if (data.scrolls) {
+                mousePress(page, page.width - bar.width / 2, page.height / 2);
+                verify(bar.pressed, "the page's bar does not take the pointer");
+                mouseRelease(page, page.width - bar.width / 2, page.height / 2);
+            }
         }
 
         // With room for all of it, the page is as it was: the controls beside what is

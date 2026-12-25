@@ -295,8 +295,9 @@ defmodule HalC2.Space.Schedule do
   defp scheduled(:ok), do: :ok
   defp scheduled({:ok, _} = ok), do: ok
 
-  defp scheduled({:error, %{"message" => "Schedule task not found."}}),
-    do: {:error, :not_found, "This page has no update."}
-
-  defp scheduled({:error, %{"message" => message}}), do: {:error, :invalid, message}
+  defp scheduled({:error, %{"message" => message}}) do
+    if message == ScheduledTasks.not_found(),
+      do: {:error, :not_found, "This page has no update."},
+      else: {:error, :invalid, message}
+  end
 end
