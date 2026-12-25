@@ -31,7 +31,7 @@ defmodule HalC2.Acp.SessionsTest do
         "workspaceRoot" => app
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
     :ok
   end
 
@@ -91,7 +91,9 @@ defmodule HalC2.Acp.SessionsTest do
     import = Map.merge(input, %{"sessionId" => "old-1", "title" => "Earlier work"})
     assert {:ok, %{"threadId" => thread_id, "imported" => true}} = Sessions.import(import)
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {"thread", _}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {"thread", _}}]}},
+                   HalC2.Test.Wait.ms()
+
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
 
     message = fn id, text ->
@@ -140,7 +142,9 @@ defmodule HalC2.Acp.SessionsTest do
     import = Map.merge(input, %{"sessionId" => "old-1", "title" => "Earlier work"})
     assert {:ok, %{"threadId" => thread_id, "imported" => true}} = Sessions.import(import)
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {"thread", _}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {"thread", _}}]}},
+                   HalC2.Test.Wait.ms()
+
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
 
     {:ok, _} =

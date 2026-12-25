@@ -85,7 +85,10 @@ Item {
             font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
             // Large enough to read on the sidebar's 14px mark, and never
             // below the 10px smallest reading size; two letters still fit.
+            // They are part of a picture `size` wide, so the system's text
+            // size, which would push them out of it, leaves them alone.
             font.pixelSize: Math.max(10, Math.round(root.size * 0.64))
+            font.scaleWithSystem: false
             font.weight: Font.DemiBold
         }
     }
@@ -95,6 +98,7 @@ Item {
         visible: root.kind === "emoji"
         text: root.icon?.emoji ?? ""
         font.pixelSize: Math.round(root.size * 0.8)
+        font.scaleWithSystem: false
     }
     ShellIcon {
         objectName: "projectIconSymbol"

@@ -5,9 +5,18 @@ defmodule HalC2.LocalServers do
   ports every few seconds and each new one is asked for a page; those answering
   with HTML are the list. Watchers get `{:hal_c2_local_servers, mc, list}` when it
   changes.
+
+  What a thread's agent or terminal started (`HalC2.LocalServers.Owner`) is listed under
+  the thread and never asked anything: it may be a database, or a server whose log or
+  first request matters to who started it. A listener whose owner cannot be told is not
+  asked either, and not listed. Owners are looked up once per listener, but for an agent's
+  own.
   """
 
   use GenServer
+
+  alias HalC2.LocalServers.Host
+  alias HalC2.LocalServers.Owner
 
   @interval 3_000
   @probe_timeout 1_000
@@ -35,6 +44,16 @@ defmodule HalC2.LocalServers do
 
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
 
+  @doc "Looks again now, for whoever watches: a server was stopped."
+  def rescan, do: GenServer.cast(__MODULE__, :rescan)
+
+  @doc "The processes that hold `port` now."
+  @spec holders(:inet.port_number()) :: [pos_integer]
+  def holders(port), do: Enum.uniq(for {^port, pid, _, _} <- listeners(), do: pid)
+
+  @doc "Whether this system can tell which thread started a listener. Windows cannot."
+  def owners?, do: not windows?()
+
   @impl true
   def init(nil) do
     # Its own HTTP client profile, which also reaches servers bound to IPv6 only.
@@ -48,9 +67,20 @@ defmodule HalC2.LocalServers do
     {:ok, fresh()}
   end
 
-  # `configured` is `%{pid => %{ref => urls}}`, `sent` what each watcher was last told.
+  # `configured` is `%{pid => %{ref => urls}}`, `sent` what each watcher was last told,
+  # `owners` `{owner, start}` by `{port, pid, name}` for the last scan's listeners, and
+  # `unasked` the ports nothing may be sent to.
   defp fresh,
-    do: %{watchers: %{}, configured: %{}, base: nil, cache: %{}, sent: %{}, timer: nil}
+    do: %{
+      watchers: %{},
+      configured: %{},
+      base: nil,
+      cache: %{},
+      owners: %{},
+      unasked: MapSet.new(),
+      sent: %{},
+      timer: nil
+    }
 
   # Answers from what the last scan found; the addresses it has not asked yet are
   # probed by a scan started at once, whose result reaches the watcher as a change.
@@ -82,6 +112,9 @@ defmodule HalC2.LocalServers do
 
     {:noreply, state}
   end
+
+  def handle_cast(:rescan, state) when state.watchers == %{}, do: {:noreply, state}
+  def handle_cast(:rescan, state), do: {:noreply, scan_soon(state)}
 
   @impl true
   def handle_info(:scan, state) do
@@ -133,15 +166,15 @@ defmodule HalC2.LocalServers do
   defp schedule(state), do: state
 
   # What `pid` is told: the listeners found, and the configured addresses of its own
-  # that serve a page. A configured address stands for the listener on its port.
+  # that serve a page. A configured address stands for the listener on its port, as it is
+  # written and unasked where that listener is a thread's.
   defp list_for(state, pid) do
+    base = state.base || %{"servers" => [], "scannedAt" => nil}
+
     configured =
-      for url <- configured_urls(state, pid), match?({true, _}, state.cache[{:url, url}]) do
-        server(url)
-      end
+      for url <- configured_urls(state, pid), server = configured(state, base, url), do: server
 
     ports = MapSet.new(configured, & &1["port"])
-    base = state.base || %{"servers" => [], "scannedAt" => nil}
 
     servers =
       (Enum.reject(base["servers"], &(&1["port"] in ports)) ++ configured)
@@ -154,6 +187,21 @@ defmodule HalC2.LocalServers do
       do: list,
       else: Map.put(list, "configuredUrlProbing", true)
   end
+
+  defp configured(state, base, url) do
+    named = server(url)
+
+    if unasked?(state, url) do
+      with %{} = found <- Enum.find(base["servers"], &(&1["port"] == named["port"])),
+           do: Map.merge(found, Map.take(named, ["host", "url"]))
+    else
+      if match?({true, _}, state.cache[{:url, url}]), do: named
+    end
+  end
+
+  # A process that ran the code before `unasked` has a state without it.
+  defp unasked?(state, url),
+    do: URI.parse(url).port in Map.get(state, :unasked, MapSet.new())
 
   # The local web addresses `pid` named, rewritten to be asked, the first 32 of them.
   defp configured_urls(state, pid) do
@@ -202,17 +250,33 @@ defmodule HalC2.LocalServers do
     now =
       System.monotonic_time(:millisecond) + Application.get_env(:hal_c2, :local_servers_skew, 0)
 
-    listeners = listeners()
-    urls = state.configured |> Map.keys() |> Enum.flat_map(&configured_urls(state, &1))
+    entries = listeners()
+    owners = owners(Map.get(state, :owners, %{}), entries)
+    ports = Map.new(Enum.group_by(owners, fn {{port, _, _}, _} -> port end), &port_owner/1)
+    {asked, owned} = entries |> by_port() |> Enum.split_with(&(ports[elem(&1, 0)] == :none))
+    unasked = for {port, owner} <- ports, owner != :none, into: MapSet.new(), do: port
+
+    state =
+      Map.merge(state, %{
+        # Looked up again are one that ended as it was looked at, and one in an agent's
+        # process group, which may outlive the agent.
+        owners: Map.reject(owners, fn {_, {owner, _}} -> owner in [:gone, :agent] end),
+        unasked: unasked
+      })
+
+    urls =
+      state.configured
+      |> Map.keys()
+      |> Enum.flat_map(&configured_urls(state, &1))
+      |> Enum.reject(&unasked?(state, &1))
 
     # An answer is reused while fresh; the rest is asked at once.
     cache = Map.reject(state.cache, fn {_, {_, at}} -> now - at >= @cache_ttl end)
 
-    asked =
-      Enum.map(listeners, &{:listener, &1}) ++ Enum.map(Enum.uniq(urls), &{:url, &1})
+    targets = Enum.map(asked, &{:listener, &1}) ++ Enum.map(Enum.uniq(urls), &{:url, &1})
 
     cache =
-      asked
+      targets
       |> Enum.reject(&Map.has_key?(cache, key_of(&1)))
       |> Task.async_stream(fn target -> {key_of(target), ask(target)} end,
         timeout: @probe_timeout * 4,
@@ -223,21 +287,106 @@ defmodule HalC2.LocalServers do
         _, cache -> cache
       end)
 
-    servers =
-      for {port, pid, name, _} = key <- listeners,
-          {scheme, _} when is_binary(scheme) <- [cache[{:listener, key}]] do
-        %{
-          "host" => "localhost",
-          "port" => port,
-          "url" => "#{scheme}://localhost:#{port}",
-          "processName" => name,
-          "pid" => pid,
-          "terminal" => nil
-        }
-      end
-      |> Enum.sort_by(& &1["port"])
+    answered =
+      for {port, pid, name, _} = key <- asked,
+          {scheme, _} when is_binary(scheme) <- [cache[{:listener, key}]],
+          do: listener(scheme, port, pid, name)
 
+    servers = Enum.sort_by(answered ++ unprobed(owned, ports), & &1["port"])
     %{state | cache: cache, base: %{"servers" => servers, "scannedAt" => now()}}
+  end
+
+  defp listener(scheme, port, pid, name) do
+    %{
+      "host" => "localhost",
+      "port" => port,
+      "url" => "#{scheme}://localhost:#{port}",
+      "processName" => name,
+      "pid" => pid,
+      "terminal" => nil
+    }
+  end
+
+  # The listeners a thread or another MC started, on their word alone. What a terminal
+  # left running is no longer listed once the terminal is closed.
+  defp unprobed(listeners, ports) do
+    terminal? = Enum.any?(ports, &match?({_, {{:thread, _, id}, _, _, _}} when id != nil, &1))
+    open = if terminal?, do: MapSet.new(Host.module().shells(), &{&1.thread, &1.terminal})
+
+    Enum.flat_map(listeners, fn {port, pid, name, _} ->
+      case ports[port] do
+        {{:thread, thread, nil}, start, pid, name} ->
+          [owned(listener("http", port, pid, name), thread, start)]
+
+        {{:thread, thread, terminal}, start, pid, name} ->
+          at = %{"threadId" => thread, "terminalId" => terminal}
+
+          if {thread, terminal} in open,
+            do: [owned(%{listener("http", port, pid, name) | "terminal" => at}, thread, start)],
+            else: []
+
+        :other ->
+          [listener("http", port, pid, name)]
+
+        :withheld ->
+          []
+      end
+    end)
+  end
+
+  # `processStart` is what a stop names the process by, with its pid.
+  defp owned(server, thread, start),
+    do: Map.merge(server, %{"threadId" => thread, "processStart" => start})
+
+  # Who started each listener, `{owner, start}` by `{port, pid, name}`: as the last scan
+  # had it, and all the new ones looked up together.
+  defp owners(known, entries) do
+    keys = Enum.uniq(for {port, pid, name, _} <- entries, do: {port, pid, name})
+    known = Map.take(known, keys)
+
+    case Enum.reject(keys, &is_map_key(known, &1)) do
+      [] ->
+        known
+
+      new ->
+        pids = new |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+        found = if owners?(), do: look_up(pids), else: Map.new(pids, &{&1, {:none, nil}})
+        Enum.into(new, known, fn {_, pid, _} = key -> {key, found[pid]} end)
+    end
+  end
+
+  defp look_up(pids) do
+    starts = Host.module().started(pids)
+
+    for {pid, owner} <- Owner.find(pids, Owner.facts()), into: %{} do
+      case {owner, starts[pid]} do
+        {{:thread, _, _}, nil} -> {pid, {:gone, nil}}
+        {_, start} -> {pid, {owner, start}}
+      end
+    end
+  end
+
+  # What a port's listeners come to, several processes holding one often enough: a thread's
+  # with `{owner, start, pid, name}` when any is, `:withheld` when any cannot be told or is
+  # an agent's own, `:none` when no thread started any.
+  defp port_owner({port, listeners}) do
+    thread = Enum.find(listeners, &match?({_, {{:thread, _, _}, _}}, &1))
+    owners = for {_, {owner, _}} <- listeners, do: owner
+
+    cond do
+      Enum.any?(owners, &(&1 in [:agent, :unknown, :gone])) ->
+        {port, :withheld}
+
+      thread ->
+        {{_, pid, name}, {owner, start}} = thread
+        {port, {owner, start, pid, name}}
+
+      :other in owners ->
+        {port, :other}
+
+      true ->
+        {port, :none}
+    end
   end
 
   defp key_of({:listener, key}), do: {:listener, key}
@@ -267,12 +416,24 @@ defmodule HalC2.LocalServers do
 
   defp web_page?(url), do: request(url) == true
 
-  # `{port, pid, command, ipv6_only}` for every loopback or wildcard TCP listener.
+  # `{port, pid, command, ipv6?}` for every loopback or wildcard TCP listener, one for
+  # each process and address that holds a port.
   defp listeners do
     case Application.get_env(:hal_c2, :local_servers_listeners) do
       nil -> if windows?(), do: netstat_listeners(), else: lsof_listeners()
+      stub when is_function(stub, 0) -> stub.()
       stub -> stub
     end
+  end
+
+  # `{port, pid, command, ipv6_only}`, one for each port.
+  defp by_port(entries) do
+    entries
+    |> Enum.group_by(&elem(&1, 0))
+    # A port bound on both stacks is asked over IPv4.
+    |> Enum.map(fn {port, [{_, pid, name, _} | _] = entries} ->
+      {port, pid, name, Enum.all?(entries, &elem(&1, 3))}
+    end)
   end
 
   # `config :hal_c2, os_type:` stands in for `:os.type()` in tests.
@@ -320,8 +481,8 @@ defmodule HalC2.LocalServers do
     _ -> []
   end
 
-  # `{port, pid, command, ipv6_only}` from `{address, pid, command}` entries, the loopback
-  # and wildcard ones only.
+  # `{port, pid, command, ipv6?}` from `{address, pid, command}` entries, the loopback and
+  # wildcard ones only.
   defp loopback_or_wildcard(entries) do
     entries
     |> Enum.flat_map(fn {address, pid, name} ->
@@ -335,11 +496,6 @@ defmodule HalC2.LocalServers do
     end)
     # This MC's own port is not a suggestion.
     |> Enum.reject(fn {port, _, _, _} -> port == Application.get_env(:hal_c2, :port, 3780) end)
-    |> Enum.group_by(&elem(&1, 0))
-    # A port bound on both stacks is asked over IPv4.
-    |> Enum.map(fn {port, [{_, pid, name, _} | _] = entries} ->
-      {port, pid, name, Enum.all?(entries, &elem(&1, 3))}
-    end)
   end
 
   defp ipv6?(address), do: String.starts_with?(address, "[")

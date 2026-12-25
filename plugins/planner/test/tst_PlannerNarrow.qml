@@ -3,6 +3,7 @@
 //   ljos test --import apps/desktop/shell/tests/imports --import packages/qml \
 //     plugins/planner/test/tst_PlannerNarrow.qml
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import HalC2.Shell
 import "../ui" as Parts
@@ -483,6 +484,46 @@ Item {
                 scale: 2
             });
             verify(room("plannerViewArea") >= 240, "the view is " + room("plannerViewArea") + " high");
+        }
+
+        function test_a_panels_scrollbar_takes_the_pointer_data() {
+            return [
+                {
+                    tag: "a page that fits",
+                    height: 700,
+                    scrolls: false
+                },
+                {
+                    tag: "a page that scrolls",
+                    height: 420,
+                    scrolls: true
+                }
+            ];
+        }
+
+        // The page scrolls beside a panel, not over the panel's bar.
+        function test_a_panels_scrollbar_takes_the_pointer(data) {
+            loader.height = data.height;
+            // As wide as the window: a press past its edge reaches nothing.
+            openPage({
+                width: test.width,
+                scale: 1
+            });
+            loader.item.select(loader.item.items[0]);
+            const panel = find("plannerItem");
+            tryVerify(() => panel.visible);
+            let page = panel.parent;
+            while (page.interactive === undefined)
+                page = page.parent;
+            compare(page.interactive, data.scrolls);
+            page.contentY = page.contentHeight - page.height;
+            const bar = panel.ScrollBar.vertical;
+            tryVerify(() => bar.size < 1, 1000, "the panel does not scroll");
+            const y = panel.height - 12;
+            mousePress(panel, panel.width - bar.width / 2, y);
+            verify(bar.pressed, "the panel's bar does not take the pointer");
+            mouseRelease(panel, panel.width - bar.width / 2, y);
+            compare(page.ScrollBar.vertical.visible, data.scrolls);
         }
 
         function test_the_header_of_a_thread_fits_data() {

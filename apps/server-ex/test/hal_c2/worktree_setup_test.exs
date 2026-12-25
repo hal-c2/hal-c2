@@ -50,7 +50,7 @@ defmodule HalC2.WorktreeSetupTest do
         trusted: trusted
       )
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
 
     if scripts != [] do
       {:ok, _} =
@@ -954,7 +954,8 @@ defmodule HalC2.WorktreeSetupTest do
         "scripts" => []
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"scripts" => []}}}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", {"project", %{"scripts" => []}}}]}},
+                   HalC2.Test.Wait.ms()
 
     assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
     assert %{"setupScript" => nil} = await_phase(thread_id, "done")
@@ -1186,6 +1187,48 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"worktreePath" => path, "baseRef" => base} = await_phase(thread_id, "done")
     assert base == String.trim(head)
     assert {^head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: path)
+  end
+
+  # A base nobody chose is read as the run starts, from local refs only.
+  test "the project's default branch is the remote's, else a main or master there is",
+       %{repo: repo, tmp_dir: dir} do
+    git = &System.cmd("git", &1, cd: repo, stderr_to_stdout: true)
+    default = fn -> HalC2.WorktreeSetup.default_base(repo) end
+
+    assert default.() == "main"
+    {_, 0} = git.(~w(branch -q -m master))
+    assert default.() == "master"
+    # Neither: the name `usable_base/3` replaces by the checkout's commit.
+    {_, 0} = git.(~w(branch -q -m work))
+    assert default.() == "main"
+
+    {_, 0} = git.(["remote", "add", "upstream", Path.join(dir, "gone")])
+    {_, 0} = git.(~w(branch -q main))
+    {_, 0} = git.(~w(update-ref refs/remotes/upstream/master HEAD))
+    assert default.() == "upstream/master"
+    {_, 0} = git.(~w(update-ref refs/remotes/upstream/main HEAD))
+    assert default.() == "upstream/main"
+
+    head = "refs/remotes/upstream/HEAD"
+    {_, 0} = git.(["update-ref", "refs/remotes/upstream/team/trunk", "HEAD"])
+    {_, 0} = git.(["symbolic-ref", head, "refs/remotes/upstream/team/trunk"])
+    assert default.() == "upstream/team/trunk"
+    # The remote's HEAD still names a branch it has deleted.
+    {_, 0} = git.(["symbolic-ref", head, "refs/remotes/upstream/old"])
+    assert default.() == "upstream/main"
+  end
+
+  test "a project with no commit yet says why its default branch starts no worktree",
+       %{repo: repo} do
+    File.rm_rf!(Path.join(repo, ".git"))
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: repo)
+    project(repo, [])
+    base = HalC2.WorktreeSetup.default_base(repo)
+    assert base == "main"
+
+    thread_id = launch("list the files", %{"baseRef" => base, "fallbackBase" => true})
+    assert %{"error" => error} = await_phase(thread_id, "failed")
+    assert error =~ "Could not create the worktree"
   end
 
   test "deleting a thread forgets its failed setup", %{repo: repo} do

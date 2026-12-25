@@ -115,7 +115,7 @@ defmodule HalC2.AgentSessionsTest do
         "workspaceRoot" => app
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
 
     assert {:ok, %{"candidates" => [%{"alreadyImported" => true, "projectId" => "p1"}]}} =
              AgentSessions.scan()
@@ -810,7 +810,7 @@ defmodule HalC2.AgentSessionsTest do
         "workspaceRoot" => root
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
     :ok
   end
 

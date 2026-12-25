@@ -10,6 +10,7 @@ defmodule HalC2.ProviderUpdateEndsTest do
   @moduletag :tmp_dir
 
   @state {ProviderUpdates, "codex", :state}
+  @npm_error "Update command exited with code 1: npm error"
 
   setup %{tmp_dir: dir} do
     context =
@@ -20,13 +21,12 @@ defmodule HalC2.ProviderUpdateEndsTest do
     context = context |> World.agents() |> World.providers()
     World.put_app_env(:provider_compatibility, [])
     World.put_app_env(:provider_update_checks, false)
+    # What an earlier test was offered would have every update here refused before its npm runs.
+    forget()
     latest = {"9.9.9", System.monotonic_time(:millisecond)}
     :persistent_term.put({ProviderUpdates, "codex"}, latest)
 
-    on_exit(fn ->
-      for key <- [{ProviderUpdates, "codex"}, @state, {ProviderUpdates, "codex", :offered}],
-          do: :persistent_term.erase(key)
-    end)
+    on_exit(&forget/0)
 
     test = self()
     handler = {__MODULE__, make_ref()}
@@ -42,6 +42,11 @@ defmodule HalC2.ProviderUpdateEndsTest do
 
     on_exit(fn -> :telemetry.detach(handler) end)
     {:ok, context: context}
+  end
+
+  defp forget do
+    for key <- [{ProviderUpdates, "codex"}, @state, {ProviderUpdates, "codex", :offered}],
+        do: :persistent_term.erase(key)
   end
 
   # A global npm install of Codex 0.1.0 whose npm runs `script`.
@@ -66,13 +71,35 @@ defmodule HalC2.ProviderUpdateEndsTest do
 
   defp shown, do: ProviderUpdates.put_state(%{"driver" => "codex"})["updateState"]
 
+  # What a fake CLI wrote to `fifo`, run by a call whose answer comes as `{ref, answer}`: a
+  # call that answers first never ran it, and its answer says why.
+  defp written(fifo, ref) do
+    reader = Task.async(fn -> System.cmd("timeout", ["30", "cat", fifo]) end)
+    read = reader.ref
+
+    receive do
+      {^read, {text, 0}} ->
+        Process.demonitor(read, [:flush])
+        text
+
+      {^read, {_, status}} ->
+        flunk("reading #{fifo} ended with #{status}; the update is #{inspect(shown())}")
+
+      {^ref, answer} ->
+        Task.shutdown(reader, :brutal_kill)
+        flunk("answered before anything wrote to #{fifo}: #{inspect(answer)}")
+    after
+      35_000 -> flunk("nothing read #{fifo}; the update is #{inspect(shown())}")
+    end
+  end
+
   test "an update whose process dies ends as failed and lets go what waited for it",
        %{tmp_dir: dir} do
     up = Path.join(dir, "up")
     {_, 0} = System.cmd("mkfifo", [up])
     npm_codex(dir, "echo up > '#{up}'\nexec sleep 60")
     update = Task.async(fn -> ProviderUpdates.update(%{"provider" => "codex"}) end)
-    assert {"up\n", 0} = System.cmd("timeout", ["30", "cat", up])
+    assert written(up, update.ref) == "up\n"
     wait = Task.async(fn -> ProviderUpdates.await("codex") end)
     assert_receive {:wait, %{instance: "codex"}}, 5_000
 
@@ -101,7 +128,7 @@ defmodule HalC2.ProviderUpdateEndsTest do
   test "a refresh keeps a failure until the provider is known to be current",
        %{tmp_dir: dir} do
     version = npm_codex(dir, "echo 'npm error' >&2\nexit 1")
-    assert {:error, _} = ProviderUpdates.update(%{"provider" => "codex"})
+    assert {:error, %{"reason" => @npm_error}} = ProviderUpdates.update(%{"provider" => "codex"})
 
     refreshed = fn ->
       ProviderUpdates.reread_versions(["codex"])
@@ -127,8 +154,9 @@ defmodule HalC2.ProviderUpdateEndsTest do
     up = Path.join(dir, "up")
     {_, 0} = System.cmd("mkfifo", [up])
     npm_codex(dir, "echo up > '#{up}'\nexec sleep 60")
-    client = spawn(fn -> ProviderUpdates.update(%{"provider" => "codex"}) end)
-    assert {"up\n", 0} = System.cmd("timeout", ["30", "cat", up])
+    {test, ref} = {self(), make_ref()}
+    client = spawn(fn -> send(test, {ref, ProviderUpdates.update(%{"provider" => "codex"})}) end)
+    assert written(up, ref) == "up\n"
     gone = Process.monitor(client)
     Process.exit(client, :kill)
     assert_receive {:DOWN, ^gone, :process, _, :killed}
@@ -158,14 +186,14 @@ defmodule HalC2.ProviderUpdateEndsTest do
     echo "codex-cli $v"
     """)
 
-    assert {:error, _} = ProviderUpdates.update(%{"provider" => "codex"})
+    assert {:error, %{"reason" => @npm_error}} = ProviderUpdates.update(%{"provider" => "codex"})
     first = :persistent_term.get(@state)
     ProviderUpdates.reread_versions(["codex"])
     File.write!(held, "")
     refresh = Task.async(fn -> ProviderUpdates.retire_ended(["codex"]) end)
-    assert {"asked\n", 0} = System.cmd("timeout", ["30", "cat", asked])
+    assert written(asked, refresh.ref) == "asked\n"
 
-    assert {:error, _} = ProviderUpdates.update(%{"provider" => "codex"})
+    assert {:error, %{"reason" => @npm_error}} = ProviderUpdates.update(%{"provider" => "codex"})
     second = :persistent_term.get(@state)
     assert second != first
     {_, 0} = System.cmd("timeout", ["30", "sh", "-c", "echo 9.9.9 > '#{answer}'"])

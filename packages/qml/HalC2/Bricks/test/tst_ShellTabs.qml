@@ -105,5 +105,22 @@ Item {
             tab.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => tab.x >= scroller.contentX && tab.x + tab.width <= scroller.contentX + scroller.width);
         }
+
+        // The ring shows where the tab ends up, not where it was: apps/mobile/audit/allow
+        // lets the design audit through on this, which looks where the tab was.
+        function test_a_tab_the_keyboard_reaches_draws_a_ring() {
+            const scroller = showPages(8);
+            scroller.contentX = 0;
+            for (let i = 0; i < 8; i++) {
+                const tab = tabNamed("page" + i);
+                tab.forceActiveFocus(Qt.TabFocusReason);
+                wait(0);
+                const at = tab.mapToItem(strip, 0, 0);
+                const picture = grabImage(strip);
+                const x = Math.round(at.x + tab.width / 2);
+                verify(x > 0 && x < strip.width, "page" + i + " is out of view");
+                verify(Qt.colorEqual(picture.pixel(x, Math.round(at.y)), Theme.palette.color("focus", "#3b82f6")), "page" + i + " has no ring: " + picture.pixel(x, Math.round(at.y)));
+            }
+        }
     }
 }

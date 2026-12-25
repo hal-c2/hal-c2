@@ -44,8 +44,10 @@ defmodule HalC2.TextGenerationTest do
     %{repo: repo, log: log}
   end
 
+  # Without this machine's global git settings, which CI does not have.
   defp git!(cwd, args) do
-    {out, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: cwd, env: env, stderr_to_stdout: true)
     out
   end
 
@@ -951,6 +953,35 @@ defmodule HalC2.TextGenerationTest do
       settings!(%{"sourceControlWritingStyle" => %{"followChangeRequestTemplates" => false}})
       assert Style.pr_template(repo, "HEAD") == nil
     end
+  end
+
+  test "a branch name keeps the plain letter of an accented one" do
+    for {words, name} <- [
+          {"fix/Añadir validación del café", "fix/anadir-validacion-del-cafe"},
+          # The same text with its accents as separate characters.
+          {String.normalize("fix/Añadir validación", :nfd), "fix/anadir-validacion"},
+          {"Größe prüfen", "groe-prufen"},
+          {"ÅNGSTRÖM İstanbul", "angstrom-istanbul"},
+          {"Don’t über-react", "dont-uber-react"},
+          {"修复 login", "login"},
+          {"naïve—approach", "naive-approach"}
+        ],
+        do: assert(TextGeneration.branch_fragment(words) == name, inspect(words))
+
+    assert TextGeneration.namespaced_branch("fix/Größe prüfen") == "fix/groe-prufen"
+    assert TextGeneration.namespaced_branch("Größe/prüfen") == "feature/groe-prufen"
+  end
+
+  test "words with nothing git takes still give a branch name", %{repo: repo} do
+    for words <- ["", "ß", "修复", "é", "../é..", "é.lock", "-ß-", "@{é}", "ß/ß", "🎉 ñ/"] do
+      for name <- [TextGeneration.branch_fragment(words), TextGeneration.namespaced_branch(words)] do
+        assert name =~ ~r/\A[a-z]/, inspect({words, name})
+        git!(repo, ["check-ref-format", "--branch", name])
+      end
+    end
+
+    assert TextGeneration.branch_fragment("ß") == "update"
+    assert TextGeneration.branch_fragment("修复") == "update"
   end
 
   describe "a commit subject" do
