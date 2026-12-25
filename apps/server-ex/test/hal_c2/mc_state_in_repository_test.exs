@@ -25,6 +25,10 @@ defmodule HalC2.McStateInRepositoryTest do
     write!(repo, "a.txt", "one\n")
     commit!(repo, "init")
 
+    # The MC marks each git it runs with a short-lived file here, which can go while a
+    # test's own `git add -A` reads the folder.
+    File.write!(Path.join(repo, ".git/info/exclude"), "/mc-home/git/\n")
+
     home = Path.join(repo, "mc-home")
     put_env(:home, home)
     for name <- @state, do: write!(home, name, @secret <> "\n")
