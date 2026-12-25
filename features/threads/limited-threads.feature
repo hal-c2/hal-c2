@@ -88,7 +88,7 @@ Feature: Threads stopped by a usage limit
     And messages the user sent before keep their sender
 
   # Upstream #29838: a delegated task resumed at its reset still reports to its caller.
-  @mc @backlog
+  @mc
   Scenario: A delegated task resumed at its reset still reports to its caller
     Given the subagent of a delegated task stopped on a usage limit and is set to resume at the reset
     When it continues on its own at the reset and finishes

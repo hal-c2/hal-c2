@@ -980,6 +980,9 @@ defmodule HalC2.Plugins do
 
   # --- providers ----------------------------------------------------------------------
 
+  @doc "Whether the plugin host is up but has not scanned yet, so it knows no provider."
+  def starting?, do: Process.whereis(__MODULE__) != nil and rows() == nil
+
   @doc """
   The provider adapter behind a provider instance: `{:ok, driver, module}`,
   `{:missing, driver}` when no running plugin serves its driver, `:none` when no

@@ -1724,17 +1724,9 @@ defmodule HalC2Plugins.Planner do
   defp title(run, %{"item.title" => ""}), do: run["label"]
   defp title(run, values), do: "#{run["label"]}: #{values["item.title"]}"
 
-  defp branch(title) do
-    slug =
-      title
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9]+/, "-")
-      |> String.trim("-")
-      |> String.slice(0, 40)
-      |> String.trim("-")
-
-    "planner/#{if slug == "", do: "task", else: slug}-#{Base.encode16(:crypto.strong_rand_bytes(2), case: :lower)}"
-  end
+  defp branch(title),
+    do:
+      "planner/#{Plan.branch_slug(title)}-#{Base.encode16(:crypto.strong_rand_bytes(2), case: :lower)}"
 
   @doc false
   # The first message of a run: the action's prompt filled in for its tasks, then how

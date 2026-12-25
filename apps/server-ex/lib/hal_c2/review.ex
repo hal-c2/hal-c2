@@ -89,10 +89,14 @@ defmodule HalC2.Review do
     branch = Git.current_branch(root)
     base = input["baseRef"] || (branch && Git.base_branch(root, branch))
 
+    scope = HalC2.Workspace.git_scope(input["cwd"])
+
     paths =
       if file,
-        do: for(p <- [file["path"], file["previousPath"]], p, do: ":(top,literal)#{p}"),
-        else: []
+        do:
+          for(p <- [file["path"], file["previousPath"]], p, do: ":(top,literal)#{p}") ++
+            scope.exclude,
+        else: scope.all
 
     limit = if file, do: @file_max, else: @patch_max
     ignore_ws = if input["ignoreWhitespace"], do: ["--ignore-all-space"], else: []
@@ -425,8 +429,8 @@ defmodule HalC2.Review do
       {:git, _root} when kind == "working-tree" ->
         working_tree_contents(input)
 
-      {:git, _root} ->
-        branch_contents(input)
+      {:git, root} ->
+        branch_contents(input, root)
 
       other ->
         {:error,
@@ -444,7 +448,7 @@ defmodule HalC2.Review do
            |> or_error(input, "Could not resolve the Git repository root."),
          {:ok, old} <-
            side(input, input["changeType"] == "new", fn ->
-             at_revision(input, input["baseRef"] || "HEAD", input["oldPath"])
+             at_revision(input, String.trim(root), input["baseRef"] || "HEAD", input["oldPath"])
            end),
          {:ok, new} <-
            side(input, input["changeType"] == "deleted", fn ->
@@ -454,53 +458,58 @@ defmodule HalC2.Review do
     end
   end
 
-  defp branch_contents(%{"baseRef" => base, "headRef" => head} = input)
+  defp branch_contents(%{"baseRef" => base, "headRef" => head} = input, root)
        when is_binary(base) and is_binary(head) do
     with {:ok, merge_base} <-
            Git.ok(input["cwd"], ["merge-base", "--end-of-options", base, head])
            |> or_error(input, "Could not resolve the branch comparison base."),
          {:ok, old} <-
            side(input, input["changeType"] == "new", fn ->
-             at_revision(input, String.trim(merge_base), input["oldPath"])
+             at_revision(input, root, String.trim(merge_base), input["oldPath"])
            end),
          {:ok, new} <-
            side(input, input["changeType"] == "deleted", fn ->
-             at_revision(input, head, input["newPath"])
+             at_revision(input, root, head, input["newPath"])
            end) do
       {:ok, %{"oldContents" => old, "newContents" => new}}
     end
   end
 
-  defp branch_contents(input),
+  defp branch_contents(input, _root),
     do: {:error, git_error(input, "Branch diff file expansion requires both base and head refs.")}
 
   defp side(_input, true, _read), do: {:ok, ""}
   defp side(_input, false, read), do: read.()
 
-  defp at_revision(input, revision, path) do
-    case Git.run(input["cwd"], ["show", "#{revision}:#{path}"], max_bytes: @file_max) do
-      {:ok, %{status: 0, out: out}} ->
-        if String.contains?(out, <<0>>),
-          do: {:error, git_error(input, "Cannot expand binary file '#{path}'.")},
-          else: {:ok, out}
+  # Git takes `path` from the repository's top, and one starting with `./` or `../`
+  # from the folder it runs in.
+  defp at_revision(input, root, revision, path) do
+    if Enum.any?([root, input["cwd"]], &HalC2.Workspace.mc_protected?(Path.join(&1, path || ""))) do
+      {:error, outside(input, path)}
+    else
+      case Git.run(input["cwd"], ["show", "#{revision}:#{path}"], max_bytes: @file_max) do
+        {:ok, %{status: 0, out: out}} ->
+          if String.contains?(out, <<0>>),
+            do: {:error, git_error(input, "Cannot expand binary file '#{path}'.")},
+            else: {:ok, out}
 
-      _ ->
-        {:error, git_error(input, "Could not read '#{path}' at #{revision}.")}
+        _ ->
+          {:error, git_error(input, "Could not read '#{path}' at #{revision}.")}
+      end
     end
   end
+
+  # The MC's own files are no part of a review, even in a repository around them.
+  defp outside(input, path),
+    do: git_error(input, "Diff file '#{path}' resolves outside the review workspace.")
 
   # Only a regular file inside the repository, up to 1 MB of text.
   defp working_file(input, root) do
     path = Path.expand(input["newPath"], root)
 
     cond do
-      # The MC's own files are no part of a review, even in a repository around them.
       not inside?(path, root) or HalC2.Workspace.mc_protected?(path) ->
-        {:error,
-         git_error(
-           input,
-           "Diff file '#{input["newPath"]}' resolves outside the review workspace."
-         )}
+        {:error, outside(input, input["newPath"])}
 
       true ->
         case File.lstat(path) do

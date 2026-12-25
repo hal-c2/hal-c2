@@ -29,6 +29,7 @@ defmodule HalC2.Devices do
 
   alias HalC2.Devices.Actions
   alias HalC2.Devices.HubRestarts
+  alias HalC2.Devices.ToolVersions
 
   @local "local"
   @tools %{
@@ -70,7 +71,7 @@ defmodule HalC2.Devices do
   def list(%{"updateTool" => tool}) when is_map_key(@tools, tool) do
     case ensure_tool(tool, fn _, _ -> :ok end) do
       {:ok, _} -> inspect_hosts()
-      {:error, error} -> {:error, operation_error("update device tool", "command_failed", error)}
+      {:error, failure} -> {:error, update_error(failure)}
     end
   end
 
@@ -858,120 +859,146 @@ defmodule HalC2.Devices do
 
   # --- tools -------------------------------------------------------------------------
 
-  defp tool_paths(tool, version \\ nil) do
-    spec = @tools[tool]
-    dir = Path.join([HalC2.Paths.cache_dir(), "tools", spec.name, version || spec.version])
+  defp tool_root(tool),
+    do: Path.join([HalC2.Paths.cache_dir(), "tools", @tools[tool].name])
 
-    %{
-      dir: dir,
-      entry: Path.join([dir, "node_modules", spec.name | spec.entry]),
-      sentinel: Path.join(dir, ".install-complete")
-    }
+  # The tool's entry, inside a version's folder.
+  defp tool_entry(tool), do: Path.join(["node_modules", @tools[tool].name | @tools[tool].entry])
+
+  defp tool_paths(tool) do
+    dir = Path.join(tool_root(tool), @tools[tool].version)
+    %{dir: dir, entry: Path.join(dir, tool_entry(tool))}
   end
 
-  defp installed?(tool, version \\ nil) do
-    paths = tool_paths(tool, version)
+  defp installed?(tool),
+    do: ToolVersions.complete?(tool_root(tool), tool_entry(tool), @tools[tool].version)
 
-    File.exists?(paths.entry) and
-      match?({:ok, _}, File.read(paths.sentinel)) and
-      String.trim(File.read!(paths.sentinel)) == (version || @tools[tool].version)
+  # Installs the pinned version when it is missing, then removes the ones it replaced. That
+  # removal failing is only logged: the tool is installed all the same.
+  defp ensure_tool(tool, on_phase) do
+    with {:ok, paths} <- install_tool(tool, on_phase) do
+      with {:error, reason} <- prune_tool(tool),
+           do: Logger.warning("old #{@tools[tool].name} versions were not removed: #{reason}")
+
+      {:ok, paths}
+    end
   end
+
+  @doc false
+  # Removes the versions of `tool` ("hub" or "agent") that nothing uses any more.
+  def prune_tool(tool),
+    do: ToolVersions.prune(tool_root(tool), tool_entry(tool), @tools[tool].version)
 
   # npm writes files before it finishes, so the install is staged and published by
-  # rename only after npm exits 0; the sentinel marks a complete tree.
-  defp ensure_tool(tool, on_phase) do
+  # rename only after npm exits 0; the mark says the tree is complete. A failure is
+  # `{:error, %{detail: text}}`, with npm's `:code` when it was npm that failed.
+  # A folder of the MC's own cache, named by the pinned tool.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp install_tool(tool, on_phase) do
     paths = tool_paths(tool)
-    spec = @tools[tool]
 
     if installed?(tool) do
       {:ok, paths}
     else
       on_phase.("installing", install_message(tool))
-      parent = Path.dirname(paths.dir)
-      staging = Path.join(parent, ".staging-" <> Base.url_encode64(:crypto.strong_rand_bytes(6)))
-      File.rm_rf(paths.dir)
-      File.mkdir_p!(staging)
+      random = Base.url_encode64(:crypto.strong_rand_bytes(6))
+      staging = Path.join(tool_root(tool), ".staging-" <> random)
 
       try do
-        npm = System.find_executable("npm")
-
-        result =
-          npm &&
-            run(
-              npm,
-              [
-                "install",
-                "--prefix",
-                staging,
-                "--no-fund",
-                "--no-audit",
-                "#{spec.name}@#{spec.version}"
-              ],
-              timeout: @install_timeout
-            )
-
-        staged = Path.join([staging, "node_modules", spec.name | spec.entry])
-
-        cond do
-          npm == nil ->
-            {:error, "npm was not found; install Node.js with npm to add device support."}
-
-          result.code != 0 ->
-            {:error,
-             "npm install #{spec.name} failed: #{String.slice(result.stderr, -1000, 1000)}"}
-
-          not File.exists?(staged) ->
-            {:error, "#{spec.name} installed without its entry point"}
-
-          true ->
-            File.write!(Path.join(staging, ".install-complete"), spec.version <> "\n")
-
-            case File.rename(staging, paths.dir) do
-              :ok ->
-                {:ok, paths}
-
-              _ ->
-                if installed?(tool),
-                  do: {:ok, paths},
-                  else: {:error, "could not publish #{spec.name}"}
-            end
-        end
+        with :ok <- install_step(tool, "preparing the install folder", File.mkdir_p(staging)),
+             :ok <- npm_install(tool, staging),
+             :ok <- verify_entry(tool, staging),
+             :ok <-
+               install_step(
+                 tool,
+                 "recording the completed install",
+                 ToolVersions.mark_complete(staging, @tools[tool].version)
+               ),
+             :ok <- publish_install(tool, staging, paths.dir),
+             do: {:ok, paths}
       after
         File.rm_rf(staging)
       end
     end
   end
 
-  defp tool_version(tool, running) do
+  defp npm_install(tool, staging) do
     spec = @tools[tool]
+    package = "#{spec.name}@#{spec.version}"
+    args = ["install", "--prefix", staging, "--no-fund", "--no-audit", package]
 
-    installed =
-      case File.ls(Path.join([HalC2.Paths.cache_dir(), "tools", spec.name])) do
-        {:ok, names} ->
-          names
-          |> Enum.filter(
-            &(&1 =~ ~r/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/ and installed?(tool, &1))
-          )
-          |> Enum.sort()
+    case System.find_executable("npm") do
+      nil ->
+        {:error, %{detail: "npm was not found; install Node.js with npm to add device support."}}
 
-        _ ->
-          []
+      npm ->
+        case run(npm, args, timeout: @install_timeout) do
+          %{code: 0} -> :ok
+          %{code: 124} -> install_failed(tool, "running npm install", "timed out")
+          result -> npm_failed(tool, result)
+        end
+    end
+  end
+
+  # What npm printed stays out of the error and the log: it can repeat a registry address
+  # with its password. npm's own code for the failure (ENOTFOUND, EACCES, E401) is safe.
+  defp npm_failed(tool, %{code: code, stderr: stderr}) do
+    why =
+      case Regex.run(~r/^npm (?:ERR!|error) code (E[A-Z0-9_]{2,20})\s*$/m, stderr) do
+        [_, npm_code] -> "exit code #{code}, #{npm_code}"
+        nil -> "exit code #{code}"
       end
 
-    %{
-      "requiredVersion" => spec.version,
-      "installedVersions" => installed,
-      "runningVersion" => running
-    }
+    {:error, failure} = install_failed(tool, "running npm install", why)
+    {:error, Map.put(failure, :code, code)}
+  end
+
+  defp verify_entry(tool, staging) do
+    if File.exists?(Path.join(staging, tool_entry(tool))),
+      do: :ok,
+      else: install_failed(tool, "verifying the installed entry point", "it is missing")
+  end
+
+  # A complete install published meanwhile stands; what one cut off left is replaced.
+  # Folders of the MC's own cache, named by the pinned tool and version.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp publish_install(tool, staging, dir) do
+    with {:error, _} <- File.rename(staging, dir),
+         false <- installed?(tool),
+         {:ok, _} <- File.rm_rf(dir) do
+      install_step(tool, "publishing the install", File.rename(staging, dir))
+    else
+      {:error, _, _} = error -> install_step(tool, "removing an incomplete install", error)
+      _ -> :ok
+    end
+  end
+
+  defp install_step(tool, step, {:error, reason, _file}),
+    do: install_step(tool, step, {:error, reason})
+
+  defp install_step(tool, step, {:error, reason}),
+    do: install_failed(tool, step, to_string(:file.format_error(reason)))
+
+  defp install_step(_tool, _step, done), do: done
+
+  defp install_failed(tool, step, why),
+    do: {:error, %{detail: "Installing #{@tools[tool].name} failed while #{step} (#{why})."}}
+
+  defp update_error(%{detail: detail} = failure) do
+    error = operation_error("update device tool", "command_failed", detail, failure[:code])
+    %{error | "message" => "The device tool was not updated. #{detail}"}
   end
 
   defp install_message(tool) do
-    %{"requiredVersion" => required, "installedVersions" => installed} = tool_version(tool, nil)
+    required = @tools[tool].version
     name = if tool == "hub", do: "device hub", else: "agent tools"
 
-    case List.last(installed) do
-      nil -> "Installing #{name} #{required}…"
-      previous -> "Updating #{name} from #{previous} to #{required}…"
+    case ToolVersions.list(tool_root(tool), tool_entry(tool)) do
+      {:ok, [_ | _] = installed} ->
+        "Updating #{name} from #{List.last(installed)} to #{required}…"
+
+      _ ->
+        "Installing #{name} #{required}…"
     end
   end
 
@@ -994,7 +1021,7 @@ defmodule HalC2.Devices do
     phase = fn status, detail -> GenServer.cast(__MODULE__, {:status, status, detail}) end
 
     with {:ok, node} <- node_executable(),
-         {:ok, tool} <- tool_result(ensure_tool("hub", phase), "installing device support") do
+         {:ok, tool} <- tool_result(ensure_tool("hub", phase)) do
       phase.("starting", nil)
 
       with {:ok, origin} <- GenServer.call(__MODULE__, {:spawn_hub, node, tool.entry}),
@@ -1061,7 +1088,7 @@ defmodule HalC2.Devices do
   defp start_agent(node) do
     phase = fn status, detail -> GenServer.cast(__MODULE__, {:status, status, detail}) end
 
-    with {:ok, tool} <- tool_result(ensure_tool("agent", phase), "installing agent tools") do
+    with {:ok, tool} <- tool_result(ensure_tool("agent", phase)) do
       phase.("starting", nil)
 
       case start_daemon(node, tool.entry) do
@@ -1077,11 +1104,11 @@ defmodule HalC2.Devices do
     end
   end
 
-  defp tool_result({:ok, tool}, _step), do: {:ok, tool}
+  defp tool_result({:ok, tool}), do: {:ok, tool}
 
-  defp tool_result({:error, detail}, step) do
+  defp tool_result({:error, %{detail: detail}}) do
     Logger.warning("device tools: #{detail}")
-    host_unavailable(@local, "Device support failed during #{step}.")
+    host_unavailable(@local, detail)
   end
 
   # agent-device has no `daemon start`: the first command in a state directory
@@ -1844,24 +1871,20 @@ defmodule HalC2.Devices do
       }
     end
 
-    local = %{
-      "id" => @local,
-      "kind" => "local",
-      "label" => "This machine",
-      "platforms" =>
-        for platform <- ~w(ios android) do
-          case platform_reason(platform) do
-            nil -> %{"platform" => platform, "available" => true}
-            reason -> %{"platform" => platform, "available" => false, "reason" => reason}
+    local =
+      %{
+        "id" => @local,
+        "kind" => "local",
+        "label" => "This machine",
+        "platforms" =>
+          for platform <- ~w(ios android) do
+            case platform_reason(platform) do
+              nil -> %{"platform" => platform, "available" => true}
+              reason -> %{"platform" => platform, "available" => false, "reason" => reason}
+            end
           end
-        end,
-      "tools" => %{
-        "hub" => tool_version("hub", if(state.hub, do: @tools["hub"].version)),
-        "agent" => tool_version("agent", if(state.agent, do: @tools["agent"].version))
-      },
-      "hubInstalled" => installed?("hub"),
-      "agentDeviceInstalled" => installed?("agent")
-    }
+      }
+      |> Map.merge(local_tools(view, state))
 
     ssh_statuses =
       if state.settings.enabled,
@@ -1881,6 +1904,45 @@ defmodule HalC2.Devices do
           |> Map.take([@local])
           |> Map.merge(ssh_statuses)
     }
+  end
+
+  # The tool versions on this machine. Those that cannot be read stay as last known, and the
+  # host says so.
+  defp local_tools(view, state) do
+    known = Enum.find(view["hosts"], %{}, &(&1["id"] == @local))["tools"]
+    running = %{"hub" => state.hub != nil, "agent" => state.agent != nil}
+
+    {tools, errors} =
+      Enum.reduce(@tools, {known || %{}, []}, fn {tool, spec}, {tools, errors} ->
+        case ToolVersions.list(tool_root(tool), tool_entry(tool)) do
+          {:ok, installed} ->
+            version = %{
+              "requiredVersion" => spec.version,
+              "installedVersions" => installed,
+              "runningVersion" => if(running[tool], do: spec.version)
+            }
+
+            {Map.put(tools, tool, version), errors}
+
+          {:error, reason} ->
+            {tools, ["#{spec.name}: #{reason}" | errors]}
+        end
+      end)
+
+    has? = &(@tools[&1].version in (get_in(tools, [&1, "installedVersions"]) || []))
+    host = %{"hubInstalled" => has?.("hub"), "agentDeviceInstalled" => has?.("agent")}
+    # Clients take the versions of both tools or none.
+    host = if map_size(tools) == map_size(@tools), do: Map.put(host, "tools", tools), else: host
+
+    if errors == [],
+      do: host,
+      else:
+        Map.put(
+          host,
+          "toolInspectionError",
+          "The installed tool versions could not be read (#{Enum.join(errors, "; ")}). " <>
+            "Installed tools have not been changed."
+        )
   end
 
   defp put_status(view, status, detail) do

@@ -865,8 +865,6 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
-  # `<remote>/<branch>` for the branch the remote's HEAD names, when it names a commit.
-  # `rev-parse`, not `symbolic-ref`: a HEAD left on a branch the remote deleted fails.
   defp remote_default(root, strategy) do
     remote =
       case fetch_source(root, strategy["baseRef"]) do
@@ -874,20 +872,66 @@ defmodule HalC2.WorktreeSetup do
         _ -> HalC2.Git.primary_remote(root)
       end
 
+    with "refs/remotes/" <> name = full <- recorded_default(root, remote) do
+      if strategy["startFromOrigin"] == true do
+        [^remote, branch] = String.split(name, "/", parts: 2)
+        HalC2.Git.ok(root, ["fetch", "--", remote, branch])
+      end
+
+      if ref?(root, full), do: name
+    end
+  end
+
+  # `refs/remotes/<remote>/<branch>` for the branch the remote's HEAD names, when it
+  # names a commit. `rev-parse`, not `symbolic-ref`: a HEAD left on a branch the remote
+  # deleted fails.
+  defp recorded_default(root, remote) when is_binary(remote) do
     head = "refs/remotes/#{remote}/HEAD"
 
-    with true <- is_binary(remote),
-         {:ok, out} <-
+    with {:ok, out} <-
            HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", head]),
-         "refs/remotes/" <> name = full <- String.trim(out),
-         [^remote, branch] when branch != "HEAD" <- String.split(name, "/", parts: 2) do
-      if strategy["startFromOrigin"] == true,
-        do: HalC2.Git.ok(root, ["fetch", "--", remote, branch])
-
-      if match?({:ok, _}, HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", full])),
-        do: name
+         full when full != head <- String.trim(out),
+         true <- String.starts_with?(full, "refs/remotes/#{remote}/") do
+      full
     else
       _ -> nil
+    end
+  end
+
+  defp recorded_default(_root, _remote), do: nil
+
+  defp ref?(root, ref),
+    do: match?({:ok, _}, HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", ref]))
+
+  @default_base "origin/HEAD"
+
+  @doc """
+  The base a saved strategy names when nobody chose one: the project's default branch,
+  whichever that is when the run starts (`default_base/1`). It is git's own name for it,
+  so it reads as what it means wherever a saved base is shown.
+  """
+  def default_base, do: @default_base
+
+  @doc """
+  The project's default branch now, as a base for a new worktree (upstream #27983): the
+  one the primary remote records, else that remote's main or master, else the local main
+  or master. With none of those, "main", which `usable_base/3` replaces by the
+  checkout's commit.
+  """
+  def default_base(root) do
+    remote = HalC2.Git.primary_remote(root)
+
+    remotes =
+      if remote, do: ["refs/remotes/#{remote}/main", "refs/remotes/#{remote}/master"], else: []
+
+    found =
+      recorded_default(root, remote) ||
+        Enum.find(remotes ++ ["refs/heads/main", "refs/heads/master"], &ref?(root, &1))
+
+    case found do
+      "refs/remotes/" <> name -> name
+      "refs/heads/" <> name -> name
+      nil -> "main"
     end
   end
 
@@ -1133,9 +1177,11 @@ defmodule HalC2.WorktreeSetup do
 
   # The project's actions as the clients resolve them (`resolveProjectScripts`): its own
   # list in settings, else the environment's defaults once the legacy fields are folded.
-  # Before that, the legacy `projectScriptOverrides` map (which TS clients still write
-  # back with every settings change; null there meant the defaults), else the scripts
-  # its row carries, else the defaults.
+  # Before that, the legacy `projectScriptOverrides` map an older version left (null there
+  # meant the defaults; what is not null is carried over as the MC starts,
+  # `HalC2.Settings.CarryOver`), else the scripts its row carries, else the defaults. TS
+  # clients write that map back too, with `projectSettingsFolded`: it only repeats the
+  # overrides there, so a project they lack was reset.
   defp saved_scripts(project) do
     {settings, _} = HalC2.Settings.get()
     id = project["id"]
@@ -1152,7 +1198,7 @@ defmodule HalC2.WorktreeSetup do
       settings["projectSettingsFolded"] == true ->
         defaults
 
-      is_map_key(legacy, id) ->
+      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
         legacy[id] || defaults
 
       true ->

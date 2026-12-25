@@ -5,15 +5,16 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   none, and ends completed, failed, stopped on an ordinary usage limit (at once, or at
   the deadline of Codex retrying it), or stopped on a ChatGPT plan's limit for other
   apps (a personal plan's or a Business workspace's, its code reported in the error's
-  details, inside a JSON message, or as ChatGPT's prose); between turns Codex may
-  report its usage windows.
+  details, inside a JSON message, or as ChatGPT's prose); between turns, or between a
+  usage stop's error, or Codex's retry of one, and the end of its turn, Codex may report its usage windows.
 
   The promise: the thread's row carries the latest turn's sharing-limit code as
   `lastErrorCode` (class `usage_limit`, no reset), and no sharing code once a later
   turn ends otherwise. A usage window reported after a sharing stop never gives it a reset,
   while an ordinary usage stop, however it ended, learns its reset from one (hal-c2#2964);
   the row shows the reset its failure carries, and limit recovery arms for it exactly
-  when there is one. A subagent's thread runs at
+  when there is one. A reset Codex named before the turn ended is there as the run ends,
+  when a delegated task's caller is told (hal-c2#3188). A subagent's thread runs at
   the effort its spawn reported, and at none when it reported none, whatever the
   parent's.
 
@@ -40,11 +41,14 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   }
   @personal "subscription_sharing_usage_limit_exceeded"
   @workspace "subscription_sharing_workplace_individual_usage_limit_exceeded"
+  @windows_named [:usage_then_windows, :retry_then_windows]
   @ends [
     :completed,
     :failed,
     :usage,
+    :usage_then_windows,
     :retry_usage,
+    :retry_then_windows,
     :retry_429_text,
     {@personal, :details},
     {@personal, :json},
@@ -162,19 +166,26 @@ defmodule HalC2.CodexPlanLimitsPropTest do
       state
       | running: false,
         ended: ended,
-        reset: usage?(ended) and (state.windows or ended == :retry_429_text)
+        windows: state.windows or ended in @windows_named,
+        reset: usage?(ended) and (state.windows or ended in [:retry_429_text | @windows_named])
     }
 
   def next_state(state, _result, {:call, _, :report_windows, []}),
     do: %{state | windows: true, reset: state.reset or usage?(state.ended)}
 
-  defp usage?(ended), do: ended in [:usage, :retry_usage, :retry_429_text]
+  defp usage?(ended), do: ended in [:usage, :retry_usage, :retry_429_text | @windows_named]
 
   # The child's thread runs at the effort its spawn reported, or at none.
   def postcondition(_state, {:call, _, :spawn, [_, effort]}, seen),
     do: seen == if(effort in [nil, ""], do: nil, else: effort)
 
   def postcondition(_state, {:call, _, :turn, []}, seen), do: seen == :ok
+
+  # The run ends with the reset its failure then has.
+  def postcondition(state, {:call, _, :end_turn, _} = call, seen) do
+    expected = expected(next_state(state, nil, call))
+    seen == Map.put(expected, :ended_with_reset, expected.reset)
+  end
 
   def postcondition(state, {:call, _, _, _} = call, seen),
     do: seen == expected(next_state(state, nil, call))
@@ -192,7 +203,7 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   defp ended(%{ended: :retry_429_text, reset: reset}),
     do: %{code: "responseStreamDisconnected", class: "usage_limit", reset: reset, message: :any}
 
-  defp ended(%{ended: ended, reset: reset}) when ended in [:usage, :retry_usage],
+  defp ended(%{ended: ended, reset: reset}) when ended in [:usage, :retry_usage | @windows_named],
     do: %{code: "usageLimitExceeded", class: "usage_limit", reset: reset, message: :any}
 
   defp ended(%{ended: :completed}), do: %{code: nil, class: nil, reset: false, message: nil}
@@ -263,6 +274,8 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
   def end_turn(ended) do
     {_, runtime} = runtime()
+    run = runtime.turn.ids.run
+    relay = relay_commits()
     turn = %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
 
     case ended do
@@ -282,9 +295,18 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
         notify("turn/completed", %{"turn" => turn})
 
+      :usage_then_windows ->
+        error(%{
+          "message" => "You've hit your usage limit.",
+          "codexErrorInfo" => "usageLimitExceeded"
+        })
+
+        notify_windows()
+        notify("turn/completed", %{"turn" => turn})
+
       # Codex retries the limit until the retry's deadline stops the turn; the fake
       # app-server ends a stopped turn as interrupted.
-      :retry_usage ->
+      retry when retry in [:retry_usage, :retry_then_windows] ->
         notify(
           "error",
           Map.merge(context(), %{
@@ -296,6 +318,7 @@ defmodule HalC2.CodexPlanLimitsPropTest do
           })
         )
 
+        if retry == :retry_then_windows, do: notify_windows()
         settle_runtime()
         {pid, %{turn: %{retry_window: %{token: token, timer: timer}}}} = runtime()
         Process.cancel_timer(timer)
@@ -342,11 +365,70 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
     await_until(fn -> match?({_, %{turn: nil}}, runtime()) end, "the turn never ended")
     settle_runtime()
-    observed()
+    Map.put(observed(), :ended_with_reset, ended_with_reset?(relay, run))
   end
+
+  # Sends this process each batch of events the thread's stream commits from here on.
+  defp relay_commits do
+    test = self()
+
+    relay =
+      spawn_link(fn ->
+        :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+        send(test, {:relaying, self()})
+        relay(test)
+      end)
+
+    receive do
+      {:relaying, ^relay} -> relay
+    after
+      @wait_ms -> raise "the relay never subscribed"
+    end
+  end
+
+  defp relay(test) do
+    receive do
+      {:hal_c2_stream, @tid, {:events, events}} -> send(test, {:committed, self(), events})
+      _ -> :ok
+    end
+
+    relay(test)
+  end
+
+  # Whether a failure had its reset by the commit that ended `run`.
+  defp ended_with_reset?(relay, run, reset? \\ false) do
+    receive do
+      {:committed, ^relay, events} ->
+        reset? =
+          reset? or
+            Enum.any?(
+              events,
+              &match?(%{"s" => %{"failure" => %{"resetAt" => at}}} when is_binary(at), &1.patch)
+            )
+
+        if Enum.any?(events, &(&1.kind == "run" and &1.entity == run and ended?(&1.patch))) do
+          Process.unlink(relay)
+          Process.exit(relay, :kill)
+          reset?
+        else
+          ended_with_reset?(relay, run, reset?)
+        end
+    after
+      @wait_ms -> raise "no commit ended the run"
+    end
+  end
+
+  defp ended?(patch),
+    do: get_in(patch, ["s", "status"]) in ~w(completed failed interrupted cancelled)
 
   # Codex reports a used-up weekly window resetting in two hours.
   def report_windows do
+    notify_windows()
+    settle_runtime()
+    observed()
+  end
+
+  defp notify_windows do
     reset = DateTime.utc_now() |> DateTime.add(2 * 3600, :second) |> DateTime.to_unix()
 
     notify("account/rateLimits/updated", %{
@@ -360,9 +442,6 @@ defmodule HalC2.CodexPlanLimitsPropTest do
         }
       }
     })
-
-    settle_runtime()
-    observed()
   end
 
   # --- the real side ---------------------------------------------------------------

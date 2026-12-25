@@ -93,7 +93,9 @@ Item {
         visible: icon.bitmap.length === 0 && icon.glyph === null
         text: icon.initials
         color: Theme.palette.color("text", "#e4e4e7")
+        // Part of the picture, which the system's text size leaves alone.
         font.pixelSize: Math.max(8, Math.round(icon.size * 0.5))
+        font.scaleWithSystem: false
         font.weight: Font.DemiBold
     }
 
@@ -115,6 +117,7 @@ Item {
             text: icon.initials
             color: icon.accentColor ? "#ffffff" : Theme.palette.color("textMuted", "#8b8b93")
             font.pixelSize: Math.max(6, Math.round(parent.height * 0.6))
+            font.scaleWithSystem: false
             font.weight: Font.DemiBold
         }
     }

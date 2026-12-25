@@ -300,7 +300,12 @@ Item {
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
 
-        ScrollBar.vertical: ScrollBar {}
+        // Gone while the page does not scroll: it would lie over the bars in it.
+        ScrollBar.vertical: ScrollBar {
+            id: pageBar
+
+            policy: pane.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
     }
 
     ColumnLayout {
@@ -531,6 +536,8 @@ Item {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // Beside the page's own bar, so it does not cover the bars in here.
+            Layout.rightMargin: pane.interactive ? pageBar.width : 0
             columns: page.narrow ? 1 : 3
             columnSpacing: 0
             rowSpacing: 0

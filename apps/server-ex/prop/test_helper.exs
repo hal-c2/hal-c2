@@ -13,6 +13,7 @@ HalC2.Prop.CounterExamples.install(Path.join(Path.dirname(Mix.Project.build_path
 
 ExUnit.start(
   exclude: [:slow],
+  assert_receive_timeout: HalC2.Test.Wait.ms(),
   formatters: [ExUnit.CLIFormatter, HalC2.Prop.CounterExamples.Formatter]
 )
 

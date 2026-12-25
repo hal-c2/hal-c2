@@ -115,9 +115,9 @@ Rectangle {
                         readonly property real labelX: tab.iconName.length > 0 ? tabIcon.width + Theme.space.sm : 0
 
                         anchors.centerIn: parent
-                        implicitWidth: labelX + tabTitle.width + Theme.space.sm + tabClose.width
+                        implicitWidth: labelX + tabTitle.width + Theme.space.sm + tabClose.drawn
                         width: implicitWidth
-                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, tabTitle.implicitHeight, tabClose.height)
+                        implicitHeight: Math.max(tab.iconName.length > 0 ? tabIcon.height : 0, tabTitle.implicitHeight, tabClose.drawn)
                         height: implicitHeight
 
                         ShellIcon {
@@ -146,15 +146,22 @@ Rectangle {
                         ShellButton {
                             id: tabClose
 
+                            // Drawn smaller than it is to press.
+                            readonly property real drawn: 20
+                            readonly property real reach: (Theme.control.sm - drawn) / 2
+
                             objectName: "stageTabClose-" + tab.modelData.id
-                            x: tabRow.labelX + tabTitle.width + Theme.space.sm
+                            x: tabRow.labelX + tabTitle.width + Theme.space.sm - reach
                             subtle: true
                             iconName: "x"
                             iconSize: 12
                             iconTint: stage.muted
-                            width: 20
-                            height: 20
-                            padding: 4
+                            width: Theme.control.sm
+                            height: Theme.control.sm
+                            topInset: reach
+                            bottomInset: reach
+                            leftInset: reach
+                            rightInset: reach
                             Accessible.name: qsTr("Close %1").arg(tab.modelData.title)
                             anchors.verticalCenter: parent.verticalCenter
                             onClicked: Shell.dispatch("rightPanel.close", {

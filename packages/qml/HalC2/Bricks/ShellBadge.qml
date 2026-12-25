@@ -6,7 +6,7 @@ import HalC2.Shell
 // "warning" their surfaces, "info" the accent surface, and "neutral" and
 // "success" the secondary fill, success marked by its border, since no theme
 // has a success surface. `emphasised` strengthens the border, for a badge
-// that wants the user.
+// that wants the user. A place narrower than the text cuts it short.
 Rectangle {
     id: badge
 
@@ -61,7 +61,10 @@ Rectangle {
     Text {
         id: label
 
+        objectName: "badgeLabel"
         anchors.centerIn: parent
+        width: badge.width < badge.implicitWidth ? Math.max(0, badge.width - 2 * badge.horizontalPadding) : implicitWidth
+        elide: Text.ElideRight
         text: badge.text
         color: badge.ink
         font.pixelSize: Math.round(10 * Theme.fontScale)
