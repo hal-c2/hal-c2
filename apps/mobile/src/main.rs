@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 use hal_c2_mobile::start::{self, Start};
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::design_audit::loaded::{self, Load, Loaded};
-use hal_c2_shell::design_audit::{self, Audit};
+use hal_c2_shell::design_audit::{self, Audit, Outcome};
 use hal_c2_shell::mc::{Connection, Mc};
 #[cfg(feature = "dev-qml")]
 use hal_c2_shell::qml::{self, Roots};
@@ -395,7 +395,7 @@ fn paired_with_the_load(options: &Options) -> Result<(), String> {
 /// the cache kept, when the MC does not answer in time); or `--audit`'s
 /// report of that scene. The answer is the audit's, with the loader the
 /// shell shows.
-fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, ObjectId), String> {
+fn settle_and_output(engine: &Engine, options: &Options) -> Result<(Outcome, ObjectId), String> {
     ljos::render::set_fonts(Fonts::Bundled);
     // As the window's shell does: the `Window` Main.ljos's loader shows
     // gets a window of its own, where its popups find their overlay.
@@ -555,9 +555,9 @@ fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, Object
     }
     let Some(out) = options.screenshot.as_ref().or(options.render.as_ref()) else {
         scripted_run::reached(engine, &options.steps)?;
-        let failed = options.audit.report(engine, &picture, root)?;
+        let audited = options.audit.report(engine, &picture, root)?;
         store::flush(engine);
-        return Ok((failed, loader));
+        return Ok((Outcome::Audited(audited), loader));
     };
     let png = picture.png(engine, root).map_err(|e| e.to_string())?;
     store::flush(engine);
@@ -570,7 +570,7 @@ fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, Object
     if let Some(e) = design_audit::user_files_failed(engine) {
         return Err(format!("{e} (the picture is of the built-in shell)"));
     }
-    Ok((false, loader))
+    Ok((Outcome::Done(false), loader))
 }
 
 /// The window, until it closes.

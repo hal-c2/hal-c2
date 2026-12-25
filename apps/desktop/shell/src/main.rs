@@ -99,7 +99,7 @@ use hal_c2_shell::controllers::alerts::AlertController;
 use hal_c2_shell::controllers::connection_health::ConnectionHealth;
 use hal_c2_shell::controllers::desktop_update;
 use hal_c2_shell::controllers::onboarding::Onboarding;
-use hal_c2_shell::design_audit::{self, Audit, loaded, user_files_failed};
+use hal_c2_shell::design_audit::{self, Audit, Outcome, loaded, user_files_failed};
 use hal_c2_shell::desktop_host::DesktopHost;
 use hal_c2_shell::mc::{Connection, Disconnected, Mc};
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -790,14 +790,14 @@ fn render_headless(app: App, options: Options, capture: Capture) -> Result<bool,
 /// shows disconnected; or `--audit`'s report of that scene. True when it is
 /// the picture of a start that failed (`capture.failure`, or the MC refusing
 /// the connection here), which ScriptedRun's `captureFailure` takes for
-/// exit code 2; for an audit, when it found an error `--allow` does not name.
+/// exit code 2; for an audit, what it found.
 /// With it, the loader Main.ljos made: the root a shell run shows.
 fn settle_and_output(
     engine: Engine,
     options: &Options,
     out: Output<'_>,
     mut capture: Capture,
-) -> Result<(bool, ljos::ObjectId), String> {
+) -> Result<(Outcome, ljos::ObjectId), String> {
     // The bundled font: the same picture on every machine.
     ljos::render::set_fonts(Fonts::Bundled);
     // As the window's shell does: the `Window` Main.ljos's loader shows gets a
@@ -944,9 +944,9 @@ fn settle_and_output(
         Output::Png(out) => out,
         Output::Audit(audit) => {
             scripted_run::reached(&engine, &capture.steps)?;
-            let failed = audit.report(&engine, &picture, root)?;
+            let audited = audit.report(&engine, &picture, root)?;
             store::flush(&engine);
-            return Ok((failed, loader));
+            return Ok((Outcome::Audited(audited), loader));
         }
     };
     let png = picture.png(&engine, root).map_err(|e| e.to_string())?;
@@ -960,7 +960,7 @@ fn settle_and_output(
     if let Some(e) = user_files_failed(&engine) {
         return Err(format!("{e} (the picture is of the built-in shell)"));
     }
-    Ok((capture.failure.is_some(), loader))
+    Ok((Outcome::Done(capture.failure.is_some()), loader))
 }
 
 /// The loader Main.ljos made and the window a picture is of: what its
