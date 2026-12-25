@@ -732,7 +732,9 @@ defmodule HalC2.Settings do
       case parse(file) do
         {:ok, settings} ->
           try do
-            path |> stage!(fun.(settings)) |> commit_waiting!(text_stamp(file))
+            # Under a name of its own: the MC, or another tool, can be saving too.
+            own = ".#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}.hal-c2.tmp"
+            path |> stage!(fun.(settings), own) |> commit_waiting!(text_stamp(file))
           rescue
             error in File.Error -> {:error, Exception.message(error)}
           end
@@ -794,11 +796,52 @@ defmodule HalC2.Settings do
   """
   def merge_shared(records), do: GenServer.cast(__MODULE__, {:merge_shared, records})
 
+  # What a write refused because its file changed since it was read says it was doing.
+  @changed_meanwhile "replace a file changed meanwhile"
+  # How often a start reads a document again that someone saved while it was cleaned up.
+  @start_tries 5
+
   @impl true
   def init(nil) do
     path = path()
-    file = read_document(path)
     shared = read_shared()
+
+    %{settings: settings, held: held, stamp: stamp, document_at: document_at} =
+      start_document!(path, shared, @start_tries)
+
+    schedule_check()
+
+    claimed = HalC2.Heir.claim(@heirs, [__MODULE__, @watchers])
+
+    # Readers kept the last run's settings through the gap; this run's replace them.
+    if __MODULE__ not in claimed,
+      do: :ets.new(__MODULE__, settings_table_options())
+
+    publish(settings, 0, held)
+
+    state = %{
+      path: path,
+      settings: settings,
+      version: 0,
+      watchers: claim_watchers(claimed),
+      stamp: stamp,
+      gone: false,
+      document_at: document_at,
+      id: HalC2.Environment.id(),
+      shared: shared,
+      held: held,
+      keybindings: nil
+    }
+
+    {:ok, start_shared(state), {:continue, :watchers}}
+  end
+
+  # The document this MC starts with, cleaned up and written over what was read of it. One
+  # saved by hand meanwhile is read again, up to `tries_left` times, and the secrets taken
+  # out of the first go back: a document that names a secret as kept elsewhere means the
+  # one that was there, not one from a text the user has just replaced.
+  defp start_document!(path, shared, tries_left) do
+    file = read_document(path)
 
     # Until a document that cannot be read can be (`held`), the shared settings stand in
     # for it as their records say: a write meanwhile is then compared with them, not
@@ -833,68 +876,44 @@ defmodule HalC2.Settings do
       connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
 
     settings = sealed
-    HalC2.Mcp.Connectors.store(connector_secrets)
-
-    HalC2.ProviderSecrets.store(
-      key_pending
-      |> Map.merge(secret_pending)
-      |> Map.merge(password_pending)
-    )
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
     # offline edit would outrank a member's newer one (`start_shared/1`).
     document_at = file_ms(path)
 
+    # One that cannot be read is not written over.
     write? =
-      records_changed or keys_changed or secrets_changed or password_changed or
-        connectors_changed
+      not held and
+        (records_changed or keys_changed or secrets_changed or password_changed or
+           connectors_changed)
 
-    # One that cannot be read is not taken up (nil), so the check goes on trying it.
-    stamp =
-      cond do
-        held -> nil
-        write? -> write_at_start!(path, settings, text_stamp(file))
-        true -> text_stamp(file)
-      end
+    pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
+    replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
-    schedule_check()
+    try do
+      HalC2.ProviderSecrets.with_stored(pending, fn ->
+        if write?, do: path |> stage!(settings) |> commit_waiting!(text_stamp(file))
+      end)
+    rescue
+      error ->
+        HalC2.Mcp.Connectors.undo(replaced)
 
-    claimed = HalC2.Heir.claim(@heirs, [__MODULE__, @watchers])
+        if match?(%File.Error{action: @changed_meanwhile}, error) and tries_left > 0,
+          do: start_document!(path, shared, tries_left - 1),
+          else: reraise(error, __STACKTRACE__)
+    else
+      _ ->
+        # One that cannot be read is not taken up (nil), so the check goes on trying it.
+        stamp =
+          cond do
+            held -> nil
+            write? -> written_stamp(settings)
+            true -> text_stamp(file)
+          end
 
-    # Readers kept the last run's settings through the gap; this run's replace them.
-    if __MODULE__ not in claimed,
-      do: :ets.new(__MODULE__, settings_table_options())
-
-    publish(settings, 0, held)
-
-    state = %{
-      path: path,
-      settings: settings,
-      version: 0,
-      watchers: claim_watchers(claimed),
-      stamp: stamp,
-      gone: false,
-      document_at: document_at,
-      id: HalC2.Environment.id(),
-      shared: shared,
-      held: held,
-      keybindings: nil
-    }
-
-    {:ok, start_shared(state), {:continue, :watchers}}
-  end
-
-  # The document as this start cleaned it up, over what it read. A hand edit saved since is
-  # left, for the first check to take up as any other. Returns the stamp of what the MC has.
-  defp write_at_start!(path, settings, seen) do
-    path |> stage!(settings) |> commit_waiting!(seen)
-    written_stamp(settings)
-  rescue
-    error in File.Error ->
-      if error.reason != :eexist, do: reraise(error, __STACKTRACE__)
-      Logger.warning(Exception.message(error))
-      seen
+        %{settings: settings, held: held, stamp: stamp, document_at: document_at}
+    end
   end
 
   # Watchers that outlived a crash of this server are told the settings and keybinding
@@ -1161,9 +1180,12 @@ defmodule HalC2.Settings do
   end
 
   # The records come last, like a save's: a crash in between then reads as a local edit of
-  # the new value.
+  # the new value. Once the values are in place, records that cannot follow are kept and
+  # shared as merged (`put_shared/2`): let go, the next check would find the member's value
+  # in the file and stamp it as this MC's own edit.
   defp put_merged(state, shared, files) do
-    write_all!(files ++ [{shared_path(), shared, :over_any}])
+    over = if files == [], do: :over_any, else: :over_any_if_it_can
+    write_all!(files ++ [{shared_path(), shared, over}])
     tell_shared(state, shared)
   end
 
@@ -1735,10 +1757,10 @@ defmodule HalC2.Settings do
       raise File.Error, reason: :eloop, action: "write", path: path
   end
 
-  defp stage!(path, settings) do
+  defp stage!(path, settings, suffix \\ ".hal-c2.tmp") do
     path = target!(path)
     File.mkdir_p!(Path.dirname(path))
-    tmp = path <> ".hal-c2.tmp"
+    tmp = path <> suffix
     File.write!(tmp, JSON.encode_to_iodata!(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
@@ -1750,7 +1772,8 @@ defmodule HalC2.Settings do
   # dotfiles folder whose other files are the user's.
   # `files` are this MC's own: the settings, shared settings and keybindings files, each
   # with whether it goes over whatever is there, or only over what was read of it, by its
-  # `text_stamp/1` (`commit_waiting!/2`).
+  # `text_stamp/1` (`commit_waiting!/2`), or over whatever is there if it can, which fails
+  # nothing once the files before it are in place.
   defp write_all!(files), do: files |> stage_all!([]) |> commit_all!()
 
   defp stage_all!([], staged), do: Enum.reverse(staged)
@@ -1774,6 +1797,7 @@ defmodule HalC2.Settings do
     try do
       case over do
         :over_any -> commit!(move)
+        :over_any_if_it_can -> commit_or_log(move)
         {:only_over, seen} -> commit_waiting!(move, seen)
       end
     rescue
@@ -1790,11 +1814,23 @@ defmodule HalC2.Settings do
 
   defp commit!({tmp, path}), do: File.rename!(tmp, path)
 
+  # `tmp` is this MC's own staged copy.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp commit_or_log({tmp, _path} = move) do
+    commit!(move)
+  rescue
+    exception ->
+      File.rm(tmp)
+      Logger.error("shared settings not saved: #{Exception.message(exception)}")
+  end
+
   # On Windows a program that holds the file open (a virus scanner, a sync client) makes
   # the rename fail for a moment: the save retries every `@hold_wait_ms` for about two
   # seconds (`@hold_tries`). A save never writes over a file another program changed since
-  # `seen` was read: it fails and leaves theirs. `config :hal_c2, file_rename:` is the
-  # rename (tests make a holder with it), `hold_wait_ms:` the wait between tries.
+  # `seen` was read: it fails and leaves theirs. No system compares and renames in one
+  # step, so an edit saved between the two, moments apart, is still lost.
+  # `config :hal_c2, file_rename:` is the rename (tests make a holder with it),
+  # `hold_wait_ms:` the wait between tries.
   @hold_tries 20
   @hold_wait_ms 100
   @held [:eacces, :ebusy, :eperm]
@@ -1821,7 +1857,7 @@ defmodule HalC2.Settings do
 
       {:changed, path} ->
         File.rm(tmp)
-        raise File.Error, reason: :eexist, action: "replace a file changed meanwhile", path: path
+        raise File.Error, reason: :eexist, action: @changed_meanwhile, path: path
 
       {:error, reason} when reason in @held and tries_left > 0 ->
         if Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt} do

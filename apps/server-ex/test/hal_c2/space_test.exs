@@ -139,6 +139,18 @@ defmodule HalC2.SpaceTest do
                {:error, :invalid,
                 "A preview annotation's comment can be at most 8,000 characters."}
 
+      # As is any other kind's (#3785).
+      excerpt = %{
+        "contextId" => "t1",
+        "kind" => "terminal",
+        "text" => String.duplicate("a", 64_001)
+      }
+
+      choices = %{"context" => %{"version" => 1, "records" => [excerpt]}}
+
+      assert Space.PageAgent.ask(space, page, "tidy", choices, target) ==
+               {:error, :invalid, "A terminal excerpt's text can be at most 64,000 characters."}
+
       refute_received {:launched, _}
 
       # Nothing was recorded on the page, so it is free for the ask at the limit.

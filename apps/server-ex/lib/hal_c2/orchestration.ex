@@ -63,7 +63,7 @@ defmodule HalC2.Orchestration do
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
                               delegatedCompletion resent providerWake notification resumedRunId
                               usageLimitContinuationOfRunId restartContinuationRetryOfRunId
-                              idleCompactionOfRunId lineage)
+                              idleCompactionOfRunId lineage contextChecked)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
   @internal_message_ids [
@@ -427,6 +427,7 @@ defmodule HalC2.Orchestration do
           "summary" => "Resumed thread"
         })
         |> Map.put("resumedRunId", run_id)
+        |> Map.put("contextChecked", true)
         |> Map.delete("manualContinuationOfRunId")
         |> dispatch()
 
@@ -1714,7 +1715,8 @@ defmodule HalC2.Orchestration do
             if(running,
               do: %{"type" => "steer_active", "targetRunId" => running["id"]},
               else: %{"type" => "queue_after_active"}
-            )
+            ),
+          "contextChecked" => true
         }
         |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
         |> dispatch()
@@ -3282,7 +3284,8 @@ defmodule HalC2.Orchestration do
   recorded, the run `starting`, and leaves its provider to start the turn after, as a
   delegated task does so its caller is not held by a slow or stuck provider start.
   `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
-  which is otherwise asked here.
+  which is otherwise asked here; `context_checked: true` the same of its first message's
+  context and `HalC2.ComposerContext.check/1`.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3298,7 +3301,8 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
-             :ok <- HalC2.ComposerContext.check(input["initialMessage"]["context"]),
+             :ok <-
+               if(opts[:context_checked], do: :ok, else: new_context(input["initialMessage"])),
              :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
              do: do_launch_thread(input, opts)
     end
@@ -3510,7 +3514,8 @@ defmodule HalC2.Orchestration do
       "threadId" => thread_id,
       "createdBy" => input["createdBy"] || "user",
       "creationSource" => input["creationSource"] || "web",
-      "modelSelection" => input["modelSelection"]
+      "modelSelection" => input["modelSelection"],
+      "contextChecked" => true
     })
   end
 
@@ -5684,9 +5689,11 @@ defmodule HalC2.Orchestration do
     )
   end
 
-  # A resumed message carries what is stored, which is not checked again. Only the MC
-  # sets `resumedRunId` (`@internal_command_fields`).
-  defp new_context(%{"resumedRunId" => _}), do: :ok
+  # A resumed message carries what is stored, which is not checked again, and a launch's
+  # and an answer's are checked before anything of them is kept. Only the MC says so
+  # (`@internal_command_fields`).
+  defp new_context(%{"contextChecked" => true}), do: :ok
+  defp new_context(nil), do: :ok
   defp new_context(command), do: HalC2.ComposerContext.check(command["context"])
 
   # Uploads claimed into the thread, with the context records that name them, and a
