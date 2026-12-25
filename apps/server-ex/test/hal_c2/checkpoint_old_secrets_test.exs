@@ -285,18 +285,146 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     end
   end
 
-  test "checkpoints of a submodule are cleaned, and the ones around them", context do
-    %{dir: dir} = context
-    sub = repo!(Path.join(dir, "sub"))
-    outer = repo!(Path.join(dir, "outer"))
-    git!(outer, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib"])
-    git!(outer, ~w(commit -q -m sub))
-    put_env(:home, Path.join(outer, "lib/mc-home"))
-    write!(outer, "lib/mc-home/access-token", @secret <> "\n")
-    project("p2", "Outer", outer)
-    thread("t1", outer, %{"projectId" => "p2"})
+  describe "a git that hangs" do
+    test "while the user is told leaves that to the next start", %{dir: dir, repo: repo} do
+      thread("t1", repo)
+      by_hand(repo, "t1", 0)
+      put_env(:worktree_timeout, 2_000)
+
+      # Only the notice asks what HEAD holds.
+      git_command(dir, """
+      case "$*" in *--batch-check*)
+        names=$(cat)
+        case "$names" in HEAD:*) exec sleep 60;; esac
+        printf '%s\\n' "$names" | $REAL "$@"
+        exit;;
+      esac
+      """)
+
+      told_at_the_next_start(repo)
+    end
+
+    test "while the thread to tell is chosen leaves that to the next start", context do
+      %{dir: dir, repo: repo} = context
+      thread("t1", repo)
+      by_hand(repo, "t1", 0)
+      put_env(:vcs_status_limits, timeout: 2_000)
+      moved = sh(Path.join(dir, "moved"))
+
+      git_command(dir, """
+      case "$*" in
+        *update-ref*) touch #{moved};;
+        *--show-toplevel*) [ -e #{moved} ] && exec sleep 60;;
+      esac
+      """)
+
+      told_at_the_next_start(repo)
+    end
+
+    test "on a project's folder leaves the project to the next start", context do
+      %{dir: dir, repo: repo} = context
+      thread("t1", repo)
+      by_hand(repo, "t1", 0)
+      put_env(:vcs_status_limits, timeout: 2_000)
+      git_command(dir, ~s(case "$*" in *--show-toplevel*\) exec sleep 60;; esac))
+
+      log = capture_log(fn -> :ok = OldSecrets.run() end)
+      assert log =~ "old checkpoints of #{repo} may still hold"
+      assert log =~ "timed out after"
+
+      Application.delete_env(:hal_c2, :git_command)
+      :ok = OldSecrets.run()
+      refute reachable(repo) =~ @secret
+      assert [_] = notices("t1")
+    end
+
+    test "on another checkout does not make its files the MC's", %{dir: dir, repo: repo} do
+      worktree = Path.join(dir, "worktree")
+      git!(repo, ["worktree", "add", "-q", "-b", "topic", worktree, "main"])
+      write!(worktree, "mc-home/access-token", "the user's\n")
+      thread("t1", repo)
+      thread("t2", worktree, %{"worktreePath" => worktree})
+      theirs = old_capture(worktree, "t2", 1)
+      before = sha(repo, theirs)
+      put_env(:vcs_status_limits, timeout: 2_000)
+
+      git_command(dir, """
+      case "$PWD $*" in #{sh(worktree)}" "*--show-toplevel*) exec sleep 60;; esac
+      """)
+
+      assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "timed out after"
+      assert sha(repo, theirs) == before
+    end
+
+    # The checkpoints are clean after the first start, and it is not done before the user
+    # is told.
+    defp told_at_the_next_start(repo) do
+      assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "timed out after"
+      refute reachable(repo) =~ @secret
+      assert notices("t1") == []
+
+      Application.delete_env(:hal_c2, :git_command)
+      :ok = OldSecrets.run()
+      :ok = OldSecrets.run()
+      assert [%{"message" => message}] = notices("t1")
+      assert message =~ "The app (#{repo})"
+    end
+  end
+
+  # The checkpoint around it would name a commit no ref keeps. Git may fail for the
+  # submodule's own alone, or again when the one around it is read.
+  for {how, times} <- [{"for a moment", 2}, {"at all", 99}] do
+    test "a submodule's checkpoint git cannot write #{how} takes the one around it along", %{
+      dir: dir
+    } do
+      {outer, lib} = submodule(dir)
+
+      [first, second, third] =
+        for n <- 1..3 do
+          write!(lib, "a.txt", "turn #{n}\n")
+          old_capture(outer, "t1", n)
+        end
+
+      # Commits and branches of the user's own beside them.
+      for repo <- [outer, lib] do
+        git!(repo, ~w(checkout -q -b topic))
+        write!(repo, "b.txt", "theirs\n")
+        git!(repo, ~w(add b.txt))
+        git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m theirs))
+      end
+
+      before = for repo <- [outer, lib], do: users(repo)
+      failed = sh(Path.join(dir, "failed"))
+      bad = sha(lib, "#{second}^{tree}")
+
+      git_command(dir, """
+      case "$*" in *ls-tree*#{bad}*)
+        [ "$(wc -l < #{failed} 2>/dev/null || echo 0)" -lt #{unquote(times)} ] &&
+          { echo x >> #{failed}; echo "cannot read the tree" >&2; exit 128; };;
+      esac
+      """)
+
+      :ok = OldSecrets.run()
+
+      for repo <- [outer, lib], do: assert(refs(repo) == [first, third])
+      refute reachable(lib) =~ @secret
+      for ref <- [first, third], do: assert(sha(outer, "#{ref}:lib") == sha(lib, ref))
+      assert %{"status" => "missing", "files" => []} = checkpoint("t1", 2)
+      for n <- [1, 3], do: assert(%{"status" => "ready"} = checkpoint("t1", n))
+
+      # Said once that it is gone, beside the notice of what was found.
+      assert [found, deleted] = Enum.sort_by(notices("t1"), & &1["title"])
+      assert found["title"] == "Access token found in old checkpoints"
+      assert deleted["title"] == "Checkpoint deleted"
+      assert deleted["message"] =~ "after turn 2"
+      assert deleted["message"] =~ "cannot read the tree"
+      assert for(repo <- [outer, lib], do: users(repo)) == before
+    end
+  end
+
+  test "checkpoints of a submodule are cleaned, and the ones around them", %{dir: dir} do
+    {outer, lib} = submodule(dir)
     ref = old_capture(outer, "t1", 1)
-    lib = Path.join(outer, "lib")
     assert reachable(lib) =~ @secret
     link = sha(outer, "#{ref}:lib")
 
@@ -386,6 +514,19 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     :ok = OldSecrets.run()
 
     assert git!(repo, ["reflog", "show", ref]) == ""
+  end
+
+  # The thread `t1` in a repository whose submodule `lib` the MC's directory is in.
+  defp submodule(dir) do
+    sub = repo!(Path.join(dir, "sub"))
+    outer = repo!(Path.join(dir, "outer"))
+    git!(outer, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib"])
+    git!(outer, ~w(commit -q -m sub))
+    put_env(:home, Path.join(outer, "lib/mc-home"))
+    write!(outer, "lib/mc-home/access-token", @secret <> "\n")
+    project("p2", "Outer", outer)
+    thread("t1", outer, %{"projectId" => "p2"})
+    {outer, Path.join(outer, "lib")}
   end
 
   ## Checkpoints

@@ -49,9 +49,17 @@ defmodule HalC2.Checkpoint.OldSecrets do
     for dir <- Enum.uniq(Projects.roots()),
         File.dir?(dir),
         Workspace.git_scope(dir).held != [],
-        top = top(dir),
+        top = find_top(dir),
         uniq: true,
         do: top
+  end
+
+  defp find_top(dir) do
+    top(dir)
+  catch
+    :throw, {:git, reason} ->
+      later(dir, reason_text(reason))
+      nil
   end
 
   # One that fails is left for the next start, and holds up no other.
@@ -62,12 +70,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
     if held != [] and not (mark["done"] == true and mark["held"] == held) do
       put_mark(top, %{"held" => held, "done" => false})
       ctx = context(top, held, nil)
-
-      case Git.bounded(HalC2.Vcs.worktree_timeout(), fn -> clean(ctx) end) do
-        {:ok, :ok} -> :ok
-        {:error, reason} -> throw({:git, reason})
-      end
-
+      bounded(fn -> clean(ctx) end)
       tell(ctx)
       put_mark(top, %{"done" => true})
     end
@@ -558,11 +561,16 @@ defmodule HalC2.Checkpoint.OldSecrets do
   defp tell(ctx) do
     case mark(ctx.root) do
       %{"found" => [_ | _] = found} = mark ->
-        {thread_id, title} = told(ctx, mark["thread"])
+        # Only what asks git is under its time limit, which then never ends the write below.
+        {thread_id, message} =
+          bounded(fn ->
+            {thread_id, title} = told(ctx, mark["thread"])
+            {thread_id, message(ctx, title, found)}
+          end)
+
         # On record first, so a start after a crash here tells it on the same one.
         put_mark(ctx.root, %{"thread" => thread_id})
         id = "turn-item:checkpoint-secrets:" <> digest(ctx.root)
-        message = message(ctx, title, found)
 
         Streams.transact(thread_id, :thread, fn state ->
           {notice(state, id, "Access token found in old checkpoints", message), :ok}
@@ -658,14 +666,25 @@ defmodule HalC2.Checkpoint.OldSecrets do
 
   ## Git
 
-  # The top of the checkout around `dir`, nil outside one.
+  # `fun`'s result. A git in it that runs past the limit ends it, for the next start.
+  defp bounded(fun) do
+    case Git.bounded(HalC2.Vcs.worktree_timeout(), fun) do
+      {:ok, result} -> result
+      {:error, reason} -> throw({:git, reason})
+    end
+  end
+
+  # The top of the checkout around `dir`, nil outside one. A git that does not answer
+  # says neither, and is thrown: whose files are whose hangs on it.
   defp top(dir) do
     with true <- File.dir?(dir),
          {:ok, top} <-
            Git.ok(dir, ~w(rev-parse --show-toplevel), timeout: HalC2.Vcs.status_timeout()) do
       String.trim_trailing(top, "\n")
     else
-      _ -> nil
+      false -> nil
+      {:error, {_status, _err}} -> nil
+      {:error, reason} -> throw({:git, reason})
     end
   end
 
