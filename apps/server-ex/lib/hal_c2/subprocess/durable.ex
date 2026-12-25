@@ -519,7 +519,8 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc """
   A runtime's saved state ready to run on `channel`, the process now holding its
-  program: what timers it held are gone, so what they guarded runs now.
+  program: what timers it held are gone, so what they guarded runs now, but for a
+  provider retry's deadline, which starts again.
   """
   def restored(state, field, channel, snapshot) do
     {mcp, held} = snapshot.mcp |> still_lapsed(snapshot.dir) |> unrevoked(snapshot.dir)
@@ -538,7 +539,11 @@ defmodule HalC2.Subprocess.Durable do
 
     # `text_at` is the old VM's monotonic time, which means nothing here: kept, it would
     # hold back every paragraph until this VM had been up as long as that one.
-    state |> Map.put(field, channel) |> Map.put(:flush_timer, nil) |> Map.delete(:text_at)
+    state
+    |> Map.put(field, channel)
+    |> Map.put(:flush_timer, nil)
+    |> Map.delete(:text_at)
+    |> HalC2.Orchestration.TurnWriter.rearm_retry()
   end
 
   @doc """

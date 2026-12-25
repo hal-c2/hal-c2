@@ -130,6 +130,9 @@ defmodule HalC2.ProviderHandoffProofTest do
         "arms a usage limit's recovery on a failed run's thread; recovery is not a handoff, and the run has ended as fail",
       "HalC2.Orchestration.TurnWriter.learned_reset/4" =>
         "fills in an ended run's usage-limit reset once the provider reports it; the run has already ended as fail",
+      "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
+        "arms a taken-over turn's retry budget again, as retrying/2 does; no run changes",
+      "HalC2.Orchestration.TurnWriter.went_on/1" => @items,
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",

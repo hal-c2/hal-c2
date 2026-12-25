@@ -16,6 +16,11 @@ defmodule HalC2.OpencodeChildrenPropTest do
   new session. A child can also read outside the project, which OpenCode asks about only
   when its own `external_directory` rule says ask (upstream pingdotgg/t3code#35401).
 
+  A turn can also wait to send its model request again (`opencode/retry`), and then go on,
+  fail, be stopped by the user or run out of its retry budget. Between turns OpenCode can
+  ask a question, woken by its own background work, which the user answers or dismisses,
+  and the user can stop the work left running.
+
   The promise: once a child's run ends, no call attached to it (the start and every steer
   that joined that run) is still running, each ends as the run did, and a steer that
   failed on its own keeps "failed". What a child says belongs to the newest call still
@@ -29,6 +34,10 @@ defmodule HalC2.OpencodeChildrenPropTest do
   running child as interrupted, since no report would.
   A child's read outside the project reaches the user only when the thread is not in Full
   access: a Full access process starts with OpenCode's own rule allowing it.
+  A turn's retries are one entry, which says how the retrying ended; a turn that did not
+  complete ends its running children, and nothing OpenCode says of the retry
+  afterwards shows. A question asked between turns stays open until it is answered, and is
+  cancelled by whatever comes first of its dismissal, the user's stop and a later turn's end.
 
   Turns run on `test/support/fake_acp_scripted.py`, which sends the `subagent` tool as
   `opencode acp` 2.2 does; the child's updates and reports go to the runtime as its
@@ -116,45 +125,79 @@ defmodule HalC2.OpencodeChildrenPropTest do
   # children: each child's run, "running" or how it ended; calls: [{call, child, status}]
   # in the order the turns made them; next: numbers the next call; turns: turns run;
   # mode: the thread's runtime mode, which a relaunch flips; said: what each call's child
-  # last said to it; results: each ended call's result; notes: numbers what children say.
+  # last said to it; results: each ended call's result; notes: numbers what children say;
+  # rows: each retrying turn's entry as {status, title}; questions: each question's
+  # status, in the order asked; live: whether the agent's process is known to run.
   def initial_state,
     do: %{
       children: %{},
       calls: [],
       next: 1,
-      turns: 0,
+      turns: [],
+      rows: [],
+      questions: [],
+      live: false,
       mode: "full-access",
       said: %{},
       results: %{},
       notes: 0
     }
 
-  def command(%{children: children, calls: calls, next: next, mode: mode, notes: notes}) do
+  def command(%{children: children, calls: calls, next: next, mode: mode, notes: notes} = state) do
     started = Map.keys(children)
     spawn = {3, {:call, __MODULE__, :spawn, ["c#{next}", map_size(children) + 1]}}
     other = if mode == "full-access", do: "approval-required", else: "full-access"
 
+    idle =
+      cond do
+        open?(state) ->
+          [{4, {:call, __MODULE__, :answer_question, [oneof([:picked, :dismissed])]}}]
+
+        state.live ->
+          [{2, {:call, __MODULE__, :ask, []}}]
+
+        true ->
+          []
+      end
+
+    always =
+      [
+        spawn,
+        {2,
+         {:call, __MODULE__, :retry,
+          [integer(1, 3), oneof([429, 503]), oneof([:goes_on, :fails, :stopped, :deadline])]}}
+      ] ++ idle ++ if(work?(state), do: [{1, {:call, __MODULE__, :stop_idle, []}}], else: [])
+
     if started == [] do
-      frequency([spawn])
+      frequency(always)
     else
       # Mostly the child the last call named, so a child's own runs, steers, notes and
       # reports interleave often enough to matter.
       {_, last, _} = List.last(calls)
       child = frequency([{2, last}, {1, oneof(started)}])
 
-      frequency([
-        spawn,
-        {3, {:call, __MODULE__, :steer, ["c#{next}", child, oneof([:joins, :fails])]}},
+      told = [
         {3, {:call, __MODULE__, :report, [child, oneof(~w(completed failed interrupted))]}},
         {1,
          {:call, __MODULE__, :stray,
           [child, oneof(~w(completed failed interrupted)), oneof([:grandchild, :elsewhere])]}},
-        {3, {:call, __MODULE__, :says, [child, "Note #{notes + 1}."]}},
-        {1, {:call, __MODULE__, :outside, [child]}},
-        {1, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
-      ])
+        {3, {:call, __MODULE__, :says, [child, "Note #{notes + 1}."]}}
+      ]
+
+      frequency(
+        always ++
+          if(state.live, do: told, else: []) ++
+          [
+            {3, {:call, __MODULE__, :steer, ["c#{next}", child, oneof([:joins, :fails])]}},
+            {1, {:call, __MODULE__, :outside, [child]}},
+            {1, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
+          ]
+      )
     end
   end
+
+  defp open?(state), do: List.last(state.questions) == "pending"
+  defp work?(state), do: state.live and (open?(state) or "running" in Map.values(state.children))
 
   def precondition(%{children: children, next: next}, {:call, _, :spawn, [call, child]}),
     do: call == "c#{next}" and child == map_size(children) + 1 and child <= @children
@@ -165,8 +208,17 @@ defmodule HalC2.OpencodeChildrenPropTest do
   def precondition(%{mode: mode}, {:call, _, :relaunch, [new_mode, _]}),
     do: new_mode != mode and new_mode in ~w(full-access approval-required)
 
-  def precondition(%{children: children}, {:call, _, _, [child | _]}),
+  def precondition(_state, {:call, _, :retry, _}), do: true
+  def precondition(state, {:call, _, :ask, []}), do: state.live and not open?(state)
+  def precondition(state, {:call, _, :answer_question, _}), do: open?(state)
+  def precondition(state, {:call, _, :stop_idle, []}), do: work?(state)
+
+  def precondition(%{children: children}, {:call, _, :outside, [child]}),
     do: Map.has_key?(children, child)
+
+  # What OpenCode's process says of a child.
+  def precondition(%{children: children, live: live}, {:call, _, _, [child | _]}),
+    do: live and Map.has_key?(children, child)
 
   def next_state(state, _result, {:call, _, :spawn, [call, child]}),
     do: run(state, call, child, "running")
@@ -176,12 +228,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
     do: run(state, call, child, "running")
 
   def next_state(state, _result, {:call, _, :steer, [call, child, :fails]}) do
-    %{
-      state
-      | calls: state.calls ++ [{call, child, "failed"}],
-        next: state.next + 1,
-        turns: state.turns + 1
-    }
+    %{state | calls: state.calls ++ [{call, child, "failed"}], next: state.next + 1}
+    |> turned("completed")
   end
 
   def next_state(state, _result, {:call, _, :report, [child, status]}) do
@@ -215,31 +263,73 @@ defmodule HalC2.OpencodeChildrenPropTest do
     %{state | said: Map.put(state.said, call, text), notes: state.notes + 1}
   end
 
-  def next_state(state, _result, {:call, _, :outside, _}), do: %{state | turns: state.turns + 1}
+  def next_state(state, _result, {:call, _, :outside, _}), do: turned(state, "completed")
   def next_state(state, _result, {:call, _, :stray, _}), do: state
 
   # A relaunch runs a turn. One that loads the session ends no child: each keeps whatever
   # it had. One that lost it ends each running child, and its calls, as interrupted.
   def next_state(state, _result, {:call, _, :relaunch, [mode, :loads]}),
-    do: %{state | mode: mode, turns: state.turns + 1}
+    do: turned(%{state | mode: mode}, "completed")
 
-  def next_state(state, _result, {:call, _, :relaunch, [mode, :lost]}) do
-    children = Map.new(state.children, fn {c, s} -> {c, lost(s)} end)
-    calls = for {call, c, s} <- state.calls, do: {call, c, lost(s)}
-    %{state | mode: mode, turns: state.turns + 1, children: children, calls: calls}
+  def next_state(state, _result, {:call, _, :relaunch, [mode, :lost]}),
+    do: %{state | mode: mode} |> ended("interrupted") |> turned("completed")
+
+  def next_state(state, _result, {:call, _, :retry, [_attempts, status, how]}) do
+    limit = if status == 429, do: "Usage limit reached", else: "Provider error"
+
+    {run, title} =
+      case how do
+        :goes_on -> {"completed", "Provider recovered"}
+        :stopped -> {"interrupted", "Provider retry stopped"}
+        _ -> {"failed", limit}
+      end
+
+    # A turn out of its retry budget is stopped as the user's Stop does, its children too.
+    children = if how == :deadline, do: "interrupted", else: run
+    turned(%{state | rows: state.rows ++ [{run, title}]}, run, children)
   end
 
-  defp lost("running"), do: "interrupted"
-  defp lost(status), do: status
+  def next_state(state, _result, {:call, _, :ask, []}),
+    do: %{state | questions: state.questions ++ ["pending"]}
+
+  def next_state(state, _result, {:call, _, :answer_question, [how]}),
+    do: settle_question(state, if(how == :picked, do: "resolved", else: "cancelled"))
+
+  def next_state(state, _result, {:call, _, :stop_idle, []}),
+    do: %{(state |> settle_question("cancelled") |> ended("interrupted")) | live: false}
+
+  # A turn ended as `run`: it closes a question left open before it, and one that did not
+  # complete ends the running children, and with them the agent's process.
+  defp turned(state, run, children \\ nil) do
+    state = settle_question(%{state | turns: state.turns ++ [run], live: true}, "cancelled")
+    if run == "completed", do: state, else: %{ended(state, children || run) | live: false}
+  end
+
+  defp settle_question(state, status),
+    do: %{
+      state
+      | questions: Enum.map(state.questions, &if(&1 == "pending", do: status, else: &1))
+    }
+
+  # Every running child, and its calls, ended as `status`.
+  defp ended(state, status) do
+    ended = &if(&1 == "running", do: status, else: &1)
+
+    %{
+      state
+      | children: Map.new(state.children, fn {c, s} -> {c, ended.(s)} end),
+        calls: for({call, c, s} <- state.calls, do: {call, c, ended.(s)})
+    }
+  end
 
   defp run(state, call, child, status) do
     %{
       state
       | children: Map.put(state.children, child, status),
         calls: state.calls ++ [{call, child, status}],
-        next: state.next + 1,
-        turns: state.turns + 1
+        next: state.next + 1
     }
+    |> turned("completed")
   end
 
   def postcondition(state, {:call, _, :outside, _} = call, {asked, seen}),
@@ -251,7 +341,9 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
     match?(%{results: %{}}, seen) and
       Map.delete(seen, :results) == %{
-        turns: List.duplicate("completed", model.turns),
+        turns: model.turns,
+        rows: model.rows,
+        questions: model.questions,
         calls: statuses(model.calls)
       } and Map.take(seen.results, Map.keys(model.results)) == model.results
   end
@@ -353,6 +445,122 @@ defmodule HalC2.OpencodeChildrenPropTest do
     {asked, settled(deadline)}
   end
 
+  # A turn whose model request OpenCode sends again up to `attempts` times, after `status`.
+  # The turn then goes on, fails as the request did, is stopped by the user while it waits,
+  # or runs out of its retry budget (its deadline fired in place of its timer). The retry
+  # OpenCode announces after a stop shows nothing.
+  def retry(attempts, status, how) do
+    error = %{
+      "type" => if(status == 429, do: "provider.rate-limit", else: "provider.unavailable"),
+      "status" => status,
+      "message" => "The provider answered #{status}"
+    }
+
+    waits = for attempt <- 1..attempts, do: %{"update" => retry_update(attempt, error)}
+
+    failed = %{
+      "code" => -32_603,
+      "message" => error["message"],
+      "data" => %{"errorName" => error["type"], "status" => status}
+    }
+
+    case how do
+      :goes_on ->
+        turn(waits)
+
+      :fails ->
+        turn(waits ++ [%{"error" => failed}])
+
+      _ ->
+        start_turn(waits ++ [%{"waitCancel" => true}], %{})
+        deadline = System.monotonic_time(:millisecond) + @wait_ms
+        :ok = await_retry(attempts, deadline)
+        [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+        %{conn: conn, session_id: session, turn: turn} = :sys.get_state(pid)
+
+        if how == :deadline do
+          Process.cancel_timer(turn.retry_window.timer)
+          send(pid, {:retry_deadline, turn.retry_window.token})
+        else
+          :ok = GenServer.call(pid, :interrupt)
+        end
+
+        late = %{"sessionId" => session, "update" => retry_update(attempts + 1, error)}
+        send(pid, {:json_rpc, conn, {:notification, "session/update", late}})
+        settled(deadline)
+        send(pid, {:json_rpc, conn, {:notification, "session/update", late}})
+        settled(deadline)
+    end
+  end
+
+  defp retry_update(attempt, error) do
+    %{
+      "sessionUpdate" => "session_info_update",
+      "_meta" => %{
+        "opencode/retry" => %{
+          "attempt" => attempt,
+          "nextRetryAt" => "2030-01-01T00:00:00.000Z",
+          "error" => error
+        }
+      }
+    }
+  end
+
+  # OpenCode asks the user something between turns, in one its background work woke it for.
+  def ask do
+    {pid, conn} = runtime()
+    id = System.unique_integer([:positive, :monotonic])
+
+    params = %{
+      "mode" => "form",
+      "message" => "Which one?",
+      "requestedSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "q0" => %{
+            "type" => "string",
+            "title" => "Which one?",
+            "oneOf" => [%{"const" => "a", "title" => "A"}, %{"const" => "b", "title" => "B"}]
+          }
+        }
+      }
+    }
+
+    send(pid, {:json_rpc, conn, {:request, id, "elicitation/create", params}})
+    settled(System.monotonic_time(:millisecond) + @wait_ms)
+  end
+
+  # The user answers the open question, or dismisses it.
+  def answer_question(how) do
+    [%{"id" => id}] =
+      for %{"status" => "pending"} = r <- StreamState.list(current(), "runtime-request"), do: r
+
+    {:ok, _} =
+      Orchestration.dispatch(
+        Map.merge(
+          %{
+            "type" => "runtime-request.respond",
+            "commandId" => "cmd-#{System.unique_integer([:positive])}",
+            "threadId" => @tid,
+            "requestId" => id
+          },
+          if(how == :picked,
+            do: %{"answers" => %{"q0" => ["A"]}},
+            else: %{"dismissed" => true}
+          )
+        )
+      )
+
+    settled(System.monotonic_time(:millisecond) + @wait_ms)
+  end
+
+  # The user stops the work left running between turns.
+  def stop_idle do
+    {pid, _conn} = runtime()
+    :ok = GenServer.call(pid, :interrupt)
+    settled(System.monotonic_time(:millisecond) + @wait_ms)
+  end
+
   # Something child `child` says, outside any turn of the thread: `text`, a message of its own.
   def says(child, text) do
     update = %{
@@ -394,8 +602,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
   # thread's session, unless `params` says otherwise) as the runtime's connection does, and
   # reads the thread once the runtime has handled it.
   defp opencode_child(child, params) do
-    [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
-    %{conn: conn, session_id: root} = :sys.get_state(pid)
+    {pid, conn} = runtime()
+    %{session_id: root} = :sys.get_state(pid)
 
     params =
       Map.merge(
@@ -493,6 +701,12 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   defp native_id(sub), do: get_in(sub, ["nativeTaskRef", "nativeId"])
 
+  defp permission?(request),
+    do: request["status"] == "pending" and request["kind"] != "user_input"
+
+  defp question_number(%{"id" => id}),
+    do: id |> String.split(":") |> List.last() |> String.to_integer()
+
   defp call_number("c" <> n), do: String.to_integer(n)
   defp call_number(other), do: {:other, other}
 
@@ -503,7 +717,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
     flush()
     state = current()
 
-    case Enum.find(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")) do
+    case Enum.find(StreamState.list(state, "runtime-request"), &permission?/1) do
       %{"id" => id} ->
         {:ok, _} =
           Orchestration.dispatch(%{
@@ -536,12 +750,37 @@ defmodule HalC2.OpencodeChildrenPropTest do
     projection = projection(state)
 
     if Enum.all?(StreamState.list(state, "run"), &(&1["status"] in @ended)) do
-      projection
+      # The runtime ends what the turn left running right after the run itself.
+      _ = runtime()
+      flush()
+      projection(current())
     else
       receive do
         {:hal_c2_stream, @tid, _} -> settled(deadline)
       after
         max(deadline - System.monotonic_time(:millisecond), 0) -> {:timeout, projection}
+      end
+    end
+  end
+
+  # The thread's runtime and its connection, once it handled what it was sent before.
+  defp runtime do
+    [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    {pid, :sys.get_state(pid).conn}
+  end
+
+  # Waits until the running turn shows its retry's attempt number `attempt`.
+  defp await_retry(attempt, deadline) do
+    flush()
+    items = StreamState.list(current(), "turn-item")
+
+    if Enum.any?(items, &(&1["status"] == "running" and &1["retry"]["attempt"] == attempt)) do
+      :ok
+    else
+      receive do
+        {:hal_c2_stream, @tid, _} -> await_retry(attempt, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
       end
     end
   end
@@ -554,8 +793,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
     end
   end
 
-  # The runs' statuses, each subagent call's, in the order they were made, and each call's
-  # result.
+  # The runs' statuses, their retry entries, the questions' statuses and each subagent
+  # call's, in the order they were made, and each call's result.
   defp projection(state) do
     subagents =
       state
@@ -567,6 +806,21 @@ defmodule HalC2.OpencodeChildrenPropTest do
         for(
           run <- state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"]),
           do: run["status"]
+        ),
+      rows:
+        for(
+          %{"retry" => %{}} = item <-
+            state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"]),
+          do: {item["status"], item["title"]}
+        ),
+      questions:
+        for(
+          request <-
+            state
+            |> StreamState.list("runtime-request")
+            |> Enum.filter(&(&1["kind"] == "user_input"))
+            |> Enum.sort_by(&question_number/1),
+          do: request["status"]
         ),
       calls: for(sub <- subagents, do: {native_id(sub), sub["status"]}),
       results: Map.new(subagents, &{native_id(&1), &1["result"]})

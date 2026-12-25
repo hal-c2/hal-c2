@@ -1459,6 +1459,9 @@ defmodule HalC2.Acp do
     end
   end
 
+  @catalog_asks 3
+  @catalog_wait_ms 15_000
+
   # Grok may refresh an expired sign-in inside the probe that first reports it
   # signed out, so that answer is checked once more before it stands.
   defp new_probe_session(conn, id, dir, driver) do
@@ -1470,6 +1473,8 @@ defmodule HalC2.Acp do
         do: %{"cwd" => dir, "mcpServers" => [], "_meta" => %{"probe" => true}},
         else: %{"cwd" => dir, "mcpServers" => []}
 
+    asked = System.monotonic_time(:millisecond)
+
     case call_serving(conn, id, "session/new", params) do
       {:error, %{"code" => -32000}} = first when driver == "grok" ->
         case call_serving(conn, id, "session/new", params) do
@@ -1477,8 +1482,47 @@ defmodule HalC2.Acp do
           _ -> first
         end
 
+      result when driver == "opencode" ->
+        if HalC2.Acp.OpenCode.major(staged_value(id, :version)) == 2,
+          do: await_catalog(conn, id, params, result, asked + @catalog_wait_ms),
+          else: result
+
       result ->
         result
+    end
+  end
+
+  # OpenCode 2 opens a session before its plugins have brought their models: it answers
+  # with an empty model list, or since 2.4 with the error `CatalogNotReady`. It is asked
+  # up to `@catalog_asks` times more, none begun after `until`, as an ask may itself take
+  # ten seconds. A list still empty then is what OpenCode has, and no failure of its own.
+  # OpenCode 1 lists its models at once.
+  defp await_catalog(conn, id, params, result, until) do
+    pause = Application.get_env(:hal_c2, :opencode_catalog_pause_ms, 1_000)
+
+    1..@catalog_asks
+    |> Enum.reduce_while(result, fn _, result ->
+      if catalog_empty?(id, result) and System.monotonic_time(:millisecond) + pause < until do
+        Process.sleep(pause)
+        Process.delete({__MODULE__, :settled, id})
+        {:cont, call_serving(conn, id, "session/new", params)}
+      else
+        {:halt, result}
+      end
+    end)
+    |> case do
+      {:error, %{"data" => %{"errorName" => "CatalogNotReady"}}} -> {:ok, %{}}
+      result -> result
+    end
+  end
+
+  defp catalog_empty?(_id, {:error, error}),
+    do: match?(%{"data" => %{"errorName" => "CatalogNotReady"}}, error)
+
+  defp catalog_empty?(id, {:ok, session}) do
+    case Process.get({__MODULE__, :settled, id}) do
+      [_ | _] = settled -> models(%{"configOptions" => settled}) == []
+      _ -> models(session) == []
     end
   end
 
