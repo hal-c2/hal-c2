@@ -833,11 +833,13 @@ defmodule HalC2.ThreadArchive do
     end)
     |> case do
       {:error, _} = failed ->
+        # Before the worktree goes: a provider takes its session back by running there.
+        PortableSessions.unplace(carried_session)
+
         if worktree,
           do:
             HalC2.Vcs.remove_worktree(%{"cwd" => dest_root, "path" => worktree, "force" => true})
 
-        PortableSessions.unplace(carried_session)
         restore_refs(dest_root, refs)
         failed
 
