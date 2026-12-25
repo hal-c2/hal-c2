@@ -87,7 +87,7 @@ defmodule HalC2.VcsCheckoutLockPropTest do
     pid = spawn(fn -> operation(test, table, id, dir, checkout, kind, target) end)
     Process.put({:pid, id}, pid)
     receipt(:queued, id)
-    {acquired(), queues()}
+    settled()
   end
 
   defp operation(test, table, id, dir, checkout, kind, target) do
@@ -135,7 +135,8 @@ defmodule HalC2.VcsCheckoutLockPropTest do
       end
 
     if queued?, do: receipt(:released, id)
-    {done, acquired(), queues()}
+    {acquired, queues} = settled()
+    {done, acquired, queues}
   end
 
   # Operation `id` dies where it is, holding or waiting.
@@ -161,7 +162,7 @@ defmodule HalC2.VcsCheckoutLockPropTest do
     end
 
     if queued?, do: receipt(if(holder?, do: :released, else: :left), id)
-    {acquired(), queues()}
+    settled()
   end
 
   # The lock restarts. Its waiters' calls exit; its holders run on.
@@ -190,8 +191,15 @@ defmodule HalC2.VcsCheckoutLockPropTest do
     end
   end
 
+  # Who got a checkout meanwhile, and the queues. The lock answers for its queues only
+  # once it has sent the `:acquired` that follows a `:queued` or `:released`, so asking
+  # for them first is what makes sure it is here.
+  defp settled do
+    queues = queues()
+    {acquired(), queues}
+  end
+
   # Who got a checkout since the last call, each with how many were inside it then.
-  # The lock sends an `:acquired` right after what let it in, so it is here already.
   defp acquired do
     receive do
       {:lock, :acquired, id} ->
