@@ -7,7 +7,8 @@ defmodule HalC2.ReviewSandbox.Meter do
 
   Reads the usage of OpenAI chat completions and responses, Anthropic messages and
   Gemini, from one JSON body or from server-sent events. A response that reports none
-  adds nothing.
+  adds nothing. One too long to read is charged for its size, a token for each 4 bytes,
+  where it reports no more than that.
 
       meter = Meter.new(content_type)
       {meter, tokens} = Meter.feed(meter, chunk)   # for each chunk
@@ -32,33 +33,38 @@ defmodule HalC2.ReviewSandbox.Meter do
           events: boolean,
           buffer: binary | :skip,
           usage: %{optional(String.t()) => non_neg_integer},
+          unread: non_neg_integer,
+          max_buffer: pos_integer,
           charged: non_neg_integer
         }
 
-  @doc "A meter for a response with `content_type` (nil when it has none)."
-  @spec new(String.t() | nil) :: t
-  def new(content_type) do
+  @doc """
+  A meter for a response with `content_type` (nil when it has none), whose body, or each
+  event's line, is read up to `max_buffer` bytes.
+  """
+  @spec new(String.t() | nil, pos_integer) :: t
+  def new(content_type, max_buffer \\ @max_buffer) do
     events = is_binary(content_type) and content_type =~ ~r/text\/event-stream/i
-    %{events: events, buffer: "", usage: %{}, charged: 0}
+    %{events: events, buffer: "", usage: %{}, unread: 0, max_buffer: max_buffer, charged: 0}
   end
 
   @doc "Reads `data`, the response's next bytes; returns the meter and the tokens they add."
   @spec feed(t, binary) :: {t, non_neg_integer}
   def feed(%{events: true} = meter, data) do
-    {lines, rest} = lines(meter.buffer, data)
+    {lines, rest, unread} = lines(meter.buffer, data, meter.max_buffer)
     usage = Enum.reduce(lines, meter.usage, &line/2)
-    charge(%{meter | buffer: rest, usage: usage})
+    charge(%{meter | buffer: rest, usage: usage, unread: meter.unread + unread})
   end
 
-  def feed(%{buffer: :skip} = meter, _data), do: {meter, 0}
+  def feed(%{buffer: :skip} = meter, data),
+    do: charge(%{meter | unread: meter.unread + byte_size(data)})
 
   def feed(meter, data) do
-    buffer =
-      if byte_size(meter.buffer) + byte_size(data) > @max_buffer,
-        do: :skip,
-        else: meter.buffer <> data
+    buffer = meter.buffer <> data
 
-    {%{meter | buffer: buffer}, 0}
+    if byte_size(buffer) > meter.max_buffer,
+      do: charge(%{meter | buffer: :skip, unread: byte_size(buffer)}),
+      else: {%{meter | buffer: buffer}, 0}
   end
 
   @doc "The tokens the response's end adds: a JSON body's usage, or an unterminated event's."
@@ -73,18 +79,22 @@ defmodule HalC2.ReviewSandbox.Meter do
     meter |> Map.update!(:usage, &decoded(meter.buffer, &1)) |> charge() |> elem(1)
   end
 
-  # The complete lines in `buffer <> data`, and what follows the last of them. An event
-  # line too long to keep is skipped up to its end.
-  defp lines(:skip, data) do
+  # The complete lines in `buffer <> data`, what follows the last of them, and how many
+  # bytes went unread. An event line too long to keep is skipped up to its end.
+  defp lines(:skip, data, max) do
     case String.split(data, "\n", parts: 2) do
-      [_partial] -> {[], :skip}
-      [_end, rest] -> lines("", rest)
+      [partial] ->
+        {[], :skip, byte_size(partial)}
+
+      [partial, rest] ->
+        {lines, rest, unread} = lines("", rest, max)
+        {lines, rest, byte_size(partial) + unread}
     end
   end
 
-  defp lines(buffer, data) do
+  defp lines(buffer, data, max) do
     {lines, [rest]} = (buffer <> data) |> String.split("\n") |> Enum.split(-1)
-    {lines, if(byte_size(rest) > @max_buffer, do: :skip, else: rest)}
+    if byte_size(rest) > max, do: {lines, :skip, byte_size(rest)}, else: {lines, rest, 0}
   end
 
   defp line(:skip, usage), do: usage
@@ -124,7 +134,7 @@ defmodule HalC2.ReviewSandbox.Meter do
   defp at(_value, _keys), do: nil
 
   defp charge(meter) do
-    total = total(meter.usage)
+    total = max(total(meter.usage), div(meter.unread, 4))
     {%{meter | charged: max(total, meter.charged)}, max(total - meter.charged, 0)}
   end
 

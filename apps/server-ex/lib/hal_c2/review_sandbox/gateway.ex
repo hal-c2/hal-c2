@@ -10,9 +10,9 @@ defmodule HalC2.ReviewSandbox.Gateway do
 
   - The sandbox receives only an ephemeral per-review bearer token, never the
     host's real CLIProxyAPI client key or any provider OAuth/API credentials.
-  - Only model inference paths are forwarded; CLIProxyAPI's management API
-    (`/v0/management/*`, `/v8/management/*`, `/management/*`, path traversal)
-    is rejected with `403`.
+  - Only the model calls agents make, and the list of models, are forwarded
+    (`allowed?/2`); the rest of CLIProxyAPI, its management API included, is
+    rejected with `403`.
   - Revoking or closing the review sandbox deletes the token in ETS immediately,
     cutting off both new requests and in-flight streaming responses.
   - Each response's reported usage is charged to the review's token budget as it
@@ -75,7 +75,7 @@ defmodule HalC2.ReviewSandbox.Gateway do
       conn.method not in @allowed_methods ->
         json_error(conn, 405, "Method #{conn.method} is not allowed on the review proxy.")
 
-      not allowed_path?(rest) ->
+      not allowed?(conn.method, rest) ->
         json_error(conn, 403, "Path is not permitted on the review proxy.")
 
       true ->
@@ -89,61 +89,42 @@ defmodule HalC2.ReviewSandbox.Gateway do
     end
   end
 
+  # What a review's agent may ask of CLIProxyAPI, whose client key opens more (files,
+  # batches, other providers' own APIs), little of it with a usage the meter reads. The
+  # agents' base URLs come with and without `v1` (`HalC2.ReviewSandbox.proxy_env/4`).
+  @inference [
+    ~w(messages),
+    ~w(messages count_tokens),
+    ~w(chat completions),
+    ~w(completions),
+    ~w(responses),
+    ~w(responses compact)
+  ]
+
   @doc """
-  Whether `segments` (the path segments after `/review-proxy/:token`) name an
-  allowed model inference endpoint. Management, admin, OAuth, and traversal
-  paths are always rejected.
+  Whether a review may send `method` to `segments` (the path segments after
+  `/review-proxy/:token`): a model call, or the list of models. All else is refused.
   """
-  @spec allowed_path?([String.t()]) :: boolean()
-  def allowed_path?(segments) when is_list(segments) do
-    with true <- segments != [],
-         true <- Enum.all?(segments, &safe_segment?/1) do
-      case Enum.map(segments, &String.downcase/1) do
-        ["v1", first | _] when first not in ~w(management admin auth oauth config debug) ->
-          true
+  @spec allowed?(String.t(), [String.t()]) :: boolean()
+  def allowed?(method, segments),
+    do: Enum.all?(segments, &safe_segment?/1) and endpoint?(method, segments)
 
-        ["v1beta", first | _] when first not in ~w(management admin auth oauth config debug) ->
-          true
+  defp endpoint?("POST", ["v1" | path]) when path in @inference, do: true
+  defp endpoint?("POST", path) when path in @inference, do: true
 
-        ["v1alpha", first | _] when first not in ~w(management admin auth oauth config debug) ->
-          true
+  defp endpoint?("POST", [version, "models", call]) when version in ~w(v1 v1beta v1alpha),
+    do: call =~ ~r/\A[^:]+:(generateContent|streamGenerateContent|countTokens)\z/
 
-        ["api", "provider", _provider | rest] when rest != [] ->
-          not Enum.any?(rest, &(&1 in ~w(management admin auth oauth config debug)))
+  defp endpoint?(method, [version | path])
+       when method in ~w(GET HEAD) and version in ~w(v1 v1beta v1alpha),
+       do: models?(path)
 
-        ["responses"] ->
-          true
+  defp endpoint?(method, path) when method in ~w(GET HEAD), do: models?(path)
+  defp endpoint?(_method, _path), do: false
 
-        ["messages"] ->
-          true
-
-        ["messages", "count_tokens"] ->
-          true
-
-        ["chat", "completions"] ->
-          true
-
-        ["completions"] ->
-          true
-
-        ["embeddings"] ->
-          true
-
-        ["models"] ->
-          true
-
-        ["models", _model] ->
-          true
-
-        _ ->
-          false
-      end
-    else
-      _ -> false
-    end
-  end
-
-  def allowed_path?(_other), do: false
+  defp models?(["models"]), do: true
+  defp models?(["models", model]), do: not String.contains?(model, ":")
+  defp models?(_path), do: false
 
   defp safe_segment?(seg) when is_binary(seg) do
     lower = String.downcase(seg)
