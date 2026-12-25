@@ -127,8 +127,9 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
 
       log = capture_log(fn -> assert refresh(app) == {:ok, :normal} end)
       assert [%{"slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
-      assert [_before, warning] = String.split(log, "[warning]")
-      assert warning =~ "could not delete"
+
+      # Another test's leftovers can log meanwhile.
+      assert [warning] = Enum.filter(String.split(log, "[warning]"), &(&1 =~ "could not delete"))
       assert warning =~ app
       assert warning =~ unquote(why)
     end
