@@ -119,11 +119,11 @@ defmodule HalC2.AgentSandbox.Shim do
     %{launch | env: Enum.reject(launch.env, &match?({"PATH", _}, &1)) ++ [{"PATH", path}]}
   end
 
-  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`): an npm package's
-  # launcher loads what is beside it.
+  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`), but for a
+  # registry's token: an npm package's launcher loads what is beside it.
   defp shown(launch, tool) do
     case Regex.run(~r{\A.+/installs/[^/]+/[^/]+(?=/)}, tool) do
-      [install] -> %{launch | readable: launch.readable ++ [install]}
+      [install] -> %{launch | readable: launch.readable ++ Paths.install_for_review(install)}
       nil -> launch
     end
   end

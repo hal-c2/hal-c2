@@ -50,10 +50,16 @@ defmodule HalC2.AgentSandbox.Seatbelt do
         do: AgentSandbox.ssh(lookup),
         else: %{agent: nil, known_hosts: nil}
 
-    ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup) ++ List.wrap(ssh.known_hosts))
+    review? = Map.get(spec, :review, false)
+
+    ro =
+      Enum.uniq(
+        spec.readable ++
+          Paths.for_launch(argv, lookup, review?) ++ List.wrap(ssh.known_hosts)
+      )
 
     # A review hides the MC's own folders outside the home folder as it hides the home.
-    hidden = if Map.get(spec, :review, false), do: Paths.hidden_for_review(), else: []
+    hidden = if review?, do: Paths.hidden_for_review(), else: []
 
     network_ports =
       [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]

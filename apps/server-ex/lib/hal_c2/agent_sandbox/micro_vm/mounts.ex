@@ -27,7 +27,10 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
             &{&1, :rw, nil, false}
           ) ++
           Enum.map(Map.get(spec, :no_delete, []), &{&1, :rw_no_delete, nil, false}) ++
-          Enum.map(spec.readable ++ launch_paths(argv, lookup, home), &{&1, :ro, nil, false}) ++
+          Enum.map(
+            spec.readable ++ launch_paths(argv, lookup, home, spec),
+            &{&1, :ro, nil, false}
+          ) ++
           Enum.map(spec.protected, &{&1, :ro, nil, false})
 
       entries
@@ -48,9 +51,9 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
     end
   end
 
-  defp launch_paths(argv, lookup, home) do
+  defp launch_paths(argv, lookup, home, spec) do
     argv
-    |> Paths.for_launch(lookup)
+    |> Paths.for_launch(lookup, Map.get(spec, :review, false))
     |> Enum.filter(&AgentSandbox.within?(&1, home))
   end
 

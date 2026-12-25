@@ -480,6 +480,16 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     Map.merge(context, %{session: session, reviewed: World.project(context, title)})
   end
 
+  step "the user's Cargo keeps a sign-in beside its programs", context do
+    # The interpreter of the fake Claude, found before the user's home is the scenario's.
+    context = Map.put(context, :python, python())
+    cargo = Path.join(Mc.Host.home(context), ".cargo")
+    File.mkdir_p!(Path.join(cargo, "bin"))
+    File.write!(Path.join(cargo, "bin/cargo"), "#!/bin/sh\n")
+    File.write!(Path.join(cargo, "credentials.toml"), "token = \"s3cret\"\n")
+    Map.put(context, :cargo, cargo)
+  end
+
   defp mise(context) do
     # The interpreter of the fake Claude, found before the user's home is the scenario's.
     context = Map.put(context, :python, python())
@@ -515,19 +525,32 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # A fake Claude in `dir` that says what it is started with: `REVIEWER` is the file that
   # ran, `SESSION_FOLDER` whether it can reach the folder the user's session keeps its
   # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
-  # user's mise keeps its configuration and trust records in.
+  # user's mise keeps its configuration and trust records in. `READS` lists what it can
+  # reach of a toolchain's program and sign-in, the MC's code and the system's logs.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
     claude = Path.join(dir, "claude")
     mise = Map.get(context, :mise, %{config: "/none", state: "/none"})
+    cargo = Map.get(context, :cargo, "/none")
+
+    reads =
+      for {name, path} <- [
+            programs: Path.join(cargo, "bin/cargo"),
+            sign_in: Path.join(cargo, "credentials.toml"),
+            mc_code: File.cwd!(),
+            logs: "/var/log"
+          ],
+          do: "if [ -e #{sh(path)} ]; then READS=\"$READS #{name}\"; fi\n"
 
     File.write!(claude, """
     #!/bin/sh
     if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
     if [ -e #{sh(mise.config)} ] || [ -e #{sh(mise.state)} ]; then MISE_FOLDERS=reachable; else MISE_FOLDERS=hidden; fi
     REVIEWER=$0
-    export SESSION_FOLDER MISE_FOLDERS REVIEWER
+    READS=
+    #{reads}
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
@@ -610,6 +633,26 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
         do: refute(Enum.any?(env, &String.starts_with?(&1, name <> "=")))
 
     context
+  end
+
+  step "it can reach Cargo's programs, but not its sign-in", %{review_env: env} = context do
+    assert "programs" in reads(env)
+    refute "sign_in" in reads(env)
+    context
+  end
+
+  step "it cannot reach the MC's own code, nor the machine's other folders",
+       %{review_env: env} = context do
+    # Both are there for the MC to see.
+    assert File.exists?("/var/log")
+    refute "mc_code" in reads(env)
+    refute "logs" in reads(env)
+    context
+  end
+
+  defp reads(env) do
+    "READS=" <> names = Enum.find(env, &String.starts_with?(&1, "READS="))
+    String.split(names)
   end
 
   step "it is the Claude the user's mise runs, not the one of the code under review",

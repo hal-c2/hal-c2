@@ -276,7 +276,7 @@ defmodule HalC2.ReviewShimTest do
           HalC2.AgentSandbox.within?(from, home),
           do: {flag, from}
 
-    assert {"--ro-bind-try", Path.join(home, ".local/share/mise")} in mounts
+    assert {"--ro-bind-try", tool(home, "claude")} in mounts
 
     for {_flag, from} <- mounts, folder <- folders do
       refute HalC2.AgentSandbox.within?(folder, from)

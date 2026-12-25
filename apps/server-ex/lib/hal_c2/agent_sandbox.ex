@@ -250,7 +250,10 @@ defmodule HalC2.AgentSandbox do
   - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
     `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
     objects, config, or hooks.
-  - Excludes `.gitconfig`, `.config/git`, `<data_dir>/providers`, and `Attachments.dir()`.
+  - Of the machine it shows only programs: the system's (`Paths.system_for_review/0`), the
+    toolchains' (`Paths.readable_for_review/0`) and what the launch itself runs
+    (`Paths.for_launch/3`). Not the tools' sign-ins, the user's git settings, other drives,
+    nor anything of the MC's: its code, `<data_dir>/providers` or `Attachments.dir()`.
   """
   @spec review_spec(map) :: {:ok, spec} | {:error, String.t()}
   def review_spec(%{provider: provider, workspace: workspace} = args) do

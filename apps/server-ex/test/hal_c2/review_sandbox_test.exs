@@ -522,11 +522,11 @@ defmodule HalC2.ReviewSandboxTest do
       HalC2.Test.Env.put_system("HOME", tmp)
       home = HalC2.Paths.user_home()
 
-      for dir <- ~w(.config/mise .config/git .local/share/mise),
+      for dir <- ~w(.config/mise .config/git .local/share/mise/installs),
           do: File.mkdir_p!(Path.join(home, dir))
 
       paths = Paths.readable_for_review()
-      assert Path.join(home, ".local/share/mise") in paths
+      assert Path.join(home, ".local/share/mise/installs") in paths
       refute Path.join(home, ".config/mise") in paths
       refute Path.join(home, ".gitconfig") in paths
       refute Path.join(home, ".config/git") in paths

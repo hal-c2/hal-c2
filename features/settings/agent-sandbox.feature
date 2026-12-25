@@ -14,6 +14,8 @@
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
 #   hal-c2/hal-c2#3631 (a sandboxed review starts without the user's session in its environment)
 #   hal-c2/hal-c2#3707 (a review's agent that is a mise shim, agent_sandbox/shim.ex)
+#   apps/server-ex/lib/hal_c2/agent_sandbox/paths.ex (readable_for_review/0, system_for_review/0:
+#     what a review sees of the machine)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (the ACP file requests a sandboxed agent is refused)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
@@ -26,6 +28,9 @@
 #   - Linux uses bubblewrap: the whole system read-only, the home folder hidden but for the
 #     toolchains on PATH and the provider's own folders, writes only to the thread's checkout
 #     (and its repository's git folder), the provider's folders and the thread's temp folder.
+#   - A code review sees less: of the system only its programs, libraries and settings, and of the
+#     toolchains only the folders that hold programs, never a tool's sign-in, a mounted drive or
+#     the MC's own code.
 #   - The network is the sandbox's own: the only way out is the MC's egress proxy, which allows
 #     the provider's API hosts, the git forges over HTTPS and SSH, the MC itself and the project's
 #     own hosts. socat carries the proxy into the sandbox.
@@ -75,6 +80,18 @@ Feature: Running agents in a sandbox
     When the review's agent starts
     Then it answers from a systemd scope of its own
     And it cannot reach the user's session
+
+  # What a review reads is anyone's, so it sees less of the machine than a project's agent
+  # does: the folders that hold programs, not what the tools keep beside them.
+  @mc
+  Scenario: A review in the built-in sandbox reads the machine's programs and nothing else on it
+    Given the MC runs on Linux under a systemd user manager
+    And the user's Cargo keeps a sign-in beside its programs
+    And Claude reviews "shop" in the built-in sandbox
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And it can reach Cargo's programs, but not its sign-in
+    And it cannot reach the MC's own code, nor the machine's other folders
 
   # mise reads the user's configuration and trust records to find the program a shim stands
   # for, which a review must not see: the MC asks it before the sandbox (hal-c2/hal-c2#3707).

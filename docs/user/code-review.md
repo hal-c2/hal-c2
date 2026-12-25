@@ -186,7 +186,10 @@ reviewed in a sandbox either way. The old **Sandbox every review** switch is gon
 and whatever it was set to, reviews start out sandboxed.
 
 The agent reviews a copy of the pull request's commits and has no access to your
-machine, your GitHub login or HAL-C2's tools. It reaches only its model's requests,
+files, your GitHub login or HAL-C2's tools. In the OS sandbox it can read the programs
+installed on your machine and the system's settings in `/etc`, as your account can, so
+it can run them. It cannot read the sign-ins your tools keep, other drives or HAL-C2's
+own files. It reaches only its model's requests,
 on the model's API or on the proxy, and one tool to report with; the key is added to
 those requests on their way out and is never in the sandbox. The first report it sends is the review, and its sandbox
 is deleted then. The Reviews page, the review's thread and its row in the thread
