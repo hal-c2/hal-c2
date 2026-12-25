@@ -15,16 +15,30 @@ defmodule HalC2.FileSave do
   part of each text**: nothing that writes in place can prevent it, which is why it is
   only for these.
 
-  `config :hal_c2, file_write:` stands in for the write and `file_rename:` for the
+  A project is mostly a git checkout, and a checkpoint or an agent's own `git add -A` can
+  run in the middle of a save. So the text waits in a folder that git passes over: one with
+  a `.gitignore` of `*` in it. **A new file waits without the folder, where git can see it,
+  if made in the folder it might not get the access it would get where it goes**: on
+  Windows; on macOS and the BSDs under a folder with an access list or extended attributes
+  (an entry there can be for the files right in a folder and not for those in a folder
+  below); and in a setgid folder of a group this MC is not in, whose folders it cannot make
+  setgid.
+
+  `config :hal_c2, file_write:` stands in for each write and `file_rename:` for the
   rename in tests (`HalC2.Paths.rename_waiting/3`).
   """
 
+  import Bitwise, only: [band: 2]
+
   alias HalC2.Paths
 
-  # What is beside the file while it is saved, before 16 hex digits: the text of a new
-  # file, or a folder holding the text of one that is there.
+  # What is beside the file while it is saved, before 16 hex digits: a folder with these
+  # two in it, or the text itself.
   @beside ".hal-c2-save."
   @text "text"
+  @ignore ".gitignore"
+
+  @setgid 0o2000
 
   # A save that finds the disk full fails: writing in place would need the room too.
   @full [:enospc, :edquot]
@@ -74,9 +88,53 @@ defmodule HalC2.FileSave do
 
   # --- a new file ---------------------------------------------------------------------
 
-  # Staged as a file, not in a folder: made in the same folder, it gets the mode and
-  # access list the file itself would have been made with.
+  # It is made with the mode, group and access list any file made there has, so it is
+  # staged where it gets the same.
   defp create(path, contents, allowed?) do
+    with :not_there <- create_in_folder(path, contents, allowed?) do
+      create_beside(path, contents, allowed?)
+    end
+  end
+
+  defp create_in_folder(path, contents, allowed?) do
+    beside = beside(path)
+
+    if not windows?() and allowed?.(beside) do
+      made = in_folder(beside, path, contents, fn _text -> made_alike(beside) end)
+
+      case made do
+        {:not_made, reason} when reason in @full -> {:error, reason}
+        {:not_made, _reason} -> :not_there
+        done -> done
+      end
+    else
+      :not_there
+    end
+  end
+
+  # Whether a file made in the folder `beside` is made as one beside it is. On Linux a new
+  # folder takes the access list for new files and the setgid bit, with its group, from the
+  # one it is in (`hide/1` can lose the bit); the moduledoc has the others.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp made_alike(beside) do
+    above = Path.dirname(beside)
+
+    with {:ok, %File.Stat{mode: mode}} <- File.stat(above),
+         {:ok, %File.Stat{mode: made}} <- File.stat(beside),
+         true <- band(mode, @setgid) == band(made, @setgid) and only_a_mode?(above) do
+      :ok
+    else
+      _ -> :not_there
+    end
+  end
+
+  # `ls` puts a mark after the ten characters of a mode for an access list or attributes.
+  defp only_a_mode?(dir) do
+    match?({:unix, :linux}, os_type()) or
+      match?({:ok, {_, _, _, <<_::binary-size(10)>>}}, attributes(dir))
+  end
+
+  defp create_beside(path, contents, allowed?) do
     beside = beside(path)
 
     if allowed?.(beside) do
@@ -110,23 +168,10 @@ defmodule HalC2.FileSave do
     beside = beside(path)
 
     if stat.links == 1 and not windows?() and allowed?.(beside) do
-      text = Path.join(beside, @text)
-
-      made =
-        staged(beside, &private_folder/1, fn ->
-          with :ok <- new_file(text),
-               :ok <- carry(path, text),
-               :ok <- fill(text, contents) do
-            case Paths.rename_waiting(text, path) do
-              {:error, reason} when reason in @not_renamed -> :in_place
-              renamed -> renamed
-            end
-          end
-        end)
-
-      case made do
+      case in_folder(beside, path, contents, &carry(path, &1)) do
         {:not_made, reason} when reason in @full -> {:error, reason}
         {:not_made, _reason} -> :in_place
+        {:error, reason} when reason in @not_renamed -> :in_place
         done -> done
       end
     else
@@ -134,14 +179,47 @@ defmodule HalC2.FileSave do
     end
   end
 
+  # Writes `contents` to a file in the folder `beside` and renames it to `path`. `ready`
+  # is given that file while it is empty, and what it answers but `:ok` is the answer.
+  defp in_folder(beside, path, contents, ready) do
+    text = Path.join(beside, @text)
+
+    staged(beside, &hidden_folder/1, fn ->
+      with :ok <- new_file(text),
+           :ok <- ready.(text),
+           :ok <- fill(text, contents),
+           do: Paths.rename_waiting(text, path)
+    end)
+  end
+
   # Nobody else can enter the folder, so the file in it is never open to more people than
   # the one it replaces, not even before it has that one's mode.
   # sobelow_skip ["Traversal.FileModule"]
-  defp private_folder(dir) do
+  defp hidden_folder(dir) do
     with :ok <- File.mkdir(dir),
-         {:error, reason} <- File.chmod(dir, 0o700) do
-      File.rmdir(dir)
+         {:error, reason} <- hide(dir) do
+      remove(dir)
       {:error, reason}
+    end
+  end
+
+  # Git takes in nothing from the folder, whatever the repository's own ignores say. Until
+  # the `.gitignore` is whole the folder cannot be listed, so git does not find that either.
+  # A kill in that moment leaves a folder `rm -r` cannot list either: `sweep/0` removes it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp hide(dir) do
+    with {:ok, %File.Stat{mode: mode}} <- File.stat(dir),
+         setgid = band(mode, @setgid),
+         :ok <- File.chmod(dir, 0o300 + setgid),
+         :ok <- ignore_all(Path.join(dir, @ignore)),
+         do: File.chmod(dir, 0o700 + setgid)
+  end
+
+  defp ignore_all(path) do
+    with {:ok, file} <- :file.open(path, [:write, :exclusive, :raw, :binary]) do
+      written = put(file, 0, "*\n")
+      closed = :file.close(file)
+      with :ok <- written, do: closed
     end
   end
 
@@ -300,8 +378,10 @@ defmodule HalC2.FileSave do
   defp remove(beside) do
     case File.lstat(beside) do
       {:ok, %File.Stat{type: :directory}} ->
-        File.rm(Path.join(beside, @text))
-        File.rmdir(beside)
+        # The text first: it is hidden for as long as it is there.
+        with :ok <- gone(Path.join(beside, @text)),
+             :ok <- gone(Path.join(beside, @ignore)),
+             do: File.rmdir(beside)
 
       {:ok, %File.Stat{type: :regular}} ->
         File.rm(beside)
@@ -313,6 +393,9 @@ defmodule HalC2.FileSave do
         other
     end
   end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp gone(path), do: with({:error, :enoent} <- File.rm(path), do: :ok)
 
   # The note's name says who saves (the OS process, then the process in it) and ends as
   # the name beside the file does; its text is the path.

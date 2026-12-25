@@ -387,8 +387,10 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
 
   step "the disk {string} in {string} is on fills up halfway through a save",
        %{args: [file, project]} = context do
-    World.put_app_env(:file_write, fn file, text ->
-      with :ok <- :file.write(file, half(text)), do: {:error, :enospc}
+    World.put_app_env(:file_write, fn
+      # The `.gitignore` the text is hidden by, which comes first.
+      file, "*\n" -> :file.write(file, "*\n")
+      file, text -> with :ok <- :file.write(file, half(text)), do: {:error, :enospc}
     end)
 
     write(context, project, file, "export const app = () => \"shop\";\n")
@@ -407,10 +409,14 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context = write(context, project, file, "export const app = () => \"shop\";\n")
     Mc.ensure(HalC2.Workspace)
 
-    World.put_app_env(:file_write, fn file, text ->
-      :ok = :file.write(file, half(text))
-      Process.exit(self(), :kill)
-      Process.sleep(60_000)
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        Process.exit(self(), :kill)
+        Process.sleep(60_000)
     end)
 
     root = World.project(context, project).root
@@ -432,6 +438,50 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     root = World.project(context, project).root
     assert File.read!(Path.join(root, file)) == context.contents
     assert beside(root, file) == []
+    context
+  end
+
+  step "the save of {string} in {string} is halfway through",
+       %{args: [file, project]} = context do
+    context = write(context, project, file, "export const app = () => \"shop\";\n")
+    Mc.ensure(HalC2.Workspace)
+    parent = self()
+
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        send(parent, :halfway)
+        Process.sleep(60_000)
+    end)
+
+    input = %{
+      "cwd" => World.project(context, project).root,
+      "relativePath" => file,
+      "contents" => "export const app = 1;\n"
+    }
+
+    # Linked, so it ends with the scenario.
+    spawn_link(fn -> HalC2.Workspace.write_file(input) end)
+    assert_receive :halfway, 5_000
+    context
+  end
+
+  step "an agent adds everything in {string} to git", %{args: [project]} = context do
+    root = World.project(context, project).root
+    # The save is still running.
+    assert [_beside] = beside(root, "src/app.ts")
+    World.git!(root, ~w(add -A))
+    Map.put(context, :git_root, root)
+  end
+
+  step "git has {string} with its old text, and nothing else from beside it",
+       %{args: [file]} = context do
+    root = context.git_root
+    assert World.git!(root, ["ls-files", "--", Path.dirname(file)]) == file
+    assert World.git!(root, ["show", ":" <> file]) == String.trim(context.contents)
     context
   end
 

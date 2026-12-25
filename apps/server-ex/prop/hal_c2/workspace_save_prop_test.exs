@@ -1,14 +1,15 @@
 defmodule HalC2.WorkspaceSavePropTest do
   @moduledoc """
   Saves through `HalC2.Workspace` that succeed, run out of room, or are cut off by a kill
-  at either thing they do (a write, the second write or the rename), while other files are
-  saved, a second save of the same file waits, agents write files themselves, and
-  `HalC2.FileSave.sweep/0` runs.
+  at any thing they do (the `.gitignore`, the text or the rename; in place, either write),
+  while other files are saved, a second save of the same file waits, agents write files
+  themselves, and `HalC2.FileSave.sweep/0` runs.
 
   A file holds its old text whole until a save of it has succeeded, and then the new one;
   its mode and its other names stay. Beside the files is only what a running or a killed
-  save has there, and the sweep takes the killed ones' alone. The one exception is the one
-  the module names: a save killed while it writes in place can leave part of each text.
+  save has there, the sweep takes the killed ones' alone, and `git add -A` finds none of it
+  at any step. The one exception is the one the module names: a save killed while it writes
+  in place can leave part of each text.
   """
 
   use ExUnit.Case, async: false
@@ -25,7 +26,7 @@ defmodule HalC2.WorkspaceSavePropTest do
   @in_place ["linked", "shut/c"]
   @files @beside ++ @in_place
   @texts [:one, :two, :three, :long]
-  @outcomes [:ok, {:fail, 1}, {:fail, 2}, {:kill, 1}, {:kill, 2}, :kill_renamed]
+  @outcomes [:ok, :kill_renamed] ++ for(how <- [:fail, :kill], step <- 1..3, do: {how, step})
   # The user's own, whatever they are called.
   @users [".hal-c2-save.0123456789abcdef", ".hal-c2-save.fedcba9876543210/text"]
 
@@ -40,6 +41,10 @@ defmodule HalC2.WorkspaceSavePropTest do
             {history, state, result} = run_commands(__MODULE__, cmds)
             for {pid, _ref} <- savers(), do: Process.exit(pid, :kill)
             File.chmod!(at("shut"), 0o755)
+            # One killed at its `.gitignore` cannot be listed, and so not removed.
+            for left <- Path.wildcard(at(".hal-c2-save.*"), match_dot: true),
+                do: File.chmod!(left, 0o700)
+
             HalC2.Prop.stop_services()
 
             (result == :ok)
@@ -57,6 +62,7 @@ defmodule HalC2.WorkspaceSavePropTest do
     home = Path.join(dir, "mc")
     Process.put(:root, Path.join(dir, "project"))
     for folder <- [home, at("shut")], do: File.mkdir_p!(folder)
+    {_, 0} = git(["init", "-q"])
 
     for file <- @users do
       File.mkdir_p!(Path.dirname(at(file)))
@@ -145,9 +151,10 @@ defmodule HalC2.WorkspaceSavePropTest do
     case outcome do
       :ok -> {:saved, new, 0}
       :kill_renamed when in_place? -> {:saved, new, 0}
-      # The folder the text was in; a new file's was the file itself.
-      :kill_renamed -> {:killed, new, if(old, do: 1, else: 0)}
-      # In place, only a longer text takes a second write.
+      # The folder the text was in.
+      :kill_renamed -> {:killed, new, 1}
+      # In place, only a longer text takes a second write, and nothing a third.
+      {_, 3} when in_place? -> {:saved, new, 0}
       {_, 2} when in_place? and byte_size(text) <= byte_size(elem(old, 0)) -> {:saved, new, 0}
       {:fail, _} -> {:failed, old, 0}
       {:kill, _} when in_place? -> {:killed, :torn, 0}
@@ -163,7 +170,8 @@ defmodule HalC2.WorkspaceSavePropTest do
 
     answered?(state, name, args, answer) and seen.users == ["mine\n", "mine\n"] and
       seen.beside == beside and Map.drop(seen.files, torn) == Map.drop(next.files, torn) and
-      seen.other == seen.files["linked"]
+      seen.other == seen.files["linked"] and
+      seen.git == Enum.sort(["other" | @users] ++ Map.keys(next.files))
   end
 
   defp answered?(state, :finish, [file, outcome], answer) do
@@ -245,7 +253,8 @@ defmodule HalC2.WorkspaceSavePropTest do
 
   # --- the disk a save is on ----------------------------------------------------
 
-  # A save stops before its first write, when nothing of the text is anywhere yet.
+  # A save stops before its first write, when nothing of the text is anywhere yet, nor of
+  # the `.gitignore` that hides it. One killed leaves what it had half way through a write.
   defp write(test, file, text) do
     if Process.get(:steps) == nil do
       send(test, {:writing, self()})
@@ -301,8 +310,23 @@ defmodule HalC2.WorkspaceSavePropTest do
       files: for(file <- @files, seen = file(file), into: %{}, do: {file, seen}),
       other: file("other"),
       users: Enum.map(@users, &File.read!(at(&1))),
-      beside: Enum.count(names -- users, &String.starts_with?(&1, ".hal-c2-save."))
+      beside: Enum.count(names -- users, &String.starts_with?(&1, ".hal-c2-save.")),
+      git: added()
     }
+  end
+
+  # What a `git add -A` would take in now, with nothing added before.
+  defp added do
+    {said, 0} = git(["add", "-A", "--dry-run"])
+    Enum.sort(for [_, file] <- Regex.scan(~r/^add '(.*)'$/m, said), do: file)
+  end
+
+  defp git(args) do
+    System.cmd("git", args,
+      cd: at(""),
+      env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+      stderr_to_stdout: true
+    )
   end
 
   defp file(name) do

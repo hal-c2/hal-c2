@@ -1840,6 +1840,14 @@ Feature: Viewing and editing files
       When the MC starts again
       Then "src/app.ts" in "shop" holds its old text, with nothing left beside it
 
+    # What a save keeps beside the file is an untracked path of the user's repository, for as
+    # long as the save runs.
+    @mc
+    Scenario: Git takes in nothing of a save that is running
+      Given the save of "src/app.ts" in "shop" is halfway through
+      When an agent adds everything in "shop" to git
+      Then git has "src/app.ts" with its old text, and nothing else from beside it
+
   Rule: Paths stay inside the project
 
     @mc

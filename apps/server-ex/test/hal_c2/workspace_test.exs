@@ -588,10 +588,15 @@ defmodule HalC2.WorkspaceTest do
     defp save(root, path, contents),
       do: Workspace.write_file(%{"cwd" => root, "relativePath" => path, "contents" => contents})
 
+    # Full when the text is written, not yet at the `.gitignore` it is hidden by.
     defp full_disk do
-      put_app(:file_write, fn file, text ->
-        :ok = :file.write(file, binary_part(text, 0, div(byte_size(text), 2)))
-        {:error, :enospc}
+      put_app(:file_write, fn
+        file, "*\n" ->
+          :file.write(file, "*\n")
+
+        file, text ->
+          :ok = :file.write(file, binary_part(text, 0, div(byte_size(text), 2)))
+          {:error, :enospc}
       end)
     end
 
@@ -627,13 +632,24 @@ defmodule HalC2.WorkspaceTest do
         Enum.map(entries, & &1["path"])
       end
 
-      put_app(:file_write, fn _file, _text ->
+      parent = self()
+
+      put_app(:file_write, fn file, text ->
         Workspace.invalidate(root)
-        assert [_ | _] = search.()
-        {:error, :enospc}
+        send(parent, {:meanwhile, search.()})
+        if text == "*\n", do: :file.write(file, text), else: {:error, :enospc}
       end)
 
-      assert {:error, _} = save(root, "src/app.ex", "new\n")
+      # What git passes over is in no list made meanwhile either.
+      for path <- ["src/app.ex", "src/made.ex"] do
+        assert {:error, _} = save(root, path, "new\n")
+        for _write <- 1..2, do: assert_received({:meanwhile, []})
+      end
+
+      # A new file on Windows waits where it is seen (`HalC2.FileSave`).
+      put_app(:os_type, {:win32, :nt})
+      assert {:error, _} = save(root, "src/made.ex", "new\n")
+      assert_received {:meanwhile, [_beside]}
       assert search.() == []
       assert Enum.sort(list.()) == ["src/app.ex", "src/deep"]
     end
