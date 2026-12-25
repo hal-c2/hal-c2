@@ -203,7 +203,8 @@ defmodule HalC2.McStateInRepositoryTest do
       git!(repo, ~w(commit -q -m topic))
       git!(repo, ~w(checkout -q main))
 
-      Application.put_env(:hal_c2, :home, nil)
+      # Somewhere of the test's: unset, it is the developer's own.
+      Application.put_env(:hal_c2, :home, Path.join(Path.dirname(repo), "home-elsewhere"))
       :ok = Checkpoint.baseline(repo, scope, 0)
       Application.put_env(:hal_c2, :home, home)
       assert git!(repo, ["ls-tree", "-r", Checkpoint.ref(scope, 0)]) =~ "mc-home/access-token"

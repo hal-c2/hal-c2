@@ -413,6 +413,46 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsListRead do
     context
   end
 
+  step "a delegated child thread finished its task and then rolled that turn back", context do
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(context, "caller", "delegate_task", %{
+               "task" => "wait for it",
+               "mode" => "async"
+             })
+
+    child =
+      World.await_state(context, "caller", &StreamState.get(&1, "subagent")[task])
+      |> StreamState.get("subagent")
+      |> Map.fetch!(task)
+      |> Map.fetch!("childThreadId")
+
+    World.await_row(child, & &1)
+    context = put_in(context, [:threads, "child"], child)
+    World.await_runs(context, "child", ["running"])
+    World.send_turn(context, "child", "say The fix is in.")
+    context = Map.put(context, :task_id, task)
+    await_task(context, &(&1["result"] == "The fix is in."))
+
+    rolled = World.rollback(context, "child", 0, %{"restoreFiles" => false})
+    assert {:ok, _} = rolled.reply
+    World.await_runs(context, "child", ["rolled_back"])
+    context
+  end
+
+  step "the answer is read, marked as rolled back", context do
+    assert {:ok, %{"items" => items}} = context.mcp_result
+
+    assert %{"hidden" => "rolled_back"} =
+             Enum.find(items, &(&1["type"] == "assistant_message"))
+
+    context
+  end
+
+  step "the child result is still to be delivered", context do
+    delivery_pending(context)
+    context
+  end
+
   step "the parent agent calls hal_c2_thread_read", context do
     Map.put(context, :mcp_result, read(context, thread_arg(context, "child")))
   end

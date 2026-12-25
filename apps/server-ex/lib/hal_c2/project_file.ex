@@ -219,7 +219,13 @@ defmodule HalC2.ProjectFile do
         {:error, reason} -> {:error, reason}
       end
 
-    with {:ok, text} <- text, do: File.write(file, text)
+    # Through a link, as it is read.
+    with {:ok, text} <- text do
+      case HalC2.Paths.canonical(file, 40) do
+        nil -> {:error, :eloop}
+        file -> HalC2.FileSave.write(file, text)
+      end
+    end
   end
 
   defp section_text(entries) do

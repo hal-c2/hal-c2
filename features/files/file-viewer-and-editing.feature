@@ -1825,6 +1825,29 @@ Feature: Viewing and editing files
       When the user edits and saves the text file and the MC parses the JSON file
       Then the saved text file retains its leading UTF-8 BOM and the JSON file parses cleanly
 
+    # hal-c2#3971: a save wrote into the file itself, so a disk that filled up, or an MC
+    # that stopped, half way through left half the new text and nothing of the old.
+    @mc
+    Scenario: A save that runs out of room leaves the file as it was
+      Given the disk "src/app.ts" in "shop" is on fills up halfway through a save
+      When a client writes "src/app.ts" in "shop"
+      Then the save is refused because there is no space left on the device
+      And "src/app.ts" in "shop" holds its old text, with nothing left beside it
+
+    @mc
+    Scenario: A file whose save was cut off by the MC being killed holds its old text
+      Given the MC was killed halfway through saving "src/app.ts" in "shop"
+      When the MC starts again
+      Then "src/app.ts" in "shop" holds its old text, with nothing left beside it
+
+    # What a save keeps beside the file is an untracked path of the user's repository, for as
+    # long as the save runs.
+    @mc
+    Scenario: Git takes in nothing of a save that is running
+      Given the save of "src/app.ts" in "shop" is halfway through
+      When an agent adds everything in "shop" to git
+      Then git has "src/app.ts" with its old text, and nothing else from beside it
+
   Rule: Paths stay inside the project
 
     @mc

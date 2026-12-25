@@ -14,8 +14,8 @@ defmodule HalC2.Orchestration.Rollback do
   thread says what is known.
 
   Restoring files resets the whole checkout, so it needs a worktree only this
-  thread uses, and a snapshot of the files as they are to go back to: without one
-  nothing is restored (#3181).
+  thread uses, no other thread's turn at work in it, and a snapshot of the files as they
+  are to go back to: without one nothing is restored (#3181).
   """
 
   alias HalC2.Checkpoint.Restores
@@ -24,6 +24,7 @@ defmodule HalC2.Orchestration.Rollback do
   alias HalC2.StreamState
 
   @shared_workspace "File restore requires an isolated worktree. This workspace may contain changes from another thread. Rewind the conversation without restoring files instead."
+  @own_turn "Interrupt the current turn before rewinding."
   @active ~w(preparing starting running waiting)
   @finished ~w(completed failed interrupted)
 
@@ -260,13 +261,21 @@ defmodule HalC2.Orchestration.Rollback do
   defp new_undo_ref, do: "#{@undo_refs}/#{HalC2.Environment.uuid4()}"
 
   # A turn starting in this checkout, or one overlapping it, waits until the files are
-  # back and the provider has rewound (or the files returned).
+  # back and the provider has rewound (or the files returned). One already at work there
+  # refuses the restore instead: it may go on for hours.
   defp restore_and_rewind(%{restore: false} = plan), do: rewound(plan)
-  defp restore_and_rewind(plan), do: Restores.hold(plan.cwd, fn -> rewound(plan) end)
+
+  defp restore_and_rewind(plan) do
+    Restores.claim(plan.cwd, fn others ->
+      with :ok <- check_idle(plan, others.turns),
+           :ok <- check_isolated(plan),
+           :ok <- check_unclaimed(plan, others.holds),
+           do: rewound(plan)
+    end)
+  end
 
   defp rewound(plan) do
-    with :ok <- check_isolated(plan),
-         {:ok, undo} <- restore(plan),
+    with {:ok, undo} <- restore(plan),
          {:ok, patch} <- rewind_checked(plan) |> reported(plan) |> or_undo(plan, undo),
          do: {:ok, undo, patch}
   end
@@ -329,7 +338,7 @@ defmodule HalC2.Orchestration.Rollback do
         {:error, "Thread #{command["threadId"]} was not found."}
 
       Enum.any?(runs, &(&1["status"] in @active)) ->
-        {:error, "Interrupt the current turn before rewinding."}
+        {:error, @own_turn}
 
       checkpoint == nil or checkpoint["status"] != "ready" ->
         {:error, "Checkpoint #{command["checkpointId"]} cannot be restored."}
@@ -712,24 +721,98 @@ defmodule HalC2.Orchestration.Rollback do
     |> Map.merge(%{"status" => "pending", "updatedAt" => at})
   end
 
-  defp check_isolated(%{restore: false}), do: :ok
+  # No turn of `turns`, let go in an overlapping checkout, still works on this one's
+  # files. This thread's own is one that began since the plan was made.
+  defp check_idle(plan, turns) do
+    turns
+    |> Enum.sort_by(&(&1.thread != plan.thread_id))
+    |> Enum.find(&(at_work?(&1) and standing(plan, &1.path) != :apart))
+    |> case do
+      nil -> :ok
+      %{thread: id} when id == plan.thread_id -> {:error, @own_turn}
+      turn -> {:error, running(plan, turn)}
+    end
+  end
+
+  defp at_work?(%{thread: id, run: run}),
+    do: Orchestration.run_under_way?(HalC2.Streams.get(id, "run", run))
+
+  # Waiting for the turn to end helps only where the workspace is not shared besides.
+  defp running(plan, %{thread: id, path: path}) do
+    title =
+      case HalC2.Streams.get(id, "thread", id) do
+        %{"title" => title} when is_binary(title) and title != "" -> ~s("#{title}")
+        _ -> "Thread #{id}"
+      end
+
+    "The files were not restored: #{title} is running a turn in #{path}, and restoring " <>
+      "files could overwrite its work. " <>
+      if(isolated?(plan),
+        do:
+          "Stop that turn or wait for it to end and rewind again, or rewind the " <>
+            "conversation without restoring files.",
+        else: "Rewind the conversation without restoring files instead."
+      )
+  end
+
+  # Two restores in one checkout would each undo the other's.
+  defp check_unclaimed(plan, holds) do
+    if Enum.all?(holds, &(standing(plan, &1) == :apart)),
+      do: :ok,
+      else:
+        {:error,
+         "The files were not restored: another restore is still putting files back in this " <>
+           "workspace. Try again in a moment."}
+  end
+
+  # How the folder `path` another thread works in stands to the checkout being restored:
+  # `:shared` is the same files (the checkout itself, a folder inside it or the checkout
+  # around it); `:around` a plain folder holding the checkout, no checkout itself, so its
+  # thread shares nothing until its agent works there; `:apart` one git keeps separate,
+  # such as a linked worktree inside a project's main checkout, or one that is gone. A
+  # folder git cannot tell of is taken for a checkout.
+  defp standing(plan, path) do
+    cwd = Restores.real(plan.cwd)
+    path = Restores.real(path)
+
+    cond do
+      path == cwd -> :shared
+      not (Restores.overlap?(path, cwd) and File.dir?(path) and File.dir?(cwd)) -> :apart
+      not String.starts_with?(cwd, path) -> inside(cwd, path, plan.checkpoint["ref"])
+      HalC2.Checkpoint.no_checkout?(path) -> :around
+      true -> inside(path, cwd, "HEAD")
+    end
+  end
+
+  defp inside(outer, inner, commit),
+    do: if(HalC2.Checkpoint.separate?(outer, inner, commit), do: :apart, else: :shared)
 
   defp check_isolated(plan),
     do: if(isolated?(plan), do: :ok, else: {:error, @shared_workspace})
 
   # The thread's own worktree, which no other thread on this MC uses or has
   # used: a thread still pointing at it (archived ones included, through a
-  # symbolic link or directly), or one whose checkpoints were taken in it
-  # before it moved elsewhere, makes the workspace shared, since restoring
-  # would reset the whole checkout under both.
+  # symbolic link or directly, or at a folder inside or around it), or one whose
+  # checkpoints were taken in it before it moved elsewhere, makes the workspace
+  # shared, since restoring would reset the whole checkout under both.
   defp isolated?(plan) do
     cwd = Restores.real(plan.cwd)
 
     plan.worktree != nil and cwd == Restores.real(plan.worktree) and
-      not Enum.any?(other_threads(plan.thread_id), fn {id, row} ->
-        (row["worktreePath"] != nil and Restores.real(row["worktreePath"]) == cwd) or
-          Enum.any?(scope_cwds(id), &(&1 != nil and Restores.real(&1) == cwd))
-      end)
+      not Enum.any?(other_folders(plan.thread_id), &(standing(plan, &1) == :shared))
+  end
+
+  # Each folder once, as many threads share one and asking git about it takes several
+  # runs, and only as far as the caller reads: the threads' own are at hand, while those
+  # of their checkpoints are read from the log.
+  defp other_folders(thread_id) do
+    threads = other_threads(thread_id)
+
+    threads
+    |> Stream.map(fn {_id, row} -> row["worktreePath"] end)
+    |> Stream.concat(Stream.flat_map(threads, fn {id, _row} -> scope_cwds(id) end))
+    |> Stream.reject(&is_nil/1)
+    |> Stream.uniq()
   end
 
   defp other_threads(thread_id) do

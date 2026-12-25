@@ -10,7 +10,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
   the child's runs leave background commands running and delegate tasks of their own,
   whose ends wake the child (upstream #34958, #36411); a run of the child ends on a usage
   limit, which holds the queue and is resumed at the reset, unless someone gives the resume
-  up; the caller cancels the follow-up; the MC restarts. `delegation_prop_test.exs` holds
+  up; the caller cancels the follow-up, also as the run it is to stop ends and the user has
+  the child start another (hal-c2#4022); the MC restarts. `delegation_prop_test.exs` holds
   how one task settles, `delegation_wakes_prop_test.exs` how many reach the caller; this
   holds how a follow-up to a finished one settles.
 
@@ -39,6 +40,8 @@ defmodule HalC2.DelegationFollowUpPropTest do
     child nothing active, whatever the child holds, but for one still queued (or
     cancelled there), whose cancel leaves the user's turn alone; cancelling one that
     ended is refused and changes nothing;
+  - a run of the user's that has the child by the time the cancel gets to it goes on,
+    unasked to stop, and so does what it delegated;
   - the child's runs are where the commands left them: none is stopped besides;
   - the caller gets at most one result.
   """
@@ -80,6 +83,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
             ])
 
             Process.delete(:follow_up)
+            Application.delete_env(:hal_c2, :delegation_hook)
             setup()
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
@@ -141,6 +145,14 @@ defmodule HalC2.DelegationFollowUpPropTest do
           # A cancel while a limit holds the queue is a rare find otherwise.
           else: [{if(waiting?(state), do: 6, else: 1), {:call, __MODULE__, :cancel, []}}]
         ) ++
+        if(stoppable(state) == nil,
+          do: [],
+          else: [
+            {3,
+             {:call, __MODULE__, :cancel_overtaken,
+              [stoppable(state), next(state), "own-#{length(state.delegates) + 1}"]}}
+          ]
+        ) ++
         if(state.sent == nil and state.runs == [],
           do: [{12, {:call, __MODULE__, :user_turn, [next(state)]}}],
           else: []
@@ -201,12 +213,21 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # The follow-up's run waits in the child's queue, which goes before any wake.
   defp queued?(state), do: Enum.any?(state.runs, &(&1.status == "queued"))
 
+  # The run a cancel of the open follow-up is to stop, nil when it stops none: nothing
+  # runs, or the follow-up is still in the queue or was cancelled there.
+  defp stoppable(%{over: false, sent: sent} = state) when sent in [:in_flight, :begun] do
+    if own_status(state) not in ~w(queued cancelled),
+      do: Enum.find_value(state.runs, &if(&1.status == "running", do: &1.id))
+  end
+
+  defp stoppable(_state), do: nil
+
   # Whether the child goes on by itself at its limit's reset: the armed run is its latest,
-  # those held in the queue that never started aside.
+  # those that never started aside: held in the queue, or cancelled there.
   defp waiting?(%{armed: armed} = state) do
     latest =
       state.runs
-      |> Enum.reject(&(&1[:held] == true and &1.status in ~w(queued cancelled)))
+      |> Enum.reject(&(&1.status == "cancelled" or (&1[:held] == true and &1.status == "queued")))
       |> List.last()
 
     armed != nil and latest != nil and latest.id == armed
@@ -226,6 +247,12 @@ defmodule HalC2.DelegationFollowUpPropTest do
     do: queued?(state) and Enum.any?(state.runs, &(&1.id == into and &1.status == "running"))
 
   def precondition(state, {:call, _, :cancel, _}), do: state.sent != nil
+
+  def precondition(state, {:call, _, :cancel_overtaken, [run, new, delegate]}),
+    do:
+      run != nil and stoppable(state) == run and new == next(state) and
+        not Enum.any?(state.delegates, &(&1.id == delegate))
+
   def precondition(state, {:call, _, :drop, _}), do: waiting?(state)
 
   def precondition(state, {:call, _, :resume, [id]}),
@@ -334,6 +361,22 @@ defmodule HalC2.DelegationFollowUpPropTest do
       else: stopped(state)
   end
 
+  # Its run had ended by itself, so only what that and the runs before it delegated is
+  # stopped: the new run, and its own delegate, are the user's.
+  def next_state(state, _result, {:call, _, :cancel_overtaken, [run, new, delegate]}) do
+    state = run_state(state, run, "completed")
+
+    %{
+      state
+      | over: true,
+        armed: nil,
+        runs: state.runs ++ [%{id: new, status: "running"}],
+        delegates:
+          Enum.map(state.delegates, &%{&1 | state: :delivered}) ++
+            [%{id: delegate, run: new, state: :running}]
+    }
+  end
+
   # A follow-up whose message the MC stopped before sending fails at boot.
   def next_state(%{sent: :in_flight, over: false} = state, _result, {:call, _, :restart, []}),
     do: %{state | sent: :lost}
@@ -420,7 +463,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
       settled?(before) or not settled?(task) ->
         true
 
-      call == :cancel ->
+      call in [:cancel, :cancel_overtaken] ->
         true
 
       call == :follow_up and state.sent == nil ->
@@ -445,6 +488,17 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
   # What settles an open, begun follow-up once the child is quiet, and how a cancel ends
   # one.
+  defp expected?(state, :cancel_overtaken, _before, task, child, _quiet) do
+    new = next(state)
+    items = StreamState.get(child, "turn-item")
+    [delegate] = child |> StreamState.list("subagent") |> Enum.filter(&(&1["runId"] == new))
+
+    task["subagent"]["status"] == "cancelled" and
+      task["subagent"]["completionDelivery"]["state"] == "disposed" and
+      items["turn-item:run:#{new}:signal:interrupt-request"] == nil and
+      delegate["status"] == "running" and delegate["stopRequestedAt"] == nil
+  end
+
   defp expected?(state, call, before, task, child, quiet) do
     begun = state.sent == :begun
 
@@ -776,31 +830,31 @@ defmodule HalC2.DelegationFollowUpPropTest do
   end
 
   # The child delegates a task of its own (`delegate_task`), as the MC records one.
-  def delegate(id, run) do
-    observe(fn ->
-      commit(@child, [
-        {"subagent", id,
-         %{
-           "id" => id,
-           "origin" => "app_owned",
-           "runId" => run,
-           "childThreadId" => "grandchild-#{id}",
-           "status" => "running",
-           "completionWake" => "always",
-           "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
-         }},
-        {"node", id, %{"id" => id, "kind" => "subagent", "status" => "running"}},
-        {"turn-item", "turn-item:subagent:#{id}",
-         %{
-           "id" => "turn-item:subagent:#{id}",
-           "ordinal" => item_ordinal(),
-           "type" => "subagent",
-           "runId" => run,
-           "nodeId" => id,
-           "status" => "running"
-         }}
-      ])
-    end)
+  def delegate(id, run), do: observe(fn -> commit(@child, delegated(id, run)) end)
+
+  defp delegated(id, run) do
+    [
+      {"subagent", id,
+       %{
+         "id" => id,
+         "origin" => "app_owned",
+         "runId" => run,
+         "childThreadId" => "grandchild-#{id}",
+         "status" => "running",
+         "completionWake" => "always",
+         "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+       }},
+      {"node", id, %{"id" => id, "kind" => "subagent", "status" => "running"}},
+      {"turn-item", "turn-item:subagent:#{id}",
+       %{
+         "id" => "turn-item:subagent:#{id}",
+         "ordinal" => item_ordinal(),
+         "type" => "subagent",
+         "runId" => run,
+         "nodeId" => id,
+         "status" => "running"
+       }}
+    ]
   end
 
   # Its delegate ends; its result is still to reach the child.
@@ -840,6 +894,38 @@ defmodule HalC2.DelegationFollowUpPropTest do
         else: assert({:ok, %{"status" => "cancelled"}} = result)
     end)
   end
+
+  # `task_cancel` on the follow-up as the run it is to stop ends, and the user's next message
+  # has the child before the interrupt goes out.
+  def cancel_overtaken(run, new, delegate) do
+    observe(fn ->
+      id = Process.get(:follow_up)
+
+      Application.put_env(
+        :hal_c2,
+        :delegation_hook,
+        {__MODULE__, :overtake, [id, run, new, delegate]}
+      )
+
+      result = Delegation.cancel(@parent, id)
+      Application.delete_env(:hal_c2, :delegation_hook)
+      assert {:ok, %{"status" => "cancelled"} = answer} = result
+      refute Map.has_key?(answer, "interruptFailed")
+    end)
+  end
+
+  # The hook of that cancel alone, not of those for the child's own delegates.
+  def overtake(id, run, new, delegate, :cancelling, id) do
+    commit(
+      @child,
+      [
+        {"run", run, ended(run, "completed")},
+        {"run", new, Map.put(run(new, "running"), "userMessageId", "users-#{new}")}
+      ] ++ delegated(delegate, new)
+    )
+  end
+
+  def overtake(_id, _run, _new, _delegate, _stage, _task), do: :ok
 
   def restart do
     observe(fn ->

@@ -13,6 +13,10 @@ config :hal_c2, scope_runner: :disabled
 # Nothing is mounted unless a test starts `HalC2.MachineFiles` itself; peers have no
 # config and leave it off too.
 config :hal_c2, machine_files: false
+
+# A test with no `:home` of its own would note its file saves in this machine's MC, and
+# sweep that one's (`HalC2.FileSave`); tests of the notes set both.
+config :hal_c2, file_save_notes: false
 config :logger, level: :warning
 
 # Editor launches never ask this machine's systemd for a desktop session; tests of that

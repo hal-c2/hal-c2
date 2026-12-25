@@ -60,7 +60,10 @@ defmodule HalC2.Workspace do
   @impl true
   def init(nil) do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
-    {:ok, idle()}
+    state = idle()
+    # In a task: a leftover can be on a drive that hangs.
+    {:ok, _} = Task.Supervisor.start_child(state.tasks, &HalC2.FileSave.sweep/0)
+    {:ok, state}
   end
 
   defp idle do
@@ -457,15 +460,18 @@ defmodule HalC2.Workspace do
 
   A file that starts with a UTF-8 byte-order mark keeps it when `contents` comes
   without one: editors drop it as they load the text. So a save cannot remove it.
+
+  A save that fails leaves the file as it was (`HalC2.FileSave`).
   """
   def write_file(%{"cwd" => cwd, "relativePath" => relative, "contents" => contents} = input) do
     error = &file_error("ProjectWriteFileError", input, &1, &2)
 
     with {:ok, root} <- root(cwd, "ProjectWriteFileError"),
-         {:ok, path, shown} <- write_target(root, relative, error),
-         :ok <- write(path, keep_bom(path, contents), error) do
+         {:ok, path, shown} <- write_target(root, relative, error) do
+      saved = write(root, path, shown, keep_bom(path, contents), error)
+      # After one that failed too: a list made meanwhile can hold what was beside the file.
       invalidate(root)
-      {:ok, %{"relativePath" => shown}}
+      with :ok <- saved, do: {:ok, %{"relativePath" => shown}}
     end
   end
 
@@ -1749,16 +1755,29 @@ defmodule HalC2.Workspace do
   defp mkdir(dir, error) do
     case File.mkdir_p(dir) do
       :ok -> :ok
-      {:error, reason} -> error.("operation_failed", "Could not create '#{dir}': #{reason}")
+      {:error, reason} -> failed("create", dir, reason, error)
     end
   end
 
-  defp write(path, contents, error) do
-    case File.write(path, contents) do
-      :ok -> :ok
-      {:error, reason} -> error.("operation_failed", "Could not write '#{path}': #{reason}")
+  # What is beside the file while it is saved is held to the rules the file was: inside the
+  # project, unless the file was saved by its full path, and never among the MC's own.
+  defp write(root, path, shown, contents, error) do
+    in_project? = Path.type(shown) != :absolute
+
+    allowed? = fn beside ->
+      (not in_project? or within?(real(root), real(beside))) and not mc_protected?(beside)
     end
+
+    with {:error, reason} <- HalC2.FileSave.write(real(path), contents, allowed?),
+         do: failed("write", path, reason, error)
   end
+
+  defp failed(verb, path, reason, error),
+    do:
+      error.(
+        "operation_failed",
+        "Could not #{verb} '#{path}': #{HalC2.FileSave.format_error(reason)}"
+      )
 
   defp file_error(tag, input, failure, message) do
     {:error,

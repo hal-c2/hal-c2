@@ -3,6 +3,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  import HalC2.Test.Shell, only: [sh: 1]
+
   alias HalC2.Projection.PullRequests
   alias HalC2.Test.Mc.World
 
@@ -1761,6 +1763,103 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
 
     flush(context)
     :ok = HalC2.PullRequests.Sync.sweep()
+    context
+  end
+
+  # --- finished pull requests and git ------------------------------------------------
+  #
+  # One thread's pull request is merged and another's closed, each thread in a worktree
+  # of its own with a commit. The repository has an open pull request too (#7), which a
+  # worktree's commit is compared with. The Background's thread has no pull request yet, so
+  # the MC does look for one: it is settled, which leaves only the git of these threads to
+  # log.
+
+  @finished [{"Merged work", "acme/app#12", "MERGED"}, {"Closed work", "acme/app#14", "CLOSED"}]
+
+  step "a thread has a saved linked pull request that is already merged or closed", context do
+    context =
+      for {thread, pr, state} <- @finished, reduce: github_checkout(context) do
+        context ->
+          context = World.worktree_thread(context, thread, "demo")
+          %{path: worktree, branch: branch} = context.worktree
+          World.git!(worktree, ["commit", "-q", "--allow-empty", "-m", thread])
+
+          context
+          |> branch_answer(branch, pr_entry(pr, state))
+          |> serve_state(pr, state)
+          |> link(thread, pr, "manual")
+          |> ok!()
+      end
+
+    id = World.thread_id(context, "t1")
+    {{:ok, _}, _} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+
+    log = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "counted-git"), "git.log")
+    script = Path.join(Path.dirname(log), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    printf '%s\\n' "$*" >> #{sh(log)}
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    Map.put(context, :git_log, log)
+  end
+
+  step "automatic merge settlement is disabled", context do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "sidebarAutoSettleOnMerge", false), version)
+
+    context
+  end
+
+  # The first round reads what the threads show; two more follow, a minute apart.
+  step "periodic background pull request sync runs", context do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, System.system_time(:millisecond))
+    World.put_app_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+
+    HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: nil})
+    HalC2.Test.Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+
+    context = context |> sync_sweep(0) |> flush()
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    :ok = HalC2.Orchestration.Settlement.sweep()
+    assert File.read!(context.git_log) =~ "reflog show"
+    File.write!(context.git_log, "")
+    asked = for {_, pr, _} <- @finished, do: summary_calls(context, pr)
+
+    for _ <- 1..2 do
+      :atomics.add(clock, 1, 61_000)
+      context |> sync_sweep(61_000) |> flush()
+      :ok = HalC2.PullRequests.Discovery.sweep()
+      :ok = HalC2.Orchestration.Settlement.sweep()
+    end
+
+    Map.put(context, :finished_asked, asked)
+  end
+
+  step "the MC reuses the cached terminal pull request state without repeatedly inspecting git state",
+       context do
+    for {thread, pr, state} <- @finished do
+      {_repository, number} = parse(pr)
+      state = String.downcase(state)
+      row = World.row(context, thread)
+
+      assert [%{"number" => ^number, "snapshot" => %{"state" => ^state}}] = row["pullRequests"]
+      assert %{"number" => ^number} = row["branchPullRequest"]
+      assert row["settledAt"] == nil
+    end
+
+    assert for({_, pr, _} <- @finished, do: summary_calls(context, pr)) == context.finished_asked
+    assert File.read!(context.git_log) == ""
     context
   end
 

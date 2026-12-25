@@ -990,7 +990,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   defp first_message(thread_id) do
     HalC2.Streams.read(thread_id, fn state ->
       state
-      |> StreamState.all("message")
+      |> HalC2.Projection.Timeline.shown_messages()
       |> Enum.find_value(&(&1["role"] == "user" and (&1["text"] || "") != "" and &1["text"]))
     end)
   end
