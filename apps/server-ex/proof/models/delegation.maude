@@ -43,9 +43,15 @@ mod DELEGATION is
   --- in the store; and a settle that does not heed the mark, for the check that it must.
   ops stop-call stop-req unheeding : -> Item [ctor] .
   --- A cancel under way: the task is marked, and the resume of the child's run it read
-  --- before is yet to be given up; then the task is yet to end.
-  op giving : Nat -> Item [ctor] .
-  op ending : -> Item [ctor] .
+  --- before is yet to be given up; then the task is yet to end; then, its child's run yet
+  --- to be interrupted. Each has the child's last run as the cancel came: the runs up to it
+  --- are the task's.
+  ops giving ending stopping : Nat -> Item [ctor] .
+  --- A run someone may yet have the child start once the task is over, which run it was,
+  --- an interrupt that names no run, for the check that it must, and that run stopped by
+  --- the cancel (hal-c2#4022).
+  ops later unpinned overreach : -> Item [ctor] .
+  op theirs : Nat -> Item [ctor] .
   --- The user's Stop on the child (the Agents panel's), which they may press at any time.
   op child-stop : -> Item [ctor] .
   --- The caller's wait for the task.
@@ -56,6 +62,9 @@ mod DELEGATION is
   op mc : Phase -> Item [ctor] .
   --- A child run the boot interrupted that may continue.
   op cut : -> Item [ctor] .
+  --- A boot that goes only by how the child's last run ended, for the check that it must
+  --- see the work cut short after that, and such work it missed (hal-c2#3909).
+  ops by-run missed : -> Item [ctor] .
   op faults : Nat -> Item [ctor] .
   op prov : Prov -> Item [ctor] .
   --- A command the child left running in the background, as its store has it, and how
@@ -366,18 +375,42 @@ mod DELEGATION is
     { cancel-call mc(up) child(true, N, K) task(running, D, W) C }
     => { mc(up) child(true, N, K) task(running, D, W) stop-req giving(N) unstop(C) } .
   rl [cancel-give-up] :
-    { giving(N) mc(up) C } => { ending mc(up) unlimit-run(N, C) } .
-  --- The task is cancelled before run.interrupt (one step here), which gives up any resume
-  --- the child has by then; the interrupted run then reports. Either way the mark is done
-  --- with.
-  rl [cancel-end] :
-    { ending mc(up) child(true, N, K) task(running, D, W) settles(S) C }
+    { giving(N) mc(up) C } => { ending(N) mc(up) unlimit-run(N, C) } .
+  --- The task is cancelled before run.interrupt (one step here, where no one else has the
+  --- child start a run), which gives up any resume the child has by then; the interrupted
+  --- run then reports. Either way the mark is done with.
+  crl [cancel-end] :
+    { ending(F) mc(up) child(true, N, K) task(running, D, W) settles(S) C }
     => { mc(up) child(true, N, N) task(cancelled, disposed, W) settles(s S)
-         (if K < N then rep(N, attempts) else empty fi) unstop(unlimit(unbg(C))) } .
+         (if K < N then rep(N, attempts) else empty fi) unstop(unlimit(unbg(C))) }
+    if not contested(C) .
+  crl [cancel-end] :
+    { ending(F) mc(up) task(running, D, W) settles(S) C }
+    => { stopping(F) mc(up) task(cancelled, disposed, W) settles(s S) unstop(C) }
+    if contested(C) .
   --- Something else ended the marked task first.
   crl [cancel-end] :
-    { ending mc(up) task(T, D, W) C } => { mc(up) task(T, D, W) unstop(C) }
+    { ending(F) mc(up) task(T, D, W) C } => { mc(up) task(T, D, W) unstop(C) }
     if T =/= running .
+  --- The interrupt names the task's last run: it is refused once the child has a newer one,
+  --- and else stops that run, or what it left running.
+  crl [cancel-interrupt] :
+    { stopping(F) mc(up) child(true, N, K) C }
+    => { mc(up) child(true, N, N) (if K < N then rep(N, attempts) else empty fi)
+         (if K < N and their-run(N, C) then overreach else empty fi) unlimit(unbg(C)) }
+    if N <= F or unnamed(C) .
+  crl [cancel-interrupt] :
+    { stopping(F) mc(up) child(true, N, K) C } => { mc(up) child(true, N, K) C }
+    if F < N /\ not unnamed(C) .
+  op contested : Conf -> Bool .
+  eq contested(later C) = true .
+  eq contested(C) = false [owise] .
+  op unnamed : Conf -> Bool .
+  eq unnamed(unpinned C) = true .
+  eq unnamed(C) = false [owise] .
+  op their-run : Nat Conf -> Bool .
+  eq their-run(N, theirs(N) C) = true .
+  eq their-run(N, C) = false [owise] .
   crl [cancel-refused] :
     { cancel-call mc(up) child(true, N, K) task(T, D, W) C }
     => { mc(up) child(true, N, K) task(T, D, W) unstop(C) }
@@ -386,7 +419,7 @@ mod DELEGATION is
   eq unlimit-run(N, limit(N, E) C) = C .
   eq unlimit-run(N, C) = C [owise] .
 
-  --- stop_delegated/1 ------------------------------------------------------------------
+  --- stop_delegated/2 ------------------------------------------------------------------
 
   --- The Stop marks the task, then cancels it with cancel/3 in a process of its own: a
   --- crash between leaves the mark for the boot to finish.
@@ -464,10 +497,16 @@ mod DELEGATION is
   eq resettle(C) = quiet-settle(C) .
 
   --- Boot ends the child's working run and the commands it left running; the run, or a
-  --- turn telling the child which commands stopped, may continue it.
+  --- turn telling the child which commands stopped, may continue it. The store keeps that
+  --- the commands were cut short, however the run that left them had ended.
   op interrupt : Conf -> Conf .
-  ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C) if K < N or leaves(C) .
+  ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C)
+    if K < N or (leaves(C) and not by-runs(C)) .
+  ceq interrupt(child(E, K, K) C) = child(E, K, K) missed unbg(C) if leaves(C) /\ by-runs(C) .
   eq interrupt(C) = C [owise] .
+  op by-runs : Conf -> Bool .
+  eq by-runs(by-run C) = true .
+  eq by-runs(C) = false [owise] .
   op was-cut : Conf -> Bool .
   eq was-cut(cut C) = true .
   eq was-cut(C) = false [owise] .
@@ -525,6 +564,12 @@ mod DELEGATION is
 
   --- environment ----------------------------------------------------------------------
 
+  --- Someone else has the child work once the task is over: the user, or a task that a
+  --- message to it records.
+  crl [later-run] :
+    later mc(up) child(true, K, K) task(T, D, W)
+    => theirs(s K) mc(up) child(true, s K, K) task(T, D, W) if T =/= running .
+
   --- An MC that stops loses its processes: calls, reports and waits. Its store stays, and
   --- with it what a boot that did not get to its end had still to act on (cut).
   crl [crash] : { mc(H) faults(s F) C } => { mc(down) faults(F) kill(C) }
@@ -552,7 +597,8 @@ mod DELEGATION is
   eq kill(call(W) C) = kill(C) .
   eq kill(cancel-call C) = kill(C) .
   eq kill(giving(N) C) = kill(C) .
-  eq kill(ending C) = kill(C) .
+  eq kill(ending(N) C) = kill(C) .
+  eq kill(stopping(N) C) = kill(C) .
   eq kill(stop-call C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
@@ -606,6 +652,23 @@ mod DELEGATION is
                                settles(0) wakes(0) child(false, 0, 0) wait(nowait)
                                call(always) cancel-call faults(F) prov(P) bgs(1) moves(1)
                                untelling } .
+
+  --- As async-start, with a run someone has the child start once the task is over; and
+  --- with an interrupt that names no run.
+  ops overtaken-start unpinned-start : Nat Prov -> Sys .
+  eq overtaken-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                               settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                               call(always) cancel-call faults(F) prov(P) bgs(1) later } .
+  eq unpinned-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                              settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                              call(always) cancel-call faults(F) prov(P) bgs(1) later
+                              unpinned } .
+
+  --- As async-start, with a boot that goes only by how the child's last run ended.
+  op by-run-start : Nat Prov -> Sys .
+  eq by-run-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
+                            cancel-call faults(F) prov(P) bgs(1) by-run } .
 
   --- As async-start, with the user's Stop on the parent to come in place of a cancel.
   op stopped-start : Nat Prov -> Sys .
@@ -698,7 +761,7 @@ mod DELEGATION is
   op cancelling : Conf -> Bool .
   eq cancelling(cancel-call C) = true .
   eq cancelling(giving(N) C) = true .
-  eq cancelling(ending C) = true .
+  eq cancelling(ending(N) C) = true .
   eq cancelling(C) = false [owise] .
 
   --- A child whose task was cancelled is sent its continuation again.
@@ -711,6 +774,14 @@ mod DELEGATION is
   ceq cancel-undone({ stop-req task(T, D, W) C }) = true
     if T =/= running /\ T =/= cancelled .
   eq cancel-undone({ C }) = false [owise] .
+
+  --- A cancel stopped a run that was someone else's; and a task whose child's work a stop
+  --- cut short ended without its caller being told.
+  ops overreached cut-untold : Sys -> Bool .
+  eq overreached({ overreach C }) = true .
+  eq overreached({ C }) = false [owise] .
+  eq cut-untold({ task(ended, disposed, W) missed C }) = true .
+  eq cut-untold({ C }) = false [owise] .
 
   --- The child's last run waits both to be sent again and for its usage limit's reset:
   --- two would start it, and the caller would hear of the first to end.

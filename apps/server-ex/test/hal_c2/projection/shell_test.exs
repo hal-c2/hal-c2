@@ -180,12 +180,29 @@ defmodule HalC2.Projection.ShellTest do
     end
 
     # A run cancelled after it started (its hold was cleared) is the latest.
-    assert Shell.latest_run([passed, run("run-3", 3, "cancelled")])["id"] == "run-3"
+    started = run("run-3", 3, "cancelled", %{"startedAt" => "2026-09-01T10:03:00.000Z"})
+    assert Shell.latest_run([passed, started])["id"] == "run-3"
 
     # Runs stored without an ordinal: the newest made.
     older = Map.delete(run("run-1", 1, "completed"), "ordinal")
     newer = Map.delete(run("run-2", 2, "completed"), "ordinal")
     assert Shell.latest_run([older, newer])["id"] == "run-2"
+  end
+
+  # hal-c2#3844: the thread ended as its last run that started did.
+  test "the latest run passes over one cancelled before it started, unless there is no other" do
+    cancelled = run("run-3", 3, "cancelled", %{"startedAt" => nil})
+
+    for status <- ~w(completed failed interrupted running) do
+      assert Shell.latest_run([run("run-2", 2, status), cancelled])["id"] == "run-2"
+    end
+
+    assert Shell.latest_run([cancelled])["id"] == "run-3"
+    first = run("run-1", 1, "cancelled", %{"startedAt" => nil})
+    assert Shell.latest_run([first, cancelled])["id"] == "run-3"
+
+    # A queue that is not held was sent after the run that ended, and is latest.
+    assert Shell.latest_run([cancelled, run("run-4", 4, "queued")])["id"] == "run-4"
   end
 
   # A missing ordinal reads as 0 in the active/activity picks too: `nil` sorts
