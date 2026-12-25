@@ -769,7 +769,8 @@ defmodule HalC2.Orchestration.Rollback do
   # `:shared` is the same files (the checkout itself, a folder inside it or the checkout
   # around it); `:around` a plain folder holding the checkout, no checkout itself, so its
   # thread shares nothing until its agent works there; `:apart` one git keeps separate,
-  # such as a linked worktree inside a project's main checkout, or one that is gone.
+  # such as a linked worktree inside a project's main checkout, or one that is gone. A
+  # folder git cannot tell of is taken for a checkout.
   defp standing(plan, path) do
     cwd = Restores.real(plan.cwd)
     path = Restores.real(path)
@@ -778,8 +779,8 @@ defmodule HalC2.Orchestration.Rollback do
       path == cwd -> :shared
       not (Restores.overlap?(path, cwd) and File.dir?(path) and File.dir?(cwd)) -> :apart
       not String.starts_with?(cwd, path) -> inside(cwd, path, plan.checkpoint["ref"])
-      HalC2.Checkpoint.repo?(path) -> inside(path, cwd, "HEAD")
-      true -> :around
+      HalC2.Checkpoint.no_checkout?(path) -> :around
+      true -> inside(path, cwd, "HEAD")
     end
   end
 

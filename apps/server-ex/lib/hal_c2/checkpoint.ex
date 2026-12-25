@@ -1099,6 +1099,20 @@ defmodule HalC2.Checkpoint do
   end
 
   @doc """
+  Whether the folder `cwd` is in no checkout: in no repository, or in a bare one. Not when
+  git cannot say (it fails, or runs past its limit), which `repo?/1` does not tell apart.
+  """
+  @spec no_checkout?(Path.t()) :: boolean
+  def no_checkout?(cwd) do
+    case bounded(:status, fn -> workspace(cwd) end) do
+      {:ok, :none} -> true
+      # `HalC2.Git` has git refuse a bare repository.
+      {:ok, {:error, err}} when is_binary(err) -> err =~ "cannot use bare repository"
+      _ -> false
+    end
+  end
+
+  @doc """
   Whether git keeps the folder `inner` apart from the checkout at `outer`, a folder around
   it: a repository or linked worktree of its own starts between them. Restoring one then
   leaves the other's files alone, as git skips a repository inside the one it works on.
@@ -1118,8 +1132,10 @@ defmodule HalC2.Checkpoint do
 
       found ->
         cond do
-          not repo?(outer) -> true
+          no_checkout?(outer) -> true
           not holds?(outer, found, commit) -> true
+          # A submodule of `outer` that is `inner` itself: nothing is left to look at.
+          found == inner -> false
           true -> apart?(found, inner, commit)
         end
     end

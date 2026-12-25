@@ -4,6 +4,8 @@ defmodule HalC2.RollbackOverlapTest do
   # it or a symlink, and a turn may be working there right now.
   use ExUnit.Case, async: false
 
+  import HalC2.Test.Shell, only: [sh: 1]
+
   alias HalC2.Checkpoint
   alias HalC2.Checkpoint.Restores
   alias HalC2.Test.Mc
@@ -147,6 +149,95 @@ defmodule HalC2.RollbackOverlapTest do
       context = context |> rewindable("t1", worktree) |> thread("t2", gone)
       assert {:ok, _} = rewind(context, "t1")
     end
+  end
+
+  # Whether a folder is a checkout was yes or no, so one git failed on, or ran past its
+  # limit on, read as a plain folder, whose idle thread shares nothing.
+  test "a folder around the checkout that git cannot tell of is shared",
+       %{context: context, worktree: worktree, app: app} do
+    context = context |> rewindable("t1", app) |> thread("t2", worktree)
+
+    fake_git(context, """
+    case "$PWD $*" in #{sh(worktree)}" "*--is-inside-work-tree*)
+      echo "fatal: unable to read the repository" >&2
+      exit 128;;
+    esac
+    """)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "File restore requires an isolated worktree."
+    assert File.exists?(Path.join(app, "run-2.txt"))
+  end
+
+  describe "what git keeps apart" do
+    setup %{worktree: worktree} do
+      lib = Path.join(worktree, "vendor/lib")
+      File.mkdir_p!(lib)
+      git(lib, ~w(init -q -b main))
+      File.write!(Path.join(lib, "lib.txt"), "lib\n")
+      commit(lib)
+      {:ok, lib: Restores.real(lib), outer: Restores.real(worktree)}
+    end
+
+    test "is a repository of its own, inside a checkout or a plain folder",
+         %{outer: outer, lib: lib} do
+      assert Checkpoint.separate?(outer, lib)
+      assert Checkpoint.separate?(Path.dirname(outer), outer)
+    end
+
+    # The folder of a bare repository often holds the linked worktrees made from it.
+    test "is a worktree inside the bare repository it was made from",
+         %{context: context, root: root} do
+      bare = Path.join(context.mc.home, "bare.git")
+      git(root, ["clone", "-q", "--bare", root, bare])
+      git(bare, ~w(worktree add -q -b in-bare main))
+      assert Checkpoint.separate?(Restores.real(bare), Restores.real(Path.join(bare, "main")))
+    end
+
+    test "is nothing when git cannot say what is around it",
+         %{context: context, outer: outer, lib: lib} do
+      fake_git(context, """
+      case "$PWD" in #{sh(outer)})
+        echo "fatal: unable to read the repository" >&2
+        exit 128;;
+      esac
+      """)
+
+      refute Checkpoint.separate?(outer, lib)
+    end
+
+    # The submodule was found inside itself again and again, for as long as git answered,
+    # with the checkout held. A git that fails after many ends that here.
+    test "is not a submodule, which takes a few questions to tell",
+         %{context: context, outer: outer, lib: lib} do
+      git(outer, ~w(-c protocol.file.allow=always submodule add -q ./vendor/lib vendor/lib))
+      commit(outer)
+      asked = Path.join(context.mc.home, "asked")
+
+      fake_git(context, """
+      echo "$*" >> #{sh(asked)}
+      [ "$(wc -l < #{sh(asked)})" -gt 40 ] && { echo "fatal: asked too often" >&2; exit 128; }
+      """)
+
+      refute Checkpoint.separate?(outer, lib)
+      assert asked |> File.read!() |> String.split("\n", trim: true) |> length() < 20
+    end
+  end
+
+  # Every git of the MC runs `script` first.
+  defp fake_git(context, script) do
+    path = Path.join(context.mc.home, "fake-git")
+    File.write!(path, "#!/bin/sh\n#{script}\nexec #{sh(System.find_executable("git"))} \"$@\"\n")
+    File.chmod!(path, 0o755)
+    before = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, path)
+
+    on_exit(fn ->
+      case before do
+        {:ok, command} -> Application.put_env(:hal_c2, :git_command, command)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
   end
 
   defp nested_worktree(worktree) do
