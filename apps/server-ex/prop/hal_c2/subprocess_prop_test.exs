@@ -5,7 +5,8 @@ defmodule HalC2.SubprocessPropTest do
   order — on stderr only those that start with the prefix, without a trailing
   `\\r`; on stdout every non-empty one (`split_lines/3`, whose limit is 8 MiB
   in the readers and small here). Reads are pure here, so these are plain
-  `forall`s.
+  `forall`s. And the end of stderr (`stderr_tail/3`): wherever the reads or the limit cut
+  what a program wrote, no part of a secret in it shows, and it still ends as it did.
   """
 
   use ExUnit.Case, async: true
@@ -99,6 +100,127 @@ defmodule HalC2.SubprocessPropTest do
       end)
 
     lines
+  end
+
+  # The bodies of the secrets here are the only place Q, X and Z are in.
+  property "the end of stderr shows no part of a secret, however it is cut",
+    numtests: HalC2.Prop.numtests(300),
+    max_size: 30 do
+    forall {pieces, cuts, lines} <- {list(stderr_piece()), list(nat()), oneof([8, :all])} do
+      text = Enum.map_join(pieces, &stderr_text/1) <> " it failed"
+
+      shown = [
+        pipe: read_tail(split_at(text, cuts), lines),
+        file: file_tail(text, lines)
+      ]
+
+      Enum.all?(shown, fn {_way, tail} ->
+        String.valid?(tail) and byte_size(tail) <= 4_096 and not (tail =~ ~r/[QXZ]/) and
+          String.ends_with?(tail, "failed") and
+          (byte_size(text) > 8_192 or whole_end?(text, tail, lines))
+      end)
+      |> when_fail(IO.inspect(shown, label: "shown", limit: :infinity))
+    end
+  end
+
+  # What the kept text holds of the whole output, redacted in one piece: all that fits.
+  defp whole_end?(text, tail, lines) do
+    whole =
+      text
+      |> HalC2.Acp.Stderr.redact()
+      |> String.split("\n")
+      |> Enum.map(&String.trim_trailing/1)
+      |> Enum.reject(&(&1 == ""))
+      |> then(&if lines == :all, do: &1, else: Enum.take(&1, -lines))
+      |> Enum.join("\n")
+
+    # A file that fills what is kept is taken as cut.
+    String.ends_with?(whole, tail) and
+      (tail == whole or lines != :all or byte_size(tail) > 4_000 or byte_size(text) == 8_192)
+  end
+
+  defp stderr_piece do
+    oneof([
+      {:words, integer(1, 1_200)},
+      {:long_word, integer(1, 5_000)},
+      {:accents, integer(1, 1_500)},
+      :line,
+      {:secret, oneof([:key, :bearer, :next_line, :basic, :header, :link]), integer(8, 3_000),
+       oneof([:plain, :colour, :title, :broken])},
+      {:secret, :broken_key, integer(8, 3_000), :plain}
+    ])
+  end
+
+  defp stderr_text({:words, n}), do: String.duplicate(" word", n)
+  defp stderr_text({:long_word, n}), do: " " <> String.duplicate("w", n)
+  defp stderr_text({:accents, n}), do: " " <> String.duplicate("é", n)
+  defp stderr_text(:line), do: "\n"
+
+  defp stderr_text({:secret, kind, n, how}) do
+    label =
+      %{
+        key: "sk-ant-api03-",
+        broken_key: "sk-an\xFFt-api03-",
+        bearer: "authorization: bearer ",
+        next_line: "bearer\n",
+        basic: "Authorization: Basic ",
+        header: "x-api-key: ",
+        link: "https://mc.example/pair#token="
+      }[kind]
+
+    # What an agent's output has in the middle of a word: a colour, a window's title, or
+    # a byte that is no text.
+    laced = %{plain: "", colour: "\e[31m", title: "\e]0;a window title\a", broken: "\xFF"}[how]
+    " " <> label <> body(n) <> laced <> body(n)
+  end
+
+  defp body(n), do: "QXZ" |> String.duplicate(div(n, 3) + 1) |> binary_part(0, n)
+
+  # The reads a text arrives in: `cuts` are their sizes, in 97 bytes, then the rest.
+  defp split_at(text, cuts) do
+    {reads, rest} =
+      Enum.map_reduce(cuts, text, fn cut, text ->
+        at = min(cut * 97 + 1, byte_size(text))
+        {binary_part(text, 0, at), binary_part(text, at, byte_size(text) - at)}
+      end)
+
+    reads ++ [rest]
+  end
+
+  # The tail as its owner gets it from a reader these reads went through.
+  defp read_tail(reads, lines) do
+    reader = %{kind: :stderr, proc: nil, owner: self(), prefix: nil, partial: "", tail: ""}
+
+    reader =
+      Enum.reduce(reads, reader, fn data, reader ->
+        {:call, _read, reader} = Subprocess.step(reader, {:called, {:ok, data}})
+        reader
+      end)
+
+    errors =
+      spawn(fn ->
+        receive do
+          message -> Subprocess.step(reader, {:message, message})
+        after
+          5_000 -> :ok
+        end
+      end)
+
+    Subprocess.stderr_tail(%Subprocess{proc: nil, reader: self(), errors: errors}, 5_000, lines)
+  end
+
+  # The same of a kept program, whose stderr is a file.
+  defp file_tail(text, lines) do
+    dir = Path.join(System.tmp_dir!(), "tail-prop-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      File.write!(Path.join(dir, "err"), text)
+      durable = %Subprocess{proc: nil, reader: self(), durable: %{dir: dir}}
+      Subprocess.stderr_tail(durable, 5_000, lines)
+    after
+      File.rm_rf!(dir)
+    end
   end
 
   # Lines around the limit, with read boundaries (`:cut`) anywhere in them.
