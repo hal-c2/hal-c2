@@ -17,7 +17,11 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   @wait "wait for me"
   @approve "approve this"
 
-  defp durable(context) do
+  @doc """
+  Provider programs outlive the MC from here on, as they do outside the tests. Goes before
+  the thread's agent starts; "the MC shuts down" then leaves its program running.
+  """
+  def durable(context) do
     Application.put_env(:hal_c2, :durable_programs, true)
     # The shim looks for its MC every second rather than every thirty.
     Application.put_env(:hal_c2, :durable_look_seconds, 1)
@@ -182,8 +186,11 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     World.state(context, thread) |> HalC2.StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
   end
 
-  # The boot adopts only what has a checkpoint on this run.
-  defp await_checkpoint(context, thread, on_run? \\ true, tries \\ 500) do
+  @doc """
+  Waits until the program of `thread` has a checkpoint on its run, `context.running`: the
+  boot adopts only one that has.
+  """
+  def await_checkpoint(context, thread, on_run? \\ true, tries \\ 500) do
     run = context.running
     id = World.thread_id(context, thread)
 

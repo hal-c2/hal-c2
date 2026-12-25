@@ -1125,13 +1125,16 @@ defmodule HalC2.Store do
     File.mkdir_p!(Path.dirname(path))
     {:ok, db} = Sqlite3.open(path)
 
-    # Before any table exists, or it has no effect: a new store frees pages as it runs.
+    # The wait for a lock first, so opening has it too: the store before this one can
+    # still be folding its WAL in as its last connection closes, with the file to itself.
+    # `auto_vacuum` before any table exists, or it has no effect: a new store frees
+    # pages as it runs.
     for pragma <- [
+          "busy_timeout = 5000",
           "auto_vacuum = INCREMENTAL",
           "journal_mode = WAL",
           "synchronous = NORMAL",
           "foreign_keys = ON",
-          "busy_timeout = 5000",
           "wal_autocheckpoint = 0"
         ],
         do: :ok = Sqlite3.execute(db, "PRAGMA " <> pragma)

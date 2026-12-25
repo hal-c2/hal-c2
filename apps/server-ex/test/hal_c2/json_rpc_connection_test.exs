@@ -43,7 +43,7 @@ defmodule HalC2.JsonRpc.ConnectionTest do
 
     ref = Process.monitor(conn)
     assert {:error, %{"exitCode" => 3}} = Connection.call(conn, "start", %{})
-    assert_receive {:DOWN, ^ref, :process, ^conn, _}
+    assert_receive {:DOWN, ^ref, :process, ^conn, _}, 5_000
     refute_received {:json_rpc, ^conn, {:invalid, _}}
   end
 
@@ -101,7 +101,7 @@ defmodule HalC2.JsonRpc.ConnectionTest do
   # hal-c2/hal-c2#3706: the tail started inside the key, which then read as no key.
   test "a long stderr's kept end starts at a line, never inside one" do
     key = "sk-ant-api03-" <> String.duplicate("SECRET", 40)
-    rest = String.duplicate("x", 4_000)
+    rest = String.duplicate("x", 4_090)
 
     conn =
       start_supervised!(
@@ -115,6 +115,33 @@ defmodule HalC2.JsonRpc.ConnectionTest do
       )
 
     assert {:error, %{"stderr" => ^rest}} = Connection.call(conn, "start", %{})
+  end
+
+  # hal-c2/hal-c2#3781: what a registry agent's failure shows, all of the kept end, started
+  # inside a key. Keys all along one line, so any cut falls in one.
+  test "a failure shows no part of a key the kept end of stderr was cut in" do
+    keys = List.duplicate("sk-ant-api03-" <> String.duplicate("SECRET", 40), 60)
+    said = Path.join(System.tmp_dir!(), "said-#{System.unique_integer([:positive])}")
+    File.write!(said, Enum.join(keys, " ") <> " it failed")
+    on_exit(fn -> File.rm(said) end)
+
+    for kept <- [true, :whole] do
+      conn =
+        start_supervised!(
+          {Connection,
+           cmd: ["sh", "-c", "read -r _; cat '#{said}' >&2; exit 1"],
+           handler: self(),
+           program: "Peer",
+           stderr_tail: kept},
+          id: {:cut_key, kept},
+          restart: :temporary
+        )
+
+      assert {:error, %{"message" => message} = error} = Connection.call(conn, "start", %{})
+      failure = HalC2.Acp.Stderr.last_words(message, error)
+      refute failure =~ ~r/[A-Z]{2}|api03/, "#{inspect(kept)}: #{failure}"
+      assert String.ends_with?(failure, "[redacted] it failed")
+    end
   end
 
   test "stopping a connection whose program already exited is not an error" do

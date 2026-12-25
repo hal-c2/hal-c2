@@ -301,6 +301,166 @@ describe("pools", () => {
     expect(account?.limits.resetCredits?.availableCount).toBe(3);
   });
 
+  describe("credits that come in kinds", () => {
+    const later = "2026-09-03T11:30:00.000Z";
+    const weeklyReset = {
+      creditId: "weekly-1",
+      label: "Weekly reset",
+      description: "Refills your weekly limit.",
+      availableCount: 2,
+      expiresAt: "2026-09-20T12:00:00.000Z",
+    };
+    const fableReset = {
+      creditId: "fable-1",
+      label: "Fable reset",
+      description: "Refills your Fable allowance.",
+      availableCount: 1,
+    };
+    const kinds = {
+      availableCount: 3,
+      nextCreditId: "weekly-1",
+      options: [weeklyReset, fableReset],
+    };
+    type Limits = NonNullable<ServerProvider["usageLimits"]>;
+    const native = (at: string, resetCredits: Limits["resetCredits"]) =>
+      provider({
+        driver: claude,
+        instanceId: ProviderInstanceId.make("claude"),
+        auth: { status: "authenticated", email: "same@example.com" },
+        usageLimits: { checkedAt: at, windows: [window], resetCredits },
+      });
+    const hub = (at: string, resetCredits: Limits["resetCredits"]) => ({
+      ...source,
+      accounts: [
+        {
+          id: "claude.json",
+          driver: claude,
+          email: "same@example.com",
+          usageLimits: { checkedAt: at, windows: [window], resetCredits },
+        },
+      ],
+    });
+    const on = (
+      label: string,
+      providers: readonly ServerProvider[],
+      usageLimitSources: ReturnType<typeof hub>[] = [],
+    ) => ({ entry: { target: { label } }, serverConfig: { providers, usageLimitSources } });
+    const targets = (account: LimitAccount | undefined) =>
+      account?.resets.map((reset) => [reset.key, reset.redeem.environmentId, reset.redeem.input]);
+
+    it("lists each kind in the MC's order, redeemed by its own credit", () => {
+      const [account] = collectLimitAccounts(
+        new Map([[EnvironmentId.make("env-a"), on("Laptop", [native(checkedAt, kinds)])]]),
+      );
+      expect(account?.resets).toMatchObject([weeklyReset, fableReset]);
+      expect(targets(account)).toEqual([
+        ["Weekly reset", "env-a", { instanceId: "claude", creditId: "weekly-1" }],
+        ["Fable reset", "env-a", { instanceId: "claude", creditId: "fable-1" }],
+      ]);
+    });
+
+    it("tells two kinds of one label apart", () => {
+      const twice = { ...kinds, options: [weeklyReset, { ...weeklyReset, creditId: "weekly-2" }] };
+      const [account] = collectLimitAccounts(
+        new Map([[EnvironmentId.make("env-a"), on("Laptop", [native(checkedAt, twice)])]]),
+      );
+      expect(new Set(account?.resets.map((reset) => reset.key)).size).toBe(2);
+    });
+
+    it("reads no kinds, or none left, as one total", () => {
+      for (const options of [undefined, [], [{ ...fableReset, availableCount: 0 }]]) {
+        const credits = { availableCount: 1, ...(options ? { options } : {}) };
+        const [account] = collectLimitAccounts(
+          new Map([[EnvironmentId.make("env-a"), on("Laptop", [native(checkedAt, credits)])]]),
+        );
+        expect(account?.resets).toEqual([]);
+        expect(account?.redeem?.input).toEqual({ instanceId: "claude" });
+      }
+    });
+
+    it("takes the kinds and their target from the environment read last", () => {
+      const [account] = collectLimitAccounts(
+        new Map([
+          [EnvironmentId.make("env-a"), on("Laptop", [native(checkedAt, kinds)])],
+          [
+            EnvironmentId.make("env-b"),
+            on("Desktop", [
+              native(later, {
+                availableCount: 1,
+                options: [{ ...fableReset, creditId: "fable-2" }],
+              }),
+            ]),
+          ],
+        ]),
+      );
+      expect(targets(account)).toEqual([
+        ["Fable reset", "env-b", { instanceId: "claude", creditId: "fable-2" }],
+      ]);
+    });
+
+    it("uses an instance's kinds on the instance, though a hub holds a credit too", () => {
+      const providers = [native(later, kinds)];
+      const sources = [hub(checkedAt, { availableCount: 1, nextCreditId: "hub-credit" })];
+      const [account] = collectLimitAccounts(
+        new Map([[EnvironmentId.make("env-a"), on("Laptop", providers, sources)]]),
+      );
+      // The hub's credit is not the kind the user is asked about, and the hub
+      // does not know the instance's credits.
+      expect(targets(account)).toEqual([
+        ["Weekly reset", "env-a", { instanceId: "claude", creditId: "weekly-1" }],
+        ["Fable reset", "env-a", { instanceId: "claude", creditId: "fable-1" }],
+      ]);
+      expect(account?.redeem?.input).toEqual({ instanceId: "claude" });
+      const report = collectProviderUsageLimits(
+        ProviderInstanceId.make("claude"),
+        providers,
+        sources,
+        now,
+      );
+      expect(report?.accounts[0]?.resetCreditInput).toEqual({ instanceId: "claude" });
+    });
+
+    it("uses the hub's total when the hub was read last", () => {
+      const providers = [native(checkedAt, kinds)];
+      const sources = [hub(later, { availableCount: 1, nextCreditId: "hub-credit" })];
+      const throughHub = { sourceId: "hub", accountId: "claude.json", creditId: "hub-credit" };
+      const [account] = collectLimitAccounts(
+        new Map([[EnvironmentId.make("env-a"), on("Laptop", providers, sources)]]),
+      );
+      expect(account?.resets).toEqual([]);
+      expect(account?.redeem?.input as unknown).toEqual(throughHub);
+      const report = collectProviderUsageLimits(
+        ProviderInstanceId.make("claude"),
+        providers,
+        sources,
+        now,
+      );
+      expect(report?.accounts[0]?.resetCreditInput as unknown).toEqual(throughHub);
+    });
+
+    it("sends a hub's kinds to the hub", () => {
+      const [account] = collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            on(
+              "Laptop",
+              [native(checkedAt, kinds)],
+              [hub(later, { ...kinds, options: [fableReset] })],
+            ),
+          ],
+        ]),
+      );
+      expect(targets(account)).toEqual([
+        [
+          "Fable reset",
+          "env-a",
+          { sourceId: "hub", accountId: "claude.json", creditId: "fable-1" },
+        ],
+      ]);
+    });
+  });
+
   it("redeems on the environment whose snapshot supplied the credits on show", () => {
     const stale = provider({
       auth: { status: "authenticated", email: "same@example.com" },
@@ -574,6 +734,7 @@ describe("pools", () => {
           environments: [],
           sourceLabel: null,
           redeem: null,
+          resets: [],
           limits: {
             checkedAt,
             windows: [
@@ -611,6 +772,7 @@ describe("pooled account columns", () => {
     windowDurationMins: 7 * 24 * 60,
   } as const;
   const account = (key: string, windows: LimitAccount["limits"]["windows"]): LimitAccount => ({
+    resets: [],
     key,
     driver: ProviderDriverKind.make("claudeAgent"),
     displayName: key,

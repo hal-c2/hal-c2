@@ -82,6 +82,13 @@ defmodule HalC2.McpProjectConfigTest do
     assert docs.headers == [{"X", "1"}]
   end
 
+  test "a file saved with a byte-order mark is read", %{root: root} do
+    project(root, true)
+    write(root, "\uFEFF" <> JSON.encode!(servers(%{"github" => @github})))
+
+    assert [%{"name" => "github"}] = ProjectConfig.connectors("p1", root)
+  end
+
   test "an untrusted project's file is not read, and trusting it reads it", %{root: root} do
     project(root, false)
     write(root, servers(%{"github" => @github}))

@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 
 use chrono::{DateTime, Duration, Utc};
-use ljos::prelude::ObjectId;
+use ljos::prelude::{Engine, ObjectId};
 use serde_json::{Value as Json, json};
 
 use crate::expect;
@@ -302,14 +302,22 @@ fn show_only_project(world: &mut World, project: &str) -> Outcome {
     )
 }
 
+/// The name of `item` when it is a row of the settings list, "settingsRow"
+/// and its index: the parts drawn in a row ("settingsRowIcon") and the rows
+/// of a settings page ("settingsRow:wordWrap") begin alike and are not.
+pub fn settings_row_name(engine: &Engine, item: ObjectId) -> Option<String> {
+    let name = engine
+        .to_js_string(&engine.read_by_name(item, "objectName"))
+        .to_string();
+    let index = name.strip_prefix("settingsRow")?;
+    index.parse::<usize>().is_ok().then_some(name)
+}
+
 /// The settings row that leads to `to`.
 fn settings_row(world: &mut World, to: &str, what: &str) -> Outcome<ObjectId> {
     let find = |world: &World| {
         world.find_where(|engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                .starts_with("settingsRow")
+            settings_row_name(engine, item).is_some()
                 && data_of(world, item, "modelData")["to"] == to
         })
     };
@@ -374,10 +382,7 @@ fn open_settings_list(world: &mut World) -> Outcome {
 fn settings_rows(world: &World) -> Vec<(String, ObjectId)> {
     let rows = RefCell::new(Vec::new());
     world.find_where(|engine, item| {
-        let name = engine
-            .to_js_string(&engine.read_by_name(item, "objectName"))
-            .to_string();
-        if name.starts_with("settingsRow") {
+        if let Some(name) = settings_row_name(engine, item) {
             rows.borrow_mut().push((name, item));
         }
         false

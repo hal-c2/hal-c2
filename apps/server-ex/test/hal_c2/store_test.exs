@@ -185,6 +185,23 @@ defmodule HalC2.StoreTest do
     assert Process.whereis(Store) == store
   end
 
+  # The last connection to a store closing folds the WAL in with the file to itself, which
+  # on a busy disk outlasts SQLite's own two-second wait. The file is one no reader of
+  # another test has a connection to, or it could not be held alone.
+  test "a store opened while the one before it still closes waits for it", %{tmp_dir: dir} do
+    :ok = stop_supervised(Store)
+    path = Path.join(dir, "closing.sqlite")
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "PRAGMA locking_mode = EXCLUSIVE")
+    :ok = Sqlite3.execute(db, "PRAGMA journal_mode = WAL")
+    :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE; COMMIT")
+    {:ok, _} = :timer.apply_after(2_500, Sqlite3, :close, [db])
+
+    start_supervised!({Store, path: path})
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+  end
+
   test "a store updated in place from before it trapped exits traps them after the update" do
     store = Process.whereis(Store)
 

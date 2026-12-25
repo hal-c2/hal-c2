@@ -105,7 +105,7 @@ defmodule HalC2.Projection.Shell do
     )
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
-    |> Map.merge(if omitted > 0, do: %{"pullRequestsOmitted" => omitted}, else: %{})
+    |> Map.merge(omitted)
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),

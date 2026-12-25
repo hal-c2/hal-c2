@@ -60,6 +60,12 @@ defmodule HalC2.Orchestration.SettlementSubagentsTest do
     row["settledOverride"] == "settled"
   end
 
+  # The service has the rows, then does the check they had it send itself.
+  defp judged do
+    _ = :sys.get_state(Settlement)
+    _ = :sys.get_state(Settlement)
+  end
+
   # Until thread `id`, whose stream this process follows, has its one run ended.
   defp run_over(id) do
     [run] = HalC2.StreamState.list(HalC2.Streams.state(id), "run")
@@ -111,6 +117,23 @@ defmodule HalC2.Orchestration.SettlementSubagentsTest do
     assert HalC2.Streams.get("parent", "turn-item", "task")["status"] == "interrupted"
     :ok = Settlement.sweep()
     assert settled?("native")
+  end
+
+  # The sidebar has a thread's row a moment after its stream has the change.
+  test "a subagent that changed as its parent settled settles once its row is in" do
+    create("parent")
+    create("child", "parent")
+    start_supervised!({Settlement, interval: nil})
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => "parent"})
+
+    {:ok, _} =
+      HalC2.Streams.commit("child", :thread, [{"thread", "child", %{"s" => %{"title" => "New"}}}])
+
+    sync("parent")
+    judged()
+    sync("child")
+    judged()
+    assert settled?("child")
   end
 
   # What `thread_send` does for the parent's agent.

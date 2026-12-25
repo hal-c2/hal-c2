@@ -15,7 +15,8 @@ defmodule HalC2.CodeReviewPropTest do
   sandbox, which this MC with no OpenShell cannot open, fails the review once it is
   checked out and never runs it here), hold checkouts at the fetch and posts at
   GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
-  which a run that began already ignores, or is killed inside its claim's lock), refuse
+  which a run that began already ignores, or is killed inside its claim's lock, or has
+  its claim run out as the plugin's server is held up), refuse
   posts, refuse comments on a file too large to diff (they go into the body), look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
   dismiss, discard (naming the run the list shows, none, or an earlier one, which
@@ -26,7 +27,7 @@ defmodule HalC2.CodeReviewPropTest do
   reviews run on; a limit a run of the old model hits after
   that only queues it; a queued review the user asks to start now starts next; one
   whose provider connection dropped, by its class or its words, or whose sandbox was
-  lost before its agent started (#3924), runs again three
+  lost, or its claim ran out (#4029), before its agent started (#3924), runs again three
   times, restarts included, and then fails, until a new push or ask counts afresh),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, hand
@@ -656,6 +657,18 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :claim]}])
   end
 
+  # hal-c2/hal-c2#4029: a review whose claim ran out as the server was held up failed for
+  # good. It runs again three times, with no pause and none of the limits used up.
+  test "a review whose claim runs out runs again three times" do
+    stall = {:end_start, ["acme/api#2", :stall]}
+
+    replay(
+      [{:hold, [true]}, {:start, ["acme/api#2"]}] ++
+        List.duplicate(stall, 4) ++
+        [{:retry, ["acme/api#2"]}, stall, {:stop, ["acme/api#2"]}, {:hold, [false]}]
+    )
+  end
+
   # From hal-c2/hal-c2#1423: the run of a pull request nobody trusted stops after its
   # commit was checked out; the user takes the approval back and gives it again, and
   # nothing has reviewed the commit yet. Its run stopped at a usage limit then; on this
@@ -976,7 +989,7 @@ defmodule HalC2.CodeReviewPropTest do
         {if(running == [], do: 1, else: 2), {:call, __MODULE__, :stop, [stopped]}},
         {1, {:call, __MODULE__, :start_stop, [key]}},
         {if(m.held_runs == [], do: 1, else: 2),
-         {:call, __MODULE__, :end_start, [stopped, oneof([:exit, :deadline, :claim])]}},
+         {:call, __MODULE__, :end_start, [stopped, oneof([:exit, :deadline, :claim, :stall])]}},
         {relists, {:call, __MODULE__, :relist_discard, [finished, relisted]}},
         {if(waiting == [], do: 2, else: 10),
          {:call, __MODULE__, :publish, [published, frequency([{6, true}, {1, false}])]}},
@@ -1148,7 +1161,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   # A run gets to its claim only when its fetch, the only one held, goes on and it would
   # launch, and asks the server, which is suspended, of no other head than it began at.
-  defp allowed?(m, {:call, _, :end_start, [key, :claim]}) do
+  defp allowed?(m, {:call, _, :end_start, [key, how]}) when how in [:claim, :stall] do
     with true <- m.enabled and held_start?(m, key),
          %{run: k, launched: {trusted, _, _, _, read, _}} <- m.reviews[key],
          true <- not trusted or fetched(m, key) == read,
@@ -1353,7 +1366,22 @@ defmodule HalC2.CodeReviewPropTest do
   # A run held at its fetch that exits there, or runs past its start's deadline, fails
   # its review as a failed fetch does, and the next queued review starts; the deadline
   # of a run that began already, or of none, changes nothing. One killed inside its
-  # claim's lock fails it too, the commit it claimed reviewed (#2139).
+  # claim's lock fails it too, the commit it claimed reviewed (#2139). One whose claim
+  # ran out as the server was held up runs again, as one that lost its sandbox does, but
+  # counts toward neither the pause nor the review limits (#4029).
+  defp step(m, {:call, _, :end_start, [key, :stall]}) do
+    r = %{m.reviews[key] | reviewed: checked_out(m, key)}
+    {repo, _} = @prs[key]
+
+    m = %{
+      m
+      | held_runs: List.delete(m.held_runs, {key, r.run}),
+        starts: m.starts |> Map.update!(repo, &(&1 - 1)) |> Map.reject(&match?({_, 0}, &1))
+    }
+
+    {m |> put_review(key, r) |> cut(key, r) |> pump(), nil}
+  end
+
   defp step(m, {:call, _, :end_start, [key, how]}) do
     if held_start?(m, key) do
       r = m.reviews[key]
@@ -2576,12 +2604,14 @@ defmodule HalC2.CodeReviewPropTest do
 
     case how do
       # Its fetch goes on with the server suspended, which holds its claim, as its lock
-      # would, until the run is killed (#2139).
-      :claim ->
+      # would, until the run is killed (#2139), or its call to that server runs out
+      # (#4029), at once and not after the time it waits otherwise.
+      how when how in [:claim, :stall] ->
         for {pid, %{review: %{"threadId" => ^thread}}} <- runs do
           ref = Process.monitor(pid)
           :erlang.trace(server, true, [:receive])
           :sys.suspend(server)
+          if how == :stall, do: Application.put_env(:hal_c2, :code_review_server_ms, 0)
           File.rm(fx_path("fetch.hold"))
 
           receive do
@@ -2594,8 +2624,9 @@ defmodule HalC2.CodeReviewPropTest do
 
           :erlang.trace(server, false, [:receive])
           File.write!(fx_path("fetch.hold"), "")
-          Process.exit(pid, :kill)
+          if how == :claim, do: Process.exit(pid, :kill)
           receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+          Application.delete_env(:hal_c2, :code_review_server_ms)
           :sys.resume(server)
           untraced(server)
         end
