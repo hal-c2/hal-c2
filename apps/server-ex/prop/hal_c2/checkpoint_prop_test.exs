@@ -396,9 +396,11 @@ defmodule HalC2.CheckpointPropTest do
       completed =
         receive do
           {^port, {:data, _}} ->
-            in_use = Path.wildcard(Path.join(dir, ".git/#{prefix}*"))
+            in_use =
+              Enum.flat_map(~w(hal-c2-* objects/hal-c2-*), &Path.wildcard("#{dir}/.git/#{&1}"))
+
             HalC2.Prop.start_services([{IndexFiles, stale_s: 0}])
-            IndexFiles.sweep(Path.join(dir, ".git"))
+            IndexFiles.sweep(Path.join(dir, ".git"), Path.join(dir, ".git/objects"))
             spared = await_swept() == [] and Enum.all?(in_use, &File.exists?/1)
             Process.exit(worker, :kill)
 
@@ -463,7 +465,8 @@ defmodule HalC2.CheckpointPropTest do
     if turn["status"] == "ready" and "brought.txt" not in shown, do: :ok, else: turn
   end
 
-  # The model of a sweep (hal-c2#3119): whether a private index goes, by who left it.
+  # The model of a sweep (hal-c2#3119, hal-c2#3826): whether a private index or object
+  # folder goes, by who left it.
   # The killed owner and the live one are processes of this machine; `:stale` ones go
   # only when they are past the age a file with no owner to look up is kept for.
   @fates %{
@@ -478,28 +481,59 @@ defmodule HalC2.CheckpointPropTest do
   }
 
   # Whatever mix of owners left private indexes in a repository, in its own directory or
-  # a worktree's, the first capture or restore after the MC starts removes those that go
-  # and no other, and is not failed by it. Later ones remove nothing until it starts again.
+  # a worktree's, and object folders in its store, the first capture or restore after the
+  # MC starts removes those that go and no other, and is not failed by it. Later ones
+  # remove nothing until it starts again, except a folder that could not be read at first.
+  @tag :capture_log
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
-  property "the first capture or restore removes only the private indexes of gone owners",
+  property "the first capture or restore removes only the private files of gone owners",
     numtests: HalC2.Prop.numtests(25) do
-    forall [files, operation, at, stale] <-
-             [left_files(), oneof([:capture, :restore]), oneof([:main, :linked]), boolean()] do
-      swept_files(files, operation, at, stale)
+    forall [files, operation, at, stale, locked] <- [
+             left_files(),
+             oneof([:capture, :restore]),
+             oneof([:main, :linked]),
+             boolean(),
+             boolean()
+           ] do
+      swept_files(files, operation, at, stale, locked)
     end
   end
 
-  # Always a killed owner and a live one, among up to 8 more files.
+  # Always a killed owner and a live one, among up to 8 more files and folders.
   defp left_files do
     let more <- resize(8, list(left_file(oneof(Map.keys(@fates))))) do
       let [killed <- left_file(:killed), live <- left_file(:live)], do: [killed, live | more]
     end
   end
 
-  defp left_file(owner),
-    do: {owner, oneof(~w(checkpoint restore)), oneof(["", ".lock"]), oneof([:main, :linked])}
+  defp left_file(owner) do
+    index = {oneof(~w(checkpoint restore)), oneof(["", ".lock"]), oneof([:main, :linked])}
+    # A folder a killed capture left holds what its git had written by then.
+    {owner, oneof([index, {:objects, list(oneof(~w(pack/tmp_pack_1 ab/cdef)))}])}
+  end
 
-  defp swept_files(files, operation, at, stale) do
+  # Leaves what `left_file/1` drew, with the id `id`: its path.
+  defp leave({:objects, holds}, id, git_dirs) do
+    path = Path.join([git_dirs.main, "objects", "hal-c2-checkpoint-objects-#{id}"])
+    File.mkdir_p!(path)
+
+    for file <- Enum.uniq(holds) do
+      File.mkdir_p!(Path.dirname(Path.join(path, file)))
+      File.write!(Path.join(path, file), "")
+    end
+
+    path
+  end
+
+  defp leave({kind, lock, where}, id, git_dirs) do
+    path = Path.join(git_dirs[where], "hal-c2-#{kind}-index-#{id}#{lock}")
+    File.write!(path, "")
+    path
+  end
+
+  # With `locked`, part of an old folder without an owner cannot be read until the first
+  # sweep is over: that one spares it, and the next capture has it looked at again.
+  defp swept_files(files, operation, at, stale, locked) do
     root = scratch_dir()
     dir = Path.join(root, "repo")
     linked = Path.join(root, "linked")
@@ -522,12 +556,16 @@ defmodule HalC2.CheckpointPropTest do
       :ok = kill_owner(killed)
 
       left =
-        for {{owner, kind, lock, where}, n} <- Enum.with_index(files) do
-          name = "hal-c2-#{kind}-index-#{left_id(owner, ids, n)}#{lock}"
-          path = Path.join(git_dirs[where], name)
-          File.write!(path, "")
+        for {{owner, what}, n} <- Enum.with_index(files) do
+          path = leave(what, left_id(owner, ids, n), git_dirs)
           {path, @fates[owner] == true or (@fates[owner] == :stale and stale)}
         end
+
+      # Its age is read from what is in it, which `locked` hides. A young one is not read.
+      old = leave({:objects, ["pack/tmp_pack_1"]}, left_id(:no_owner, ids, 98), git_dirs)
+      locked = locked and stale
+      if locked, do: File.chmod!(Path.join(old, "pack"), 0o000)
+      left = [{old, stale and not locked} | left]
 
       event = [:hal_c2, :checkpoint, :swept]
       :ok = :telemetry.attach(handler, event, &__MODULE__.relay_swept/4, self())
@@ -544,23 +582,44 @@ defmodule HalC2.CheckpointPropTest do
       first = result == :ok and Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
       told = Enum.sort(removed) == Enum.sort(for {path, true} <- left, do: path)
 
-      # One more the killed owner left, seen only by an MC that starts again.
-      late = Path.join(git, "hal-c2-checkpoint-index-#{left_id(:killed, ids, 99)}")
-      File.write!(late, "")
-      for git_dir <- Map.values(git_dirs), do: IndexFiles.sweep(git_dir)
-      _ = :sys.get_state(IndexFiles)
-      once = File.exists?(late)
-      :ok = HalC2.Prop.restart_service(IndexFiles)
-      IndexFiles.sweep(git)
-
-      first and told and once and await_swept() == [late] and
-        Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
+      # A case that failed already waits for no more sweeps.
+      first and told and
+        later_sweeps(git_dirs, ids, [{old, stale} | tl(left)], locked && old)
     after
       HalC2.Prop.stop_services()
       :telemetry.detach(handler)
       kill_owner(live)
+      # A case that failed can leave its folder locked.
+      {_, 0} = System.cmd("chmod", ["-R", "u+rwx", root])
       File.rm_rf!(root)
     end
+  end
+
+  # The sweeps after the first: `locked` is the folder that one could not read, if any.
+  defp later_sweeps(git_dirs, ids, left, locked) do
+    objects = Path.join(git_dirs.main, "objects")
+
+    # Until everything could be read the repository is not done with.
+    if locked do
+      File.chmod!(Path.join(locked, "pack"), 0o700)
+      IndexFiles.sweep(git_dirs.main, objects)
+    end
+
+    reread = !locked or await_swept() == [locked]
+
+    # More the killed owner left, seen only by an MC that starts again.
+    late =
+      for what <- [{:objects, []}, {"checkpoint", "", :main}],
+          do: leave(what, left_id(:killed, ids, 99), git_dirs)
+
+    for git_dir <- Map.values(git_dirs), do: IndexFiles.sweep(git_dir, objects)
+    _ = :sys.get_state(IndexFiles)
+    once = Enum.all?(late, &File.exists?/1)
+    :ok = HalC2.Prop.restart_service(IndexFiles)
+    IndexFiles.sweep(git_dirs.main, objects)
+
+    reread and once and Enum.sort(await_swept()) == Enum.sort(late) and
+      Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
   end
 
   @doc false
@@ -594,8 +653,17 @@ defmodule HalC2.CheckpointPropTest do
   end
 
   # A process that stands for another MC: it runs until `kill_owner/1`.
-  defp owner_process,
-    do: Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
+  # One killed while it still starts ends its port, and so the property, with `:epipe`.
+  defp owner_process do
+    port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
+    Port.command(port, "up\n")
+
+    receive do
+      {^port, {:data, "up\n"}} -> port
+    after
+      15_000 -> raise "the owner's process did not start"
+    end
+  end
 
   defp pid(port) do
     {:os_pid, pid} = Port.info(port, :os_pid)

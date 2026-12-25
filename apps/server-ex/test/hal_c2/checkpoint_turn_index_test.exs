@@ -121,6 +121,13 @@ defmodule HalC2.CheckpointTurnIndexTest do
 
     live = cat()
     killed = cat()
+
+    # Killed while it still starts, a port exits with `:epipe` and takes the test along.
+    for port <- [live, killed] do
+      Port.command(port, "up\n")
+      assert_receive {^port, {:data, "up\n"}}, 15_000
+    end
+
     [kept, left] = for port <- [live, killed], do: leave(module, IndexFiles.id(os_pid(port)))
     {_, 0} = System.cmd("kill", ["-KILL", os_pid(killed)])
     assert_receive {^killed, {:exit_status, _}}, 15_000
@@ -197,7 +204,7 @@ defmodule HalC2.CheckpointTurnIndexTest do
   # only its owner saves one.
   defp sweep(git) do
     start_supervised!({IndexFiles, stale_s: 0})
-    :ok = IndexFiles.sweep(git)
+    :ok = IndexFiles.sweep(git, Path.join(git, "objects"))
     assert_receive {:swept, %{removed: removed}}, 15_000
     removed
   end
@@ -241,8 +248,10 @@ defmodule HalC2.CheckpointTurnIndexTest do
     end)
   end
 
+  # The machine's own git settings are not the test's.
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: dir, env: env, stderr_to_stdout: true)
     out
   end
 end

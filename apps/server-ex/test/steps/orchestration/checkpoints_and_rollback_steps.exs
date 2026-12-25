@@ -2748,18 +2748,22 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
   # The other MCs are VMs of their own, each held in the `git add` of its capture.
   step "an MC was killed while it captured a checkpoint of the repository of {string}",
        %{args: [thread]} = context do
-    before = private_indexes(context, thread)
+    indexes = private_indexes(context, thread)
+    {folders, stored} = objects(context, thread)
     killed = OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "killed-mc"))
     :ok = OtherMc.kill(killed)
-    assert [_left] = private_indexes(context, thread) -- before
-    context
+    assert [index] = private_indexes(context, thread) -- indexes
+    assert [folder] = elem(objects(context, thread), 0) -- folders
+    Map.merge(context, %{left_index: index, left_folder: folder, stored: stored})
   end
 
   step "another MC is capturing a checkpoint of the repository of {string}",
        %{args: [thread]} = context do
-    before = private_indexes(context, thread)
+    indexes = private_indexes(context, thread)
+    {folders, _} = objects(context, thread)
     OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "other-mc"))
-    assert [live] = private_indexes(context, thread) -- before
+    assert [live] = private_indexes(context, thread) -- indexes
+    assert [live_folder] = elem(objects(context, thread), 0) -- folders
     test = self()
     handler = {__MODULE__, make_ref()}
 
@@ -2772,13 +2776,40 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
       )
 
     ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
-    Map.merge(context, %{run_title: thread, live_index: live})
+    Map.merge(context, %{run_title: thread, live_index: live, live_folder: live_folder})
   end
 
   step "the repository's metadata folder holds only the running MC's temporary index", context do
-    assert_receive {:swept, %{removed: [_left]}}, 15_000
+    assert_receive {:swept, %{removed: removed}}, 15_000
+    assert context.left_index in Enum.map(removed, &Path.basename/1)
     assert private_indexes(context, context.run_title) == [context.live_index]
     context
+  end
+
+  step "the repository's object store holds only the running MC's temporary folder", context do
+    assert_receive {:swept, %{removed: removed}}, 15_000
+    assert context.left_folder in Enum.map(removed, &Path.basename/1)
+    assert {[folder], _} = objects(context, context.run_title)
+    assert folder == context.live_folder
+    context
+  end
+
+  step "the repository keeps its other objects", context do
+    assert context.stored != []
+    assert context.stored -- elem(objects(context, context.run_title), 1) == []
+    git(cwd(context, context.run_title), ~w(fsck --full --no-progress))
+    context
+  end
+
+  # The object folders of captures in a thread's repository, and the files of its own.
+  defp objects(context, thread) do
+    path = ~w(rev-parse --path-format=absolute --git-path objects)
+    dir = cwd(context, thread) |> git(path) |> String.trim()
+
+    {folders, own} =
+      dir |> File.ls!() |> Enum.split_with(&String.starts_with?(&1, "hal-c2-checkpoint-objects-"))
+
+    {folders, Enum.flat_map(own, &Path.wildcard(Path.join([dir, &1, "*"])))}
   end
 
   defp private_indexes(context, thread) do
