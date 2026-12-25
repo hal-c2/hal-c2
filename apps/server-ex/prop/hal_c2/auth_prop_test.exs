@@ -6,7 +6,8 @@ defmodule HalC2.AuthPropTest do
   revoked, as a bearer or by DPoP proof (each proof accepted once, for the key and
   token it names), and renewing it while valid moves its expiry to now plus its
   lifetime, never earlier; a WebSocket ticket opens one socket for a session that is still
-  there; a session's grant decides what it does with a terminal (watching one takes
+  there; a client connecting while a save holds the store is registered at once and what
+  it reports is noted after; a session's grant decides what it does with a terminal (watching one takes
   `terminal:read`, and the attach keeps its controls only with `terminal:operate`, as
   every other change does); what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
   commands advance. Restarting `HalC2.Auth` must keep every pairing token and session,
@@ -243,6 +244,7 @@ defmodule HalC2.AuthPropTest do
             {3, {:call, __MODULE__, :revoke_client, [seen]}},
             {1, {:call, __MODULE__, :revoke_others, [seen]}},
             {2, {:call, __MODULE__, :connect, [seen, report()]}},
+            {1, {:call, __MODULE__, :connect_during_save, [seen, resize(3, list(report()))]}},
             {4, {:call, __MODULE__, :terminal_access, [seen, terminal_action()]}},
             {4, {:call, __MODULE__, :make_proof, [n, seen, key(), variant(), offset()]}}
           ]
@@ -363,7 +365,8 @@ defmodule HalC2.AuthPropTest do
     ])
   end
 
-  def precondition(state, {:call, _, :connect, [h, _]}), do: Map.has_key?(state.sessions, h)
+  def precondition(state, {:call, _, cmd, [h, _]}) when cmd in [:connect, :connect_during_save],
+    do: Map.has_key?(state.sessions, h)
 
   def precondition(state, {:call, _, :issue_ticket, [_, :session, h, _]}),
     do: valid?(state, h)
@@ -495,6 +498,9 @@ defmodule HalC2.AuthPropTest do
         sessions: put_in(state.sessions, [h, :reported], reported)
     }
   end
+
+  def next_state(state, r, {:call, _, :connect_during_save, [h, reports]}),
+    do: Enum.reduce(reports, state, &next_state(&2, r, {:call, __MODULE__, :connect, [h, &1]}))
 
   def next_state(state, _r, {:call, _, :disconnect, [h]}),
     do: %{state | sockets: Map.update!(state.sockets, h, &(&1 - 1))}
@@ -755,6 +761,11 @@ defmodule HalC2.AuthPropTest do
   end
 
   def postcondition(_state, {:call, _, :connect, _}, result), do: result == :ok
+
+  # Auth answered while the save held the store, listing the session as connected.
+  def postcondition(state, {:call, _, :connect_during_save, [h, reports]}, result),
+    do: result == (reports != [] or Map.get(state.sockets, h, 0) > 0)
+
   def postcondition(_state, {:call, _, :disconnect, _}, result), do: result == :ok
 
   def postcondition(state, {:call, _, :bearer_request, [h]}, result) do
@@ -1194,6 +1205,22 @@ defmodule HalC2.AuthPropTest do
 
     Reg.put({:sockets, h}, Reg.get({:sockets, h}, []) ++ [pid])
     :ok
+  end
+
+  # Clients that connect while a save holds the store: whether Auth, asked during it, has
+  # the session as connected. What they report is in the store once the save is done.
+  def connect_during_save(h, reports) do
+    {id, _} = Reg.get({:session, h})
+    {:ok, save} = Exqlite.Sqlite3.open(Store.path())
+    :ok = Exqlite.Sqlite3.execute(save, "BEGIN IMMEDIATE")
+    for report <- reports, do: :ok = connect(h, report)
+    connected = Enum.any?(Auth.clients(), &(&1["sessionId"] == id and &1["connected"]))
+    :ok = Exqlite.Sqlite3.execute(save, "ROLLBACK")
+    :ok = Exqlite.Sqlite3.close(save)
+    # Its own retry comes within a second; this one is now.
+    send(Auth, :save_connections)
+    _ = :sys.get_state(Auth)
+    connected
   end
 
   defp socket_loop(parent, h) do

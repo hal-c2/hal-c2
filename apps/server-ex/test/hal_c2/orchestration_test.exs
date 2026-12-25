@@ -6366,6 +6366,43 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    # #3812
+    test "a native fork records what its source's conversation never got" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      assert [%{"sourcePoint" => _} = transfer] = transfers(fork(source_id, run["id"]))
+      refute Map.has_key?(transfer, "sourceHeld")
+
+      # As when a command opened the conversation, and another provider had run before it.
+      asked = %{
+        "id" => "asked",
+        "role" => "user",
+        "runId" => "run-asked",
+        "text" => "Fix the cart",
+        "createdAt" => run["requestedAt"]
+      }
+
+      other = %{
+        "id" => "run-asked",
+        "ordinal" => 0.5,
+        "status" => "completed",
+        "startedAt" => run["startedAt"],
+        "providerThreadId" => "another"
+      }
+
+      HalC2.Streams.transact(source_id, :thread, fn state ->
+        {[
+           Orchestration.upsert(state, "run", run["id"], &Map.put(&1, "sentTokens", 0)),
+           Orchestration.create("run", other["id"], other),
+           Orchestration.create("message", asked["id"], asked)
+         ], :ok}
+      end)
+
+      assert [%{"sourceHeld" => %{"through" => 0}}] = transfers(fork(source_id, run["id"]))
+    end
+
+    defp transfers(id), do: StreamState.list(current(id), "context-transfer")
+
     # A note that may not have arrived is no reason to hand over again what the source's
     # conversation held.
     test "a note that goes with a native fork leaves the fork its source's messages" do
@@ -6393,6 +6430,32 @@ defmodule HalC2.OrchestrationTest do
       assert %{thread: _, turn: _} = plan.fork
       assert plan.context =~ "The server stopped."
       assert plan.unconfirmed_since == 1
+    end
+
+    # #3812: a run that never started leaves only this to tell a fork's conversation from
+    # one the command opened.
+    test "a command sent alone keeps that a fork opened the conversation it runs in" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "msg-fork-1", "hello")
+      [_, first] = runs(await_statuses(fork_id, ["completed", "completed"]))
+
+      HalC2.Streams.transact(fork_id, :thread, fn state ->
+        unsent = &Map.merge(&1, %{"startedAt" => nil, "status" => "failed"})
+        place = &Map.put(&1, "lastRunOrdinal", nil)
+
+        {[
+           Orchestration.upsert(state, "run", first["id"], unsent),
+           Orchestration.upsert(state, "provider-thread", first["providerThreadId"], place)
+         ], :ok}
+      end)
+
+      {:ok, _} = send_message(fork_id, "msg-fork-2", "/compact")
+      state = await_statuses(fork_id, ["completed", "failed", "completed"])
+
+      assert StreamState.get(state, "provider-thread")[first["providerThreadId"]]["forkedRunId"] ==
+               first["id"]
     end
 
     # hal-c2#2581: the fork muted each stored link, and a link that is not an object

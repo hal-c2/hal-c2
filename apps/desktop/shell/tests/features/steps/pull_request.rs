@@ -378,6 +378,8 @@ struct FakeReview {
     threads: Vec<Value>,
     viewed: BTreeSet<String>,
     refuse_viewed: bool,
+    /// The host is limiting requests: reads of the pull request fail.
+    limited: bool,
     /// Every change asked of the host, by method.
     sent: Vec<String>,
     slices: usize,
@@ -397,6 +399,9 @@ struct FakeReview {
     url: Option<String>,
 }
 
+const LIMITED: &str =
+    "github.com's API rate limit was reached; calls are paused until it resets at 10:00:45 UTC.";
+
 const CART_PATCH: &str = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,2 +1,2 @@\n const total = 0;\n-const tax = 1;\n+const tax = 2;\n";
 const TAX_PATCH: &str = "diff --git a/src/tax.ts b/src/tax.ts\n--- a/src/tax.ts\n+++ b/src/tax.ts\n@@ -1 +1,2 @@\n export const rate = 0.2;\n+export const reduced = 0.1;\n";
 
@@ -414,6 +419,10 @@ fn serve_review(mc: &mut FakeMc) {
     mc.on_rpc("pullRequests.detail", |mc, rpc| {
         let stacked = !mc.part::<FakePullRequests>().stack.is_empty();
         let fake = mc.part::<FakeReview>();
+        if fake.limited {
+            mc.refuse(rpc, LIMITED);
+            return Ok(());
+        }
         let state = fake.state.clone().unwrap_or_else(|| "open".into());
         let actions = if fake.write_access || stacked {
             json!(["merge", "close"])
@@ -455,6 +464,10 @@ fn serve_review(mc: &mut FakeMc) {
     });
     mc.on_rpc("pullRequests.activity", |mc, rpc| {
         let fake = mc.part::<FakeReview>();
+        if fake.limited {
+            mc.refuse(rpc, LIMITED);
+            return Ok(());
+        }
         let answer = json!({"comments": fake.comments, "commentCount": fake.comments.len(),
                             "commentsTruncated": false, "reviewThreads": fake.threads,
                             "commits": []});
@@ -583,6 +596,14 @@ fn serve_review(mc: &mut FakeMc) {
         Ok(())
     });
     mc.on_http("/api/pull-requests/diff", |mc, body, respond| {
+        if mc.part::<FakeReview>().limited {
+            respond.send(
+                502,
+                &json!({"_tag": "PullRequestOperationError", "operation": "diff",
+                        "detail": LIMITED}),
+            );
+            return Ok(());
+        }
         mc.part::<FakeReview>().slices += 1;
         let first = body.get("cursor").is_none();
         respond.send(
@@ -1916,9 +1937,14 @@ pub fn register(steps: &mut Steps) {
         "the pull request number is read as (\\d+)",
         |world, c, _| {
             let brick = shown(world)?;
-            let wanted = format!("#{} · feature/tax to main", c[0]);
+            // GitLab writes `!7`, every other host `#7`.
+            let named = ["#", "!"].map(|sign| format!("{sign}{} · feature/tax to main", c[0]));
             world.wait_for_with(
-                move |w| brick.shows(w, &wanted).unwrap_or(false),
+                move |w| {
+                    named
+                        .iter()
+                        .any(|name| brick.shows(w, name).unwrap_or(false))
+                },
                 dialog_is("the pull request to be shown"),
             )?;
             expect!(
@@ -2721,7 +2747,82 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
+    steps.step(
+        "reading pull request (\\d+) again fails because the host is limiting requests",
+        |world, _, _| {
+            let brick = show_review(world, 700.0, 800.0)?;
+            world.mc.part::<FakeReview>().limited = true;
+            brick.click(world, "reviewReload")?;
+            world.sync()?;
+            world.wait_for_with(
+                |w| {
+                    read_review(w, |r| r.message() == LIMITED && r.code_message() == LIMITED)
+                        .unwrap_or(false)
+                },
+                describe_review,
+            )
+        },
+    );
+    steps.step(
+        "a read of pull request (\\d+) works again",
+        |world, _, _| {
+            world.mc.part::<FakeReview>().limited = false;
+            shown(world)?.click(world, "reviewReload")?;
+            world.sync()
+        },
+    );
+
     // Outcomes.
+    steps.step(
+        "the review page still shows pull request (\\d+) and says why",
+        |world, _, _| {
+            let brick = shown(world)?;
+            let said = format!("{LIMITED} The pull request shows as last read.");
+            world.wait_for_with(
+                move |w| {
+                    brick
+                        .find(w, "reviewStale")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| {
+                            brick.flag(w, t, "visible") && brick.text_of(w, t, "text") == said
+                        })
+                        && brick.shows(w, "Tax line fix").unwrap_or(false)
+                        && brick.shows(w, "Rounds the tax line.").unwrap_or(false)
+                },
+                describe_review,
+            )?;
+            let files = code(world, |d| d.paths())?;
+            let remarks = read_review(world, |r| r.conversation().len())?;
+            expect!(
+                files == ["src/cart.ts", "src/tax.ts"] && remarks == 1,
+                "{}",
+                describe_review(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step("the reason is gone from the review page", |world, _, _| {
+        let brick = shown(world)?;
+        world.wait_for_with(
+            move |w| {
+                read_review(w, |r| {
+                    r.status() == "ready"
+                        && r.code_status() == "ready"
+                        && r.message().is_empty()
+                        && r.code_message().is_empty()
+                })
+                .unwrap_or(false)
+                    && brick
+                        .find(w, "reviewStale")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| !brick.flag(w, t, "visible"))
+                    && brick.shows(w, "Tax line fix").unwrap_or(false)
+            },
+            describe_review,
+        )
+    });
     steps.step(
         "the description, conversation, checks and code are shown on its review page",
         |world, _, _| {

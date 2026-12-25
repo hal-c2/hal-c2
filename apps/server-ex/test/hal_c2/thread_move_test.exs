@@ -134,6 +134,36 @@ defmodule HalC2.ThreadMoveTest do
     assert message =~ "no machine desktop"
   end
 
+  # As one that waits for a reset does: HAL-C2 tries its refused continuation again.
+  test "a subagent whose continuation is tried again stays until it is stopped", %{
+    context: context
+  } do
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan", "shop")
+    context = World.create_thread(context, "Look", "shop")
+    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
+    limited_child(caller, id, nil)
+    # Its latest run is the continuation, and no limit stopped that one.
+    wait = %{"runId" => "again", "dueAt" => "2099-01-01T07:00:00.000Z", "hint" => "Later."}
+    again = %{"id" => "again", "ordinal" => 2, "status" => "failed", "rootNodeId" => "again"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"run", "again", %{"s" => again}},
+        {"thread", id, %{"s" => %{"continuationRetry" => wait}}}
+      ])
+
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "Look goes on with its task when HAL-C2 continues it again."
+
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "no machine desktop"
+  end
+
   # Review of #3842: until the next sweep arms it, a child that just stopped reads as one
   # nothing resumes.
   test "a subagent stays from the moment its limit ends its run, when the settings resume it",

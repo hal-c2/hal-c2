@@ -132,9 +132,11 @@ impl Example {
         // As the app's shell: the shell's `Window` gets a window of its own,
         // where its popups find their overlay.
         ljos_controls::WindowSystem::of(&engine).set_host(|| {});
-        engine.set_wall_clock_origin(Some(NOW_MS));
         // Before the shell starts, for its timers to start on the window's clock.
         let mut window = TestWindow::new(&engine, width, height);
+        // On the window's clock: pinned on the engine's own before it, the time
+        // the test began at would move with how long the window took to make.
+        engine.set_wall_clock_origin(Some(NOW_MS));
         let disconnected = Rc::new(Disconnected::default());
         let launch = Launch {
             config_dir: Some(config),
@@ -717,9 +719,16 @@ fn first_snapshot(engine: &Engine) {
     );
 }
 
-/// The window's connection live, as ConnectionHealthController publishes it.
+/// The window's connection live, over a thread list with nothing in it.
 fn connected(engine: &Engine) {
     first_snapshot(engine);
+    connection_live(engine);
+}
+
+/// The window's connection live, as ConnectionHealthController publishes it.
+/// For a test whose MC sent the threads: [`connected`]'s empty list would
+/// take the place of what the shell made of them.
+fn connection_live(engine: &Engine) {
     Bridge::of(engine).publish(
         engine,
         "connection",
@@ -1538,7 +1547,7 @@ fn the_thread_header_chip_leaves_the_header_its_controls() {
                     serde_json::json!({"t": "shell.mc", "mc": "a", "online": false}),
                 );
             }
-            connected(&engine);
+            connection_live(&engine);
             Bridge::of(&engine).publish(
                 &engine,
                 "threadComputer",
@@ -3157,7 +3166,7 @@ fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
         "thread.open",
         serde_json::json!({"key": "env-1:t1"}),
     );
-    connected(&engine);
+    connection_live(&engine);
     for frame in conversation() {
         mc.frame(&engine, "stream", "env-1", frame);
     }

@@ -242,7 +242,8 @@ defmodule HalC2.GitHub do
     end
   end
 
-  defp paused(host, until),
+  @doc "What a call held back by `host`'s rate limit says, until `until` (Unix ms)."
+  def paused(host, until),
     do: "#{host}'s API rate limit was reached; calls are paused until it resets at #{at(until)}."
 
   defp reserved(host, until),
@@ -285,10 +286,13 @@ defmodule HalC2.GitHub do
 
   @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
 
-  # `Retry-After` is seconds, or an HTTP date.
-  defp retry_at(nil, _now), do: nil
+  @doc """
+  The time (Unix ms) a header gives as an HTTP date, or as `Retry-After`'s seconds from
+  `now`; nil for neither.
+  """
+  def retry_at(nil, _now), do: nil
 
-  defp retry_at(value, now) do
+  def retry_at(value, now) do
     with nil <- integer(value),
          [_, day, month, year, time] <-
            Regex.run(~r/^\w{3}, (\d{2}) (\w{3}) (\d{4}) (\d\d:\d\d:\d\d) GMT$/, value),
@@ -586,7 +590,11 @@ defmodule HalC2.GitHub do
 
   defp include?(_args), do: false
 
-  defp head("HTTP/" <> _ = out) do
+  @doc """
+  What a CLI's `api --include` printed: `{%{status: status, headers: headers}, body}`,
+  the header names lowercase, or `{nil, out}` when it printed no head.
+  """
+  def head("HTTP/" <> _ = out) do
     [head, body] =
       case String.split(out, ~r/\r?\n\r?\n/, parts: 2) do
         [head, body] -> [head, body]
@@ -610,7 +618,7 @@ defmodule HalC2.GitHub do
     {%{status: status, headers: headers}, body}
   end
 
-  defp head(out), do: {nil, out}
+  def head(out), do: {nil, out}
 
   # gh's own messages, auth trouble, a rate limit or a missing object, are matched only on
   # stderr: a GraphQL answer with `errors` still prints its body, user-written titles
