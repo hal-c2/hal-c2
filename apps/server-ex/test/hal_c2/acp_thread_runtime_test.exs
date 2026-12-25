@@ -263,6 +263,27 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     await_message(thread_id, "steered: use the new API")
   end
 
+  # The sandbox blanks the MC's own variables, except those the launch sets itself.
+  test "an OpenCode in a sandboxed review is not given the config the MC was started with",
+       %{work: work, dir: dir, config_log: config_log, trace: trace} do
+    config = JSON.encode!(%{"provider" => %{"own" => %{"options" => %{"apiKey" => "secret"}}}})
+    Env.put_system("OPENCODE_CONFIG_CONTENT", config)
+
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_waiting_file(thread_id, trace <> ".waiting")
+    assert %{"provider" => %{"own" => _}} = session_config(thread_id, dir, config_log)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    review = Map.put(:sys.get_state(runtime).turn, :review_sandbox, true)
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(thread_id, review)
+
+    assert session_config(thread_id, dir, config_log) == %{
+             "permission" => %{"external_directory" => "allow"}
+           }
+  end
+
   test "an OpenCode config from the instance keeps its settings when its task tool is denied",
        %{work: work, dir: dir, config_log: config_log} do
     start_supervised!(HalC2.Mcp)

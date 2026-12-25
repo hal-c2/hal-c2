@@ -1894,7 +1894,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
-         env = opencode_permissions(instance, mcp, mode, env),
+         env = opencode_permissions(instance, mcp, mode, env, review?),
          # In an agent sandbox no other copy takes over.
          cli = if(Map.get(context, :contain) == nil, do: HalC2.Acp.starting(instance, agent)),
          {:started, {:ok, conn}, _cli} <-
@@ -2016,13 +2016,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # value the finished launch environment carries, which may come from the instance's
   # variables or the project's environment, and only then from the MC's own, the order
   # they apply in (`HalC2.ProjectEnvironment`).
-  defp opencode_permissions(instance, mcp, mode, env) do
+  defp opencode_permissions(instance, mcp, mode, env, review?) do
     workers_only = HalC2.Mcp.workers_only?(mcp)
     full_access = mode == "full-access"
 
     if HalC2.Acp.driver(instance) == "opencode" and (workers_only or full_access) do
       config =
-        case JSON.decode(opencode_config(env) || "") do
+        case JSON.decode(opencode_config(env, review?) || "") do
           {:ok, %{} = config} -> config
           _ -> %{}
         end
@@ -2055,8 +2055,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The launch's `OPENCODE_CONFIG_CONTENT`: in the final environment the launch
   # variables follow the project's, so the last entry is the one that applies;
-  # with none, the MC's own variable is the one the agent would inherit.
-  defp opencode_config(env) do
+  # with none, the MC's own variable is the one the agent would inherit. A sandboxed
+  # review inherits none (`HalC2.AgentSandbox.env/2`): it may hold the user's keys.
+  defp opencode_config(env, review?) do
     env
     |> Enum.reverse()
     |> Enum.find_value(fn
@@ -2064,6 +2065,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       _ -> nil
     end)
     |> case do
+      nil when review? -> nil
       nil -> System.get_env("OPENCODE_CONFIG_CONTENT")
       value -> value
     end
