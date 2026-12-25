@@ -42,6 +42,19 @@ ScrollView {
     readonly property bool awayFromEnd: timeline.kind === "thread"
         && (!timeline.showingLatest || contentHeight - layoutHeight - contentY > 1)
 
+    // Whether the selected request's row has left the view, so the panel under the
+    // timeline says it instead. A row the panel itself pushes out stays out, so the
+    // two never alternate. Told to the host only when it changes.
+    function checkApproval() {
+        const anchor = timeline.approvalAnchor
+        const hidden = !!anchor && (awayFromEnd
+            || contentHeight - rowTop(anchor.key) - anchor.line > layoutHeight)
+        if (hidden !== Shell.state.approvals.offscreen) {
+            Shell.dispatch("approval.offscreen", { hidden })
+        }
+    }
+    onAwayFromEndChanged: Qt.callLater(checkApproval)
+
     // A thread opened (or another one chosen) shows its newest output once its rows
     // arrive, however far the last one was scrolled; the page key says which thread.
     readonly property var pageKey: Shell.state.page.key ?? null
@@ -51,7 +64,10 @@ ScrollView {
         opening = true
         openingHeight = -1
     }
-    onTimelineChanged: if (opening && timeline.items.length > 0) settleOpening()
+    onTimelineChanged: {
+        if (opening && timeline.items.length > 0) settleOpening()
+        Qt.callLater(checkApproval)
+    }
 
     // Rows mount over a few frames: every height change while opening goes to the
     // bottom again. opentui-qml's callLater flushes once, on the first timer turn,
@@ -120,8 +136,12 @@ ScrollView {
             if (added > 0) scrollBy(added)
         }
         askForEarlier()
+        Qt.callLater(checkApproval)
     }
-    onLayoutHeightChanged: askForEarlier()
+    onLayoutHeightChanged: {
+        askForEarlier()
+        Qt.callLater(checkApproval)
+    }
 
     // A timeline that leaves room in the view loads the turns before it by itself.
     function askForEarlier() {

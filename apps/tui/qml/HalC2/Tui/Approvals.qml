@@ -4,7 +4,8 @@ import OpenTUI
 // answered on, under the timeline at its width.
 // The selected one says what kind of permission it wants and answers to the
 // chords its options name (^A approve, ^S always, ^R decline, ^X cancel);
-// ↑/↓ pick another while the prompt is empty. A request whose provider is gone
+// ↑/↓ pick another while the prompt is empty; with the selected one on its row,
+// the panel says so instead of offering chords. A request whose provider is gone
 // shows why it cannot be answered instead.
 Rectangle {
     id: panel
@@ -80,14 +81,14 @@ Rectangle {
     }
     Text {
         objectName: "approvalHint"
-        visible: panel.approvals.canRespond
+        visible: panel.approvals.hint !== ""
         wrapMode: "word"
         text: panel.approvals.hint
         color: Theme.colors.dim
     }
     Text {
         objectName: "approvalProblem"
-        visible: !panel.approvals.canRespond
+        visible: panel.approvals.problem !== ""
         wrapMode: "word"
         text: panel.approvals.problem
         color: Theme.colors.error

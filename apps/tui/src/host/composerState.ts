@@ -407,6 +407,17 @@ interface Returned {
   readonly contexts: ReadonlyArray<KnownComposerContextRecord>;
 }
 
+/** Two drafts of one prompt as one, `first` above `second`, with what both carry. */
+export function mergeDrafts(first: Draft, second: Draft): Draft {
+  return {
+    text: promptAfter(first.text, second.text),
+    images: [...first.images, ...second.images],
+    references: [...new Set([...(first.references ?? []), ...(second.references ?? [])])],
+    contexts: [...(first.contexts ?? []), ...(second.contexts ?? [])],
+    citations: [...(first.citations ?? []), ...(second.citations ?? [])],
+  };
+}
+
 /**
  * The draft an ended edit of a queued message leaves: `text`, then what was given
  * to the draft meanwhile. Context chips stay, so none given back is lost.
@@ -419,7 +430,7 @@ function afterEdit({ editing, contexts = [] }: Draft, text: string): Draft {
   };
 }
 
-interface Draft {
+export interface Draft {
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
   readonly references?: ReadonlyArray<string>;
   /** Context picked elsewhere (terminal output, a note on a diff line), sent with the reply. */
@@ -2939,14 +2950,21 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
           },
           (error) => {
-            if (stillShown()) newDraft = { ...newDraft!, sending: false };
-            else if (newDraft) {
-              setDraft(NEW_TARGET, (current) => ({
-                text: promptAfter(sent.text, current.text),
-                images: [...sent.images, ...current.images],
-              }));
-            } else unsent = sent;
-            store.setStatus(`create failed: ${String(error)}`, "error");
+            let kept = "";
+            if (stillShown()) {
+              newDraft = { ...newDraft!, sending: false };
+              // An earlier message that could not be sent joins it.
+              const earlier = unsent;
+              unsent = null;
+              if (earlier) setDraft(NEW_TARGET, (current) => mergeDrafts(earlier, current));
+            } else if (newDraft && !newDraft.sending) {
+              setDraft(NEW_TARGET, (current) => mergeDrafts(sent, current));
+            } else {
+              // No draft is open, or the one that is will be dropped once it is sent.
+              unsent = unsent ? mergeDrafts(unsent, sent) : sent;
+              kept = " (It is in the new-thread draft.)";
+            }
+            store.setStatus(`create failed: ${String(error)}${kept}`, "error");
             publish();
           },
         ),
@@ -4363,7 +4381,7 @@ export function createComposer(options: ComposerOptions): Composer {
     pickerRows,
     pick,
     idle: async () => {
-      while (inflight.size > 0) await Promise.allSettled([...inflight]);
+      while (inflight.size > 0) await Promise.allSettled(inflight);
     },
     context: () => {
       const detail = selectedDetail();

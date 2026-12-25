@@ -194,6 +194,8 @@ export interface TimelineLine {
   }> | null;
   /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
   readonly pan?: string;
+  /** The request this row heads, when it waits for approval. */
+  readonly approval?: string;
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -246,6 +248,8 @@ export interface TimelineItem {
 export interface TimelineState {
   /** The pending approvals drawn on a row; the others show under the timeline. */
   readonly approvalRows: ReadonlyArray<string>;
+  /** Where the selected request's row starts, for the view to say when it is off screen. */
+  readonly approvalAnchor: { readonly key: string; readonly line: number } | null;
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
@@ -441,6 +445,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       canLoadEarlier: false,
       rowCount: 0,
       approvalRows: [],
+      approvalAnchor: null,
       windowStart: 0,
       windowEnd: 0,
       working: null,
@@ -726,6 +731,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     canLoadEarlier: window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns,
     rowCount: rows.length,
     approvalRows: [...ctx.drawnApprovals],
+    approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
     windowStart: window.start,
     windowEnd: window.end,
     working: working
@@ -1611,6 +1617,17 @@ function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   });
 }
 
+function approvalAnchor(
+  items: ReadonlyArray<TimelineItem>,
+  requestId: string | null,
+): TimelineState["approvalAnchor"] {
+  for (const { key, lines } of items) {
+    const at = lines.findIndex((entry) => entry.approval === requestId);
+    if (requestId !== null && at >= 0) return { key, line: at };
+  }
+  return null;
+}
+
 /**
  * The call each pending request waits on, by entry id. Codex names a request after its
  * call; Claude does not, so there the running command the prompt quotes is the one.
@@ -1627,18 +1644,33 @@ function approvalCalls(
     )
     .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []));
   for (const approval of pending) {
-    // A call that only reads the same must still be running to be the one that waits.
-    const call =
-      entries.findLast((entry) => !calls.has(entry.id) && isNamedCall(entry.item, approval)) ??
-      entries.findLast(
-        (entry) =>
-          !calls.has(entry.id) &&
-          entry.item?.status === "running" &&
-          runsAskedCommand(entry.item, approval),
-      );
+    const named = entries.findLast((entry) => isNamedCall(entry.item, approval));
+    if (named) calls.set(named.id, approval);
+  }
+  // A command alone says which call waits only when one running call and one request match.
+  const running = entries.filter(
+    (entry) => !calls.has(entry.id) && entry.item?.status === "running",
+  );
+  const unnamed = pending.filter((approval) => ![...calls.values()].includes(approval));
+  for (const approval of unnamed) {
+    const call = onlyMatch(approval, unnamed, running, (entry, asked) =>
+      runsAskedCommand(entry.item, asked),
+    );
     if (call) calls.set(call.id, approval);
   }
   return calls;
+}
+
+/** The call `asked` is about, if it fits no other call and no other request fits that call. */
+function onlyMatch<Call, Request>(
+  asked: Request,
+  requests: ReadonlyArray<Request>,
+  calls: ReadonlyArray<Call>,
+  fits: (call: Call, asked: Request) => boolean,
+): Call | undefined {
+  const [call, another] = calls.filter((candidate) => fits(candidate, asked));
+  if (call === undefined || another !== undefined) return undefined;
+  return requests.filter((other) => fits(call, other)).length === 1 ? call : undefined;
 }
 
 interface Asked {
@@ -1676,13 +1708,18 @@ function withoutApprovalRows(
     const item = (activity.payload as { turnItem?: WorkLogEntry["item"] } | null)?.turnItem;
     return item?.type === "command_execution" || item?.type === "file_change" ? [item] : [];
   });
+  const decided = activities.flatMap((activity) => {
+    const asked = activity.payload as Asked & { status?: string };
+    return activity.kind === "approval.resolved" && asked.status === "completed" ? [asked] : [];
+  });
   return activities.filter((activity) => {
     if (!activity.kind.startsWith("approval.")) return true;
     const asked = activity.payload as Asked & { status?: string };
     if (activity.kind === "approval.requested") return !pendingIds.has(asked.requestId);
     return !(
       asked.status === "completed" &&
-      items.some((item) => isNamedCall(item, asked) || runsAskedCommand(item, asked))
+      (items.some((item) => isNamedCall(item, asked)) ||
+        onlyMatch(asked, decided, items, runsAskedCommand) !== undefined)
     );
   });
 }
@@ -1709,7 +1746,7 @@ function approvalLines(
     wrapCells(text, Math.max(8, ctx.width - 6)).map((row) =>
       line(styled(chunk(`    ${row}`, { fg }))),
     );
-  const lines = [
+  const heading = [
     line(
       styled(
         chunk(selected ? "▸ " : `${workLogIcon(entry)} `, { fg: palette.warning }),
@@ -1721,6 +1758,9 @@ function approvalLines(
         }),
       ),
     ),
+  ];
+  const lines = [
+    { ...heading[0]!, approval: requestId },
     ...wrapped(command, palette.text),
     ...[said.reason, said.why].filter(Boolean).flatMap((text) => wrapped(text, palette.dim)),
     ...said.warnings.flatMap((warning) => wrapped(warning.text, palette.warning)),

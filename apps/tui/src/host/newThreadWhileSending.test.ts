@@ -8,6 +8,7 @@ import {
   type ComposerWorld,
 } from "../../features/support/steps/composer.steps.ts";
 import { findObject, pressKey, settle } from "../../features/support/world.ts";
+import { mergeDrafts } from "./composerState.ts";
 
 const worlds: ComposerWorld[] = [];
 
@@ -63,5 +64,81 @@ describe("a first message that fails after another draft was started", () => {
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
     expect(promptText(ctx)).toBe("Build the cart");
+  });
+});
+
+/** A new thread's first message, then another's, neither answered yet. */
+async function sendTwo() {
+  const { ctx, fail } = await sendNewThread("Build the cart");
+  let settleSecond!: (ok: boolean) => void;
+  const second = new Promise<never>((resolve, reject) => {
+    settleSecond = (ok) => (ok ? resolve("t-new" as never) : reject(new Error("no worktree")));
+  });
+  ctx.fake!.override("createThread", () => second);
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  await typeIntoPrompt(ctx, "Then the tests");
+  ctx.held = ctx.held! + 1;
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  const finishSecond = async (ok: boolean) => {
+    settleSecond(ok);
+    ctx.held = ctx.held! - 1;
+    await settle(ctx);
+  };
+  return { ctx, fail, finishSecond };
+}
+
+const status = (ctx: ComposerWorld) => (ctx.host!.state.get("status") as { text: string }).text;
+
+describe("first messages that fail while another is being sent", () => {
+  it("survives the second one being made, and says where it went", async () => {
+    const { ctx, fail, finishSecond } = await sendTwo();
+    await fail();
+    expect(status(ctx)).toContain("It is in the new-thread draft.");
+    await finishSecond(true);
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    expect(promptText(ctx)).toBe("Build the cart");
+  });
+
+  it("joins the second one when that fails too", async () => {
+    const { ctx, fail, finishSecond } = await sendTwo();
+    await fail();
+    await finishSecond(false);
+    expect(promptText(ctx)).toContain("Build the cart");
+    expect(promptText(ctx)).toContain("Then the tests");
+  });
+
+  it("keeps both when no draft is open", async () => {
+    const { ctx, fail, finishSecond } = await sendTwo();
+    // Put the second draft away while its message is on its way.
+    ctx.host!.dispatch("newThread.cancel");
+    await settle(ctx);
+    await fail();
+    await finishSecond(false);
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    expect(promptText(ctx)).toContain("Build the cart");
+    expect(promptText(ctx)).toContain("Then the tests");
+  });
+});
+
+describe("merging two drafts", () => {
+  it("keeps every part of both", () => {
+    const part = (name: string) => ({
+      text: name,
+      images: [{ name }] as never,
+      references: [name, "shared.ts"],
+      contexts: [{ contextId: name }] as never,
+      citations: [{ id: name }] as never,
+    });
+    expect(mergeDrafts(part("a"), part("b"))).toEqual({
+      text: expect.stringMatching(/a[\s\S]*b/),
+      images: [{ name: "a" }, { name: "b" }] as never,
+      references: ["a", "shared.ts", "b"],
+      contexts: [{ contextId: "a" }, { contextId: "b" }] as never,
+      citations: [{ id: "a" }, { id: "b" }] as never,
+    });
   });
 });

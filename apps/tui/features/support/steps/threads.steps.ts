@@ -1912,10 +1912,7 @@ step("the list ends with {string} in the dim colour", async (ctx: World, text: s
   }
   await flush(ctx);
   const rows = await regionRows(ctx, list);
-  const last = rows
-    .map((row) => row.trim())
-    .filter((row) => row !== "")
-    .at(-1);
+  const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);
   expectColour((await textWithin(ctx, list, text)).span.fg, THEME.dim);
 });

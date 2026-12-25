@@ -127,6 +127,8 @@ export interface ThreadView {
   readonly sync: (next: StoreState, prev: StoreState | null) => void;
   /** The conversation pane's width changed (layout). */
   readonly setPaneWidth: (width: number) => void;
+  /** The connection was up and is lost: answers on their way may not have arrived. */
+  readonly connectionLost: () => void;
   /** Handle a thread action; false when the action is not ours. */
   readonly dispatch: (action: string, payload: unknown) => boolean;
   /** "userInput" while a question waits for an answer, otherwise "compose". */
@@ -274,6 +276,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let rowedApprovals = "";
   // Answers sent and not yet settled, by request, with the thread that asked.
   const answeringApprovals = new Map<string, string>();
+  /** The selected request's row is out of view, as the timeline last said. */
+  let approvalOffscreen = false;
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
   /**
@@ -900,19 +904,25 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const index = Math.min(approvalIndex, Math.max(0, count - 1));
     const active = approvals[index] ?? null;
     const rowed = new Set(timeline?.approvalRows);
-    const unrowed = approvals.filter((approval) => !rowed.has(approval.requestId));
-    // The panel speaks of the selected request only when no row already does.
-    const spoken = active && !rowed.has(active.requestId) ? active : null;
+    // What the panel says: the requests with no row, and the selected one while its
+    // row is off screen, so nothing is answered that cannot be seen.
+    const unrowed = approvals.filter(
+      (approval) => !rowed.has(approval.requestId) || (approvalOffscreen && approval === active),
+    );
+    const spoken = active && unrowed.includes(active) ? active : null;
     const said = spoken ? describeApproval(spoken) : null;
+    // With the selected request on its row, the panel names another and how to reach it.
+    const named = spoken ?? unrowed[0] ?? null;
     state.set("approvals", {
       count,
       index,
       panel: unrowed.length > 0,
+      offscreen: approvalOffscreen,
       // The icon a call waiting for the user has on a row.
       icon: TOOL_ICONS.userInput.glyph,
-      countText: count > 1 ? `${index + 1}/${count}` : "",
+      countText: named && count > 1 ? `${approvals.indexOf(named) + 1}/${count}` : "",
       // What kind of permission the selected request wants.
-      title: spoken ? approvalTitle(spoken.requestKind) : "",
+      title: named ? approvalTitle(named.requestKind) : "",
       items: unrowed.map((approval) => ({
         requestId: approval.requestId,
         label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
@@ -924,9 +934,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       why: said?.why ?? "",
       canRespond: said?.canRespond ?? false,
       problem: said?.problem ?? "",
-      hint:
-        unrowed.length > 0 && (!said || said.canRespond)
-          ? [...(count > 1 ? ["↑/↓ select"] : []), ...(said?.chords ?? [])].join(" · ")
+      // The answer chords are offered only for the request they would answer.
+      hint: said
+        ? said.canRespond
+          ? [...(count > 1 ? ["↑/↓ select"] : []), ...said.chords].join(" · ")
+          : ""
+        : named
+          ? "↑/↓ select it to answer"
           : "",
     });
     // Say once why a request cannot be answered.
@@ -1739,9 +1753,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     approvals = detail ? derivePendingApprovals(detail.activities) : [];
     approvalIndex = Math.min(approvalIndex, Math.max(0, approvals.length - 1));
-    // A settled request's id is free again: Claude reuses them.
+    // A settled request's id is free again: Claude reuses them. One that can no longer
+    // be answered has nothing on its way either.
     for (const [requestId, threadId] of answeringApprovals) {
-      if (threadId === detail?.id && !approvals.some((a) => a.requestId === requestId))
+      const still = approvals.find((approval) => approval.requestId === requestId);
+      if (threadId === detail?.id && (!still || still.notResumable))
         answeringApprovals.delete(requestId);
     }
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
@@ -1784,6 +1800,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "approval.approve":
         if (!selectApproval(payload)) return false;
         answerApproval("accept");
+        return true;
+      case "approval.offscreen":
+        approvalOffscreen = (payload as { hidden?: unknown }).hidden === true;
+        publishApprovals();
         return true;
       case "approval.decline":
         if (!selectApproval(payload)) return false;
@@ -2156,6 +2176,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   return {
     sync,
+    // An answer on its way when the connection dropped may never have arrived: what
+    // the MC still asks can be answered again, and it refuses a second answer.
+    connectionLost: () => {
+      if (answeringApprovals.size === 0) return;
+      answeringApprovals.clear();
+      publishTimeline();
+    },
     setPaneWidth: (width) => {
       const nextComposerWidth = options.composerWidth?.() ?? 0;
       if (nextComposerWidth !== composerWidth) {
