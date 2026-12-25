@@ -126,7 +126,9 @@ defmodule HalC2.JsonRpc.ConnectionTest do
 
     ref = Process.monitor(conn)
     assert {:error, %{"exitCode" => 1}} = Connection.call(conn, "start", %{})
-    assert_receive {:DOWN, ^ref, :process, ^conn, _}
+    # Its stop comes after the answer: without systemd it looks through /proc for what
+    # the program left.
+    assert_receive {:DOWN, ^ref, :process, ^conn, _}, HalC2.Test.Wait.ms()
     assert Connection.stop(conn) == :ok
   end
 

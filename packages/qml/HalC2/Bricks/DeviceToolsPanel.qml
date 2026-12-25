@@ -246,14 +246,12 @@ Rectangle {
                 font.pixelSize: Theme.type.meta.size
                 font.weight: Font.Medium
             }
-            BusyIndicator {
+            StatusIcon {
                 objectName: "toolsSpinner"
                 anchors.left: parent.left
                 anchors.leftMargin: 52
                 anchors.verticalCenter: parent.verticalCenter
-                width: 16
-                height: 16
-                running: visible
+                agentState: "working"
                 visible: root.view !== null && root.view.pending
             }
             ShellButton {

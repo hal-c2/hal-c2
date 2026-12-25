@@ -141,7 +141,8 @@ fn relative_luminance(color: Color) -> f64 {
     0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
 
-fn contrast(a: Color, b: Color) -> f64 {
+/// The WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color, b: Color) -> f64 {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }

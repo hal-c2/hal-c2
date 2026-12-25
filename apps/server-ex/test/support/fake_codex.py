@@ -22,6 +22,7 @@ import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is se
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
@@ -585,6 +586,7 @@ for line in sys.stdin:
             lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
             say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
             continue
+        fake_servers.run(text)
         # "hook EVENT stops: REASON" has a Codex hook on EVENT stop the turn with REASON
         # (and a warning beside it), and Codex end the turn interrupted.
         hook = re.match(r"hook (\S+) stops: (.*)$", text, re.S)
@@ -849,7 +851,9 @@ for line in sys.stdin:
                 {"id": name.lower(), "header": name, "question": f"Which {name.lower()}?", "options": [{"label": "Red", "description": "Warm"}]}
                 for name in ["Color", "Trim"]]}})
             continue
-        if "ask" in text:
+        # Said by the user: where a message's file is saved can have the letters too
+        # (a checkout named "scheduled-tasks").
+        if "ask" in re.sub(r"\[Attached \w+ \".*?\" is saved at: [^\]]*\]", "", text):
             pending_ctx = ctx
             hold_after_answer = "then hold" in text
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [

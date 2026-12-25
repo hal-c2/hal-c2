@@ -28,6 +28,9 @@ Window {
     // The notices keep these two themselves.
     property int shellConnectionNotices: 0
     property ConnectionNotice connectionPlace: null
+    // More of what the user can do about it, for the notice's popover (the
+    // phone's way out of an environment).
+    property Component connectionActions: null
     // macOS: a root whose content reaches under the title bar asks for the
     // bar to be a unified toolbar's height, the system's buttons centred in
     // its band (the shell's macos_window). The shell then sets

@@ -3,9 +3,18 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
   import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
+  alias HalC2.Steps.SourceControl.Shared
   alias HalC2.Test.Mc.World
 
-  defp git(context, args), do: World.git!(context.cwd, args)
+  defp git(context, args), do: git!(context.cwd, args)
+
+  # Without this machine's global git settings, which CI does not have.
+  @plain_git [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+
+  defp git!(dir, args) do
+    {out, 0} = System.cmd("git", args, cd: dir, env: @plain_git, stderr_to_stdout: true)
+    String.trim(out)
+  end
 
   defp refs(context) do
     assert {:ok, %{"refs" => refs}} = context.reply
@@ -350,7 +359,10 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
              snapshot = HalC2.Vcs.Watch.subscribe(context.cwd, self())
 
     assert snapshot["remote"]["aheadOfDefaultCount"] == 1
-    {_, 0} = System.cmd("sh", ["-c", command], cd: context.cwd, stderr_to_stdout: true)
+
+    {_, 0} =
+      System.cmd("sh", ["-c", command], cd: context.cwd, env: @plain_git, stderr_to_stdout: true)
+
     context
   end
 
@@ -781,5 +793,300 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
   defp refute_shown(cwd, branch) do
     refute_received {:hal_c2_vcs, ^cwd,
                      %{"_tag" => "localUpdated", "local" => %{"refName" => ^branch}}}
+  end
+
+  # --- a list read again after a change ---------------------------------------------------
+
+  # `context.listed` is the reply the client had before the change.
+  step "the user opened the branch list of {string} a moment ago", %{args: [_title]} = context do
+    git(context, ~w(branch feature/old))
+    context = list_refs(context, %{})
+    assert "feature/old" in names(context)
+    refute "round-1" in names(context)
+    Map.put(context, :listed, context.reply)
+  end
+
+  step "the user ran {string} in a terminal", %{args: [command]} = context do
+    {_, 0} =
+      System.cmd("sh", ["-c", command], cd: context.cwd, env: @plain_git, stderr_to_stdout: true)
+
+    context
+  end
+
+  step "the user opens the branch list again", context do
+    context = list_refs(context, %{})
+    Map.put(context, :listing, names(context))
+  end
+
+  # A name with a slash: `"node_modules" is not` and the like belong to other features.
+  step ~r{^"(?<name>[^"/]+/[^"]+)" is not$}, %{args: [name]} = context do
+    refute name in context.listing
+    context
+  end
+
+  step "the branch list of {string} was read a moment ago", %{args: [_title]} = context do
+    git(context, ~w(branch feature/old))
+    context = list_refs(context, %{"refKind" => "local"})
+    assert_as_git_has_it(context)
+    Map.put(context, :listed, context.reply)
+  end
+
+  step "the user creates the branch {string}", %{args: [branch]} = context do
+    {{:ok, %{"refName" => ^branch}}, context} =
+      World.call(context, "vcs.createRef", %{
+        "cwd" => context.cwd,
+        "refName" => branch,
+        "switchRef" => false
+      })
+
+    context
+  end
+
+  # HAL-C2 takes a worktree and its branch away together when its setup is cancelled; the
+  # setup's script holds it open until then, and the list is read while both are there.
+  step "the user removes a worktree and its branch", context do
+    project = World.project(context, "shop")
+
+    script = %{
+      "id" => "setup",
+      "name" => "Setup",
+      "command" => "read _",
+      "icon" => "configure",
+      "runOnWorktreeCreate" => true,
+      "async" => false
+    }
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "scripts" => [script]
+      })
+
+    World.await_row(project.id, &match?([%{"id" => "setup"}], &1["scripts"]))
+
+    context =
+      World.launch_in_worktree(context, "shop", "list the files", %{"branch" => "feature/side"})
+
+    {_, context} =
+      World.await_setup(context, &(World.setup_stage(&1, "setup-script") == "running"))
+
+    context = list_refs(context, %{"refKind" => "local"})
+    assert %{"worktreePath" => path} = Enum.find(refs(context), &(&1["name"] == "feature/side"))
+    assert is_binary(path)
+    context = Map.put(context, :listed, context.reply)
+
+    {{:ok, %{"cancelled" => true}}, context} =
+      World.call(context, "worktreeSetup.cancel", %{"threadId" => context.setup_thread})
+
+    {_, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    refute File.exists?(path)
+    assert git(context, ~w(branch --list feature/side)) == ""
+    context
+  end
+
+  step "the user renames the temporary branch of a new worktree", context do
+    {context, temporary, branch} = launch_and_rename(context, "Tax totals")
+    assert branch != temporary
+    context
+  end
+
+  step "the branch list is read again", context do
+    list_refs(context, %{"refKind" => "local"})
+  end
+
+  step "the list shows the change", context do
+    assert context.reply != context.listed
+    assert_as_git_has_it(context)
+    context
+  end
+
+  # The local branches listed are git's own, with the one checked out and the worktrees.
+  defp assert_as_git_has_it(context) do
+    current = git(context, ~w(branch --show-current))
+
+    expected =
+      for line <- lines(context, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]),
+          do: {line, line == current, checked_out_in(context, line)}
+
+    listed = for ref <- refs(context), do: {ref["name"], ref["current"], ref["worktreePath"]}
+    assert Enum.sort(listed) == Enum.sort(expected)
+  end
+
+  defp lines(context, args), do: context |> git(args) |> String.split("\n", trim: true)
+
+  defp checked_out_in(context, branch) do
+    entries =
+      context |> git(~w(worktree list --porcelain)) |> String.split("\n\n", trim: true)
+
+    Enum.find_value(entries, fn entry ->
+      ["worktree " <> path | fields] = String.split(entry, "\n", trim: true)
+      if "branch refs/heads/#{branch}" in fields, do: path
+    end)
+  end
+
+  # Launches a thread in a new worktree whose temporary branch the writer model names
+  # `words`; returns once the thread's row shows the name the MC made of them.
+  defp launch_and_rename(context, words) do
+    Shared.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"branch" => words}))
+    context = World.launch_in_worktree(context, "shop", "Add tax to the cart")
+
+    {%{"branch" => temporary, "worktreePath" => path}, context} =
+      World.await_setup(context, & &1["worktreePath"])
+
+    assert HalC2.WorktreeSetup.temporary?(temporary)
+    row = World.await_row(context.setup_thread, &(&1["branch"] not in [nil, temporary]))
+    {Map.put(context, :named_worktree, path), temporary, row["branch"]}
+  end
+
+  # An agent of the thread listed them (`hal_c2_worktree_list`) before the outside checkout.
+  step "the list of branches was cached before a new branch was created and checked out outside HAL-C2",
+       context do
+    context = list_worktrees(context)
+    assert %{"current" => true} = Enum.find(refs(context), &(&1["name"] == "feature/tax"))
+    git(context, ~w(checkout -q -b topic/outside))
+    context
+  end
+
+  step "an agent lists worktrees", context do
+    list_worktrees(context)
+  end
+
+  step "the new branch appears as current", context do
+    assert [%{"name" => "topic/outside", "worktreePath" => path}] =
+             Enum.filter(refs(context), & &1["current"])
+
+    assert path == git(context, ~w(rev-parse --show-toplevel))
+    context
+  end
+
+  defp list_worktrees(context),
+    do:
+      Map.put(
+        context,
+        :reply,
+        World.mcp_tool(context, context.thread_title, "hal_c2_worktree_list")
+      )
+
+  # The thread's picker showed "main"; a shell of the user's switched behind the MC's back.
+  step "the thread last showed main but the shell switched to topic", context do
+    context = context |> show_on("main") |> list_refs(%{})
+    assert [%{"name" => "main"}] = Enum.filter(refs(context), & &1["current"])
+    git(context, ~w(switch -q -c topic))
+    context |> list_refs(%{}) |> assert_moved_to("topic")
+  end
+
+  step "the user chooses main in the thread", context do
+    switch(context, "main")
+  end
+
+  step "the checkout returns to main", context do
+    assert_back_on(context, "main")
+  end
+
+  step "a thread was on branch {string} and the agent ran {string} inside the workspace",
+       %{args: [branch, "git switch " <> other = command]} = context do
+    context = clear_branch_name(context, other)
+    git(context, ["branch", other])
+    context = context |> show_on(branch) |> list_refs(%{})
+    assert [%{"name" => ^branch}] = Enum.filter(refs(context), & &1["current"])
+
+    run = JSON.encode!(%{"command" => command, "output" => "", "run" => true})
+    context = World.run_turn(context, context.thread_title, "run command #{run}")
+    assert git(context, ~w(branch --show-current)) == other
+    context |> list_refs(%{}) |> assert_moved_to(other)
+  end
+
+  step "the user picks {string} in the branch picker", %{args: [branch]} = context do
+    switch(context, branch)
+  end
+
+  step "the workspace switches back to {string} instead of treating cached branch metadata as already checked out",
+       %{args: [branch]} = context do
+    assert_back_on(context, branch)
+  end
+
+  # The thread and its checkout on `branch`, as a client showing the thread has it.
+  defp show_on(context, branch) do
+    context = switch(context, branch)
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+    assert %{"local" => %{"refName" => ^branch}} = HalC2.Vcs.Watch.subscribe(context.cwd, self())
+    assert World.thread(context, context.thread_title)["branch"] == branch
+    context
+  end
+
+  # What a client picks a branch by: the list marks `other` current and nothing else, and
+  # the checkout's status names it. The thread, which is in the project folder, keeps its own.
+  defp assert_moved_to(context, other) do
+    cwd = context.cwd
+    before = World.thread(context, context.thread_title)["branch"]
+    assert [%{"name" => ^other}] = Enum.filter(refs(context), & &1["current"])
+
+    assert_receive {:hal_c2_vcs, ^cwd,
+                    %{"_tag" => "localUpdated", "local" => %{"refName" => ^other}}},
+                   5_000
+
+    HalC2.Test.VcsWatch.settle_cwd(cwd)
+    assert World.thread(context, context.thread_title)["branch"] == before
+    context
+  end
+
+  defp assert_back_on(context, branch) do
+    cwd = context.cwd
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+    assert git(context, ~w(symbolic-ref HEAD)) == "refs/heads/#{branch}"
+
+    assert_receive {:hal_c2_vcs, ^cwd,
+                    %{"_tag" => "localUpdated", "local" => %{"refName" => ^branch}}},
+                   5_000
+
+    context = list_refs(context, %{})
+    assert [%{"name" => ^branch}] = Enum.filter(refs(context), & &1["current"])
+    assert World.thread(context, context.thread_title)["branch"] == branch
+    context
+  end
+
+  # --- a detached checkout in a worktree --------------------------------------------------
+
+  step "the thread {string} is in a worktree on {string}", %{args: [title, branch]} = context do
+    context = World.worktree_thread(context, title, "shop", %{"branch" => branch})
+    path = context.worktree.path
+    assert %{"local" => %{"refName" => ^branch}} = HalC2.Vcs.Watch.subscribe(path, self())
+    context
+  end
+
+  # By the worktree's agent, so that the turn's end reads the checkout too.
+  step "a commit is checked out detached in that worktree", context do
+    path = context.worktree.path
+    run = %{"command" => "git checkout -q --detach", "output" => "", "run" => true}
+    context = World.run_turn(context, context.worktree.thread, "run command #{JSON.encode!(run)}")
+    assert git!(path, ~w(branch --show-current)) == ""
+
+    # The MC has seen it: the status names no branch.
+    assert_receive {:hal_c2_vcs, ^path,
+                    %{"_tag" => "localUpdated", "local" => %{"refName" => nil}}},
+                   5_000
+
+    context
+  end
+
+  step "{string} keeps {string} as its branch", %{args: [title, branch]} = context do
+    HalC2.Test.VcsWatch.settle_cwd(context.worktree.path)
+    assert World.thread(context, title)["branch"] == branch
+    assert World.row(context, title)["branch"] == branch
+    context
+  end
+
+  # --- a branch name made from words ------------------------------------------------------
+
+  step "a branch name is made from {string}", %{args: [words]} = context do
+    {context, _temporary, branch} = launch_and_rename(context, words)
+    Map.put(context, :named_branch, branch)
+  end
+
+  step "the branch is named {string}", %{args: [branch]} = context do
+    assert context.named_branch == branch
+    assert git!(context.named_worktree, ~w(branch --show-current)) == branch
+    context
   end
 end

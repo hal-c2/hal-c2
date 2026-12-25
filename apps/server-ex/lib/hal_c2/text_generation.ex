@@ -568,10 +568,11 @@ defmodule HalC2.TextGeneration do
     instance = selection["instanceId"] || "claudeAgent"
     effort = option(selection, "effort")
     effort = if HalC2.Claude.Provider.offers_option?(model, "effort", instance), do: effort
+    settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =
       ~w(-p --output-format json --json-schema) ++
-        [JSON.encode!(schema), "--model", model] ++
+        [JSON.encode!(schema), "--model", HalC2.Claude.Provider.cli_name(model, instance)] ++
         if(is_binary(effort), do: ["--effort", effort], else: []) ++
         ["--settings", JSON.encode!(settings), "--tools", ""] ++
         if(HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
@@ -1816,11 +1817,15 @@ defmodule HalC2.TextGeneration do
     |> MapSet.difference(MapSet.new(@empty_words))
   end
 
-  @doc "A git branch name fragment from free text (`update` when nothing is left)."
+  @doc """
+  A git branch name fragment from free text (`update` when nothing is left). Accented
+  letters keep their plain letter; a Latin letter without one (`ß`) is left out, so it
+  does not split its word.
+  """
   def branch_fragment(raw) do
     raw
     |> String.trim()
-    |> String.downcase()
+    |> HalC2.TextFold.fold_name()
     |> String.replace(~r/['"`]/, "")
     |> String.replace(~r{^[./\s_-]+|[./\s_-]+$}, "")
     |> String.replace(~r{[^a-z0-9/_-]+}, "-")

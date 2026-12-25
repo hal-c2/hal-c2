@@ -54,15 +54,12 @@ Dialog {
         width: dialog.availableWidth
         spacing: 16
 
-        TextField {
+        MobileTextField {
             id: field
 
             objectName: "renameThreadTitle"
-            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Thread title")
-            // Material's hint colour is too faint to read on the theme's fields.
-            placeholderTextColor: Theme.palette.color("placeholder", "#71717a")
             Accessible.name: qsTr("Thread title")
             onAccepted: dialog.accept()
         }

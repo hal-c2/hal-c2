@@ -28,7 +28,8 @@ defmodule HalC2.SourceControl.Cli do
   and `:host`, the GitLab host a `glab` command is for (`GITLAB_HOST`): without it a
   command that names no host goes to the one glab picks from the checkout's remotes or
   the MC's environment, which need not be where the merge request was found
-  (upstream #23695).
+  (upstream #23695). `:any_exit` takes what a command that exits non-zero printed as its
+  answer: `glab auth status` does when one of several servers is not signed in to.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, binary, binary} | {:error, {reason, String.t()}}
@@ -54,8 +55,13 @@ defmodule HalC2.SourceControl.Cli do
         input: opts[:input]
       ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
 
+    any_exit? = opts[:any_exit] == true
+
     case HalC2.Command.run(path, args, run_opts) do
       {:ok, %{code: 0, stdout: out, stderr: err}} ->
+        {:ok, out, err}
+
+      {:ok, %{stdout: out, stderr: err}} when any_exit? ->
         {:ok, out, err}
 
       {:ok, %{stdout: out, stderr: err}} ->
@@ -91,6 +97,8 @@ defmodule HalC2.SourceControl.Cli do
         "az devops login",
         "please run az login",
         "no oauth token",
+        # An OAuth login glab can no longer renew (upstream #27511).
+        "invalid_grant",
         "unauthorized"
       ]) ->
         :unauthenticated
@@ -132,11 +140,27 @@ defmodule HalC2.SourceControl.Cli do
 
   defp not_found?(_exe, _said), do: false
 
-  @doc "The first non-blank line of `text`, trimmed, or nil."
+  # "- Token: gho_…", "✓ Token found: …", "- Token scopes: …" of an auth status.
+  @token_line ~r/^\W*token\b[^:]*:/iu
+  # The hosts' own tokens, wherever else a tool prints one.
+  @token ~r/\b(?:gh[a-z]_|github_pat_|gl[a-z]+-)[A-Za-z0-9_-]{16,}/
+
+  @doc """
+  The first line of `text` that says something, trimmed, or nil: what clients are shown
+  of a tool's output, so a line with its token is passed over and any other token in it
+  replaced.
+  """
   def first_line(text) do
     text
     |> String.split(~r/\r?\n/)
     |> Enum.map(&String.trim/1)
-    |> Enum.find(&(&1 != ""))
+    |> Enum.find(&(&1 != "" and not token_line?(&1)))
+    |> then(&(&1 && redact_tokens(&1)))
   end
+
+  @doc "Whether `line` is one an auth status prints its token, or its scopes, on."
+  def token_line?(line), do: Regex.match?(@token_line, line)
+
+  @doc "`text` with every token of a hosting service replaced."
+  def redact_tokens(text), do: Regex.replace(@token, text, "[REDACTED]")
 end

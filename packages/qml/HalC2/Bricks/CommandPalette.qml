@@ -30,6 +30,7 @@ Popup {
     onRoomChanged: Qt.callLater(refit)
     padding: 8
     closePolicy: Popup.CloseOnPressOutside
+    Accessible.name: qsTr("Command palette")
 
     // fit: the tallest height within room whose list, at rest, ends on the
     // bottom of a row; a group's header goes with the row under it. The list
@@ -80,13 +81,10 @@ Popup {
 
     background: ShellPopoverSurface {}
 
-    // A Popup is no Item, so its name is on its content.
     contentItem: ColumnLayout {
         // Its keys stay the window's (ShellWindow.popupHoldsKeys).
         objectName: "commandPaletteContent"
         spacing: 8
-        Accessible.role: Accessible.Pane
-        Accessible.name: qsTr("Command palette")
 
         Text {
             objectName: "commandPaletteSubmenu"
@@ -103,7 +101,7 @@ Popup {
 
             objectName: "commandPaletteSearch"
             Layout.fillWidth: true
-            implicitHeight: 36
+            implicitHeight: Theme.control.xl
             placeholderText: PaletteModel.placeholder
             Accessible.name: qsTr("Search the command palette")
             Accessible.description: PaletteModel.placeholder
@@ -190,8 +188,8 @@ Popup {
                     checkable: true
                     checked: PaletteModel[modelData.key]
                     focusPolicy: Qt.NoFocus
-                    implicitHeight: 24
-                    implicitWidth: 32
+                    implicitHeight: Theme.control.sm
+                    implicitWidth: Theme.control.lg
                     font.pixelSize: Theme.type.caption.size
                     ToolTip.visible: hovered
                     ToolTip.text: modelData.tip
@@ -275,7 +273,7 @@ Popup {
                 Accessible.onPressAction: PaletteModel.run(row.index)
 
                 width: ListView.view.width
-                implicitHeight: 34
+                implicitHeight: Theme.control.lg + Theme.space.xxs
                 // A row that cannot run here is faded and read as unavailable.
                 enabled: row.runnable
                 opacity: row.runnable ? 1 : 0.5

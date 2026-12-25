@@ -311,6 +311,50 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     context
   end
 
+  step "OpenCode on {string} has an older copy of the session, in another folder",
+       %{args: [machine]} = context do
+    store = opencode_store(context, machine)
+    folder = Path.join(Path.dirname(root(context, machine)), "elsewhere")
+    Machines.on(context, machine, File, :mkdir_p!, [store])
+
+    # The session as "Alpha" has it now; the thread goes on before it is exported.
+    own =
+      for {extension, text} <- [{".json", context.session.original}, {".dir", folder}],
+          into: %{} do
+        path = Path.join(store, context.session.native <> extension)
+        Machines.on(context, machine, File, :write!, [path, text])
+        {path, text}
+      end
+
+    Map.put(context, :own_copy, own)
+  end
+
+  step "OpenCode on {string} wrongly says it has no such session, and fails to import one",
+       %{args: [machine]} = context do
+    env = ["FAKE_OPENCODE_FAULT=forgets,half" | opencode_env(context, machine)]
+    args = [acp_dir(context, machine), "opencode", nil, "fake_acp.py", env]
+    Machines.on(context, machine, Machines, :install_acp, args)
+    context
+  end
+
+  step "OpenCode on {string} still has its own copy of the session, as it was",
+       %{args: [machine]} = context do
+    # The thread went on since, so a carried copy would differ from the machine's own.
+    refute File.read!(context.session.path) == context.session.original
+    store = opencode_store(context, machine)
+
+    # It was asked for the session, so there was something to get wrong.
+    asked = Machines.on(context, machine, File, :read!, [Path.join(store, "commands.jsonl")])
+    assert asked =~ context.session.native
+
+    for {path, text} <- context.own_copy do
+      assert Machines.on(context, machine, File, :exists?, [path]), "#{path} is gone"
+      assert Machines.on(context, machine, File, :read!, [path]) == text
+    end
+
+    context
+  end
+
   step ~r/^on the next message the agent on "(?<machine>[^"]+)" resumes the imported session by its id$/,
        %{args: [machine]} = context do
     id = World.thread_id(context, context.moved_title)

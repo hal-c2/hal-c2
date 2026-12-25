@@ -21,8 +21,6 @@ layout-offscreen HalC2/Bricks/Composer.qml  # #3746
 # The sidebar and the panels.
 layout-occluded HalC2/Bricks/Sidebar.qml  # #1740 for a row under the list's edge, hal-c2/ljos-ui#1682 for a button under the command palette
 color-text-contrast HalC2/Bricks/DiffPanel.qml  # #575
-a11y-target-size HalC2/Bricks/RightPanel.qml:312  # #3746
-a11y-unnamed-interactive HalC2/Bricks/RightPanel.qml:269  # #3746
 
 # The first-run wizard's import step and its steps' buttons.
 a11y-target-size HalC2/Bricks/WelcomeWizard.qml  # #3862
@@ -45,3 +43,7 @@ color-text-contrast HalC2/Bricks/GlassShell.qml  # #3746
 focus-indicator-missing HalC2/Bricks/GlassShell.qml  # #3746
 a11y-unnamed-interactive HalC2/Bricks/TitleBar.qml  # #3746
 color-text-contrast HalC2/Bricks/ProjectIcon.qml  # #1704
+
+# What the command palette floats over: it closes on a press outside, but is
+# not modal, so the shell's shortcuts still reach it.
+layout-occluded HalC2/Bricks/CommandPalette.qml:330  # hal-c2/ljos-ui#1682

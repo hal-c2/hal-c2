@@ -175,6 +175,7 @@ Feature: RPC parity with the TypeScript server
       | preview.close                            | preview           | rpc                                                                       |
       | preview.list                             | preview           | rpc                                                                       |
       | preview.forward                          | preview           | rpc                                                                       |
+      | preview.stopLocalServer                  | preview           | rpc                                                                       |
       | preview.reportStatus                     | preview           | rpc                                                                       |
       | previewAutomation.connect                | previewAutomation | shape previewAutomation                                                   |
       | previewAutomation.respond                | previewAutomation | rpc                                                                       |

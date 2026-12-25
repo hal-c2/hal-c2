@@ -2021,8 +2021,11 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"nextRunAt" => nil, "lastRunStatus" => "never"} = task
 
-    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded", "runCount" => 1}}} =
-             HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
+    assert {:ok,
+            %{
+              "task" => %{"lastRunStatus" => "succeeded", "runCount" => 1},
+              "threadId" => ^thread_id
+            }} = HalC2.ScheduledTasks.run_now(%{"id" => task["id"]})
 
     state = await_statuses(thread_id, ["completed", "completed"])
     assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "where are we"))
@@ -6049,6 +6052,20 @@ defmodule HalC2.OrchestrationTest do
       assert ["completed", "rolled_back"] = Enum.map(runs(current(thread_id)), & &1["status"])
     end
 
+    # The next conversation is not the one the thread was imported with, or a fork's.
+    test "a Claude thread rewound to its start begins its next conversation after it",
+         %{work: work} do
+      thread_id = launch_in(work, "hello", "claudeAgent")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      assert {:ok, _} = rollback(thread_id, 0, %{"restoreFiles" => false})
+
+      assert [%{"nativeThreadRef" => nil, "nativeSinceRunOrdinal" => 3}] =
+               StreamState.list(current(thread_id), "provider-thread")
+    end
+
     test "files are only restored in a worktree of the thread's own" do
       thread_id = launch("write a.txt")
       await_statuses(thread_id, ["completed"])
@@ -6081,7 +6098,7 @@ defmodule HalC2.OrchestrationTest do
           scope.(%{"a" => %{"name" => "!"}})
         ])
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, HalC2.Test.Wait.ms()
 
       # The first is no patch, and the second leaves the append no text to add to.
       for patch <- [~s({"s":"text"}), ~s({"s":{"name":1}})] do
@@ -6347,6 +6364,35 @@ defmodule HalC2.OrchestrationTest do
 
       assert [%{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}}] =
                StreamState.list(state, "context-transfer")
+    end
+
+    # A note that may not have arrived is no reason to hand over again what the source's
+    # conversation held.
+    test "a note that goes with a native fork leaves the fork its source's messages" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} =
+        HalC2.Streams.commit(fork_id, :thread, [
+          {"thread", fork_id, %{"s" => %{"restartNote" => "The server stopped."}}}
+        ])
+
+      ids = %{
+        driver: "claudeAgent",
+        run: "run-2",
+        message: "msg-fork-1",
+        thread: fork_id,
+        provider_thread: "provider-thread:claudeAgent:#{fork_id}"
+      }
+
+      message = %{text: "go on", attachments: []}
+      at = "2026-10-01T10:02:00Z"
+      plan = Orchestration.Handoff.plan(current(fork_id), nil, ids, 2, at, message)
+
+      assert %{thread: _, turn: _} = plan.fork
+      assert plan.context =~ "The server stopped."
+      assert plan.unconfirmed_since == 1
     end
 
     # hal-c2#2581: the fork muted each stored link, and a link that is not an object
@@ -6876,6 +6922,278 @@ defmodule HalC2.OrchestrationTest do
 
       assert summary =~ "User: hello"
       assert summary =~ "Assistant: Hello from codex"
+    end
+
+    # A thread whose first messages were imported (`thread.history.import`), as a
+    # migration or an agent session's import leaves them: in no run (#3752, #3753).
+    @imported ["Fix the cart", "Fixed the cart total", "Now the discount"]
+
+    defp imported_thread(instance \\ "codex") do
+      thread_id = "thread-#{System.unique_integer([:positive])}"
+      :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.create",
+          "threadId" => thread_id,
+          "projectId" => "project-1",
+          "title" => "Imported",
+          "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"}
+        })
+
+      messages =
+        for {text, n} <- Enum.with_index(@imported, 1),
+            do: %{
+              "messageId" => "#{thread_id}:#{n}",
+              "role" => if(rem(n, 2) == 1, do: "user", else: "assistant"),
+              "text" => text,
+              "createdAt" => "2026-09-20T10:0#{n}:00.000Z"
+            }
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.history.import",
+          "threadId" => thread_id,
+          "messages" => messages
+        })
+
+      thread_id
+    end
+
+    # Both agents, each writing down every prompt it is sent: what reads them back.
+    defp logged_agents(dir) do
+      log = &Path.join(dir, &1 <> ".jsonl")
+      codex = ["env", "FAKE_CODEX_INPUT_LOG=" <> log.("codex"), "python3", "-u", @fake_codex]
+      claude = ["env", "FAKE_CLAUDE_PROMPT_LOG=" <> log.("claude"), "python3", "-u", @fake_claude]
+      Application.put_env(:hal_c2, :codex_command, codex)
+      Application.put_env(:hal_c2, :claude_command, claude)
+
+      fn agent ->
+        for line <- agent |> log.() |> File.read!() |> String.split("\n", trim: true) do
+          case Jason.decode!(line) do
+            [%{"text" => text} | _] -> text
+            text -> text
+          end
+        end
+      end
+    end
+
+    # How often each imported message is in `prompt`.
+    defp told(prompt),
+      do: for(text <- @imported, do: length(String.split(prompt, text)) - 1)
+
+    # What was said in the thread, by its messages and by its timeline's items.
+    defp said(state) do
+      items =
+        for item <- state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"]),
+            item["type"] in ~w(user_message assistant_message),
+            do: item["text"]
+
+      {for(message <- StreamState.list(state, "message"), do: message["text"]), items}
+    end
+
+    test "a fork at any run starts with the messages its source was imported with (#3752)" do
+      source_id = imported_thread()
+      {:ok, _} = send_message(source_id, "m1", "say one")
+      _ = await_statuses(source_id, ["completed"])
+      {:ok, _} = send_message(source_id, "m2", "say two")
+      [first, second] = runs(await_statuses(source_id, ["completed", "completed"]))
+
+      early = @imported ++ ["say one", "one"]
+      assert said(current(fork(source_id, first["id"]))) == {early, early}
+
+      late = early ++ ["say two", "two"]
+      fork_id = fork(source_id, second["id"])
+      assert said(current(fork_id)) == {late, late}
+
+      # A fork of the fork too, and every row is the fork's own.
+      state = current(fork(fork_id, second["id"]))
+      assert said(state) == {late, late}
+      [%{"id" => again_id}] = StreamState.list(state, "thread")
+
+      for kind <- ["message", "turn-item"],
+          row <- StreamState.list(state, kind),
+          do: assert(row["threadId"] == again_id)
+
+      # The same fork asked for once more writes nothing.
+      assert {:error, "Thread " <> _} = fork_to(source_id, second, fork_id)
+      assert said(current(fork_id)) == {late, late}
+    end
+
+    test "a fork that goes on in its source's conversation is not sent the imported messages again (#3752)",
+         %{tmp_dir: dir} do
+      prompts = logged_agents(dir)
+      source_id = imported_thread()
+      {:ok, _} = send_message(source_id, "m1", "say one")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "m2", "where are we")
+      state = await_statuses(fork_id, ["completed", "completed"])
+      assert Enum.any?(replies(state), &(&1 =~ "on forked-native-thread-1-at-native-turn-1"))
+      {:ok, _} = send_message(fork_id, "m3", "say three")
+      _ = await_statuses(fork_id, List.duplicate("completed", 3))
+
+      # Another agent takes the fork over, then hands it back.
+      {:ok, _} = send_message(fork_id, "m4", "say four", claude())
+      _ = await_statuses(fork_id, List.duplicate("completed", 4))
+      codex = %{"modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}}
+      {:ok, _} = send_message(fork_id, "m5", "say five", codex)
+      _ = await_statuses(fork_id, List.duplicate("completed", 5))
+
+      assert Enum.map(prompts.("codex"), &told/1) ==
+               [[1, 1, 1], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+      assert [taken_over] = prompts.("claude")
+      assert told(taken_over) == [1, 1, 1]
+      assert taken_over =~ ~r/Fix the cart.*Fixed the cart total.*Now the discount.*say one/s
+    end
+
+    test "a fork rewound to its start is not sent the imported messages again (#3752)",
+         %{tmp_dir: dir} do
+      prompts = logged_agents(dir)
+      source_id = imported_thread()
+      {:ok, _} = send_message(source_id, "m1", "say one")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "completed"])
+
+      # The checkpoint its own first run started from. The fork's conversation drops that
+      # run's turn, and keeps what it was forked with.
+      scope_id = HalC2.Checkpoint.scope_id(fork_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "checkpoint.rollback",
+          "commandId" => "cmd-rollback-#{fork_id}",
+          "threadId" => fork_id,
+          "scopeId" => scope_id,
+          "checkpointId" => HalC2.Checkpoint.checkpoint_id(scope_id, 1),
+          "restoreFiles" => false
+        })
+
+      {:ok, _} = send_message(fork_id, "m3", "where are we")
+      state = await_statuses(fork_id, ["rolled_back", "rolled_back", "completed"])
+
+      # The rewound conversation, not a new one.
+      assert Enum.any?(replies(state), &(&1 =~ "-before-native-turn-1 history False"))
+      assert told(List.last(prompts.("codex"))) == [0, 0, 0]
+    end
+
+    test "a fork Claude never opened is made again after another agent's rewind" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      # Claude ends before it takes the message.
+      command = Application.get_env(:hal_c2, :claude_command)
+      Application.put_env(:hal_c2, :claude_command, ["false"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "failed"])
+      Application.put_env(:hal_c2, :claude_command, command)
+
+      codex = %{"modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}}
+      {:ok, _} = send_message(fork_id, "m3", "say three", codex)
+      _ = await_statuses(fork_id, ["completed", "failed", "completed"])
+      assert {:ok, _} = rollback(fork_id, 1, %{"restoreFiles" => false})
+
+      assert [%{"status" => "pending"}] =
+               StreamState.list(current(fork_id), "context-transfer")
+
+      {:ok, _} = send_message(fork_id, "m4", "where are we", claude())
+
+      state =
+        await_statuses(fork_id, ["rolled_back", "rolled_back", "rolled_back", "completed"])
+
+      assert Enum.any?(replies(state), &(&1 =~ "fork True history False"))
+    end
+
+    # The fork's own conversation is still there, past what the other agent was handed.
+    test "a rewind of another agent leaves the fork the conversation it was made in" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "completed"])
+      {:ok, _} = send_message(fork_id, "m3", "say three", claude())
+      state = await_statuses(fork_id, ["completed", "completed", "completed"])
+      [fork] = StreamState.list(state, "context-transfer")
+      assert %{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}} = fork
+
+      assert {:ok, _} = rollback(fork_id, 1, %{"restoreFiles" => false})
+      assert [^fork] = StreamState.list(current(fork_id), "context-transfer")
+    end
+
+    test "a fork that starts a new conversation is sent the imported messages once (#3752)",
+         %{tmp_dir: dir} do
+      prompts = logged_agents(dir)
+      source_id = imported_thread()
+      {:ok, _} = send_message(source_id, "m1", "say one")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+
+      {:ok, _} = send_message(fork_id, "m2", "say two", claude())
+      _ = await_statuses(fork_id, ["completed", "completed"])
+      {:ok, _} = send_message(fork_id, "m3", "say three", claude())
+      [_, _, last] = runs(await_statuses(fork_id, List.duplicate("completed", 3)))
+
+      assert [first, second] = prompts.("claude")
+      assert {told(first), told(second)} == {[1, 1, 1], [0, 0, 0]}
+      assert first =~ ~r/Fix the cart.*Fixed the cart total.*Now the discount.*say one/s
+
+      # Codex starts a conversation of its own in a fork of the fork.
+      again_id = fork(fork_id, last["id"])
+      codex = %{"modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}}
+      {:ok, _} = send_message(again_id, "m4", "say four", codex)
+      _ = await_statuses(again_id, List.duplicate("completed", 4))
+      assert [_, in_fork] = prompts.("codex")
+      assert told(in_fork) == [1, 1, 1]
+    end
+
+    test "merging a fork back brings none of the imported messages (#3752)", %{tmp_dir: dir} do
+      prompts = logged_agents(dir)
+      source_id = imported_thread()
+      {:ok, _} = send_message(source_id, "m1", "say one")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "m2", "say two")
+      _ = await_statuses(fork_id, ["completed", "completed"])
+      before = said(current(source_id))
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.merge_back",
+          "commandId" => "cmd-merge-#{fork_id}",
+          "sourceThreadId" => fork_id,
+          "targetThreadId" => source_id
+        })
+
+      assert said(current(source_id)) == before
+      {:ok, _} = send_message(source_id, "m3", "say three")
+      _ = await_statuses(source_id, ["completed", "completed"])
+
+      merged = List.last(prompts.("codex"))
+      assert merged =~ "<merged_work>"
+      assert merged =~ "say two"
+      assert told(merged) == [0, 0, 0]
+    end
+
+    test "a /compact on a thread with only imported messages waits for the next message (#3753)",
+         %{tmp_dir: dir} do
+      prompts = logged_agents(dir)
+      thread_id = imported_thread("claudeAgent")
+      {:ok, _} = send_message(thread_id, "m1", "/compact")
+      state = await_statuses(thread_id, ["failed"])
+
+      assert [%{"title" => "Nothing to compact yet"}] =
+               for(i <- StreamState.list(state, "turn-item"), i["type"] == "error", do: i)
+
+      # The next message brings them, as the refusal says.
+      {:ok, _} = send_message(thread_id, "m2", "where are we")
+      _ = await_statuses(thread_id, ["failed", "completed"])
+      assert [prompt] = prompts.("claude")
+      assert told(prompt) == [1, 1, 1]
     end
 
     test "switching provider mid-thread hands the conversation over" do

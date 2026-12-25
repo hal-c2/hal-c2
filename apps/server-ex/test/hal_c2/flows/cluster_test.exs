@@ -841,8 +841,7 @@ defmodule HalC2.Flows.ClusterTest do
           :erpc.call(b, FlowClusterHelper, :fire_scheduled, [task_b, fire_key_b])
         end)
 
-      assert {:ok, ^flow_id} = Task.await(local_task, 15_000)
-      assert {:ok, ^flow_id} = Task.await(remote_task, 15_000)
+      assert_one_ran(local_task, remote_task)
 
       local_runs = FlowClusterHelper.runs(flow_id)
       peer_runs = :erpc.call(b, FlowClusterHelper, :runs, [flow_id])
@@ -879,8 +878,7 @@ defmodule HalC2.Flows.ClusterTest do
           ])
         end)
 
-      assert {:ok, ^flow_id} = Task.await(local_t, 15_000)
-      assert {:ok, ^flow_id} = Task.await(remote_t, 15_000)
+      assert_one_ran(local_t, remote_t)
 
       assert length(FlowClusterHelper.runs(flow_id)) +
                length(:erpc.call(b, FlowClusterHelper, :runs, [flow_id])) == 1
@@ -888,13 +886,13 @@ defmodule HalC2.Flows.ClusterTest do
       # 2. Without an external webhookKey (local UUID delivery only), cluster claiming is skipped.
       local_only_task = Map.delete(deduped_task, "webhookKey")
 
-      assert {:ok, ^flow_id} =
+      assert {:ok, <<_::binary>>} =
                FlowClusterHelper.fire_scheduled(
                  local_only_task,
                  "hook-1:2001:webhook:local-uuid-c"
                )
 
-      assert {:ok, ^flow_id} =
+      assert {:ok, <<_::binary>>} =
                :erpc.call(b, FlowClusterHelper, :fire_scheduled, [
                  local_only_task,
                  "hook-1:2002:webhook:local-uuid-d"
@@ -937,14 +935,20 @@ defmodule HalC2.Flows.ClusterTest do
           ])
         end)
 
-      assert {:ok, ^flow_id} = Task.await(local_task, 15_000)
-      assert {:ok, ^flow_id} = Task.await(remote_task, 15_000)
+      assert_one_ran(local_task, remote_task)
 
       local_runs = FlowClusterHelper.runs(flow_id)
       peer_runs = :erpc.call(b, FlowClusterHelper, :runs, [flow_id])
 
       assert length(local_runs) + length(peer_runs) == 1
     end
+  end
+
+  # Two MCs fired one schedule: one names the run it made, the other says it was claimed.
+  defp assert_one_ran(local, remote) do
+    answers = for task <- [local, remote], do: Task.await(task, 15_000)
+    assert Enum.count(answers, &(&1 == {:ok, nil})) == 1
+    assert [{:ok, <<_::binary>>}] = answers -- [{:ok, nil}]
   end
 
   defp find_repo_for_leader(wanted, candidates) do

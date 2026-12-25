@@ -589,6 +589,7 @@ defmodule HalC2.Orchestration.Rollback do
       Orchestration.upsert(state, "provider-thread", provider_thread_id, fn entity ->
         entity
         |> Map.merge(patch)
+        |> Map.merge(begins_after(state, progress["runs"], patch))
         |> then(
           &if(progress["carried"] && patch != %{},
             do: Map.delete(&1, "carriedSession"),
@@ -634,12 +635,24 @@ defmodule HalC2.Orchestration.Rollback do
         ]
       end)
 
+    rolled = MapSet.new(progress["runs"], & &1["id"])
+
     forks =
-      for id <- reopened_forks(state, MapSet.new(progress["runs"], & &1["id"]), patch),
+      for id <- reopened_forks(state, rolled, provider_thread_id, patch),
           do: Orchestration.upsert(state, "context-transfer", id, &reopen(&1, at))
 
     # An upsert that changes nothing is nil.
     Enum.reject([provider_thread | stale ++ turns ++ runs ++ forks], &is_nil/1)
+  end
+
+  # With its conversation gone, the next one begins after the runs rolled back: it is not
+  # the one the thread was imported with, nor one they opened (`Handoff.plan/6`).
+  defp begins_after(state, runs, patch) do
+    ordinals = for %{"id" => id} <- runs, do: StreamState.fetch(state, "run", id)["ordinal"]
+
+    if ordinals != [] and Map.get(patch, "nativeThreadRef", :kept) == nil,
+      do: %{"nativeSinceRunOrdinal" => Enum.max(ordinals) + 1},
+      else: %{}
   end
 
   # Where the provider thread's latest run stands once settled: the rewind's
@@ -667,21 +680,30 @@ defmodule HalC2.Orchestration.Rollback do
 
   @doc """
   The native forks a rewind gives back: a fork transfer a rolled-back run consumed
-  natively, when the provider's rewind left it no conversation (`patch` clears
-  `nativeThreadRef`). Pending again, it has the next run fork the source at the same
-  point, so the fork keeps the history it was made with rather than starting empty.
+  natively, when that run's provider thread is left no conversation. The provider's
+  rewind of `provider_thread_id` took it (`patch` clears `nativeThreadRef`), or the
+  thread never had one: its runs ended before the provider named it. Pending again, the
+  fork has the next run fork the source at the same point, so it keeps the history it was
+  made with rather than starting empty. One that ran on another provider thread than the
+  rewound one still has its conversation there, which goes on.
   """
-  @spec reopened_forks(StreamState.t(), MapSet.t(String.t()), map) :: [String.t()]
-  def reopened_forks(state, rolled_run_ids, patch) do
-    if Map.has_key?(patch, "nativeThreadRef") and patch["nativeThreadRef"] == nil do
-      for transfer <- StreamState.list(state, "context-transfer"),
-          transfer["type"] == "fork" and transfer["status"] == "consumed",
-          get_in(transfer, ["resolution", "strategy"]) == "native_fork",
-          MapSet.member?(rolled_run_ids, transfer["targetRunId"]),
-          do: transfer["id"]
-    else
-      []
-    end
+  @spec reopened_forks(StreamState.t(), MapSet.t(String.t()), String.t(), map) :: [String.t()]
+  def reopened_forks(state, rolled_run_ids, provider_thread_id, patch) do
+    for transfer <- StreamState.list(state, "context-transfer"),
+        transfer["type"] == "fork" and transfer["status"] == "consumed",
+        get_in(transfer, ["resolution", "strategy"]) == "native_fork",
+        MapSet.member?(rolled_run_ids, transfer["targetRunId"]),
+        owner = StreamState.fetch(state, "run", transfer["targetRunId"])["providerThreadId"],
+        left = if(owner == provider_thread_id, do: patch, else: %{}),
+        not conversation?(StreamState.fetch(state, "provider-thread", owner) || %{}, left),
+        do: transfer["id"]
+  end
+
+  # Whether a provider thread has a conversation once `patch` is written to it. A session
+  # carried from another machine is one still to be opened.
+  defp conversation?(provider_thread, patch) do
+    before = provider_thread["nativeThreadRef"] || provider_thread["carriedSession"]
+    Map.get(patch, "nativeThreadRef", before) != nil
   end
 
   defp reopen(transfer, at) do

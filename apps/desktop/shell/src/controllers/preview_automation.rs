@@ -39,7 +39,8 @@ use crate::thread_view::previews::ThreadPreviews;
 #[qml(module = "HalC2.Shell", name = "PreviewAutomation")]
 #[qml_singleton]
 pub struct PreviewAutomationObject {
-    /// By tab id: {label, operation, pointer: {x, y}?, actingSince,
+    /// By tab id (`tab-1`, not the panel's `browser:tab-1`): {label,
+    /// operation, pointer: {x, y}?, clicks?, clicked: {x, y}?, actingSince,
     /// userInControl}.
     #[qml(readonly, notify)]
     activity: Value,

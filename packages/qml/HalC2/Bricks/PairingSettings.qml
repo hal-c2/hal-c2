@@ -59,6 +59,7 @@ SettingsPage {
 
         ShellButton {
             objectName: "environmentForget"
+            Layout.maximumWidth: page.contentWidth
             tint: Theme.palette.color("errorForeground", "#ef4444")
             text: qsTr("Forget this environment")
             onClicked: Shell.dispatch("pairing.askToForget")
@@ -76,6 +77,7 @@ SettingsPage {
 
         ShellButton {
             objectName: "environmentPairAnother"
+            Layout.maximumWidth: page.contentWidth
             Layout.topMargin: Theme.space.sm
             text: qsTr("Pair with another environment")
             onClicked: Shell.dispatch("pairing.add")

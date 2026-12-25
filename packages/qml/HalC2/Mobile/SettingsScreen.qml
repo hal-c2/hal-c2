@@ -21,6 +21,7 @@ Item {
         objectName: "settingsSections"
         anchors.fill: parent
         visible: !screen.sectionOpen
+        touchRows: true
         // Not on a phone: keys it has none of, captures this layout does
         // not host, the providers' sign-in terminal, and the machine's own
         // access and cluster, which need more than a phone's session and are

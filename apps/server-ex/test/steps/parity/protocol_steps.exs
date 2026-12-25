@@ -320,7 +320,7 @@ defmodule HalC2.Steps.Parity.Protocol do
 
   # --- shapes that end on their own ------------------------------------------------
 
-  step ~r/^(?<ending>the action finishes or fails|the update completes|the update fails|the MC drops the client as its host)$/,
+  step ~r/^(?<ending>the action finishes or fails|the update completes|the MC drops the client as its host)$/,
        %{args: [ending]} = context do
     id = context.shape.id
 
@@ -338,17 +338,27 @@ defmodule HalC2.Steps.Parity.Protocol do
           {frame, client} = WsClient.recv(client, 2_000)
           {[complete, frame], World.put_client(context, client)}
 
-        "the update fails" ->
-          Shapes.refuse_bundle()
-          {frame, client} = Mc.await(World.client(context), &(&1["t"] == "error"), 5_000)
-          {[frame], World.put_client(context, client)}
-
         "the MC drops the client as its host" ->
           {frame, context} = Shapes.trigger(context, "end")
           {[frame], context}
       end
 
     Map.put(context, :last, last)
+  end
+
+  # The MC's own update, followed as a shape, or a device tool's, answered to the client
+  # that asked (settings/integrations.feature).
+  step "the update fails", context do
+    case context do
+      %{shape: _} ->
+        Shapes.refuse_bundle()
+        {frame, client} = Mc.await(World.client(context), &(&1["t"] == "error"), 5_000)
+        context |> Map.put(:last, [frame]) |> World.put_client(client)
+
+      %{reply: reply} ->
+        assert {:error, _, %{"_tag" => "DeviceOperationError", "exitCode" => 1}} = reply
+        context
+    end
   end
 
   step ~r/^the MC sends (?<last>a gitAction frame with action_finished or action_failed|a serverUpdate frame with complete, then an end frame|an error frame with the reason and its detail|an end frame)$/,

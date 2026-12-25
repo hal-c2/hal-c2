@@ -1,6 +1,7 @@
 defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Orchestration.Recovery
   alias HalC2.Subprocess.Durable
@@ -118,6 +119,21 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
     AcpFixtures.add_registry_instance("acme", "acme")
     ctx
+  end
+
+  # A wrapper that runs OpenCode as a child of its own, rather than becoming it. The child
+  # holds its own input open, so it does not end with the wrapper: only a kill ends it.
+  defp install(%{wrapped: true} = context, "opencode") do
+    fake = Path.expand("../../support/fake_acp.py", __DIR__)
+
+    File.write!(context.fakes.acp, """
+    #!/bin/sh
+    exec 3<>/proc/self/fd/0
+    python3 -u #{sh(fake)} "$@"
+    exit $?
+    """)
+
+    context
   end
 
   defp install(context, _provider), do: context
@@ -744,6 +760,61 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   step "that provider process has been killed", context do
     await_dead(context.program)
     context
+  end
+
+  # An orphan is a program the next MC cannot take back: one it can goes on with its turn.
+  step "OpenCode was launched through a wrapper executable and survived an MC crash", context do
+    context = context |> Map.put(:wrapped, true) |> turn_on("t1", "opencode")
+    server = String.to_integer(File.read!(context.fakes.logs["acp"] <> ".waiting"))
+    port = opencode_port(server)
+    stat = File.read!("/proc/#{server}/stat")
+    [_state, parent | _] = stat |> String.split(") ") |> List.last() |> String.split()
+
+    context = stop_mc(context)
+    %{dir: dir} = Durable.survivors_peek()[World.thread_id(context, "t1")]
+    File.write!(Path.join(dir, "snapshot"), "not a snapshot")
+
+    for pid <- [server, parent], do: assert(alive?(pid))
+    # Not left behind should the MC fail to end it.
+    ExUnit.Callbacks.on_exit(fn ->
+      System.cmd("kill", ["-9", "#{server}"], stderr_to_stdout: true)
+    end)
+
+    assert String.contains?(File.read!("/proc/#{parent}/cmdline"), context.fakes.acp)
+    assert listening?(port)
+
+    Map.put(context, :orphan, %{
+      server: server,
+      wrapper: String.to_integer(parent),
+      port: port,
+      dir: dir
+    })
+  end
+
+  step("the MC restarts and cleans up previous OpenCode servers", context,
+    do: %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+  )
+
+  step "the orphaned OpenCode server process is stopped cleanly", context do
+    %{server: server, wrapper: wrapper, port: port, dir: dir} = context.orphan
+    for pid <- [server, wrapper, context.program], do: await_dead(pid)
+    refute listening?(port)
+    refute File.exists?(dir)
+    await_status(context, "t1", "interrupted")
+    context
+  end
+
+  # The port the server was started on (`opencode acp --port`).
+  defp opencode_port(pid) do
+    args = "/proc/#{pid}/cmdline" |> File.read!() |> String.split(<<0>>)
+    args |> Enum.at(Enum.find_index(args, &(&1 == "--port")) + 1) |> String.to_integer()
+  end
+
+  defp listening?(port) do
+    case :gen_tcp.connect({127, 0, 0, 1}, port, []) do
+      {:ok, socket} -> :gen_tcp.close(socket) == :ok
+      {:error, :econnrefused} -> false
+    end
   end
 
   # Ten minutes pass as the shim reads them: its `alive` file ages past them. The

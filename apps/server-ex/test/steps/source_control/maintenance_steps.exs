@@ -531,6 +531,16 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "the MC keeps its own files in its worktree", context do
+    path = await_worktree(context.thread)
+    home = Path.join(path, "mc-home")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    World.put_app_env(:home, home)
+    assert World.git!(path, ~w(status --porcelain)) =~ "mc-home/"
+    context
+  end
+
   # A merge whose tree is HEAD's, so only the merge itself says there is something
   # to commit.
   step "a merge with no changes against HEAD waits in its worktree", context do

@@ -3672,6 +3672,92 @@ defmodule HalC2.Steps.Threads do
     |> Map.merge(%{limit_reset: reset, limit_time: time, caller: caller, task_id: task})
   end
 
+  # The caller's own turn completes while its subagent waits, so the result has a turn to
+  # start; auto-resume is on before the subagent stops, and a sweep arms it.
+  step "the subagent of a delegated task stopped on a usage limit and is set to resume at the reset",
+       context do
+    Mc.ensure(HalC2.Settings)
+    write_settings(context, %{"autoResumeLimitedThreads" => true})
+    caller = World.current(context)
+    reset = (div(System.system_time(:millisecond), 1000) + 7200) * 1000
+    {{:ok, _}, context} = World.send_message(context, caller, "hold the turn")
+    World.await_runs(context, caller, ["running"])
+
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(
+               context,
+               caller,
+               "delegate_task",
+               %{"task" => "usage limit until #{div(reset, 1000)}", "mode" => "async"},
+               "claudeAgent"
+             )
+
+    state = World.await_state(context, caller, &HalC2.StreamState.get(&1, "subagent")[task])
+    child = HalC2.StreamState.get(state, "subagent")[task]["childThreadId"]
+    World.await_row(child, &(&1["lastErrorClass"] == "usage_limit"))
+    World.open_gate(context, "turn-released")
+
+    World.await_thread(context, caller, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "completed"))
+    end)
+
+    LimitRecovery.sweep()
+    World.await_row(child, &(&1["limitRecovery"]["autoResume"] == true))
+
+    context
+    |> put_in([:threads, "subagent"], child)
+    |> Map.merge(%{limit_reset: reset, caller: caller, task_id: task})
+  end
+
+  step "it continues on its own at the reset and finishes", context do
+    assert resumes(context, "subagent", context.limit_reset - 1) == []
+    context = continues(context, "subagent", context.limit_reset)
+    World.await_runs(context, "subagent", ["failed", "completed"])
+    context
+  end
+
+  # The one result the caller hears, in a turn of its own, is the resumed run's answer:
+  # not the limit that paused it.
+  step "the task's result is delivered to the thread that delegated it", context do
+    %{task_id: task_id, caller: caller} = context
+    id = "message:delegate-result:#{task_id}"
+
+    [_, resumed] =
+      context
+      |> World.stream("subagent")
+      |> HalC2.StreamState.list("run")
+      |> Enum.sort_by(& &1["ordinal"])
+
+    [answer | _] =
+      for message <- HalC2.StreamState.list(World.stream(context, "subagent"), "message"),
+          message["role"] == "assistant" and message["runId"] == resumed["id"],
+          do: message["text"]
+
+    state =
+      World.await_state(context, caller, fn state ->
+        message = HalC2.StreamState.get(state, "message")[id]
+        run = message && HalC2.StreamState.get(state, "run")[message["runId"]]
+        run["status"] == "completed"
+      end)
+
+    assert %{"status" => "completed", "completionDelivery" => %{"state" => delivery}} =
+             HalC2.StreamState.get(state, "subagent")[task_id]
+
+    assert delivery in ~w(delivered acknowledged)
+
+    assert [%{"id" => ^id, "text" => text}] =
+             for(
+               message <- HalC2.StreamState.list(state, "message"),
+               message["delegatedCompletion"] != nil,
+               do: message
+             )
+
+    assert text =~ answer
+    refute text =~ "Usage limit reached"
+    assert length(HalC2.StreamState.list(state, "run")) == 2
+    context
+  end
+
   step "the user turned on snoozing for limited threads", context do
     Mc.ensure(HalC2.Settings)
     write_settings(context, %{"snoozeLimitedThreads" => true})
