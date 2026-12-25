@@ -445,8 +445,16 @@ interface NewDraft {
   readonly draftId: string;
   readonly originKey: string;
   readonly projectId: string | null;
-  readonly modelSelection: ModelSelection | null;
-  readonly runtimeMode: RuntimeMode;
+  /** The user's picks on this draft. Unset follows the project the draft is in. */
+  readonly pickedModel?: ModelSelection;
+  readonly pickedRuntime?: RuntimeMode;
+  /** The model of the thread that was open: what a project with no default starts on. */
+  readonly carriedModel: ModelSelection | null;
+  /**
+   * The accounts of the project's machine, asked of a cluster member; null while
+   * the answer is out, unset where this machine's own list holds.
+   */
+  readonly providersThere?: ReadonlyArray<ServerProvider> | null | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceMode: NewThreadWorkspaceMode;
   readonly branch: string | null;
@@ -1123,12 +1131,53 @@ export function createComposer(options: ComposerOptions): Composer {
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
   };
-  const newModel = (): ModelSelection | null =>
-    newDraft
-      ? runnable(
-          resolveModelSelection(modelOptions, newDraft.modelSelection) ?? newDraft.modelSelection,
-        )
-      : null;
+  /** Whether the draft's project's machine can run a picked model. */
+  const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
+    if (!draft.providersThere) return true;
+    const account = draft.providersThere.find(
+      (provider) => provider.instanceId === selection.instanceId,
+    );
+    return (
+      !!account && providerReady(account) && fallbackModelSlug(account, selection.model) !== null
+    );
+  };
+  /**
+   * The draft's model: the user's pick, else what its project's MC says a new
+   * thread there gets, else as in the web client: the project's default (its own,
+   * else the environment's), then what the open thread's composer showed, then
+   * the model last sent with.
+   */
+  const newModel = (): ModelSelection | null => {
+    if (!newDraft) return null;
+    const picked = newDraft.pickedModel;
+    const selection =
+      (picked && runsThere(newDraft, picked) ? picked : null) ??
+      newThreadModel(newDraft.projectId, newProject()) ??
+      newDraft.carriedModel ??
+      [...lastUsedModels.values()].at(-1) ??
+      null;
+    return runnable(
+      selection ? (resolveModelSelection(modelOptions, selection) ?? selection) : null,
+    );
+  };
+  const draftRuntime = (draft: NewDraft): RuntimeMode =>
+    draft.pickedRuntime ?? newThreadRuntime(draft.projectId, newProject());
+  /** Asks a cluster member's project which accounts its machine has. */
+  const askProviders = (draftId: string, project: ReturnType<typeof projects>[number]) => {
+    if (!project.machineId) return;
+    const answered = (there: ReadonlyArray<ServerProvider> | undefined) => {
+      if (newDraft?.draftId !== draftId || newDraft.projectId !== project.id) return;
+      newDraft = { ...newDraft, providersThere: there };
+      publish();
+    };
+    void track(
+      client.getServerConfig(project.workspaceRoot).then(
+        (config) => answered(config.providers),
+        // Unanswered, the pick goes as made and the MC has the last word.
+        () => answered(undefined),
+      ),
+    );
+  };
   // A page's ask runs where the user picked, else where the MC says; on the model a new
   // thread there would start on (openNewThread's order), with that project's defaults.
   const pageProjectId = (page: ComposerPage) =>
@@ -1281,7 +1330,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ? threadInteraction(detail)
           : "default";
     const runtimeMode: RuntimeMode = newDraft
-      ? newDraft.runtimeMode
+      ? draftRuntime(newDraft)
       : page
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
@@ -2160,7 +2209,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft && !page && !detail) return;
     if (toggles("runtime")) return;
     const runtimeMode = newDraft
-      ? newDraft.runtimeMode
+      ? draftRuntime(newDraft)
       : page
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
@@ -2253,8 +2302,10 @@ export function createComposer(options: ComposerOptions): Composer {
         refsStatus: "loading",
         plainFolder: false,
         workspaceChosen: false,
+        providersThere: project.machineId ? null : undefined,
       };
       client.viewProject(projectId);
+      askProviders(draft.draftId, project);
       void loadRefs(draft.draftId, projectId, project.workspaceRoot);
     }
     store.setStatus(`Project → ${project.title}`, "success");
@@ -2395,8 +2446,13 @@ export function createComposer(options: ComposerOptions): Composer {
         ) ?? modelSelectionForOption(option))
       : modelSelectionForOption(option);
     const page = openPage();
-    if (newDraft) newDraft = { ...newDraft, modelSelection: selection };
-    else if (page) choosePage(page, { modelSelection: selection });
+    if (newDraft) {
+      if (!runsThere(newDraft, selection)) {
+        store.setStatus(`${newProject()?.title}'s machine cannot run ${option.label}.`, "warning");
+        return;
+      }
+      newDraft = { ...newDraft, pickedModel: selection };
+    } else if (page) choosePage(page, { modelSelection: selection });
     else {
       const detail = selectedDetail();
       if (!detail) return;
@@ -2453,7 +2509,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const next = withModelSelectionOption(selection, id, value);
     keepOptions(next);
     const page = openPage();
-    if (newDraft) newDraft = { ...newDraft, modelSelection: next };
+    if (newDraft) newDraft = { ...newDraft, pickedModel: next };
     else if (page) choosePage(page, { modelSelection: next });
     else {
       const detail = selectedDetail();
@@ -2563,7 +2619,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!RUNTIME_MODES.includes(mode)) return;
     const page = openPage();
     if (newDraft || page) {
-      if (newDraft) newDraft = { ...newDraft, runtimeMode: mode };
+      if (newDraft) newDraft = { ...newDraft, pickedRuntime: mode };
       else choosePage(page!, { runtimeMode: mode });
       store.setStatus(`Access → ${runtimeModeLabel(mode)}`, "success");
       publish();
@@ -2803,24 +2859,16 @@ export function createComposer(options: ComposerOptions): Composer {
       });
     const context = contextFor(savedMode ?? "local");
     const project = list[context.projectIndex] ?? null;
-    // What the project's MC says a new thread there gets, else as in the web client:
-    // the project's default (its own, else the environment's), then what the open
-    // thread's composer shows, then the model last sent with.
-    const carried = thread
+    const carriedModel = thread
       ? (modelOverrides.get(thread.id)?.selection ?? thread.modelSelection)
       : null;
-    const modelSelection =
-      newThreadModel(project?.id ?? null, project) ??
-      carried ??
-      [...lastUsedModels.values()].at(-1) ??
-      null;
     draftCount += 1;
     newDraft = {
       draftId: `draft-${draftCount}`,
       originKey: selectionKey(selection),
       projectId: project?.id ?? null,
-      modelSelection: resolveModelSelection(modelOptions, modelSelection) ?? modelSelection,
-      runtimeMode: newThreadRuntime(project?.id ?? null, project),
+      carriedModel,
+      ...(project?.machineId && { providersThere: null }),
       interactionMode: "default",
       workspaceMode: context.workspaceMode,
       branch: context.branch,
@@ -2837,6 +2885,7 @@ export function createComposer(options: ComposerOptions): Composer {
     options.onDraftChange?.();
     // Its branches and files are this project's machine's, whatever thread was open before.
     client.viewProject(project?.id ?? null);
+    if (project) askProviders(newDraft.draftId, project);
     if (project) void loadRefs(newDraft.draftId, project.id, project.workspaceRoot);
     if (project && savedMode === null) {
       const draftId = newDraft.draftId;
@@ -2882,6 +2931,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const project = newProject();
+    if (draft.pickedModel && draft.providersThere === null) {
+      store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
+      return;
+    }
     const { text, images } = draftFor(NEW_TARGET);
     const typed = text.trim();
     const message = typed;
@@ -2926,7 +2979,7 @@ export function createComposer(options: ComposerOptions): Composer {
               modelSelection,
               firstMessage: message,
               attachments: images.map((image) => image.upload),
-              runtimeMode: draft.runtimeMode,
+              runtimeMode: draftRuntime(draft),
               interactionMode: draft.interactionMode,
               // The branch this machine's checkout is on says nothing of another's;
               // a new worktree's base branch is the repository's on either.

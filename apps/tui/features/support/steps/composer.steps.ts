@@ -4,13 +4,19 @@
 import { expect } from "bun:test";
 import * as NodeFSP from "node:fs/promises";
 
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type OrchestrationThread } from "@hal-c2/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  type OrchestrationThread,
+  type ServerProvider,
+} from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import type { TuiComposerState, TuiNewThreadState } from "../../../src/host/composerState.ts";
 import { projectKey } from "../../../src/host/sidebarState.ts";
 import type { EditorCommand } from "../../../src/promptEditor.ts";
 import { clip } from "../../../src/format.ts";
+import type { StyledText } from "../../../src/host/styledText.ts";
 import { ui, type Environment } from "../environment.ts";
 import { PROVIDERS, project, shell, thread } from "../fakeClient.ts";
 import { THEME } from "../../../src/theme.ts";
@@ -701,6 +707,139 @@ step("thread A's draft reads {string}", async (ctx: World, text: string) => {
 step("thread B's draft is empty", (ctx: ComposerWorld) => {
   expect(ctx.threadBDraft).toBe("");
 });
+
+// --- A draft moved between projects -----------------------------------------
+
+/** "shop" (p1, the open thread's) and "docs" (p2), each with its own new-thread defaults. */
+const DEFAULTS_PROJECTS = [
+  {
+    ...project,
+    title: "shop",
+    newThreadModelSelection: { instanceId: "codex", model: "gpt-5" },
+    newThreadRuntimeMode: "full-access",
+  },
+  {
+    ...project,
+    id: "p2",
+    title: "docs",
+    workspaceRoot: "/workspace/docs",
+    newThreadModelSelection: { instanceId: "claude", model: "opus" },
+    newThreadRuntimeMode: "approval-required",
+  },
+];
+
+step(
+  "the projects {string} and {string} start new threads on different models and access",
+  async (ctx: World) => {
+    ctx.fake!.emitShell(shell(undefined, DEFAULTS_PROJECTS as never));
+    await settle(ctx);
+  },
+);
+
+step("{string} is on a machine that runs only {string}", async (ctx: World) => {
+  const [shop, docs] = DEFAULTS_PROJECTS;
+  ctx.fake!.emitShell(shell(undefined, [shop, { ...docs, machineId: "laptop" }] as never));
+  ctx.fake!.override("getServerConfig", async (cwd) => {
+    const runs = PROVIDERS.filter((provider) => provider.instanceId === "claude");
+    return {
+      settings: DEFAULT_SERVER_SETTINGS,
+      providers: cwd === docs!.workspaceRoot ? runs : PROVIDERS,
+    } as never;
+  });
+  await settle(ctx);
+});
+
+step("{string} is on a machine that has not said what it runs", async (ctx: World) => {
+  const [shop, docs] = DEFAULTS_PROJECTS;
+  ctx.fake!.emitShell(shell(undefined, [shop, { ...docs, machineId: "laptop" }] as never));
+  const answer = Promise.withResolvers<ReadonlyArray<ServerProvider>>();
+  (ctx as { answerProviders?: typeof answer.resolve }).answerProviders = answer.resolve;
+  // The host is not idle while that question is out: don't wait for it to be.
+  ctx.held = 1;
+  ctx.cleanups.push(() => answer.resolve([]));
+  ctx.fake!.override("getServerConfig", async () => {
+    return { settings: DEFAULT_SERVER_SETTINGS, providers: await answer.promise } as never;
+  });
+  await settle(ctx);
+});
+
+step("that machine says it runs only {string}", async (ctx: World) => {
+  (ctx as { answerProviders?: (providers: unknown) => void }).answerProviders!(
+    PROVIDERS.filter((provider) => provider.instanceId === "claude"),
+  );
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("no thread is created", (ctx: World) => {
+  expect(callsTo(ctx, "createThread")).toEqual([]);
+});
+
+step("the user is starting a new thread in {string}", async (ctx: World, title: string) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  const draft = ctx.host!.state.get("newThread") as TuiNewThreadState | null;
+  expect(draft?.projectName).toBe(title);
+});
+
+/** Choose the row of an open picker whose label is exactly `label`. */
+async function pickFrom(ctx: World, command: string, label: string): Promise<void> {
+  await chooseCommand(ctx, command);
+  const picker = ctx.host!.state.get("select") as {
+    readonly options: ReadonlyArray<{ readonly label: string }>;
+    readonly index: number;
+  };
+  const target = picker.options.findIndex((option) => option.label === label);
+  expect(target, `no "${label}" in the picker`).toBeGreaterThanOrEqual(0);
+  for (let i = picker.index; i < target; i += 1) await pressKey(ctx, "Down");
+  for (let i = picker.index; i > target; i -= 1) await pressKey(ctx, "Up");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+}
+
+step("the user moves the draft to {string}", async (ctx: World, title: string) => {
+  await pickFrom(ctx, "Change project", title);
+});
+step("the user picks the draft's model {string}", async (ctx: World, model: string) => {
+  await pickFrom(ctx, "Change model", model);
+});
+step("the user picks the draft's access {string}", async (ctx: World, access: string) => {
+  await pickFrom(ctx, "Change runtime access", access);
+});
+
+step(
+  "the draft shows the model {string} and the access {string}",
+  async (ctx: World, model: string, access: string) => {
+    await settle(ctx);
+    const read = (chip: StyledText) => chip.chunks.map((chunk) => chunk.text).join("");
+    const { footer } = composer(ctx);
+    // The chip drops the "GPT-" of a longer name.
+    expect(read(footer.model)).toBe(`model ${model === "GPT-5 Codex" ? "5 Codex" : model} ▾`);
+    expect(read(footer.access)).toContain(access);
+  },
+);
+
+step("the user sends the task {string}", async (ctx: World, text: string) => {
+  await typeText(ctx, text);
+  await settle(ctx);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  "the thread starts in {string} on {string} with {string} access",
+  (ctx: World, title: string, model: string, access: string) => {
+    const created = callsTo(ctx, "createThread");
+    expect(created).toHaveLength(1);
+    const slugs: Record<string, string> = { Opus: "opus", "GPT-5 Codex": "gpt-5-codex" };
+    const modes: Record<string, string> = { Supervised: "approval-required" };
+    expect(created[0]!.args[0]).toMatchObject({
+      projectId: DEFAULTS_PROJECTS.find((candidate) => candidate.title === title)!.id,
+      modelSelection: { model: slugs[model] },
+      runtimeMode: modes[access],
+    });
+  },
+);
 
 // --- New threads
 
