@@ -1181,9 +1181,11 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "the Codex instance's launch arguments add the MCP server {string}",
        %{args: [name]} = context do
-    context
-    |> World.fake_providers()
-    |> World.put_settings(%{
+    context = World.fake_providers(context)
+    # HAL-C2's own tools, which the fakes do without.
+    Mc.ensure(HalC2.Mcp)
+
+    World.put_settings(context, %{
       "providers" => %{
         "codex" => %{"launchArgs" => ~s(-c 'mcp_servers.#{name}={command="#{name}-mcp"}')}
       }
@@ -1218,8 +1220,10 @@ Red"} <- StreamState.get(state, "message")[message],
              ~w(thread/fork thread/resume thread/start)
 
     for {method, servers} <- opened do
-      assert %{^name => %{"command" => command}, "hal-c2" => %{"url" => _}} = servers, method
-      assert command == name <> "-mcp"
+      assert get_in(servers, [name, "command"]) == name <> "-mcp",
+             "#{method}: #{inspect(servers)}"
+
+      assert get_in(servers, ["hal-c2", "url"]), "#{method}: #{inspect(servers)}"
     end
 
     context
