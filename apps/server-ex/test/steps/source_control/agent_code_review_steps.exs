@@ -4664,13 +4664,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   # Hubot, with the `association` GitHub gives them, comments `body` on `number`.
-  defp comment(context, number, body, association) do
-    comment = %{
+  defp said(body, association, at),
+    do: %{
       "author" => %{"__typename" => "User", "login" => "hubot", "id" => "id-hubot"},
       "authorAssociation" => association,
       "body" => body,
-      "createdAt" => DateTime.utc_now() |> DateTime.to_iso8601()
+      "createdAt" => at
     }
+
+  defp comment(context, number, body, association) do
+    comment = said(body, association, DateTime.utc_now() |> DateTime.to_iso8601())
 
     context
     |> Map.update(
@@ -5109,6 +5112,48 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the shipped review flow hears comments only", context do
+    graph = HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(@shipped_flow_id)))
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @shipped_flow_id,
+        "nodeId" => "trigger",
+        "config" => Map.put(graph.nodes["trigger"]["config"], "events", ["commented"])
+      })
+
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    context
+  end
+
+  step "GitHub delivers a comment {string} on \#{int} of {string} to the flow, by someone who is not a member or collaborator",
+       %{args: [body, number, repo]} = context do
+    now = advance_flow_clock(context, 60)
+    said = said(body, "NONE", now)
+
+    Agent.update(context.flow_github, fn world ->
+      %{
+        world
+        | comments: [
+            %{
+              "id" => 1,
+              "issue_url" => "https://api.github.com/repos/#{repo}/issues/#{number}",
+              "html_url" => "https://github.com/#{repo}/pull/#{number}#issuecomment-1",
+              "body" => body,
+              "user" => %{"login" => said["author"]["login"]},
+              "created_at" => now,
+              "updated_at" => now
+            }
+          ]
+      }
+    end)
+
+    context
+    |> Map.put(:comments, %{number => [said]})
+    |> open(number)
+    |> deliver_flow_pr(repo, number)
+  end
+
   step "GitHub delivers pull request \#{int} opened on {string} to the flow",
        %{args: [number, repo]} = context do
     context
@@ -5184,7 +5229,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     github =
       ExUnit.Callbacks.start_supervised!(
         Supervisor.child_spec(
-          {Agent, fn -> %{issues: [], pulls: %{}} end},
+          {Agent, fn -> %{issues: [], comments: [], pulls: %{}} end},
           id: :code_review_flow_github
         )
       )
@@ -5312,7 +5357,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         {:ok, rows, "\"#{:erlang.phash2(rows)}\""}
 
       String.ends_with?(path, "/issues/comments") ->
-        {:ok, [], "\"empty\""}
+        {:ok, world.comments, "\"#{:erlang.phash2(world.comments)}\""}
 
       match = Regex.run(~r{/pulls/(\d+)$}, path) ->
         number = String.to_integer(List.last(match))

@@ -1006,7 +1006,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       [
         {if(retrying == [], do: 3, else: 8), {:call, __MODULE__, :refresh, []}},
         {3, {:call, __MODULE__, :start, [key]}},
-        {2, {:call, __MODULE__, :flow_review, [key, oneof(["opened", "pushed"])]}},
+        {2, {:call, __MODULE__, :flow_review, [key, oneof(["opened", "pushed", "commented"])]}},
         {3, {:call, __MODULE__, :push, [key]}},
         {if(waiting == [], do: 2, else: 6), {:call, __MODULE__, :publish, [published]}},
         {2, {:call, __MODULE__, :hold, [boolean()]}},
@@ -1263,6 +1263,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # A flow hands in the pull request (`review_from_flow/3`): it is looked at alone, as
   # a look would, and a review it queues starts, or steps back from the laptop's claim,
   # as the watch's own does. It ends no pause and no rate limit's wait.
+  # Handed in for a comment it queues nothing, as no one trusted wrote any.
+  defp step(m, {:call, _, :flow_review, [key, "commented"]}),
+    do: {m |> look_at(key, :comment) |> pump(), :ok}
+
   defp step(m, {:call, _, :flow_review, [key, _kind]}),
     do: {m |> look_at(key, :flow) |> pump(), :ok}
 
@@ -1737,7 +1741,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     |> republish()
   end
 
-  # What a look (`:look`), or a flow handing in the pull request (`:flow`), makes of
+  # What a look (`:look`), or a flow handing in the pull request (`:flow`, or `:comment`
+  # for a comment on it), makes of
   # `key` at its head now. A flow's review is the watch's own, held by the limits; it
   # starts a review that failed at the head it saw again, where a look leaves it.
   defp look_at(m, key, how) do
@@ -1766,6 +1771,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         put_review(m, key, seen)
 
       reviewed == head ->
+        put_review(m, key, seen)
+
+      how == :comment ->
         put_review(m, key, seen)
 
       # A review a limit held back today waits for the user's ask, or one held for the

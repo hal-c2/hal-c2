@@ -2414,6 +2414,14 @@ Feature: Agent code review
       And #12 is listed as not reviewed, saying "Its commits come from stranger"
 
     @mc
+    Scenario: A stranger's comment starts no review through a flow
+      Given the shipped review flow is enabled for "acme/api"
+      And the shipped review flow hears comments only
+      When GitHub delivers a comment "/review" on #12 of "acme/api" to the flow, by someone who is not a member or collaborator
+      Then the shipped review flow finishes with review status "gated"
+      And no review starts
+
+    @mc
     Scenario: The shipped review flow keeps sandboxing on by default
       Given pull requests are trusted and OpenShell is installed
       And "code-review" keeps its default of sandboxing every review

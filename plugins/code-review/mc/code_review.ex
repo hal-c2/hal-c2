@@ -568,7 +568,7 @@ defmodule HalC2Plugins.CodeReview do
       begun = System.monotonic_time()
 
       case find_with_project(settings, repository, number, host) do
-        {:ok, pr, project} ->
+        {:ok, pr, project, comments} ->
           found =
             %{entries: [pr], asked: %{}, kind: settings["host"], at: begun, bindings: %{}}
             |> maybe_bind_logins(settings, project)
@@ -582,7 +582,7 @@ defmodule HalC2Plugins.CodeReview do
             peers: answers,
             event_kind: Keyword.get(opts, :event_kind),
             label: Keyword.get(opts, :label),
-            comment: Keyword.get(opts, :comment)
+            comments: said(comments, Keyword.get(opts, :comment))
           }
 
           server({:flow_review, pr, meta})
@@ -604,6 +604,15 @@ defmodule HalC2Plugins.CodeReview do
       end
     end
   end
+
+  # The comments of a pull request, as its trust read has them, that a flow's event is
+  # about: who wrote it and what it says come from the forge, not from the event. None
+  # for one gone since, or past those a read has.
+  defp said(comments, %{"author" => login, "createdAt" => at})
+       when is_binary(login) and is_binary(at),
+       do: for(c <- comments, same?(c["login"], login), c["createdAt"] == at, do: c)
+
+  defp said(_comments, _event), do: []
 
   defp maybe_bind_logins(found, settings, project) do
     if entered_logins(settings) == [], do: found, else: bind_logins(found, settings, [project])
@@ -1101,23 +1110,34 @@ defmodule HalC2Plugins.CodeReview do
       event_kind = meta.event_kind
       automatic? = event_kind in [nil, "opened", "pushed"]
 
+      trust = pr["trust"] || %{}
+      host_settings = on_host(settings, trust["host"])
+      # Only someone trusted asks with a comment, as for the watch (`asked_at/3`).
+      comments = Enum.filter(meta.comments, &trusted?(host_settings, &1, viewer(trust)))
+
       flow_trigger =
         case event_kind do
           "labelled" -> "label"
-          "commented" -> "command"
+          # Any other text a flow's own filter let through asks for this review only.
+          "commented" -> if Enum.any?(comments, &command?(settings, &1)), do: "command", else: "flow"
           _ -> "flow"
         end
 
-      label_untrusted =
-        if event_kind == "labelled" do
-          configured = String.trim(settings["label"] || "")
-          trust = pr["trust"] || %{}
-          host_settings = on_host(settings, trust["host"])
+      ask_untrusted =
+        case event_kind do
+          "labelled" ->
+            configured = String.trim(settings["label"] || "")
 
-          if configured != "" and (meta.label == nil or same?(meta.label, configured)) and
-               not trusted_event?(host_settings, trust["labeled"], viewer(trust)) do
-            "The trigger label was not added by someone trusted."
-          end
+            if configured != "" and (meta.label == nil or same?(meta.label, configured)) and
+                 not trusted_event?(host_settings, trust["labeled"], viewer(trust)) do
+              "The trigger label was not added by someone trusted."
+            end
+
+          "commented" when comments == [] ->
+            "The comment was not written by someone trusted."
+
+          _ ->
+            nil
         end
 
       skip_reason = if automatic?, do: skipped(settings, review)
@@ -1197,10 +1217,10 @@ defmodule HalC2Plugins.CodeReview do
           current = state.reviews[review_key]
           {:reply, {:ok, flow_summary(current, settings, "skipped", skip_reason)}, state}
 
-        label_untrusted != nil ->
+        ask_untrusted != nil ->
           state = state |> put(review) |> changed()
           current = state.reviews[review_key]
-          {:reply, {:ok, flow_summary(current, settings, "gated", label_untrusted)}, state}
+          {:reply, {:ok, flow_summary(current, settings, "gated", ask_untrusted)}, state}
 
         gate_reason != nil ->
           state = state |> put(review) |> changed()
@@ -2829,7 +2849,7 @@ defmodule HalC2Plugins.CodeReview do
   defp commands(trust, command) do
     comments =
       for comment <- trust["comments"],
-          String.starts_with?(String.trim(comment["body"] || ""), command),
+          says?(comment, command),
           do: Map.take(comment, ~w(login id type isBot isUser association role createdAt))
 
     %{
@@ -2839,6 +2859,15 @@ defmodule HalC2Plugins.CodeReview do
       "viewerId" => trust["viewerId"],
       "comments" => comments
     }
+  end
+
+  defp says?(comment, command),
+    do: String.starts_with?(String.trim(comment["body"] || ""), command)
+
+  # Whether `comment` starts with the review command of `settings`, when they have one.
+  defp command?(settings, comment) do
+    command = String.trim(settings["command"] || "")
+    command != "" and says?(comment, command)
   end
 
   # When someone trusted last asked for a review with the command, under `settings`
@@ -2870,12 +2899,14 @@ defmodule HalC2Plugins.CodeReview do
   # machine's project of that repository must be on too.
   defp find(settings, repository, number, host \\ nil) do
     case find_with_project(settings, repository, number, host) do
-      {:ok, pr, _project} -> {:ok, pr}
+      {:ok, pr, _project, _comments} -> {:ok, pr}
       {:not_open, state} -> {:error, "#{repository} ##{number} is #{state}, not open."}
       {:error, _} = error -> error
     end
   end
 
+  # The pull request, its project and the comments the trust read has, which the pull
+  # request does not keep (`facts/2`).
   defp find_with_project(settings, repository, number, host) do
     with {:ok, projects} <- Host.projects(@id),
          %{} = project <-
@@ -2914,8 +2945,10 @@ defmodule HalC2Plugins.CodeReview do
           )
         )
 
-      trust = trust |> Map.put("host", project["host"]) |> facts(label)
-      {:ok, Map.merge(pr, %{"projectId" => project["id"], "trust" => trust}), project}
+      facts = trust |> Map.put("host", project["host"]) |> facts(label)
+
+      {:ok, Map.merge(pr, %{"projectId" => project["id"], "trust" => facts}), project,
+       trust["comments"] || []}
     else
       {:not_open, state} -> {:not_open, state}
       {:error, error} -> {:error, message(error)}

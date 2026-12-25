@@ -346,4 +346,6 @@ The shipped flow starts off. Pick a repository on its GitHub trigger (and add
 any filters or follow-up steps you want), then turn it on to drive reviews
 through Flows. Every review started from a flow still runs through the plugin's
 own trust checks, approval gate, sandbox, rate limits, `REVIEW.md` loading,
-cluster claims and publishing rules.
+cluster claims and publishing rules. If you let the trigger hear comments
+too, only a comment by someone trusted starts a review. New pushes are followed
+after one that starts with the review command, as without a flow.
