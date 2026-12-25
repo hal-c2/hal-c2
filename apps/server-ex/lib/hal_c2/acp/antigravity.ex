@@ -464,9 +464,11 @@ defmodule HalC2.Acp.Antigravity do
   The command and environment that start an instance's agent: the resolved
   executable with its profile, and only the configured method's credential.
   Exile adds the MC's own environment, so the Google variables the MC carries
-  are removed with `env -u` first.
+  are removed with `env -u` first. `review: true` leaves out the credential and the
+  `env -u`: a review sandbox clears that environment itself and sets its gateway's key.
   """
-  def command(instance, extra_env \\ []) do
+  def command(instance, extra_env \\ [], opts \\ []) do
+    review? = opts[:review] == true
     config = config(instance)
 
     with {:ok, found} <- resolve(config["binaryPath"]),
@@ -474,6 +476,9 @@ defmodule HalC2.Acp.Antigravity do
          {:ok, tmp} <- prepare_profile(instance, config) do
       credential =
         case config do
+          _ when review? ->
+            []
+
           %{"authMethod" => "gemini-api-key", "apiKey" => key} when is_binary(key) ->
             [{"GEMINI_API_KEY", key}]
 
@@ -501,8 +506,12 @@ defmodule HalC2.Acp.Antigravity do
       unset = for key <- @removed_env, not MapSet.member?(set, key), do: ["-u", key]
       args = if elem(platform(), 0) == "linux", do: ["--uid="], else: []
 
-      {:ok, [System.find_executable("env") | List.flatten(unset)] ++ [found.executable | args],
-       env}
+      # A review's sandbox clears what the MC inherited itself, and sets the key of its
+      # own gateway, which `env -u` would take away again.
+      cleared =
+        if review?, do: [], else: [System.find_executable("env") | List.flatten(unset)]
+
+      {:ok, cleared ++ [found.executable | args], env}
     end
   end
 

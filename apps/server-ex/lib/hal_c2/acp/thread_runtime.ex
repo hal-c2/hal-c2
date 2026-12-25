@@ -1869,7 +1869,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
     trusted = turn_trusted(context, false)
 
-    with {:ok, command, env} <- HalC2.Acp.command(instance, mode, trusted: trusted),
+    review? = Map.get(context, :review_sandbox) == true
+
+    with {:ok, command, env} <-
+           HalC2.Acp.command(instance, mode, trusted: trusted, review: review?),
          # The way back to HAL-C2's tools from the agent's terminal
          # (`HalC2.Mcp.AcpServers`): the MCP address, its credential and the
          # command to run one call with.

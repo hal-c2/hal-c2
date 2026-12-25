@@ -5,9 +5,10 @@ defmodule HalC2.ReviewSandbox do
   abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`.
 
   Every built-in agent whose runtime supports `:contain` (`codex`, `claudeAgent`,
-  `antigravity`, `opencode`, `cursor`, `grok`, `pi`, `muse`, `acpRegistry`) can
+  `antigravity`, `opencode`, `grok`, `pi`, `muse`, `acpRegistry`) can
   review inside an `AgentSandbox` — on BOTH `"os"` AND `"microvm"` tiers —
-  without ever receiving host credentials:
+  without ever receiving host credentials. Cursor cannot: it only talks to Cursor's own
+  service, with the user's own key.
 
   - On `open/1`, HAL-C2 resolves the running CLIProxyAPI upstream (from the
     CLIProxyAPI plugin's registered proxy endpoint, an active `ProviderRoutes`
@@ -48,8 +49,9 @@ defmodule HalC2.ReviewSandbox do
   @calls {__MODULE__, :calls}
   @forget_ms :timer.hours(1)
 
-  # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`).
-  @drivers ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry)
+  # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`)
+  # and can reach its model through the gateway, which Cursor cannot.
+  @drivers ~w(codex claudeAgent antigravity opencode grok pi muse acpRegistry)
   @tiers ~w(os microvm)
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -574,7 +576,7 @@ defmodule HalC2.ReviewSandbox do
           ]
 
         _ ->
-          # cursor, muse, and any future AgentSandbox-capable driver
+          # muse, and any future AgentSandbox-capable driver
           [
             {"OPENAI_BASE_URL", v1},
             {"OPENAI_API_KEY", token},

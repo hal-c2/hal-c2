@@ -855,7 +855,8 @@ Feature: Agent code review
     OpenShell. Each gives it a checkout of the pull request, a home of its own, no
     credential in its environment, and a network that reaches only its model and the one
     tool it reports with. In the OS sandbox and the microVM every agent reaches its model
-    through the MC's gateway for that review to CLIProxyAPI; in OpenShell, which runs
+    through the MC's gateway for that review to CLIProxyAPI, with none of the arguments,
+    variables or keys the user set for it, which rules out Cursor; in OpenShell, which runs
     Claude or Codex in a checkout made from a bundle, the model's requests go to the
     model's API or to the CLIProxyAPI plugin's proxy. Its turns take no checkpoint: git here
     would run this machine's filters on whatever files the pull request's attributes
@@ -1272,6 +1273,28 @@ Feature: Agent code review
         | Claude |
         | Codex  |
         | Gemini |
+
+    # test/hal_c2/review_agent_launch_test.exs
+    @mc @backlog-mc
+    Scenario Outline: A review in the built-in sandbox is given none of what the user set for its agent
+      Given the user's <agent> has an API key, an argument and a variable of its own in Settings
+      And pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      When "code-review" reviews #12 with <agent>
+      Then its agent starts without that key, argument or variable
+
+      Examples:
+        | agent       |
+        | Antigravity |
+        | Grok        |
+        | Muse        |
+        | OpenCode    |
+        | Pi          |
+
+    @mc @backlog-mc
+    Scenario: Cursor cannot review in the built-in sandbox
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      When "code-review" reviews #12 with Cursor
+      Then the review of #12 is failed saying Cursor cannot run in the sandbox yet
 
     @mc @backlog-mc
     Scenario Outline: A review in the built-in sandbox reaches its model through CLIProxyAPI alone

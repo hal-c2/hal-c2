@@ -51,11 +51,13 @@ defmodule HalC2.ReviewSandboxTest do
   end
 
   describe "supported?/1 and provider/1" do
-    test "supports every built-in agent driver including Antigravity" do
-      for driver <- ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry) do
+    test "supports every built-in agent driver whose model the gateway reaches" do
+      for driver <- ~w(codex claudeAgent antigravity opencode grok pi muse acpRegistry) do
         assert ReviewSandbox.supported?(driver), "expected #{driver} to be supported"
       end
 
+      # Cursor only talks to Cursor's own service, with the user's own key.
+      refute ReviewSandbox.supported?("cursor")
       refute ReviewSandbox.supported?("unknownDriver")
       refute ReviewSandbox.supported?(nil)
     end

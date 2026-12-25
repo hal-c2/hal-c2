@@ -614,7 +614,7 @@ Column {
 
         SettingsField {
             title: qsTr("Review sandbox")
-            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent (including Antigravity, Claude, Codex, OpenCode, Cursor, Grok, Pi, and Muse). OpenShell runs Claude or Codex in an OpenShell container with an API key.")
+            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent except Cursor. OpenShell runs Claude or Codex in an OpenShell container with an API key.")
 
             ShellChoice {
                 objectName: "codeReviewSetting:sandbox"

@@ -123,10 +123,14 @@ defmodule HalC2.Pi do
   extensions and no tools, for a short-lived process that only copies a session),
   `:trusted` (false disables discovered extensions, MCP and project files while keeping
   HAL-C2's explicit extension, and has Pi ignore project-local files over the user's
-  `--approve` and Pi's own remembered trust), and `:extra` (arguments after HAL-C2's own).
+  `--approve` and Pi's own remembered trust), `:review` (true leaves out the instance's
+  and any plugin route's arguments and variables, which may hold a key: a review sandbox
+  gives Pi its own), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
-    with {:ok, args} <- resolve_instance_launch_args(instance),
+    review? = opts[:review] == true
+
+    with {:ok, args} <- if(review?, do: {:ok, []}, else: resolve_instance_launch_args(instance)),
          :ok <- if(opts[:trusted] == false, do: HalC2.Acp.pi_floor(instance), else: :ok) do
       bare = Keyword.get(opts, :bare, false)
       ephemeral = Keyword.get(opts, :ephemeral, false)
@@ -166,7 +170,7 @@ defmodule HalC2.Pi do
 
       # A Pi child never reuses HAL-C2 credentials it inherited from the MC.
       env =
-        HalC2.Acp.instance_env(instance) ++
+        if(review?, do: [], else: HalC2.Acp.instance_env(instance)) ++
           [
             {"HAL_C2_MCP_URL", (mcp && mcp.url) || ""},
             {"HAL_C2_MCP_BEARER_TOKEN",
