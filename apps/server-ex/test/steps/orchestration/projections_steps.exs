@@ -624,10 +624,11 @@ defmodule HalC2.Steps.Orchestration.Projections do
           "runId" => "run-1"
         }
       })
-      |> World.numbered_run(fork, 1, "completed")
+      # A run of its own: only a fork that copied the history holds the source's run.
+      |> World.add_run(fork, "completed", nil, %{"id" => "own-run"})
 
     Enum.reduce(1..String.to_integer(own), context, fn i, context ->
-      World.add_item(context, fork, "f-#{i}", "assistant_message", "run-1")
+      World.add_item(context, fork, "f-#{i}", "assistant_message", "own-run")
     end)
   end
 
