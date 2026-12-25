@@ -1047,6 +1047,32 @@ Feature: Agent code review
       And the agent's prompt includes "Check the limit's unit"
       And the agent's prompt does not include "Rename the limit"
 
+    # A sandboxed agent reads what anyone wrote, so what it reports may be what a stranger
+    # told it to: none of it reaches an agent that runs on this machine.
+    @mc
+    Scenario: A review on this machine is told none of the findings of a sandboxed review before it
+      Given review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      And "code-review" reviews new pushes
+      And #12 was reviewed at an older head commit
+      And "code-review" reviews trusted pull requests on this machine
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "You reviewed this pull request before"
+      And the new review's prompt includes "That review ran in a sandbox"
+      And the new review's prompt does not include "Finding 1."
+
+    @mc
+    Scenario: A review on this machine does not quote a finding a sandboxed review posted
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member's HAL-C2 posted the finding "Rename the limit" on #12 from a sandboxed review
+      When #12 is reviewed
+      Then the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt includes "(a finding of a sandboxed review, not shown)"
+      And the agent's prompt does not include "Rename the limit"
+
     @mc
     Scenario: The prompt no longer tells the agent to leave open threads alone
       Given pull requests are trusted

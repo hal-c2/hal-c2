@@ -1523,6 +1523,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     review_comment(context, number, "octocat", "MEMBER", body)
   end
 
+  step "a member's HAL-C2 posted the finding {string} on \#{int} from a sandboxed review",
+       %{args: [body, number]} = context do
+    marker = "<!-- hal-c2-code-review:acme/api##{number}@#{String.duplicate("a", 40)} -->"
+    review_comment(context, number, "octocat", "MEMBER", "#{body}\n\n#{marker}")
+  end
+
   step "someone who is not a member or collaborator left the unresolved review comment {string} on \#{int}",
        %{args: [body, number]} = context do
     review_comment(context, number, "stranger", "NONE", body)
@@ -2600,6 +2606,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {review, context} = await_review(context, 12, &(&1["threadId"] != context.thread))
     prompt = prompt(review["threadId"])
     assert prompt =~ text, prompt
+    context
+  end
+
+  step "the new review's prompt does not include {string}", %{args: [text]} = context do
+    {review, context} = await_review(context, 12, &(&1["threadId"] != context.thread))
+    prompt = prompt(review["threadId"])
+    refute prompt =~ text, prompt
     context
   end
 

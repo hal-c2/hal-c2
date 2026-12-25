@@ -66,7 +66,9 @@ from then on: new pushes to it are picked up in either mode, and even if you
 later take its repository out of the watched list. While the plugin is set to
 another host, it waits until you switch back. Discarding its review stops
 following it. A re-review is told the previous review's findings, so it can say
-which of them the new commits address instead of raising them again.
+which of them the new commits address instead of raising them again. The
+exception is a review on this machine that follows one in a sandbox: it starts over
+(see **Review trusted pull requests on this machine** below).
 
 ## Who can start a review
 
@@ -182,6 +184,9 @@ it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
 request, HAL-C2 puts only those left by people it trusts in the agent's prompt.
+A review in a sandbox can read what anyone wrote, and repeat it, so its findings are
+not put there either, nor are those an older HAL-C2 posted without saying where the
+review ran.
 The agent runs commands as you, though, so it could still fetch the others with
 your GitHub login, or post to GitHub with it, whatever **Publishing** says. Every other pull request is
 reviewed in a sandbox either way. The old **Sandbox every review** switch is gone,

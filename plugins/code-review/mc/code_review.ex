@@ -64,6 +64,8 @@ defmodule HalC2Plugins.CodeReview do
   # it is reported (`findings/2`). A review saved before had it as the agent wrote it,
   # and has no `report`; once `safe/1` has made it safe it has report 1, never posted.
   @report 2
+  # What the marker of a finding ends with when no sandbox held the agent that made it.
+  @unsandboxed " unsandboxed"
   # Who is trusted to have a pull request reviewed, and to ask for its review: the
   # repository's members and collaborators by GitHub's association, and anyone with
   # write access or triage by their permission on it. Everyone else, a fork's author
@@ -3264,6 +3266,9 @@ defmodule HalC2Plugins.CodeReview do
           "summary" => review["summary"],
           "comments" =>
             Enum.map(review["comments"] || [], &Map.take(&1, ~w(path line side body severity))),
+          # Whether its words are a sandboxed agent's, which a run here is not told
+          # (`prompt/3`): a review saved without saying may be.
+          "sandboxed" => review["sandboxed"] != false,
           # What a push that only rebases this change carries over (`carry/3`).
           "carry" => Map.take(review, @carried)
         }
@@ -3955,7 +3960,9 @@ defmodule HalC2Plugins.CodeReview do
              if(sandboxed, do: open_sandbox(review, settings, model, clone, checkout), else: :ok),
            :ok <- begun(key, thread_id, %{"root" => clone, "checkout" => checkout["path"]}),
            :ok <- Checkout.release() do
-        review = Map.merge(review, %{"reviewedSha" => checkout["headSha"]})
+        review =
+          Map.merge(review, %{"reviewedSha" => checkout["headSha"], "sandboxed" => sandboxed})
+
         review = Map.merge(review, pull_request_context(settings, review, sandboxed))
         started = %{"root" => clone, "checkout" => checkout["path"]}
 
@@ -4565,8 +4572,10 @@ defmodule HalC2Plugins.CodeReview do
   #
   # Trust is checked again on every comment, not only the thread's first: a stranger's
   # reply to a trusted or own thread is replaced, never carried into an unsandboxed
-  # agent's prompt (`thread_block/5`). A sandboxed agent, with no credentials and no
-  # reach beyond its model, sees every comment as written.
+  # agent's prompt (`thread_block/5`). Nor is a finding of a sandboxed review
+  # (`boxed?/2`), whoever's HAL-C2 posted it: its agent read what strangers wrote. A
+  # sandboxed agent, with no credentials and no reach beyond its model, sees every
+  # comment as written.
   #
   # A thread stays once resolved only when it is this plugin's own: its id lets a later
   # review resolve it by itself (WP7); any other resolved thread is done. Forgejo gives
@@ -4621,11 +4630,18 @@ defmodule HalC2Plugins.CodeReview do
       rendered_comments
       |> Enum.with_index()
       |> Enum.map(fn {comment, index} ->
-        if sandboxed or (index == 0 and own) or trusted?(settings, comment["author"], viewer) do
-          author = get_in(comment, ["author", "login"]) || "someone"
-          "#{author}: #{truncate(String.trim(comment["body"] || ""), @comment_limit)}"
-        else
-          "(a comment from an untrusted author, not shown)"
+        own = index == 0 and own
+
+        cond do
+          not (sandboxed or own or trusted?(settings, comment["author"], viewer)) ->
+            "(a comment from an untrusted author, not shown)"
+
+          not sandboxed and boxed?(comment["body"] || "", own) ->
+            "(a finding of a sandboxed review, not shown)"
+
+          true ->
+            author = get_in(comment, ["author", "login"]) || "someone"
+            "#{author}: #{truncate(String.trim(comment["body"] || ""), @comment_limit)}"
         end
       end)
 
@@ -4659,6 +4675,17 @@ defmodule HalC2Plugins.CodeReview do
     viewer?(comment["author"], viewer) and
       (String.contains?(body, "hal-c2-code-review:") or
          Enum.any?(Map.values(@badges), &String.starts_with?(body, &1)))
+  end
+
+  # Whether a comment's `body` is a finding a sandboxed review made, or may have: one
+  # with the plugin's marker at its end, or this plugin's `own`, that does not say there
+  # that it is from a review outside a sandbox (`finding_marker/1`). Only the end counts:
+  # the MC wrote that, and anything before it may be the agent's.
+  defp boxed?(body, own) do
+    case Regex.run(~r/<!-- hal-c2-code-review:[^>]*-->\s*\z/, body) do
+      [marker] -> not String.ends_with?(String.trim_trailing(marker), "#{@unsandboxed} -->")
+      nil -> own
+    end
   end
 
   # Keeps as many of the newest (last) blocks as fit within `budget` bytes, each on its
@@ -4747,8 +4774,21 @@ defmodule HalC2Plugins.CodeReview do
           nil
       end
 
+    # What a sandboxed agent reported may be what a stranger's comment told it to, so an
+    # agent on this machine is told of the review, and none of its words. A run kept
+    # without saying where it ran may have been in one.
+    told? = review["sandboxed"] == true or get_in(review, ["previous", "sandboxed"]) == false
+
     previous =
       case review["previous"] do
+        %{"reviewedSha" => sha} = previous when is_binary(sha) and not told? ->
+          """
+          You reviewed this pull request before, at #{sha} (verdict: #{previous["verdict"]}). \
+          The commits since are `git diff #{sha} HEAD`. That review ran in a sandbox, where \
+          it could read what people not trusted here wrote, so its findings are not \
+          repeated to you. Review the whole change, not only the new commits.\
+          """
+
         %{"reviewedSha" => sha} = previous when is_binary(sha) ->
           findings =
             Enum.map_join(previous["comments"] || [], "\n", fn c ->
@@ -5307,7 +5347,7 @@ defmodule HalC2Plugins.CodeReview do
           %{
             "path" => c["path"],
             "line" => c["line"],
-            "body" => String.trim("#{severity_prefix(c)}\n\n#{marker(review)}"),
+            "body" => String.trim("#{severity_prefix(c)}\n\n#{finding_marker(review)}"),
             "position" => c["position"]
           }
         end
@@ -5469,10 +5509,11 @@ defmodule HalC2Plugins.CodeReview do
 
         {moved, kept} ->
           marker = marker(review)
+          finding_marker = finding_marker(review)
 
           notes =
             Enum.map_join(moved, "\n\n", fn c ->
-              "#{code("#{c["path"]}:#{c["line"]}")}:\n\n#{String.trim(String.replace_suffix(c["body"], marker, ""))}"
+              "#{code("#{c["path"]}:#{c["line"]}")}:\n\n#{String.trim(String.replace_suffix(c["body"], finding_marker, ""))}"
             end)
 
           body = String.replace_suffix(input["body"], marker, "#{notes}\n\n#{marker}")
@@ -5484,6 +5525,13 @@ defmodule HalC2Plugins.CodeReview do
   # The marker says which reviews under the user's own login are this plugin's,
   # and of which commit. Older MCs post it too.
   defp marker(review), do: "<!-- hal-c2-code-review:#{review["key"]}@#{review["reviewedSha"]} -->"
+
+  # The marker of one finding, which also says when its review ran outside a sandbox, so
+  # a later one on this machine may quote it (`boxed?/2`).
+  defp finding_marker(%{"sandboxed" => false} = review),
+    do: String.replace_suffix(marker(review), " -->", "#{@unsandboxed} -->")
+
+  defp finding_marker(review), do: marker(review)
 
   # Whether the pull request has a review carrying the marker under the login the host is
   # signed in as: another user's HAL-C2 reviewing the same commit posts the same one.
