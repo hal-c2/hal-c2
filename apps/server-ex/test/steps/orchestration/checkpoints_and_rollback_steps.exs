@@ -2200,6 +2200,104 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
   # --- ignored workspace folders -----------------------------------------------------
 
+  # --- what checkpoints leave out ------------------------------------------------------
+
+  step "the worktree of {string} holds the build cache {string}, the untracked file {string} over 50 MB and the tracked file {string} over 50 MB",
+       %{args: [thread, cache, large, tracked]} = context do
+    cwd = cwd(context, thread)
+    over_bound(cwd, tracked)
+    World.git!(cwd, ["add", tracked])
+    World.git!(cwd, ~w(commit -q -m assets))
+    build_cache(cwd, cache, "built\n")
+    over_bound(cwd, large)
+    context
+  end
+
+  step "the checkpoint holds {string} and {string} and nothing of {string} or {string}",
+       %{args: [changed, tracked, cache, large]} = context do
+    checkpoint = last_checkpoint(context)
+    assert checkpoint["status"] == "ready"
+    cwd = cwd(context, context.run_title)
+    held = cwd |> git(["ls-tree", "-r", "--name-only", checkpoint["ref"]]) |> String.split("\n")
+    assert changed in held
+    assert tracked in held
+    refute large in held
+    refute Enum.any?(held, &String.starts_with?(&1, cache <> "/"))
+    assert Enum.map(checkpoint["files"], & &1["path"]) == [changed]
+    context
+  end
+
+  step "the checkpoint says it left out the build cache {string} and the large file {string}",
+       %{args: [cache, large]} = context do
+    checkpoint = last_checkpoint(context)
+
+    told = [
+      %{"path" => large, "reason" => "large"},
+      %{"path" => cache, "reason" => "cache"}
+    ]
+
+    assert %{"leftOut" => ^told, "leftOutTotal" => 2} = checkpoint
+
+    # The timeline's checkpoint item says it too.
+    assert [%{"leftOut" => ^told, "leftOutTotal" => 2}] =
+             for(
+               item <- StreamState.list(World.state(context, context.run_title), "turn-item"),
+               item["type"] == "checkpoint" and item["checkpointId"] == checkpoint["id"],
+               do: item
+             )
+
+    context
+  end
+
+  step "run {int} of {string} completed beside the build cache {string} and the untracked file {string} over 50 MB",
+       %{args: [n, thread, cache, large]} = context do
+    cwd = cwd(context, thread)
+    build_cache(cwd, cache, "built\n")
+    over_bound(cwd, large)
+    complete_through(context, thread, n)
+  end
+
+  step "run {int} of {string} created {string}, rebuilt {string} and left {string} over 50 MB and the build cache {string}",
+       %{args: [n, thread, file, cache, large, other]} = context do
+    context = complete_through(context, thread, n - 1)
+    cwd = cwd(context, thread)
+    # Written between the runs, so run `n`'s checkpoint is the first to see it.
+    build_cache(cwd, cache, "built again\n")
+    build_cache(cwd, other, "built\n")
+    over_bound(cwd, large)
+
+    context
+    |> complete(thread, "write #{file}")
+    |> Map.put(:beside_checkpoints, sizes_and_sums(cwd))
+  end
+
+  step "{string}, {string}, {string} and {string} are as they were before the rewind",
+       %{args: paths} = context do
+    assert {:ok, _} = context.reply
+    now = sizes_and_sums(cwd(context, context.run_title))
+
+    for path <- paths do
+      of = fn files -> Map.filter(files, fn {file, _} -> hd(Path.split(file)) == path end) end
+      before = of.(context.beside_checkpoints)
+      assert before != %{}
+      assert of.(now) == before
+    end
+
+    Map.put(context, :left_paths, paths)
+  end
+
+  step "the thread names them as not kept in the checkpoint", context do
+    items = StreamState.list(World.state(context, context.run_title), "turn-item")
+
+    assert [%{"message" => message} = notice] =
+             Enum.filter(items, &(&1["title"] == "Not kept in this checkpoint"))
+
+    assert notice["type"] == "system_notice"
+    refute notice["level"]
+    for path <- context.left_paths, do: assert(message =~ ~r/[ ]#{Regex.escape(path)}[ \/]/)
+    context
+  end
+
   step "thread {string} works in a subfolder that its repository ignores, with no tracked files",
        %{args: [thread]} = context do
     ignored_thread(context, thread, false)
@@ -3679,6 +3777,28 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     case File.read(Path.join(context.fake_git, "calls")) do
       {:ok, calls} -> String.split(calls, "\n", trim: true)
       _ -> []
+    end
+  end
+
+  # A folder as Cargo, pytest and others mark their caches (https://bford.info/cachedir/).
+  defp build_cache(cwd, folder, content) do
+    folder = Path.join(cwd, folder)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+    File.write!(Path.join(folder, "app.o"), content)
+  end
+
+  # A sparse file, a byte over what a checkpoint takes in of an untracked one.
+  defp over_bound(cwd, file) do
+    {:ok, io} = :file.open(Path.join(cwd, file), [:write, :raw])
+    {:ok, _} = :file.position(io, Checkpoint.LeftOut.max_file_bytes() + 1)
+    :ok = :file.truncate(io)
+    :ok = :file.close(io)
+  end
+
+  defp sizes_and_sums(cwd) do
+    for {path, content} <- files(cwd), into: %{} do
+      {path, {byte_size(content), :erlang.md5(content)}}
     end
   end
 
