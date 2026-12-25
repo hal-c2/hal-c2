@@ -137,8 +137,15 @@ defmodule HalC2.SubprocessDurablePropTest do
 
       words = if said, do: "no config", else: ""
       argv = ["sh", "-c", program, "_", go, "#{lines}", words, "#{status}"]
-      {:ok, sub} = Subprocess.start(argv, durable: "t4", stderr_tail: true)
-      Application.delete_env(:hal_c2, :durable_spawned_hook)
+
+      # Never left for the next program, which may not end.
+      {:ok, sub} =
+        try do
+          Subprocess.start(argv, durable: "t4", stderr_tail: true)
+        after
+          Application.delete_env(:hal_c2, :durable_spawned_hook)
+        end
+
       recorded = Subprocess.os_pid(sub) != nil
       File.touch!(go)
 
