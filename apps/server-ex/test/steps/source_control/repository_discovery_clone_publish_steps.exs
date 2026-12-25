@@ -13,6 +13,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.Host
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.TokenClis
   alias HalC2.SourceControl
   alias HalC2.SourceControl.Forgejo
   alias HalC2.Steps.SourceControl.FakeBitbucket
@@ -97,6 +98,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     # (a CI runner's `az` takes seconds to start) would answer instead.
     for exe <- ~w(jj gh glab az fj tea),
         !(context[:cli] && File.exists?(Path.join(context.cli.bin, exe))),
+        !Map.has_key?(context[:token_clis] || %{}, exe),
         do: World.put_app_env(:"#{exe}_command", "hal-c2-test-no-#{exe}")
 
     {result, context} = World.call!(context, "server.discoverSourceControl", %{})
@@ -1185,6 +1187,110 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
         }
       }
     ])
+  end
+
+  # The real CLIs' answers: a server is signed in to when they were given the token for it.
+  @token_answers """
+  case "$*" in
+    --version) echo "$(basename "$0") 9.9.9 (2026-12-01)" ;;
+    "auth status"*--json*)
+      if [ -n "$GH_ENTERPRISE_TOKEN" ]; then
+        echo '{"hosts":{"git.example.com":[{"state":"success","active":true,"login":"octocat","host":"git.example.com"}]}}'
+      else
+        echo '{"hosts":{"git.example.org":[{"state":"error","active":true,"login":"ada","host":"git.example.org","error":"HTTP 401"}]}}'
+      fi ;;
+    "auth status"*)
+      [ -n "$GITLAB_TOKEN" ] && echo "  ✓ Logged in to git.example.com as octocat (GITLAB_TOKEN)" >&2
+      echo "  x git.example.org: API call failed: 401 Unauthorized" >&2
+      exit 1 ;;
+    *) echo "404 Not Found" >&2; exit 1 ;;
+  esac
+  """
+
+  step ~r/^the login of (?<tool>gh|glab) on "(?<host>[^"]+)" has expired$/,
+       %{args: [tool, host]} = context do
+    context = token_clis(context)
+    TokenClis.configure(context.token_dir, tool, [host])
+    context
+  end
+
+  step ~r/^the MC's environment has a (?<tool>gh|glab) token for "(?<host>[^"]+)"$/,
+       %{args: [tool, host]} = context do
+    {token, server} =
+      if tool == "gh",
+        do: {"GH_ENTERPRISE_TOKEN", "GH_HOST"},
+        else: {"GITLAB_TOKEN", "GITLAB_HOST"}
+
+    context = token_clis(context)
+    Shared.put_env(token, "test_token")
+    Shared.put_env(server, host)
+    Map.merge(context, %{token: token, token_host: host, token_tool: tool})
+  end
+
+  step ~r/^the user looks up "(?<repository>[^"]+)" on (?<name>GitHub|GitLab) with only that token$/,
+       %{args: [repository, name]} = context do
+    {reply, context} =
+      World.call(context, "sourceControl.lookupRepository", %{
+        "provider" => String.downcase(name),
+        "repository" => repository
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the token is not sent to {string}", %{args: [host]} = context do
+    calls = TokenClis.calls(context.token_dir)
+    assert for(%{tokens: [_ | _]} = call <- calls, do: call) == []
+    # gh would ask with whatever it has, so it is not asked; glab may show a public project.
+    if context.token_tool == "glab",
+      do: assert([%{host: ^host}] = calls),
+      else: assert(calls == [])
+
+    context
+  end
+
+  step "the user is told that they are not signed in to {string}", %{args: [host]} = context do
+    assert {:error, _, %{"_tag" => "SourceControlRepositoryError"}} = context.reply
+    said = World.failure(context)
+    assert said =~ "You are not signed in to #{host}."
+    assert said =~ "#{context.token_tool} auth login --hostname #{host}"
+    context
+  end
+
+  step "{string} is asked without that token", %{args: [_host]} = context do
+    checks =
+      for %{args: ["auth", "status" | _]} = call <- TokenClis.calls(context.token_dir), do: call
+
+    # A check that names no server asks every one of them.
+    {own, all} = Enum.split_with(checks, &(context.token_host in &1.args))
+    assert [_ | _] = all
+    assert for(%{tokens: [_ | _]} = call <- all, do: call) == []
+    assert Enum.map(own, & &1.tokens) == [[context.token]]
+    context
+  end
+
+  step ~r/^(?<name>GitHub|GitLab) is reported signed in to "(?<host>[^"]+)"$/,
+       %{args: [name, host]} = context do
+    auth = discovered(context, name)["auth"]
+    assert auth["status"] == "authenticated"
+    assert auth["host"] == %{"_tag" => "Some", "value" => host}
+    assert auth["account"] == %{"_tag" => "Some", "value" => "octocat"}
+    context
+  end
+
+  # A gh and a glab that write down which tokens they are given, on a machine with none.
+  defp token_clis(%{token_dir: _} = context), do: context
+
+  defp token_clis(context) do
+    dir = Mc.tmp_dir(context.mc, "token-clis")
+
+    for {name, value} <- TokenClis.clean_env(dir), name != "HOME" do
+      Shared.put_env(name, value || "")
+    end
+
+    clis = TokenClis.install(dir, @token_answers)
+    for {exe, path} <- clis, do: World.put_app_env(:"#{exe}_command", path)
+    Map.merge(context, %{token_dir: dir, token_clis: clis})
   end
 
   step "a client looks up the repository {string}", %{args: [repository]} = context do

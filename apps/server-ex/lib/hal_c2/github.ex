@@ -17,6 +17,7 @@ defmodule HalC2.GitHub do
   """
 
   alias HalC2.GitHub.Limits
+  alias HalC2.SourceControl.EnvTokens
 
   @timeout 30_000
   @asked {__MODULE__, :asked}
@@ -37,7 +38,9 @@ defmodule HalC2.GitHub do
   when GitHub answers 304 to the ETag sent, which costs no quota.
 
   A call naming a host that is not a plain host name is refused before gh starts
-  (`odd_host?/1`).
+  (`odd_host?/1`). With `:signed_in`, so is one naming a server the user is not signed in
+  to. A token in the MC's environment reaches gh only for its own server
+  (`HalC2.SourceControl.EnvTokens`).
   """
   def gh(cwd, args, opts \\ []) do
     pin = pin()
@@ -48,6 +51,11 @@ defmodule HalC2.GitHub do
 
       odd_host?(args) ->
         {:error, {:failed, "The repository's host is not a plain host name."}}
+
+      host = opts[:signed_in] && pin == nil && EnvTokens.signed_out("gh", args) ->
+        {:error,
+         {:unauthenticated,
+          "You are not signed in to #{host}. Run `gh auth login --hostname #{host}` to sign in."}}
 
       path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) ->
         bucket = if asked?(), do: nil, else: bucket(args)
@@ -108,25 +116,31 @@ defmodule HalC2.GitHub do
               do: {name, token}
 
       nil ->
-        []
+        nil
     end
   end
 
   # Whether every host `args` name is `host`, and they name one.
   defp targets?(args, host) do
-    hosts = command_hosts(args)
+    hosts = named_hosts(args)
     hosts != [] and Enum.all?(hosts, &(&1 == host))
   end
 
-  # The hosts a call names, nil for a repository named without one (`owner/name`).
-  defp command_hosts(args) do
-    positional =
-      with ["repo", "view", repo | _] <- args, do: [address_host(repo)], else: (_ -> [])
-
-    positional ++ flag_hosts(args)
+  @doc "The hosts a call names, nil for a repository named without one (`owner/name`)."
+  @spec named_hosts([String.t()]) :: [String.t() | nil]
+  def named_hosts(["repo", command, repo | rest] = args) when command in ~w(view create) do
+    if String.starts_with?(repo, "-"),
+      do: flag_hosts(args),
+      else: [address_host(repo) | flag_hosts(rest)]
   end
 
+  def named_hosts(args), do: flag_hosts(args)
+
   defp flag_hosts([]), do: []
+
+  # What a user wrote: an address in it is not where the call goes.
+  defp flag_hosts([flag, _text | rest]) when flag in ~w(--title --body --subject),
+    do: flag_hosts(rest)
 
   defp flag_hosts(["--hostname", host | rest]), do: [String.downcase(host) | flag_hosts(rest)]
   defp flag_hosts(["--hostname"]), do: [nil]
@@ -173,19 +187,17 @@ defmodule HalC2.GitHub do
     not Enum.all?(hosts, &Regex.match?(@plain_host, &1))
   end
 
-  # `host/owner/name` or an address names its host; `owner/name` names none.
+  # `host/owner/name` or an address names its host, `owner/name` none. As gh reads them:
+  # an address without its port, and neither with a leading `www.`.
   defp address_host(repo) do
-    if Regex.match?(~r/^https?:\/\//i, repo) do
-      case URI.parse(repo) do
-        %URI{host: host} when is_binary(host) and host != "" -> String.downcase(host)
-        _ -> nil
+    host =
+      case {EnvTokens.address(repo), String.split(repo, "/")} do
+        {address, _} when is_binary(address) -> String.replace(address, ~r/:\d*$/, "")
+        {nil, [host, _, _]} -> host
+        _ -> ""
       end
-    else
-      case String.split(repo, "/") do
-        [host, _, _] -> String.downcase(host)
-        _ -> nil
-      end
-    end
+
+    if host != "", do: host |> String.downcase() |> String.replace_prefix("www.", "")
   end
 
   @doc """
@@ -388,16 +400,15 @@ defmodule HalC2.GitHub do
   @doc """
   The account `gh` calls `host` as, `{host, who}`, read without running gh so it costs
   nothing per call: who is a digest of the token the MC's environment gives gh for the
-  host (`GH_TOKEN` or `GITHUB_TOKEN`; off github.com, `GH_ENTERPRISE_TOKEN` or
-  `GITHUB_ENTERPRISE_TOKEN`), else the user gh's hosts file has active on it, which
-  `gh auth login` and `gh auth switch` change, else "".
+  host (`HalC2.SourceControl.EnvTokens.github_names/1`), else the user gh's hosts file
+  has active on it, which `gh auth login` and `gh auth switch` change, else "".
   """
   def account(host) do
     host = String.downcase(host)
 
     who =
-      case Enum.find_value(token_env(host), &System.get_env/1) do
-        token when is_binary(token) and token != "" ->
+      case Enum.find_value(EnvTokens.github_names(host), &set/1) do
+        token when is_binary(token) ->
           "token:" <> (:crypto.hash(:sha256, token) |> binary_part(0, 12) |> Base.encode16())
 
         _ ->
@@ -407,13 +418,7 @@ defmodule HalC2.GitHub do
     {host, who}
   end
 
-  # As gh reads them: github.com and its data-residency tenancies (`*.ghe.com`) take
-  # the plain tokens, a GitHub Enterprise Server the enterprise ones.
-  defp token_env(host) do
-    if host in ["github.com", "github.localhost"] or String.ends_with?(host, ".ghe.com"),
-      do: ~w(GH_TOKEN GITHUB_TOKEN),
-      else: ~w(GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN)
-  end
+  defp set(name), do: with("" <- System.get_env(name, ""), do: nil)
 
   @doc "gh's configuration directory, where its `hosts.yml` names who is signed in."
   def config_dir do
@@ -507,7 +512,10 @@ defmodule HalC2.GitHub do
       [
         stderr: :consume,
         ignore_epipe: true,
-        env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"} | pin_env()])
+        env:
+          HalC2.Subprocess.Env.overlay([
+            {"GH_PROMPT_DISABLED", "1"} | pin_env() || EnvTokens.env("gh", args)
+          ])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
         if(opts[:input],
