@@ -184,7 +184,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 39] = [
+    pub const ALL: [Role; 40] = [
         Role::Id,
         Role::Kind,
         Role::Author,

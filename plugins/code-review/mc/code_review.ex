@@ -113,6 +113,9 @@ defmodule HalC2Plugins.CodeReview do
   # this machine (`begun/3`): longer than its fetch, worktree, submodules and reads
   # may take together (`Checkout`'s bounds), so only a run that blocks runs past it.
   @start_ms 90 * 60 * 1000
+  # How long a call to the plugin's server waits for its answer (`server/1`). A run it
+  # ends says so (`run/2`), and its review runs again.
+  @server_ms 30_000
   # How long a machine handing a review over waits for each machine's answer
   # (`handoff/2`): enough for that one to read the pull request. One that answers no
   # sooner has its take withdrawn, and the next machine is asked.
@@ -1991,7 +1994,8 @@ defmodule HalC2Plugins.CodeReview do
   # the review is tried again at a later look (`behind_due?/2`), its approval kept.
   # `{:lost, tag}`: its sandbox was made and then lost, so the review is run again in a
   # new one, counted with the retries of a dropped connection (`@turn_retries`), and
-  # past them fails as `tag` says.
+  # past them fails as `tag` says. `{:lost, :stalled}`: this server held its start up
+  # until its call ran out, so it is run again under the same count.
   def handle_cast({:start_failed, key, thread_id, message, approval}, state),
     do: {:noreply, start_failed(state, key, thread_id, message, approval)}
 
@@ -2035,7 +2039,8 @@ defmodule HalC2Plugins.CodeReview do
 
           state
           |> requeue(Map.put(review, "turnRetries", retries + 1))
-          |> failed_run()
+          |> offered_again(review, tag)
+          |> count_failure(thread_id, tag)
           |> pump()
           |> changed()
         else
@@ -2083,18 +2088,30 @@ defmodule HalC2Plugins.CodeReview do
                 review
             end
 
-          # A forge's ref left behind says nothing of the provider the pause is for, and
-          # its tries would use up the author's and repository's reviews.
-          state =
-            if approval == :behind, do: uncount(state, thread_id), else: failed_run(state)
-
-          state |> put(review) |> pump() |> changed()
+          state |> count_failure(thread_id, approval) |> put(review) |> pump() |> changed()
         end
 
       _ ->
         state
     end
   end
+
+  # The run `thread_id` that did not start counts toward the pause after failed runs in
+  # a row. A forge's ref left behind (`:behind`) and a stall of this server
+  # (`:stalled`) say nothing of the provider that pause is for: no agent ran, and their
+  # tries would use up the author's and repository's reviews, so they count toward
+  # neither.
+  defp count_failure(state, thread_id, why) when why in [:behind, :stalled],
+    do: uncount(state, thread_id)
+
+  defp count_failure(state, _thread_id, _why), do: failed_run(state)
+
+  # A review offered to the other machines (`reoffer/1`) as this server stalled is
+  # offered again, not run here, where its sandbox cannot open.
+  defp offered_again(state, %{"key" => key, "reoffer" => %{} = failed}, :stalled),
+    do: put(state, Map.put(state.reviews[key], "reoffer", failed))
+
+  defp offered_again(state, _review, _tag), do: state
 
   # The reviews that failed at their sandbox here for want of one, at the head they
   # checked out, are queued again to be offered to the connected machines
@@ -2377,6 +2394,25 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   def handle_info(:sweep, %{sweeper: nil} = state), do: {:noreply, sweep(state)}
+
+  # A run whose call to this server ran out (`run/2`), before its agent started: the
+  # server was held up, which is no fault of the review's, so it runs again (#4029).
+  # The call it gave up on was handled just before this, and may have settled the
+  # review, or counted the run as begun (`begin/2`): it goes by the review's thread,
+  # tracked or not.
+  def handle_info({:EXIT, pid, {:stalled, review}}, state) do
+    {run, runs} = Map.pop(state.runs, pid)
+    if run, do: Process.cancel_timer(run.timer)
+
+    message =
+      "Code review on this machine was held up as this review started, and running it again did not help. Retry it."
+
+    %{"key" => key, "threadId" => thread_id} = review
+    state = start_failed(%{state | runs: runs}, key, thread_id, message, {:lost, :stalled})
+    spawn_link(fn -> abandon(review) end)
+    {:noreply, state}
+  end
+
   # A run that ended before it began (`begun/3`) and did not say why, by a crash, an
   # exit or its deadline, fails its review, unless something else ended it first. What
   # it made goes, as no agent will work in it: its checkout, which is named for its
@@ -3471,7 +3507,7 @@ defmodule HalC2Plugins.CodeReview do
   # The run `pid` has begun: its deadline is over, and its exit no longer fails its
   # review. A run that ended before its call was answered (one killed inside its
   # claim's lock, or whose call timed out) has not: it stays, and its exit, queued
-  # behind the call, fails its review (#2139).
+  # behind the call, fails its review (#2139) or runs it again (#4029).
   defp begin(state, pid) do
     case Process.alive?(pid) && Map.pop(state.runs, pid) do
       false ->
@@ -3563,6 +3599,9 @@ defmodule HalC2Plugins.CodeReview do
     # Said as an exit, so the server also clears up what a run that had not begun made
     # (`abandon/1`).
     e -> exit({:start_failed, review["key"], review["threadId"], Exception.message(e)})
+  catch
+    # A call to this plugin's server that ran out, and no other exit.
+    :exit, {:timeout, {GenServer, :call, [__MODULE__ | _]}} -> exit({:stalled, review})
   end
 
   # A review that needs a sandbox, on a machine that cannot open one now, is offered to
@@ -3866,7 +3905,11 @@ defmodule HalC2Plugins.CodeReview do
         # thread was made has that thread retired, which Stop could not find yet.
         with :running <- server({:run, key, thread_id}),
              {:ok, _} = launched <- launch_thread(review, settings, model, checkout, sandboxed) do
-          if server({:run, key, thread_id}) == :over, do: retire(started)
+          # The agent works by now, so a server held up is waited out: a call that ran
+          # out would run the review again beside it.
+          if GenServer.call(__MODULE__, {:run, key, thread_id}, :infinity) == :over,
+            do: retire(started)
+
           launched
         else
           :over ->
@@ -6605,7 +6648,13 @@ defmodule HalC2Plugins.CodeReview do
 
   # --- helpers -------------------------------------------------------------------------
 
-  defp server(message), do: GenServer.call(__MODULE__, message, 30_000)
+  defp server(message) do
+    GenServer.call(
+      __MODULE__,
+      message,
+      Application.get_env(:hal_c2, :code_review_server_ms, @server_ms)
+    )
+  end
 
   defp trusted_at?(review, sha),
     do: is_binary(sha) and server({:trusted_at, review["key"], review["threadId"], sha}) == true

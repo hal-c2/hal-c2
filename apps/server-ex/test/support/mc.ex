@@ -1245,8 +1245,14 @@ defmodule HalC2.Test.Mc.World do
     root
   end
 
+  @doc """
+  Runs git in `root` and returns its trimmed output. Always `root`'s own repository: a
+  scenario may give the MC's environment, which is the test's too, a `GIT_DIR` that names
+  another.
+  """
   def git!(root, args) do
-    {out, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
+    env = for name <- HalC2.Subprocess.Env.repository_vars(), do: {name, nil}
+    {out, 0} = System.cmd("git", args, cd: root, env: env, stderr_to_stdout: true)
     String.trim(out)
   end
 
