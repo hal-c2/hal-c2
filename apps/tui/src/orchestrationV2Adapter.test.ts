@@ -549,6 +549,27 @@ describe("orchestration V2 TUI presentation", () => {
     ]);
   });
 
+  it("shows the turn that ran as the latest after a message queued behind it was cancelled", () => {
+    const run = (id: string, ordinal: number, fields: Record<string, unknown>) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal,
+      requestedAt: now,
+      completedAt: now,
+      queuePosition: null,
+      ...fields,
+    });
+    const result = presentTuiThread({
+      ...projection(),
+      runs: [
+        run("run-ran", 1, { status: "failed", startedAt: now }),
+        run("run-cancelled", 2, { status: "cancelled", startedAt: null }),
+      ],
+    } as never);
+
+    expect(result.latestTurn).toMatchObject({ turnId: "run-ran", state: "error" });
+  });
+
   it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
     const base = projection();
     const run = (id: string, fields: Record<string, unknown>) => ({

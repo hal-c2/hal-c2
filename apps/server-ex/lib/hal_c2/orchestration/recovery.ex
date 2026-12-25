@@ -1076,13 +1076,14 @@ defmodule HalC2.Orchestration.Recovery do
   # a message queued behind it, held by this very settle — still counts as
   # newer-sent, so no continuation jumps it: creation order (the order of
   # `StreamState.list/2`) tells the two apart where the ordinal no longer can. A wake
-  # that never started (`lost_wake?/2`) is nobody's message.
+  # that never started (`lost_wake?/2`) is nobody's message, and one cancelled before it
+  # started waits for nothing.
   defp latest?(state, run) do
     runs = StreamState.list(state, "run")
     made = Map.new(Enum.with_index(runs, &{&1["id"], &2}))
 
     Enum.all?(runs, fn other ->
-      lost_wake?(state, other) or
+      lost_wake?(state, other) or HalC2.Projection.Shell.cancelled_unstarted?(other) or
         (HalC2.Projection.Shell.held_never_started?(other) and
            made[other["id"]] <= made[run["id"]]) or
         (other["ordinal"] || 0) <= (run["ordinal"] || 0)

@@ -633,7 +633,9 @@ defmodule HalC2.Orchestration do
   # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
   # stops the subagents still working on what the thread delegated, from any turn, even
   # when nothing on the thread itself is left to stop, and ends its pull request watches
-  # until its next run (`watches_stopped/3`). Any other interrupt (an agent's
+  # until its next run (`watches_stopped/3`). A cancelled task's stop of its child names
+  # the runs that are the task's (`stopDelegatedBy`): only what those delegated stops
+  # (hal-c2#4022). Any other interrupt (an agent's
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
@@ -667,7 +669,7 @@ defmodule HalC2.Orchestration do
       )
 
       if command["stopDelegated"] == true,
-        do: HalC2.Orchestration.Delegation.stop_delegated(thread_id)
+        do: HalC2.Orchestration.Delegation.stop_delegated(thread_id, command["stopDelegatedBy"])
 
       active? =
         thread_id
@@ -4123,7 +4125,7 @@ defmodule HalC2.Orchestration do
 
   # Still queued, or cancelled from the queue before it started.
   defp never_started?(run),
-    do: run["status"] == "queued" or (run["status"] == "cancelled" and run["startedAt"] == nil)
+    do: run["status"] == "queued" or HalC2.Projection.Shell.cancelled_unstarted?(run)
 
   defp retry_run(state, %{"id" => run_id} = run, queued) do
     waiting =
@@ -5390,8 +5392,13 @@ defmodule HalC2.Orchestration do
     item_id = run && "turn-item:run:#{run["id"]}:signal:interrupt-request"
 
     # A run still queued has no turn to stop: a request left on it would read as a
-    # stop under way once it starts (`stopping?/2`).
-    if run && run["status"] != "queued" && StreamState.get(state, "turn-item")[item_id] == nil do
+    # stop under way once it starts (`stopping?/2`). The MC cleaning up after itself
+    # (`"holdQueue" => false`) asks nothing of a run that has ended.
+    stoppable? =
+      run != nil and run["status"] != "queued" and
+        (command["holdQueue"] != false or run["status"] in @active_statuses)
+
+    if stoppable? && StreamState.get(state, "turn-item")[item_id] == nil do
       at = Entities.now()
 
       ids = %{
@@ -6686,13 +6693,16 @@ defmodule HalC2.Orchestration do
   defp unread_fields(_type, _state, _thread, _at), do: %{}
 
   # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
-  # newer one runs, the newest run before it that finished. Runs held and never started
-  # are passed over, as the row passes over them: a cancelled one has a `completedAt` no
-  # client shows.
+  # newer one runs, the newest run before it that finished. Runs held and never started,
+  # and those cancelled before they started, are passed over, as the row passes over them:
+  # a cancelled one has a `completedAt` no client shows.
   defp latest_finished(runs) do
     HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
       runs
-      |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+      |> Enum.reject(
+        &(HalC2.Projection.Shell.held_never_started?(&1) or
+            HalC2.Projection.Shell.cancelled_unstarted?(&1))
+      )
       |> Enum.map(& &1["completedAt"])
       |> Enum.filter(&is_binary/1)
       |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
@@ -6897,12 +6907,22 @@ defmodule HalC2.Orchestration do
 
   # `HalC2.Orchestration.Settlement.queued_turn_start?/2` on the stream, so a manual
   # settle and the sweep judge the newest message alike. A message imported from an
-  # agent's history (`HalC2.AgentSessions`) was never sent here and waits for nothing.
+  # agent's history (`HalC2.AgentSessions`) was never sent here and waits for nothing, nor
+  # does one whose run was cancelled before it started, which `latest_run/1` passes over.
   defp queued_turn_start?(state, runs, at) do
+    cancelled =
+      for run <- runs,
+          HalC2.Projection.Shell.cancelled_unstarted?(run),
+          into: MapSet.new(),
+          do: run["userMessageId"]
+
     newest =
       state
       |> StreamState.list("message")
-      |> Enum.filter(&(&1["role"] == "user" and not HalC2.AgentSessions.imported?(state, &1)))
+      |> Enum.filter(
+        &(&1["role"] == "user" and &1["id"] not in cancelled and
+            not HalC2.AgentSessions.imported?(state, &1))
+      )
       |> Enum.max_by(&(JS.epoch_ms(&1["updatedAt"]) || 0), fn -> nil end)
 
     run = HalC2.Projection.Shell.latest_run(runs) || %{}
