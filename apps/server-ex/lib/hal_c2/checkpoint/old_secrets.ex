@@ -5,8 +5,9 @@ defmodule HalC2.Checkpoint.OldSecrets do
   Until hal-c2#3163 a checkpoint of a repository with one of the MC's directories in it
   held what was there: the access token, `secrets/`, the database. `run/0`, a task of
   the boot, looks once through each checkout of this MC's projects that has such a
-  directory in it, and through its submodules. Every other project costs it a look at
-  the disk and no git.
+  directory in it, and through its submodules. A home of another MC in there counts too
+  (`HalC2.Workspace.OtherHomes`), and its files are neither read nor changed. To find those
+  is all that any other project costs: a git listing of its untracked files.
 
   A checkpoint that holds such files is written again without them and its ref moved, so
   the thread keeps it. The ref moves only from the commit that was read
@@ -57,20 +58,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
   def look_again, do: Store.put_meta(@arrived, HalC2.Environment.uuid4())
 
   defp checkouts do
-    for dir <- Enum.uniq(Projects.roots()),
-        File.dir?(dir),
-        Workspace.git_scope(dir).held != [],
-        top = find_top(dir),
-        uniq: true,
-        do: top
-  end
-
-  defp find_top(dir) do
-    top(dir)
-  catch
-    :throw, {:git, reason} ->
-      later(dir, reason_text(reason))
-      nil
+    for dir <- Projects.roots(), top = top(dir), uniq: true, do: top
   end
 
   # One that fails is left for the next start, and holds up no other.
@@ -176,7 +164,37 @@ defmodule HalC2.Checkpoint.OldSecrets do
         do: {name, context([sub | ctx.tops], held, ctx.owners)}
   end
 
-  defp held(top), do: for(":(top,literal)" <> path <- Workspace.git_scope(top).held, do: path)
+  # The directories of an MC in the repository at `top`, and those in its submodules, which
+  # git lists nothing of there.
+  defp held(top) do
+    own = own(top)
+    others = Enum.filter(paths(Workspace.git_scope(top)) -- own, &token(top, &1))
+    subs = for sub <- submodules(top), dir <- held(Path.join(top, sub)), do: Path.join(sub, dir)
+    Enum.uniq(own ++ others ++ subs)
+  end
+
+  defp own(top), do: paths(Workspace.own_scope(top))
+  defp paths(scope), do: for(":(top,literal)" <> path <- scope.held, do: path)
+
+  # The access token of the MC whose directory `dir` is, there or in the data directory
+  # beside it. Anyone can write the marker other MCs are known by, so a folder without one
+  # is taken for the user's work, which no checkpoint is to lose.
+  defp token(top, dir) do
+    [[top, dir], [top, Path.dirname(dir), "data"]]
+    |> Enum.map(&Path.join(&1 ++ ["access-token"]))
+    |> Enum.find(&File.regular?/1)
+  end
+
+  defp submodules(top) do
+    if File.exists?(Path.join(top, ".gitmodules")) do
+      for "160000 " <> entry <- String.split(git!(%{top: top}, ~w(ls-files --stage -z)), <<0>>),
+          [_, name] = :binary.split(entry, "\t"),
+          File.exists?(Path.join([top, name, ".git"])),
+          do: name
+    else
+      []
+    end
+  end
 
   # The folders above `path`, the outermost first.
   defp folders(path),
@@ -570,10 +588,14 @@ defmodule HalC2.Checkpoint.OldSecrets do
   end
 
   defp message(ctx, title, found, left) do
+    own = own(ctx.top)
+    others = for dir <- ctx.held -- own, token = token(ctx.top, dir), uniq: true, do: token
+    tokens = if own == [], do: others, else: [HalC2.Web.token_path() | others]
+    tokens = tokens |> Enum.join(" and ") |> Workspace.OtherHomes.named()
     project = if title, do: "#{title} (#{ctx.top})", else: ctx.top
     clear = Enum.map_join(found, "\n", &"    git -C #{quoted(&1)} gc --prune=now")
 
-    own =
+    commits =
       if holds?(ctx, "HEAD"),
         do:
           "\n\nThe repository's own commits hold some of these files too. HAL-C2 did not " <>
@@ -595,8 +617,8 @@ defmodule HalC2.Checkpoint.OldSecrets do
     "Checkpoints that older versions of HAL-C2 made in #{project} held HAL-C2's own files, " <>
       "its access token and secrets with them. #{cleaned}\n\n" <>
       "If this repository was ever copied or shared, replace the token: stop " <>
-      "HAL-C2, delete #{HalC2.Web.token_path()} and start HAL-C2 again. Replace any keys you " <>
-      "saved in HAL-C2 too.#{own}\n\nGit keeps the old copies for a while. To clear them at " <>
+      "HAL-C2, delete #{tokens} and start HAL-C2 again. Replace any keys you " <>
+      "saved in HAL-C2 too.#{commits}\n\nGit keeps the old copies for a while. To clear them at " <>
       "once, run this while no agent works there:\n\n#{clear}"
   end
 
@@ -652,19 +674,8 @@ defmodule HalC2.Checkpoint.OldSecrets do
     end
   end
 
-  # The top of the checkout around `dir`, nil outside one. A git that does not answer
-  # says neither, and is thrown: whose files are whose hangs on it.
-  defp top(dir) do
-    with true <- File.dir?(dir),
-         {:ok, top} <-
-           Git.ok(dir, ~w(rev-parse --show-toplevel), timeout: HalC2.Vcs.status_timeout()) do
-      String.trim_trailing(top, "\n")
-    else
-      false -> nil
-      {:error, {_status, _err}} -> nil
-      {:error, reason} -> throw({:git, reason})
-    end
-  end
+  # The top of the checkout around `dir`, nil outside one.
+  defp top(dir), do: if(File.dir?(dir), do: Workspace.repository_top(real(dir)))
 
   defp ok(ctx, args, opts \\ []) do
     case Git.run(ctx.top, args, [env: @env, max_bytes: @listing_max_bytes] ++ opts) do

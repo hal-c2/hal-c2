@@ -144,7 +144,7 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     refute Enum.any?(files(repo, ref), &String.starts_with?(&1, "mc-home"))
   end
 
-  test "a project without the MC's files costs no git and keeps its checkpoints", context do
+  test "a project without the MC's files costs one listing and keeps its checkpoints", context do
     %{dir: dir, repo: repo} = context
     put_env(:home, Path.join(dir, "home"))
     thread("t1", repo)
@@ -155,7 +155,8 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
 
     :ok = OldSecrets.run()
 
-    refute File.exists?(ran)
+    assert [listing] = ran |> File.read!() |> String.split("\n", trim: true)
+    assert listing =~ "ls-files --others"
     assert sha(repo, ref) == before
     assert notices("t1") == []
     assert Store.metas(Store.path(), "checkpoint-secrets:") == %{}
@@ -384,58 +385,6 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
       told_at_the_next_start(repo)
     end
 
-    test "while the thread to tell is chosen leaves that to the next start", context do
-      %{dir: dir, repo: repo} = context
-      thread("t1", repo)
-      by_hand(repo, "t1", 0)
-      put_env(:vcs_status_limits, timeout: 2_000)
-      moved = sh(Path.join(dir, "moved"))
-
-      git_command(dir, """
-      case "$*" in
-        *update-ref*) touch #{moved};;
-        *--show-toplevel*) [ -e #{moved} ] && exec sleep 60;;
-      esac
-      """)
-
-      told_at_the_next_start(repo)
-    end
-
-    test "on a project's folder leaves the project to the next start", context do
-      %{dir: dir, repo: repo} = context
-      thread("t1", repo)
-      by_hand(repo, "t1", 0)
-      put_env(:vcs_status_limits, timeout: 2_000)
-      git_command(dir, ~s(case "$*" in *--show-toplevel*\) exec sleep 60;; esac))
-
-      log = capture_log(fn -> :ok = OldSecrets.run() end)
-      assert log =~ "old checkpoints of #{repo} may still hold"
-      assert log =~ "timed out after"
-
-      Application.delete_env(:hal_c2, :git_command)
-      :ok = OldSecrets.run()
-      refute reachable(repo) =~ @secret
-      assert [_] = notices("t1")
-    end
-
-    test "on another checkout does not make its files the MC's", %{dir: dir, repo: repo} do
-      worktree = Path.join(dir, "worktree")
-      git!(repo, ["worktree", "add", "-q", "-b", "topic", worktree, "main"])
-      write!(worktree, "mc-home/access-token", "the user's\n")
-      thread("t1", repo)
-      thread("t2", worktree, %{"worktreePath" => worktree})
-      theirs = old_capture(worktree, "t2", 1)
-      before = sha(repo, theirs)
-      put_env(:vcs_status_limits, timeout: 2_000)
-
-      git_command(dir, """
-      case "$PWD $*" in #{sh(worktree)}" "*--show-toplevel*) exec sleep 60;; esac
-      """)
-
-      assert capture_log(fn -> :ok = OldSecrets.run() end) =~ "timed out after"
-      assert sha(repo, theirs) == before
-    end
-
     # The checkpoints are clean after the first start, and it is not done before the user
     # is told.
     defp told_at_the_next_start(repo) do
@@ -457,6 +406,8 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     by_hand(repo, "t1", 0)
     [asked, answer] = for name <- ~w(asked answer), do: Path.join(dir, name)
     {_, 0} = System.cmd("mkfifo", [asked, answer])
+    # Whoever still waits at either goes on, so a failure leaves no process behind.
+    on_exit(fn -> System.cmd("sh", ["-c", ~s(: 3<>"$1" 4<>"$2"), "sh", asked, answer]) end)
 
     # The turn is rewound once its thread is chosen, as the notice is worded.
     git_command(dir, """
@@ -548,6 +499,97 @@ defmodule HalC2.Checkpoint.OldSecretsTest do
     :ok = Checkpoint.restore(outer, ref)
     assert File.read!(Path.join(outer, "lib/a.txt")) == "one\n"
     assert File.read!(Path.join(outer, "lib/mc-home/access-token")) == @secret <> "\n"
+  end
+
+  # A home inside the project that this MC knows by the marker the other left there
+  # (`HalC2.HomeMarker`), and that a checkpoint from before took along.
+  describe "another MC's home" do
+    setup %{dir: dir, home: home} do
+      File.rm_rf!(home)
+      put_env(:home, Path.join(dir, "home"))
+    end
+
+    test "is taken out of old checkpoints, and itself left alone", %{repo: repo} do
+      thread("t1", repo)
+
+      for name <- ~w(config/settings.json data/access-token data/hal-c2.sqlite),
+          do: write!(repo, "tools/mc/" <> name, @secret <> "\n")
+
+      ref = old_capture(repo, "t1", 1)
+      assert reachable(repo) =~ @secret
+      for name <- ~w(config data), do: mark!(repo, "tools/mc/" <> name)
+      before = on_disk(repo)
+
+      :ok = OldSecrets.run()
+
+      assert on_disk(repo) == before
+      refute reachable(repo) =~ @secret
+      assert files(repo, ref) == ["a.txt" | Enum.sort(for name <- @state, do: "docs/" <> name)]
+      assert [%{"message" => message}] = notices("t1")
+      assert message =~ "delete #{repo}/tools/mc/data/access-token and start HAL-C2 again"
+
+      write!(repo, "a.txt", "changed\n")
+      assert :ok = Checkpoint.restore(repo, ref)
+      assert on_disk(repo) == before
+    end
+
+    test "in a submodule is taken out there too", %{dir: dir} do
+      {outer, lib} = submodule(dir)
+      put_env(:home, Path.join(dir, "home"))
+      ref = old_capture(outer, "t1", 1)
+      assert reachable(lib) =~ @secret
+      mark!(lib, "mc-home")
+
+      :ok = OldSecrets.run()
+
+      refute reachable(lib) =~ @secret
+      assert sha(outer, "#{ref}:lib") == sha(lib, ref)
+      assert [%{"message" => message}] = notices("t1")
+      assert message =~ "delete #{lib}/mc-home/access-token and"
+      assert File.read!(Path.join(lib, "mc-home/access-token")) == @secret <> "\n"
+    end
+
+    # An agent can write one, and a download bring one.
+    test "is not what a marker makes of the user's new folder", %{repo: repo} do
+      thread("t1", repo)
+      write!(repo, "new/work.txt", "the user's\n")
+      ref = old_capture(repo, "t1", 1)
+      before = sha(repo, ref)
+      mark!(repo, "new")
+
+      :ok = OldSecrets.run()
+
+      assert sha(repo, ref) == before
+      assert notices("t1") == []
+    end
+
+    test "that git did not find in time is left to the next start", %{dir: dir, repo: repo} do
+      put_env(:home, Path.join(repo, "mc-home"))
+      write!(repo, "mc-home/access-token", @secret <> "\n")
+      write!(repo, "other/access-token", "another #{@secret}\n")
+      thread("t1", repo)
+      by_hand(repo, "t1", 1)
+      mark!(repo, "other")
+      git_command(dir, ~s(case "$*" in *"ls-files --others"*\) exit 1;; esac))
+
+      :ok = OldSecrets.run()
+      assert reachable(repo) =~ "another #{@secret}"
+
+      Application.delete_env(:hal_c2, :git_command)
+      :ok = OldSecrets.run()
+      refute reachable(repo) =~ @secret
+      assert [_] = notices("t1")
+    end
+
+    defp mark!(repo, dir),
+      do: write!(repo, dir <> "/.hal-c2-mc", "This folder belongs to a HAL-C2 MC.\n")
+
+    defp on_disk(repo) do
+      for path <- Path.wildcard(Path.join(repo, "**"), match_dot: true),
+          not String.starts_with?(path, Path.join(repo, ".git")),
+          File.regular?(path),
+          do: {path, File.read!(path), File.stat!(path).mode}
+    end
   end
 
   test "another checkout's files at that path are the user's", %{dir: dir, repo: repo} do
