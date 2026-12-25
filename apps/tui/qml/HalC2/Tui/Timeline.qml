@@ -147,7 +147,7 @@ ScrollView {
         alignSelf: "center"
         width: scroller.timeline.width
 
-        Repeater {
+        KeyedRepeater {
             model: scroller.timeline.items
             delegate: Item {
                 id: entry
@@ -176,7 +176,7 @@ ScrollView {
                     readonly property var clip: entry.entryData.boxed ? entry.entryData.clip : null
                     readonly property var lines: entry.entryData.boxed ? entry.entryData.lines : []
 
-                    Repeater {
+                    KeyedRepeater {
                         model: bubble.clip ? bubble.lines.slice(0, bubble.clip.from) : bubble.lines
                         delegate: TimelineLine { line: modelData }
                     }
@@ -186,12 +186,12 @@ ScrollView {
                         flexShrink: 0
                         height: bubble.clip ? bubble.clip.rows : 0
                         overflow: "hidden"
-                        Repeater {
+                        KeyedRepeater {
                             model: bubble.clip ? bubble.lines.slice(bubble.clip.from, bubble.clip.to) : []
                             delegate: TimelineLine { line: modelData }
                         }
                     }
-                    Repeater {
+                    KeyedRepeater {
                         model: bubble.clip ? bubble.lines.slice(bubble.clip.to) : []
                         delegate: TimelineLine { line: modelData }
                     }
@@ -202,7 +202,7 @@ ScrollView {
                     flexDirection: "column"
                     flexShrink: 0
 
-                    Repeater {
+                    KeyedRepeater {
                         model: entry.entryData.boxed ? [] : entry.entryData.lines
                         delegate: TimelineLine { line: modelData }
                     }

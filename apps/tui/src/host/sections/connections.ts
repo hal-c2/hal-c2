@@ -4,8 +4,8 @@ import type { SectionHost, SectionItem, SettingsSection } from "../settingsSecti
 import { errorText, plural } from "./shared.ts";
 
 const clientLabel = (session: AuthClientSession): string =>
-  session.client.label ??
-  [session.client.browser, session.client.os].filter(Boolean).join(" on ") ??
+  session.client.label ||
+  [session.client.browser, session.client.os].filter(Boolean).join(" on ") ||
   session.subject;
 
 /** The access list after one stream event. */
@@ -41,7 +41,7 @@ export function applyAccessEvent(
 
 /**
  * Connection settings: who may reach this machine, its unused pairing links and
- * its paired clients, followed live and revocable.
+ * its paired clients, followed live, and revocable by a session with `access:write`.
  */
 export function connectionsSection(host: SectionHost): SettingsSection {
   const { client } = host;
@@ -74,21 +74,35 @@ export function connectionsSection(host: SectionHost): SettingsSection {
       items.push({ kind: "note", text: "Reading access…" });
       return items;
     }
+    // This client's own row says what it may do; the MC refuses the rest anyway.
+    const mine = access.clients.find((session) => session.current);
+    const mayRevoke = mine === undefined || mine.scopes.includes("access:write");
+    if (!mayRevoke) {
+      items.push({
+        kind: "note",
+        text: "This client can see who has access but not revoke it: it was paired without access:write.",
+        tone: "warning",
+      });
+    }
     items.push({ kind: "note", text: plural(access.links.length, "pairing link") });
     for (const link of access.links) {
       items.push({
         kind: "row",
         id: `pairing-${link.id}`,
         label: link.label ?? link.id,
-        value: "pairing link · not used yet · Enter revokes",
-        run: () =>
-          host.confirm(`Revoke the pairing link "${link.label ?? link.id}"?`, () =>
-            change(
-              client.mcCall("hal-c2.revokePairingLink", { id: link.id }),
-              "Pairing link revoked.",
-              "Failed to revoke the pairing link",
-            ),
-          ),
+        value: `pairing link · not used yet${mayRevoke ? " · Enter revokes" : ""}`,
+        ...(mayRevoke
+          ? {
+              run: () =>
+                host.confirm(`Revoke the pairing link "${link.label ?? link.id}"?`, () =>
+                  change(
+                    client.mcCall("hal-c2.revokePairingLink", { id: link.id }),
+                    "Pairing link revoked.",
+                    "Failed to revoke the pairing link",
+                  ),
+                ),
+            }
+          : {}),
       });
     }
     items.push({ kind: "note", text: plural(access.clients.length, "paired client") });
@@ -101,8 +115,8 @@ export function connectionsSection(host: SectionHost): SettingsSection {
         label,
         value: session.current
           ? "this client"
-          : `${session.connected ? "connected" : "not connected"} · Enter revokes`,
-        ...(session.current
+          : `${session.connected ? "connected" : "not connected"}${mayRevoke ? " · Enter revokes" : ""}`,
+        ...(session.current || !mayRevoke
           ? {}
           : {
               run: () =>
@@ -116,7 +130,7 @@ export function connectionsSection(host: SectionHost): SettingsSection {
             }),
       });
     }
-    if (others.length > 0) {
+    if (mayRevoke && others.length > 0) {
       items.push({
         kind: "row",
         id: "revoke-others",

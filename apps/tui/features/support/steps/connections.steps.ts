@@ -28,6 +28,8 @@ interface Session {
   label: string;
   current: boolean;
   connected: boolean;
+  /** What it was paired with; the terminal's own session administers the environment. */
+  scopes?: string[];
 }
 
 interface ConnectionsWorld extends SettingsWorld {
@@ -48,7 +50,7 @@ const wireSession = (session: Session) =>
   ({
     sessionId: session.sessionId,
     subject: "paired-client",
-    scopes: ["orchestration:read", "orchestration:operate"],
+    scopes: session.scopes ?? ["orchestration:read", "orchestration:operate"],
     method: "bearer-access-token",
     client: { label: session.label, deviceType: "desktop" },
     issuedAt: "2026-09-28T10:00:00Z",
@@ -73,7 +75,15 @@ function access(ctx: ConnectionsWorld) {
   if (ctx.access) return ctx.access;
   const state = {
     links: [{ id: "link-1", label: "For the tablet" }],
-    sessions: [{ sessionId: "session-tui", label: "Terminal", current: true, connected: true }],
+    sessions: [
+      {
+        sessionId: "session-tui",
+        label: "Terminal",
+        current: true,
+        connected: true,
+        scopes: ["orchestration:read", "access:read", "access:write"],
+      },
+    ] as Session[],
     revision: 1,
   };
   ctx.access = state;
@@ -202,13 +212,62 @@ step("the user revokes every other client", async (ctx: ConnectionsWorld) => {
 
 step("only the terminal client's own session remains", async (ctx: ConnectionsWorld) => {
   expect(mc(ctx).callsTo("hal-c2.revokeOtherClients")).toHaveLength(1);
-  expect(access(ctx).sessions).toEqual([
-    { sessionId: "session-tui", label: "Terminal", current: true, connected: true },
-  ]);
+  expect(access(ctx).sessions.map((session) => session.sessionId)).toEqual(["session-tui"]);
   const text = await paneWords(ctx);
   expect(text).toContain("1 paired client");
   expect(text).toContain("Terminal this client");
   expect(text).not.toContain("Revoke every other client");
+});
+
+// --- tui/launch.feature: review and revoke --------------------------------------------
+
+step("other clients are paired with this environment", (ctx: ConnectionsWorld) => {
+  for (const label of ["Sam's phone", "Office desktop", "Tablet"]) pair(ctx, label);
+});
+
+step("the user opens access management from the terminal client", openAccess);
+
+step("the list of clients updates live as access changes", async (ctx: ConnectionsWorld) => {
+  expect(await paneWords(ctx)).toContain("4 paired clients");
+  const asked = mc(ctx).calls.length;
+  pair(ctx, "Work laptop");
+  let text = await paneWords(ctx);
+  expect(text).toContain("5 paired clients");
+  expect(text).toContain("Work laptop connected");
+  // Revoked elsewhere: it leaves the list without the terminal asking.
+  const state = access(ctx);
+  state.sessions = state.sessions.filter((session) => session.label !== "Work laptop");
+  mc(ctx).emitAuthAccess({
+    version: 1,
+    revision: ++state.revision,
+    type: "clientRemoved",
+    payload: { sessionId: "session-work-laptop" },
+  } as unknown as AuthAccessStreamEvent);
+  text = await paneWords(ctx);
+  expect(text).toContain("4 paired clients");
+  expect(text).not.toContain("Work laptop");
+  expect(mc(ctx).calls.length).toBe(asked);
+});
+
+step("the user can revoke one client or every other client", async (ctx: ConnectionsWorld) => {
+  // The terminal's own row says which it is and offers nothing.
+  expect(await paneWords(ctx)).toContain("Terminal this client");
+  await chooseRow(ctx, "Terminal");
+  expect(sectionState(ctx).confirm).toBeFalsy();
+  await chooseRow(ctx, "Tablet");
+  expect(sectionState(ctx).confirm?.lines.join(" ")).toContain("Revoke Tablet?");
+  // Asked first: nothing is revoked until the user says yes.
+  expect(mc(ctx).callsTo("hal-c2.revokeClient")).toHaveLength(0);
+  await pressKey(ctx, "y");
+  await settle(ctx);
+  expect(await paneWords(ctx)).not.toContain("Tablet connected");
+  expect(access(ctx).sessions.map((session) => session.label)).not.toContain("Tablet");
+  await chooseRow(ctx, "Revoke every other client");
+  expect(sectionState(ctx).confirm?.lines.join(" ")).toContain("Revoke 2 other clients?");
+  await pressKey(ctx, "y");
+  await settle(ctx);
+  expect(access(ctx).sessions.map((session) => session.label)).toEqual(["Terminal"]);
+  expect(await paneWords(ctx)).toContain("1 paired client");
 });
 
 // --- A server on another HAL-C2 version ---------------------------------------------------
