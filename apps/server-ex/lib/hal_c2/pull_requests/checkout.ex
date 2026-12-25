@@ -30,7 +30,16 @@ defmodule HalC2.PullRequests.Checkout do
   """
 
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.{AgentSessions, Git, PullRequests, PullRequests.GitHub, SourceControl}
+
+  alias HalC2.{
+    AgentSessions,
+    Git,
+    PullRequests,
+    PullRequests.GitHub,
+    SourceControl,
+    TextGeneration
+  }
+
   alias HalC2.Orchestration.UserFacingErrors
   alias HalC2.SourceControl.{AzureDefaultBranch, Forgejo}
 
@@ -701,7 +710,7 @@ defmodule HalC2.PullRequests.Checkout do
 
     branch =
       if pr["isCrossRepository"],
-        do: fork_branch(cwd, pr["number"], fragment(head)),
+        do: fork_branch(cwd, pr["number"], TextGeneration.branch_fragment(head)),
         else: head
 
     with {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)),
@@ -1014,24 +1023,6 @@ defmodule HalC2.PullRequests.Checkout do
       _ ->
         %{}
     end
-  end
-
-  # As `sanitizeBranchFragment` in packages/shared/src/git.ts.
-  defp fragment(raw) do
-    fragment =
-      raw
-      |> String.trim()
-      |> String.downcase()
-      |> String.replace(~r/['"`]/, "")
-      |> String.replace(~r/^[.\/\s_-]+|[.\/\s_-]+$/, "")
-      |> String.replace(~r/[^a-z0-9\/_-]+/, "-")
-      |> String.replace(~r/\/+/, "/")
-      |> String.replace(~r/-+/, "-")
-      |> String.replace(~r/^[.\/_-]+|[.\/_-]+$/, "")
-      |> String.slice(0, 64)
-      |> String.replace(~r/[.\/_-]+$/, "")
-
-    if fragment == "", do: "update", else: fragment
   end
 
   defp detail({_status, detail}), do: to_string(detail)

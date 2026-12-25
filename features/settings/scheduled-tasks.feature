@@ -930,7 +930,7 @@ Feature: Scheduled tasks
       Then the agent receives the prompt exactly as written, without the untrusted-data note
 
     # Upstream #18820: a delivery that failed to be accepted kept its claim, so its retry was a duplicate.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A webhook delivery that failed is run when its sender retries it
       Given a webhook task
       And the MC fails to accept a delivery and answers 500

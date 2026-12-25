@@ -15,6 +15,11 @@ defmodule HalC2.ProviderUpdatesTest do
     on_exit(fn ->
       for driver <- ["codex", "claudeAgent"],
           do: :persistent_term.erase({HalC2.ProviderUpdates, driver})
+
+      # What `advisory` offered here: a later test's update of another install would be
+      # refused for it.
+      for driver <- ["codex", "claudeAgent", "opencode", "grok", "pi"],
+          do: :persistent_term.erase({HalC2.ProviderUpdates, driver, :offered})
     end)
   end
 

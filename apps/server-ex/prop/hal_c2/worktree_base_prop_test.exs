@@ -7,6 +7,10 @@ defmodule HalC2.WorktreeBasePropTest do
   and the checkout fails as it would have. Only local refs are read: the remote here is
   a path that does not exist, so a fetch asked for always fails and changes nothing.
 
+  And the base of a worktree nobody chose one for (`HalC2.WorktreeSetup.default_base/1`):
+  the remote's default branch, else its main or master, else the checkout's own, else
+  "main", which the rule above takes to the checkout's current commit.
+
   And when a launch asked for now is refused (`HalC2.WorktreeSetup.check_remote_base/2`):
   only when it fetches first, nothing in the checkout but the remote's copy can start
   it, and a remote that answers has no such branch.
@@ -84,6 +88,52 @@ defmodule HalC2.WorktreeBasePropTest do
       |> when_fail(
         IO.inspect({generated, ref, used, expected}, label: "state, ref, used, expected")
       )
+    end
+  end
+
+  defp default do
+    {oneof([:none, "origin", "upstream"]), oneof([:none, "trunk", "main", "gone"]),
+     list(oneof(~w(main master))), list(oneof(~w(main master)))}
+  end
+
+  property "a base nobody chose is the remote's default, its main or master, then the checkout's",
+    numtests: HalC2.Prop.numtests(80) do
+    forall {remote, head, copies, locals} = generated <- default() do
+      root = HalC2.Prop.scratch_home("default-base")
+      git = &git!(root, &1)
+      git.(~w(init -q -b work))
+      git.(~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m init))
+      for branch <- Enum.uniq(locals), do: git.(["branch", branch])
+
+      if remote != :none do
+        git.(["remote", "add", remote, Path.join(root, "gone")])
+        there = if head in ["trunk", "main"], do: [head | copies], else: copies
+        for branch <- there, do: git.(["update-ref", "refs/remotes/#{remote}/#{branch}", "HEAD"])
+
+        if head != :none,
+          do:
+            git.([
+              "symbolic-ref",
+              "refs/remotes/#{remote}/HEAD",
+              "refs/remotes/#{remote}/#{head}"
+            ])
+      end
+
+      found = WorktreeSetup.default_base(root)
+      File.rm_rf!(root)
+
+      expected =
+        cond do
+          remote != :none and head in ["trunk", "main"] -> "#{remote}/#{head}"
+          remote != :none and "main" in copies -> "#{remote}/main"
+          remote != :none and "master" in copies -> "#{remote}/master"
+          "main" in locals -> "main"
+          "master" in locals -> "master"
+          true -> "main"
+        end
+
+      (found == expected)
+      |> when_fail(IO.inspect({generated, found, expected}, label: "state, found, expected"))
     end
   end
 
