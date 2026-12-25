@@ -327,9 +327,21 @@ defmodule HalC2.Subprocess.Orphans do
   seconds.
   """
   def started(pid) do
-    case process(pid) do
-      {_state, started, _group} -> started
-      nil -> nil
+    case start_time(pid) do
+      {:ok, started} -> started
+      _gone_or_unknown -> nil
+    end
+  end
+
+  @doc """
+  `started/1` for a caller that treats a process that has ended, `:gone`, otherwise than
+  one whose start time cannot be read, `:unknown`.
+  """
+  @spec start_time(pos_integer) :: {:ok, String.t()} | :gone | :unknown
+  def start_time(pid) do
+    case process_result(pid) do
+      {:ok, {_state, started, _group}} -> {:ok, started}
+      gone_or_unknown -> gone_or_unknown
     end
   end
 
@@ -460,21 +472,12 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
-  # `{state, started, process group}` of the process `pid`, or nil. Only
-  # `started/1` collapses the tri-state this way, where nil fails closed (a
-  # start time that cannot be read tracks nothing); every path that decides a
-  # kill or a record's fate reads `process_result/1` itself, so unreadable is
-  # never taken for gone there.
-  defp process(pid) do
-    case process_result(pid) do
-      {:ok, process} -> process
-      _ -> nil
-    end
-  end
-
   # `{:ok, {state, started, process group}}`, `:gone` when there is no such
   # process, or `:unknown` when its identity cannot be read (a stat that does
   # not parse, a read error other than a missing pid, `ps` that cannot run).
+  # Only `started/1` takes the last two for one, where nil fails closed (a start
+  # time that cannot be read tracks nothing); every path that decides a kill or
+  # a record's fate tells them apart, so unreadable is never taken for gone there.
   defp process_result(pid) do
     case File.read("/proc/#{pid}/stat") do
       {:ok, stat} ->

@@ -622,8 +622,8 @@ defmodule HalC2.Subprocess do
 
   @spec os_pid(t) :: pos_integer | nil
   def os_pid(%__MODULE__{durable: %{dir: dir}}) do
-    %{"pid" => pid} = JSON.decode!(File.read!(Path.join(dir, "meta")))
-    pid
+    # None for a program that had ended before its start time was read (`Durable.launch/3`).
+    JSON.decode!(File.read!(Path.join(dir, "meta")))["pid"]
   end
 
   # A sandboxed program's process is the sandbox's, not this machine's.

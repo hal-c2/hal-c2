@@ -411,8 +411,7 @@ defmodule HalC2.Acp.Sessions do
   defp reason_for(_reason, failed), do: failed
 
   defp message(%{"message" => message}) when is_binary(message), do: message
-  defp message(reason) when is_binary(reason), do: reason
-  defp message(reason), do: inspect(reason)
+  defp message(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp text(value, max) when is_binary(value) and value != "", do: String.slice(value, 0, max)
   defp text(_, _), do: nil

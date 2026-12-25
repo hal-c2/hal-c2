@@ -54,7 +54,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   def start_failure(label, reason) when is_binary(reason),
     do: "#{label} could not start: #{reason}"
 
-  def start_failure(label, reason), do: "#{label} could not start: #{inspect(reason)}"
+  def start_failure(label, reason),
+    do: "#{label} could not start: #{HalC2.ProviderEnding.words(reason)}"
 
   defp explanation(%{"message" => message}), do: explanation(message)
 
