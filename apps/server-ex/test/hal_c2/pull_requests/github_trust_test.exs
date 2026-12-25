@@ -231,13 +231,6 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
                 "committer" => %{"user" => nil},
                 "signature" => gh_signed
               }
-            },
-            %{
-              "commit" => %{
-                "committer" => %{"user" => user.("web-flow", "U_3")},
-                "author" => %{"user" => user.("olafura", "U_1")},
-                "signature" => gh_signed
-              }
             }
           ]
         }
@@ -257,7 +250,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
 
     # The author by their association, the stranger by their read permission; the
-    # unlinked commit adds no one, and web-flow's commit counts as its author's.
+    # commit GitHub signed adds no one.
     assert [
              %{"login" => "olafura", "id" => _, "association" => "MEMBER"},
              %{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"}
@@ -652,6 +645,44 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
   end
 
   @stranger %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
+  # Synthetic: GitHub signs a squash merge with its own key and names whoever opened
+  # the pull request as the author, whoever merged it and whatever its commits were.
+  # So its signature vouches for no author or committer: on a fork, the owner is a guess.
+  test "a commit GitHub signed itself is never put down to the author it names", context do
+    owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
+
+    for committer <- [nil, web_flow, owner] do
+      edit = fn answer ->
+        answer
+        |> update_in(
+          ["data", "repository", "pullRequest"],
+          &Map.merge(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => @stranger})
+        )
+        |> put_in(["data", "repository", "pullRequest", "commits"], %{
+          "pageInfo" => %{"hasNextPage" => false},
+          "nodes" => [
+            %{
+              "commit" => %{
+                "committer" => %{"user" => committer},
+                "author" => %{"user" => owner},
+                "signature" => %{
+                  "isValid" => true,
+                  "wasSignedByGitHub" => true,
+                  "signer" => web_flow
+                }
+              }
+            }
+          ]
+        })
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+      assert [%{"login" => "stranger", "id" => "U_2"}] = trust["committers"]
+      assert trust["committersInferred"] == true
+    end
+  end
 
   # Synthetic (#2207): a stranger makes GitHub sign a commit on their fork carrying
   # Dependabot's noreply email, which links its author to the bot. The fork's owner

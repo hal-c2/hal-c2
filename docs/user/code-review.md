@@ -88,9 +88,9 @@ says who that is, as anyone can set it. A commit the host verified the signature
 of counts as its signer's. On Forgejo the signer must be the commit's author or
 committer: a commit someone else signed has no known supplier, so its review
 waits even when you trust the signer, and a verified commit whose signer Forgejo
-does not name counts as unsigned. On GitHub a commit GitHub signed for a bot,
-such as Dependabot, has no known supplier either. Any other commit counts as whoever can push to the
-branch: on a branch of the repository itself only people with write access can,
+does not name counts as unsigned. So does one GitHub signed itself: an edit or
+merge made on its website, or a bot's commit, such as Dependabot's. Any other
+commit counts as whoever can push to the branch: on a branch of the repository itself only people with write access can,
 so it adds no one; on a fork, its owner. The owner may have let others push
 there, though, so a pull request with unsigned commits on a fork is always
 reviewed in a sandbox, and its review waits for you to publish it. A pull request with a commit supplied by

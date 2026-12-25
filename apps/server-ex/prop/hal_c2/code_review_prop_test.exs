@@ -4338,12 +4338,16 @@ defmodule HalC2.CodeReviewPropTest do
                             }
                           }
 
-                        # Signed by GitHub, committed by no linked account: its
-                        # author's email links the author, which says nothing either.
+                        # Signed by GitHub, committed by no linked account or, on some
+                        # edits, by GitHub's own: the author it names says nothing either.
                         :github ->
+                          own =
+                            if rem(world.prs[key].edits, 2) == 1,
+                              do: account("User", "web-flow")
+
                           %{
                             "commit" => %{
-                              "committer" => %{"user" => nil},
+                              "committer" => %{"user" => own},
                               "author" => %{"user" => author},
                               "signature" => %{
                                 "isValid" => true,
