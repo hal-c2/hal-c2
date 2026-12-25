@@ -133,6 +133,7 @@ mod toasts_regression_parity;
 mod turn_requests;
 mod usage;
 mod usage_merge_prop;
+mod usage_reset_prop;
 mod windows;
 mod windows_prop;
 mod workspace;
