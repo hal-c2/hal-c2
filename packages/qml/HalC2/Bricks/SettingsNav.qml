@@ -112,6 +112,14 @@ Rectangle {
     // a finger's height, and no section is marked, as none is open beside it.
     property bool touchRows: false
     readonly property int controlHeight: touchRows ? Math.max(44, Theme.control.md) : Theme.control.md
+    // How much larger the system asks for text to be drawn. The theme's sizes
+    // leave it out, as text grows by it on its own.
+    property real systemTextScale: Qt.styleHints.accessibility.fontScale
+    // The sections' icons grow with their labels; Theme.icon stays as it is.
+    // Smaller text leaves them at their size, as it does Theme.control. They
+    // stop at double size: the list keeps its width, and a wider icon would
+    // break the longest labels inside a word.
+    readonly property int iconSize: Math.round(Theme.icon.md * Math.max(1, Math.min(2, Theme.fontScale * systemTextScale)))
 
     Item {
         objectName: "settingsNavTitleBand"
@@ -305,9 +313,10 @@ Rectangle {
                         spacing: Theme.space.sm
 
                         ShellIcon {
+                            objectName: "settingsRowIcon"
                             visible: !row.isResult
                             name: row.isResult ? "" : row.modelData.icon
-                            size: Theme.icon.md
+                            size: nav.iconSize
                             color: row.emphasized ? nav.selectedForeground : nav.muted
                             Layout.alignment: Qt.AlignVCenter
                         }
@@ -327,6 +336,7 @@ Rectangle {
                                 Text {
                                     id: rowTitle
 
+                                    objectName: "settingsRowTitle"
                                     width: parent.width
                                     y: Math.round((parent.height - height) / 2)
                                     text: row.isResult ? row.modelData.title : row.modelData.label

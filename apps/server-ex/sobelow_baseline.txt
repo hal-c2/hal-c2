@@ -117,7 +117,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/cluste
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/devices.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/devices.ex | agent_state_dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/devices.ex | dir
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/devices.ex | staging
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/environment.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/import/previous_install.ex | Elixir.Attachments
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/plugins.ex | Elixir.Path
@@ -185,7 +184,6 @@ Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/upgrade/so
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/workflow_scripts.ex | path
 Traversal.FileModule: Directory Traversal in `File.open` | lib/hal_c2/workspace.ex | path
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/attachments.ex | path
-Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/devices.ex | paths
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/import/previous_install.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/mcp/instructions.ex | Elixir.Application
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/mcp/tools.ex | Elixir.Application
@@ -221,7 +219,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster/di
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/desktop_update.ex | install_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/devices.ex | file
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/devices.ex | file
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/devices.ex | paths
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/diagnostics.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/environment.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/environment/machine.ex | path
@@ -306,8 +303,6 @@ Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antig
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/catalog.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/catalog.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/application.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/devices.ex | paths
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/devices.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/migration.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | copy
@@ -398,7 +393,6 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/cluster.
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/cluster.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/cluster/distribution.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/cluster/distribution.ex | optfile
-Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | launcher
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | shim
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/devices.ex | tmp
