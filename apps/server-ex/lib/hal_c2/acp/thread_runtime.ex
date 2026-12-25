@@ -376,7 +376,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           snapshot
         )
 
-      {:reply, :ok, resend_stop(state)}
+      {:reply, :ok, state |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1180,6 +1180,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # on no turn and is dropped with the stopped connection.
   def handle_info({:acp_cancel_timeout, run}, state), do: cancel_timed_out(state, run)
 
+  def handle_info({:opencode_asks, conn, event}, %{conn: conn} = state),
+    do: {:noreply, child_ask(event, state)}
+
   def handle_info(:kimi_wire, %{wire: %{} = wire} = state),
     do: {:noreply, read_wire(%{state | wire: %{wire | timer: nil}})}
 
@@ -1903,12 +1906,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         Antigravity.opened(state.conn, session_id, driver, turn.runtime_mode, state.options)
 
         {:ok,
-         %{
+         answer_children(%{
            state
            | session_id: session_id,
              announce: announce?(state, turn),
              announced: nil
-         }}
+         })}
       else
         # The credential minted for a session that failed to open is revoked:
         # nothing live holds it, and it must not outlive the attempt.
@@ -2102,7 +2105,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # - in Full access, work outside the project (`external_directory`) is allowed. A
   #   subagent is asked about it by its own agent's rules, which do not inherit the
   #   thread's mode (upstream #35401), and OpenCode 1 never forwards a subagent's ask
-  #   over ACP, so the subagent would wait on an answer forever. A new mode starts a
+  #   over ACP, so it would be refused (`HalC2.Acp.OpenCode.Asks`). A new mode starts a
   #   new process (`ensure_session/2`), so the rule ends with Full access. A rule of
   #   the user's own other than "ask", for it or for every permission ("*"), is kept.
   # The user's own `OPENCODE_CONFIG_CONTENT` is kept: the rules are merged into the
@@ -5644,6 +5647,48 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # An OpenCode with a server (1.x) is to have its subagents' permission asks refused:
+  # nothing else would answer them (`HalC2.Acp.OpenCode.Asks`). The thread's own session
+  # is known by now, so none of the main agent's is.
+  defp answer_children(%{server: server, conn: conn, session_id: session} = state)
+       when server != nil and conn != nil and session != nil do
+    OpenCode.Asks.watch(server, conn, session)
+    state
+  end
+
+  defp answer_children(state), do: state
+
+  # A refused ask is told of once, with the last turn if none runs any more. Asks that
+  # cannot be answered matter only while a subagent may be waiting on one, once a run.
+  defp child_ask({:refused, ask} = event, state),
+    do: child_notice(state, "opencode-ask:#{ask["id"]}", event)
+
+  defp child_ask({:failed, _reason} = event, state) do
+    if state.turn != nil and Enum.any?(state.subagents, fn {_, e} -> not e.done end),
+      do: child_notice(state, "opencode-asks:#{state.turn.ids.run}", event),
+      else: state
+  end
+
+  defp child_notice(%{turn: nil, last_ids: nil} = state, _native, _event), do: state
+
+  defp child_notice(state, native, event) do
+    items = state.items
+
+    if Map.has_key?(items, native) do
+      state
+    else
+      write = fn state ->
+        state
+        |> flush()
+        |> ensure_item(native, :notice, OpenCode.Asks.notice(event), confirms: false)
+        |> finish_item(native, "completed", & &1)
+      end
+
+      shown = shown_with(state, state.last_ids, write)
+      if state.turn, do: shown, else: %{shown | items: items}
+    end
+  end
+
   # Runs a write that goes by the turn's ids, also when that turn is over.
   defp shown_with(%{turn: nil} = state, ids, write) do
     case write.(%{state | turn: %{ids: ids}}) do
@@ -6003,5 +6048,5 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp format(reason) when is_binary(reason), do: reason
   defp format(%{"message" => message}), do: message
-  defp format(reason), do: inspect(reason)
+  defp format(reason), do: ProviderEnding.words(reason)
 end

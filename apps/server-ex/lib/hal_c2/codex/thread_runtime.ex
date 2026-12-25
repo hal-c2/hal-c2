@@ -1965,7 +1965,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp rpc_message({step, reason}) when step in [:open_session, :resume_thread, :turn_start],
     do: rpc_message(reason)
 
-  defp rpc_message(reason), do: inspect(reason)
+  defp rpc_message(reason), do: ProviderEnding.words(reason)
 
   # The app-server request id a pending request is waiting to answer.
   defp request_rpc_id({:question, id, _question_ids}), do: id

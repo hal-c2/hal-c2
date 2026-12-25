@@ -1486,8 +1486,11 @@ defmodule HalC2.WorktreeSetup do
               )
           end
         else
-          {:error, reason} -> Logger.warning("branch name not generated: #{message(reason)}")
-          _ -> :ok
+          {:error, reason} ->
+            Logger.warning("branch name not generated: #{HalC2.ProviderEnding.summary(reason)}")
+
+          _ ->
+            :ok
         end
       end)
 
@@ -1587,8 +1590,7 @@ defmodule HalC2.WorktreeSetup do
 
   defp message(%{"message" => message}), do: message
   defp message(%{"detail" => detail}) when is_binary(detail), do: detail
-  defp message(reason) when is_binary(reason), do: reason
-  defp message(reason), do: inspect(reason)
+  defp message(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp now, do: HalC2.Orchestration.Entities.now()
 end

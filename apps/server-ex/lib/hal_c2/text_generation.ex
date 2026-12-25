@@ -1090,10 +1090,10 @@ defmodule HalC2.TextGeneration do
       {:ok, {:error, %{} = error}} ->
         if driver(id) == "opencode",
           do: {:error, opencode_failure(error)},
-          else: {:error, "#{label} request failed: #{inspect(error)}"}
+          else: {:error, "#{label} request failed: #{HalC2.ProviderEnding.words(error)}"}
 
       {:ok, {:error, reason}} ->
-        {:error, "#{label} request failed: #{inspect(reason)}"}
+        {:error, "#{label} request failed: #{HalC2.ProviderEnding.words(reason)}"}
 
       nil when antigravity ->
         {:error, "Antigravity text generation timed out."}
@@ -1487,11 +1487,9 @@ defmodule HalC2.TextGeneration do
           # is passed through as it came.
           {:error, reason} when is_binary(reason) or is_map(reason) ->
             detail =
-              cond do
-                is_binary(reason) -> reason
-                is_binary(reason["message"]) -> reason["message"]
-                true -> inspect(reason)
-              end
+              if is_map(reason) and is_binary(reason["message"]),
+                do: reason["message"],
+                else: HalC2.ProviderEnding.words(reason)
 
             {:error,
              "Pi could not load the model '#{model}': #{detail}. " <>

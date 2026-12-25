@@ -32,6 +32,8 @@ defmodule HalC2.TextGenerationTest do
     end)
 
     start_supervised!(Settings)
+    # What another file's check of its own Codex found is not about the ones here.
+    HalC2.Codex.Provider.record_check("codex", nil)
 
     repo = Path.join(dir, "repo")
     File.mkdir_p!(repo)

@@ -156,7 +156,9 @@ defmodule HalC2.MachineFiles.Share do
       {:real, real_root} ->
         with {:ok, names} <- :prim_file.list_dir(path) do
           names = Enum.map(names, &IO.chardata_to_string/1)
-          protected? = Workspace.mc_protected_check()
+          # A git may run in here, and git's start goes through the file server: only for a
+          # folder marked as another MC's, with a time limit, and no MC mounts its own share.
+          protected? = Workspace.mc_protected_check(Enum.map(names, &child(path, &1)))
 
           {:ok,
            for(

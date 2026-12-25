@@ -339,6 +339,66 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
     end
   end
 
+  describe "what a rewind left as it was, as no checkpoint holds it" do
+    test "is said once, on the run it went back to", %{work: work} do
+      id = two_turns(work)
+      build_cache(work)
+
+      assert {:ok, _} = rewind(id)
+
+      assert statuses(id) == ["completed", "rolled_back"]
+      assert File.exists?(Path.join(work, "target/app.o"))
+      [run | _] = runs(current(id))
+      assert [notice] = notice_items(id)
+      assert notice["title"] == "Not kept in this checkpoint"
+      assert notice["runId"] == run["id"]
+      refute notice["level"]
+
+      assert notice["message"] ==
+               "Checkpoints leave out build caches and untracked files over 50 MB, so the " <>
+                 "rewind left these as they are: target/ (build cache)."
+    end
+
+    test "is said on the thread when no run is left", %{work: work} do
+      id = two_turns(work)
+      build_cache(work)
+      first = HalC2.Checkpoint.checkpoint_id(HalC2.Checkpoint.scope_id(id), 0)
+
+      assert {:ok, _} = rewind(id, %{"checkpointId" => first})
+
+      assert statuses(id) == ["rolled_back", "rolled_back"]
+      assert [%{"runId" => nil, "threadId" => ^id, "message" => message}] = notice_items(id)
+      assert message =~ "target/ (build cache)"
+    end
+
+    test "is said when the record is caught up on", %{work: work} do
+      id = two_turns(work)
+      build_cache(work)
+      Machines.refuse_changes(id)
+      assert {:error, _} = rewind(id)
+      Machines.refuse_changes(nil)
+      assert notices(id) == []
+
+      send_message(id, "msg-3", "write c.txt")
+
+      await_statuses(id, ["completed", "rolled_back", "completed"])
+      assert [message] = notices(id)
+      assert message =~ "target/ (build cache)"
+    end
+
+    test "is not said without any, nor when the files are not restored", %{work: work} do
+      id = two_turns(work)
+      assert {:ok, _} = rewind(id)
+      assert notices(id) == []
+
+      send_message(id, "msg-3", "write c.txt")
+      await_statuses(id, ["completed", "rolled_back", "completed"])
+      build_cache(work)
+      assert {:ok, _} = rewind(id, %{"restoreFiles" => false})
+      assert notices(id) == []
+    end
+  end
+
   @doc false
   def accept_on_try(tries, :execute, %{"type" => "provider-thread.rollback"} = effect),
     do: if(effect["attempts"] == tries, do: Machines.refuse_changes(nil))
@@ -467,9 +527,18 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
 
   defp statuses(id), do: Enum.map(runs(current(id)), & &1["status"])
 
-  defp notices(id) do
+  defp notices(id), do: Enum.map(notice_items(id), & &1["message"])
+
+  defp notice_items(id) do
     for %{"type" => "system_notice"} = item <- StreamState.list(current(id), "turn-item"),
-        do: item["message"]
+        do: item
+  end
+
+  defp build_cache(work) do
+    target = Path.join(work, "target")
+    File.mkdir_p!(target)
+    File.write!(Path.join(target, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+    File.write!(Path.join(target, "app.o"), "built")
   end
 
   defp asked(state),

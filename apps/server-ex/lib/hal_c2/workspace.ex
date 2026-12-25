@@ -30,10 +30,13 @@ defmodule HalC2.Workspace do
   credentials every scope is checked against (`access-token`, `secrets/`, the
   cluster key, the databases), so no client file RPC reads, lists, searches or
   writes inside them at any scope (`mc_protected?/1`). Thread worktrees live under
-  the data directory and stay usable.
+  the data directory and stay usable. The directories of another MC inside a
+  repository are kept the same way (`HalC2.Workspace.OtherHomes`).
   """
 
   use GenServer
+
+  alias HalC2.Workspace.OtherHomes
 
   @table __MODULE__
   @max_entries 25_000
@@ -60,7 +63,10 @@ defmodule HalC2.Workspace do
   @impl true
   def init(nil) do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
-    {:ok, idle()}
+    state = idle()
+    # In a task: a leftover can be on a drive that hangs.
+    {:ok, _} = Task.Supervisor.start_child(state.tasks, &HalC2.FileSave.sweep/0)
+    {:ok, state}
   end
 
   defp idle do
@@ -300,24 +306,14 @@ defmodule HalC2.Workspace do
          {:ok, prefix} <- HalC2.Git.run(root, ~w(rev-parse --show-prefix), timeout: 10_000),
          {:ok, git} <- HalC2.Git.run(root, args, timeout: 10_000, max_bytes: 4_000_000) do
       query = input["query"] |> to_string() |> String.trim() |> String.downcase()
-      protected? = mc_protected_check()
 
       files =
         git
         |> ignored_paths(String.replace_suffix(prefix.out, "\n", ""))
         |> Enum.filter(&String.contains?(String.downcase(&1), query))
         |> Enum.sort()
-        |> Stream.flat_map(fn path ->
-          full = Path.join(root, path)
-
-          case File.lstat(full) do
-            {:ok, %File.Stat{type: :regular, size: size}} ->
-              if protected?.(full), do: [], else: [%{"path" => path, "byteLength" => size}]
-
-            _ ->
-              []
-          end
-        end)
+        |> Stream.chunk_every(@max_ignored)
+        |> Stream.flat_map(&ignored_files(root, &1))
         |> Enum.take(@max_ignored + 1)
 
       {:ok,
@@ -329,6 +325,16 @@ defmodule HalC2.Workspace do
       {:error, %{}} = refused -> refused
       {:error, reason} -> entries_error(tag, cwd, "directory_list_failed", reason)
     end
+  end
+
+  defp ignored_files(root, paths) do
+    protected? = mc_protected_check(Enum.map(paths, &Path.join(root, &1)))
+
+    for path <- paths,
+        full = Path.join(root, path),
+        {:ok, %File.Stat{type: :regular, size: size}} <- [File.lstat(full)],
+        not protected?.(full),
+        do: %{"path" => path, "byteLength" => size}
   end
 
   # Not a repository, or one git will not read: no ignored files to speak of.
@@ -457,15 +463,18 @@ defmodule HalC2.Workspace do
 
   A file that starts with a UTF-8 byte-order mark keeps it when `contents` comes
   without one: editors drop it as they load the text. So a save cannot remove it.
+
+  A save that fails leaves the file as it was (`HalC2.FileSave`).
   """
   def write_file(%{"cwd" => cwd, "relativePath" => relative, "contents" => contents} = input) do
     error = &file_error("ProjectWriteFileError", input, &1, &2)
 
     with {:ok, root} <- root(cwd, "ProjectWriteFileError"),
-         {:ok, path, shown} <- write_target(root, relative, error),
-         :ok <- write(path, keep_bom(path, contents), error) do
+         {:ok, path, shown} <- write_target(root, relative, error) do
+      saved = write(root, path, shown, keep_bom(path, contents), error)
+      # After one that failed too: a list made meanwhile can hold what was beside the file.
       invalidate(root)
-      {:ok, %{"relativePath" => shown}}
+      with :ok <- saved, do: {:ok, %{"relativePath" => shown}}
     end
   end
 
@@ -684,13 +693,12 @@ defmodule HalC2.Workspace do
           walk(root)
       end
 
-    listed = listed_kind(root)
-
     # A repository in the project, a submodule or one git lists as `name/`, is a folder.
+    paths = Enum.map(names, &String.trim_trailing(&1, "/"))
+    listed = listed_kind(root, paths)
+
     {files, folders} =
-      for name <- names,
-          path = String.trim_trailing(name, "/"),
-          kind = listed.(path) do
+      for path <- paths, kind = listed.(path) do
         {path, kind}
       end
       |> Enum.uniq()
@@ -709,13 +717,13 @@ defmodule HalC2.Workspace do
     {Enum.take(entries, @max_entries), length(entries) > @max_entries}
   end
 
-  # The kind a path git or the walk named is listed as, nil for one that is not. A link
-  # is the one name that does not say where it leads, so it is resolved and held to what
+  # The kind one of the `paths` git or the walk named is listed as, nil for one that is
+  # not. A link is the one name that does not say where it leads, so it is resolved and held to what
   # a folder's listing shows (`listed?/3`); git and the walk never enter a linked folder.
   # A name that is not UTF-8 cannot be sent to a client. A deleted file is one until git
   # is told of it.
-  defp listed_kind(root) do
-    protected? = protected_name(root)
+  defp listed_kind(root, paths) do
+    protected? = protected_name(root, paths)
 
     fn path ->
       full = Path.join(root, path)
@@ -747,14 +755,18 @@ defmodule HalC2.Workspace do
   defp kind({:ok, info}), do: File.Stat.from_record(info).type
   defp kind({:error, _}), do: nil
 
-  # Whether a path under the real `root` that goes through no link is the MC's own. The
+  # Whether one of `paths`, under the real `root` and through no link, is an MC's own. The
   # name decides, with no symlink walk for every file of a checkout.
-  defp protected_name(root) do
-    ctx = protection(mc_roots())
+  defp protected_name(root, paths) do
+    mc = mc_roots()
+    ctx = protection(mc)
+    others = paths |> Enum.map(&Path.join(root, &1)) |> others_holding(mc)
+    ctxs = if overlaps_protected?(root, ctx), do: [ctx | others], else: others
 
-    if overlaps_protected?(root, ctx),
-      do: &protected_with?(Path.join(root, &1), ctx),
-      else: fn _path -> false end
+    fn path ->
+      full = Path.join(root, path)
+      Enum.any?(ctxs, &protected_with?(full, &1))
+    end
   end
 
   defp ancestors("."), do: []
@@ -875,7 +887,7 @@ defmodule HalC2.Workspace do
              else: :ok
            ),
          {:ok, names} <- File.ls(path) do
-      protected? = mc_protected_check()
+      protected? = mc_protected_check(Enum.map(names, &Path.join(path, &1)))
 
       entries =
         for name <- Enum.sort(names),
@@ -1278,7 +1290,7 @@ defmodule HalC2.Workspace do
   # of it: in the order of the files' names, so a search answers the same way twice, and
   # `partial` when it was stopped before it had seen every file.
   defp found(files, root, input, partial, matches) do
-    protected? = protected_name(root)
+    protected? = protected_name(root, Enum.map(files, &elem(&1, 0)))
 
     {matches, more} =
       files
@@ -1429,24 +1441,31 @@ defmodule HalC2.Workspace do
   the user registered inside an MC directory (the plain-directory layout tests
   run in) keeps its own files — its credential neighbours stay blocked either
   way. A project that contains an MC directory does not open it up.
+
+  The same goes for the directories of another MC inside a repository, as far as
+  `HalC2.Workspace.OtherHomes` counts them.
   """
   # Only a path inside an MC directory needs the projects and worktrees that may
   # sit there, so most paths are told apart by the MC's directories alone.
   def mc_protected?(path) when is_binary(path) do
     mc = mc_roots()
     resolved = real(path)
-    Enum.any?(mc.roots, &within?(&1, resolved)) and protected_with?(resolved, protection(mc))
+
+    (Enum.any?(mc.roots, &within?(&1, resolved)) and protected_with?(resolved, protection(mc))) or
+      Enum.any?(others_holding([resolved], mc), &protected_with?(resolved, &1))
   end
 
   def mc_protected?(_path), do: false
 
   @doc """
-  `mc_protected?/1` as a function, for checking many paths (a folder's children,
-  a search's results) against the MC's directories found once.
+  `mc_protected?/1` as a function for the paths given (a folder's children, say),
+  which are checked against the MCs' directories found once.
   """
-  def mc_protected_check do
-    ctx = protection(mc_roots())
-    &protected_with?(real(&1), ctx)
+  def mc_protected_check(paths) do
+    mc = mc_roots()
+    resolved = Map.new(paths, &{&1, real(&1)})
+    ctxs = [protection(mc) | others_holding(Map.values(resolved), mc)]
+    fn path -> Enum.any?(ctxs, &protected_with?(resolved[path], &1)) end
   end
 
   @doc "Whether `path` is an MC directory itself, or inside its credential files."
@@ -1458,15 +1477,44 @@ defmodule HalC2.Workspace do
 
   def mc_own_dir?(_path), do: false
 
-  @doc "Whether `path` resolves to the MC's credential material itself."
-  def mc_credential?(path) when is_binary(path), do: hard_with?(real(path), mc_roots())
+  @doc "Whether `path` resolves to an MC's credential material itself."
+  def mc_credential?(path) when is_binary(path) do
+    mc = mc_roots()
+    resolved = real(path)
+
+    hard_with?(resolved, mc) or
+      Enum.any?(others_holding([resolved], mc), &hard_with?(resolved, &1))
+  end
+
   def mc_credential?(_path), do: false
+
+  # The other MCs' directories that hold any of the resolved `paths`, each as
+  # `protected_with?/2` takes this MC's: worktrees under one, and projects registered in
+  # one, stay open. What is registered matters only where there is one.
+  defp others_holding(paths, mc) do
+    case OtherHomes.holding(paths, mc.roots) do
+      [] ->
+        []
+
+      homes ->
+        registered = registered_roots()
+
+        for home <- homes,
+            do: %{
+              roots: [home],
+              legacy: [],
+              data: home,
+              worktrees: [Path.join(home, "worktrees")],
+              registered: registered
+            }
+    end
+  end
 
   @doc """
   What git is to leave alone in the repository around `cwd`: the MC's directories
-  inside it, so none of their files is listed, shown, stored, committed or written
-  over. Every git command that names files to a client, stages or restores takes its
-  pathspecs from here:
+  inside it, and those of other MCs (`HalC2.Workspace.OtherHomes`), so none of their
+  files is listed, shown, stored, committed or written over. Every git command that
+  names files to a client, stages or restores takes its pathspecs from here:
 
     * `all` - the whole repository without them, to put after `--`;
     * `exclude` - the exclusions alone, to follow pathspecs of the caller's own;
@@ -1479,12 +1527,57 @@ defmodule HalC2.Workspace do
   worktree under the data directory is a repository of its own and holds none. For a
   `cwd` in a project registered inside an MC directory, whose files are the user's as
   with `mc_protected?/1`, `all` is that project: what surrounds it is the MC's.
+
+  Other MCs' directories take one git to find, the listing of untracked files a status
+  makes. What compares nothing but commits and stored trees asks `own_scope/1`.
   """
-  def git_scope(cwd) do
+  def git_scope(cwd), do: scope(cwd, &other_homes/1)
+
+  @doc """
+  `git_scope/1` with this MC's directories alone, for a diff between what git already
+  has. Git tracks nothing in another MC's directory, so one side of such a diff has files
+  there only if they were the project's before the folder was marked: that they went is
+  the user's to see.
+  """
+  def own_scope(cwd), do: scope(cwd, fn _cwd -> [] end)
+
+  @doc """
+  The other MCs' directories `git_scope/1` leaves alone around `cwd`, from the
+  repository's top. `untracked` as `HalC2.Workspace.OtherHomes.in_repository/3` takes it.
+  """
+  def other_homes(cwd, untracked \\ nil) do
+    cwd = real(cwd)
+
+    with top when top != nil <- repository_top(cwd),
+         [_ | _] = found <- OtherHomes.in_repository(top, mc_roots().roots, untracked),
+         homes = Enum.flat_map(found, &around(Path.join(top, &1), cwd)),
+         true <- length(homes) <= OtherHomes.most() do
+      Enum.map(homes, &below(top, &1))
+    else
+      _ -> []
+    end
+  end
+
+  # What is held of another MC's directory `home`: all of it, or what is beside the
+  # project registered inside it that `cwd` is in. None of it around a `cwd` that is no
+  # such project's: a marker above the folder someone works in must not hide that.
+  defp around(home, cwd) do
+    cond do
+      not within?(home, cwd) -> [home]
+      project = project_in(home, cwd) -> beside(home, project)
+      true -> []
+    end
+  rescue
+    # A folder on the way to the project that cannot be listed.
+    File.Error -> []
+  end
+
+  defp scope(cwd, others) do
     cwd = real(cwd)
     top = repository_top(cwd)
     {held, project} = if top, do: held_in(top, cwd), else: {[], nil}
-    exclude = Enum.flat_map(held, &exclusion/1)
+    held = held ++ if(top, do: Enum.reject(others.(cwd), &held?(&1, held)), else: [])
+    exclude = excluding(held)
     whole = if project, do: ":(top,literal)" <> below(top, project), else: ":(top)"
 
     %{
@@ -1495,15 +1588,24 @@ defmodule HalC2.Workspace do
     }
   end
 
-  # Read from the disk rather than asked of git, which would cost every repository a run.
-  defp repository_top(dir) do
-    git = Path.join(dir, ".git")
+  # Whether `path` is in one of `held`, both from the repository's top, which "" is.
+  defp held?(path, held), do: Enum.any?(held, &(&1 == "" or within?(&1, path)))
 
+  @doc "The top of the repository the real folder `dir` is in, nil outside one."
+  # Read from the disk rather than asked of git, which would cost every repository a run.
+  def repository_top(dir) do
     cond do
-      File.regular?(git) or File.exists?(Path.join(git, "HEAD")) -> dir
+      repository?(dir) -> dir
       Path.dirname(dir) == dir -> nil
       true -> repository_top(Path.dirname(dir))
     end
+  end
+
+  @doc "Whether `dir` is the top of a repository, a worktree or a submodule."
+  def repository?(dir) do
+    git = Path.join(dir, ".git")
+    info = &kind(:file.read_file_info(&1, [:raw, time: :posix]))
+    info.(git) == :regular or info.(Path.join(git, "HEAD")) != nil
   end
 
   defp held_in(top, cwd) do
@@ -1553,6 +1655,9 @@ defmodule HalC2.Workspace do
         do: Path.join(real(Path.dirname(path)), Path.basename(path))
   end
 
+  @doc "The pathspecs that leave out `paths`, from the repository's top, and what is in them."
+  def excluding(paths), do: Enum.flat_map(paths, &exclusion/1)
+
   # Pathspecs that leave out `path` and what is in it. `git add` refuses a pathspec whose
   # literal start is inside a submodule, an exclusion too, though the submodule's files
   # are not its to add. As a pattern that starts with an escape, `path` has no literal
@@ -1569,9 +1674,9 @@ defmodule HalC2.Workspace do
     [":(top,exclude,glob)" <> pattern, ":(top,exclude,glob)" <> pattern <> "/**"]
   end
 
-  # A gitignore pattern for `path` alone, from the repository's top.
-  defp clean_pattern(""), do: "/*"
-  defp clean_pattern(path), do: "/" <> String.replace(path, ~r/[\\\[\]*?! ]/, "\\\\\\0")
+  @doc "A gitignore pattern for `path` alone, named from the repository's top (for `git clean -e`)."
+  def clean_pattern(""), do: "/*"
+  def clean_pattern(path), do: "/" <> String.replace(path, ~r/[\\\[\]*?! ]/, "\\\\\\0")
 
   # The roots the checks below compare against, resolved once: a scan or a
   # search filters many files against one of these, never re-resolving the
@@ -1749,16 +1854,29 @@ defmodule HalC2.Workspace do
   defp mkdir(dir, error) do
     case File.mkdir_p(dir) do
       :ok -> :ok
-      {:error, reason} -> error.("operation_failed", "Could not create '#{dir}': #{reason}")
+      {:error, reason} -> failed("create", dir, reason, error)
     end
   end
 
-  defp write(path, contents, error) do
-    case File.write(path, contents) do
-      :ok -> :ok
-      {:error, reason} -> error.("operation_failed", "Could not write '#{path}': #{reason}")
+  # What is beside the file while it is saved is held to the rules the file was: inside the
+  # project, unless the file was saved by its full path, and never among the MC's own.
+  defp write(root, path, shown, contents, error) do
+    in_project? = Path.type(shown) != :absolute
+
+    allowed? = fn beside ->
+      (not in_project? or within?(real(root), real(beside))) and not mc_protected?(beside)
     end
+
+    with {:error, reason} <- HalC2.FileSave.write(real(path), contents, allowed?),
+         do: failed("write", path, reason, error)
   end
+
+  defp failed(verb, path, reason, error),
+    do:
+      error.(
+        "operation_failed",
+        "Could not #{verb} '#{path}': #{HalC2.FileSave.format_error(reason)}"
+      )
 
   defp file_error(tag, input, failure, message) do
     {:error,

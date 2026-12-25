@@ -54,7 +54,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   def start_failure(label, reason) when is_binary(reason),
     do: "#{label} could not start: #{reason}"
 
-  def start_failure(label, reason), do: "#{label} could not start: #{inspect(reason)}"
+  def start_failure(label, reason),
+    do: "#{label} could not start: #{HalC2.ProviderEnding.words(reason)}"
 
   defp explanation(%{"message" => message}), do: explanation(message)
 
@@ -2359,11 +2360,14 @@ defmodule HalC2.Orchestration.TurnWriter do
           Orchestration.next_ordinal(stream),
           "completed",
           at,
-          %{
-            "checkpointId" => checkpoint["id"],
-            "scopeId" => checkpoint["scopeId"],
-            "files" => checkpoint["files"]
-          }
+          Map.merge(
+            %{
+              "checkpointId" => checkpoint["id"],
+              "scopeId" => checkpoint["scopeId"],
+              "files" => checkpoint["files"]
+            },
+            Map.take(checkpoint, ~w(leftOut leftOutTotal))
+          )
         )
       )
     ]

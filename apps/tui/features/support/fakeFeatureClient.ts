@@ -71,6 +71,8 @@ export interface FakePullRequestActions {
    */
   repositories: Record<string, PullRequestListEntry[]>;
   remoteRepository: string | null;
+  /** The pull request's newest commit when it is no longer the one the detail was read at. */
+  pushed: string | null;
   /** The host's refusal of the next write, worded as the host words it. */
   refuse: string | null;
   /** Every action the client sent. */
@@ -155,6 +157,7 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       listErrors: [],
       repositories: {},
       remoteRepository: null,
+      pushed: null,
       refuse: null,
       ran: [],
       readOnly: false,
@@ -262,6 +265,14 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       const refusal = (detail: string) =>
         Object.assign(new Error(`Pull request operation runAction failed: ${detail}`), { detail });
       if (world.refuse) throw refusal(world.refuse);
+      // As the MC words it (`HalC2.PullRequests.SeenCommit`); a client naming no commit is let by.
+      if (world.pushed && input.expectedHeadSha && input.expectedHeadSha !== world.pushed) {
+        const kept =
+          input.action === "merge" ? "it was not merged" : "auto-merge was not turned on";
+        throw refusal(
+          `There are new commits since you read this, so ${kept}. Refresh it before trying again.`,
+        );
+      }
       if (input.action === "allow-maintainer-edits" || input.action === "stop-maintainer-edits") {
         const allow = input.action === "allow-maintainer-edits";
         if (world.maintainerEdits === allow) {

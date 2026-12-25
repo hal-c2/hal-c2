@@ -4532,6 +4532,13 @@ defmodule HalC2.Steps.Providers.Opencode do
     |> Map.put(:opencode, 1)
   end
 
+  step "the user started OpenCode 1 with approval required", context do
+    context
+    |> FakeAcp.install("opencode", %{"version" => "1.19.0"}, enabled: true)
+    |> FakeAcp.thread(@thread, "approval-required")
+    |> Map.put(:opencode, 1)
+  end
+
   step "the user started OpenCode 2 with approval required", context do
     context
     |> opencode_2([])
@@ -4543,7 +4550,12 @@ defmodule HalC2.Steps.Providers.Opencode do
   # about it only when its own `external_directory` rule says ask: OpenCode 1 on the
   # subagent's session, which its ACP never forwards, OpenCode 2 on the thread's own session.
   step "a new subagent reads a folder outside the project", context do
-    ask = %{"permission" => outside_read(), "rule" => "external_directory", "child" => true}
+    ask = %{
+      "permission" => outside_read(),
+      "rule" => "external_directory",
+      "patterns" => [Path.dirname(@outside) <> "/*"],
+      "child" => true
+    }
 
     {opened, ended} =
       case context.opencode do
@@ -4579,6 +4591,40 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert [%{"external_directory" => "allow"}] =
              for(%{"ruled" => r} <- FakeAcp.log(context), do: r)
 
+    context
+  end
+
+  step "the subagent is told that the read was refused", context do
+    FakeAcp.await_run(context, "completed")
+
+    assert [%{"session" => "ses_child", "permission" => "external_directory"} = reply] =
+             for(%{"reply" => r} <- FakeAcp.log(context), do: r)
+
+    # With a message OpenCode lets the subagent go on, and without one it stops it.
+    assert %{"reply" => "reject", "message" => "HAL-C2 refused this" <> _} = reply
+    context
+  end
+
+  step "the turn completes without a permission prompt", context do
+    state = FakeAcp.await_run(context, "completed")
+    assert StreamState.list(state, "runtime-request") == []
+
+    assert Enum.any?(
+             StreamState.list(state, "message"),
+             &(&1["role"] == "assistant" and &1["text"] =~ "Done.")
+           )
+
+    context
+  end
+
+  step "the parent thread shows which permission was refused and how to allow it", context do
+    notice =
+      World.await_stream(World.thread_id(context, @thread), fn state ->
+        Enum.find(StreamState.list(state, "turn-item"), &(&1["type"] == "system_notice"))
+      end)
+
+    assert notice["message"] =~ ~s["external_directory" (#{Path.dirname(@outside)}/*)]
+    assert notice["message"] =~ ~s(allow "external_directory" in the permissions)
     context
   end
 

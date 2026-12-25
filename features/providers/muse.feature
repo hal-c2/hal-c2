@@ -25,6 +25,8 @@
 #   https://github.com/pingdotgg/t3code/pull/32154
 #   https://github.com/hal-c2/hal-c2/issues/3469 (a failed turn dropped the steers Muse Code never read)
 #   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
+#   https://github.com/hal-c2/hal-c2/issues/1684 (work Muse Code started by itself had no run and could not be stopped)
+#   https://github.com/hal-c2/hal-c2/issues/1413 (a delegated subagent's answer in a turn of its own never reached the caller)
 #
 # Steering, the hidden plan/build toggle and the missing rewind are in capabilities.feature.
 #   https://github.com/pingdotgg/t3code/pull/34927
@@ -408,6 +410,25 @@ Feature: Muse Code
     Given a Muse Code turn is running
     When the user stops the turn
     Then Muse Code stops working and the turn is shown as interrupted
+
+  # hal-c2#1684: a workflow or a command Muse left running ends after its turn did, and Muse
+  # goes on by itself. That work was not shown and nothing could stop it.
+  Scenario: Work Muse Code starts by itself is shown in its thread
+    Given a Muse Code thread whose turn ended with a command still running
+    When the command ends and Muse Code goes on by itself
+    Then the thread is working again and shows what Muse Code says
+    And the thread is done with all of it shown once Muse Code ends that turn
+
+  Scenario: Stopping work Muse Code started by itself
+    Given Muse Code went on by itself after its turn ended
+    When the user stops the turn
+    Then Muse Code stops that work and it is shown as interrupted
+
+  # hal-c2#1413: the caller only ever heard that the subagent was waiting.
+  Scenario: What a Muse Code subagent finds in work it started by itself reaches its caller
+    Given a delegated Muse Code task whose subagent answered that it waits for a command it left running
+    When the command ends and the subagent's Muse Code goes on by itself to its answer
+    Then the caller receives that answer as the subagent's result, once
 
   # hal-c2#3340: Muse queues a steer until its turn takes it in, and drops it if the turn
   # is stopped first, so the user never learned it was lost.

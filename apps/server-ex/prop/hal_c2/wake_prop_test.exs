@@ -16,6 +16,9 @@ defmodule HalC2.WakePropTest do
   - it carries on the runs it names (`originRunId` the first, `originRunIds` all when
     several), or else the latest run, and keeps their flow provenance (`flowId` the
     first flow, `flowIds` all when several, `fromFlow`) when flows started them;
+  - a follow-up wake (`follow_up`, Muse's) of a subagent whose tasks have all ended is a
+    new task of its caller's, open once the wake is sent and failed when every try was
+    refused; one of a subagent still at work, or put away, is no task;
   - `drain/0` returns only once every wake on its way has been sent or dropped.
 
   `begin_work/3`, whose work may end as its wait does, answers with how the work ended or
@@ -27,11 +30,14 @@ defmodule HalC2.WakePropTest do
   use PropCheck.StateM
 
   alias HalC2.Orchestration.Wake
+  alias HalC2.StreamState
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
 
-  @threads ["t1", "t2"]
+  @caller "caller"
+  @child "child"
+  @threads ["t1", "t2", @child]
   @instances ["codex", "claude"]
   @tries 10
   @steered "run:steered"
@@ -57,7 +63,7 @@ defmodule HalC2.WakePropTest do
             Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :engine, []})
             Application.put_env(:hal_c2, :wake_pause, {__MODULE__, :pause, []})
 
-            for id <- @threads do
+            for id <- [@caller | @threads] do
               {:ok, _} =
                 HalC2.Orchestration.dispatch(%{
                   "type" => "thread.create",
@@ -70,6 +76,7 @@ defmodule HalC2.WakePropTest do
                 })
             end
 
+            delegate()
             {history, state, result} = run_commands(__MODULE__, cmds)
             Application.delete_env(:hal_c2, :wake_hook)
             Application.delete_env(:hal_c2, :wake_pause)
@@ -160,8 +167,15 @@ defmodule HalC2.WakePropTest do
   # `away`: the threads archived or deleted; `deleted`: those deleted, for good.
   # `next`: the number of the next wake, and of the next run. `runs`: each thread's
   # runs, newest first, as `{ordinal, instance, flow}`, `flow` the flow that started it.
+  # `at_work`: a follow-up wake of the child is a task of the caller's that has not ended.
   def initial_state,
-    do: %{away: MapSet.new(), deleted: MapSet.new(), next: 0, runs: Map.new(@threads, &{&1, []})}
+    do: %{
+      away: MapSet.new(),
+      deleted: MapSet.new(),
+      next: 0,
+      runs: Map.new(@threads, &{&1, []}),
+      at_work: false
+    }
 
   def command(state) do
     live = Enum.reject(@threads, &(&1 in state.deleted))
@@ -179,10 +193,13 @@ defmodule HalC2.WakePropTest do
             state.next,
             resize(
               3,
-              non_empty(list({oneof(@threads), oneof(@instances), refusals(), nil, steer()}))
+              non_empty(
+                list({oneof(@threads -- [@child]), oneof(@instances), refusals(), nil, steer()})
+              )
             )
           ]}}
       ] ++
+        if(state.at_work, do: [{2, {:call, __MODULE__, :task_ends, []}}], else: []) ++
         if(live == [],
           do: [],
           else: [
@@ -231,13 +248,21 @@ defmodule HalC2.WakePropTest do
         (origin == nil or Enum.all?(origin, &List.keymember?(state.runs[thread], &1, 0)))
 
   def precondition(state, {:call, _, :wakes, [n | _]}), do: n == state.next
+  def precondition(state, {:call, _, :task_ends, []}), do: state.at_work
 
   def precondition(state, {:call, _, :ran, [n, thread, _, _]}),
     do: n == state.next and thread not in state.deleted
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :wake, _}), do: %{state | next: state.next + 1}
+  def next_state(state, _result, {:call, _, :wake, [_, thread, _, refusals, _, _]}),
+    do: %{
+      state
+      | next: state.next + 1,
+        at_work: state.at_work or task(state, thread, refusals) == ["running"]
+    }
+
+  def next_state(state, _result, {:call, _, :task_ends, []}), do: %{state | at_work: false}
 
   def next_state(state, _result, {:call, _, :wakes, [_, wakes]}),
     do: %{state | next: state.next + length(wakes)}
@@ -263,7 +288,9 @@ defmodule HalC2.WakePropTest do
         {:call, _, :wake, [n, thread, instance, refusals, origin, steer]},
         [outcome]
       ),
-      do: kept?(state, {n, thread, instance, refusals, origin, steer}, outcome)
+      do:
+        kept?(state, {n, thread, instance, refusals, origin, steer}, outcome) and
+          outcome.tasks == task(state, thread, refusals)
 
   def postcondition(state, {:call, _, :wakes, [n, wakes]}, outcomes) do
     expected =
@@ -314,6 +341,17 @@ defmodule HalC2.WakePropTest do
           pauses == Enum.to_list(0..(length(refusals) - 1)//1)
     end
   end
+
+  # The tasks a wake adds to the caller, by status.
+  defp task(state, @child, refusals) do
+    cond do
+      state.at_work or @child in state.away -> []
+      length(refusals) >= @tries -> ["failed"]
+      true -> ["running"]
+    end
+  end
+
+  defp task(_state, _thread, _refusals), do: []
 
   defp selection(instance, ordinal),
     do: %{"instanceId" => instance, "model" => "model-#{ordinal}"}
@@ -373,6 +411,7 @@ defmodule HalC2.WakePropTest do
   # told apart by its text.
   def wakes(n, wakes) do
     parent = self()
+    before = tasks()
 
     for {{thread, instance, refusals, origin, steer}, i} <- Enum.with_index(wakes) do
       text = "wake #{n + i}"
@@ -388,12 +427,14 @@ defmodule HalC2.WakePropTest do
 
       Wake.deliver(thread, message,
         instance: instance,
+        follow_up: thread == @child,
         origin_run_ids: origin && Enum.map(origin, &"run:#{&1}"),
         on_dropped: fn -> send(parent, {:dropped, text}) end
       )
     end
 
     :ok = Wake.drain()
+    added = for {id, status} <- tasks(), not Map.has_key?(before, id), do: status
 
     for i <- 0..(length(wakes) - 1) do
       text = "wake #{n + i}"
@@ -408,9 +449,52 @@ defmodule HalC2.WakePropTest do
             {:dropped, ^text} -> true
           after
             0 -> false
-          end
+          end,
+        tasks: added
       }
     end
+  end
+
+  # The caller's tasks, by how they stand.
+  defp tasks do
+    for task <- StreamState.list(HalC2.Streams.state(@caller), "subagent"),
+        into: %{},
+        do: {task["id"], task["status"]}
+  end
+
+  # The child is a subagent whose task, of the caller's one run, has ended.
+  defp delegate do
+    :ok = ran(0, @caller, "codex", nil)
+
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => @caller}
+
+    {:ok, _} =
+      HalC2.Streams.commit(@child, :thread, [
+        {"thread", @child, %{"s" => %{"lineage" => lineage}}}
+      ])
+
+    task = %{
+      "id" => "task",
+      "threadId" => @caller,
+      "runId" => "run:0",
+      "origin" => "app_owned",
+      "childThreadId" => @child,
+      "status" => "completed"
+    }
+
+    {:ok, _} = HalC2.Streams.commit(@caller, :thread, [{"subagent", "task", %{"s" => task}}])
+  end
+
+  # The caller's open task ends, as `Delegation` ends it once the child is quiet.
+  def task_ends do
+    [id] = for {id, "running"} <- tasks(), do: id
+
+    {:ok, _} =
+      HalC2.Streams.commit(@caller, :thread, [
+        {"subagent", id, %{"s" => %{"status" => "completed"}}}
+      ])
+
+    :ok
   end
 
   # A run that ended on `instance`, numbered `n`, which `flow` started (`nil`: a person).

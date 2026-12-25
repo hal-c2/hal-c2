@@ -1639,30 +1639,48 @@ defmodule HalC2.OrchestrationTest do
                HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
     end
 
-    # A run held and cancelled before it started has a `completedAt` no client shows.
-    test "marking a thread unread passes over a run cancelled before it started" do
-      thread_id = launch("list the files")
-      state = await_run(thread_id, "completed")
-      [finished] = StreamState.list(state, "run")
-      later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
+    # A run cancelled before it started, held or not, has a `completedAt` no client shows,
+    # nor while a newer turn runs.
+    for held? <- [true, false], newer? <- [true, false] do
+      test "marking a thread unread passes over a run cancelled before it started, " <>
+             "held: #{held?}, a newer turn running: #{newer?}" do
+        thread_id = launch("list the files")
+        state = await_run(thread_id, "completed")
+        [finished] = StreamState.list(state, "run")
+        later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
 
-      held =
-        Map.merge(finished, %{
-          "id" => "run-held-#{System.unique_integer([:positive])}",
-          "ordinal" => finished["ordinal"] + 1,
-          "status" => "cancelled",
-          "queueHeld" => true,
-          "startedAt" => nil,
-          "completedAt" => HalC2.Projection.JS.iso(later)
-        })
+        after_it = fn id, ordinal, fields ->
+          id = "#{id}-#{System.unique_integer([:positive])}"
+          own = %{"id" => id, "ordinal" => finished["ordinal"] + ordinal}
+          {"run", id, %{"s" => finished |> Map.merge(own) |> Map.merge(fields)}}
+        end
 
-      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"run", held["id"], %{"s" => held}}])
+        cancelled =
+          after_it.("run-cancelled", 1, %{
+            "status" => "cancelled",
+            "queueHeld" => unquote(held?),
+            "startedAt" => nil,
+            "completedAt" => HalC2.Projection.JS.iso(later)
+          })
 
-      assert {:ok, _} =
-               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+        running = after_it.("run-newer", 2, %{"status" => "running", "completedAt" => nil})
 
-      assert thread(thread_id)["lastVisitedAt"] ==
-               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
+        {:ok, _} =
+          HalC2.Streams.commit(thread_id, :thread, [
+            cancelled | if(unquote(newer?), do: [running], else: [])
+          ])
+
+        assert {:ok, _} =
+                 Orchestration.dispatch(%{
+                   "type" => "thread.mark-unread",
+                   "threadId" => thread_id
+                 })
+
+        assert thread(thread_id)["lastVisitedAt"] ==
+                 HalC2.Projection.JS.iso(
+                   HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1
+                 )
+      end
     end
 
     test "an access change names the version of the rows that holds it" do
@@ -7634,7 +7652,8 @@ defmodule HalC2.OrchestrationTest do
     #!/usr/bin/env python3
     import json, sys
     args = sys.argv[1:]
-    if args[:2] == ["mcp", "list"]:
+    # Config overrides may come first, as an untrusted project's do.
+    if args[-3:] == ["mcp", "list", "--json"]:
         print("[]")
         sys.exit(0)
     sys.stdin.read()

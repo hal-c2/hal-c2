@@ -14,6 +14,7 @@
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
 #   hal-c2/hal-c2#3631 (a sandboxed review starts without the user's session in its environment)
 #   hal-c2/hal-c2#3707 (a review's agent that is a mise shim, agent_sandbox/shim.ex)
+#   hal-c2/hal-c2#3779 (the tools behind mise's shims, in a review)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
 #   hal-c2/hal-c2#3993 (agents started outside a turn), apps/server-ex/lib/hal_c2/acp/sessions.ex
@@ -86,6 +87,18 @@ Feature: Running agents in a sandbox
     When the review's agent starts
     Then it answers from a systemd scope of its own
     And it is the Claude the user's mise runs, not the one of the code under review
+    And it cannot reach the user's mise configuration, trust records or variables
+
+  # The other tools behind mise's shims are asked for the same way (hal-c2/hal-c2#3779).
+  @mc
+  Scenario: A review's agent runs the tools the user's mise installs
+    Given the MC runs on Linux under a systemd user manager
+    And Claude, run through a shim of the user's mise, reviews "shop" in the built-in sandbox
+    And the user's mise has a "node" whose shim is on the PATH
+    And the code under review has a mise configuration with a "node" of its own
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And the "node" it runs is the one of the user's mise
     And it cannot reach the user's mise configuration, trust records or variables
 
   @mc

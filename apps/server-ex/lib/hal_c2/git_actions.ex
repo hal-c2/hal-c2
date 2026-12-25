@@ -261,7 +261,7 @@ defmodule HalC2.GitActions do
       "pr" => pr_step
     }
 
-    Map.put(result, "toast", toast(cwd, result))
+    Map.put(result, "toast", toast(cwd, result, input))
   end
 
   # --- steps ----------------------------------------------------------------------
@@ -1004,8 +1004,8 @@ defmodule HalC2.GitActions do
   end
 
   # Every changed path of the repository (untracked included, and a submodule
-  # whatever `diff.ignoreSubmodules` says) from its top, with its two status
-  # letters (`[index, working tree]`). A listing cut at git's output bound would
+  # whatever `diff.ignoreSubmodules` says, unless for an MC's own files alone) from its
+  # top, with its two status letters (`[index, working tree]`). A listing cut at git's output bound would
   # hide the paths past it, so it refuses instead.
   defp changes(cwd, env) do
     args =
@@ -1014,8 +1014,7 @@ defmodule HalC2.GitActions do
 
     case Git.run(cwd, args, env: env) do
       {:ok, %{status: 0, truncated: false, out: out}} ->
-        for <<x, y, ?\s, path::binary>> <- String.split(out, <<0>>, trim: true),
-            do: {[x, y], path}
+        Vcs.Submodules.changes(cwd, out, env)
 
       {:ok, %{status: 0}} ->
         fail!("Too many changed files to commit some of them: commit every file instead.")
@@ -1862,7 +1861,7 @@ defmodule HalC2.GitActions do
           ["#{base_ref}..HEAD"]
       )
 
-    scope = Workspace.git_scope(cwd).all
+    scope = Workspace.own_scope(cwd).all
 
     {:ok, %{out: stat}} =
       Git.run(cwd, @whole_diff ++ ["--stat", "--end-of-options", range, "--" | scope],
@@ -1935,7 +1934,7 @@ defmodule HalC2.GitActions do
 
   # --- toast ----------------------------------------------------------------------
 
-  defp toast(cwd, result) do
+  defp toast(cwd, result, input) do
     %{"commit" => commit, "push" => push, "pr" => pr, "action" => action} = result
     default? = Vcs.local_status(cwd)["isDefaultRef"]
     sha = commit["commitSha"] && String.slice(commit["commitSha"], 0, 7)
@@ -1975,7 +1974,25 @@ defmodule HalC2.GitActions do
 
     %{"title" => title, "cta" => cta}
     |> then(&if(description, do: Map.put(&1, "description", truncate(description)), else: &1))
+    |> Map.merge(left_out(cwd, commit, input, description), fn _, text, note -> text <> note end)
   end
+
+  # A commit of everything that left folders out as another MC's says which: a marker
+  # someone else put there is all that told them from the user's files.
+  defp left_out(cwd, %{"status" => "created"}, input, description) do
+    with true <- input["filePaths"] in [nil, []],
+         [_ | _] = homes <- Workspace.other_homes(cwd) do
+      {named, more} = Enum.split(homes, 3)
+      named = Enum.map_join(named, ", ", &Workspace.OtherHomes.named/1)
+      more = if more != [], do: " and #{length(more)} more"
+      note = "Left out as another MC's: #{named}#{more}."
+      %{"description" => if(description, do: "\n" <> note, else: note)}
+    else
+      _ -> %{}
+    end
+  end
+
+  defp left_out(_cwd, _commit, _input, _description), do: %{}
 
   # A push from behind its upstream cannot fast-forward, so the commit's result offers none.
   defp behind_upstream?(cwd), do: ((Vcs.remote_status(cwd) || %{})["behindCount"] || 0) > 0

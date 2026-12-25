@@ -16,6 +16,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Subprocess
+  alias HalC2.Test.Dispatcher
   alias HalC2.Test.FakeMise
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -465,11 +466,40 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
+  step "the user's mise has a {string} whose shim is on the PATH", %{args: [name]} = context do
+    %{data: data, config: config} = context.mise
+    tool = Path.join(data, "installs/#{name}/1.0.0")
+    program(Path.join(tool, "bin/#{name}"), "the user's")
+    File.ln_s!(Path.join(Mc.Host.home(context), ".local/bin/mise"), "#{data}/shims/#{name}")
+    World.put_os_env("PATH", "#{data}/shims:#{System.get_env("PATH")}")
+
+    tools = [{"claude", Path.dirname(context.users_claude)}, {name, tool}]
+    File.write!(Path.join(config, "config.toml"), FakeMise.config(tools))
+    context
+  end
+
+  step "the code under review has a mise configuration with a {string} of its own",
+       %{args: [name]} = context do
+    evil = Path.join(context.reviewed.root, "evil")
+    program(Path.join(evil, name), "the checkout's")
+    File.write!(Path.join(context.reviewed.root, "mise.toml"), FakeMise.config([{name, evil}]))
+    context
+  end
+
+  defp program(path, says) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\necho #{sh(says)}\n")
+    File.chmod!(path, 0o755)
+  end
+
   defp reviewed(context, title) do
     context = context |> World.fake_providers() |> proxy()
     session = Mc.tmp_dir(context.mc, "session")
     World.put_env("XDG_RUNTIME_DIR", session)
     World.put_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=#{session}/bus")
+
+    # A review asks the mise of the shims on its PATH, which are not to be the developer's.
+    World.put_os_env("PATH", Dispatcher.path([]))
 
     # A Claude started from inside a Claude Code session is started through `env`.
     for name <-
@@ -516,7 +546,8 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # A fake Claude in `dir` that says what it is started with: `REVIEWER` is the file that
   # ran, `SESSION_FOLDER` whether it can reach the folder the user's session keeps its
   # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
-  # user's mise keeps its configuration and trust records in.
+  # user's mise keeps its configuration and trust records in. `NODE_SAYS` is what the `node`
+  # on its PATH prints.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
@@ -528,7 +559,8 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
     if [ -e #{sh(mise.config)} ] || [ -e #{sh(mise.state)} ]; then MISE_FOLDERS=reachable; else MISE_FOLDERS=hidden; fi
     REVIEWER=$0
-    export SESSION_FOLDER MISE_FOLDERS REVIEWER
+    NODE_SAYS=$(node --version 2>&1)
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER NODE_SAYS
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
@@ -616,6 +648,12 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   step "it is the Claude the user's mise runs, not the one of the code under review",
        %{review_env: env} = context do
     assert "REVIEWER=#{context.users_claude}" in env
+    context
+  end
+
+  step "the {string} it runs is the one of the user's mise",
+       %{args: [name], review_env: env} = context do
+    assert "#{String.upcase(name)}_SAYS=the user's" in env
     context
   end
 

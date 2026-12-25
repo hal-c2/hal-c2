@@ -131,6 +131,22 @@ defmodule HalC2.MachineFiles.ShareTest do
     assert Enum.map(entries, &elem(&1, 0)) == ["cart-link.ts", "src"]
   end
 
+  # hal-c2#3834: known by the marker it leaves in its home, inside a repository.
+  test "another MC's files under a shared root are neither read nor listed", ctx do
+    {_, 0} = System.cmd("git", ~w(init -q), cd: ctx.shop)
+    home = Path.join(ctx.shop, "mc")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "master-token\n")
+    names = fn -> for {name, _, _} <- elem(Share.list(ctx.shop), 1), do: name end
+    assert "mc" in names.()
+
+    :ok = HalC2.HomeMarker.write(home)
+    refute "mc" in names.()
+    assert Share.read(Path.join(home, "access-token"), 0, 100) == {:error, :enoent}
+    assert Share.write(Path.join(home, "access-token"), 0, "x") == {:error, :enoent}
+    assert File.read!(Path.join(home, "access-token")) == "master-token\n"
+  end
+
   test "only regular files are opened, so nothing waits on a fifo", ctx do
     fifo = Path.join(ctx.shop, "pipe")
     {_, 0} = System.cmd("mkfifo", [fifo])
