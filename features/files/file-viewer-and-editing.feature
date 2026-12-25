@@ -233,7 +233,7 @@ Feature: Viewing and editing files
 
     # Upstream #14989: on network and FUSE filesystems a read can return less than asked; the
     # server returned that prefix as the whole file, and saving an edit cut the rest of it off.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A file the filesystem hands over in pieces is read whole
       Given "src/app.ts" in "shop" is on a filesystem that returns it a few bytes at a time
       When a client reads "src/app.ts" from "shop"
@@ -300,7 +300,7 @@ Feature: Viewing and editing files
       And the file comes back under its full path
 
     # Upstream #15045: folder crumbs list and open host folders outside the project
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: A folder on the host outside the project and its parent can be listed
       Given the host has the folder "/home/sam/study" with "notes.md" in it
       When a client lists "/home/sam/study" and then "/home/sam" from "shop"
@@ -330,7 +330,7 @@ Feature: Viewing and editing files
         | docs/a/../b.md      | "docs/b.md" opens as a project file                      |
 
     # Upstream #20950: "~/" links opened in an external editor instead of the file panel.
-    @shared @mc @backlog
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A home-relative file link opens read-only in the file panel
       Given the thread's MC runs as the user "sam" with the home "/home/sam"
       And the agent linked "~/notes/todo.txt"
@@ -1803,7 +1803,7 @@ Feature: Viewing and editing files
       Then the caret and selection align with the rendered characters at the new font metrics
 
     # Upstream #29314: reading and writing workspace files trimmed leading and trailing spaces from filenames.
-    @backlog @mc
+    @mc
     Scenario: Reading and saving a file whose name has leading or trailing spaces keeps the exact name
       Given a project contains a file named " draft.txt "
       When a client reads and saves " draft.txt "
@@ -1811,7 +1811,7 @@ Feature: Viewing and editing files
 
     # Upstream #36545: reading a non-UTF-8 workspace file for editing silently decoded invalid
     # bytes to U+FFFD and corrupted the file on autosave.
-    @backlog @mc
+    @mc
     Scenario: Opening a non-UTF-8 workspace file for editing is refused instead of corrupting it
       Given a workspace file contains bytes that are not valid UTF-8
       When a client requests to read that file for editing
@@ -1819,7 +1819,7 @@ Feature: Viewing and editing files
 
     # Upstream #36552: saving a UTF-8 file that started with a BOM stripped the BOM, and lenient
     # JSON parsing rejected files with a leading BOM.
-    @backlog @mc
+    @mc
     Scenario: Saving an edited UTF-8 file preserves its BOM and lenient JSON accepts a leading BOM
       Given a workspace text file and a workspace JSON file each begin with a UTF-8 byte-order mark
       When the user edits and saves the text file and the MC parses the JSON file
@@ -1929,6 +1929,16 @@ Feature: Viewing and editing files
       Given the MC's secrets directory or state database sits under a path requested for metadata
       When a client asks for metadata on that path
       Then the MC returns nothing for it
+
+    # hal-c2#3163: git named the MC's own state files, and stored and committed them, when
+    # the MC's directories sat inside a project's repository.
+    @mc @priority-high
+    Scenario: Git status, diffs, commits and checkpoints leave out the MC's own state files
+      Given the MC keeps its state in a folder of the repository of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then the MC names, shows and commits none of its state files
+      And the user's own files of the same names are listed, shown and committed
+      And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
 
   Rule: Viewing attachments
 

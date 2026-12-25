@@ -345,6 +345,42 @@ export class PreviewForwardError extends Schema.TaggedError<PreviewForwardError>
 ) {}
 
 /**
+ * Asks to stop a server a thread started, naming what `DiscoveredLocalServer`
+ * said of it. The MC looks at the port again and refuses when anything differs.
+ */
+export const PreviewStopLocalServerInput = Schema.Struct({
+  threadId: ThreadId,
+  port: Port,
+  pid: PositiveInt,
+  processStart: TrimmedNonEmptyString,
+});
+export type PreviewStopLocalServerInput = typeof PreviewStopLocalServerInput.Type;
+
+export class PreviewStopLocalServerError extends Schema.TaggedError<PreviewStopLocalServerError>()(
+  "PreviewStopLocalServerError",
+  {
+    /**
+     * `not_listening`: nothing holds the port any more; `changed`: another
+     * process does; `protected`: HAL-C2, an agent or a terminal's shell does;
+     * `not_owned`: the thread did not start it; `unsupported`: this MC's system
+     * cannot tell who started a server; `invalid`: a field is missing. These
+     * stopped nothing. `still_running`: the server was told to end, and some of
+     * it may have, but a process of it runs on.
+     */
+    reason: Schema.Literals([
+      "invalid",
+      "unsupported",
+      "not_listening",
+      "changed",
+      "protected",
+      "not_owned",
+      "still_running",
+    ]),
+    message: Schema.String,
+  },
+) {}
+
+/**
  * A localhost server detected by the port scanner. Used to populate the
  * "Local" recommendations in the empty-state of the preview panel.
  */
@@ -360,6 +396,10 @@ export const DiscoveredLocalServer = Schema.Struct({
       terminalId: TrimmedNonEmptyString,
     }),
   ),
+  /** The thread whose agent or terminal started it; absent when none is known to have. */
+  threadId: Schema.optional(ThreadId),
+  /** With `pid`, the process a stop names: a pid alone is used again. Set with `threadId`. */
+  processStart: Schema.optional(TrimmedNonEmptyString),
 });
 export type DiscoveredLocalServer = typeof DiscoveredLocalServer.Type;
 

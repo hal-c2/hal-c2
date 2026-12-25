@@ -100,7 +100,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.ps_process_result/1" => @fallback,
       "HalC2.Subprocess.Orphans.stamp/0" => @fallback,
       "HalC2.Subprocess.Orphans.started/1" => @fallback,
-      "HalC2.Subprocess.Orphans.sweep_group/3" => @fallback,
+      "HalC2.Subprocess.Orphans.sweep_group/4" => @fallback,
       "HalC2.Subprocess.Orphans.unreadable_stat/1" => @fallback,
       "HalC2.Subprocess.Orphans handle_info _" => "catch-all ignores unexpected messages",
 
@@ -116,6 +116,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.leaving/2" => @durable_io,
       "HalC2.Subprocess.Durable.mark/1" => @durable_io,
       "HalC2.Subprocess.Durable.new_dir/1" => @durable_io,
+      "HalC2.Subprocess.Durable.programs/0" =>
+        "read-only list of what is on record, for who started a local server",
       "HalC2.Subprocess.Durable.restored/4" => @durable_io,
       "HalC2.Subprocess.Durable.revoked/2" => @durable_io,
       "HalC2.Subprocess.Durable.root/0" => @durable_io,

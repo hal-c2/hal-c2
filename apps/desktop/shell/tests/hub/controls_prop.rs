@@ -1,9 +1,9 @@
 //! What a control needs to be read, as a state machine: the interface size
 //! and the system's text scale changed, light or dark chosen or left to the
 //! system, the system changing its scheme and its text scale at once, and
-//! themes saved, in any order. A control always has the room its text has now, and
-//! its outline and hint read on the surfaces drawn now, not on those of the
-//! theme before.
+//! themes saved, in any order. A control and a line of text always have the
+//! room their text needs now, and a control's outline and hint read on the
+//! surfaces drawn now, not on those of the theme before.
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
@@ -27,6 +27,15 @@ const CANVASES: [(&str, bool); 4] = [
 /// The heights at the default size, and the line of text in them.
 const HEIGHTS: [(&str, f64); 4] = [("sm", 24.0), ("md", 28.0), ("lg", 32.0), ("xl", 36.0)];
 const LINE: f64 = 18.0;
+/// The type steps' sizes and line heights at the default size.
+const STEPS: [(&str, f64, f64); 6] = [
+    ("caption", 11.0, 16.0),
+    ("meta", 12.0, 16.0),
+    ("body", 13.0, 18.0),
+    ("prose", 14.0, 22.0),
+    ("title", 16.0, 22.0),
+    ("display", 24.0, 30.0),
+];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -130,6 +139,17 @@ impl World {
         engine.read_by_name(control, name).to_number()
     }
 
+    /// `Theme.type.<name>`'s size and line height.
+    fn step_of(&self, name: &str) -> (f64, f64) {
+        let engine = &self.hub.engine;
+        let theme = engine.singleton::<ThemeStore>().unwrap();
+        let ramp = engine.read_by_name(theme, "type");
+        let step = engine.read_by_name(ramp.as_object().expect("Theme.type"), name);
+        let step = step.as_object().expect(name);
+        let n = |property| engine.read_by_name(step, property).to_number();
+        (n("size"), n("lineHeight"))
+    }
+
     fn drawn(&self, role: &str) -> Color {
         drawn_color(&self.hub.engine, role).expect(role)
     }
@@ -152,6 +172,15 @@ impl World {
         for (name, height) in HEIGHTS {
             let wanted = height + (line - LINE).max(0.0);
             assert_eq!(self.control(name), wanted, "Theme.control.{name}");
+        }
+        // The size leaves the system's factor out: Ljós draws text at it.
+        let scale = f64::from(self.size) / 16.0;
+        for (name, size, line_height) in STEPS {
+            let wanted = (
+                (size * scale).round(),
+                (line_height * scale * self.system).round(),
+            );
+            assert_eq!(self.step_of(name), wanted, "Theme.type.{name}");
         }
         for (role, ratio) in [("input", 3.0), ("placeholder", 4.5)] {
             for around in ["canvas", "inputSurface"] {

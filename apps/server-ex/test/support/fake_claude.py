@@ -31,7 +31,8 @@
 # the test reaches that boundary (the gate file "tool-boundary" in FAKE_CLAUDE_GATE):
 # Claude then takes it into the turn and answers "folded: TEXT", the turn going on.
 # Each turn's message text is appended to
-# $FAKE_CLAUDE_LOG when it is set.
+# $FAKE_CLAUDE_LOG when it is set. "start a server: COMMAND" and "listen on port N
+# yourself" are fake_servers.py's.
 import json, os, re, subprocess, sys, threading, time, uuid
 
 # With FAKE_CLAUDE_TRACE set, the argv and every message read are appended to it as JSON lines.
@@ -245,7 +246,7 @@ if sys.argv[1:] == ["auth", "status"]:
                       "email": ACCOUNT_EMAIL}))
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
-trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_PROMPT_CACHE_TTL")}})
 # FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
 # stderr before it says anything, as Claude Code does (Upstream #34621).
 if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
@@ -359,6 +360,10 @@ for line in sys.stdin:
                 send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Not logged in · Please run /login"}})
                 continue
             # FAKE_CLAUDE_USAGE=empty has limits but returns none, until the file it names is gone.
+            # FAKE_CLAUDE_TRANSCRIPTS: gigabytes of them, so a read that also scans them for
+            # `behaviors` outlasts any deadline.
+            if os.environ.get("FAKE_CLAUDE_TRANSCRIPTS") and not msg["request"].get("skip_behaviors"):
+                continue
             empty = os.environ.get("FAKE_CLAUDE_USAGE_EMPTY")
             usage = {"rate_limits_available": False, "rate_limits": None} if os.environ.get("FAKE_CLAUDE_USAGE") == "unsupported" else {"rate_limits_available": True, "rate_limits": {}} if empty and os.path.exists(empty) else {
                 "rate_limits_available": True,
@@ -366,6 +371,12 @@ for line in sys.stdin:
                     "five_hour": {"utilization": 30, "resets_at": "2026-09-24T15:00:00.123456+00:00"},
                     "seven_day": {"utilization": 55.5, "resets_at": None},
                     "model_scoped": [{"display_name": "Fable 1", "utilization": 12, "resets_at": "2026-09-30T00:00:00Z"}]}}
+            # FAKE_CLAUDE_REFILLED names a file listing the windows a banked reset has refilled.
+            refilled = os.environ.get("FAKE_CLAUDE_REFILLED")
+            if refilled and os.path.exists(refilled) and usage.get("rate_limits"):
+                for name in open(refilled).read().split():
+                    window = usage["rate_limits"][name]
+                    (window[0] if name == "model_scoped" else window)["utilization"] = 0
             # FAKE_CLAUDE_MONTHLY=<percent>: the account's monthly spending limit, that used.
             if os.environ.get("FAKE_CLAUDE_MONTHLY") and isinstance(usage.get("rate_limits"), dict) and usage["rate_limits"]:
                 usage["rate_limits"]["extra_usage"] = {"is_enabled": True, "utilization": float(os.environ["FAKE_CLAUDE_MONTHLY"]), "resets_at": "2026-10-01T00:00:00Z"}
@@ -375,6 +386,11 @@ for line in sys.stdin:
         if sub == "set_permission_mode" and NO_AUTO and msg["request"]["mode"] == "auto":
             send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Cannot set permission mode to auto: auto mode unavailable for this model"}})
             continue
+        # FAKE_CLAUDE_BOOT_HOLD names a file: a CLI slow to boot, which reads nothing more
+        # and answers "initialize" once that file exists.
+        boot = os.environ.get("FAKE_CLAUDE_BOOT_HOLD")
+        while sub == "initialize" and boot and not os.path.exists(boot):
+            time.sleep(0.02)
         # The MCP servers the host hands over stdin. Claude expands ${VAR} in their
         # headers from its environment, which CLAUDE_CODE_SUBPROCESS_ENV_SCRUB empties.
         # FAKE_CLAUDE_MCP_LOG gets each set's servers, expanded, as one JSON line;
@@ -423,6 +439,9 @@ for line in sys.stdin:
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
         reply = {"account": {"email": ACCOUNT_EMAIL, "subscriptionType": os.environ.get("FAKE_CLAUDE_SUBSCRIPTION", "max"), "tokenSource": os.environ.get("FAKE_CLAUDE_TOKEN_SOURCE", "claude.ai")},
                  "commands": [{"name": n, "description": "", "argumentHint": ""} for n in json.loads(os.environ.get("FAKE_CLAUDE_COMMANDS", "[]"))]} if sub == "initialize" else {}
+        # FAKE_CLAUDE_API_KEY_SOURCE: where the key Claude signs in with comes from.
+        if sub == "initialize" and os.environ.get("FAKE_CLAUDE_API_KEY_SOURCE"):
+            reply["account"]["apiKeySource"] = os.environ["FAKE_CLAUDE_API_KEY_SOURCE"]
         # FAKE_CLAUDE_MODELS is the JSON list of models it reports (ModelInfo: value,
         # resolvedModel, displayName, description, supportedEffortLevels, ...). Unset, the
         # reply has no models, as a Claude Code too old to list them answers. As Claude Code
@@ -547,7 +566,7 @@ for line in sys.stdin:
             lifecycle("queued")
         send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": orphaned, "status": "stopped",
               "summary": "Orphaned by a previous Claude Code process exit"})
-        send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+        send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
         if not silent:
             send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}o", "role": "assistant", "content": [{"type": "text", "text": report}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0 if silent else 1, "result": report,
@@ -565,7 +584,7 @@ for line in sys.stdin:
                     break
                 time.sleep(0.01)
         orphaned = None
-    send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+    send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
     # The project's UserPromptSubmit hooks (.claude/settings.json) run on the prompt; one
     # that exits 2 drops it, and Claude reports the hook's reason as a warning, then
     # again as the result of a turn that ran nothing (Claude Code 2.1.302).
@@ -583,6 +602,10 @@ for line in sys.stdin:
     # nor the note about background work that ended with an earlier process.
     full, text = text, text.rsplit("</conversation_history>\n\n", 1)[-1]
     text = text.rsplit("</server_restart>\n\n", 1)[-1]
+    if "start a server: " in text or "listen on port " in text:
+        sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+        import fake_servers  # only here: a sandboxed test has this file alone
+        fake_servers.run(text)
     # Claude runs a command only from the last block of a message in blocks: a command
     # in an earlier block, or ahead of an image, is words. The fake's other triggers
     # read the whole message.
@@ -628,7 +651,7 @@ for line in sys.stdin:
         if SESSIONS:
             transcript = os.path.join(folder, session + ".jsonl")
             open(transcript, "w").close()
-        send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+        send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         lifecycle("completed")
@@ -959,6 +982,14 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
         continue
+    # "leave a job in its own group": a background command that moved to a process group of
+    # its own, as a shell with job control moves one; the answer is its pid.
+    if text == "leave a job in its own group":
+        import subprocess
+        job = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}j", "role": "assistant", "content": [{"type": "text", "text": f"job {job.pid}"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": f"job {job.pid}", "session_id": session})
+        continue
     # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
     # whose turn ends while a command of its own runs on. After the turn Claude reports
     # the subagent completed ("Waiting on the build") and wakes the parent, which answers.
@@ -981,7 +1012,7 @@ for line in sys.stdin:
 
         def self_resume(agent=agent, started=started, n=turn):
             def wake(n, text):
-                send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+                send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
                 send({"type": "assistant", "session_id": session, "message": {"id": f"m-wake-{n}", "role": "assistant", "content": [{"type": "text", "text": text}]}})
                 send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
                       "origin": {"kind": "task-notification"}, "session_id": session})
@@ -1206,7 +1237,7 @@ for line in sys.stdin:
             {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
         continue
     # "task" in a delegated result's taskId is not a request to ask.
-    if "ask" in text and not text.startswith("<delegated_task_result"):
+    if "ask" in text.split("\nTask:\n")[-1] and not text.startswith("<delegated_task_result"):
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": ""}]}]}}})

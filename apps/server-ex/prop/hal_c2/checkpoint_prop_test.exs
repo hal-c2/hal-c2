@@ -56,6 +56,134 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # The same law with the MC's own directories in the workspace (hal-c2#3163), in the
+  # repository's last commit or not, in a folder of their own or in one the user's
+  # files share: no checkpoint takes in what they hold, and no restore touches it. In a
+  # submodule (`vendor/lib`) or an untracked repository (`vendor/own`) of the workspace
+  # they are the inner repository's to leave out, and must not stop the outer one's.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "restoring a checkpoint leaves the MC's own directories in the workspace alone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, home, tracked, states] <-
+             [
+               snapshot(),
+               snapshot(),
+               frequency([
+                 {5, oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"])},
+                 {3, oneof(["vendor/lib/mc", "vendor/lib/m [c]*", "vendor/own/src/mc"])}
+               ]),
+               boolean(),
+               vector(3, mc_state())
+             ] do
+      mc_state_round_trip(first, second, home, tracked, states)
+    end
+  end
+
+  # What the MC's directory holds: files named like the user's, one it always has.
+  defp mc_state do
+    let contents <- vector(length(@paths), content()) do
+      kept =
+        for {path, content} <- Enum.zip(@paths, contents), content != nil, do: {path, content}
+
+      Map.new([{"access-token", "secret\n"} | kept])
+    end
+  end
+
+  defp mc_state_round_trip(first, second, home, tracked, [one, two, three]) do
+    dir = scratch_dir()
+    mc = Path.join(dir, home)
+    # The repository the MC's directory is in, and where in it.
+    {around, inner} =
+      case Path.split(home) do
+        ["vendor", name | rest] -> {Path.join([dir, "vendor", name]), Path.join(rest)}
+        _ -> {dir, home}
+      end
+
+    previous = Application.get_env(:hal_c2, :home)
+
+    held = fn ->
+      for path <- ["access-token" | @paths],
+          {:ok, content} <- [File.read(Path.join(mc, path))],
+          into: %{},
+          do: {path, content}
+    end
+
+    put = fn state ->
+      File.rm_rf!(mc)
+
+      for {path, content} <- state do
+        File.mkdir_p!(Path.dirname(Path.join(mc, path)))
+        File.write!(Path.join(mc, path), content)
+      end
+    end
+
+    users = fn ->
+      dir
+      |> read_snapshot()
+      |> Map.reject(fn {path, _} -> String.starts_with?(path, home <> "/") end)
+    end
+
+    # As the last commit has them, which is not at all unless they were committed. The
+    # untracked repository takes no checkpoint of its own.
+    stored? = fn ref ->
+      not String.starts_with?(home, "vendor/own/") and
+        git!(around, ["--literal-pathspecs", "diff", "--name-only", "HEAD", ref, "--", inner]) !=
+          ""
+    end
+
+    commit = fn repo -> git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init)) end
+
+    try do
+      Application.put_env(:hal_c2, :home, mc)
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      put.(one)
+
+      if around != dir do
+        git!(around, ~w(init -q -b main))
+        File.write!(Path.join(around, "lib.txt"), "lib\n")
+        git!(around, ~w(add lib.txt))
+      end
+
+      if tracked, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+
+      if around != dir, do: commit.(around)
+
+      if String.starts_with?(home, "vendor/lib/") do
+        File.write!(
+          Path.join(dir, ".gitmodules"),
+          "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = ./lib\n"
+        )
+
+        git!(dir, ~w(add .gitmodules vendor/lib))
+      end
+
+      git!(dir, ~w(add README.md))
+      commit.(dir)
+
+      write_snapshot(dir, first)
+      put.(two)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-first")
+      write_snapshot(dir, second)
+      put.(three)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-second")
+
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-first")
+      first_back = users.() == first and held.() == three
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-second")
+      second_back = users.() == second and held.() == three
+
+      first_back and second_back and not stored?.("refs/hal-c2/test/mc-first") and
+        not stored?.("refs/hal-c2/test/mc-second")
+    after
+      if previous,
+        do: Application.put_env(:hal_c2, :home, previous),
+        else: Application.delete_env(:hal_c2, :home)
+
+      File.rm_rf!(dir)
+    end
+  end
+
   # The same law with files the user marked skip-worktree (`git update-index
   # --skip-worktree`), in a plain checkout or a cone sparse one that leaves out
   # `docs/`, with or without `sparse.expectFilesOutsideOfPatterns`: the flagged
@@ -597,14 +725,22 @@ defmodule HalC2.CheckpointPropTest do
   # order, while the user may have edits of their own from before. Every file the agent
   # wrote that ends up different is in the turn's diff; no file is that neither the agent
   # nor the user's edits touched, nor a commit the agent made over (an amend, a rebase);
-  # and the turn's list of files is the diff's.
+  # and the turn's list of files is the diff's. The MC's own directory may be in the
+  # workspace, and the checkpoint before from when checkpoints still took it in: what the
+  # turn's checkpoint keeps holds none of it.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
   property "a turn's diff has all the agent wrote and nothing git brought in",
     numtests: HalC2.Prop.numtests(25) do
-    forall [side, dirty, steps] <- [some_paths(), some_paths(), steps()] do
-      played = play_turn(side, dirty, steps)
+    forall [side, dirty, steps, mc] <- [
+             some_paths(),
+             some_paths(),
+             steps(),
+             oneof([nil, "mc", "src/mc"])
+           ] do
+      played = with_home(fn -> play_turn(side, dirty, steps, mc) end)
 
-      (played.shown == played.listed and played.missing == [] and played.extra == [])
+      (played.shown == played.listed and played.missing == [] and played.extra == [] and
+         played.kept == [])
       |> when_fail(IO.puts("the turn: #{inspect(played, pretty: true)}"))
       |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
     end
@@ -635,7 +771,21 @@ defmodule HalC2.CheckpointPropTest do
     )
   end
 
-  defp play_turn(side, dirty, steps) do
+  # `fun`, which may point the MC at another home.
+  defp with_home(fun) do
+    previous = Application.fetch_env(:hal_c2, :home)
+
+    try do
+      fun.()
+    after
+      case previous do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end
+  end
+
+  defp play_turn(side, dirty, steps, mc) do
     home = scratch_dir()
     [dir, theirs] = for name <- ["ours", "theirs"], do: Path.join(home, name)
     remote = Path.join(home, "remote.git")
@@ -658,9 +808,18 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(checkout -q main))
       for path <- dirty, do: write_text(dir, path, "the user's\n")
 
+      if mc, do: write_text(dir, mc <> "/access-token", "secret\n")
+
       scope = Checkpoint.scope_id("t")
       # What `Checkpoint.baseline/3` takes, without the 5 s it has: a busy disk outlasts them.
       %{"status" => "ready"} = Checkpoint.capture_run(dir, scope, 0, nil, "n", "t", nil)
+
+      if mc do
+        Application.put_env(:hal_c2, :home, Path.join(dir, mc))
+        # The agent's own commits leave it out.
+        write_text(dir, ".git/info/exclude", "/#{mc}/\n")
+      end
+
       before = read_snapshot(dir)
 
       turn = %{dir: dir, theirs: theirs, open: [], committed: [], remade: []}
@@ -693,12 +852,20 @@ defmodule HalC2.CheckpointPropTest do
       wrote = Enum.uniq(turn.open ++ turn.committed)
       differs = for path <- wrote, before[path] != now[path], do: path
 
+      kept =
+        for commit <- [checkpoint["ref"], checkpoint["ref"] <> "^1"],
+            {names, 0} <- [git(dir, ["ls-tree", "-r", "--name-only", commit])],
+            path <- String.split(names, "\n", trim: true),
+            path =~ "access-token",
+            do: path
+
       %{
         steps: steps,
         shown: Enum.sort(shown),
         listed: Enum.map(checkpoint["files"], & &1["path"]),
         missing: differs -- shown,
-        extra: shown -- Enum.uniq(wrote ++ turn.remade ++ dirty)
+        extra: shown -- Enum.uniq(wrote ++ turn.remade ++ dirty),
+        kept: kept
       }
     after
       File.rm_rf!(home)

@@ -474,7 +474,7 @@ Feature: In-app preview browser
       When a client watches for local servers
       Then "http://localhost:5173" is suggested with the name of the process serving it
 
-    @backlog @mc
+    @mc
     Scenario: A dev server started in a thread's terminal is suggested for that thread
       Given a dev server is serving HTML on port 5173, started in a terminal of a thread
       When a client watches for local servers in that thread
@@ -495,7 +495,7 @@ Feature: In-app preview browser
     # Upstream #27893: probing the ports agent processes listened on broke non-web services such as
     # Unity, Flutter and Gradle test runners; discovered ports are now listed without any probe,
     # and only configured preview addresses are still checked.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A port a thread's agent or terminal opened is listed without being probed
       Given a Redis server on port 6379 started by a thread's agent
       When a client watches for local servers
@@ -513,7 +513,7 @@ Feature: In-app preview browser
 
     # Upstream #22542: a server an agent started in the background ("npm run dev &") showed up
     # nowhere, and once the turn ended nothing in the app could find or stop it.
-    @backlog @mc @desktop @mobile @priority-high
+    @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
     Scenario: The thread lists the servers its agent started
       Given the agent of "Fix checkout" started a server on port 5173 in the background
       When the agent's turn ends
@@ -521,7 +521,7 @@ Feature: In-app preview browser
       And choosing it opens it in the thread's browser
 
     # Upstream #22542
-    @backlog @mc @desktop @mobile
+    @mc @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: The user stops a server the agent started
       Given the details of "Fix checkout" list the server on port 5173
       When the user stops it
@@ -529,21 +529,21 @@ Feature: In-app preview browser
       And the server is no longer listed
 
     # Upstream #22542: a stop never reaches HAL-C2's own processes, the agent or a terminal's shell.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Stopping a server never stops HAL-C2, an agent or a terminal shell
       Given the port the user stops is now held by the agent's own process
       When the user stops the server on that port
       Then the stop is refused and nothing is stopped
 
     # Upstream #22542
-    @backlog @mc
+    @mc
     Scenario: Stopping a server needs terminal access
       Given a session without terminal access
       When it asks to stop a server a thread started
       Then the stop is refused
 
     # Upstream #22542
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A server an agent left running before a restart is still listed
       Given the agent of "Fix checkout" left a server on port 5173 running
       When the MC restarts
@@ -551,7 +551,7 @@ Feature: In-app preview browser
 
     # Upstream #29687: a server a Codex agent started was never attributed to its thread; only
     # Claude agents were watched for new listeners.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: A server a Codex agent starts is listed under its thread
       Given "Fix checkout" runs on Codex
       And the agent of "Fix checkout" started a server on port 5173 in the background
@@ -569,7 +569,7 @@ Feature: In-app preview browser
       When the user shows less
       Then 4 servers are listed again
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Closing the terminal that started a dev server drops its suggestion
       Given "http://localhost:5173" is suggested for a dev server started in a thread's terminal
       When the user closes that terminal

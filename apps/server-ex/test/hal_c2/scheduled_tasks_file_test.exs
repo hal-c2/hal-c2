@@ -39,15 +39,17 @@ defmodule HalC2.ScheduledTasksFileTest do
     %{path: Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")}
   end
 
-  defp interval_task(id) do
-    ScheduledTasks.upsert(%{
+  defp interval_task(id, fields \\ %{}) do
+    %{
       "id" => id,
       "title" => id,
       "prompt" => "go",
       "enabled" => true,
       "schedule" => %{"type" => "interval", "everyMs" => 60_000},
       "projectId" => "p1"
-    })
+    }
+    |> Map.merge(fields)
+    |> ScheduledTasks.upsert()
   end
 
   # Moves the clock and wakes the scheduler, which has handled it on return.
@@ -137,6 +139,49 @@ defmodule HalC2.ScheduledTasksFileTest do
     refute repaired["triggerError"]
     assert [%{"flow" => %{"flowId" => "t1"}, "runCount" => 2}] = records(ctx.path)
     assert {:ok, _} = interval_task("t2")
+  end
+
+  test "a run due by a file that could not be read fires once, when it can be", ctx do
+    {:ok, _} = interval_task("t1")
+    advance(30_000)
+    saved = File.read!(ctx.path)
+    restart(ctx.path, &File.write!(&1, @truncated))
+
+    # When it was due is only in the file, so it is aimed from the start.
+    assert %{"nextRunAt" => "2026-06-01T08:01:30.000Z"} = await("t1", & &1["nextRunAt"])
+    advance(30_000)
+    assert %{"runCount" => 0, "lastRunStatus" => "never"} = task("t1")
+
+    File.write!(ctx.path, saved)
+    advance(0)
+    ran("t1", 1)
+    advance(0)
+    assert %{"runCount" => 1, "nextRunAt" => "2026-06-01T08:02:00.000Z"} = task("t1")
+  end
+
+  test "a run skipped while the file could not be read is not due again after", ctx do
+    {:ok, _} = interval_task("t1", %{"threadId" => "th1"})
+
+    # The prompt the task sent last still waits in its thread.
+    {:ok, _} =
+      HalC2.Streams.commit("th1", :thread, [
+        {"run", "r1",
+         %{"s" => %{"id" => "r1", "status" => "queued", "userMessageId" => "message1"}}},
+        {"message", "message1", %{"s" => %{"id" => "message1", "scheduledTaskId" => "t1"}}}
+      ])
+
+    saved = File.read!(ctx.path)
+    restart(ctx.path, &File.write!(&1, @truncated))
+    await("t1", & &1["nextRunAt"])
+    advance(60_000)
+    skipped = &(&1["nextRunAt"] == "2026-06-01T08:02:00.000Z" and &1["lastRunStatus"] == "never")
+    await("t1", skipped)
+
+    File.write!(ctx.path, saved)
+    advance(0)
+    await("t1", skipped)
+    {:ok, %{"deliveries" => log}} = ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
+    assert [%{"outcome" => "busy"}] = log
   end
 
   test "a file that stops being readable while the MC runs is not written over", ctx do
@@ -331,6 +376,87 @@ defmodule HalC2.ScheduledTasksFileTest do
     assert message(interval_task("t2")) =~ "illegal operation on a directory"
     File.rmdir!(ctx.path <> ".tmp")
     assert {:ok, _} = interval_task("t2")
+  end
+
+  # Upstream #18820: a request that could not be accepted kept its duplicate key, so
+  # the sender's retry was answered as a duplicate and never ran.
+  test "a webhook request whose key cannot be saved is not run, and its retry runs once", ctx do
+    request = webhook(%{"dedupe" => %{"replayKey" => "{{headers.x-id}}"}})
+    unwritable(ctx.path)
+
+    # The first finds the file cannot be written, the second knows it already.
+    for _ <- 1..2 do
+      assert {:refused, 500, message} = request.("abc")
+      assert message == "This request could not be saved, so it was not run. Send it again later."
+      assert %{"runCount" => 0, "lastRunStatus" => "never"} = task("hook")
+      assert {:ok, %{"deliveries" => []}} = ScheduledTasks.webhook_deliveries(%{"id" => "hook"})
+    end
+
+    refute_received {:fired, _}
+    writable(ctx.path)
+
+    # Two retries at once: one runs, and the other is told to come back or that it ran.
+    answers =
+      1..2 |> Enum.map(fn _ -> Task.async(fn -> request.("abc") end) end) |> Task.await_many()
+
+    assert [_] = for({:accepted, id} <- answers, do: id)
+
+    assert Enum.all?(answers, fn
+             {:accepted, _} -> true
+             {:refused, 503, _} -> true
+             {:ignored, "duplicate", _} -> true
+             _ -> false
+           end)
+
+    ran("hook", 1)
+    assert {:ignored, "duplicate", _} = request.("abc")
+
+    restart(ctx.path, fn _ -> :ok end)
+    await("hook", & &1["enabled"])
+    assert {:ignored, "duplicate", _} = request.("abc")
+    ran("hook", 1)
+    assert_received {:fired, _}
+    refute_received {:fired, _}
+  end
+
+  test "a webhook request without a duplicate key runs while the file cannot be written", ctx do
+    request = webhook(%{})
+    unwritable(ctx.path)
+    assert {:accepted, _} = request.("abc")
+    ran("hook", 1)
+    assert_received {:fired, _}
+  end
+
+  # A request sender for a webhook task saved with `schedule`, given the request's id;
+  # each run tells the test.
+  defp webhook(schedule) do
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, key ->
+      send(test, {:fired, key})
+      {:ok, %{}}
+    end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "hook",
+        "title" => "hook",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => Map.put(schedule, "type", "webhook"),
+        "projectId" => "p1"
+      })
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+    token = path |> String.split("/") |> List.last()
+
+    fn id ->
+      ScheduledTasks.deliver(
+        "hook",
+        token,
+        ScheduledTasks.Webhook.request([{"x-id", id}], "", "{}")
+      )
+    end
   end
 
   test "a page's update is not changed while the file cannot be written", ctx do

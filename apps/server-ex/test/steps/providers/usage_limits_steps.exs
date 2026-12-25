@@ -256,6 +256,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
   alias HalC2.Steps.HubSetup
   alias HalC2.Steps.Providers.UsageLimits.{Hub, Vendor}
+  alias HalC2.Test.FakeClaudeCredits
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -311,6 +312,28 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     {last, context} = usage_limits(context, "codex")
     assert [_, _] = last["windows"]
     Map.put(context, :last_limits, last)
+  end
+
+  step ~r/^Codex reported the limits of "(?<workspace>[^"]+)" a minute ago$/,
+       %{args: [workspace]} = context do
+    World.put_env("CODEX_HOME", Path.join(context.fakes.dir, "codex-login"))
+    World.put_env("FAKE_CODEX_WORKSPACE", "ws-" <> workspace)
+    sign_in_to(context, workspace)
+    context = limits(context)
+    {last, context} = usage_limits(context, "codex")
+    assert [_, _] = last["windows"]
+    Map.put(context, :last_limits, last)
+  end
+
+  step "the login has since switched to {string}", %{args: [workspace]} = context do
+    sign_in_to(context, workspace)
+  end
+
+  step "the limits of {string} are not shown for {string}", context do
+    {limits, context} = usage_limits(context, "codex")
+    assert %{"windows" => [], "unavailable" => %{"reason" => "probeFailed"}} = limits
+    refute Map.has_key?(limits, "resetCredits")
+    context
   end
 
   step "the next check of Codex fails", context do
@@ -433,7 +456,8 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
   step "the user views limits", context do
     context = limits(context)
-    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    instance = context[:reset_instance] || "codex"
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => instance})
     context
   end
 
@@ -500,6 +524,190 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
+  # --- Codex sessions and account checks -------------------------------------------
+
+  step "a Codex session reported its session limit 40% used", context do
+    context = limits(context)
+    context = World.launch_on(context, "Codex work", "codex", "session 40%")
+    World.await_runs(context, "Codex work", ["completed"])
+    assert session_used(context) == [40, 40]
+    context
+  end
+
+  step "an account check since reads it 10% used", context do
+    path = Path.join(context.fakes.dir, "limits.json")
+    primary = %{"usedPercent" => 10, "windowDurationMins" => 300, "resetsAt" => 1_790_000_000}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    assert session_used(context) == [10, 10]
+    context
+  end
+
+  step "the session reports the same 40% again", context do
+    session_reports(context, "session 40%")
+  end
+
+  step "Codex's session limit still reads 10% used on every client", context do
+    assert session_used(context) == [10, 10]
+    context
+  end
+
+  step "a session reading that changed replaces it", context do
+    context = session_reports(context, "session 41%")
+    assert session_used(context) == [41, 41]
+    context
+  end
+
+  # The session's app-server sends the reading while it runs the message's turn.
+  defp session_reports(context, text) do
+    before = context |> World.stream("Codex work") |> HalC2.StreamState.list("run")
+    context = World.post_message(context, "Codex work", text, %{})
+    World.await_runs(context, "Codex work", List.duplicate("completed", length(before) + 1))
+    # The runtime passed the reading on before the turn completed.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    context
+  end
+
+  # What two clients show of the session limit: the scenario's, and one that just connected.
+  defp session_used(context) do
+    for client <- [World.client(context), Mc.connect(context.mc)] do
+      {providers, _} = World.provider_list(World.put_client(context, client))
+      codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+      window(codex["usageLimits"], "primary")["usedPercent"]
+    end
+  end
+
+  # Codex sends no windows with the limit the request stops on, only an empty snapshot of
+  # another allowance (upstream #27791), so the MC has to ask for them.
+  step "the first request of a Codex session reports its limits", context do
+    reset = DateTime.utc_now() |> DateTime.add(3, :hour) |> DateTime.truncate(:second)
+    path = Path.join(context.fakes.dir, "limits.json")
+
+    File.write!(
+      path,
+      JSON.encode!(%{
+        "limitId" => "codex",
+        "primary" => %{
+          "usedPercent" => 100,
+          "windowDurationMins" => 300,
+          "resetsAt" => DateTime.to_unix(reset)
+        },
+        "secondary" => %{
+          "usedPercent" => 60,
+          "windowDurationMins" => 10_080,
+          "resetsAt" => DateTime.to_unix(reset) + 86_400
+        }
+      })
+    )
+
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Mc.ensure(HalC2.ProviderUsageLimits)
+
+    context
+    |> World.launch_on("Codex work", "codex", "unreported limit")
+    |> Map.put(:session_reset, reset)
+  end
+
+  step "each limit shows when it resets", context do
+    World.await_runs(context, "Codex work", ["failed"])
+
+    World.await_thread(context, "Codex work", fn state ->
+      HalC2.Projection.Shell.thread_shell(state)["usageLimitResetAt"]
+    end)
+
+    # The sidebar's row follows the stream a debounce later.
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, "Codex work"))
+    row = World.row(context, "Codex work")
+    {:ok, at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    assert DateTime.compare(at, context.session_reset) == :eq
+
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {limits, context} = usage_limits(context, "codex")
+    assert [session, weekly] = for(w <- limits["windows"], do: w["resetsAt"])
+    assert {:ok, ^at, _} = DateTime.from_iso8601(session)
+    assert {:ok, week, _} = DateTime.from_iso8601(weekly)
+    assert DateTime.diff(week, at) == 86_400
+    context
+  end
+
+  step "the Codex app-server takes 6 seconds to answer a rate-limits request", context do
+    context = limits(context)
+    {before, context} = usage_limits(context, "codex")
+    World.put_env("FAKE_CODEX_LIMITS_DELAY_MS", "6000")
+    path = Path.join(context.fakes.dir, "limits.json")
+    primary = %{"usedPercent" => 63, "windowDurationMins" => 300, "resetsAt" => 1_790_000_000}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Map.put(context, :last_limits, before)
+  end
+
+  step "HAL-C2 refreshes Codex usage limits", context do
+    started = System.monotonic_time(:millisecond)
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    Map.put(context, :refresh_ms, System.monotonic_time(:millisecond) - started)
+  end
+
+  step "HAL-C2 waits within the 20-second deadline and displays the returned Codex usage limits",
+       context do
+    assert context.refresh_ms in 6_000..20_000
+    {limits, context} = usage_limits(context, "codex")
+    refute Map.has_key?(limits, "unavailable")
+    assert limits["checkedAt"] != context.last_limits["checkedAt"]
+    assert %{"usedPercent" => 63} = window(limits, "primary")
+    context
+  end
+
+  # The fake answers `account/read` with a ChatGPT login whatever its config says, as an
+  # app-server does whose home was signed in before the instance was given its own endpoint.
+  step "the Codex instance {string} routes to a custom endpoint and its home holds a ChatGPT login",
+       %{args: [instance]} = context do
+    trace = Path.join(context.fakes.dir, "#{instance}-trace")
+
+    config = %{
+      "model_provider" => "proxy",
+      "model_providers" => %{"proxy" => %{"base_url" => "https://proxy.test/v1"}}
+    }
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        instance => %{
+          "driver" => "codex",
+          "enabled" => true,
+          "environment" => [
+            %{"name" => "FAKE_CODEX_CONFIG", "value" => JSON.encode!(config)},
+            %{"name" => "FAKE_CODEX_TRACE", "value" => trace}
+          ]
+        }
+      }
+    })
+
+    Map.put(context, :proxy_trace, trace)
+  end
+
+  step "the user opens Usage → Limits", context do
+    context = limits(context)
+    {_, context} = World.call!(context, "server.refreshProviders", %{})
+    context
+  end
+
+  step "{string} shows no subscription limits", %{args: [instance]} = context do
+    {limits, context} = usage_limits(context, instance)
+    assert limits["windows"] == []
+    refute Map.has_key?(limits, "resetCredits")
+    # Its home's login was there to read, and its quota was not asked for.
+    trace = File.read!(context.proxy_trace)
+    assert trace =~ "account/read"
+    refute trace =~ "account/rateLimits/read"
+    context
+  end
+
+  step "it does not report a failed usage check either", context do
+    {limits, context} = usage_limits(context, "codex-proxy")
+    assert limits["unavailable"] == %{"reason" => "unsupported"}
+    context
+  end
+
   # --- Codex reset credits ---------------------------------------------------------
 
   step "Codex has a banked reset credit", context do
@@ -510,7 +718,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   end
 
   step "the user uses the reset credit", context do
-    consume(context, %{"instanceId" => "codex"})
+    consume(context, %{"instanceId" => context[:reset_instance] || "codex"})
   end
 
   step "Codex's limits are checked again and show the reset", context do
@@ -574,7 +782,10 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     File.write!(flag, "")
     System.put_env("FAKE_CODEX_CONSUME_FAIL", flag)
     context = consume(context, %{"instanceId" => "codex"})
-    assert {:error, "Codex could not redeem the reset credit.", _} = context.reply
+
+    assert {:error, "Codex did not say whether the reset credit was used." <> _, _} =
+             context.reply
+
     context
   end
 
@@ -590,12 +801,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
-  step ~r/^the user uses a reset credit on (?<target>Claude|a provider that is not set up|a Codex instance that is off|a hub that is disabled|a hub without naming a credit)$/,
+  step ~r/^the user uses a reset credit on (?<target>Grok|a provider that is not set up|a Codex instance that is off|a hub that is disabled|a hub without naming a credit)$/,
        %{args: [target]} = context do
     {input, context} =
       case target do
-        "Claude" ->
-          {%{"instanceId" => "claudeAgent"}, context}
+        "Grok" ->
+          {%{"instanceId" => "grok"}, context}
 
         "a provider that is not set up" ->
           {%{"instanceId" => "codex_personal"}, context}
@@ -615,6 +826,168 @@ defmodule HalC2.Steps.Providers.UsageLimits do
       end
 
     consume(context, input)
+  end
+
+  step "the user redeems a reset credit for a provider account", context do
+    World.put_env("FAKE_CODEX_LIMITS_FAIL", Path.join(context.fakes.dir, "failed-reads"))
+    limits(context)
+  end
+
+  step "reading the refreshed usage limits fails once with a transient error and succeeds on the retry",
+       context do
+    redeem_with_failed_reads(context, 1)
+  end
+
+  step "the redemption is reported as confirmed with the refreshed limits", context do
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+    {now, context} = usage_limits(context, "codex")
+    assert %{"usedPercent" => 0} = window(now, "primary")
+    refute now["unavailable"]
+    context
+  end
+
+  # Each redemption is one of its own, and only its reads are repeated.
+  step "only after three failed reads is it reported as unconfirmed", context do
+    context = redeem_with_failed_reads(context, 2)
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+
+    context = redeem_with_failed_reads(context, 3)
+    assert {:error, "The reset was applied, but Codex could not confirm" <> _, _} = context.reply
+
+    keys = context |> consumed() |> File.read!() |> String.split()
+    assert length(keys) == 3 and Enum.uniq(keys) == keys
+    context
+  end
+
+  # --- Claude's banked resets --------------------------------------------------------
+
+  step "Claude has a banked reset credit", context do
+    context = bank_claude(context, [FakeClaudeCredits.grant("session-1", "session", 1)])
+    {last, context} = usage_limits(context, "claudeAgent")
+    assert %{"usedPercent" => 30} = window(last, "five_hour")
+    Map.put(context, :last_limits, last)
+  end
+
+  step "the limits show 1 reset credit banked for Claude", context do
+    {limits, context} = usage_limits(context, "claudeAgent")
+
+    assert %{"availableCount" => 1, "nextExpiresAt" => "2099-01-01T00:00:00.000Z"} =
+             limits["resetCredits"]
+
+    assert_private(context)
+  end
+
+  step "Claude's limits are checked again and show the reset", context do
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+    {now, context} = usage_limits(context, "claudeAgent")
+    assert now["checkedAt"] != context.last_limits["checkedAt"]
+    assert %{"usedPercent" => 0} = window(now, "five_hour")
+    assert %{"availableCount" => 0} = now["resetCredits"]
+    assert [{"session-1", _request}] = FakeClaudeCredits.claims(context.claude_credits)
+    assert_private(context)
+  end
+
+  # The login file and the credit are there, so only the Mac keeps them from being used.
+  step "the MC runs on macOS with Claude signed in", context do
+    fake = claude_credits(context, [FakeClaudeCredits.grant("session-1", "session", 1)])
+    Application.put_env(:hal_c2, :host_os, :darwin)
+
+    context
+    |> limits()
+    |> Map.merge(%{claude_credits: fake, reset_instance: "claudeAgent"})
+  end
+
+  step "Claude shows no reset credits", context do
+    {limits, context} = usage_limits(context, "claudeAgent")
+    assert %{"usedPercent" => 30} = window(limits, "five_hour")
+    refute Map.has_key?(limits, "resetCredits")
+    context
+  end
+
+  step "no request for Claude's reset credits is sent", context do
+    assert FakeClaudeCredits.requests(context.claude_credits) == []
+    context
+  end
+
+  step "Claude has one weekly reset and two Fable resets banked", context do
+    bank_claude(context, [
+      FakeClaudeCredits.grant("weekly-1", "weekly", 1, "2099-01-01T00:00:00Z"),
+      FakeClaudeCredits.grant("fable-1", "fable", 2, "2099-02-01T00:00:00Z")
+    ])
+  end
+
+  step "the user looks at Claude's limits", context do
+    {limits, context} = usage_limits(context, "claudeAgent")
+    Map.put(context, :last_limits, limits)
+  end
+
+  step "the weekly reset and the Fable resets are offered apart, each with its count and expiry",
+       context do
+    assert [
+             %{
+               "label" => "Weekly reset",
+               "availableCount" => 1,
+               "expiresAt" => "2099-01-01T00:00:00.000Z"
+             },
+             %{
+               "label" => "Fable reset",
+               "availableCount" => 2,
+               "expiresAt" => "2099-02-01T00:00:00.000Z"
+             }
+           ] = context.last_limits["resetCredits"]["options"]
+
+    assert context.last_limits["resetCredits"]["availableCount"] == 3
+    context
+  end
+
+  # Confirming is the client's question; the MC gets the credit the user confirmed.
+  step "the user uses a Fable reset and confirms", context do
+    fable = claude_reset(context.last_limits, "Fable reset")
+    consume(context, %{"instanceId" => "claudeAgent", "creditId" => fable["creditId"]})
+  end
+
+  step "only the Fable allowance is refilled", context do
+    assert {:ok, %{"outcome" => "reset"}} = context.reply
+    assert FakeClaudeCredits.spent(context.claude_credits) == ["fable-1"]
+    {now, context} = usage_limits(context, "claudeAgent")
+    assert %{"usedPercent" => 0} = window(now, "seven_day_fable_1")
+    assert %{"usedPercent" => 55.5} = window(now, "seven_day")
+    assert %{"usedPercent" => 30} = window(now, "five_hour")
+    Map.put(context, :last_limits, now)
+  end
+
+  step "the weekly reset is still banked", context do
+    assert %{"availableCount" => 1} = claude_reset(context.last_limits, "Weekly reset")
+    assert %{"availableCount" => 1} = claude_reset(context.last_limits, "Fable reset")
+    context
+  end
+
+  # The fake Claude never answers a read that also scans the transcripts.
+  step "the user has gigabytes of Claude transcripts", context do
+    World.put_env("FAKE_CLAUDE_TRANSCRIPTS", "1")
+    context
+  end
+
+  step "the MC reads Claude's limits", context do
+    limits(context)
+  end
+
+  step "the plan's limits are shown without the check failing", context do
+    {limits, context} = usage_limits(context, "claudeAgent")
+    assert %{"usedPercent" => 30} = window(limits, "five_hour")
+    assert %{"usedPercent" => 55.5} = window(limits, "seven_day")
+    refute limits["unavailable"]
+    context
+  end
+
+  step "the check does not scan the transcripts", context do
+    asked =
+      for %{"in" => %{"request" => %{"subtype" => "get_usage"} = request}} <-
+            World.provider_log(context, "claude"),
+          do: request
+
+    assert [%{"skip_behaviors" => true}] = asked
+    context
   end
 
   # --- hubs --------------------------------------------------------------------------
@@ -1409,6 +1782,48 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   defp consume(context, input) do
     {reply, context} = World.call(context, "provider.consumeResetCredit", input)
     Map.put(context, :reply, reply)
+  end
+
+  # A redemption after which that many of the reads confirming it fail.
+  defp redeem_with_failed_reads(context, count) do
+    File.write!(System.get_env("FAKE_CODEX_LIMITS_FAIL"), "#{count}")
+    context = consume(context, %{"instanceId" => "codex"})
+    assert File.read!(System.get_env("FAKE_CODEX_LIMITS_FAIL")) == "0"
+    context
+  end
+
+  # Anthropic's side of Claude's banked resets, for a saved login of the scenario's own.
+  defp claude_credits(context, grants) do
+    ExUnit.Callbacks.on_exit(&FakeClaudeCredits.stop/0)
+    FakeClaudeCredits.start(context.fakes.dir, grants)
+  end
+
+  defp bank_claude(context, grants) do
+    fake = claude_credits(context, grants)
+
+    context
+    |> limits()
+    |> Map.merge(%{claude_credits: fake, reset_instance: "claudeAgent"})
+  end
+
+  defp claude_reset(limits, label),
+    do: Enum.find(limits["resetCredits"]["options"], &(&1["label"] == label))
+
+  # Neither the sign-in token nor the organization reaches a client.
+  defp assert_private(context) do
+    {providers, context} = World.provider_list(context)
+    sent = JSON.encode!(providers) <> inspect(context[:reply])
+    for secret <- FakeClaudeCredits.private(), do: refute(sent =~ secret)
+    context
+  end
+
+  # The login Codex saves in its home, for a ChatGPT workspace.
+  defp sign_in_to(context, workspace) do
+    write_json(Path.join([context.fakes.dir, "codex-login", "auth.json"]), %{
+      "tokens" => %{"account_id" => "ws-" <> workspace}
+    })
+
+    context
   end
 
   defp consumed(context), do: Path.join(context.fakes.dir, "consumed")

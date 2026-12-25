@@ -25,6 +25,15 @@ defmodule HalC2.TextJSONTest do
     assert log =~ "test answer: replaced text that is not UTF-8 at $.providers[1].label"
   end
 
+  test "a file's JSON may start with one byte-order mark, and only there" do
+    assert TextJSON.decode_file("\uFEFF{\"a\": 1}") == {:ok, %{"a" => 1}}
+    assert TextJSON.decode_file("{\"a\": 1}") == {:ok, %{"a" => 1}}
+    assert {:error, _} = TextJSON.decode_file("\uFEFF\uFEFF{}")
+    assert {:error, _} = TextJSON.decode_file(" \uFEFF{}")
+    assert {:error, _} = TextJSON.decode_file("{}\uFEFF")
+    assert TextJSON.drop_bom("\uFEFF\uFEFFa") == "\uFEFFa"
+  end
+
   test "a string cut inside a character, and a bad key, are repaired too" do
     assert {%{"�" => "ab�"}, ["$.� (key)", "$.�"]} =
              TextJSON.repair(%{<<0xFF>> => <<"ab", 0xE2>>})

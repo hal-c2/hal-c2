@@ -87,6 +87,8 @@ defmodule HalC2.Application do
       HalC2.Streams.Migrations,
       HalC2.Streams,
       HalC2.Shell,
+      # What an older version left to be put in the settings, before a provider starts.
+      %{id: :settings_carry_over, start: {HalC2.Settings.CarryOver, :start_link, []}},
       # The other members' files, as folders on this machine.
       HalC2.MachineFiles,
       # Turns this MC was running when it stopped end as interrupted.
@@ -171,8 +173,6 @@ defmodule HalC2.Application do
       HalC2.Orchestration.OwedResults,
       # Agent alerts: registrations and which are due; delivery is a channel plugin's.
       HalC2.Push,
-      # Threads stopped on a usage limit resume at the reset, where the user asked.
-      HalC2.Orchestration.LimitRecovery,
       # Long idle Claude threads compact before their prompt cache expires, where set to.
       HalC2.Claude.IdleCompaction,
       HalC2.Usage,
@@ -187,6 +187,9 @@ defmodule HalC2.Application do
       # Ephemeral in-memory provider routing overrides owned by running plugins.
       HalC2.Plugins.ProviderRoutes,
       HalC2.Plugins,
+      # Threads stopped on a usage limit resume at the reset, where the user asked. After the
+      # plugin host: a resume refused for want of its provider's plugin is given up.
+      HalC2.Orchestration.LimitRecovery,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
       # The AWS connections the aws.billing flow node signs in with.

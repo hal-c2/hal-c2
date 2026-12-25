@@ -162,7 +162,13 @@ defmodule HalC2.Vcs do
   end
 
   defp status_with(cwd, untracked, opts),
-    do: Git.run(cwd, ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked}), opts)
+    do:
+      Git.run(
+        cwd,
+        ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++
+          HalC2.Workspace.git_scope(cwd).all,
+        opts
+      )
 
   defp now do
     case Application.get_env(:hal_c2, :vcs_clock) do
@@ -187,7 +193,9 @@ defmodule HalC2.Vcs do
   defp local_status(cwd, status) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
-    stats = numstat(cwd)
+    # What the listing left out of `status` is left out of the counts too.
+    scope = HalC2.Workspace.git_scope(cwd).all
+    stats = numstat(cwd, scope)
     default = default_branch(cwd, @host_default_wait)
 
     # Status lists paths from the repository's top, which a project nested in its
@@ -228,7 +236,7 @@ defmodule HalC2.Vcs do
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => working_tree,
-      "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
+      "branchChanges" => branch_changes(cwd, scope, branch.head, untracked, working_tree)
     }
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
     |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
@@ -256,13 +264,15 @@ defmodule HalC2.Vcs do
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
-  defp branch_changes(cwd, head, untracked, working_tree) do
+  defp branch_changes(cwd, scope, head, untracked, working_tree) do
     base = head && Git.base_branch(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
          {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
-      tracked = numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--"])
+      tracked =
+        numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--" | scope])
+
       new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
 
       %{
@@ -710,15 +720,15 @@ defmodule HalC2.Vcs do
 
   # Line counts of the working tree against HEAD; before the first commit, against the
   # empty tree, so a file staged and then edited again counts what it holds now.
-  defp numstat(cwd) do
-    case Git.ok(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
+  defp numstat(cwd, scope) do
+    case Git.ok(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --) ++ scope) do
       {:ok, out} ->
         parse_numstat(out)
 
       _ ->
         with {:error, _} <- Git.ok(cwd, ~w(rev-parse --verify --quiet HEAD)),
              {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
-          numstat_of(cwd, ["diff", String.trim(tree), "--numstat", "-z", "--"])
+          numstat_of(cwd, ["diff", String.trim(tree), "--numstat", "-z", "--" | scope])
         else
           _ -> %{}
         end
@@ -773,7 +783,8 @@ defmodule HalC2.Vcs do
   @doc """
   `vcs.listRefs`: the current and default refs first, then by last commit; remote
   refs that mirror a local branch are left out unless asked for. A git past git status's
-  time limit is an error naming it.
+  time limit is an error naming it, and one that fails in a repository an error with
+  what it said.
   """
   def list_refs(%{"cwd" => cwd} = input) do
     case bounded(fn -> read_refs(cwd, input) end) do
@@ -784,7 +795,12 @@ defmodule HalC2.Vcs do
 
   defp read_refs(cwd, input) do
     with true <- File.dir?(cwd),
-         {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+         {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)),
+         {:ok, out} <-
+           Git.ok(
+             cwd,
+             ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
+           ) do
       root = String.trim(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
@@ -793,18 +809,12 @@ defmodule HalC2.Vcs do
       current = Git.current_branch(cwd)
       in_worktree = Enum.any?(worktrees, fn {_, path} -> path == root end)
 
-      {:ok, out} =
-        Git.ok(
-          cwd,
-          ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
-        )
-
       {locals, remote_refs} =
         out
         |> String.split("\n", trim: true)
         |> Enum.map(&String.split(&1, "\t"))
         |> Enum.filter(&match?([_, _, ""], &1))
-        |> Enum.map(fn [ref, time, _] -> {ref, String.to_integer(time)} end)
+        |> Enum.map(fn [ref, time, _] -> {ref, unix(time)} end)
         |> Enum.sort_by(fn {ref, time} -> {-time, ref} end)
         |> Enum.split_with(fn {ref, _} -> String.starts_with?(ref, "refs/heads/") end)
 
@@ -884,17 +894,43 @@ defmodule HalC2.Vcs do
          "totalCount" => total
        }}
     else
-      _ ->
-        {:ok,
-         %{
-           "refs" => [],
-           "isRepo" => false,
-           "hasPrimaryRemote" => false,
-           "nextCursor" => nil,
-           "totalCount" => 0
-         }}
+      failure ->
+        if no_checkout?(cwd, failure) do
+          {:ok,
+           %{
+             "refs" => [],
+             "isRepo" => false,
+             "hasPrimaryRemote" => false,
+             "nextCursor" => nil,
+             "totalCount" => 0
+           }}
+        else
+          {:error, git_error(cwd, "vcs.listRefs", failure_detail(failure))}
+        end
     end
   end
+
+  # A ref to something other than a commit (a tag fetched under `refs/remotes`) has no date.
+  defp unix(""), do: 0
+  defp unix(time), do: String.to_integer(time)
+
+  # Git's words for a folder in a repository that is no checkout: a `.git` folder, and a
+  # bare repository, which `HalC2.Git` tells git not to use (`safe.bareRepository`).
+  @no_work_tree ~r/must be run in a work tree|cannot use bare repository/i
+
+  # Whether a failed read of `cwd` means there is no checkout there, not that git could not
+  # read the one there is: a broken `.git/config` or ref is no missing repository.
+  defp no_checkout?(_cwd, false), do: true
+
+  defp no_checkout?(_cwd, {:error, {_status, err}}),
+    do: failure_reason([err]) == "not_a_repository" or err =~ @no_work_tree
+
+  defp no_checkout?(cwd, {:error, "git could not be started" <> _}), do: not git_marker?(cwd)
+  defp no_checkout?(_cwd, _), do: false
+
+  defp failure_detail({:error, {status, ""}}), do: "git exited with status #{status}"
+  defp failure_detail({:error, {_status, err}}), do: err
+  defp failure_detail({:error, reason}), do: reason
 
   defp remotes(cwd) do
     case Git.ok(cwd, ["remote"]) do
@@ -1666,9 +1702,17 @@ defmodule HalC2.Vcs do
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
-      do: remove_on_windows(cwd, path, input["force"] == true),
-      else: git_remove_worktree(cwd, path, input["force"] == true)
+    cond do
+      File.exists?(Path.join(path, ".git")) and HalC2.Workspace.git_scope(path).held != [] ->
+        {:error,
+         git_error(cwd, "vcs.removeWorktree", "'#{path}' holds the MC's own files and is kept")}
+
+      match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
+        remove_on_windows(cwd, path, input["force"] == true)
+
+      true ->
+        git_remove_worktree(cwd, path, input["force"] == true)
+    end
   end
 
   # The checks `git worktree remove` makes before it deletes anything, in its words, then

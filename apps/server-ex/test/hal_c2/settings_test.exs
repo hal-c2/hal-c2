@@ -31,6 +31,69 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a settings.json saved with a byte-order mark is read, not set aside", %{path: path} do
+    :ok = stop_supervised(Settings)
+    File.write!(path, "\uFEFF" <> ~s({"enableAssistantStreaming": false}))
+    start_supervised!(Settings)
+
+    assert {%{"enableAssistantStreaming" => false}, 0} = Settings.get()
+  end
+
+  # A project's new model over a hand edit the MC has not noticed: the model it replaces
+  # keeps none of its options, and the edit stays.
+  test "a changed model selection takes no option from the file's", %{path: path} do
+    old = %{"instanceId" => "codex", "model" => "a", "options" => [%{"id" => "effort"}]}
+    document = &%{"projectSettingsOverrides" => %{"p" => %{"defaultModelSelection" => &1}}}
+    {:ok, 1} = Settings.put(document.(old), 0)
+    File.write!(path, JSON.encode!(Map.put(document.(old), "hand", true)))
+
+    new = %{"instanceId" => "codex", "model" => "b"}
+    assert {:ok, 2} = Settings.put(document.(new), 1)
+    assert JSON.decode!(File.read!(path)) == Map.put(document.(new), "hand", true)
+
+    # The file's own model changed too: the client's choice is taken whole.
+    File.write!(path, JSON.encode!(document.(Map.put(old, "model", "c"))))
+    newer = %{"instanceId" => "codex", "model" => "d", "options" => []}
+    assert {:ok, 3} = Settings.put(document.(newer), 2)
+    assert JSON.decode!(File.read!(path)) == document.(newer)
+
+    # The file gained options the client never saw: they were for the file's model.
+    plain = %{"instanceId" => "codex", "model" => "e"}
+    assert {:ok, 4} = Settings.put(document.(plain), 3)
+    File.write!(path, JSON.encode!(document.(Map.put(old, "model", "f"))))
+    last = %{"instanceId" => "codex", "model" => "g"}
+    assert {:ok, 5} = Settings.put(document.(last), 4)
+    assert JSON.decode!(File.read!(path)) == document.(last)
+  end
+
+  test "a retired streaming mode is read as its nearest, and saved so by the next save",
+       %{path: path} do
+    :ok = stop_supervised(Settings)
+
+    document = fn mode ->
+      %{
+        "responseStreamingMode" => mode,
+        "projectSettingsOverrides" => %{"p" => %{"responseStreamingMode" => mode, "new" => 1}}
+      }
+    end
+
+    text = JSON.encode!(document.("token"))
+    File.write!(path, text)
+    start_supervised!(Settings)
+    current = document.("paragraph")
+    assert {^current, 0} = Settings.get()
+    assert File.read!(path) == text
+
+    # A hand edit back to it changes nothing; the next save writes what is read.
+    File.write!(path, text <> "\n")
+    send(Settings, :check)
+    :sys.get_state(Settings)
+    assert {^current, 0} = Settings.get()
+
+    assert {:ok, 1} = Settings.put(Map.put(document.("token"), "other", true), 0)
+    assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
+  end
+
   # A settings.json that is a link into a dotfiles repository is written where the link
   # leads, through a temporary file beside that target, and stays a link.
   test "a save through a symbolic link rewrites the target and keeps the link", %{
@@ -702,6 +765,64 @@ defmodule HalC2.SettingsTest do
 
       assert File.read!(sealed_key) == "key-1"
       assert {_, 1} = Settings.get()
+    end
+
+    # Every kind of secret a save stores, and each store that can fail: the ones that
+    # went in before it come back out.
+    test "a save that cannot store one secret keeps every other as it was", %{tmp_dir: dir} do
+      doc = fn value ->
+        token = %{"name" => "TOKEN", "value" => value, "sensitive" => true}
+        connector = %{"id" => "c1", "name" => "docs", "command" => "docs", "env" => [token]}
+
+        instance([token])
+        |> Map.merge(%{
+          "providers" => %{"opencode" => %{"serverPassword" => value}},
+          "usageLimitSources" => %{"hub" => %{"managementKey" => value}},
+          "mcpConnectors" => [connector]
+        })
+        |> put_in(["providerInstances", "oc"], %{
+          "driver" => "opencode",
+          "config" => %{"serverPassword" => value}
+        })
+        |> Map.put("plugins", %{
+          "cliproxyapi" => %{
+            "settings" => %{"legacyHubs" => %{"old" => %{"managementKey" => value}}}
+          }
+        })
+      end
+
+      assert {:ok, 1} = Settings.update(fn _ -> doc.("earlier") end)
+      secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
+      stored = fn -> Map.new(File.ls!(secrets), &{&1, File.read(Path.join(secrets, &1))}) end
+      held = Map.filter(stored.(), fn {_file, value} -> value == {:ok, "earlier"} end)
+      assert map_size(held) == 6
+      saved = {Settings.get(), File.read!(Path.join(dir, "settings.json"))}
+
+      for file <- Map.keys(held) do
+        # A folder where the secret goes: it cannot be put there.
+        path = Path.join(secrets, file)
+        File.rm!(path)
+        File.mkdir!(path)
+        before = stored.()
+
+        assert {:error, _} = Settings.update(fn _ -> doc.("refused") end)
+        assert {file, stored.()} == {file, before}
+        assert {Settings.get(), File.read!(Path.join(dir, "settings.json"))} == saved
+
+        File.rmdir!(path)
+        File.write!(path, "earlier")
+      end
+
+      # The last step: the document itself.
+      tmp = Path.join(dir, "settings.json.hal-c2.tmp")
+      File.mkdir!(tmp)
+      before = stored.()
+      assert {:error, _} = Settings.update(fn _ -> doc.("refused") end)
+      assert stored.() == before
+      File.rmdir!(tmp)
+
+      assert {:ok, 2} = Settings.update(fn _ -> doc.("refused") end)
+      assert Enum.all?(Map.keys(held), &(stored.()[&1] == {:ok, "refused"}))
     end
 
     test "a plain-text secret already on disk is sealed at start", %{path: path} do
