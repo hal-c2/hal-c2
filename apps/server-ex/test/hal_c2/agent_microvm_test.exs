@@ -4,6 +4,8 @@ defmodule HalC2.AgentMicroVMTest do
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.MicroVM
   alias HalC2.AgentSandbox.MicroVM.Mounts
+  alias HalC2.AgentSandbox.Shim
+  alias HalC2.Test.{Env, FakeMise}
 
   @moduletag :tmp_dir
 
@@ -123,6 +125,48 @@ defmodule HalC2.AgentMicroVMTest do
 
       refute Enum.any?(request["mounts"], &(&1["host"] == host))
     end
+  end
+
+  # hal-c2/hal-c2#3779
+  test "a review's tools are mounted from their install folders, behind the guest's own", %{
+    workspace: workspace,
+    dir: dir
+  } do
+    image = Path.join(dir, "image")
+    kvm = Path.join(dir, "kvm")
+    File.write!(kvm, "")
+    configure(image, kvm)
+    make_image(image)
+
+    [mise, config] = for name <- ~w(mise config), do: Path.join(dir, name)
+    [age, node] = for name <- ~w(age node), do: Path.join(dir, "installs/#{name}/1.0/bin")
+    Env.put_system("MISE_CONFIG_DIR", config)
+    Env.put_system("MISE_STATE_DIR", Path.join(dir, "state"))
+    FakeMise.write!(mise)
+    for path <- [config, age, node, Path.join(dir, "shims")], do: File.mkdir_p!(path)
+
+    for {name, bin} <- [{"age", age}, {"node", node}] do
+      File.write!(Path.join(bin, name), "")
+      File.chmod!(Path.join(bin, name), 0o755)
+      File.ln_s!(mise, Path.join([dir, "shims", name]))
+    end
+
+    tools = for bin <- [age, node], do: {"tool", Path.dirname(bin)}
+    File.write!(Path.join(config, "config.toml"), FakeMise.config(tools))
+
+    env = [{"PATH", Path.join(dir, "shims") <> ":/usr/bin"}]
+    launch = Shim.with_tools(%{argv: ["/agent"], env: env, readable: []}, [workspace])
+    spec = %{spec(workspace) | readable: launch.readable}
+    assert {:ok, path, _launcher} = MicroVM.request(launch.argv, launch.env, spec)
+    request = path |> File.read!() |> JSON.decode!()
+    File.rm_rf!(Path.dirname(path))
+
+    assert request["env"]["PATH"] ==
+             "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:#{age}:#{node}:/usr/bin"
+
+    read_only = for %{"mode" => "ro", "guest" => guest} <- request["mounts"], do: guest
+    for bin <- [age, node], do: assert(Path.dirname(bin) in read_only)
+    refute Enum.any?(read_only, &(&1 in [dir, Path.join(dir, "shims"), config]))
   end
 
   test "the owning MC's project row names the microVM tier and its checked answer", %{
