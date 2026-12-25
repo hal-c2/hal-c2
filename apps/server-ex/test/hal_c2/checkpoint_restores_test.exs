@@ -151,14 +151,23 @@ defmodule HalC2.Checkpoint.RestoresTest do
   end
 
   # An upgrade in place keeps the holds and the turns waiting on them. The turns under way
-  # are read at the first call, by a process that is no longer suspended.
+  # are read at the next claim, by which their streams are no longer suspended.
   test "the state of a version that wrote no turns down is carried over", %{root: root} do
     ref = make_ref()
     from = {self(), make_ref()}
     old = %{holds: %{ref => root}, waiters: [{from, root}]}
-    assert {:ok, state} = Restores.code_change("1", old, [])
-    assert state == %{holds: %{ref => root}, waiters: [{from, root, nil}], turns: nil}
-    assert Restores.code_change("1", state, []) == {:ok, state}
+    new = %{holds: %{ref => root}, waiters: [{from, root, nil}], turns: %{}, unread: true}
+    assert Restores.code_change("1", old, []) == {:ok, new}
+    assert Restores.code_change("1", new, []) == {:ok, new}
+  end
+
+  test "the state of a version that did not tell unread turns is carried over", %{root: root} do
+    waiters = [{{self(), make_ref()}, root, {"t", "r2"}}]
+    old = %{holds: %{}, waiters: waiters, turns: %{"u" => {"r1", root}}}
+    assert Restores.code_change("2", old, []) == {:ok, Map.put(old, :unread, false)}
+
+    assert Restores.code_change("2", %{old | turns: nil}, []) ==
+             {:ok, %{holds: %{}, waiters: waiters, turns: %{}, unread: true}}
   end
 
   # The registry going away between finding it and registering the hold crashed the
