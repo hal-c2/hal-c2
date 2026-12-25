@@ -252,15 +252,17 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
     create_pull_request(context)
   end
 
-  # Runs Create PR with no pull request open yet; `gh` creates #43.
+  # Runs Create PR with no pull request open yet; `gh` creates #43, unless the scenario
+  # has the host answer otherwise (`context.host_answers`).
   defp create_pull_request(context) do
-    context =
-      context
-      |> Shared.answering_writer()
-      |> World.cli_rules([
-        %{"args" => ["pr list"], "stdout" => []},
-        %{"args" => ["pr create"], "stdout" => "https://github.com/acme/shop/pull/43\n"}
-      ])
+    answers =
+      context[:host_answers] ||
+        [
+          %{"args" => ["pr list"], "stdout" => []},
+          %{"args" => ["pr create"], "stdout" => "https://github.com/acme/shop/pull/43\n"}
+        ]
+
+    context = context |> Shared.answering_writer() |> World.cli_rules(answers)
 
     {events, context} = World.git_action(context, context.cwd, "create_pr")
     Map.put(context, :git_events, events)
