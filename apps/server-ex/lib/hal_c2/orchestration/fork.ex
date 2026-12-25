@@ -57,6 +57,8 @@ defmodule HalC2.Orchestration.Fork do
           # The source's title request lands on the source alone (upstream #24014).
           "titleRegeneration" => nil
         })
+        # The source's own run is what waits to continue again (`ContinuationRetry`).
+        |> Map.delete("continuationRetry")
         |> unwatched()
 
       transfer =

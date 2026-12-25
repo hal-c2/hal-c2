@@ -34,6 +34,8 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   - the wait outlasts a restart of the MC, which sends nothing itself;
   - after a stop, or a newer message, nothing is sent, not even a retry the sweep had
     already decided to send;
+  - no wait outlives its run: once another run of the thread starts, the retry or any
+    other, the thread keeps nothing of it;
   - a failed start neither counts towards the limit of continuations nor breaks the row.
   """
 
@@ -140,19 +142,19 @@ defmodule HalC2.ContinuationDeliveryPropTest do
     ] ++
       if(state.sent or state.newer,
         do: [],
-        else: [
-          {1, {:call, __MODULE__, :newer, [state.runs + 1]}},
-          {1, {:call, __MODULE__, :sent, [state.runs + 1, state.current]}},
-          {4, {:call, __MODULE__, :fail, [state.runs + 1, state.current, failure()]}},
-          {6,
-           {:call, __MODULE__, :cut,
-            [
-              state.runs + 1,
-              frequency([{1, :user}, {4, {:continues, state.current}}]),
-              quick(),
-              cut_off_by()
-            ]}}
-        ]
+        else:
+          [
+            {1, {:call, __MODULE__, :sent, [state.runs + 1, state.current]}},
+            {4, {:call, __MODULE__, :fail, [state.runs + 1, state.current, failure()]}},
+            {6,
+             {:call, __MODULE__, :cut,
+              [
+                state.runs + 1,
+                frequency([{1, :user}, {4, {:continues, state.current}}]),
+                quick(),
+                cut_off_by()
+              ]}}
+          ] ++ newer_message(state)
       )
   end
 
@@ -164,13 +166,13 @@ defmodule HalC2.ContinuationDeliveryPropTest do
     ]
 
   defp steps(%{phase: :failed, waiting: true} = state),
-    do: [
-      {8, {:call, __MODULE__, :sweep, [:due]}},
-      {2, {:call, __MODULE__, :sweep, [:early]}},
-      {3, {:call, __MODULE__, :restart, []}},
-      {1, {:call, __MODULE__, :stop, []}},
-      {1, {:call, __MODULE__, :newer, [state.runs + 1]}}
-    ]
+    do:
+      [
+        {8, {:call, __MODULE__, :sweep, [:due]}},
+        {2, {:call, __MODULE__, :sweep, [:early]}},
+        {3, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :stop, []}}
+      ] ++ newer_message(state)
 
   defp steps(%{phase: :failed} = state),
     do:
@@ -179,6 +181,10 @@ defmodule HalC2.ContinuationDeliveryPropTest do
           do: [],
           else: [{4, {:call, __MODULE__, :cut, [state.runs + 1, :user, quick(), cut_off_by()]}}]
         )
+
+  # An archived thread takes no message.
+  defp newer_message(%{archived: true}), do: []
+  defp newer_message(state), do: [{1, {:call, __MODULE__, :newer, [state.runs + 1]}}]
 
   defp quick, do: frequency([{3, true}, {1, false}])
   defp cut_off_by, do: oneof([nil, "restart", "shutdown"])
@@ -193,7 +199,9 @@ defmodule HalC2.ContinuationDeliveryPropTest do
     do: false
 
   def precondition(state, {:call, _, :newer, [n]}),
-    do: not (state.sent or state.newer) and state.phase != :starting and n == state.runs + 1
+    do:
+      not (state.sent or state.newer or state.archived) and state.phase != :starting and
+        n == state.runs + 1
 
   def precondition(state, {:call, _, :sent, [n, current]}),
     do:
@@ -289,18 +297,19 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   def postcondition(state, {:call, _, :deliver, _}, deliverable),
     do: deliverable == (state.sent or wanted?(state))
 
-  # Each says whether the thread waits after it, and how many runs it has.
+  # Each says whether the thread waits after it, how many runs it has, and whether it
+  # still holds the wait of a run that is not its latest.
   def postcondition(state, {:call, _, name, _} = call, result)
-      when name in [:fail, :sweep, :restart, :stop] do
+      when name in [:fail, :sweep, :restart, :stop, :newer] do
     next = next_state(state, result, call)
-    result == {next.waiting, next.runs}
+    result == {next.waiting, next.runs, false}
   end
 
   def postcondition(_state, _call, _result), do: true
 
   # How often a sweep sent a retry, for the statistics.
   defp swept(history) do
-    for {%{waiting: true, runs: runs}, {waiting, after_it}} <- history,
+    for {%{waiting: true, runs: runs, newer: false}, {waiting, after_it, _}} <- history,
         is_boolean(waiting) and after_it == runs + 1,
         do: :retry_sent
   end
@@ -371,8 +380,22 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   def end_turn(n),
     do: commit([{"provider-turn", "provider-turn-#{n}", %{"status" => "completed"}}])
 
-  # The user sends a message, which runs after the cut-off turn.
-  def newer(n), do: commit([run(n, "completed", "msg-#{n}", 1)])
+  # The user sends a message, which runs after the cut-off turn and is answered.
+  def newer(n) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => @thread,
+        "messageId" => "msg-#{n}",
+        "text" => "Something else.",
+        "createdBy" => "user",
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "start_immediately"}
+      })
+
+    commit([run(n, "completed", "msg-#{n}", 1)])
+    outcome()
+  end
 
   # The continuation's own message went in, and its run started; the effect then runs
   # again, as after a crash before it was marked done.
@@ -533,7 +556,10 @@ defmodule HalC2.ContinuationDeliveryPropTest do
 
   defp outcome do
     state = HalC2.Streams.state(@thread)
-    {ContinuationRetry.waiting?(state), length(StreamState.list(state, "run"))}
+    runs = StreamState.list(state, "run")
+    latest = HalC2.Projection.Shell.latest_run(runs)
+    outlived = wait() != nil and wait()["runId"] != latest["id"]
+    {ContinuationRetry.waiting?(state), length(runs), outlived}
   end
 
   # Run `n`, which `message` started, ended `minutes` after it started (nil: still runs).

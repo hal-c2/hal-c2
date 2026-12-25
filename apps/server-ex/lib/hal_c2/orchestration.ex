@@ -8776,8 +8776,13 @@ defmodule HalC2.Orchestration do
         do: %{"refused" => true},
         else: %{"sentTokens" => handoff.sent_tokens}
 
+    # Whatever run this is, it ends the wait to continue again (`ContinuationRetry`): a
+    # rollback of it must not bring the wait back.
+    retry_change = upsert(state, "thread", thread_id, &Map.delete(&1, "continuationRetry"))
+
     changes =
-      Enum.reject(legacy_changes ++ provider_changes ++ [scope_change, switch_change], &is_nil/1)
+      (legacy_changes ++ provider_changes ++ [scope_change, switch_change, retry_change])
+      |> Enum.reject(&is_nil/1)
       |> Kernel.++(renumbered)
       |> Kernel.++(
         [

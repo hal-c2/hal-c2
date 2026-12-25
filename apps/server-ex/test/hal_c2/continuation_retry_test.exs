@@ -5,7 +5,7 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
 
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{ContinuationRetry, Delegation, Recovery, TurnWriter}
-  alias HalC2.{Settings, Shell, Store, Streams, StreamState}
+  alias HalC2.{Settings, Shell, Store, Streams, StreamState, ThreadArchive}
 
   @moduletag :tmp_dir
   @moduletag :capture_log
@@ -56,8 +56,10 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
     assert %{"text" => @text, "createdBy" => "agent", "creationSource" => "server"} =
              entities("message")[again["userMessageId"]]
 
-    # The retry is the thread's latest run, so nothing waits any more.
+    # The retry is the thread's latest run, so nothing waits any more, and the thread keeps
+    # nothing of the wait: without the retry's run it does not come back.
     refute ContinuationRetry.waiting?(Streams.state("t1"))
+    refute Map.has_key?(entities("thread")["t1"], "continuationRetry")
     assert %{sent: []} = ContinuationRetry.sweep(due + 60 * @minute)
     assert [_] = runs_after(2)
   end
@@ -160,11 +162,54 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
   test "a message the user sends while it waits takes its place" do
     fail(2)
     due = due_in("t1", 1)
-    commit("t1", [run(3, "completed", "msg-3", %{"startedAt" => now()})])
-    Streams.flush_shell("t1")
 
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "message.dispatch",
+               "threadId" => "t1",
+               "messageId" => "msg-3",
+               "text" => "Something else.",
+               "createdBy" => "user",
+               "attachments" => [],
+               "dispatchMode" => %{"type" => "start_immediately"}
+             })
+
+    assert [%{"userMessageId" => "msg-3"}] = runs_after(2)
+    refute Map.has_key?(entities("thread")["t1"], "continuationRetry")
+    Streams.flush_shell("t1")
     assert %{sent: []} = ContinuationRetry.sweep(due)
-    assert runs_after(3) == []
+    assert [_] = runs_after(2)
+  end
+
+  test "a fork and an archive have no wait, and the thread keeps its own" do
+    commit("t1", [run(0, "completed", "msg-0", %{})])
+    fail(2)
+    due = due_in("t1", 1)
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "thread.fork",
+               "commandId" => "fork",
+               "sourceThreadId" => "t1",
+               "targetThreadId" => "fork",
+               "sourcePoint" => %{"type" => "run", "runId" => "r0"}
+             })
+
+    fork = StreamState.get(Streams.state("fork"), "thread")["fork"]
+    assert fork["forkedFrom"]["runId"] == "r0"
+    refute Map.has_key?(fork, "continuationRetry")
+
+    # The archive says that the run failed, and does not promise another try.
+    assert {:ok, archive} = ThreadArchive.build("t1", session: false, terminal_logs: false)
+    {:entities, path, _, _} = archive["entities"]
+    entities = for [kind, id, entity] <- JSON.decode!(File.read!(path)), do: {{kind, id}, entity}
+    ThreadArchive.discard(archive)
+    archived = Map.new(entities)
+    refute Map.has_key?(archived[{"thread", "t1"}], "continuationRetry")
+    assert archived[{"run", "r2"}]["failure"] == "Codex went away."
+    refute inspect(entities, limit: :infinity, printable_limit: :infinity) =~ "tries again"
+
+    assert due_in("t1", 1) == due
   end
 
   test "the wait outlasts a restart, which adds no try" do
