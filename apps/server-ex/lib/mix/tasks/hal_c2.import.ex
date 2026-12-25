@@ -32,8 +32,6 @@ defmodule Mix.Tasks.HalC2.Import do
     {us, {:ok, report}} = :timer.tc(fn -> HalC2.Import.V2.run(Path.expand(source)) end)
     # An import that fails leaves this to the MC's next start.
     :ok = HalC2.Search.backfill()
-    # The index is written behind that, and the task ends with it.
-    :ok = GenServer.stop(HalC2.Store)
 
     Mix.shell().info("""
     Imported #{report.streams} streams in #{div(us, 1000)} ms into #{home}

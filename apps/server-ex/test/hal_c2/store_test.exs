@@ -510,7 +510,7 @@ defmodule HalC2.StoreTest do
     end
 
     test "all of a thread replaces what the index had of it", %{path: path} do
-      index([row("m1"), row("gone")], {0, 1})
+      index([row("m1"), row("m-gone")], {0, 1})
       index([row("m1"), row("m2")], {nil, 2})
       assert found(path) == ["m1", "m2"]
       assert Store.unread_threads(path) == [{"t1", 2}]

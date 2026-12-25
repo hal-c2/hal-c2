@@ -135,7 +135,7 @@ defmodule HalC2.Search do
 
   @doc """
   Indexes what the index does not have yet: every message of the threads this version never
-  read, and what changed since in those it is behind on.
+  read, and what changed since in those it is behind on. Returns once the store has written it.
   """
   def backfill do
     path = Store.path()
@@ -155,6 +155,8 @@ defmodule HalC2.Search do
             else: catch_up(path, id, seq, long?)
         end
 
+        # The index is written by casts, which are done once a call after them is answered.
+        _ = Store.change_metas([])
         :ok
     end
   end
