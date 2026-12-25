@@ -472,25 +472,21 @@ defmodule HalC2.Mcp.Tools do
             (args["itemId"] == nil or &1["id"] == args["itemId"]))
 
       # One pass over every item, older runs' read from disk a page at a time: how many
-      # are shown, the page asked for, and the last answer. The answer is picked from the
-      # unfiltered turn items: the shown ones may be narrowed to one earlier item by
-      # `itemId`.
+      # are shown and the page asked for.
       #
       # The pass and the messages it shows are read as one (`HalC2.Streams.read/2`).
-      {state, total, page, last_answer_id, messages} =
+      {state, total, page, messages} =
         HalC2.Streams.read(row["id"], fn state ->
           # Why the transcript leaves each item out, older runs' items included.
           index = Timeline.index(state)
 
-          {total, page, answer} =
+          {total, page} =
             state
             |> StreamState.all("turn-item")
-            |> Enum.reduce({0, {0, :queue.new()}, nil}, fn item, {total, page, answer} ->
-              answer = if item["type"] == "assistant_message", do: item["id"], else: answer
-
+            |> Enum.reduce({0, {0, :queue.new()}}, fn item, {total, page} ->
               if shown?.(item),
-                do: {total + 1, take(page, {item, total}, direction, limit), answer},
-                else: {total, page, answer}
+                do: {total + 1, take(page, {item, total}, direction, limit)},
+                else: {total, page}
             end)
 
           page =
@@ -510,7 +506,7 @@ defmodule HalC2.Mcp.Tools do
                 into: %{},
                 do: {id, message}
 
-          {state, total, page, answer, messages}
+          {state, total, page, messages}
         end)
 
       first_page? = direction == {:before, :newest} and offset == 0
@@ -539,21 +535,17 @@ defmodule HalC2.Mcp.Tools do
       items = Enum.map(read, &elem(&1, 2))
 
       # Reading a finished direct child's answer to its end is the caller taking its
-      # result: its automatic delivery is acknowledged, so no wake follows. The answer
-      # is the child's last assistant message, so only a page that ends it counts, not
-      # an early progress message, the first page of a long child, or one cut to fit
-      # the read's budget (upstream #33455).
-      answer_read? =
-        Enum.any?(
-          read,
-          &match?(
-            {%{"id" => ^last_answer_id}, _,
-             %{"type" => "assistant_message", "truncated" => false}},
-            &1
-          )
-        )
+      # result: its automatic delivery is acknowledged, so no wake follows. Only an
+      # answer the transcript shows, read to its end, counts, and only for a task whose
+      # result holds it (`acknowledge_child_read/4`): not an early progress message, the
+      # first page of a long child, or one cut to fit the read's budget (upstream #33455).
+      answers_read =
+        for {item, _, %{"type" => "assistant_message", "truncated" => false}} <- read,
+            item["hidden"] == nil,
+            text = messages[item["messageId"]]["text"] || item["text"],
+            do: text
 
-      if me["id"] != nil and last_answer_id != nil and answer_read? do
+      if me["id"] != nil and answers_read != [] do
         observed =
           me["id"]
           |> stream()
@@ -562,7 +554,12 @@ defmodule HalC2.Mcp.Tools do
           |> Enum.max_by(&(&1["ordinal"] || 0), fn -> %{} end)
           |> Map.get("id")
 
-        HalC2.Orchestration.Delegation.acknowledge_child_read(me["id"], row["id"], observed)
+        HalC2.Orchestration.Delegation.acknowledge_child_read(
+          me["id"],
+          row["id"],
+          observed,
+          answers_read
+        )
       end
 
       {first, last} =

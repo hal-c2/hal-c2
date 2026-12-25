@@ -343,11 +343,8 @@ defmodule HalC2.Codex.Provider do
         {:error, %{"message" => message}} ->
           {:failed, message}
 
-        {:error, message} when is_binary(message) ->
-          {:failed, message}
-
         {:error, reason} ->
-          {:failed, inspect(reason)}
+          {:failed, HalC2.ProviderEnding.words(reason)}
 
         {:ok, _other} ->
           {:failed, "invalid response"}

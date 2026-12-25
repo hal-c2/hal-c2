@@ -5,6 +5,9 @@ defmodule HalC2.ProviderEnding do
   term it does not know, which could hold a prompt, an environment or a launch's
   arguments; what the program said on stderr is shown as `HalC2.Acp.Stderr` leaves it.
 
+  `words/1` is for what kept a program from starting, or a call to one from its answer:
+  the reason that follows "Claude could not start:".
+
   Two shapes of ending come here: a `HalC2.Claude.Session`'s exit reason, and the end a
   `HalC2.JsonRpc.Connection` names, as its exit reason or as the error its open calls
   failed with.
@@ -73,6 +76,96 @@ defmodule HalC2.ProviderEnding do
   end
 
   def exited(_name, _reason), do: nil
+
+  @doc """
+  `reason`, an error of starting a provider's program or of a call to it, as the words
+  after "could not start:" say it. What the provider or the MC already said in words
+  stays as it is, with what a dead program printed. A reason nobody has words for is
+  logged as `summary/1` has it, and the user sent to that log.
+  """
+  @spec words(term) :: String.t()
+  def words(reason) when is_binary(reason), do: reason
+
+  def words(%{"message" => message} = error) when is_binary(message),
+    do: Stderr.last_words(message, error)
+
+  def words({wrapper, reason}) when wrapper in [:error, :shutdown, :durable, :ended],
+    do: words(reason)
+
+  def words(:no_start_time),
+    do: "the MC could not read when its program started, so it stopped the program"
+
+  def words({:untracked, reason}),
+    do:
+      "the MC runs only programs it could stop after a crash of its own, " <>
+        "and #{untracked(reason)}"
+
+  def words({:spawn_failed, message}) when is_binary(message),
+    do: "its program could not be run: #{message}"
+
+  def words(:program_gone), do: "its program had already ended"
+  def words(:timeout), do: "it did not answer in time"
+
+  def words(reason) when reason in [:closed, :noproc, :normal, :shutdown, :killed],
+    do: "it stopped"
+
+  # `:httpc` could not connect to a provider's own server.
+  def words({:failed_connect, details} = reason) when is_list(details) do
+    case List.keyfind(details, :inet, 0) do
+      {:inet, _options, cause} when is_atom(cause) ->
+        "it could not be reached: #{system_error(cause) || cause}"
+
+      _ ->
+        unexplained(reason)
+    end
+  end
+
+  # An exit of a call to a process: what it was called with is for no one to read.
+  def words({reason, {m, f, a}}) when is_atom(m) and is_atom(f) and is_list(a),
+    do: words(reason)
+
+  # What a command of the MC's own said as it failed.
+  def words({said, status} = reason) when is_binary(said) and is_integer(status) do
+    case Stderr.sanitize(said) do
+      "" -> unexplained(reason)
+      said -> said
+    end
+  end
+
+  def words(reason) do
+    exited("its program", reason) || system_error(reason) || unexplained(reason)
+  end
+
+  defp untracked(:no_start_time), do: "it could not read when a program starts"
+
+  defp untracked(:scopes_unreaped),
+    do: "agents from before are still running that it could not stop. Try again in a moment"
+
+  defp untracked(:scope_unmarked),
+    do: "an agent from before is still running that it could not stop. Restart the MC"
+
+  defp untracked(:no_records_dir),
+    do: "it could not make the folder it keeps their records in. Check the server logs"
+
+  defp untracked(reason),
+    do:
+      "it could not record this one" <>
+        if(error = system_error(reason), do: ": #{error}", else: ". Check the server logs")
+
+  # With its code, which is what people search for: "permission denied (EACCES)".
+  defp system_error(reason) when is_atom(reason) do
+    case to_string(:file.format_error(reason)) do
+      "unknown POSIX error" <> _ -> nil
+      text -> "#{text} (#{reason |> to_string() |> String.upcase()})"
+    end
+  end
+
+  defp system_error(_reason), do: nil
+
+  defp unexplained(reason) do
+    Logger.warning("a provider failed for a reason with no words of its own: #{summary(reason)}")
+    "the MC met an internal error. Check the server logs"
+  end
 
   # The exit, up to what the program said after it: these sentences' or the connection's
   # ("ACP process exited with code 1\n...").

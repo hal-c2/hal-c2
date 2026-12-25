@@ -836,6 +836,21 @@ defmodule HalC2.OrchestrationSettleTest do
     {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [message.("new", 30_000)])
     assert {:error, "Thread " <> _} = settle.()
 
+    # Its run was cancelled before it started, so it waits for none.
+    cancelled = %{
+      "id" => "cancelled",
+      "ordinal" => 9,
+      "status" => "cancelled",
+      "userMessageId" => "new",
+      "startedAt" => nil
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [{"run", "cancelled", %{"s" => cancelled}}])
+
+    assert {:ok, _} = settle.()
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsettle", "threadId" => thread_id})
+
     # Imported from an agent's history (`HalC2.AgentSessions`): it waits for nothing.
     {:ok, _} =
       HalC2.Streams.commit(thread_id, :thread, [

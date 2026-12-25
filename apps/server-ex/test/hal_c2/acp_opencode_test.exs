@@ -144,6 +144,47 @@ defmodule HalC2.Acp.OpenCodeTest do
     assert OpenCode.turn_message(server, "ses_a", nil, %{timeout: 50}) == nil
   end
 
+  test "a session's folder and the asks waiting there are read, and a refusal says why" do
+    asks = [%{"id" => "per_1", "sessionID" => "ses_child"}]
+    folder = fn conn -> Plug.Conn.get_req_header(conn, "x-opencode-directory") end
+    here = &if(folder.(&1) == ["%2Fsrv%2Fa%20b%25"], do: {200, asks}, else: {200, []})
+
+    {server, _log} =
+      server(%{
+        "/session/ses_a" => {200, %{"id" => "ses_a", "directory" => "/srv/a b%"}},
+        "/permission" => here
+      })
+
+    assert OpenCode.folder(server, "ses_a") == {:ok, "/srv/a b%"}
+    assert OpenCode.asks(server, "/srv/a b%") == {:ok, asks}
+    assert OpenCode.asks(server, "/srv/b") == {:ok, []}
+
+    assert OpenCode.folder(server, "ses_gone") ==
+             {:error, "OpenCode could not read the session (HTTP 404)"}
+
+    {server, _log} = server(%{"/permission" => {500, %{}}})
+
+    assert OpenCode.asks(server, "/srv/b") ==
+             {:error, "OpenCode could not list the permission requests (HTTP 500)"}
+  end
+
+  test "an ask is refused with a message, unless it waits no more" do
+    {server, log} =
+      server(%{
+        "/permission/per_1/reply" => {200, true},
+        "/permission/per_2/reply" => {503, %{}}
+      })
+
+    assert OpenCode.refuse(server, "/srv/a", "per_1", "Not here.") == :ok
+    assert [%{"method" => "POST", "body" => body}] = FakeHttp.requests(log)
+    assert JSON.decode!(body) == %{"reply" => "reject", "message" => "Not here."}
+
+    assert OpenCode.refuse(server, "/srv/a", "per_gone", "Not here.") == :gone
+
+    assert OpenCode.refuse(server, "/srv/a", "per_2", "Not here.") ==
+             {:error, "OpenCode could not refuse the permission request (HTTP 503)"}
+  end
+
   describe "whether a program has a server" do
     # A command no other test uses: what is known of one is kept for the MC.
     defp command, do: ["/opencode-#{System.unique_integer([:positive])}", "acp"]

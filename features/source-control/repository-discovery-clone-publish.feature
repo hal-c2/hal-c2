@@ -78,6 +78,20 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user asks which source control tools are available
     Then GitHub is reported not authenticated and the user is told to run gh auth login
 
+  # hal-c2#3894: the check asks every server the CLI knows, and sent each one the token.
+  @mc @priority-high
+  Scenario Outline: A sign-in check sends a token from the environment to its own server alone
+    Given the login of <tool> on "git.example.org" has expired
+    And the MC's environment has a <tool> token for "git.example.com"
+    When the user asks which source control tools are available
+    Then "git.example.org" is asked without that token
+    And <name> is reported signed in to "git.example.com"
+
+    Examples:
+      | tool | name   |
+      | gh   | GitHub |
+      | glab | GitLab |
+
   # Upstream #27733: GitHub reads sent the GitHub CLI's placeholder token straight to GitHub, past its configured Unix socket.
   @backlog @mc @plugin-github @priority-low
   Scenario: GitHub requests go through the Unix socket the GitHub CLI is set to use
@@ -295,6 +309,19 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | evil.com#.ghe.com/o/n     |
       | evil.com?.ghe.com/o/n     |
       | user@evil.com.ghe.com/o/n |
+
+  # hal-c2#3894: the lookup sent GH_ENTERPRISE_TOKEN or GITLAB_TOKEN to whichever server it named.
+  @mc @priority-high
+  Scenario Outline: A repository lookup on another server is not given the environment's token
+    Given the MC's environment has a <tool> token for "git.example.com"
+    When the user looks up "https://git.example.net/acme/app" on <name> with only that token
+    Then the token is not sent to "git.example.net"
+    And the user is told that they are not signed in to "git.example.net"
+
+    Examples:
+      | tool | name   |
+      | gh   | GitHub |
+      | glab | GitLab |
 
   # Legacy: packages/shared/src/sourceControl.ts (detectSourceControlProviderFromRemoteUrl, isSshRemoteUrl)
   @mc

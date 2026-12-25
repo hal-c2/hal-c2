@@ -522,6 +522,30 @@ Feature: Checkpoints, diffs and rewinding
       | thread "t2" points at the worktree of "t1" through a symbolic link     |
       | thread "t2" ran turns in the worktree of "t1" before moving elsewhere  |
 
+  # hal-c2#3168: only another thread at exactly the same folder was looked for, so a restore
+  # wrote over the files a running turn was working on.
+  @mc
+  Scenario Outline: Restoring files is refused while another thread's turn runs in an overlapping folder
+    Given thread "t2" is running a turn in <folder>
+    When the user rewinds "t1" to run 1 restoring files
+    Then the command fails saying that "t2" is running a turn in that folder
+    And no file in the worktree of "t1" is changed
+
+    Examples:
+      | folder                                          |
+      | a folder inside the worktree of "t1"            |
+      | a folder around the worktree of "t1"            |
+      | the worktree of "t1" through a symbolic link    |
+
+  # hal-c2#3169: git keeps a linked worktree apart from the checkout it sits in, such as a
+  # project that keeps its worktrees in a folder of its own.
+  @mc
+  Scenario: A linked worktree inside another thread's worktree is not shared with it
+    Given thread "t2" is running a turn in a linked worktree inside the worktree of "t1"
+    When the user rewinds "t1" to run 1 restoring files
+    Then the worktree of "t1" holds its files as of run 1
+    And the files in the folder of "t2" are as they were
+
   @mc
   Scenario: A rewind is refused when the thread moved to another provider meanwhile
     Given runs 1 and 2 of "t1" completed with checkpoints

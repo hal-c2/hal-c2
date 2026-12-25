@@ -381,8 +381,8 @@ defmodule HalC2.ThreadMove do
       with nil <- thread["worktreePath"],
            root when is_binary(root) <- archive["thread"]["projectRoot"],
            scope = HalC2.Workspace.git_scope(root).all,
-           {:ok, status} when status != "" <-
-             HalC2.Git.ok(root, ~w(status --porcelain --) ++ scope) do
+           {:ok, status} <- HalC2.Git.ok(root, ~w(status --porcelain -z --no-renames --) ++ scope),
+           [_ | _] <- HalC2.Vcs.Submodules.changes(root, status) do
         [
           "The uncommitted changes in #{archive["thread"]["projectTitle"] || "the project"} stay on #{ThreadArchive.label()}; the checkout on #{dest.label} is left as it was."
         ]

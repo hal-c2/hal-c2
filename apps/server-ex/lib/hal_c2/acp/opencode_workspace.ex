@@ -175,13 +175,13 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
       case Connection.call(conn, "session/delete", %{"sessionId" => session}, 5_000) do
         {:ok, _} -> :ok
         {:error, %{"message" => message}} when is_binary(message) -> undeleted(message)
-        {:error, reason} -> undeleted(inspect(reason))
+        {:error, reason} -> undeleted(HalC2.ProviderEnding.words(reason))
       end
     else
       OpenCode.delete(server, session)
     end
   catch
-    :exit, reason -> undeleted(inspect(reason))
+    :exit, reason -> undeleted(HalC2.ProviderEnding.words(reason))
   end
 
   defp undeleted(why), do: {:error, "OpenCode could not delete the session: #{why}"}
