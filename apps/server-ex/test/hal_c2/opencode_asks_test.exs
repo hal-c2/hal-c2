@@ -6,6 +6,7 @@ defmodule HalC2.Acp.OpencodeAsksTest do
 
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Acp.OpenCode
   alias HalC2.Acp.OpenCode.Asks
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.Recovery
@@ -374,6 +375,74 @@ defmodule HalC2.Acp.OpencodeAsksTest do
       ref = Process.monitor(Process.get(:watcher))
       Process.exit(conn, :kill)
       assert_receive {:DOWN, ^ref, _, _, :normal}, 5_000
+    end
+  end
+
+  # An MC upgraded in place keeps the watchers of #4092's version, which knew no mode and
+  # noted a refusal under way as `{:refuse, ask}`. Each goes on from the state it was in.
+  describe "a watcher the version before left" do
+    for doing <- [:idle, :listing, :refusing] do
+      test "goes on and refuses, found #{doing}" do
+        [left, new] =
+          for id <- ["per_left", "per_new"],
+              do: %{"id" => id, "sessionID" => "ses_child", "permission" => "read"}
+
+        test = self()
+        asked = JSON.encode!(%{"type" => "permission.asked", "properties" => new})
+
+        {url, log} =
+          HalC2.Test.FakeHttp.start(%{
+            "/event" => &events(&1, test, [asked]),
+            "/permission" => {200, [left]},
+            "/permission/per_left/reply" => {200, true},
+            "/permission/per_new/reply" => {200, true}
+          })
+
+        server = %{url: url, password: "pw"}
+        conn = start_supervised!({Agent, fn -> nil end}, restart: :temporary)
+
+        {action, asks} =
+          case unquote(doing) do
+            :idle ->
+              tags = %{tcp: true, tcp_closed: true, tcp_error: true, DOWN: true}
+              {&{:receive, tags, 60_000, %{&1 | doing: nil}}, [new]}
+
+            :listing ->
+              call = {OpenCode, :asks, [server, "/srv/a"]}
+              {&{:call, call, %{&1 | doing: :list}}, [left, new]}
+
+            :refusing ->
+              call = {OpenCode, :refuse, [server, "/srv/a", "per_left", "Refused."]}
+              {&{:call, call, %{&1 | doing: {:refuse, left}}}, [left, new]}
+          end
+
+        spawn_link(fn ->
+          Process.monitor(conn)
+          {:ok, stream} = OpenCode.listen(server, "/srv/a")
+
+          state = %{
+            runtime: test,
+            conn: conn,
+            server: server,
+            session: "ses_own",
+            folder: "/srv/a",
+            stream: stream,
+            buffer: "",
+            todo: [],
+            doing: nil
+          }
+
+          HalC2.Pump.resume(Asks, action.(state))
+        end)
+
+        for ask <- asks, do: assert_receive({:opencode_asks, ^conn, {:refused, ^ask}}, 5_000)
+
+        replies =
+          for %{"method" => "POST", "body" => body} <- HalC2.Test.FakeHttp.requests(log),
+              do: JSON.decode!(body)["reply"]
+
+        assert replies == Enum.map(asks, fn _ -> "reject" end)
+      end
     end
   end
 

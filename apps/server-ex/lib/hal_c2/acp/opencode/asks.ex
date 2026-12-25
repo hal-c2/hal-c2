@@ -89,6 +89,13 @@ defmodule HalC2.Acp.OpenCode.Asks do
   def pause, do: Application.get_env(:hal_c2, :opencode_asks_pause_ms, 1_000)
 
   @doc false
+  # A watcher that an older version left, after an upgrade in place: the mode of its agent
+  # is not known, so it goes on refusing.
+  def step(state, event) when not is_map_key(state, :grants) do
+    doing = with {:refuse, ask} <- state.doing, do: {:answer, ask}
+    step(Map.merge(state, %{grants: false, doing: doing}), event)
+  end
+
   def step(state, :start) do
     Process.monitor(state.conn)
     open(state)
