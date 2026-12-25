@@ -232,10 +232,10 @@ defmodule HalC2.Vcs.Watch do
     local = if match?({:ok, _}, local), do: elem(local, 1), else: state.local
     branch = local["refName"]
     same? = branch == state.pr_branch
-    remote = remote && Map.put(remote, "pr", if(same?, do: state.remote && state.remote["pr"]))
+    pr = if(same?, do: state.remote && state.remote["pr"])
     pr_read = if same?, do: state.pr_read, else: read_at
     state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
-    {:noreply, update(state, local, remote)}
+    {:noreply, state |> update(local, remote && Map.put(remote, "pr", pr)) |> recount(remote)}
   end
 
   def handle_cast({:read, _read_at, _local, _remote}, state), do: {:noreply, state}
@@ -278,8 +278,9 @@ defmodule HalC2.Vcs.Watch do
   # Only the pull request is the lookup's: counts a refresh published meanwhile stay.
   def handle_cast({:pr_found, branch, found, read_at}, %{pr_branch: branch} = state)
       when read_at > state.pr_read do
-    remote = Map.put(state.remote || found, "pr", found["pr"])
-    {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
+    counted = state.remote || found
+    remote = Map.put(counted, "pr", found["pr"])
+    {:noreply, %{state | pr_read: read_at} |> update(state.local, remote) |> recount(counted)}
   end
 
   def handle_cast({:pr_found, _branch, _remote, _read_at}, state), do: {:noreply, state}
@@ -314,11 +315,12 @@ defmodule HalC2.Vcs.Watch do
             pr_read: max(read_at, state.pr_read)
         }
 
-        {:noreply, update(state, local, remote && Map.put(remote, "pr", pr))}
+        {:noreply, state |> update(local, remote && Map.put(remote, "pr", pr)) |> recount(remote)}
 
       newer_pr? and state.remote != nil and local["refName"] == state.pr_branch ->
-        remote = Map.put(state.remote, "pr", remote && remote["pr"])
-        {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
+        counted = state.remote
+        remote = Map.put(counted, "pr", remote && remote["pr"])
+        {:noreply, %{state | pr_read: read_at} |> update(state.local, remote) |> recount(counted)}
 
       true ->
         {:noreply, state}
@@ -517,6 +519,23 @@ defmodule HalC2.Vcs.Watch do
     %{state | lookup: {ref, false, pid}}
   end
 
+  # A merged pull request's commits are not counted as ahead (`Vcs.remote_status/2`), so
+  # counts read beside another pull request (`counted`'s) than the one now held are read
+  # again when either is merged. That read is given the one held, so it is the last.
+  defp recount(state, counted) do
+    prs = [counted && counted["pr"], state.remote && state.remote["pr"]]
+
+    if counted != nil and match?([_, _], Enum.uniq(prs)) and
+         Enum.any?(prs, &match?(%{"state" => "merged"}, &1)),
+       do: read(state, :read),
+       else: state
+  end
+
+  # Counts name the pull request their read was given, whatever branch it found: a read
+  # that cannot finish (a locked index) then never asks for itself again.
+  defp given(nil, _held), do: nil
+  defp given(remote, {_branch, pr}), do: Map.put(remote, "pr", pr)
+
   # One full read at a time, `kind` `:read` or `:fetch`; those asked for meanwhile share
   # the one that follows it, a fetch when any of them was.
   defp read(%{reading: {ref, next, pid}} = state, kind),
@@ -527,11 +546,12 @@ defmodule HalC2.Vcs.Watch do
   defp start_read(state, :read) do
     watcher = self()
     {cwd, read_at} = {state.cwd, stamp()}
+    held = {state.pr_branch, state.remote && state.remote["pr"]}
 
     {pid, ref} =
       spawn_monitor(fn ->
-        with {:ok, {local, remote}} <- bounded(fn -> Vcs.read_halves(cwd) end),
-             do: GenServer.cast(watcher, {:read, read_at, local, remote})
+        with {:ok, {local, remote}} <- bounded(fn -> Vcs.read_halves(cwd, held: held) end),
+             do: GenServer.cast(watcher, {:read, read_at, local, given(remote, held)})
       end)
 
     %{state | reading: {ref, false, pid}}
