@@ -932,6 +932,24 @@ defmodule HalC2.Git do
   end
 
   @doc """
+  What `git remote -v` lists, `[{name, url, "fetch" | "push"}]` in git's order, or [] when
+  git fails: the addresses git connects to, with `insteadOf` applied. An address is whole,
+  spaces and all, without the filter git prints after a partial clone's.
+  """
+  def listed_remotes(root) do
+    case ok(root, ~w(remote -v)) do
+      {:ok, out} ->
+        for line <- String.split(out, "\n"),
+            [_, name, url, use] <-
+              [Regex.run(~r/^(\S+)\t(.+) \((fetch|push)\)(?: \[[^\]]*\])?$/, line)],
+            do: {name, url, use}
+
+      _ ->
+        []
+    end
+  end
+
+  @doc """
   The URL `remote` is fetched from, as configured (before any `insteadOf`), or nil. A
   remote can list more than one URL, a push mirror after the first; git fetches from
   the first, where `git config --get` would answer the last.

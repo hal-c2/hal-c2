@@ -446,13 +446,8 @@ defmodule HalC2.GitHub do
   # then `github`, then `origin`, then any.
   defp remote_host(cwd) when is_binary(cwd) do
     with true <- File.dir?(cwd),
-         {:ok, out} <- HalC2.Git.ok(cwd, ~w(remote -v)),
-         remotes =
-           for(
-             [name, url | _] <- Enum.map(String.split(out, "\n"), &String.split/1),
-             do: {name, url}
-           ),
-         {_, url} <-
+         remotes = HalC2.Git.listed_remotes(cwd),
+         {_, url, _} <-
            Enum.find_value(~w(upstream github origin), &List.keyfind(remotes, &1, 0)) ||
              List.first(remotes),
          %{host: host} <- HalC2.PullRequests.parse_remote(url) do

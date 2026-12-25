@@ -392,7 +392,11 @@ defmodule HalC2.Vcs do
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`, which still waits out a failed read, or `pr: :hand`, for a refresh the
   user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z`
-  output already read, so git status is not read again. `upstreamRef` names the upstream
+  output already read, so git status is not read again. Without `pr:`, `:held` is
+  `{branch, pr}`, the change request a caller has of a branch: it is answered as `pr`
+  while that branch is checked out, and the host is not asked. The commits of a branch
+  whose change request was merged as they stand are not ahead of its base, though a
+  squash or a rebase put others there (upstream #28494). `upstreamRef` names the upstream
   the counts are against as git does ("main" for a local branch, "origin/main" for a
   remote's); it is left out when the branch tracks nothing, or an upstream whose ref is
   gone.
@@ -427,26 +431,55 @@ defmodule HalC2.Vcs do
       left = @status_budget - (System.monotonic_time(:millisecond) - started)
       default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
       base = branch.head && Git.base_branch(cwd, branch.head)
-      ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
-      # As `HalC2.PullRequests.Branches` takes `fresh:`.
-      fresh = if opts[:pr] == :hand, do: :hand, else: opts[:pr] == :fresh
+      pr = status_pull_request(cwd, branch.head, default?, opts)
+
+      ahead_of_base =
+        if base && not merged_into?(pr, branch.oid, base),
+          do: count(cwd, "#{base}..HEAD"),
+          else: 0
 
       %{
         "hasUpstream" => branch.upstream != nil,
         "aheadCount" => if(branch.upstream, do: branch.ahead, else: ahead_of_base),
         "behindCount" => if(branch.upstream, do: branch.behind, else: 0),
         "aheadOfDefaultCount" => if(branch.head && not default?, do: ahead_of_base, else: 0),
-        "pr" =>
-          if(opts[:pr] && branch.head,
-            do: pull_request(cwd, branch.head, default?, fresh, true)
-          )
+        "pr" => pr
       }
       |> then(&if(branch.counted?, do: Map.put(&1, "upstreamRef", branch.upstream), else: &1))
     else
       _ -> nil
     end
   end
+
+  defp status_pull_request(_cwd, nil, _default?, _opts), do: nil
+
+  defp status_pull_request(cwd, branch, default?, opts) do
+    case {opts[:pr] || false, opts[:held]} do
+      {false, {^branch, pr}} -> pr
+      {false, _} -> nil
+      # As `HalC2.PullRequests.Branches` takes `fresh:`.
+      {:hand, _} -> pull_request(cwd, branch, default?, :hand, true)
+      {pr, _} -> pull_request(cwd, branch, default?, pr == :fresh, true)
+    end
+  end
+
+  # Whether `pr` was merged into `base` (perhaps remote-qualified) with `oid` as its
+  # head. Bitbucket shortens the hash it gives.
+  defp merged_into?(
+         %{
+           "state" => "merged",
+           "baseRef" => into,
+           "headSha" => <<_::binary-size(12), _::binary>> = sha
+         },
+         oid,
+         base
+       )
+       when is_binary(into) and is_binary(oid),
+       do:
+         String.starts_with?(oid, sha) and (base == into or String.ends_with?(base, "/" <> into))
+
+  defp merged_into?(_pr, _oid, _base), do: false
 
   # The branch lines of `git status`: those of a status already read (`:status`), or a
   # read of its own that leaves untracked files out, as only the branch is wanted.
@@ -726,7 +759,10 @@ defmodule HalC2.Vcs do
   defp parse_branch(status) do
     status
     |> String.split(<<0>>)
-    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0, counted?: false}, fn
+    |> Enum.reduce(%{head: nil, oid: nil, upstream: nil, ahead: 0, behind: 0, counted?: false}, fn
+      "# branch.oid " <> oid, acc ->
+        %{acc | oid: oid}
+
       # Git writes exactly "(detached)" for a detached HEAD; "(fix)login" is a branch.
       "# branch.head " <> head, acc ->
         %{acc | head: if(head == "(detached)", do: nil, else: head)}
