@@ -51,6 +51,18 @@ defmodule HalC2.Vcs do
     with {:ok, status, _out} <- read_local_status(cwd, true), do: {:ok, status}
   end
 
+  @doc """
+  Both halves of the status from one `git status`: `{read, remote}`, as `read_status/1`
+  and `remote_status/2` (given `opts`) answer. `check_lock: false` reads a checkout whose
+  index another git holds, as `local_status/1` does.
+  """
+  def read_halves(cwd, opts \\ []) do
+    case read_local_status(cwd, Keyword.get(opts, :check_lock, true)) do
+      {:ok, local, status} -> {{:ok, local}, remote_status(cwd, [status: status] ++ opts)}
+      {:error, _reason} = error -> {error, remote_status(cwd, opts)}
+    end
+  end
+
   @doc "The message for a checkout whose index another git holds, or nil."
   def lock_error(cwd) do
     if File.dir?(cwd) and index_locked?(cwd, 5_000), do: @index_locked
@@ -170,7 +182,8 @@ defmodule HalC2.Vcs do
         opts
       )
 
-  defp now do
+  @doc "The time, in ms, that status's waits are counted in; `:vcs_clock` stands in for it."
+  def now do
     case Application.get_env(:hal_c2, :vcs_clock) do
       clock when is_function(clock, 0) -> clock.()
       _ -> System.monotonic_time(:millisecond)
@@ -450,16 +463,16 @@ defmodule HalC2.Vcs do
   Fetches the upstream of `branch` in `cwd` (`HalC2.Vcs.Fetches`), waiting `wait` ms at
   most (a few seconds by default): a fetch still running past it goes on, and the refs
   are as fetched so far. A branch tracking nothing, or a local branch, has no remote to
-  fetch.
+  fetch. `opts` are `HalC2.Vcs.Fetches.fetch/4`'s.
   """
-  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
+  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait(), opts \\ []) do
     # Read within git status's time limit: a git that hangs is not fetched for, and is
     # left to the status read, which reports it.
     limit = [timeout: status_timeout()]
 
     with true <- is_binary(branch),
          %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch, limit) do
-      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit)
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit ++ opts)
     end
 
     :ok
@@ -470,10 +483,22 @@ defmodule HalC2.Vcs do
   limit. Before a status read: the fetch can move the base the Changes totals are counted
   against while the ahead and behind counts stay (upstream #28600).
   """
-  def fetch_upstream(cwd) do
-    if File.dir?(cwd),
-      do: fetch_upstream(cwd, Git.current_branch(cwd, timeout: status_timeout())),
-      else: :ok
+  def fetch_upstream(cwd), do: fetch_checked_out(cwd, [])
+
+  @doc """
+  `fetch_upstream/1` on the timer, due at `at` (`now/0`) and each `interval` ms: a remote
+  that keeps failing is asked less and less often (`HalC2.Vcs.Fetches`).
+  """
+  def fetch_upstream_timed(cwd, at, interval),
+    do: fetch_checked_out(cwd, tick: {at, interval})
+
+  defp fetch_checked_out(cwd, opts) do
+    if File.dir?(cwd) do
+      branch = Git.current_branch(cwd, timeout: status_timeout())
+      fetch_upstream(cwd, branch, status_fetch_wait(), opts)
+    else
+      :ok
+    end
   end
 
   # The full name of the ref `branch` tracks, there or not. The short one git status shows
@@ -508,13 +533,21 @@ defmodule HalC2.Vcs do
   `vcs.refreshStatus`: both halves, fetched fresh; watchers are told too. A status
   git could not give (it would not start, ran too long, printed too much) is an error,
   as is any git of either half that runs past git status's time limit, named in it.
+  The read begins after this is called, and is shared with whoever else asked by then.
   """
   def refresh_status(%{"cwd" => cwd}) do
-    case bounded(fn -> do_refresh_status(cwd) end) do
-      {:ok, refreshed} -> refreshed
-      {:error, reason} -> {:error, git_error(cwd, "vcs.refreshStatus", reason)}
+    case HalC2.Vcs.Refreshes.read(cwd) do
+      {:stopped, detail} -> {:error, git_error(cwd, "vcs.refreshStatus", detail)}
+      read -> read
     end
   end
+
+  @doc """
+  One read for `refresh_status/1`, in the process that calls it. Ask through that one:
+  it shares a checkout's reads among everyone asking (`HalC2.Vcs.Refreshes`).
+  """
+  def read_refreshed(cwd),
+    do: bounded(cwd, "vcs.refreshStatus", fn -> do_refresh_status(cwd) end)
 
   defp do_refresh_status(cwd) do
     # Fetched before anything is read; a git that hangs is reported by the status read.
@@ -1241,7 +1274,12 @@ defmodule HalC2.Vcs do
           throw(timed_out)
       end
 
-    if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+    cond do
+      claim == :claimed -> HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+      remote && fetched? -> HalC2.Vcs.Fetches.fetched(cwd, remote)
+      true -> :ok
+    end
+
     result
   end
 

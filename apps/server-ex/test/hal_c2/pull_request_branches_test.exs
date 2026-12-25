@@ -60,6 +60,56 @@ defmodule HalC2.PullRequestBranchesTest do
     assert {{:ok, %{"number" => 2}}, false} = Branches.lookup("/a", "x", fresh: since)
   end
 
+  # A sweep's read waits its turn behind everyone's (`HalC2.CommandTurns`).
+  test "a person does not wait for a sweep's read, and a sweep shares a person's" do
+    test = self()
+
+    fetch = fn _cwd, _branch ->
+      send(test, {:fetching, self(), HalC2.CommandTurns.background?()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+
+    start_supervised!({Branches, fetch: fetch})
+    look = fn -> Branches.lookup("/a", "x") end
+    sweep = Task.async(fn -> HalC2.CommandTurns.background(look) end)
+    assert_receive {:fetching, swept, true}, 5_000
+
+    person = Task.async(look)
+    assert_receive {:fetching, asked, false}, 5_000
+    again = [Task.async(look), Task.async(fn -> HalC2.CommandTurns.background(look) end)]
+
+    HalC2.Test.StateWait.until(
+      Branches,
+      &(&1.readers |> Map.values() |> Enum.map(fn readers -> length(readers) end) |> Enum.sum() ==
+          4),
+      5_000
+    )
+
+    send(asked, {:answer, {:ok, %{"number" => 2, "state" => "open"}}})
+    for task <- [person | again], do: assert({{:ok, %{"number" => 2}}, true} = Task.await(task))
+
+    # The sweep's own answer came from before: what is held stays the person's.
+    send(swept, {:answer, {:ok, nil}})
+    assert {{:ok, nil}, true} = Task.await(sweep)
+    assert {{:ok, %{"number" => 2}}, false} = look.()
+    refute_received {:fetching, _, _}
+    assert :sys.get_state(Branches).background == []
+  end
+
+  test "a state from before sweeps were told apart, and a call still queued, go on" do
+    start_supervised!({Branches, fetch: fn _cwd, branch -> {:ok, %{"number" => branch}} end})
+    :sys.replace_state(Branches, &Map.delete(&1, :background))
+
+    assert {{:ok, %{"number" => "x"}}, true} =
+             GenServer.call(Branches, {:lookup, {"/a", "x"}, false, "/a"})
+
+    assert {{:ok, %{"number" => "y"}}, true} =
+             HalC2.CommandTurns.background(fn -> Branches.lookup("/a", "y") end)
+  end
+
   # The wait the refresh was asked in is over by the time it fails: the automatic reads
   # were due before it ended, and are not put off again.
   test "a hand refresh that fails after the wait it began in holds nothing" do

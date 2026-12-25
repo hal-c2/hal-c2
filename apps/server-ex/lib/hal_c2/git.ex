@@ -23,6 +23,9 @@ defmodule HalC2.Git do
   # `submodule update` fetches and clones its submodules the same way.
   @network ~w(fetch pull push clone ls-remote)
 
+  # The commands that run the hooks of a commit, a checkout or a merge.
+  @hooked ~w(am checkout cherry-pick commit merge rebase revert switch worktree)
+
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
   @doc """
@@ -79,20 +82,35 @@ defmodule HalC2.Git do
   git cannot be started, will not exit, or runs past its timeout or its write
   bound, saying which.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
+
+  Most commands wait for one of the MC's turns first (`takes_turn?/1`), a wait `:timeout`
+  does not count.
   """
   @spec run(Path.t(), [String.t()], keyword) :: {:ok, result} | {:error, String.t()}
   def run(cwd, args, opts \\ []) do
     case {opts[:timeout], Process.get(@bound)} do
       {nil, {ms, tag}} ->
-        case run_git(cwd, args, Keyword.put(opts, :timeout, ms)) do
+        case take_turn(args, fn -> run_git(cwd, args, Keyword.put(opts, :timeout, ms)) end) do
           {:error, {:timeout, reason}} -> throw({tag, reason})
           result -> result
         end
 
       _given ->
-        with {:error, {:timeout, reason}} <- run_git(cwd, args, opts), do: {:error, reason}
+        with {:error, {:timeout, reason}} <- take_turn(args, fn -> run_git(cwd, args, opts) end),
+             do: {:error, reason}
     end
   end
+
+  # The wait for a turn comes before git's own time limit starts.
+  defp take_turn(args, run),
+    do: if(takes_turn?(args), do: HalC2.CommandTurns.run(:git, run), else: run.())
+
+  @doc """
+  Whether `git args` counts among the commands the MC runs at once
+  (`HalC2.CommandTurns`). Those that talk to a remote, or run the user's hooks, take as
+  long as those do: they neither wait for a turn nor hold up a status read with one.
+  """
+  def takes_turn?(args), do: not network?(args) and command_name(args) not in @hooked
 
   @doc """
   Runs `fun` in place, giving every `run/3` in it that names no `:timeout` of its own

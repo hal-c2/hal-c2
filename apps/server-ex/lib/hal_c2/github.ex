@@ -486,11 +486,15 @@ defmodule HalC2.GitHub do
     result
   end
 
+  # Once `gh` has a turn (`HalC2.CommandTurns`); its time limit starts after that wait.
+  defp answer(path, cwd, args, opts),
+    do: HalC2.CommandTurns.run(:gh, fn -> start(path, cwd, args, opts) end)
+
   # `{result, head}`. A `gh api` call is made with `--include`, so GitHub's status and
   # headers (its rate limit numbers among them) come ahead of the body; head is them,
   # `%{status: 403, headers: %{"lowercase name" => value}}`, and the result has only
   # the body. `gh pr`, `gh issue` and the rest show no headers: their head is nil.
-  defp answer(path, cwd, args, opts) do
+  defp start(path, cwd, args, opts) do
     include? = include?(args)
     args = if include?, do: args ++ ["--include"], else: args
 

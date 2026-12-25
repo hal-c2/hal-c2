@@ -10,6 +10,13 @@ defmodule HalC2.Vcs.Fetches do
   work; a fetch of its repository already running it waits for, as that fetch holds the
   remote-tracking refs' locks (`claim/2`, `release/3`, upstream #30059).
 
+  A remote that fails to fetch is retried less and less often: the timed fetches of its
+  repository (`:tick`) wait 30 s after the first failure, doubling up to 15 minutes, and
+  never less than the configured interval. A fetch someone asks for runs whatever that
+  says, and the first fetch or pull that succeeds ends it. A failure is remembered by
+  repository and remote, so every checkout of it waits; one older than twice the longest
+  wait is dropped when another fetch fails.
+
   Without this server running (a test that starts only part of an MC) a fetch runs in
   the caller.
   """
@@ -22,20 +29,29 @@ defmodule HalC2.Vcs.Fetches do
   @fetch_timeout 300_000
   @slots 4
 
+  @first_retry 30_000
+  @longest_retry 900_000
+
   @doc """
   Fetches `remote` for the checkout `cwd`, sharing a fetch already queued or running for
   its repository: `:ok`, `{:error, reason}`, or `:running` when it has not finished
   within `wait` ms (`:infinity` waits it out). The fetch goes on either way. With a
   `:timeout`, the git that finds the repository runs within it, and one that fails or
   runs past it is `{:error, reason}` with nothing fetched.
+
+  `tick: {at, interval}` is a timed fetch, due at `at` (`HalC2.Vcs.now/0`) and each
+  `interval` ms: `:held` with nothing fetched while the remote's failures are waited out.
   """
   def fetch(cwd, remote, wait, opts \\ []) do
-    found = if opts[:timeout], do: key(cwd, remote, opts), else: {:ok, key(cwd, remote)}
+    found =
+      if opts[:timeout],
+        do: key(cwd, remote, Keyword.take(opts, [:timeout])),
+        else: {:ok, key(cwd, remote)}
 
     with {:ok, key} <- found do
       if server = GenServer.whereis(__MODULE__) do
         try do
-          GenServer.call(server, {:fetch, key, cwd}, wait)
+          GenServer.call(server, fetch_message(key, cwd, opts[:tick]), wait)
         catch
           # A reply that comes after the wait is dropped (the call's alias is gone).
           :exit, {:timeout, _} -> :running
@@ -45,6 +61,9 @@ defmodule HalC2.Vcs.Fetches do
       end
     end
   end
+
+  defp fetch_message(key, cwd, nil), do: {:fetch, key, cwd}
+  defp fetch_message(key, cwd, tick), do: {:fetch, key, cwd, tick}
 
   @doc "Queues a fetch of `remote` for `cwd` without waiting on it."
   def enqueue(cwd, remote) do
@@ -71,6 +90,16 @@ defmodule HalC2.Vcs.Fetches do
   def release(cwd, remote, fetched?) do
     if server = GenServer.whereis(__MODULE__),
       do: GenServer.cast(server, {:release, key(cwd, remote), fetched?})
+
+    :ok
+  end
+
+  @doc """
+  A pull that claimed nothing fetched the whole of `remote`: the remote answers again.
+  """
+  def fetched(cwd, remote) do
+    if server = GenServer.whereis(__MODULE__),
+      do: GenServer.cast(server, {:fetched, key(cwd, remote)})
 
     :ok
   end
@@ -116,9 +145,13 @@ defmodule HalC2.Vcs.Fetches do
     {:ok,
      %{
        slots: opts[:slots],
-       run: opts[:run] || (&run/2),
-       # key => %{phase: :queued | :running | :claimed, cwd:, waiters: [from], ref:}
+       # Nil for `run/2`: a capture of it held here would outlive an upgrade.
+       run: opts[:run],
+       # key => %{phase: :queued | :running | :claimed, cwd:, waiters: [from], ref:, due:}
        entries: %{},
+       # The remotes whose last fetch failed: key => %{count:, due:, at:}, how many in a
+       # row, when the last one was due and when it failed.
+       failed: %{},
        # Queued keys, oldest first.
        queue: []
      }}
@@ -126,12 +159,21 @@ defmodule HalC2.Vcs.Fetches do
 
   @impl true
   def handle_call({:fetch, key, cwd}, from, state) do
-    state = ensure(state, key, cwd)
+    state = ensure(state, key, cwd, now())
     {:noreply, start_next(add_waiter(state, key, from))}
   end
 
+  def handle_call({:fetch, key, cwd, {at, interval}}, from, state) do
+    if not Map.has_key?(state.entries, key) and held?(state.failed[key], at, interval) do
+      {:reply, :held, state}
+    else
+      state = ensure(state, key, cwd, at)
+      {:noreply, start_next(add_waiter(state, key, from))}
+    end
+  end
+
   def handle_call({:enqueue, key, cwd}, _from, state) do
-    {:reply, :ok, start_next(ensure(state, key, cwd))}
+    {:reply, :ok, start_next(ensure(state, key, cwd, now()))}
   end
 
   def handle_call({:claim, key, pull}, from, state) do
@@ -168,6 +210,18 @@ defmodule HalC2.Vcs.Fetches do
     end
   end
 
+  def handle_cast({:fetched, key}, state),
+    do: {:noreply, %{state | failed: Map.delete(state.failed, key)}}
+
+  # From before failures were remembered. The fetch was held as a capture of the old
+  # code's `run/2`, which a second upgrade would purge.
+  @impl true
+  def code_change(_old, state, _extra) do
+    own? = is_function(state.run) and Function.info(state.run, :module) == {:module, __MODULE__}
+    state = if own?, do: %{state | run: nil}, else: state
+    {:ok, Map.put_new(state, :failed, %{})}
+  end
+
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     case Enum.find(state.entries, fn {_key, entry} -> entry.ref == ref end) do
@@ -191,11 +245,11 @@ defmodule HalC2.Vcs.Fetches do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp ensure(state, key, cwd) do
+  defp ensure(state, key, cwd, due) do
     if Map.has_key?(state.entries, key) do
       state
     else
-      entry = %{phase: :queued, cwd: cwd, waiters: [], ref: nil}
+      entry = %{phase: :queued, cwd: cwd, waiters: [], ref: nil, due: due}
       %{state | entries: Map.put(state.entries, key, entry), queue: state.queue ++ [key]}
     end
   end
@@ -212,6 +266,11 @@ defmodule HalC2.Vcs.Fetches do
   end
 
   defp finish(state, key, result) do
+    # An entry queued before an upgrade does not say when it was due. The time it failed
+    # is read before anyone hears of it.
+    due = state.entries[key][:due] || now()
+    failed = failed(state, key, due, result)
+
     for waiter <- Enum.reverse(state.entries[key].waiters) do
       case waiter do
         {:claim, from} -> GenServer.reply(from, :none)
@@ -219,14 +278,37 @@ defmodule HalC2.Vcs.Fetches do
       end
     end
 
-    %{state | entries: Map.delete(state.entries, key)}
+    %{state | entries: Map.delete(state.entries, key), failed: failed}
   end
+
+  defp failed(state, key, _due, :ok), do: Map.delete(state.failed, key)
+
+  defp failed(state, key, due, _error) do
+    now = now()
+    count = if(last = state.failed[key], do: last.count, else: 0) + 1
+
+    state.failed
+    |> Map.filter(fn {_key, failure} -> now - failure.at < 2 * @longest_retry end)
+    |> Map.put(key, %{count: count, due: due, at: now})
+  end
+
+  # Counted from when the failed fetch was due, so the first tick after the wait is the
+  # one that retries; one that took longer than a tick to fail, from the tick before that.
+  defp held?(nil, _at, _interval), do: false
+
+  defp held?(failure, at, interval) do
+    doubled = @first_retry * Integer.pow(2, min(failure.count - 1, 10))
+    wait = doubled |> min(@longest_retry) |> max(interval)
+    at - max(failure.due, failure.at - interval) < wait
+  end
+
+  defp now, do: HalC2.Vcs.now()
 
   defp start_next(%{queue: [key | rest]} = state) do
     if running(state) < (state.slots || Application.get_env(:hal_c2, :vcs_fetch_slots, @slots)) do
       %{cwd: cwd} = entry = state.entries[key]
       {_repository, remote} = key
-      run = state.run
+      run = state.run || (&run/2)
       {_pid, ref} = spawn_monitor(fn -> exit({:fetched, run.(cwd, remote)}) end)
       entry = %{entry | phase: :running, ref: ref}
       start_next(%{state | entries: Map.put(state.entries, key, entry), queue: rest})
