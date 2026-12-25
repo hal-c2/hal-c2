@@ -184,6 +184,103 @@ defmodule HalC2.TextGenerationTest do
     assert prompt =~ "Answer in French."
   end
 
+  # Window ids as each provider's usage reader reports them. The MC reads none for
+  # Antigravity yet, so those are upstream's (`agy usage`'s buckets).
+  describe "a used-up usage window of an ACP writer" do
+    setup do
+      install([:claude, :codex])
+      # Stands in for the usage server, whose probes would read this machine's accounts.
+      :ets.new(HalC2.ProviderUsageLimits, [:named_table])
+
+      Application.put_env(
+        :hal_c2,
+        :acp_commands,
+        Map.new(~w(cursor antigravity opencode), &{&1, ["python3"]})
+      )
+
+      settings!(%{
+        "providers" => Map.new(~w(cursor antigravity opencode), &{&1, %{"enabled" => true}})
+      })
+
+      :ok
+    end
+
+    # Whether `model` of `instance` is passed over when the account reports the windows
+    # `reported` and those in `used` are spent.
+    defp stops?(repo, instance, model, reported, used) do
+      windows =
+        for id <- reported,
+            do: %{"id" => id, "usedPercent" => if(id in used, do: 100, else: 40)}
+
+      :ets.insert(HalC2.ProviderUsageLimits, {instance, %{"windows" => windows}})
+      own = %{"instanceId" => instance, "model" => model}
+      {_, version} = Settings.get()
+
+      {:ok, _} =
+        Settings.put(Map.put(Settings.settings(), "textGenerationModelSelection", own), version)
+
+      TextGeneration.model_selection(repo, :text) != own
+    end
+
+    test "of Cursor stops by the model's pool, or by the total without both pools", %{
+      repo: repo
+    } do
+      all = ~w(totalPercentUsed autoPercentUsed apiPercentUsed)
+      stops? = &stops?(repo, "cursor", &1, &2, &3)
+
+      for model <- ~w(auto default grok-4.5 composer-2) do
+        refute stops?.(model, all, ~w(apiPercentUsed)), model
+        refute stops?.(model, all, ~w(autoPercentUsed)), model
+        assert stops?.(model, all, ~w(autoPercentUsed apiPercentUsed)), model
+      end
+
+      assert stops?.("claude-opus-5-6", all, ~w(apiPercentUsed))
+      refute stops?.("claude-opus-5-6", all, ~w(autoPercentUsed))
+
+      for model <- ~w(auto claude-opus-5-6) do
+        refute stops?.(model, all, ~w(totalPercentUsed)), model
+        assert stops?.(model, ~w(totalPercentUsed), ~w(totalPercentUsed)), model
+        assert stops?.(model, ~w(totalPercentUsed apiPercentUsed), ~w(totalPercentUsed)), model
+      end
+    end
+
+    test "of an Antigravity pool stops that pool's models only", %{repo: repo} do
+      all = ~w(gemini-5h gemini-weekly 3p-5h 3p-weekly)
+      stops? = &stops?(repo, "antigravity", &1, &2, &3)
+
+      for used <- ~w(gemini-5h gemini-weekly) do
+        assert stops?.("gemini-4-neon-high", all, [used]), used
+        refute stops?.("claude-opus-5-6", all, [used]), used
+        refute stops?.("gpt-oss-120b", all, [used]), used
+      end
+
+      for used <- ~w(3p-5h 3p-weekly) do
+        refute stops?.("gemini-4-neon-high", all, [used]), used
+        assert stops?.("claude-opus-5-6", all, [used]), used
+        assert stops?.("gpt-oss-120b", all, [used]), used
+      end
+
+      # A window or a model of no known family says nothing narrower.
+      assert stops?.("gemini-4-neon-high", ~w(weekly), ~w(weekly))
+      assert stops?.("antigravity-default", all, ~w(gemini-5h))
+      assert stops?.("antigravity-default", all, ~w(3p-5h))
+    end
+
+    test "of OpenCode Go stops the Go models only, any other stops all", %{repo: repo} do
+      go = ~w(go_rolling go_weekly go_monthly)
+      stops? = &stops?(repo, "opencode", &1, &2, &3)
+
+      for used <- go do
+        assert stops?.("opencode-go/kimi-k2", go, [used]), used
+        refute stops?.("opencode/big-pickle", go, [used]), used
+      end
+
+      assert stops?.("opencode-go/kimi-k2", ~w(credits), ~w(credits))
+      assert stops?.("opencode/big-pickle", ~w(credits), ~w(credits))
+      refute stops?.("opencode-go/kimi-k2", go, [])
+    end
+  end
+
   describe "which writer" do
     setup do
       install([:claude, :codex])

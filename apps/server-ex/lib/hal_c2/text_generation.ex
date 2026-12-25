@@ -354,13 +354,17 @@ defmodule HalC2.TextGeneration do
   end
 
   # Which used-up windows stop `model`, as `exhaustedUsageWindow` upstream does.
-  defp blocks?(exhausted, _windows, "cursor", model) do
+  # The total decides only for a plan that does not report both of its pools.
+  defp blocks?(exhausted, windows, "cursor", model) do
     ids = MapSet.new(exhausted, & &1["id"])
+    reported = MapSet.new(windows, & &1["id"])
+    pooled? = "apiPercentUsed" in reported and "autoPercentUsed" in reported
     api? = "apiPercentUsed" in ids
 
-    if model =~ ~r/^(auto|default|grok|composer)/,
-      do: api? and "autoPercentUsed" in ids,
-      else: api?
+    (not pooled? and "totalPercentUsed" in ids) or
+      if model =~ ~r/^(auto|default|grok|composer)/,
+        do: api? and "autoPercentUsed" in ids,
+        else: api?
   end
 
   defp blocks?(exhausted, _windows, "antigravity", model) do
