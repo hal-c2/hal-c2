@@ -12,6 +12,7 @@ defmodule HalC2.Mcp.Tools do
   """
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Projection.Timeline
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -478,6 +479,9 @@ defmodule HalC2.Mcp.Tools do
       # The pass and the messages it shows are read as one (`HalC2.Streams.read/2`).
       {state, total, page, last_answer_id, messages} =
         HalC2.Streams.read(row["id"], fn state ->
+          # Why the transcript leaves each item out, older runs' items included.
+          index = Timeline.index(state)
+
           {total, page, answer} =
             state
             |> StreamState.all("turn-item")
@@ -489,7 +493,13 @@ defmodule HalC2.Mcp.Tools do
                 else: {total, page, answer}
             end)
 
-          page = page |> elem(1) |> :queue.to_list()
+          page =
+            for {item, position} <- page |> elem(1) |> :queue.to_list() do
+              case Timeline.hidden(index, item) do
+                nil -> {item, position}
+                reason -> {Map.put(item, "hidden", reason), position}
+              end
+            end
 
           messages =
             for {{"message", id}, message} <-
@@ -1429,6 +1439,9 @@ defmodule HalC2.Mcp.Tools do
       "truncated" => truncated?
     }
     |> then(fn read ->
+      if item["hidden"], do: Map.put(read, "hidden", item["hidden"]), else: read
+    end)
+    |> then(fn read ->
       if is_binary(item["reason"]),
         do: Map.put(read, "reason", elem(text_page(item["reason"], 0, max_chars), 0)),
         else: read
@@ -1935,8 +1948,7 @@ defmodule HalC2.Mcp.Tools do
       latest_run: HalC2.Projection.Shell.latest_run(runs),
       provider_threads: StreamState.list(state, "provider-thread"),
       turn_items: StreamState.list(state, "turn-item"),
-      active_provider_thread_id:
-        (HalC2.Projection.Timeline.thread(state) || %{})["activeProviderThreadId"],
+      active_provider_thread_id: (Timeline.thread(state) || %{})["activeProviderThreadId"],
       runs: runs
     )
     |> HalC2.Projection.BackgroundWork.holding()
