@@ -557,7 +557,7 @@ fn settle_and_output(engine: &Engine, options: &Options) -> Result<(Outcome, Obj
         scripted_run::reached(engine, &options.steps)?;
         let audited = options.audit.report(engine, &picture, root)?;
         store::flush(engine);
-        return Ok((Outcome::Audited(audited), loader));
+        return Ok((Outcome::Audited(Box::new(audited)), loader));
     };
     let png = picture.png(engine, root).map_err(|e| e.to_string())?;
     store::flush(engine);

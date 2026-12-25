@@ -271,7 +271,7 @@ pub enum Outcome {
     /// Done, with what the run answers.
     Done(bool),
     /// An audit, which answers whether it found an error.
-    Audited(Audited),
+    Audited(Box<Audited>),
 }
 
 /// Runs `work` in Ljós's headless shell, the one run without a window that

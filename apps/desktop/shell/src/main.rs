@@ -946,7 +946,7 @@ fn settle_and_output(
             scripted_run::reached(&engine, &capture.steps)?;
             let audited = audit.report(&engine, &picture, root)?;
             store::flush(&engine);
-            return Ok((Outcome::Audited(audited), loader));
+            return Ok((Outcome::Audited(Box::new(audited)), loader));
         }
     };
     let png = picture.png(&engine, root).map_err(|e| e.to_string())?;
