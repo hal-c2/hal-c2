@@ -1298,11 +1298,16 @@ defmodule HalC2.PullRequestSyncTest do
       sync = start_supervised!({Sync, interval: nil})
       Sync.request(ref(99))
       handled!(sync)
+      %{omitted: known} = :sys.get_state(sync, :infinity)
       left_out_replaced!(id, 1, 30)
       stale_row!(id, old)
-      Sync.request(%{ref(30) | "repository" => spelling})
+      # The rows on the way there, which came or not as the writes were slow or quick, told
+      # it nothing.
+      :sys.replace_state(sync, &%{&1 | omitted: known})
+      Sync.request(%{ref(30) | "host" => nil, "repository" => spelling})
       handled!(sync)
       handled!(sync)
+      assert %{"snapshot" => %{"state" => "closed"}} = numbered(id, 30)
 
       written!(id, %{"s" => %{"title" => "Renamed"}})
       :ok = HalC2.Streams.flush_shell(id)
@@ -1425,7 +1430,8 @@ defmodule HalC2.PullRequestSyncTest do
     threads =
       for {spelling, n} <- Enum.with_index(@spellings), project <- ~w(p1 p2) do
         id = thread!("t-#{project}-#{n}", %{"projectId" => project})
-        append_stored!(id, Map.put(digits_link(5, "manual"), "repository", spelling))
+        link = Map.put(digits_link(5, "manual"), "repository", spelling)
+        written!(id, %{"s" => %{"pullRequests" => [link]}})
         await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
         id
       end
@@ -1461,8 +1467,9 @@ defmodule HalC2.PullRequestSyncTest do
       reader!(fn _ref -> numbered(id, 1)["snapshot"] end)
       sync = start_supervised!({Sync, interval: nil})
 
-      for spelling <- @spellings do
-        pull = %{ref(1) | "repository" => spelling}
+      # With its host known, a refresh is asked for by the link's own key already.
+      for spelling <- @spellings, host <- ["github.com", nil] do
+        pull = %{ref(1) | "host" => host, "repository" => spelling}
 
         assert {stored, pull, asked(fn -> told!(sync, :request, pull) end)} ==
                  {stored, pull, ["p1"]}
