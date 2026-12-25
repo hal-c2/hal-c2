@@ -954,7 +954,7 @@ defmodule HalC2.Codex.Provider do
     t = service_tier(model)
 
     {r, t} =
-      if (is_nil(r) or is_nil(t)) and proxied_codex?(id) do
+      if (is_nil(r) or is_nil(t)) and custom_route?(id) do
         fallback = fallback_descriptors(model["model"] || model["id"])
         {r || fallback["reasoningEffort"], t || fallback["serviceTier"]}
       else
@@ -967,7 +967,11 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
-  defp proxied_codex?(id) do
+  @doc """
+  Whether HAL-C2 sends instance `id`'s turns to an endpoint of its own, as far as its
+  settings and a plugin's route say; Codex's own config may too (`config/read`).
+  """
+  def custom_route?(id) do
     HalC2.Plugins.ProviderRoutes.get(id) != nil or
       custom_openai_base_url?(id) or
       custom_model_provider_arg?(id)

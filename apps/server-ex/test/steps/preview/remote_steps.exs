@@ -95,17 +95,25 @@ defmodule HalC2.Steps.Preview.Remote do
 
   # --- local servers -------------------------------------------------------------------------
 
-  # A server on each "machine"; the second MC's `lsof` lists only its own.
+  # A server on each "machine"; the second MC's `lsof` lists only its own, held by that
+  # MC's own process: a process id nothing runs under has no owner to tell, and its server
+  # is not suggested.
   step "a dev server is running on the second MC's machine", context do
     dev = serve_html()
     here = serve_html()
+    pid = :erpc.call(context.peer, System, :pid, [])
     dir = Mc.tmp_dir(context.mc, "peer-bin")
     lsof = Path.join(dir, "lsof")
-    File.write!(lsof, "#!/bin/sh\nprintf 'p4242\\ncvite\\nn127.0.0.1:%s\\n' #{sh(dev)}\n")
+
+    File.write!(
+      lsof,
+      "#!/bin/sh\nprintf 'p%s\\ncvite\\nn127.0.0.1:%s\\n' #{sh(pid)} #{sh(dev)}\n"
+    )
+
     File.chmod!(lsof, 0o755)
     path = :erpc.call(context.peer, System, :get_env, ["PATH"])
     :ok = :erpc.call(context.peer, System, :put_env, ["PATH", dir <> ":" <> path])
-    Map.merge(context, %{dev_port: dev, first_port: here})
+    Map.merge(context, %{dev_port: dev, dev_pid: String.to_integer(pid), first_port: here})
   end
 
   step "the client watches the second MC's local servers", context do
@@ -121,10 +129,11 @@ defmodule HalC2.Steps.Preview.Remote do
   step "the second MC's dev server is suggested", context do
     url = "http://localhost:#{context.dev_port}"
 
-    assert [%{"port" => port, "url" => ^url, "processName" => "vite", "pid" => 4242}] =
+    assert [%{"port" => port, "url" => ^url, "processName" => "vite", "pid" => pid}] =
              context.servers
 
     assert port == context.dev_port
+    assert pid == context.dev_pid
     context
   end
 

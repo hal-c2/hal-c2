@@ -795,6 +795,147 @@ defmodule HalC2.CodeReviewTest do
     assert File.dir?(checkout)
   end
 
+  # #4029: the plugin's server was held up for over 30 s as four reviews started. The
+  # call each run made to it ran out, and each review was failed for good.
+  describe "a review whose start code-review's own stall cut off" do
+    test "runs again, and counts toward neither the pause nor the limits", context do
+      %{"threadId" => cut} = hold_start(context)
+      stall_start(context)
+      %{"threadId" => thread_id} = held_start(context)
+
+      assert thread_id != cut
+      assert %{failures: 0, paused_until: nil, starts: starts} = :sys.get_state(@server)
+      assert [^thread_id] = for(%{"id" => id} = row <- starts, row["carried"] != true, do: id)
+
+      File.rm!(Path.join(context.dir, "fetch.hold"))
+      settle()
+
+      assert %{"status" => "running", "threadId" => ^thread_id, "checkout" => checkout} =
+               review()
+
+      assert %{"claimed" => true, "turnRetries" => 1} = :sys.get_state(@server).reviews[@key]
+      assert File.dir?(checkout)
+      # What the run cut off made is gone, and what the new one made is not.
+      assert checkouts() == [checkout]
+    end
+
+    test "is run again three times, then fails saying why, without a pause", context do
+      hold_start(context)
+
+      threads =
+        for _ <- 1..3 do
+          stall_start(context)
+          held_start(context)["threadId"]
+        end
+
+      assert length(Enum.uniq(threads)) == 3
+      assert :sys.get_state(@server).reviews[@key]["turnRetries"] == 3
+      stall_start(context)
+      settle()
+
+      assert %{"status" => "failed", "error" => error} = review()
+      assert error =~ "held up as this review started"
+
+      assert %{runs: runs, failures: 0, paused_until: nil, starts: starts} =
+               :sys.get_state(@server)
+
+      assert runs == %{}
+      assert Enum.all?(starts, &(&1["carried"] == true))
+      assert checkouts() == []
+
+      # The user's own ask counts afresh.
+      File.rm!(Path.join(context.dir, "fetch.hold"))
+      {:ok, _} = call("retry", %{"key" => @key})
+      settle()
+      assert %{"status" => "running"} = review()
+      assert :sys.get_state(@server).reviews[@key]["turnRetries"] == nil
+    end
+
+    test "stays stopped when the user stopped it meanwhile", context do
+      %{"threadId" => thread_id} = hold_start(context)
+      stall_start(context, [{:stop, @key}])
+      settle()
+
+      assert %{"status" => "failed", "stopped" => true, "threadId" => ^thread_id} = review()
+      assert :sys.get_state(@server).runs == %{}
+      assert checkouts() == []
+    end
+
+    test "is left alone when a newer run replaced it meanwhile", context do
+      %{"threadId" => cut} = hold_start(context)
+      stall_start(context, [{:stop, @key}, {:start, @key, "retry"}])
+      %{"threadId" => thread_id} = held_start(context)
+      assert thread_id != cut
+      File.rm!(Path.join(context.dir, "fetch.hold"))
+      settle()
+
+      assert %{"status" => "running", "threadId" => ^thread_id, "checkout" => checkout} =
+               review()
+
+      assert :sys.get_state(@server).reviews[@key]["turnRetries"] == nil
+      assert checkouts() == [checkout]
+    end
+
+    # Its run had begun with its claim, so the plugin no longer tracked it: the review
+    # stayed running with no agent.
+    test "runs again when the run had its claim already", context do
+      %{"threadId" => cut} = hold_start(context)
+      hold = Path.join(context.dir, "read.hold")
+      held = Path.join(context.dir, "read.held")
+      File.write!(hold, "")
+      on_exit(fn -> File.rm(hold) end)
+
+      rules!(context,
+        head: 1,
+        detail: "touch #{sh(held)}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
+      )
+
+      [run] = Map.keys(:sys.get_state(@server).runs)
+      File.rm!(Path.join(context.dir, "fetch.hold"))
+      await_file(held)
+
+      assert %{runs: runs, reviews: %{@key => %{"claimed" => true}}} = :sys.get_state(@server)
+      assert runs == %{}
+
+      stall(run, :run, fn -> File.rm!(hold) end)
+      settle()
+
+      assert %{"status" => "running", "threadId" => thread_id, "checkout" => checkout} = review()
+      assert thread_id != cut
+      assert %{"claimed" => true, "turnRetries" => 1} = :sys.get_state(@server).reviews[@key]
+      assert checkouts() == [checkout]
+    end
+
+    # Run here instead, it would fail at its sandbox again, now claimed.
+    test "is offered to the other machines again when that was what it was doing", context do
+      rules!(context, head: 1, association: "NONE")
+      start_untrusted()
+      await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+      settle()
+      %{"threadId" => thread_id} = review()
+
+      :sys.replace_state(@server, fn state ->
+        update_in(state.reviews[@key], fn failed ->
+          Map.merge(failed, %{
+            "status" => "running",
+            "threadId" => "offer",
+            "unboxed" => nil,
+            "reoffer" => failed
+          })
+        end)
+      end)
+
+      offered = :sys.get_state(@server).reviews[@key]
+      send(@server, {:EXIT, spawn(fn -> :ok end), {:stalled, offered}})
+      settle()
+
+      assert %{"status" => "failed", "threadId" => ^thread_id} = review()
+
+      assert %{"unboxed" => true, "reoffer" => nil, "claimed" => false} =
+               :sys.get_state(@server).reviews[@key]
+    end
+  end
+
   test "a checkout drops the refs of attempts whose holder ended and keeps those still held",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -7933,6 +8074,70 @@ defmodule HalC2.CodeReviewTest do
       {:ok, %{"verdict" => verdict}} -> Map.put(shown, "verdict", verdict)
       _ -> shown
     end
+  end
+
+  # Starts the review of #1 and returns it with its run held at its fetch.
+  defp hold_start(context) do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    held_start(context)
+  end
+
+  # The review of #1 once its run is held at its fetch.
+  defp held_start(context) do
+    await_file(Path.join(context.dir, "fetch.held"))
+    review()
+  end
+
+  # Cuts off the run held at its fetch, as it claims its commit (`stall/4`). The next
+  # run is held at its own fetch.
+  defp stall_start(context, queued \\ []) do
+    [run] = Map.keys(:sys.get_state(@server).runs)
+    hold = Path.join(context.dir, "fetch.hold")
+
+    hold_next = fn ->
+      File.rm(Path.join(context.dir, "fetch.held"))
+      File.write!(hold, "")
+    end
+
+    stall(run, :started, fn -> File.rm!(hold) end, queued: queued, before_resume: hold_next)
+  end
+
+  # Holds the plugin's server up, with the calls `queued:` made first, while `go` lets
+  # `run` go on to its call `call`, until that call has run out and the run is over: at
+  # once, not after the 30 s it waits otherwise. The server then handles all of it, once
+  # `before_resume:` returned.
+  defp stall(run, call, go, opts \\ []) do
+    server = Process.whereis(@server)
+    ref = Process.monitor(run)
+    :erlang.trace(server, true, [:receive])
+    :sys.suspend(server)
+
+    for message <- opts[:queued] || [],
+        do: send(server, {:"$gen_call", {self(), make_ref()}, message})
+
+    Application.put_env(:hal_c2, :code_review_server_ms, 0)
+    on_exit(fn -> Application.delete_env(:hal_c2, :code_review_server_ms) end)
+    go.()
+
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", {^run, _}, message}}
+                   when elem(message, 0) == call,
+                   Wait.ms()
+
+    assert_receive {:DOWN, ^ref, :process, ^run, {:stalled, %{"key" => @key}}}, Wait.ms()
+    :erlang.trace(server, false, [:receive])
+    Application.delete_env(:hal_c2, :code_review_server_ms)
+    if opts[:before_resume], do: opts[:before_resume].()
+    :sys.resume(server)
+  end
+
+  # The checkouts of #1 there are.
+  defp checkouts do
+    HalC2.Plugins.Host.data_dir(@id)
+    |> Path.join("checkouts/*/pr-1/*")
+    |> Path.wildcard()
   end
 
   # Returns once the plugin has nothing in flight but the processes `held`, and has

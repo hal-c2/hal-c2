@@ -136,6 +136,10 @@ it fails with the provider's last error, and **Retry** or a new push starts the
 count over. Three failed runs in a row pause the reviews for a few minutes,
 whatever failed them.
 
+A review that could not start because Code review itself was held up on that machine
+also runs again, counted with the same three times. That adds nothing towards a pause
+or the review limits.
+
 Restarting the MC, or updating the plugin, does not lose a running review: it goes
 on if its agent still works, and runs again on its own if the restart cut its agent
 off, counted with the same three times. If its agent stopped by itself meanwhile, the

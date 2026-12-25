@@ -265,6 +265,14 @@ defmodule HalC2.Test.FakeOpenShell do
   def refuse_delete(%{store: store}, count),
     do: Agent.update(store, &Map.put(&1, :refuse_delete, count))
 
+  @doc "The tasks process `pid` started that still run, its deletions off the server among them."
+  def tasks_of(pid) do
+    for task <- Process.list(),
+        {:dictionary, kept} <- [Process.info(task, :dictionary)],
+        List.first(kept[:"$callers"] || []) == pid,
+        do: task
+  end
+
   @doc """
   How the next pieces of a file put in a sandbox (`Client.write_file/5`) are answered,
   one entry each: `:ok`, or `{status, message}`, a gRPC error answered once the piece

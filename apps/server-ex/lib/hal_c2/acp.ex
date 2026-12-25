@@ -2454,7 +2454,7 @@ defmodule HalC2.Acp do
   Starts an instance's agent in `cwd` (for `runtime_mode`, see `command/2`),
   initializes it, and calls `fun.(conn, initialize_result)`; the agent stops when
   `fun` returns. With `last_words: true` an agent that dies fails its calls with how
-  it ended and the last lines it printed (`"stderr"`, unredacted; show them with
+  it ended and the last lines it printed (`"stderr"`, redacted; show them with
   `HalC2.Acp.Stderr.last_words/2`), as a thread's runtime does, for a failure the
   user is shown; the caller traps exits meanwhile, as the connection then stops with
   that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default),

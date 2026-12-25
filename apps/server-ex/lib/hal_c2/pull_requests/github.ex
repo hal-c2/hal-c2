@@ -92,6 +92,7 @@ defmodule HalC2.PullRequests.GitHub do
         reviewRequests(first: 100) {
           nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Bot { login avatarUrl } ... on Team { slug name avatarUrl organization { login } } } }
         }
+        latestReviews(first: 50) { nodes { state author { login } } }
         labels(first: 100) { nodes { name color } }
         commits(last: 1) {
           nodes { commit { statusCheckRollup { contexts(first: 100) {

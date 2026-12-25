@@ -53,6 +53,12 @@ Done.`),
     });
   });
 
+  it("accepts one byte-order mark at the very start", () => {
+    expect(decodeLenientJson('\uFEFF// mine\n{"a": 1,}')).toEqual({ a: 1 });
+    expect(() => decodeLenientJson('\uFEFF\uFEFF{"a": 1}')).toThrow();
+    expect(() => decodeLenientJson('{\uFEFF"a": 1}')).toThrow();
+  });
+
   it("rejects malformed JSON after lenient preprocessing", () => {
     expect(() => decodeLenientJson('{ "enabled": true,, }')).toThrow();
   });

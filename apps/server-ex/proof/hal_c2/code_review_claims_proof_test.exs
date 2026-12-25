@@ -77,6 +77,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview handle_info {:EXIT, _, {:start_failed, _, _, _}}" =>
         ~w(start-failed sandbox-failed start-ended),
+      # A run whose call to this server ran out, the server held up: its review is queued
+      # again, before its claim or after it (#4029), and past its retries fails as above.
+      "HalC2Plugins.CodeReview handle_info {:EXIT, _, {:stalled, _}}" =>
+        ~w(start-stalled sandbox-lost start-failed start-ended),
       "HalC2Plugins.CodeReview handle_info {:start_deadline, _}" =>
         ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
@@ -329,7 +333,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A review handed over is still reviewed when code review restarts before its run begins",
         "A review handed to a machine still running another commit stays shown there",
         "A review that failed for want of a sandbox moves to a machine that can run it once they meet",
-        "A review whose sandbox OpenShell loses before its agent starts runs in a new one, a few times"
+        "A review whose sandbox OpenShell loses before its agent starts runs in a new one, a few times",
+        "A review whose start code review itself held up runs again, a few times"
       ]
     }
 
@@ -433,15 +438,16 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   end
 
   # A sandbox lost before its agent started gives the claim back while the run starts
-  # again, as another machine looks or starts the review too (#3924).
+  # again, as another machine looks or starts the review too (#3924). So does a run cut
+  # off by its own server's stall, before its claim or after it (#4029).
   for init <- ["losing(1, two(1,0,0,0,0,0,0))", "losing(2, both(0,0))"] do
-    test "no machine claims or starts a commit a connected machine has as a lost sandbox's review runs again, from #{init}",
+    test "no machine claims or starts a commit a connected machine has as a review cut off before its agent started runs again, from #{init}",
          %{proof: proof} do
       refute_reachable(proof, unquote(init), "unsafe", [])
     end
   end
 
-  test "the review gets done when its sandboxes are lost before its agent starts",
+  test "the review gets done when its runs are cut off before its agent starts",
        %{proof: proof} do
     assert_ltl(proof, "losing(2, both(0,0))", "<> [] reviewed", fair: @fair)
   end

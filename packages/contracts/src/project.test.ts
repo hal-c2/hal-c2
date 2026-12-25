@@ -2,7 +2,11 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "bun:test";
 
 import {
+  ProjectEntry,
+  ProjectListEntriesInput,
   ProjectReadFileError,
+  ProjectReadFileInput,
+  ProjectReadFileResult,
   ProjectCreatePayload,
   ProjectUpdatePayload,
   ProjectMutation,
@@ -11,6 +15,8 @@ import {
   ProjectSearchEntriesError,
   ProjectSearchEntriesInput,
   ProjectWriteFileError,
+  ProjectWriteFileInput,
+  ProjectWriteFileResult,
 } from "./project.ts";
 
 const decodeProjectCreatePayload = Schema.decodeUnknownSync(ProjectCreatePayload);
@@ -40,6 +46,36 @@ describe("project search inputs", () => {
       useRegex: false,
     });
     expect(decoded.query).toBe(" foo ");
+  });
+});
+
+describe("project file paths", () => {
+  it("keeps names with spaces around them, both ways", () => {
+    for (const relativePath of [" draft.txt ", " ", "notes /a.txt", "\u00a0a"]) {
+      const read = { cwd: "/workspace", relativePath };
+      const write = { ...read, contents: "" };
+      const error = { _tag: "ProjectReadFileError", relativePath, message: "No such file." };
+      for (const [schema, value] of [
+        [ProjectReadFileInput, read],
+        [ProjectReadFileResult, { relativePath, contents: "", byteLength: 0, truncated: false }],
+        [ProjectWriteFileInput, write],
+        [ProjectWriteFileResult, { relativePath }],
+        [ProjectListEntriesInput, { cwd: "/workspace", directoryPath: relativePath }],
+        [ProjectEntry, { path: relativePath, kind: "file" }],
+      ] as const) {
+        expect(Schema.decodeUnknownSync(schema)(value)).toEqual(value);
+        expect(Schema.encodeUnknownSync(schema)(value)).toEqual(value);
+      }
+      expect(Schema.decodeUnknownSync(ProjectReadFileError)(error).relativePath).toBe(relativePath);
+    }
+  });
+
+  it("refuses an empty file path, and reads an empty folder path as the root", () => {
+    const empty = { cwd: "/workspace", relativePath: "", contents: "" };
+    expect(() => Schema.decodeUnknownSync(ProjectReadFileInput)(empty)).toThrow();
+    expect(() => Schema.decodeUnknownSync(ProjectWriteFileInput)(empty)).toThrow();
+    const root = { cwd: "/workspace", directoryPath: "" };
+    expect(Schema.decodeUnknownSync(ProjectListEntriesInput)(root)).toEqual(root);
   });
 });
 

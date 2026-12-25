@@ -369,18 +369,24 @@ defmodule HalC2.Steps.SourceControl.Shared do
 
     answer = %{"data" => %{"repository" => Map.put(repository, "pullRequest", pr)}}
 
+    # Reviews are answered only to a read that asks for them, as GitHub does.
+    asked =
+      if context.pr_fields["latestReviews"],
+        do: ["viewerCanUpdateBranch", "latestReviews("],
+        else: ["viewerCanUpdateBranch"]
+
     # `pr_errors`: GraphQL errors beside the data, which gh exits 1 for.
     case context[:pr_errors] do
       [_ | _] = errors ->
         %{
           "args" => ["api graphql"],
-          "stdin" => ["viewerCanUpdateBranch"],
+          "stdin" => asked,
           "stdout" => Map.put(answer, "errors", errors),
           "exit" => 1
         }
 
       _ ->
-        %{"args" => ["api graphql"], "stdin" => ["viewerCanUpdateBranch"], "stdout" => answer}
+        %{"args" => ["api graphql"], "stdin" => asked, "stdout" => answer}
     end
   end
 

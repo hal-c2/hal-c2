@@ -23,9 +23,9 @@ defmodule HalC2.PullRequests.Bitbucket do
   Summaries of `refs` (`[{"workspace/repository", number}]`), keyed `{downcased repository,
   number}`. A pull request in a private repository this account may not read (Bitbucket's
   HTTP 403) is `{:error, {:forbidden, message}}`, which ends its watch
-  (`HalC2.PullRequests.Sync`). One that could not be read otherwise (Bitbucket unreachable,
-  the credentials refused, or no such pull request, which Bitbucket's 404 tells apart from
-  a refusal) is `{:error, :unreadable}`.
+  (`HalC2.PullRequests.Sync`). One Bitbucket does not have (its 404, which it tells apart
+  from a refusal) is `{:error, :not_found}`, and one that could not be read otherwise
+  (Bitbucket unreachable, the credentials refused) `{:error, :unreadable}`.
   """
   def summaries(refs) do
     Map.new(refs, fn {repository, number} ->
@@ -60,6 +60,9 @@ defmodule HalC2.PullRequests.Bitbucket do
     else
       {:error, {:forbidden, said}} ->
         {:error, {:forbidden, "#{repository}##{number}: #{said}"}}
+
+      {:error, {:not_found, _said}} ->
+        {:error, :not_found}
 
       _ ->
         {:error, :unreadable}
