@@ -30,6 +30,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     on that port (`"*.b.test"` covers `x.b.test`, not `b.test`; `"a.test"` covers port
     443, not SSH's 22, which `"a.test:22"` names), and is refused with a 403
     otherwise; a host let through that cannot be reached is a 502;
+  - however many connections come in at once, a listener has at most its share of them
+    (`@connections` here), and lets others through again once they end;
   - an SSH connection (git's, through `ssh -o ProxyCommand`) let through is relayed both
     ways, the client's greeting sent along with its CONNECT included (#1995);
   - a thread's session sandbox is the last one recorded; after a restart, the one its
@@ -53,6 +55,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   @patterns [:a, :wild, :local, :ssh, :ssh_local, :echo]
   @targets [:a, :sub, :bare, :local, :ssh, :ssh_local]
   @threads ["t1", "t2"]
+  # One more than the connections ever held open.
+  @connections 4
   @forge_greeting "SSH-2.0-HalC2TestForge\r\n"
   @client_greeting "SSH-2.0-OpenSSH_test\r\n"
 
@@ -116,6 +120,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
           do: [],
           else: [
             {4, {:call, __MODULE__, :connect, [oneof(open), oneof(@targets)]}},
+            {1, {:call, __MODULE__, :flood, [oneof(open)]}},
             {1, {:call, __MODULE__, :fail_acceptor, [oneof(open)]}}
           ]
         ) ++
@@ -167,8 +172,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     end
   end
 
-  def precondition(state, {:call, _, call, [key | _]}) when call in [:connect, :fail_acceptor],
-    do: MapSet.member?(open(state), key)
+  def precondition(state, {:call, _, call, [key | _]})
+      when call in [:connect, :flood, :fail_acceptor],
+      do: MapSet.member?(open(state), key)
 
   def precondition(state, {:call, _, :hold, [key]}),
     do: holdable?(key) and MapSet.member?(open(state), key)
@@ -306,6 +312,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   defp step?(_state, {:call, _, :fail_acceptor, _}, proxy_survived?),
     do: proxy_survived? == true
+
+  defp step?(_state, {:call, _, :flood, _}, result), do: result == {:waited, 403}
 
   defp step?(_state, {:call, _, :hold, _}, id), do: is_integer(id)
   defp step?(_state, {:call, _, :close_crashing, _}, gone?), do: gone? == true
@@ -569,6 +577,44 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     end
   end
 
+  # More silent connections to `key`'s listener than it may have, and one behind them
+  # that asks for a host no allowlist names: whether that one waited while they were
+  # open, and the status it got once they closed.
+  def flood(key) do
+    {:ok, %{socket: path}} = listen(key)
+
+    open = fn ->
+      {:ok, socket} =
+        :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :raw], 5_000)
+
+      socket
+    end
+
+    silent = for _ <- 1..(@connections + 1), do: open.()
+    last = open.()
+    :ok = :gen_tcp.send(last, "CONNECT #{host(:bare)} HTTP/1.1\r\nHost: x\r\n\r\n")
+
+    # The wait is for an answer that must not come.
+    waited = if :gen_tcp.recv(last, 0, 50) == {:error, :timeout}, do: :waited, else: :answered
+
+    most =
+      :hal_c2_agent_sandbox_proxy_workers
+      |> :ets.tab2list()
+      |> Enum.frequencies_by(&elem(&1, 0))
+      |> Map.values()
+      |> Enum.max(fn -> 0 end)
+
+    Enum.each(silent, &:gen_tcp.close/1)
+
+    if waited == :waited and most <= @connections do
+      {:ok, %{head: "HTTP/1.1 " <> <<status::binary-size(3), _::binary>>}} = read_head(last, "")
+      :gen_tcp.close(last)
+      {:waited, String.to_integer(status)}
+    else
+      {waited, most}
+    end
+  end
+
   # A connection to the echo host through `key`'s listener, left open: its id.
   def hold(key) do
     {:ok, %{socket: path}} = listen(key)
@@ -638,6 +684,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     File.rm_rf!(dir)
     Process.put({__MODULE__, :dir}, dir)
     HalC2.Prop.put_env(:agent_sandbox_socket_dir, dir)
+    HalC2.Prop.put_env(:agent_sandbox_connections, @connections)
 
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
