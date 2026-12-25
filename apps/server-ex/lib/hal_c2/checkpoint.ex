@@ -1098,6 +1098,59 @@ defmodule HalC2.Checkpoint do
     end
   end
 
+  @doc """
+  Whether git keeps the folder `inner` apart from the checkout at `outer`, a folder around
+  it: a repository or linked worktree of its own starts between them. Restoring one then
+  leaves the other's files alone, as git skips a repository inside the one it works on.
+  Not so a populated submodule, which a checkpoint of the checkout takes along, or a
+  repository started where the checkout has files of its own (in its index, or at
+  `commit`). A plain folder around a repository is apart from it too. When git cannot
+  say, they are not. Both are real paths (`HalC2.Checkpoint.Restores.real/1`).
+  """
+  @spec separate?(Path.t(), Path.t(), String.t()) :: boolean
+  def separate?(outer, inner, commit \\ "HEAD"),
+    do: bounded(:status, fn -> apart?(outer, inner, commit) end) == {:ok, true}
+
+  defp apart?(outer, inner, commit) do
+    case repository_between(outer, inner) do
+      nil ->
+        false
+
+      found ->
+        cond do
+          not repo?(outer) -> true
+          not holds?(outer, found, commit) -> true
+          true -> apart?(found, inner, commit)
+        end
+    end
+  end
+
+  # The outermost folder below `outer`, down to `inner`, that starts a repository.
+  defp repository_between(outer, inner) do
+    inner
+    |> Path.relative_to(outer)
+    |> Path.split()
+    |> Enum.scan(outer, &Path.join(&2, &1))
+    |> Enum.find(&File.exists?(Path.join(&1, ".git")))
+  end
+
+  # Whether the checkout at `cwd` has files of its own in the repository `found` inside
+  # it, or takes it as a submodule.
+  defp holds?(cwd, found, commit) do
+    name = Path.relative_to(found, cwd)
+    commit = resolved(cwd, commit)
+    list = ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", ":(literal)" <> name]
+
+    with {:ok, listed} <- git(cwd, list),
+         true <- listed |> String.split(<<0>>, trim: true) |> Enum.all?(&(&1 == name)),
+         {:ok, recorded} <- recorded_submodules(cwd, [commit]),
+         {:ok, captured} <- captured_submodules(cwd) do
+      Enum.any?(recorded ++ captured, fn {_name, sub} -> sub == found end)
+    else
+      _ -> true
+    end
+  end
+
   # A directory holding `.git` is its own top, which spares every capture a git run.
   defp top(cwd) do
     if File.exists?(Path.join(cwd, ".git")) do
@@ -1117,13 +1170,33 @@ defmodule HalC2.Checkpoint do
   end
 
   # The gitlinks of a `ls-files --stage` or `ls-tree` listing whose folder holds a
-  # checkout. Both start an entry with its mode and end it with a tab and its name.
+  # checkout. Both start an entry with its mode and end it with a tab and its name. A
+  # linked worktree of this same repository is staged as a gitlink too and is no
+  # submodule: sharing the repository's refs, it would be captured over the workspace's
+  # own ref and restored to the workspace's files.
   defp populated(top, listing) do
     for "160000 " <> entry <- String.split(listing, <<0>>, trim: true),
         [_, name] = String.split(entry, "\t", parts: 2),
         sub = Path.join(top, name),
         File.exists?(Path.join(sub, ".git")),
+        not linked_worktree?(top, sub),
         do: {name, sub}
+  end
+
+  # Only a linked worktree's git folder has a `commondir`, which spares every other
+  # submodule the git runs that say whose worktree it is.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp linked_worktree?(top, sub) do
+    common = ~w(rev-parse --path-format=absolute --git-common-dir)
+
+    with {:ok, "gitdir: " <> dir} <- File.read(Path.join(sub, ".git")),
+         dir = dir |> String.trim_trailing("\n") |> Path.expand(sub),
+         true <- File.exists?(Path.join(dir, "commondir")),
+         {:ok, repository} <- git(top, common) do
+      git(sub, common) == {:ok, repository}
+    else
+      _ -> false
+    end
   end
 
   # Names each captured submodule's commit as its gitlink in the private index.

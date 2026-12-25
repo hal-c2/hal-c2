@@ -2471,7 +2471,7 @@ defmodule HalC2.Orchestration do
   defp begin_turn_now(thread_id, turn) do
     # The provider's conversation may already be at a rewind the thread does not show yet.
     HalC2.Orchestration.Rollback.finish_left(thread_id)
-    HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
+    HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd), {thread_id, turn.ids.run})
 
     # An ACP agent's `ids.driver` is its instance.
     driver = HalC2.TextGeneration.driver(turn.ids.instance)

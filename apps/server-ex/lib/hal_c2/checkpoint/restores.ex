@@ -2,7 +2,8 @@ defmodule HalC2.Checkpoint.Restores do
   @moduledoc """
   The checkouts a restore is putting files back in right now, so a turn starting in
   one of them waits for the restore instead of working on files about to change
-  under it (upstream #23671).
+  under it (upstream #23671), and the checkouts turns went to work in, so a rewind does
+  not put files back under one (#3168).
 
   Checkouts are compared by real path, and one inside another counts as the same: a
   thread reaching the checkout through a symlink, a parent folder or a folder inside it
@@ -12,9 +13,19 @@ defmodule HalC2.Checkpoint.Restores do
   function returns or raises, or when its owner dies, so a failed or killed restore
   never leaves a turn waiting, and a restore whose caller was killed holds on until
   its guard has stopped the git still writing files.
+
+  A turn is written down in the step that lets it go, and `claim/2` holds a checkout in
+  the step that reads which turns were let go in it: a turn either shows up there or
+  waits. What is written down is only where a run went to work, not that it still does:
+  the thread's stream says that (`HalC2.Orchestration.run_under_way?/1`), so a run that
+  ends, however it ends, has nothing to give back here. One run is kept for each thread.
+  A registry that starts while turns run (it crashed, or an upgrade brought this in)
+  takes them from the sidebar rows and the turn watch.
   """
 
   use GenServer
+
+  @restarting "the checkout could not be marked as being restored (the registry was restarting); try again"
 
   @doc false
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -28,43 +39,64 @@ defmodule HalC2.Checkpoint.Restores do
   """
   @spec hold(Path.t(), (-> result), pid) :: result | {:error, String.t()} when result: var
   def hold(cwd, fun, owner \\ self()) do
-    case register(cwd, owner) do
-      nil ->
-        fun.()
-
-      :restarting ->
-        {:error,
-         "the checkout could not be marked as being restored (the registry was restarting); try again"}
-
-      {server, ref} ->
-        try do
-          fun.()
-        after
-          GenServer.cast(server, {:release, ref})
-        end
+    case register({:hold, real(cwd), owner}) do
+      nil -> fun.()
+      :restarting -> {:error, @restarting}
+      {server, ref} -> held(server, ref, fun)
     end
   end
 
-  defp register(cwd, owner) do
+  @typedoc """
+  What overlapped a checkout as it was claimed: the turns last let go in one that overlaps
+  it, each its thread's latest and perhaps over, and the folders other restores hold.
+  """
+  @type others :: %{
+          turns: [%{thread: String.t(), run: String.t(), path: Path.t()}],
+          holds: [Path.t()]
+        }
+
+  @doc """
+  `hold/2`, with `fun` given what overlapped the checkout as the hold began (`t:others/0`),
+  for it to decide whether to go on. Turns that come after wait until it returns. Of two
+  claims that overlap, the later one is given the earlier one's folder.
+  """
+  @spec claim(Path.t(), (others -> result)) :: result | {:error, String.t()} when result: var
+  def claim(cwd, fun) do
+    case register({:claim, real(cwd), self()}) do
+      nil -> fun.(%{turns: [], holds: []})
+      :restarting -> {:error, @restarting}
+      {server, {ref, others}} -> held(server, ref, fn -> fun.(others) end)
+    end
+  end
+
+  defp held(server, ref, fun) do
+    fun.()
+  after
+    GenServer.cast(server, {:release, ref})
+  end
+
+  defp register(request) do
     with server when is_pid(server) <- Process.whereis(__MODULE__),
-         do: {server, GenServer.call(server, {:hold, real(cwd), owner})}
+         do: {server, GenServer.call(server, request)}
   catch
     :exit, _ -> :restarting
   end
 
   @doc """
-  Returns once no restore holds a checkout overlapping `cwd`. A turn that has to wait
+  Returns once no restore holds a checkout overlapping `cwd`; `turn`, the thread and run
+  about to work there, is then what a `claim/2` is told of. A turn that has to wait
   emits `[:hal_c2, :checkpoint, :restore_wait]` with the `path` it waits on; each hold
   that ends emits `[:hal_c2, :checkpoint, :restore_released]` with its `path`, once the
   turns it no longer blocks are on their way. A registry that goes away holds nothing.
   """
-  @spec await(Path.t() | nil) :: :ok
-  def await(nil), do: :ok
+  @spec await(Path.t() | nil, {String.t(), String.t()} | nil) :: :ok
+  def await(cwd, turn \\ nil)
+  def await(nil, _turn), do: :ok
 
-  def await(cwd) do
+  def await(cwd, turn) do
     case Process.whereis(__MODULE__) do
       nil -> :ok
-      server -> GenServer.call(server, {:await, real(cwd)}, :infinity)
+      server -> GenServer.call(server, {:await, real(cwd), turn}, :infinity)
     end
   catch
     :exit, _ -> :ok
@@ -102,7 +134,34 @@ defmodule HalC2.Checkpoint.Restores do
   end
 
   @impl true
-  def init(nil), do: {:ok, %{holds: %{}, waiters: []}}
+  def init(nil) do
+    {:ok, %{holds: %{}, waiters: [], turns: running(HalC2.Orchestration.TurnWatch.drivers())}}
+  end
+
+  # The version before wrote no turns down. The turn watch is suspended by the same upgrade
+  # and cannot be asked.
+  @impl true
+  def code_change(_old, %{turns: _} = state, _extra), do: {:ok, state}
+
+  def code_change(_old, %{waiters: waiters} = state, _extra) do
+    waiters = for {from, path} <- waiters, do: {from, path, nil}
+    {:ok, Map.merge(state, %{waiters: waiters, turns: running([])})}
+  end
+
+  # The runs under way on this MC, by thread. One waiting for a restore as this starts is
+  # among them: it no longer waits, or is let go with the rest. A row follows its thread a
+  # moment later, so `drivers` adds the turns a process already drives.
+  defp running(drivers) do
+    rows = HalC2.Shell.query(mc: :local)
+    roots = for {{_mc, id}, {"project", row}} <- rows, into: %{}, do: {id, row["workspaceRoot"]}
+    driven = Map.new(drivers, fn {run, thread, _pid} -> {thread, run} end)
+
+    for {{_mc, id}, {"thread", row}} <- rows,
+        run = driven[id] || row["activeRunId"],
+        cwd = row["worktreePath"] || roots[row["projectId"]],
+        into: %{},
+        do: {id, {run, real(cwd)}}
+  end
 
   @impl true
   def handle_call({:hold, path, pid}, _from, state) do
@@ -110,12 +169,28 @@ defmodule HalC2.Checkpoint.Restores do
     {:reply, ref, put_in(state.holds[ref], path)}
   end
 
-  def handle_call({:await, path}, from, state) do
+  def handle_call({:claim, path, pid}, from, state) do
+    turns =
+      for {thread, {run, at}} <- state.turns,
+          overlap?(at, path),
+          do: %{thread: thread, run: run, path: at}
+
+    holds = state.holds |> Map.values() |> Enum.filter(&overlap?(&1, path))
+    {:reply, ref, state} = handle_call({:hold, path, pid}, from, state)
+    {:reply, {ref, %{turns: turns, holds: holds}}, state}
+  end
+
+  # A call a client of the version before sent.
+  def handle_call({:await, path}, from, state), do: handle_call({:await, path, nil}, from, state)
+
+  def handle_call({:await, path, turn}, from, state) do
+    state = superseded(state, turn)
+
     if held?(state, path) do
       :telemetry.execute([:hal_c2, :checkpoint, :restore_wait], %{}, %{path: path})
-      {:noreply, %{state | waiters: [{from, path} | state.waiters]}}
+      {:noreply, %{state | waiters: [{from, path, turn} | state.waiters]}}
     else
-      {:reply, :ok, state}
+      {:reply, :ok, let_go(state, path, turn)}
     end
   end
 
@@ -138,13 +213,34 @@ defmodule HalC2.Checkpoint.Restores do
         state = %{state | holds: holds}
 
         {free, waiting} =
-          Enum.split_with(state.waiters, fn {_from, path} -> not held?(state, path) end)
+          Enum.split_with(state.waiters, fn {_from, path, _turn} -> not held?(state, path) end)
 
-        for {from, _path} <- free, do: GenServer.reply(from, :ok)
+        state =
+          Enum.reduce(free, state, fn {_from, path, turn}, state -> let_go(state, path, turn) end)
+
+        for {from, _path, _turn} <- free, do: GenServer.reply(from, :ok)
         :telemetry.execute([:hal_c2, :checkpoint, :restore_released], %{}, %{path: held})
         %{state | waiters: waiting}
     end
   end
+
+  # A thread runs one turn at a time: the one it had is over, be it let go or still
+  # waiting here (one stopped as it waited, which is not to be taken for the latest once
+  # the restore ends).
+  defp superseded(state, nil), do: state
+
+  defp superseded(state, {thread, _run}) do
+    waiters =
+      Enum.map(state.waiters, fn
+        {from, path, {^thread, _}} -> {from, path, nil}
+        waiter -> waiter
+      end)
+
+    %{state | waiters: waiters, turns: Map.delete(state.turns, thread)}
+  end
+
+  defp let_go(state, _path, nil), do: state
+  defp let_go(state, path, {thread, run}), do: put_in(state.turns[thread], {run, path})
 
   defp held?(state, path), do: Enum.any?(Map.values(state.holds), &overlap?(&1, path))
 end
