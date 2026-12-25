@@ -655,6 +655,23 @@ defmodule HalC2.CheckpointTest do
       %{sub: Path.join(dir, "vendor/lib")}
     end
 
+    # A linked worktree inside the workspace is staged as a link too, and shares the
+    # repository's refs: a restore found the checkpoint's own ref there and wrote the
+    # workspace's files into it.
+    test "a restore leaves a linked worktree beside it alone", %{dir: dir} do
+      nested = Path.join(dir, "worktrees/n")
+      git!(dir, ["worktree", "add", "-q", "-b", "n", nested])
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.write!(Path.join(nested, "a.txt"), "being written\n")
+      File.write!(Path.join(nested, "new.txt"), "new\n")
+      File.write!(Path.join(dir, "a.txt"), "changed\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+      assert File.read!(Path.join(nested, "a.txt")) == "being written\n"
+      assert File.read!(Path.join(nested, "new.txt")) == "new\n"
+    end
+
     # With `submodule.recurse` set, the workspace's `git restore` checked each
     # submodule out at the commit the checkpoint recorded for it, moving its HEAD.
     test "a restore leaves its HEAD alone when git recurses into submodules",

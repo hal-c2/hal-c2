@@ -9,6 +9,12 @@ defmodule HalC2.CheckpointRestoresPropTest do
   its guard (`HalC2.Checkpoint.restore/2`) whose caller is killed holds on until the
   guard has stopped its writer. A registry that restarts holds nothing and lets every
   waiting turn go.
+
+  A rewind claims a checkout (#3168): it is told every thread whose latest turn was let go
+  in an overlapping one, with that turn's run, and every overlapping hold, so no turn is at
+  work there unseen; the turns that come after wait. An upgrade in place from the version
+  that wrote no turns down keeps every hold and waiting turn, and a turn that begins after
+  it is seen.
   """
 
   use ExUnit.Case, async: false
@@ -96,8 +102,9 @@ defmodule HalC2.CheckpointRestoresPropTest do
   # holds: a running restore's folder, whether the registry still knows it (a restart
   # forgets it), whether it is held for a guard (`guarded`) and whether the restore's
   # process still runs (`running`; a killed one's guard may still be stopping its git).
-  # waiters: a waiting turn's folder, and whether its process lives.
-  def initial_state, do: %{next: 0, holds: %{}, waiters: %{}}
+  # waiters: a waiting turn's folder and thread, and whether its process lives.
+  # turns: the run and folder of each thread's latest turn, once let go.
+  def initial_state, do: %{next: 0, holds: %{}, waiters: %{}, turns: %{}}
 
   def command(state) do
     names = elements(Map.keys(@canon))
@@ -108,8 +115,10 @@ defmodule HalC2.CheckpointRestoresPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :hold, [state.next, names, boolean()]}},
-        {4, {:call, __MODULE__, :await, [state.next, names]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {3, {:call, __MODULE__, :claim, [state.next, names]}},
+        {4, {:call, __MODULE__, :await, [state.next, names, elements(~w(t1 t2 t3))]}},
+        {1, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :upgrade, []}}
       ] ++
         if(running == [],
           do: [],
@@ -136,7 +145,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
     do: match?(%{alive: true}, state.waiters[w])
 
   def precondition(state, {:call, _, :hold, [id, _name, _guarded]}), do: id == state.next
-  def precondition(state, {:call, _, :await, [id, _name]}), do: id == state.next
+  def precondition(state, {:call, _, :claim, [id, _name]}), do: id == state.next
+  def precondition(state, {:call, _, :await, [id, _name, _thread]}), do: id == state.next
 
   def precondition(_state, _call), do: true
 
@@ -145,13 +155,17 @@ defmodule HalC2.CheckpointRestoresPropTest do
     %{state | next: h + 1, holds: Map.put(state.holds, h, hold)}
   end
 
-  def next_state(state, _result, {:call, _, :await, [w, name]}) do
+  def next_state(state, result, {:call, mod, :claim, [h, name]}),
+    do: next_state(state, result, {:call, mod, :hold, [h, name, false]})
+
+  # The thread's turn before is over, whether it was let go or still waits.
+  def next_state(state, _result, {:call, _, :await, [w, name, thread]}) do
     path = @canon[name]
-    state = %{state | next: w + 1}
+    state = %{state | next: w + 1, turns: Map.delete(state.turns, thread)}
 
     if blocked?(state, path),
-      do: put_in(state.waiters[w], %{path: path, alive: true}),
-      else: state
+      do: put_in(state.waiters[w], %{path: path, alive: true, thread: thread}),
+      else: put_in(state.turns[thread], {w, path})
   end
 
   # A guarded restore's caller killed: its guard still holds while it stops the git.
@@ -169,21 +183,47 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   def next_state(state, _result, {:call, _, :restart, []}) do
     holds = Map.new(state.holds, fn {h, hold} -> {h, %{hold | live: false}} end)
-    %{state | holds: holds, waiters: %{}}
+    %{state | holds: holds, waiters: %{}, turns: %{}}
+  end
+
+  # The state before named no thread for a waiting turn. No thread has a row here, so there
+  # is no turn from before for the registry to read.
+  def next_state(state, _result, {:call, _, :upgrade, []}) do
+    waiters = Map.new(state.waiters, fn {w, waiter} -> {w, %{waiter | thread: nil}} end)
+    %{state | waiters: waiters, turns: %{}}
   end
 
   defp ends(state, {:call, _, _, [h]}) do
     state = %{state | holds: Map.delete(state.holds, h)}
+    {waiting, free} = Map.split_with(state.waiters, fn {_w, w} -> blocked?(state, w.path) end)
 
-    %{
-      state
-      | waiters: Map.filter(state.waiters, fn {_w, %{path: path}} -> blocked?(state, path) end)
-    }
+    let_go =
+      for {w, %{thread: thread, path: path}} <- free,
+          thread != nil and latest?(state, w, thread),
+          into: %{},
+          do: {thread, {w, path}}
+
+    %{state | waiters: waiting, turns: Map.merge(state.turns, let_go)}
+  end
+
+  defp latest?(state, w, thread) do
+    not Map.has_key?(state.turns, thread) and
+      not Enum.any?(state.waiters, fn {other, waiter} -> other > w and waiter.thread == thread end)
   end
 
   def postcondition(_state, {:call, _, :hold, _}, result), do: result == :ok
 
-  def postcondition(state, {:call, _, :await, [_w, name]}, result),
+  def postcondition(state, {:call, _, :claim, [_h, name]}, result) do
+    path = @canon[name]
+
+    turns =
+      for {thread, {run, at}} <- state.turns, overlap?(at, path), do: {thread, "run-#{run}", at}
+
+    holds = for {_h, %{live: true, path: at}} <- state.holds, overlap?(at, path), do: at
+    result == {:ok, Enum.sort(turns), Enum.sort(holds)}
+  end
+
+  def postcondition(state, {:call, _, :await, [_w, name, _thread]}, result),
     do: result == if(blocked?(state, @canon[name]), do: :blocked, else: :returned)
 
   def postcondition(state, {:call, _, op, [h]} = call, result)
@@ -197,7 +237,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
     result == {ended, MapSet.new(woken), map_size(after_state.waiters)}
   end
 
-  def postcondition(_state, {:call, _, :abandon, _}, result), do: result == :ok
+  def postcondition(_state, {:call, _, op, _}, result) when op in [:abandon, :upgrade],
+    do: result == :ok
 
   def postcondition(state, {:call, _, :restart, []}, result) do
     woken = for {w, %{alive: true}} <- state.waiters, do: w
@@ -261,14 +302,47 @@ defmodule HalC2.CheckpointRestoresPropTest do
     end
   end
 
-  # A turn awaiting `name`: it either returns at once or the registry says it waits.
-  def await(w, name) do
+  # A rewind claiming `name`: what it is told overlaps, in the model's names.
+  def claim(h, name) do
     test = self()
     path = Path.join(Process.get(:root), name)
 
     pid =
       spawn(fn ->
-        :ok = Restores.await(path)
+        Restores.claim(path, fn others ->
+          send(test, {:claimed, h, others})
+
+          # As a held restore, it outlives any case; the case ends it.
+          receive do
+            :go -> :ok
+          after
+            :timer.minutes(10) -> :ok
+          end
+        end)
+      end)
+
+    holder = %{pid: pid, writer: nil, live: true}
+    Process.put(:holders, Map.put(Process.get(:holders), h, holder))
+    root = Restores.real(Process.get(:root))
+
+    receive do
+      {:claimed, ^h, %{turns: turns, holds: holds}} ->
+        turns = for t <- turns, do: {t.thread, t.run, Path.relative_to(t.path, root)}
+        {:ok, Enum.sort(turns), holds |> Enum.map(&Path.relative_to(&1, root)) |> Enum.sort()}
+    after
+      @receipt_ms -> :no_claim
+    end
+  end
+
+  # A turn of `thread` awaiting `name`: it either returns at once or the registry says it
+  # waits.
+  def await(w, name, thread) do
+    test = self()
+    path = Path.join(Process.get(:root), name)
+
+    pid =
+      spawn(fn ->
+        :ok = Restores.await(path, {thread, "run-#{w}"})
         send(test, {:awaited, w})
       end)
 
@@ -353,7 +427,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
     {released, woken(free), length(registered)}
   end
 
-  defp registered, do: for({{pid, _tag}, _path} <- :sys.get_state(Restores).waiters, do: pid)
+  defp registered,
+    do: for({{pid, _tag}, _path, _turn} <- :sys.get_state(Restores).waiters, do: pid)
 
   # A turn that stops waiting (its effect cancelled) dies where it waits.
   def abandon(w) do
@@ -378,6 +453,17 @@ defmodule HalC2.CheckpointRestoresPropTest do
     waiting = Process.get(:waiters)
     Process.put(:waiters, %{})
     {:ok, woken(waiting)}
+  end
+
+  # An upgrade in place, with the state the version before had.
+  def upgrade do
+    :sys.replace_state(Restores, fn state ->
+      %{holds: state.holds, waiters: for({from, path, _} <- state.waiters, do: {from, path})}
+    end)
+
+    :ok = :sys.suspend(Restores)
+    :ok = :sys.change_code(Restores, Restores, "1", [])
+    :sys.resume(Restores)
   end
 
   defp woken(waiters) do

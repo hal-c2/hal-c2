@@ -48,6 +48,86 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     World.create_thread(context, other, "demo", %{"worktreePath" => path})
   end
 
+  step ~r/^thread "(?<other>[^"]+)" is running a turn in a (?<where>folder inside|folder around|linked worktree inside) the worktree of "(?<thread>[^"]+)"$/,
+       %{args: [other, where, thread]} = context do
+    worktree = World.thread(context, thread)["worktreePath"]
+
+    path =
+      case where do
+        "folder inside" ->
+          tap(Path.join(worktree, "packages/app"), &File.mkdir_p!/1)
+
+        "folder around" ->
+          Path.dirname(worktree)
+
+        "linked worktree inside" ->
+          path = Path.join(worktree, ".worktrees/#{other}")
+          World.git!(worktree, ["worktree", "add", "-q", "-b", other, path])
+          File.write!(Path.join(path, "unsaved.txt"), "being written\n")
+          path
+      end
+
+    working(context, other, path, thread)
+  end
+
+  step "thread {string} is running a turn in the worktree of {string} through a symbolic link",
+       %{args: [other, thread]} = context do
+    link = Path.join(context.mc.home, "link-#{other}")
+    File.ln_s!(World.thread(context, thread)["worktreePath"], link)
+    working(context, other, link, thread)
+  end
+
+  # `other` at work in `path` while `thread` has a run to rewind.
+  defp working(context, other, path, thread) do
+    context = World.create_thread(context, other, "demo", %{"worktreePath" => path})
+    World.send_turn(context, other, "wait for me")
+    World.await_runs(context, other, ["running"])
+
+    context
+    |> complete_through(thread, 2)
+    |> Map.merge(%{busy: path, busy_before: folder_files(path)})
+  end
+
+  step "the command fails saying that {string} is running a turn in that folder",
+       %{args: [other]} = context do
+    assert {:error, message, _} = context.reply
+
+    assert message =~
+             ~s("#{other}" is running a turn in #{Checkpoint.Restores.real(context.busy)})
+
+    assert message =~ "without restoring files"
+    context
+  end
+
+  step "no file in the worktree of {string} is changed", %{args: [thread]} = context do
+    assert tree(cwd(context, thread)) == context.tree_before
+    assert File.exists?(Path.join(cwd(context, thread), "run-2.txt"))
+    context
+  end
+
+  step "the worktree of {string} holds its files as of run {int}",
+       %{args: [thread, n]} = context do
+    assert {:ok, _} = context.reply
+    cwd = cwd(context, thread)
+    assert File.exists?(Path.join(cwd, "run-#{n}.txt"))
+    refute File.exists?(Path.join(cwd, "run-#{n + 1}.txt"))
+    context
+  end
+
+  step "the files in the folder of {string} are as they were", context do
+    assert context.busy_before["unsaved.txt"] == "being written\n"
+    assert folder_files(context.busy) == context.busy_before
+    context
+  end
+
+  defp folder_files(path) do
+    for name <- File.ls!(path),
+        file = Path.join(path, name),
+        File.regular?(file),
+        into: %{},
+        do: {name, File.read!(file)}
+  end
+
   step "the user has staged {string} in the worktree", %{args: [file]} = context do
     cwd = cwd(context, "t1")
     File.write!(Path.join(cwd, file), "staged change\n", [:append])

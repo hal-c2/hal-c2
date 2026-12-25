@@ -1240,6 +1240,106 @@ defmodule HalC2.Checkpoint do
     end
   end
 
+  @doc """
+  Whether the folder `cwd` is in no checkout: in no repository, or in a bare one. Not when
+  git cannot say (it fails, or runs past its limit), which `repo?/1` does not tell apart.
+  """
+  @spec no_checkout?(Path.t()) :: boolean
+  def no_checkout?(cwd) do
+    case bounded(:status, fn -> workspace(cwd) end) do
+      {:ok, :none} -> true
+      # `HalC2.Git` has git refuse a bare repository.
+      {:ok, {:error, err}} when is_binary(err) -> err =~ "cannot use bare repository"
+      _ -> false
+    end
+  end
+
+  @doc """
+  Whether git keeps the folder `inner` apart from the checkout at `outer`, a folder around
+  it: a repository or linked worktree of its own starts between them. Restoring one then
+  leaves the other's files alone, as git skips a repository inside the one it works on.
+  Not so a populated submodule, which a checkpoint of the checkout takes along, a
+  repository started where the checkout has files of its own (in its index, or at
+  `commit`), one in place of a file or link `commit` has, which putting that back
+  removes, or one git cleans away as plain files, its git folder being gone or lying in
+  the checkout under another name than `.git`. A plain folder around a repository is
+  apart from it too. When git cannot say, they are not. Both are real paths
+  (`HalC2.Checkpoint.Restores.real/1`).
+  """
+  @spec separate?(Path.t(), Path.t(), String.t()) :: boolean
+  def separate?(outer, inner, commit \\ "HEAD"),
+    do: bounded(:status, fn -> apart?(outer, inner, commit) end) == {:ok, true}
+
+  defp apart?(outer, inner, commit) do
+    case repository_between(outer, inner) do
+      nil ->
+        false
+
+      found ->
+        cond do
+          no_checkout?(outer) -> true
+          not holds?(outer, found, commit) -> true
+          # A submodule of `outer` that is `inner` itself: nothing is left to look at.
+          found == inner -> false
+          true -> apart?(found, inner, commit)
+        end
+    end
+  end
+
+  # The outermost folder below `outer`, down to `inner`, that starts a repository.
+  defp repository_between(outer, inner) do
+    inner
+    |> Path.relative_to(outer)
+    |> Path.split()
+    |> Enum.scan(outer, &Path.join(&2, &1))
+    |> Enum.find(&File.exists?(Path.join(&1, ".git")))
+  end
+
+  # Whether restoring the checkout at `cwd` to `commit` changes the repository `found`
+  # inside it: it has files of its own there, takes it as a submodule, or would remove it.
+  defp holds?(cwd, found, commit) do
+    name = Path.relative_to(found, cwd)
+    commit = resolved(cwd, commit)
+    list = ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", ":(literal)" <> name]
+
+    # A linked worktree goes with its repository, which may be in the checkout too.
+    with {:ok, [^found, repository]} <-
+           git_paths(found, ~w(--show-toplevel), ~w(--git-common-dir)),
+         false <- cleaned?(folders_to(repository, cwd)),
+         {:ok, false} <-
+           replaced?(cwd, folders_to(found, cwd) ++ folders_to(repository, cwd), commit),
+         {:ok, listed} <- git(cwd, list),
+         true <- listed |> String.split(<<0>>, trim: true) |> Enum.all?(&(&1 == name)),
+         {:ok, recorded} <- recorded_submodules(cwd, [commit]),
+         {:ok, captured} <- captured_submodules(cwd) do
+      Enum.any?(recorded ++ captured, fn {_name, sub} -> sub == found end)
+    else
+      _ -> true
+    end
+  end
+
+  # `git clean` keeps what is in a `.git`, and takes any other git folder (a bare
+  # repository, a `--separate-git-dir`) for plain files.
+  defp cleaned?([]), do: false
+  defp cleaned?(folders), do: not Enum.any?(folders, &(Path.basename(&1) == ".git"))
+
+  # Whether `commit` has a file or link where one of these folders is.
+  defp replaced?(cwd, folders, commit) do
+    specs = folders |> Enum.uniq() |> Enum.map(&(":(literal)" <> &1))
+
+    with {:ok, out} <- git(cwd, ["ls-tree", "-z", commit, "--" | specs]),
+         do: {:ok, Enum.any?(files_listed(out), &(&1 in folders))}
+  end
+
+  # The names in `cwd` of the folders on the way to `path`, itself the last; none for a
+  # path elsewhere.
+  defp folders_to(path, cwd) do
+    case Path.relative_to(path, cwd) do
+      "/" <> _ -> []
+      name -> name |> Path.split() |> Enum.scan(&Path.join(&2, &1))
+    end
+  end
+
   # A directory holding `.git` is its own top, which spares every capture a git run.
   defp top(cwd) do
     if File.exists?(Path.join(cwd, ".git")) do
@@ -1259,13 +1359,33 @@ defmodule HalC2.Checkpoint do
   end
 
   # The gitlinks of a `ls-files --stage` or `ls-tree` listing whose folder holds a
-  # checkout. Both start an entry with its mode and end it with a tab and its name.
+  # checkout. Both start an entry with its mode and end it with a tab and its name. A
+  # linked worktree of this same repository is staged as a gitlink too and is no
+  # submodule: sharing the repository's refs, it would be captured over the workspace's
+  # own ref and restored to the workspace's files.
   defp populated(top, listing) do
     for "160000 " <> entry <- String.split(listing, <<0>>, trim: true),
         [_, name] = String.split(entry, "\t", parts: 2),
         sub = Path.join(top, name),
         File.exists?(Path.join(sub, ".git")),
+        not linked_worktree?(top, sub),
         do: {name, sub}
+  end
+
+  # Only a linked worktree's git folder has a `commondir`, which spares every other
+  # submodule the git runs that say whose worktree it is.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp linked_worktree?(top, sub) do
+    common = ~w(rev-parse --path-format=absolute --git-common-dir)
+
+    with {:ok, "gitdir: " <> dir} <- File.read(Path.join(sub, ".git")),
+         dir = dir |> String.trim_trailing("\n") |> Path.expand(sub),
+         true <- File.exists?(Path.join(dir, "commondir")),
+         {:ok, repository} <- git(top, common) do
+      git(sub, common) == {:ok, repository}
+    else
+      _ -> false
+    end
   end
 
   # Names each captured submodule's commit as its gitlink in the private index.
