@@ -361,7 +361,10 @@ defmodule HalC2.Flows.GitHubPoll do
     |> Enum.min()
   end
 
-  defp poll(state, due?) do
+  defp poll(state, due?),
+    do: HalC2.CommandTurns.background(fn -> poll_watched(state, due?) end)
+
+  defp poll_watched(state, due?) do
     state = forget_unarmed(state)
     failed = wake()
     watching = watchers()

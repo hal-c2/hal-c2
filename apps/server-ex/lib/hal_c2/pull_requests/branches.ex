@@ -75,7 +75,8 @@ defmodule HalC2.PullRequests.Branches do
   """
   def lookup(cwd, branch, opts \\ []) do
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, {canonical(cwd), branch}, fresh(opts)}, :infinity)
+      cwd = canonical(cwd)
+      call({cwd, branch}, opts, cwd)
     else
       {GitHub.branch_pull_request(cwd, branch), true}
     end
@@ -90,7 +91,7 @@ defmodule HalC2.PullRequests.Branches do
     key = {:open, String.downcase(host), String.downcase(repository)}
 
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), cwd}, :infinity)
+      call(key, opts, cwd)
     else
       {GitHub.open_pull_requests(cwd, host, repository), true}
     end
@@ -131,7 +132,7 @@ defmodule HalC2.PullRequests.Branches do
     key = {:reader, cwd && canonical(cwd), {remote[:url], String.downcase(remote.repository)}}
 
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), {cwd, remote}}, :infinity)
+      call(key, opts, {cwd, remote})
     else
       {HalC2.SourceControl.ChangeRequests.forgejo_reader(cwd, remote), true}
     end
@@ -235,6 +236,12 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
+  # Says whether the caller is a sweep: the read runs in a process of its own.
+  defp call(key, opts, cwd) do
+    background? = HalC2.CommandTurns.background?()
+    GenServer.call(__MODULE__, {:lookup, key, fresh(opts), cwd, background?}, :infinity)
+  end
+
   @doc """
   Forgets what is held of the branches of checkout `cwd`, or of every one, so they are
   asked again. The last pull request found (`last_known/3`) stays.
@@ -289,7 +296,8 @@ defmodule HalC2.PullRequests.Branches do
        known_max: Keyword.get(opts, :known_max, @known_max),
        reading: %{},
        readers: %{},
-       started: %{}
+       started: %{},
+       background: []
      }}
   end
 
@@ -297,7 +305,11 @@ defmodule HalC2.PullRequests.Branches do
   def handle_call({:lookup, {cwd, _branch} = key, fresh?}, from, state),
     do: handle_call({:lookup, key, fresh?, cwd}, from, state)
 
-  def handle_call({:lookup, key, fresh, cwd}, from, state) do
+  # As an MC from before background lookups were told apart asks.
+  def handle_call({:lookup, key, fresh, cwd}, from, state),
+    do: handle_call({:lookup, key, fresh, cwd, false}, from, state)
+
+  def handle_call({:lookup, key, fresh, cwd, background?}, from, state) do
     now = now()
     entry = state.entries[key]
 
@@ -309,14 +321,19 @@ defmodule HalC2.PullRequests.Branches do
       entry && slowed?(state.entries, {key, entry}, now) ->
         {:reply, {entry.answer, false}, state}
 
-      (ref = state.reading[key]) && joins?(state.started[ref], fresh) ->
+      (ref = state.reading[key]) && joins?(state.started[ref], fresh) &&
+          (background? or ref not in background(state)) ->
         {:noreply, update_in(state.readers[ref], &[from | &1])}
 
-      # A read under way that began before `fresh` is left to answer its own callers:
-      # this one starts after it, and is the one kept.
+      # A read under way that began before `fresh`, or that waits its turn behind what
+      # people asked for while a person asks, is left to answer its own callers: this one
+      # starts after it, and is the one kept.
       true ->
         read = reader(state, key, cwd)
-        %Task{ref: ref} = Task.async(fn -> safely(read) end)
+        run = fn -> safely(read) end
+        run = if background?, do: fn -> HalC2.CommandTurns.background(run) end, else: run
+        %Task{ref: ref} = Task.async(run)
+        behind = background(state)
 
         {:noreply,
          %{
@@ -324,7 +341,8 @@ defmodule HalC2.PullRequests.Branches do
            | reading: Map.put(state.reading, key, ref),
              readers: Map.put(state.readers, ref, [from]),
              started: Map.put(state.started, ref, now)
-         }}
+         }
+         |> Map.put(:background, if(background?, do: [ref | behind], else: behind))}
     end
   end
 
@@ -400,6 +418,7 @@ defmodule HalC2.PullRequests.Branches do
     now = now()
     {readers, state} = pop_in(state.readers[ref])
     {started, state} = pop_in(state.started[ref])
+    state = Map.put(state, :background, List.delete(background(state), ref))
     Enum.each(readers, &GenServer.reply(&1, {answer, true}))
 
     case Enum.find(state.reading, fn {_, reading} -> reading == ref end) do
@@ -439,6 +458,10 @@ defmodule HalC2.PullRequests.Branches do
 
   defp known(%{known: known}, key, {:ok, _}), do: Map.delete(known, key)
   defp known(%{known: known}, _key, _error), do: known
+
+  # The reads under way that only the MC's own sweeps asked for. A state from before
+  # they were told apart has none.
+  defp background(state), do: Map.get(state, :background, [])
 
   # Whether a reader asking past what was read before `fresh` can share a read that began
   # at `started`.

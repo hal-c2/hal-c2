@@ -7,14 +7,15 @@ defmodule HalC2.Vcs.Watch do
   something changed. Local status is read again when told (`refresh/1`: a turn
   ended, a git action ran); remote status is fetched on the background activity
   settings' `automaticGitFetchInterval` (never at 0) while a client in front shows
-  this checkout (`HalC2.BackgroundPolicy`), and a clean checkout of its default branch
+  this checkout (`HalC2.BackgroundPolicy`), less often from a remote that keeps failing
+  (`HalC2.Vcs.Fetches`), and a clean checkout of its default branch
   that fell behind is fast-forwarded when the project says `defaultAutoPull`; the local
   status is read again after, so it is never older than the counts beside it. An MC
   without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) only fetches when asked (`vcs.refreshStatus`).
 
   The status is read in several places at once (a turn's end looks the pull request up
-  off this process, `vcs.refreshStatus` reads it all in its caller), so each read is
+  off this process, `vcs.refreshStatus` in `HalC2.Vcs.Refreshes`), so each read is
   stamped when it begins (`stamp/0`). One that began before the status held was read
   leaves its local status and counts out, and one that began before the pull request
   held was read leaves the pull request: a slow read cannot put back a branch switched
@@ -167,6 +168,9 @@ defmodule HalC2.Vcs.Watch do
        local: nil,
        remote: nil,
        timer: schedule_fetch(),
+       # When the timed fetch last fired: that is when it was due, however long it waits
+       # behind a read (`HalC2.Vcs.Fetches`).
+       ticked: nil,
        pr_branch: nil,
        read: read,
        pr_read: read,
@@ -341,16 +345,20 @@ defmodule HalC2.Vcs.Watch do
      |> Map.put_new(:followed, nil)
      |> Map.put_new(:reading, nil)
      |> Map.put_new(:git_dir, nil)
-     |> Map.put_new(:closed, false)}
+     |> Map.put_new(:closed, false)
+     |> Map.put_new(:ticked, nil)}
   end
 
   # The fetch runs off this process like a refresh's full read (`start_read/2`), so a
   # refresh meanwhile still shows HEAD at once.
   @impl true
   def handle_info(tick, state) when tick in [:fetch, :fetch_off] do
+    # Read before the next one is armed, so two are never less than the interval apart.
+    at = Vcs.now()
+
     if state.closed or gone?(state),
       do: {:noreply, check_open(state)},
-      else: {:noreply, tick(tick, %{state | timer: schedule_fetch()})}
+      else: {:noreply, tick(tick, %{state | ticked: at, timer: schedule_fetch()})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _}, %{lookup: {ref, again?, _}} = state) do
@@ -393,10 +401,11 @@ defmodule HalC2.Vcs.Watch do
   defp first_read(%{cwd: cwd} = state) do
     {git_dir, local, remote, branch} =
       case bounded(fn ->
-             {git_dir(cwd), Vcs.local_status(cwd), Vcs.remote_status(cwd, pr: true),
+             {git_dir(cwd), Vcs.read_halves(cwd, pr: true, check_lock: false),
               Git.current_branch(cwd)}
            end) do
-        {:ok, read} -> read
+        {:ok, {git_dir, {{:ok, local}, remote}, branch}} -> {git_dir, local, remote, branch}
+        {:ok, {git_dir, {_error, remote}, branch}} -> {git_dir, Vcs.not_a_repo(), remote, branch}
         _ -> {nil, Vcs.not_a_repo(), nil, nil}
       end
 
@@ -521,8 +530,7 @@ defmodule HalC2.Vcs.Watch do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        with {:ok, {local, remote}} <-
-               bounded(fn -> {Vcs.read_status(cwd), Vcs.remote_status(cwd)} end),
+        with {:ok, {local, remote}} <- bounded(fn -> Vcs.read_halves(cwd) end),
              do: GenServer.cast(watcher, {:read, read_at, local, remote})
       end)
 
@@ -535,10 +543,11 @@ defmodule HalC2.Vcs.Watch do
   defp start_read(state, :fetch) do
     watcher = self()
     cwd = state.cwd
+    {at, interval} = {state.ticked || Vcs.now(), fetch_interval()}
 
     {pid, ref} =
       spawn_monitor(fn ->
-        Vcs.fetch_upstream(cwd)
+        Vcs.fetch_upstream_timed(cwd, at, interval)
         read_at = stamp()
 
         with {:ok, {branch, remote}} <-
@@ -638,9 +647,17 @@ defmodule HalC2.Vcs.Watch do
   # Checked again every 30 s while fetching is off, so turning it on takes effect.
   # The timer is kept as `{message, ref}`: what fires next, and when.
   defp schedule_fetch do
+    case fetch_interval() do
+      0 -> {:fetch_off, Process.send_after(self(), :fetch_off, 30_000)}
+      ms -> {:fetch, Process.send_after(self(), :fetch, ms)}
+    end
+  end
+
+  # 0 for never.
+  defp fetch_interval do
     case HalC2.BackgroundPolicy.settings()["automaticGitFetchInterval"] do
-      ms when is_integer(ms) and ms > 0 -> {:fetch, Process.send_after(self(), :fetch, ms)}
-      _ -> {:fetch_off, Process.send_after(self(), :fetch_off, 30_000)}
+      ms when is_integer(ms) and ms > 0 -> ms
+      _ -> 0
     end
   end
 

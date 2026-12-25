@@ -62,6 +62,151 @@ defmodule HalC2.Vcs.FetchesTest do
     refute_received {:fetching, _, _}
   end
 
+  # --- a remote that keeps failing ---------------------------------------------------------
+
+  defp clock(ms) do
+    if :persistent_term.get({__MODULE__, :clock}, nil) == nil do
+      :persistent_term.put({__MODULE__, :clock}, :atomics.new(1, signed: true))
+      on_exit(fn -> :persistent_term.erase({__MODULE__, :clock}) end)
+      on_exit(fn -> Application.delete_env(:hal_c2, :vcs_clock) end)
+      ref = :persistent_term.get({__MODULE__, :clock})
+      Application.put_env(:hal_c2, :vcs_clock, fn -> :atomics.get(ref, 1) end)
+    end
+
+    :atomics.put(:persistent_term.get({__MODULE__, :clock}), 1, ms)
+  end
+
+  # A timed fetch due at `at`: whether it ran, ended with `result`.
+  defp tick(cwd, at, interval, result) do
+    clock(at)
+    call = {:fetch, Fetches.key(cwd, "origin"), cwd, {at, interval}}
+    request = :gen_server.send_request(Fetches, call)
+
+    if phase(cwd) == :running do
+      send(started(cwd), {:done, result})
+      assert answer(request) == result
+      true
+    else
+      assert answer(request) == :held
+      false
+    end
+  end
+
+  @refused {:error, "unreachable"}
+
+  # The seconds, over an hour of ticks, at which the timed fetch ran.
+  defp ran(cwd, interval),
+    do: for(at <- 0..3_600//interval, tick(cwd, at * 1_000, interval * 1_000, @refused), do: at)
+
+  test "a remote that keeps failing is fetched after 30 s, doubling up to 15 minutes", %{a: a} do
+    assert ran(a, 30) == [0, 30, 90, 210, 450, 930, 1_830, 2_730]
+  end
+
+  test "a longer interval is never shortened, and stretched by the doubling past it", %{a: a} do
+    assert ran(a, 300) == [0, 300, 600, 900, 1_200, 1_800, 2_700, 3_600]
+    :ok = Fetches.fetched(a, "origin")
+    assert ran(a, 1_200) == [0, 1_200, 2_400, 3_600]
+  end
+
+  test "a changed interval counts from the next tick", %{a: a} do
+    assert tick(a, 0, 600_000, @refused)
+    refute tick(a, 599_999, 600_000, @refused)
+    assert tick(a, 30_000, 30_000, @refused)
+    refute tick(a, 90_000, 600_000, @refused)
+  end
+
+  test "the first fetch that succeeds, timed or by hand, brings the interval back", %{a: a} do
+    for at <- [0, 30_000, 90_000], do: assert(tick(a, at, 30_000, @refused))
+    refute tick(a, 120_000, 30_000, :ok)
+
+    # By hand, at once; another failure keeps the wait growing.
+    asked = wait_on(a)
+    send(started(a), {:done, @refused})
+    assert answer(asked) == @refused
+    refute tick(a, 330_000, 30_000, :ok)
+
+    asked = wait_on(a)
+    send(started(a), {:done, :ok})
+    assert answer(asked) == :ok
+    assert tick(a, 360_000, 30_000, :ok)
+    assert tick(a, 390_000, 30_000, @refused)
+    assert tick(a, 420_000, 30_000, @refused)
+  end
+
+  test "a pull that fetched ends the wait, whether it claimed a fetch or not", %{a: a, b: b} do
+    for at <- [0, 30_000], do: assert(tick(a, at, 30_000, @refused))
+    :ok = Fetches.fetched(a, "origin")
+    assert tick(a, 60_000, 30_000, @refused)
+
+    :ok = Fetches.enqueue(b, "origin")
+    :ok = Fetches.enqueue(a, "origin")
+    assert Fetches.claim(a, "origin") == :claimed
+    Fetches.release(a, "origin", true)
+    send(started(b), {:done, :ok})
+    assert tick(a, 60_001, 30_000, :ok)
+  end
+
+  test "another remote, and another repository, do not wait", %{a: a, b: b} do
+    assert tick(a, 0, 30_000, @refused)
+    refute tick(a, 1, 30_000, @refused)
+    assert tick(b, 1, 30_000, :ok)
+
+    fork = {elem(Fetches.key(a, "origin"), 0), "fork"}
+    request = :gen_server.send_request(Fetches, {:fetch, fork, a, {1, 30_000}})
+    send(started(a), {:done, :ok})
+    assert answer(request) == :ok
+  end
+
+  test "a caller that stopped waiting on a fetch still running counts nothing", %{a: a} do
+    clock(0)
+    assert Fetches.fetch(a, "origin", 0, tick: {0, 30_000}) == :running
+    fetch = started(a)
+    assert :sys.get_state(Fetches).failed == %{}
+    send(fetch, {:done, :ok})
+    assert tick(a, 1, 30_000, :ok)
+  end
+
+  # A host that never answers takes minutes to fail: the wait does not run out under it.
+  test "a fetch that took minutes to fail is waited out from when it failed", %{a: a} do
+    clock(0)
+    request = wait_on(a)
+    fetch = started(a)
+    clock(300_000)
+    send(fetch, {:done, @refused})
+    assert answer(request) == @refused
+    assert tick(a, 300_000, 30_000, @refused)
+    refute tick(a, 330_000, 30_000, @refused)
+    assert tick(a, 360_000, 30_000, @refused)
+  end
+
+  test "a failure nobody has retried is dropped as others fail", %{a: a, b: b} do
+    assert tick(a, 0, 30_000, @refused)
+    assert tick(b, 1_800_001, 30_000, @refused)
+    assert Map.keys(:sys.get_state(Fetches).failed) == [Fetches.key(b, "origin")]
+  end
+
+  test "a server from before failures were remembered goes on", %{a: a} do
+    clock(0)
+    :ok = Fetches.enqueue(a, "origin")
+    fetch = started(a)
+
+    :sys.replace_state(Fetches, fn state ->
+      entries = Map.new(state.entries, fn {key, entry} -> {key, Map.delete(entry, :due)} end)
+
+      {:ok, state} =
+        Fetches.code_change(nil, %{Map.delete(state, :failed) | entries: entries}, [])
+
+      state
+    end)
+
+    waiter = wait_on(a)
+    _ = Fetches.phases()
+    send(fetch, {:done, @refused})
+    assert answer(waiter) == @refused
+    refute tick(a, 29_999, 30_000, :ok)
+    assert tick(a, 30_000, 30_000, :ok)
+  end
+
   test "fetches past the slots wait their turn", %{a: a, b: b} do
     :ok = Fetches.enqueue(a, "origin")
     :ok = Fetches.enqueue(b, "origin")

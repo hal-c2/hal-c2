@@ -145,7 +145,9 @@ defmodule HalC2.PullRequests.Discovery do
 
   # `targets` is nil for every unsettled thread, else `%{thread_id => fresh?}`.
   defp synchronize(state, targets, backfill?) do
-    synchronized = pass(state, targets, backfill?)
+    synchronized =
+      HalC2.CommandTurns.background(fn -> pass(state, targets, backfill?) end)
+
     persist_retry(state.retry, synchronized.retry)
     synchronized
   end

@@ -249,7 +249,9 @@ defmodule HalC2.StorageCleanup do
     )
   end
 
-  defp run(state) do
+  defp run(state), do: HalC2.CommandTurns.background(fn -> sweep(state) end)
+
+  defp sweep(state) do
     settings = HalC2.Settings.settings()
     now = System.system_time(:millisecond)
 

@@ -367,7 +367,10 @@ defmodule HalC2.PullRequests.Sync do
   defp unsettled?(row), do: row["settledOverride"] != "settled" and row["settledAt"] == nil
 
   # `only` is nil for every due link, else the set of groups to read.
-  defp sweep(state, only) do
+  defp sweep(state, only),
+    do: HalC2.CommandTurns.background(fn -> sweep_links(state, only) end)
+
+  defp sweep_links(state, only) do
     now = System.system_time(:millisecond)
 
     rows = for row <- threads(), row["archivedAt"] == nil, do: row

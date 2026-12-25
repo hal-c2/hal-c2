@@ -14,7 +14,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     failure in a row up to 15 minutes), fresh or not, and one followed by a long quiet
     starts over; one a hand refresh meets inside the wait leaves it as it was, except
     that a Forgejo server's rate limit is waited out in full from that answer;
-  - readers asking at once share one read and one answer;
+  - readers asking at once share one read and one answer, but a person does not share one
+    only a sweep asked for (`HalC2.CommandTurns.background/1`): theirs is a second read;
   - a forgotten or removed checkout's branches are asked again, and no other's; a
     forgotten pull request's branches are asked again, and no other's;
   - a repository's open pull requests are held as one answer, believed for 30 seconds,
@@ -262,6 +263,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :lookup, [key(), hand_fresh(), oneof([1, 1, 2, 3]), takes()]}},
+        {2, {:call, __MODULE__, :lookup_with_sweeps, [key(), sweeps()]}},
         {4,
          {:call, __MODULE__, :status,
           [
@@ -308,6 +310,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     if around == [], do: [], else: [{12, oneof(around)}]
   end
 
+  # Which of the readers asking at once are sweeps.
+  defp sweeps, do: oneof([[true, false], [false, true], [true, true, false], [true, false, true]])
+
   # How long the host takes to answer a read.
   defp takes, do: frequency([{4, 0}, {1, 1_000}, {1, 20_000}])
 
@@ -324,6 +329,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   def next_state(state, _result, {:call, _, :lookup, [key, fresh?, _n, takes]}) do
     {state, _, _} = step_lookup(state, key, fresh?, takes)
+    state
+  end
+
+  def next_state(state, _result, {:call, _, :lookup_with_sweeps, [key, _sweeps]}) do
+    {state, _, _} = step_lookup(state, key, false)
     state
   end
 
@@ -572,6 +582,14 @@ defmodule HalC2.PullRequestBranchesPropTest do
     asked == expected_asked and answers == List.duplicate(expected, n)
   end
 
+  # One read for the sweeps ahead of the first person, and one for everyone from then on.
+  def postcondition(state, {:call, _, :lookup_with_sweeps, [key, sweeps]}, {answers, asked}) do
+    {_, expected, read} = step_lookup(state, key, false)
+
+    asked == read * if(hd(sweeps) and false in sweeps, do: 2, else: 1) and
+      answers == List.duplicate(expected, length(sweeps))
+  end
+
   def postcondition(
         state,
         {:call, _, :lookup_pooled, [cwd, branch, fresh?, on_read?, identity]},
@@ -621,11 +639,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def lookup(key, fresh, n, takes) do
     fresh = real_fresh(fresh)
 
+    # As an MC from before sweeps were told apart asks.
     message =
       case key do
-        @open -> {:lookup, key, fresh, "/a"}
-        {:list, _, _} -> {:lookup, key, fresh, {"/a", remote(key), nil}}
         {_cwd, _branch} -> {:lookup, key, fresh}
+        _repository -> {:lookup, key, fresh, reads_in(key)}
       end
 
     requests = for _ <- 1..n, do: :gen_server.send_request(Branches, message)
@@ -661,6 +679,30 @@ defmodule HalC2.PullRequestBranchesPropTest do
     _ = :sys.get_state(Branches)
     {answers, asked}
   end
+
+  # A reader for each of `sweeps`, true for a sweep's, all in before GitHub answers.
+  def lookup_with_sweeps(key, sweeps) do
+    requests =
+      for sweep? <- sweeps,
+          do: :gen_server.send_request(Branches, {:lookup, key, false, reads_in(key), sweep?})
+
+    reads = map_size(:sys.get_state(Branches).readers)
+
+    for _ <- 1..reads//1 do
+      receive do
+        {:fetching, _key, pid} -> send(pid, :answer)
+      end
+    end
+
+    answers = for r <- requests, do: elem(:gen_server.receive_response(r, 5_000), 1)
+    _ = :sys.get_state(Branches)
+    {answers, reads}
+  end
+
+  # What a read of `key` is made with.
+  defp reads_in(@open), do: "/a"
+  defp reads_in({:list, _, _} = key), do: {"/a", remote(key), nil}
+  defp reads_in({cwd, _branch}), do: cwd
 
   defp real_fresh({:since, ms}), do: Branches.now() - ms
   defp real_fresh(fresh), do: fresh

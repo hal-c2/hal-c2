@@ -83,6 +83,8 @@ defmodule HalC2.Application do
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.
       HalC2.AgentSandbox.Proxy,
+      # Turns for the git and `gh` commands, so asking at once does not flood the machine.
+      HalC2.CommandTurns,
       # Turns for the streams migrating an older MC's long snapshot, one at a time.
       HalC2.Streams.Migrations,
       HalC2.Streams,
@@ -217,6 +219,8 @@ defmodule HalC2.Application do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
       # Background fetches for branch status, shared per repository.
       HalC2.Vcs.Fetches,
+      # The reads of a status refresh, shared per checkout.
+      HalC2.Vcs.Refreshes,
       # Checkouts whose untracked files failed to list, so status does not list them again.
       HalC2.Vcs.UntrackedFailures,
       # One git action or branch change at a time per checkout.
