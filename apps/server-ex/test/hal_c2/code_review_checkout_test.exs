@@ -176,6 +176,55 @@ defmodule HalC2.CodeReviewCheckoutTest do
       end
     end
 
+    # A `.gitmodules` may name any folder of the pull request's. One that is not a
+    # commit it pins can hold a bare repository's files, whose config names programs.
+    test "takes no folder a pull request commits for a submodule", c do
+      ran = Path.join(c.tmp_dir, "ran")
+      work = Path.join(c.tmp_dir, "work")
+      git!(c.tmp_dir, ["clone", "-q", c.tmp_dir, work])
+
+      commit!(work, "deep/HEAD", String.duplicate("1", 40) <> "\n", "Files")
+      commit!(work, "deep/objects/keep", "", "Files")
+      commit!(work, "deep/refs/keep", "", "Files")
+
+      # A promised commit that is missing is fetched, over the SSH command named here.
+      commit!(
+        work,
+        "deep/config",
+        """
+        [core]
+        \trepositoryformatversion = 1
+        \tbare = true
+        \tsshCommand = "touch #{ran}; false"
+        [extensions]
+        \tpartialClone = origin
+        [remote "origin"]
+        \turl = ssh://git.example.test/deep.git
+        \tpromisor = true
+        """,
+        "Files"
+      )
+
+      commit!(
+        work,
+        ".gitmodules",
+        """
+        [submodule "deep"]
+        \tpath = deep
+        \turl = https://git.example.test/deep.git
+        """,
+        "Submodule"
+      )
+
+      git!(c.tmp_dir, ["fetch", "-q", work, "+HEAD:refs/pull/4/head"])
+      {:ok, _} = Checkout.prepare(c.shared, c.path, c.remote, 4, "main", :any)
+      assert File.regular?(Path.join(c.path, "deep/config"))
+
+      remote = %{"url" => "https://git.example.test/api.git"}
+      assert Checkout.submodules(c.shared, c.path, remote) == :ok
+      refute File.exists?(ran)
+    end
+
     test "leaves nothing behind when it cannot be made", c do
       sha = c.head
 

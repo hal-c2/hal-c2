@@ -623,7 +623,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # `depth`: `{:ok, skipped}` with the paths, relative to `dir`, that were not
   # fetched, or git's error. One level at a time rather than git's `--recursive`,
   # so every address is decided on before anything is fetched from it.
+  #
+  # Only an entry whose path HEAD pins a commit at is a submodule. `.gitmodules` can
+  # name any folder, and one the pull request committed as files can hold a bare
+  # repository, whose config would run programs of its choosing once git read it.
   defp fetch_level(dir, entries, base_by_path, approved, parent_host, fetch, depth) do
+    with {:ok, pinned} <- pinned(dir, entries) do
+      entries = Enum.filter(entries, &MapSet.member?(pinned, &1.path))
+      fetch_pinned(dir, entries, base_by_path, approved, parent_host, fetch, depth)
+    end
+  end
+
+  defp fetch_pinned(dir, entries, base_by_path, approved, parent_host, fetch, depth) do
     {trusted, skipped} =
       Enum.split_with(entries, &trusted?(&1, base_by_path, approved, parent_host))
 
@@ -677,6 +688,22 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       else
         {:ok, initial}
       end
+    end
+  end
+
+  # The paths of `entries` that HEAD of the repository at `dir` pins a commit at.
+  defp pinned(_dir, []), do: {:ok, MapSet.new()}
+
+  defp pinned(dir, entries) do
+    args = ["ls-tree", "-z", "HEAD", "--" | Enum.map(entries, & &1.path)]
+
+    with {:ok, listed} <- raw_git(dir, args, [{"GIT_LITERAL_PATHSPECS", "1"}]) do
+      {:ok,
+       for(
+         "160000 commit " <> rest <- String.split(listed, <<0>>),
+         into: MapSet.new(),
+         do: rest |> String.split("\t", parts: 2) |> List.last()
+       )}
     end
   end
 
