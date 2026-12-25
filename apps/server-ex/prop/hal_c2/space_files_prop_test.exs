@@ -29,9 +29,12 @@ defmodule HalC2.SpaceFilesPropTest do
   - an edit to a page whose file is read-only is refused, and neither changes;
   - an edit to a page whose file is gone stays on the page, and a file that comes back
     wins over it, and the page says so; an edit that reaches the file clears that;
-  - an edit that leaves a page's words as they were writes nothing, but the first a
-    person makes still changes the page (it says who wrote its words last), so the page
-    reads its file as any change to it does;
+  - an edit that leaves a page's words as they were writes nothing, but a person's still
+    changes the page when the file wrote those words last (the page says who did) or a
+    refused edit waits on the block (it settles that), so the page reads its file as any
+    change to it does;
+  - a refused edit is kept on its block, one at a time: the next is refused with nothing
+    changed, until an edit of a person's lands;
   - a page writing its file, by an edit or a merge, does not set the server following the folder, but another
     page that is the same file through a link takes what it wrote, once the server has
     seen a page go through a link (at an open or a follow) or the write went through one;
@@ -132,10 +135,11 @@ defmodule HalC2.SpaceFilesPropTest do
   # disk: path => text of the files in the folder; sym: path => path, its links;
   # locked: the files that are read-only. seen: whether a page's path went through a
   # link when the server last looked (opening it, or following the folder). links:
-  # path => %{id, word, base, missing, unwritten, conflict, typed, look}, the page of that
-  # file, the word it shows, the text it last read or wrote, whether its file is gone,
-  # whether it was edited since, whether it says the file won over an edit, whether an
-  # edit of a person's has landed on its block, and what an agent last read of its block
+  # path => %{id, word, base, missing, unwritten, conflict, typed, held, look}, the page
+  # of that file, the word it shows, the text it last read or wrote, whether its file is gone,
+  # whether it was edited since, whether it says the file won over an edit, whether a
+  # person wrote its block's words last (not the file), whether a refused edit waits on
+  # the block, and what an agent last read of its block
   # (%{rev, word, fresh}: the revision, the word, and whether nothing happened since).
   # unlinked: pages
   # made ordinary, %{id, word}: the pages of files an earlier MC put in the user's Space.
@@ -309,7 +313,8 @@ defmodule HalC2.SpaceFilesPropTest do
 
       text = text(s, path) ->
         link = %{id: res, word: word_of(text), base: text, missing: false}
-        link = Map.merge(link, %{unwritten: false, conflict: false, typed: false, look: nil})
+        link = Map.merge(link, %{unwritten: false, conflict: false, typed: false})
+        link = Map.merge(link, %{held: false, look: nil})
         put_in(s, [:links, path], link)
 
       true ->
@@ -324,15 +329,16 @@ defmodule HalC2.SpaceFilesPropTest do
 
   # Nothing happened since the look: the edit lands as any does. The block's words
   # changed since: refused as a conflict, which the block keeps, so the page, changed,
-  # reads its file again. A block that became one taking no words (a divider, a table)
-  # refuses them before any merge, and nothing changes.
+  # reads its file again, unless one waits there already: then nothing changes. A block
+  # that became one taking no words (a divider, a table) refuses them before any merge,
+  # and nothing changes.
   def step(s, res, {:call, _, :stale_edit, [path, id, _rev, looked, word]} = call) do
     link = s.links[path]
 
     cond do
       link.word == looked -> step(s, res, {:call, __MODULE__, :edit, [path, id, word]})
-      invalid?(s, call) -> s
-      true -> put_in(s, [:links, path], read(link, text(s, path)))
+      invalid?(s, call) or link.held -> s
+      true -> put_in(s, [:links, path], read(%{link | held: true}, text(s, path)))
     end
   end
 
@@ -340,19 +346,21 @@ defmodule HalC2.SpaceFilesPropTest do
     link = s.links[path]
     text = text(s, path)
     file = resolve(s, path)
+    # The page once the edit is on its block (`HalC2.Space.Blocks`): the person wrote its
+    # words last, and no refused edit waits there.
+    edited = %{link | word: word, typed: true, held: false}
 
     cond do
-      word == link.word and link.typed ->
+      edited == link ->
         s
 
-      # The block takes the person as who wrote its words last (`HalC2.Space.Blocks`),
-      # and the page changing reads its file, though nothing was edited to write.
+      # The page changing reads its file, though nothing was edited to write.
       word == link.word ->
-        put_in(s, [:links, path], read(%{link | typed: true}, text))
+        put_in(s, [:links, path], read(edited, text))
 
       # The file came back: it wins over the edit.
       text != nil and link.missing ->
-        put_in(s, [:links, path], read(%{link | conflict: true, typed: true}, text))
+        put_in(s, [:links, path], read(%{edited | conflict: true}, text))
 
       # The file changed since it was read: the edit merges with it, from what was last
       # read. The merge is written unless it is the file already, refused when the file
@@ -360,28 +368,27 @@ defmodule HalC2.SpaceFilesPropTest do
       text != nil and text != link.base ->
         case Merge.merge_document(link.base, doc(word), text) do
           {:ok, ^text} ->
-            put_in(s, [:links, path], %{read(link, text) | conflict: false, typed: true})
+            put_in(s, [:links, path], %{read(edited, text) | conflict: false})
 
           {:ok, merged} ->
             if MapSet.member?(s.locked, file),
               do: s,
-              else: written(s, path, file, merged)
+              else: written(s, path, file, edited, merged)
 
           :conflict ->
-            put_in(s, [:links, path], read(%{link | conflict: true, typed: true}, text))
+            put_in(s, [:links, path], read(%{edited | conflict: true}, text))
         end
 
       # The file is gone: the edit stays on the page.
       text == nil ->
-        link = %{link | word: word, missing: true, unwritten: true, typed: true}
-        put_in(s, [:links, path], link)
+        put_in(s, [:links, path], %{edited | missing: true, unwritten: true})
 
       # Read-only: refused.
       MapSet.member?(s.locked, file) ->
         s
 
       true ->
-        written(s, path, file, doc(word))
+        written(s, path, file, edited, doc(word))
     end
   end
 
@@ -398,16 +405,16 @@ defmodule HalC2.SpaceFilesPropTest do
 
   def step(s, _res, {:call, _, :restart, []}), do: follow(s)
 
-  # `text` written by the page of `path`, the file `file`; nothing else is read but the
-  # pages that are the same file by a link.
-  defp written(s, path, file, text) do
+  # `text` written by the page of `path`, `edited`, to the file `file`; nothing else is
+  # read but the pages that are the same file by a link.
+  defp written(s, path, file, edited, text) do
     s = put_in(s.disk[file], text)
     twins? = Map.has_key?(s.sym, path) or s.seen
 
     links =
       Map.new(s.links, fn
-        {^path, link} ->
-          {path, %{link | word: word_of(text), base: text, conflict: false, typed: true}}
+        {^path, _link} ->
+          {path, %{take(edited, text) | conflict: false}}
 
         {other, link} ->
           {other, if(twins? and resolve(s, other) == file, do: read(link, text), else: link)}
@@ -461,14 +468,14 @@ defmodule HalC2.SpaceFilesPropTest do
   defp read(%{missing: false, base: text} = link, text), do: link
 
   defp read(link, text) do
-    %{
-      link
-      | word: word_of(text),
-        base: text,
-        missing: false,
-        unwritten: false,
-        conflict: link.conflict or link.unwritten
-    }
+    link = %{link | conflict: link.conflict or link.unwritten}
+    %{take(link, text) | missing: false, unwritten: false}
+  end
+
+  # The page's words as `text` has them: the file wrote those it changes.
+  defp take(link, text) do
+    word = word_of(text)
+    %{link | word: word, base: text, typed: link.typed and word == link.word}
   end
 
   # An edit the model refuses: to the page of a read-only file it would write, as it was
@@ -562,7 +569,8 @@ defmodule HalC2.SpaceFilesPropTest do
         page["file"]["path"] == path and page["file"]["missing"] == link.missing and
           page["file"]["unwritten"] == link.unwritten and
           page["file"]["conflictAt"] != nil == link.conflict and
-          page["file"]["hash"] == hash(link.base) and words(state, page) == [link.word]
+          page["file"]["hash"] == hash(link.base) and words(state, page) == [link.word] and
+          Enum.any?(Blocks.of_page(state, link.id), & &1["conflict"]) == link.held
       end)
 
     unlinked =
