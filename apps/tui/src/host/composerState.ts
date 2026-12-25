@@ -462,6 +462,8 @@ interface NewDraft {
    * starts here, not on whichever machine has the most room.
    */
   readonly tied: boolean;
+  /** Sent: its thread is being made, which takes as long as its worktree does. */
+  readonly sending?: boolean;
 }
 
 interface SelectOption {
@@ -986,7 +988,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const sendFailures = new Map<string, string>();
   /** Why the MC refused the last Resume of a thread, by draft key, until the thread moves on. */
   const resumeRefusals = new Map<string, string>();
-  let createPending = false;
+  const sendingDraft = () => newDraft?.sending === true;
+  /** A first message that was not sent, waiting for the draft it goes back into. */
+  let unsent: Draft | null = null;
   let switchPending = false;
   let draftCount = 0;
   let switchToken = 0;
@@ -1376,14 +1380,14 @@ export function createComposer(options: ComposerOptions): Composer {
       canSend:
         (newDraft !== null || page !== null || detail !== null) &&
         !replyPending &&
-        !createPending &&
+        !sendingDraft() &&
         (draft.text.trim().length > 0 ||
           draft.images.length > 0 ||
           (draft.contexts?.length ?? 0) > 0 ||
           (draft.citations?.length ?? 0) > 0),
       isRunning: working,
-      isSendBusy: replyPending || createPending,
-      isSending: (replyPending && replyKey === key) || (createPending && key === NEW_TARGET),
+      isSendBusy: replyPending || sendingDraft(),
+      isSending: (replyPending && replyKey === key) || (sendingDraft() && key === NEW_TARGET),
       pendingApprovalCount,
       pendingUserInputCount,
       // The legacy footer lets Stop win, which hides Submit answer behind a
@@ -1579,7 +1583,7 @@ export function createComposer(options: ComposerOptions): Composer {
         worktreePath: ref.worktreePath,
         selected: ref.name === current.branch,
       })),
-      pending: switchPending || createPending,
+      pending: switchPending || sendingDraft(),
     };
   };
 
@@ -2742,7 +2746,8 @@ export function createComposer(options: ComposerOptions): Composer {
    * workspace (port of ChatView's `openNewThread`).
    */
   const openNewThread = (payload: unknown) => {
-    if (newDraft) return;
+    // One that is already sent goes on being made behind the fresh one.
+    if (newDraft && !newDraft.sending) return;
     const current = store.getState();
     const selection = current.selection;
     const detail = selection?.kind === "thread" ? selectedDetail() : null;
@@ -2801,6 +2806,8 @@ export function createComposer(options: ComposerOptions): Composer {
       tied: false,
     };
     drafts.delete(NEW_TARGET);
+    if (unsent) drafts.set(NEW_TARGET, unsent);
+    unsent = null;
     closePicker();
     options.setMode("newThread");
     publish();
@@ -2846,13 +2853,14 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const submitNewThread = () => {
     const draft = newDraft;
-    if (!draft || createPending) return;
+    if (!draft || draft.sending) return;
     if (switchPending) {
       store.setStatus("Wait for the branch switch to finish.", "info");
       return;
     }
     const project = newProject();
-    const { text, images } = draftFor(NEW_TARGET);
+    const sent = draftFor(NEW_TARGET);
+    const { text, images } = sent;
     const typed = text.trim();
     const message = typed;
     const modelSelection = newModel();
@@ -2869,7 +2877,9 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (!project || !modelSelection) return;
-    createPending = true;
+    newDraft = { ...draft, sending: true };
+    // The user may have started another draft since: this one's answer leaves it alone.
+    const stillShown = () => newDraft?.draftId === draft.draftId;
     store.setStatus("Creating thread and starting its first turn…", "busy");
     publish();
     const createWorktree = draft.workspaceMode === "new-worktree";
@@ -2909,8 +2919,12 @@ export function createComposer(options: ComposerOptions): Composer {
         })
         .then(
           ({ threadId, placed, elsewhere }) => {
-            createPending = false;
             rememberModel(modelSelection);
+            if (!stillShown()) {
+              store.setStatus("Thread created.", "success");
+              publish();
+              return;
+            }
             closeNewThread();
             // The user follows the thread: a list scoped to another project would hide it.
             const scope = store.getState().projectScopeId;
@@ -2925,7 +2939,13 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
           },
           (error) => {
-            createPending = false;
+            if (stillShown()) newDraft = { ...newDraft!, sending: false };
+            else if (newDraft) {
+              setDraft(NEW_TARGET, (current) => ({
+                text: promptAfter(sent.text, current.text),
+                images: [...sent.images, ...current.images],
+              }));
+            } else unsent = sent;
             store.setStatus(`create failed: ${String(error)}`, "error");
             publish();
           },
@@ -3409,7 +3429,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const escape = () => {
     if (newDraft) {
-      if (createPending) return;
+      if (sendingDraft()) return;
       if (switchPending) {
         store.setStatus("Wait for the branch switch to finish.", "info");
         return;
