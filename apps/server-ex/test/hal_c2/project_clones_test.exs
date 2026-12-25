@@ -217,6 +217,35 @@ defmodule HalC2.ProjectClonesTest do
     assert {:ok, %{"projectId" => "again"}} = start("again", origin, dest)
   end
 
+  test "a clone into a project's folder that is gone, its parent too, makes it again",
+       %{origin: origin, dir: dir} do
+    dest = Path.join([dir, "work", "shop"])
+    project!("left", dest)
+    File.rm_rf!(Path.dirname(dest))
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left"}} = start("again", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => phase} = ended]}
+                   when phase in ["done", "failed"],
+                   10_000
+
+    assert ended["phase"] == "done", inspect(ended)
+    assert ".git" in File.ls!(dest)
+  end
+
+  test "a clone that fails leaves the folder of the project it was given to, also one that was gone",
+       %{dir: dir} do
+    dest = Path.join(dir, "shop")
+    project!("left", dest)
+    File.rm_rf!(dest)
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+    assert {:ok, %{"projectId" => "left"}} = start("again", Path.join(dir, "no-such"), dest)
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed"}]}, 10_000
+    assert File.ls(dest) == {:ok, []}
+  end
+
   test "a clone into the folder a project moved to leaves the clone it still runs alone",
        %{origin: origin, dir: dir} do
     dest = Path.join(dir, "shop")

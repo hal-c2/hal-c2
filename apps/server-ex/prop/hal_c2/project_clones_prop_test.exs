@@ -193,7 +193,7 @@ defmodule HalC2.ProjectClonesPropTest do
     ]
 
     some = fn weight, list, call ->
-      if list == [], do: [], else: [{weight, call.(oneof(list))}]
+      if list == [], do: [], else: [{weight, oneof(Enum.map(list, call))}]
     end
 
     frequency(
@@ -612,7 +612,7 @@ defmodule HalC2.ProjectClonesPropTest do
     stream = HalC2.Streams.ensure(owner)
     :ok = :sys.suspend(stream)
     1 = :erlang.trace(stream, true, [:receive])
-    move = Task.async(fn -> move_project(owner, to) end)
+    move = beside(fn -> move_project(owner, to) end)
 
     receive do
       {:trace, ^stream, :receive, {:"$gen_call", _, _}} -> :ok
@@ -620,7 +620,7 @@ defmodule HalC2.ProjectClonesPropTest do
       20_000 -> raise "the move never reached the project"
     end
 
-    clone = Task.async(fn -> start_clone(id, slot) end)
+    clone = beside(fn -> start_clone(id, slot) end)
 
     # Or it was refused without asking.
     receive do
@@ -634,6 +634,16 @@ defmodule HalC2.ProjectClonesPropTest do
     :ok = :sys.resume(stream)
     {:ok, _} = Task.await(move)
     {Task.await(clone, 20_000), listing()}
+  end
+
+  # `fun` in a task that knows the folders, the port and the repository as this process does.
+  defp beside(fun) do
+    known = for key <- [:root, :port, :bare], do: {key, Process.get(key)}
+
+    Task.async(fn ->
+      for {key, value} <- known, do: Process.put(key, value)
+      fun.()
+    end)
   end
 
   def move(id, slot) do

@@ -652,8 +652,19 @@ defmodule HalC2.ProjectClones do
   # `start/1` looked for something still writing before the folder was this clone's, so it
   # is looked for again: from here on nothing else starts to write there.
   defp worker(server, id, clone) do
-    result = with :ok <- still_writing(clone.dest), do: clone(server, id, clone)
+    result =
+      with :ok <- still_writing(clone.dest),
+           :ok <- make_folder(clone.dest),
+           do: clone(server, id, clone)
+
     send(server, {:clone_finished, self(), id, result})
+  end
+
+  # The folder of a project that was there before its clone can be gone. git removes one
+  # it made itself when it fails, and does not start without the folder above it.
+  defp make_folder(dir) do
+    with {:error, reason} <- File.mkdir_p(dir),
+         do: {:error, "#{dir} could not be made: #{:file.format_error(reason)}"}
   end
 
   defp clone(server, id, %{url: url, dest: dest}) do
