@@ -6048,5 +6048,5 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp format(reason) when is_binary(reason), do: reason
   defp format(%{"message" => message}), do: message
-  defp format(reason), do: inspect(reason)
+  defp format(reason), do: ProviderEnding.words(reason)
 end

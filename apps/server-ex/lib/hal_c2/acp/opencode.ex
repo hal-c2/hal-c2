@@ -354,7 +354,7 @@ defmodule HalC2.Acp.OpenCode do
   end
 
   defp failure(action, {:error, reason}),
-    do: "OpenCode could not #{action}: #{inspect(reason)}"
+    do: "OpenCode could not #{action}: #{HalC2.ProviderEnding.words(reason)}"
 
   # The folder a request is about, as OpenCode's own client names it.
   defp within(folder), do: {"x-opencode-directory", encode(folder)}

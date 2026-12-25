@@ -7,7 +7,8 @@ defmodule HalC2.SubprocessDurablePropTest do
   stop, or with the uninstall that stops what a leaving MC kept in the service's home.
   A program another MC keeps in another home outlives both. What the program does to its
   own pipes reaches the MC within a bound, as a pipe of its own would tell it, and so
-  does its exit status, after either.
+  does its exit status, after either. A program that ends at once ends the same whether
+  the MC read when it started before that or found it gone.
   """
 
   use ExUnit.Case, async: false
@@ -103,6 +104,100 @@ defmodule HalC2.SubprocessDurablePropTest do
 
       (told == :ok and world.read == Enum.map(1..world.n//1, &"#{&1}"))
       |> when_fail(IO.puts("#{closing} after #{inspect(ops)}: #{inspect(told)}"))
+    end
+  end
+
+  # What a program that ends by itself tells the MC does not depend on how far the MC got
+  # with its launch, nor on a restart since: its lines, its last words, its status, and
+  # no dir left. Only one found gone has no pid on record.
+  property "a program that ends at once ends the same, read before it did or after",
+    numtests: HalC2.Prop.numtests(15) do
+    forall {lines, said, status, found, restart} <-
+             {integer(0, 40), boolean(), integer(0, 125), oneof([:running, :gone]), boolean()} do
+      home = HalC2.Prop.scratch_home("durable-early")
+      flush()
+      Application.put_env(:hal_c2, :durable_programs, true)
+      Application.put_env(:hal_c2, :home, home)
+      go = Path.join(home, "go")
+
+      # It waits for its start to be read, or the read waits for its end.
+      Application.put_env(:hal_c2, :durable_spawned_hook, fn pid ->
+        if found == :gone do
+          File.touch!(go)
+          await_gone(pid)
+        end
+      end)
+
+      program = ~S"""
+      while [ ! -e "$1" ]; do sleep 0.01; done
+      i=0; while [ $i -lt $2 ]; do i=$((i+1)); echo $i; done
+      [ -z "$3" ] || echo "$3" >&2
+      exit $4
+      """
+
+      words = if said, do: "no config", else: ""
+      argv = ["sh", "-c", program, "_", go, "#{lines}", words, "#{status}"]
+
+      # Never left for the next program, which may not end.
+      {:ok, sub} =
+        try do
+          Subprocess.start(argv, durable: "t4", stderr_tail: true)
+        after
+          Application.delete_env(:hal_c2, :durable_spawned_hook)
+        end
+
+      recorded = Subprocess.os_pid(sub) != nil
+      File.touch!(go)
+
+      sub =
+        if restart do
+          detach(sub)
+          {:ok, sub} = Subprocess.adopt(sub.durable.dir, 0)
+          sub
+        else
+          sub
+        end
+
+      read = to_end(sub, [])
+      exited = Subprocess.exited(sub, 5_000)
+      tail = if restart, do: words, else: String.trim(Subprocess.stderr_tail(sub) || "")
+      Subprocess.stop(sub)
+      left = File.exists?(sub.durable.dir)
+      Application.put_env(:hal_c2, :durable_programs, false)
+
+      (read == Enum.map(1..lines//1, &"#{&1}") and exited == {:ok, status} and tail == words and
+         recorded == (found == :running) and not left)
+      |> when_fail(
+        IO.puts(
+          "#{found}, restart: #{restart}: read #{inspect(read)} of #{lines}, " <>
+            "exited #{inspect(exited)} of #{status}, said #{inspect(tail)} of " <>
+            "#{inspect(words)}, pid on record: #{recorded}, dir left: #{left}"
+        )
+      )
+    end
+  end
+
+  # The program is the spawner's to reap, whose word of it reaches no one here.
+  defp await_gone(pid) do
+    if Orphans.start_time(pid) != :gone do
+      Process.sleep(5)
+      await_gone(pid)
+    end
+  end
+
+  defp to_end(%{reader: reader} = sub, read) do
+    receive do
+      {:subprocess_lines, ^reader, lines} ->
+        Subprocess.ack(sub)
+        to_end(sub, read ++ lines)
+
+      {:subprocess_offset, ^reader, _offset} ->
+        to_end(sub, read)
+
+      {:subprocess_eof, ^reader} ->
+        read
+    after
+      5_000 -> {:no_end, read}
     end
   end
 

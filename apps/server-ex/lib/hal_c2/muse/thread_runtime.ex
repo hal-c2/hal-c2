@@ -297,7 +297,12 @@ defmodule HalC2.Muse.ThreadRuntime do
       # the user's stop always stops.
       {:error, reason} ->
         require Logger
-        Logger.warning("Muse refused to stop its turn, closing its host: #{format(reason)}")
+
+        Logger.warning(
+          "Muse refused to stop its turn, closing its host: " <>
+            ProviderEnding.summary(reason)
+        )
+
         state = %{state | interrupted: true} |> end_turn("interrupted", nil) |> close_host()
         {:reply, :ok, state}
     end
@@ -385,7 +390,11 @@ defmodule HalC2.Muse.ThreadRuntime do
 
       {:error, reason} ->
         require Logger
-        Logger.warning("a running Muse turn kept its access mode: #{format(reason)}")
+
+        Logger.warning(
+          "a running Muse turn kept its access mode: #{ProviderEnding.summary(reason)}"
+        )
+
         {:noreply, state}
     end
   end
@@ -1934,5 +1943,5 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp format(%{"ended" => true}), do: "Muse Code stopped"
   defp format(%{"message" => message}) when is_binary(message), do: message
   defp format(:closed), do: "Muse Code stopped"
-  defp format(reason), do: inspect(reason)
+  defp format(reason), do: ProviderEnding.words(reason)
 end

@@ -1191,11 +1191,7 @@ defmodule HalC2.Acp do
     end
   end
 
-  defp describe(%{"message" => message} = reason) when is_binary(message),
-    do: HalC2.Acp.Stderr.last_words(message, reason)
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
+  defp describe(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp read_agent(id, dir) do
     {driver, entry} = instance(id)
