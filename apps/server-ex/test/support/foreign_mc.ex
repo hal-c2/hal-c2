@@ -10,6 +10,7 @@ defmodule HalC2.Test.ForeignMc do
 
   alias Exqlite.Sqlite3
   alias HalC2.HomeLock
+  alias HalC2.Test.Wait
 
   @doc "Starts it on the home `dir`, whose store is `store`."
   @spec start(Path.t(), Path.t()) :: [port]
@@ -17,7 +18,7 @@ defmodule HalC2.Test.ForeignMc do
     sqlite3 = System.find_executable("sqlite3") || flunk("another MC is stood in by sqlite3")
     lock = open(sqlite3, HomeLock.path(dir))
     Port.command(lock, "BEGIN EXCLUSIVE;\nSELECT 'held';\n")
-    assert_receive {^lock, {:data, "held" <> _}}, 5_000
+    assert_receive {^lock, {:data, "held" <> _}}, Wait.ms()
 
     log = open(sqlite3, store)
 
@@ -29,7 +30,7 @@ defmodule HalC2.Test.ForeignMc do
     SELECT 'open';
     """)
 
-    assert_receive {^log, {:data, "open" <> _}}, 5_000
+    assert_receive {^log, {:data, "open" <> _}}, Wait.ms()
     assert File.stat!(store <> "-wal").size > 0
     [lock, log]
   end
@@ -42,7 +43,7 @@ defmodule HalC2.Test.ForeignMc do
   def stop(ports) do
     for port <- ports do
       Port.command(port, ".quit\n")
-      assert_receive {^port, {:exit_status, _}}, 5_000
+      assert_receive {^port, {:exit_status, _}}, Wait.ms()
     end
 
     :ok
