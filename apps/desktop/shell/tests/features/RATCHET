@@ -3665,6 +3665,7 @@ space/visualize.feature: The user visualises data on a page
 space/visualize.feature: Without a provider nothing is drawn
 terminal/composer-context.feature: A draft holding only expired terminal excerpts is not sent
 terminal/composer-context.feature: A one-line selection names a single line
+terminal/composer-context.feature: A very large terminal selection is cut so the message still sends
 terminal/composer-context.feature: Adding to chat is not offered where there is no draft to add to
 terminal/composer-context.feature: An excerpt whose text is gone is dropped when the message is sent
 terminal/composer-context.feature: Selecting only blank lines adds nothing
