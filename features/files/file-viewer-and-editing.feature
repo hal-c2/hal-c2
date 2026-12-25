@@ -1940,6 +1940,23 @@ Feature: Viewing and editing files
       And the user's own files of the same names are listed, shown and committed
       And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
 
+    # hal-c2#3833: the checkpoints an MC from before hal-c2#3163 made held those files.
+    @mc @priority-high
+    Scenario: Checkpoints an older version made lose the MC's own state files
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then git finds none of the MC's state files from the checkpoints of "shop"
+      And restoring the turn brings back the user's own files of the same names
+      And the thread says once that old checkpoints of "shop" held the access token, and how to replace it
+
+    @mc
+    Scenario: Checkpoints an older version made without the MC's state files stay as they are
+      Given an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then the turn in "shop" keeps the checkpoint it had
+      And the thread says nothing of old checkpoints
+
   Rule: Viewing attachments
 
     # Upstream #33125: Back identifies the media it closes to screen reader users.
