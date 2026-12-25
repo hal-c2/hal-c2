@@ -90,17 +90,18 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
     assert said == "Acme/Demo#5: Bitbucket refused this account access: Access denied."
   end
 
-  test "a missing pull request or refused credentials are failed reads, not refusals" do
-    for status <- [404, 401] do
+  # The sync reads one it does not have less often, and one it could not read again at the
+  # next sweep.
+  test "a missing pull request is told apart from an outage and from refused credentials" do
+    for {status, reason} <- [{404, :not_found}, {401, :unreadable}, {503, :unreadable}] do
       answer({status, %{"type" => "error", "error" => %{"message" => "No."}}})
 
-      assert %{{"acme/demo", 5} => {:error, :unreadable}} =
-               Bitbucket.summaries([{"Acme/Demo", 5}])
+      assert Bitbucket.summaries([{"Acme/Demo", 5}]) == %{{"acme/demo", 5} => {:error, reason}}
     end
   end
 
   test "a pull request Bitbucket does not answer is an error, not a state" do
     serve(raw("OPEN"))
-    assert %{{"acme/demo", 6} => {:error, :unreadable}} = Bitbucket.summaries([{"acme/demo", 6}])
+    assert %{{"acme/demo", 6} => {:error, :not_found}} = Bitbucket.summaries([{"acme/demo", 6}])
   end
 end
