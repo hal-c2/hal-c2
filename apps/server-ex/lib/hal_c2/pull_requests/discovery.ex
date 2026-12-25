@@ -7,10 +7,17 @@ defmodule HalC2.PullRequests.Discovery do
 
   A thread is looked at when it appears, changes branch, worktree or title, or is
   unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
-  unarchived threads are swept every minute; at start, settled threads that never found
-  theirs get a few sweeps to, and a settled thread discovery could not decide for (its
-  branch or its pull request's summary could not be read) is swept until it can, across
-  restarts too (`HalC2.Store` meta). Only GitHub checkouts are asked, through `gh`.
+  unarchived threads are swept at start and then every minute while a client is in the
+  foreground (`HalC2.BackgroundPolicy.run_work?/0`); at start, settled threads that never
+  found theirs get a few sweeps to, and a settled thread discovery could not decide for
+  (its branch or its pull request's summary could not be read) is swept until it can,
+  across restarts too (`HalC2.Store` meta). A subagent's thread is only looked at when it
+  changes, or until it could be decided. Only GitHub checkouts are asked, through `gh`.
+
+  A pull request merged or closed before a thread was made is not the thread's, though it
+  is its branch's (a long-lived `develop` had many): the thread shows it only when it
+  already did, or when HAL-C2 checked that pull request out onto the branch
+  (`HalC2.PullRequests.Checkout.checked_out?/3`).
 
   Each repository is asked once for its open pull requests, which every thread,
   worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
@@ -34,7 +41,7 @@ defmodule HalC2.PullRequests.Discovery do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.{Branches, Opened}
+  alias HalC2.PullRequests.{Branches, Checkout, Opened}
 
   @interval 60_000
   @backfill_attempts 5
@@ -44,7 +51,7 @@ defmodule HalC2.PullRequests.Discovery do
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Sweeps every unsettled thread now."
+  @doc "Sweeps every unsettled thread but the subagents' now."
   def sweep, do: GenServer.call(__MODULE__, :sweep, :infinity)
 
   @impl true
@@ -75,8 +82,13 @@ defmodule HalC2.PullRequests.Discovery do
   def handle_info(:backfill, state),
     do: {:noreply, state |> sweep_unless_no_auto(true) |> tick(), :hibernate}
 
-  def handle_info(:tick, state),
-    do: {:noreply, state |> sweep_unless_no_auto(false) |> tick(), :hibernate}
+  # Only the minute's own look waits for a client in the foreground.
+  def handle_info(:tick, state) do
+    state =
+      if HalC2.BackgroundPolicy.run_work?(), do: sweep_unless_no_auto(state, false), else: state
+
+    {:noreply, tick(state), :hibernate}
+  end
 
   def handle_info(:run, state),
     do: {:noreply, synchronize(%{state | pending: %{}}, state.pending, false), :hibernate}
@@ -143,7 +155,10 @@ defmodule HalC2.PullRequests.Discovery do
 
   defp settled?(row), do: row["settledOverride"] == "settled" or row["settledAt"] != nil
 
-  # `targets` is nil for every unsettled thread, else `%{thread_id => fresh?}`.
+  defp subagent?(row), do: get_in(row, ["lineage", "relationshipToParent"]) == "subagent"
+
+  # `targets` is nil for every unsettled thread but the subagents', else
+  # `%{thread_id => fresh?}`.
   defp synchronize(state, targets, backfill?) do
     synchronized = pass(state, targets, backfill?)
     persist_retry(state.retry, synchronized.retry)
@@ -160,7 +175,7 @@ defmodule HalC2.PullRequests.Discovery do
             state.backfill,
             for(
               row <- rows,
-              settled?(row) and row["branchPullRequest"] == nil,
+              settled?(row) and row["branchPullRequest"] == nil and not subagent?(row),
               into: %{},
               do: {row["id"], @backfill_attempts}
             )
@@ -179,8 +194,8 @@ defmodule HalC2.PullRequests.Discovery do
     rows
     |> Enum.filter(fn row ->
       row["archivedAt"] == nil and (targets == nil or Map.has_key?(targets, row["id"])) and
-        (not settled?(row) or targets != nil or Map.has_key?(state.backfill, row["id"]) or
-           MapSet.member?(state.retry, row["id"])) and
+        (not (settled?(row) or subagent?(row)) or targets != nil or
+           Map.has_key?(state.backfill, row["id"]) or MapSet.member?(state.retry, row["id"])) and
         (row["branch"] != nil or row["branchPullRequest"] != nil)
     end)
     |> Enum.group_by(&{&1["projectId"], &1["worktreePath"], &1["branch"]})
@@ -221,7 +236,7 @@ defmodule HalC2.PullRequests.Discovery do
           if p.source == :ask, do: asked[{p.cwd, branch(p)}], else: {p.answer, p.fetched?}
 
         p = Map.merge(p, %{detected: detected(p, answer), fetched?: fetched?})
-        Map.put(p, :heads, heads(p, open))
+        Map.merge(p, %{heads: heads(p, open), found: found(p)})
       end)
 
     summaries = previous_summaries(placed)
@@ -418,13 +433,12 @@ defmodule HalC2.PullRequests.Discovery do
 
           true ->
             {:ok,
-             %{
+             pr
+             |> Map.take(~w(number url state mergedAt closedAt))
+             |> Map.merge(%{
                "projectId" => p.project["id"],
-               "repository" => p.remote.repository,
-               "number" => pr["number"],
-               "url" => pr["url"],
-               "state" => pr["state"]
-             }}
+               "repository" => p.remote.repository
+             })}
         end
 
       {:ok, nil} ->
@@ -442,16 +456,42 @@ defmodule HalC2.PullRequests.Discovery do
     end
   end
 
+  # The branch's pull request as each thread of the group takes it, by thread id: one that
+  # finished before the thread was made is not the thread's, unless it already shows it or
+  # it was checked out onto the branch.
+  defp found(%{detected: {:ok, found}} = p) do
+    Map.new(p.group, fn row ->
+      theirs? =
+        not finished_before?(found, row["createdAt"]) or
+          same?(row["branchPullRequest"], reference(found)) or
+          Checkout.checked_out?(p.cwd, row["branch"], found["url"])
+
+      {row["id"], if(theirs?, do: found)}
+    end)
+  end
+
+  defp found(_p), do: %{}
+
+  # A pull request the host gave no finish time for is not known to have finished before.
+  defp finished_before?(%{"state" => state} = found, created_at) when state != "open" do
+    with {:ok, finished, _} <- DateTime.from_iso8601(found["mergedAt"] || found["closedAt"] || ""),
+         {:ok, created, _} <- DateTime.from_iso8601(created_at || ""),
+         do: DateTime.before?(finished, created),
+         else: (_ -> false)
+  end
+
+  defp finished_before?(_found, _created_at), do: false
+
   # What a thread in a group would move off, and so needs the host's word on: a
   # branch pull request its branch no longer finds, and an older-payload link an open branch
   # pull request would replace. One batch per host.
   defp previous_summaries(placed) do
     refs =
-      for %{detected: {:ok, found}} = p <- placed,
+      for %{detected: {:ok, _}} = p <- placed,
           p.source != :skip,
           row <- p.group,
-          previous <- [kept_candidate(row, found), replaced_candidate(row, found)],
-          previous != nil,
+          candidate <- [&kept_candidate/2, &replaced_candidate/2],
+          previous = candidate.(row, p.found[row["id"]]),
           uniq: true,
           do: summary_ref(previous)
 
@@ -492,7 +532,7 @@ defmodule HalC2.PullRequests.Discovery do
   defp terminal?(_summary), do: false
 
   defp reference(nil), do: nil
-  defp reference(found), do: Map.delete(found, "state")
+  defp reference(found), do: Map.drop(found, ~w(state mergedAt closedAt))
 
   defp plan(%{source: :skip} = p, state, _), do: Enum.reduce(p.group, state, &finish(&2, &1))
   defp plan(%{detected: :error} = p, state, _), do: Enum.reduce(p.group, state, &fail(&2, &1))
@@ -500,15 +540,13 @@ defmodule HalC2.PullRequests.Discovery do
   defp plan(%{detected: :mismatch} = p, state, _),
     do: Enum.reduce(p.group, state, &finish(&2, &1))
 
-  defp plan(%{detected: {:ok, found}} = p, state, summaries) do
-    reference = reference(found)
-
+  defp plan(p, state, summaries) do
     # A thread whose pull request's summary could not be read shows what it showed and
     # is asked about again next sweep: only the host's answer lets it go.
     {unread, rows} =
       Enum.split_with(
         p.group,
-        &match?({:error, _}, summary(summaries, kept_candidate(&1, found)))
+        &match?({:error, _}, summary(summaries, kept_candidate(&1, p.found[&1["id"]])))
       )
 
     state = %{state | asked: Map.drop(state.asked, Enum.map(unread, & &1["id"]))}
@@ -517,6 +555,8 @@ defmodule HalC2.PullRequests.Discovery do
     {current, changed} =
       rows
       |> Enum.map(fn row ->
+        found = p.found[row["id"]]
+        reference = reference(found)
         kept = kept_candidate(row, found)
         replaced = replaced_candidate(row, found)
         branch_pr = reference || if(kept?(summaries, kept, row["branch"]), do: kept)
@@ -528,7 +568,7 @@ defmodule HalC2.PullRequests.Discovery do
 
     state = Enum.reduce(current, state, fn {row, _, _}, state -> finish(state, row) end)
 
-    if changed != [] and reference != nil and not confirmed?(p) do
+    if Enum.any?(changed, fn {row, _, _} -> p.found[row["id"]] end) and not confirmed?(p) do
       # Not written, so not answered: the next sweep asks again.
       state = %{state | asked: Map.drop(state.asked, Enum.map(p.group, & &1["id"]))}
       Enum.reduce(changed, state, fn {row, _, _}, state -> fail(state, row) end)
@@ -678,9 +718,7 @@ defmodule HalC2.PullRequests.Discovery do
             Keyword.put(opts, :open_cwd, root)
           )
 
-        with {:ok, %{} = found} <- detected(p, answer),
-             {:ok, pr} = answer,
-             do: {:ok, Map.merge(found, Map.take(pr, ~w(mergedAt closedAt)))}
+        detected(p, answer)
 
       _ ->
         {:ok, nil}

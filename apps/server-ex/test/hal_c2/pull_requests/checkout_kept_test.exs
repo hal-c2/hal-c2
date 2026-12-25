@@ -92,6 +92,33 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert rev!(path, "HEAD") == head
   end
 
+  test "a branch says which pull request was checked out onto it, and no other",
+       %{dir: dir, work: work, head: head} do
+    pr = gh_pr(head)
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => pr}])
+    refute Checkout.checked_out?(work, "feature", pr["url"])
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => path}} =
+             prepare(work, "5", "worktree")
+
+    # From the project folder and from the worktree alike.
+    for cwd <- [work, path], do: assert(Checkout.checked_out?(cwd, "feature", pr["url"]))
+    refute Checkout.checked_out?(work, "feature", pr["url"] <> "0")
+    refute Checkout.checked_out?(work, "main", pr["url"])
+
+    # It goes with the branch: one made again under the name was not checked out.
+    git!(work, ["worktree", "remove", "--force", path])
+    git!(work, ~w(branch -q -D feature))
+    git!(work, ~w(branch -q feature origin/main))
+    refute Checkout.checked_out?(work, "feature", pr["url"])
+  end
+
+  test "a pull request that could not be checked out is not said to be", %{dir: dir, work: work} do
+    rules!(dir, [%{"args" => ["pr view 5"], "stderr" => "not found", "exit" => 1}])
+    assert {:error, _} = prepare(work, "5", "worktree")
+    assert {_, 1} = System.cmd("git", ~w(config --get-regexp hal-c2-pull-request), cd: work)
+  end
+
   test "a fork's branch keeps the plain letters of its accented name",
        %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
     git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])

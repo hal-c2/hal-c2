@@ -301,7 +301,7 @@ defmodule HalC2.PullRequestSyncTest do
       "url" => "#{@url}5",
       "state" => "MERGED",
       "headRefName" => "feature-5",
-      "mergedAt" => "2026-09-01T00:00:00Z"
+      "mergedAt" => "2030-01-01T00:00:00Z"
     }
 
     answering = [
@@ -330,6 +330,60 @@ defmodule HalC2.PullRequestSyncTest do
     # GitHub answers again once the failure's wait has passed.
     rules!(dir, answering)
     :atomics.add(clock, 1, 61_000)
+    :ok = Discovery.sweep()
+    assert %{"number" => 5} = thread(id)["branchPullRequest"]
+  end
+
+  # Upstream #34218: "develop" had a pull request long before the thread, which is not its.
+  test "a pull request that finished before the thread was made is not the thread's",
+       %{dir: dir, root: root} do
+    finished = fn state, fields ->
+      pull = %{"number" => 5, "url" => "#{@url}5", "state" => state, "headRefName" => "develop"}
+
+      rules!(dir, [
+        %{"repository" => "acme/widgets", "pulls" => []},
+        %{"args" => ["pr list", "--head develop"], "stdout" => [Map.merge(pull, fields)]}
+      ])
+    end
+
+    id = thread!("t-develop", %{"branch" => "develop"})
+    start_supervised!({Discovery, interval: nil})
+
+    for {state, at} <- [{"MERGED", "mergedAt"}, {"CLOSED", "closedAt"}] do
+      finished.(state, %{at => "2026-09-01T00:00:00Z"})
+      restart_discovery()
+      assert thread(id)["branchPullRequest"] == nil
+    end
+
+    # HAL-C2 checked that pull request out onto the branch.
+    {:ok, _} =
+      HalC2.Vcs.write_config(root, ["config", "branch.develop.hal-c2-pull-request", "#{@url}5"])
+
+    restart_discovery()
+    assert %{"number" => 5} = shown = thread(id)["branchPullRequest"]
+    refute Map.has_key?(shown, "closedAt")
+
+    # A thread that shows it keeps it, and a new one on the branch does not take it.
+    {_, 0} =
+      System.cmd("git", ~w(config --unset branch.develop.hal-c2-pull-request), cd: root)
+
+    other = thread!("t-develop-2", %{"branch" => "develop"})
+    restart_discovery()
+    assert thread(id)["branchPullRequest"] == shown
+    assert thread(other)["branchPullRequest"] == nil
+  end
+
+  test "a pull request finished at a time the host does not say is the branch's as before",
+       %{dir: dir} do
+    pull = %{"number" => 5, "url" => "#{@url}5", "state" => "CLOSED", "headRefName" => "feature"}
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature"], "stdout" => [pull]}
+    ])
+
+    id = thread!("t-timeless", %{"branch" => "feature"})
+    start_supervised!({Discovery, interval: nil})
     :ok = Discovery.sweep()
     assert %{"number" => 5} = thread(id)["branchPullRequest"]
   end
@@ -2319,6 +2373,13 @@ defmodule HalC2.PullRequestSyncTest do
       {:error, :enoent} ->
         []
     end
+  end
+
+  # A sweep with nothing remembered of the ones before.
+  defp restart_discovery do
+    :ok = stop_supervised(Discovery)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
   end
 
   defp graphql_calls(dir, operation),

@@ -404,11 +404,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           item[:kind] == :command && Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
-        opened =
-          if item[:kind] == :command and ended != nil,
-            do: Opened.urls(ended["input"], ended["output"]),
-            else: []
-
+        opened = if item[:kind] == :command, do: opened(ended), else: []
         current = observing && heard_end(before, ended, heard)
         input = if item[:kind] == :command and ended != nil, do: ended["input"]
         {Enum.filter(changes, &is_tuple/1), {opened, input, current}}
@@ -424,15 +420,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc """
   Ends an item its turn no longer holds, such as a command left running in the
   background after its turn: turn item `item_id` and its node `node_id` take `status`,
-  with `fun` applied to the item. Plugins that hear turns hear it, in the run it ran in,
-  unless it had ended already.
+  with `fun` applied to the item. A command is read for pull requests as `finish_item/5`
+  reads one. Plugins that hear turns hear it, in the run it ran in, unless it had ended
+  already.
   """
   def end_item(state, item_id, node_id, status, fun \\ & &1) do
     at = Entities.now()
     done = %{"status" => status, "completedAt" => at}
     observing = HalC2.Plugins.observing?()
 
-    {input, current} =
+    {opened, input, current} =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
         {before, ended} = ending(stream, item_id, fun, Map.put(done, "updatedAt", at))
 
@@ -449,11 +446,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         project = (StreamState.get(stream, "thread")[state.thread_id] || %{})["projectId"]
         heard = observing && heard_end(before, ended, %{})
-        input = if ended["type"] == "command_execution", do: ended["input"]
+        command? = ended["type"] == "command_execution"
+        opened = if command?, do: opened(ended), else: []
+        input = if command?, do: ended["input"]
 
-        {Enum.filter(changes, &is_tuple/1), {input, heard && {heard, provider, project}}}
+        {Enum.filter(changes, &is_tuple/1), {opened, input, heard && {heard, provider, project}}}
       end)
 
+    if opened != [], do: Opened.link(state.thread_id, opened)
     ShellMerge.ended(state.thread_id, input)
 
     with {item, provider, project} <- current,
@@ -461,6 +461,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     state
   end
+
+  # The pull requests a command item that ends printed as it created them.
+  defp opened(ended), do: Opened.urls(ended["input"], ended["output"])
 
   # The turn item `item_id` as it was, and as it ends: `fun` applied to it once, for
   # the thread and for plugins alike, with `done` over it. Nils for an item not there.

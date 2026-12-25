@@ -1497,7 +1497,8 @@ defmodule HalC2.Vcs do
   # a few times.
   @folder_max 40
   @config_tries 5
-  defp write_config(cwd, args) do
+  @doc "Runs `git config` with `args` (`[\"config\", key, value]`) to write, in this repository's turn."
+  def write_config(cwd, args) do
     in_turn(cwd, fn -> retry_locked(fn -> Git.ok(cwd, args, stop_children: cwd) end) end)
   end
 

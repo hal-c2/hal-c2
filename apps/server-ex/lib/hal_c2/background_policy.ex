@@ -115,6 +115,18 @@ defmodule HalC2.BackgroundPolicy do
   end
 
   @doc """
+  Whether periodic work that is for no one scope should run now: a client is in the
+  foreground, and neither it nor the host is constrained.
+  """
+  def run_work? do
+    GenServer.call(__MODULE__, :snapshot)["shouldRunOpportunisticWork"]
+  catch
+    # As `run_scope_work?/1`.
+    :exit, {:noproc, _} -> true
+    :exit, {:timeout, _} -> false
+  end
+
+  @doc """
   Whether a client has thread `thread_id` in the foreground: visible, focused or
   just used, and reporting the thread's scope. The MC notifies about a thread
   nobody is watching (`HalC2.Plugins.turn_finished/2`).

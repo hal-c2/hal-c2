@@ -26,7 +26,7 @@ defmodule HalC2.PullRequests.HeadTest do
        %{tmp_dir: dir} do
     git = checkout(dir)
     git.(~w(checkout -q -b feature/tax --track origin/main))
-    assert Head.context(dir, "feature/tax") == :cut_from_default
+    assert Head.context(dir, "feature/tax") == :cut_from_base
 
     # Pushed under its own name to a fork only: looked up there, as a fork's.
     git.(~w(remote add fork git@github.com:me/shop.git))
@@ -52,6 +52,35 @@ defmodule HalC2.PullRequests.HeadTest do
 
     assert %{head: "feature/cart", remote: "origin", cross?: false} =
              Head.context(dir, "feature/cart")
+  end
+
+  # Upstream #22861. The MC records the base of a worktree it cuts, without its remote;
+  # `gh` and people write either form.
+  test "a branch tracking the base recorded for it has no head of its own", %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(update-ref refs/remotes/origin/dev HEAD))
+    git.(~w(checkout -q -b feature/cart --track origin/dev))
+    assert %{head: "dev", remote: "origin"} = Head.context(dir, "feature/cart")
+
+    for base <- ~w(dev origin/dev) do
+      git.(["config", "branch.feature/cart.gh-merge-base", base])
+      assert Head.context(dir, "feature/cart") == :cut_from_base
+    end
+
+    git.(~w(update-ref refs/remotes/origin/feature/cart HEAD))
+    assert %{head: "feature/cart", remote: "origin"} = Head.context(dir, "feature/cart")
+  end
+
+  # A fork's pull request from its own "dev", checked out, with "dev" its base here.
+  test "a fork's branch named as the base is still the branch's head", %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(remote add fork git@github.com:me/shop.git))
+    git.(~w(update-ref refs/remotes/fork/dev HEAD))
+    git.(~w(checkout -q -b pr-5 --track fork/dev))
+    git.(~w(config branch.pr-5.gh-merge-base dev))
+
+    assert %{head: "dev", remote: "fork", repository: "me/shop", cross?: true} =
+             Head.context(dir, "pr-5")
   end
 
   test "a branch tracking another name is looked up by that name", %{tmp_dir: dir} do

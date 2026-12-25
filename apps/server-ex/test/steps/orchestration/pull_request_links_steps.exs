@@ -438,8 +438,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # steps and delegates for this file): discovery starts and its minute tick lands.
   def minute_passes(context) do
     # The rows are in first, so no row the service has not seen asks for a
-    # look-up of its own: what follows is the timer's alone.
-    context = context |> github_checkout() |> flush()
+    # look-up of its own: what follows is the timer's alone. The threads features have
+    # their own fake host (`context.gh`).
+    context = if context[:gh], do: flush(context), else: context |> github_checkout() |> flush()
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
     pid = HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
     context = Map.put(context, :branch_before, branch_calls(context, nil))
@@ -2147,6 +2148,206 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     })
   end
 
+  # --- what a branch already has ------------------------------------------------------
+
+  step ~r/^pull request "(?<pr>[^"]+)" of branch "(?<branch>[^"]+)" was (?<state>merged|closed) before the thread was created$/,
+       %{args: [pr, branch, state]} = context do
+    finished = if state == "merged", do: "mergedAt", else: "closedAt"
+
+    entry =
+      pr |> pr_entry(String.upcase(state)) |> Map.put(finished, World.iso_from_now(-3_600_000))
+
+    context |> github_checkout() |> branch_answer(branch, entry) |> Map.put(:finished_pr, entry)
+  end
+
+  step "a thread is created on {string} from the branch", %{args: [branch]} = context do
+    new_thread_on(context, branch, %{})
+  end
+
+  # As a client does it: the pull request's worktree first, then the thread in it. The
+  # host still has the pull request's commit, and its branch.
+  step "a thread is created on {string} by checking out {string}",
+       %{args: [branch, pr]} = context do
+    root = World.project(context, "demo").root
+    {_repository, number} = parse(pr)
+    World.git!(root, ["push", "-q", "origin", "HEAD:refs/heads/#{branch}"])
+    World.git!(root, ["push", "-q", "origin", "HEAD:refs/pull/#{number}/head"])
+
+    pull =
+      Map.merge(context.finished_pr, %{
+        "title" => "Release",
+        "baseRefName" => "main",
+        "headRefName" => branch,
+        "headRefOid" => root |> World.git!(~w(rev-parse HEAD)) |> String.trim(),
+        "isCrossRepository" => false
+      })
+
+    context = World.cli_rules(context, %{"args" => ["pr view #{number}"], "stdout" => pull})
+
+    {{:ok, checkout}, context} =
+      World.call(context, "git.preparePullRequestThread", %{
+        "cwd" => root,
+        "reference" => "#{number}",
+        "mode" => "worktree"
+      })
+
+    assert checkout["branch"] == branch
+    new_thread_on(context, branch, %{"worktreePath" => checkout["worktreePath"]})
+  end
+
+  step ~r/^pull request "(?<pr>[^"]+)" (?<linked>is|is not) linked to the thread$/,
+       %{args: [pr, linked]} = context do
+    thread = World.thread(context, context.thread)
+    {repository, number} = parse(pr)
+
+    assert branch_calls(context, thread["branch"]) > context.branch_before,
+           "the host was never asked about #{thread["branch"]}"
+
+    if linked == "is" do
+      assert %{"number" => ^number, "repository" => ^repository} = thread["branchPullRequest"]
+    else
+      assert thread["branchPullRequest"] == nil
+      assert PullRequests.visible(links(context, context.thread)) == []
+    end
+
+    context
+  end
+
+  # Cut by the MC, which records the base; the base is published, the branch is not.
+  step "{string} was cut from {string} and tracks {string}",
+       %{args: [branch, base, upstream]} = context do
+    context = github_checkout(context)
+    root = World.project(context, "demo").root
+    World.git!(root, ["branch", base])
+    World.git!(root, ["push", "-q", "origin", base])
+
+    {{:ok, %{"worktree" => %{"path" => path}}}, context} =
+      World.call(context, "vcs.createWorktree", %{
+        "cwd" => root,
+        "refName" => base,
+        "newRefName" => branch
+      })
+
+    World.git!(root, ["branch", "-q", "--set-upstream-to", upstream, branch])
+
+    context
+    |> branch_answer(branch, [])
+    |> World.create_thread(branch, "demo", %{"branch" => branch, "worktreePath" => path})
+  end
+
+  # Merged after the thread was made, so its time does not rule it out.
+  step "{string} has a merged pull request into {string}",
+       %{args: [branch, base]} = context do
+    pull = pr_entry("acme/app#9", "MERGED")
+
+    branch_answer(
+      context,
+      branch,
+      Map.merge(pull, %{"headRefName" => branch, "baseRefName" => base})
+    )
+  end
+
+  # The fork's main is offered to acme/app as #12, and the branch is only here.
+  step "a feature branch tracks the fork's main branch which has an open pull request", context do
+    context = context |> github_checkout() |> branch_answer("feature/x", [])
+    root = World.project(context, "demo").root
+    bare = Path.join(System.get_env("HAL_C2_FAKE_REMOTES"), "contributor/app.git")
+    World.git!(root, ["init", "-q", "--bare", "-b", "main", bare])
+    World.git!(root, ~w(remote add contributor git@github.com:contributor/app.git))
+    World.git!(root, ~w(push -q contributor HEAD:main))
+    World.git!(root, ~w(fetch -q contributor))
+    World.git!(root, ~w(checkout -q -b feature/x --track contributor/main))
+
+    context
+    |> branch_answer(
+      "main",
+      Map.merge(pr_entry("acme/app#12", "OPEN"), %{
+        "title" => "Everything on the fork",
+        "headRefName" => "main",
+        "baseRefName" => "main",
+        "isCrossRepository" => true,
+        "headRepositoryOwner" => %{"login" => "contributor"},
+        "headRepository" => %{"name" => "app"}
+      })
+    )
+    |> discoverable()
+  end
+
+  # What a client asks for as the thread is opened: the visit, and its checkout's status.
+  step "the user views the feature branch", context do
+    context = visit(context, "t1")
+    :ok = HalC2.PullRequests.Discovery.sweep()
+
+    {status, context} =
+      World.call!(context, "vcs.refreshStatus", %{
+        "cwd" => World.project(context, "demo").root
+      })
+
+    Map.put(context, :viewed, status)
+  end
+
+  step "the thread does not claim the main branch's pull request", context do
+    assert context.viewed["refName"] == "feature/x"
+    assert context.viewed["pr"] == nil
+    assert World.thread(context, "t1")["branchPullRequest"] == nil
+    assert PullRequests.visible(links(context, "t1")) == []
+    context
+  end
+
+  step "a thread switched branches and the MC is looking up the new branch's pull request",
+       context do
+    context =
+      context
+      |> discoverable()
+      |> branch_answer("feature/y", pr_entry("acme/app#21", "OPEN"))
+      |> serve_open(%{"sleep" => 2})
+
+    HalC2.PullRequests.Branches.forget()
+    before = branch_calls(context, nil)
+
+    context =
+      context |> command("t1", "thread.metadata.update", %{"branch" => "feature/y"}) |> ok!()
+
+    await_cli(context, &(branch_calls(&1, nil) > before))
+    context
+  end
+
+  step "the user visits the thread before the lookup returns", context do
+    context = visit(context, "t1")
+    assert World.thread(context, "t1")["branchPullRequest"] == nil
+    context
+  end
+
+  # Nothing here asks for a look: the one the switch began is all there is.
+  step "the new branch's open pull request appears without waiting for a periodic refresh",
+       context do
+    row = World.await_row("t1", &(&1["branchPullRequest"] != nil))
+    assert %{"number" => 21, "repository" => "acme/app"} = row["branchPullRequest"]
+    assert row["lastVisitedAt"] == context.visited
+    context
+  end
+
+  defp visit(context, thread) do
+    visited = World.iso_from_now(0)
+
+    context
+    |> command(thread, "thread.visit", %{"visitedAt" => visited})
+    |> ok!()
+    |> Map.put(:visited, visited)
+  end
+
+  # A new thread on `branch`, once discovery has looked for its pull request.
+  defp new_thread_on(context, branch, fields) do
+    context =
+      context
+      |> discoverable()
+      |> World.named_thread("fresh", "demo", Map.put(fields, "branch", branch))
+      |> flush()
+
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    context
+  end
+
   # --- the fake GitHub host -----------------------------------------------------------
 
   # The demo project as a GitHub checkout of "acme/app", `gh` a fake whose
@@ -2236,8 +2437,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
       "number" => number,
       "url" => "https://github.com/#{repository}/pull/#{number}",
       "state" => state,
-      "mergedAt" => if(state == "MERGED", do: "2026-09-01T00:00:00Z"),
-      "closedAt" => if(state == "CLOSED", do: "2026-09-01T00:00:00Z")
+      "mergedAt" => if(state == "MERGED", do: World.iso_from_now(0)),
+      "closedAt" => if(state == "CLOSED", do: World.iso_from_now(0))
     }
   end
 
