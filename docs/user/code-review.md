@@ -195,7 +195,7 @@ it can run them. It cannot read the sign-ins your tools keep, other drives or HA
 own files. It reaches only its model's requests,
 on the model's API or on the proxy, and one tool to report with; the key is added to
 those requests on their way out and is never in the sandbox. The first report it sends is the review, and its sandbox
-is deleted then. The Reviews page, the review's thread and its row in the thread
+is deleted then, so its thread takes no more messages: run the review again instead. The Reviews page, the review's thread and its row in the thread
 list say a review runs in a sandbox.
 
 The sandbox brings its own copy of the agent, so the agent doesn't have to be

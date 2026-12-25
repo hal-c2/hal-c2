@@ -7131,6 +7131,9 @@ defmodule HalC2.CodeReviewTest do
 
   describe "built-in AgentSandbox reviews" do
     setup do
+      # Each review's programs, which its stop kills.
+      start_supervised!({Registry, keys: :duplicate, name: HalC2.Subprocess.Threads})
+
       if Process.whereis(HalC2.AgentSandbox.Proxy) == nil,
         do: start_supervised!(HalC2.AgentSandbox.Proxy)
 
@@ -7215,6 +7218,101 @@ defmodule HalC2.CodeReviewTest do
       settle()
       assert HalC2.ReviewSandbox.binding(thread_id) == nil
       refute File.exists?(own)
+    end
+
+    # The report comes over the thread's own MCP server, which nothing else ends: an agent
+    # the pull request steers would otherwise work on, on this machine, until its time ran out.
+    test "a review in the built-in sandbox closes once its report is taken", context do
+      running = Path.join(context.dir, "running")
+      {_, 0} = System.cmd("mkfifo", [running])
+      bwrap = Path.join(context.dir, "bwrap")
+
+      # The namespace probe runs `true`; the agent's program stays until it is killed,
+      # whatever else it is sent, and holds `running` open until then.
+      File.write!(bwrap, """
+      #!/bin/sh
+      for last; do :; done
+      case "$last" in *true) exit 0 ;; esac
+      trap '' TERM HUP INT PIPE
+      exec 3> '#{running}'
+      echo up >&3
+      exec sleep 600
+      """)
+
+      File.chmod!(bwrap, 0o755)
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => bwrap, "socat" => "/bin/true"})
+      HalC2.Test.Env.put_app(:codex_command, ["/bin/cat"])
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => "os"})
+      start_untrusted()
+      %{"threadId" => thread_id} = review()
+      :ok = HalC2.Streams.watch(thread_id, self())
+      await_state(thread_id, fn s -> HalC2.StreamState.get(s, "thread")[thread_id] != nil end)
+      HalC2.Streams.Server.unsubscribe(thread_id, self())
+
+      test = self()
+      stopped = {__MODULE__, thread_id}
+
+      :telemetry.attach(
+        stopped,
+        [:hal_c2, :review_sandbox, :stopped],
+        fn _, _, meta, _ -> if meta.thread_id == thread_id, do: send(test, {:stopped, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(stopped) end)
+      cat = {:spawn_executable, System.find_executable("cat")}
+      program = Port.open(cat, [:binary, :exit_status, args: [running]])
+      assert_receive {^program, {:data, "up\n"}}, Wait.ms()
+      %{authorization: authorization} = HalC2.Mcp.for_agent(thread_id, "codex")
+
+      report = fn arguments ->
+        body =
+          JSON.encode!(%{
+            "jsonrpc" => "2.0",
+            "id" => 1,
+            "method" => "tools/call",
+            "params" => %{"name" => "code_review_report", "arguments" => arguments}
+          })
+
+        conn =
+          Plug.Test.conn(:post, "/mcp", body)
+          |> Plug.Conn.put_req_header("authorization", authorization)
+          |> Plug.Conn.register_before_send(fn conn ->
+            send(test, {:open_at_answer, HalC2.ReviewSandbox.binding(thread_id) != nil})
+            conn
+          end)
+          |> HalC2.Mcp.serve()
+
+        JSON.decode!(conn.resp_body)["result"]
+      end
+
+      # One it has to correct leaves it its sandbox.
+      assert %{"isError" => true} =
+               report.(%{"verdict" => "request_changes", "summary" => "", "comments" => []})
+
+      assert_received {:open_at_answer, true}
+      assert HalC2.ReviewSandbox.binding(thread_id) != nil
+      refute_received {^program, {:exit_status, _}}
+
+      # The one taken is answered first, then its sandbox goes with all that runs in it.
+      assert %{"structuredContent" => %{"reported" => true}} =
+               report.(%{"verdict" => "approve", "summary" => "Fine.", "comments" => []})
+
+      assert_received {:open_at_answer, true}
+      assert HalC2.ReviewSandbox.binding(thread_id) == nil
+      assert HalC2.ReviewSandbox.ended(thread_id) == "reported"
+      assert_receive {:stopped, %{cleared: true}}, Wait.ms()
+      assert_receive {^program, {:exit_status, 0}}, Wait.ms()
+
+      assert %{"status" => "waiting", "verdict" => "approve", "error" => nil} = review()
     end
   end
 

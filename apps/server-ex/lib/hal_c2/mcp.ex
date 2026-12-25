@@ -504,6 +504,9 @@ defmodule HalC2.Mcp do
       {:done, response} ->
         {:done, send_http(conn, response)}
 
+      {:last, thread_id, response} ->
+        {:done, last(thread_id, fn -> send_http(conn, response) end)}
+
       {:receive, tags, timeout, wait} ->
         {:receive, tags, timeout, {:http_wait, conn, wait}}
     end
@@ -513,6 +516,9 @@ defmodule HalC2.Mcp do
     case begin_request(authorization, headers, body) do
       {:done, response} ->
         {:done, response}
+
+      {:last, thread_id, response} ->
+        {:done, last(thread_id, fn -> response end)}
 
       {:receive, tags, timeout, wait} ->
         {:receive, tags, timeout, {:direct_wait, wait}}
@@ -537,6 +543,14 @@ defmodule HalC2.Mcp do
       {:receive, tags, timeout, next} ->
         {:receive, tags, timeout, {:direct_wait, next}}
     end
+  end
+
+  # A review in the built-in sandbox is over once its report is taken: its sandbox closes
+  # after the answer, sent or not (Bandit raises when its peer is gone).
+  defp last(thread_id, answer) do
+    answer.()
+  after
+    HalC2.ReviewSandbox.close(thread_id, "reported")
   end
 
   defp send_http(conn, {status, reply_headers, reply}) do
@@ -719,7 +733,11 @@ defmodule HalC2.Mcp do
         do: stateless(request, method, caller, headers),
         else: answer(request, method, caller, headers)
 
-    with {:done, response} <- answer, do: {:done, Protocol.answered(response, request)}
+    case answer do
+      {:done, response} -> {:done, Protocol.answered(response, request)}
+      {:last, thread_id, response} -> {:last, thread_id, Protocol.answered(response, request)}
+      waiting -> waiting
+    end
   catch
     kind, reason ->
       {:done, failed_request(request, method, caller, kind, reason, __STACKTRACE__)}
@@ -904,7 +922,11 @@ defmodule HalC2.Mcp do
         {:error, "capability_denied",
          "This thread has only the tools of the plugin that started it, and #{name} is not one."}
 
-    {:done, {200, %{}, result(request["id"], content(answer, name))}}
+    response = {200, %{}, result(request["id"], content(answer, name))}
+
+    if match?({:ok, _}, answer) and HalC2.ReviewSandbox.report_tool?(caller.thread_id, name),
+      do: {:last, caller.thread_id, response},
+      else: {:done, response}
   end
 
   defp begin_call(request, name, arguments, caller, tool_use) do

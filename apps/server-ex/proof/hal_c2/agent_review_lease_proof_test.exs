@@ -57,6 +57,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         "reads the end once earlier counts are handled; the model handles each count as it is sent",
       "HalC2.ReviewSandbox.ended_text/1" => @pure,
       "HalC2.ReviewSandbox.opener/1" => @reads,
+      "HalC2.ReviewSandbox.report_tool?/2" =>
+        "asks whether a tool's taken report ends the review; the close it leads to is the model's stop",
       "HalC2.ReviewSandbox.drivers/0" => @pure,
       "HalC2.ReviewSandbox.supported?/1" => @pure,
       "HalC2.ReviewSandbox.tier?/1" => @pure,
@@ -79,7 +81,7 @@ defmodule HalC2.AgentReviewLeaseProofTest do
     environment: %{
       "open-fails" => "the sandbox's spec cannot be made (no sandbox on this machine, say)",
       "opener-ends" => "the opener's caller ends mid-open",
-      "stop" => "the user stops the review, or its agent reports and the plugin closes it",
+      "stop" => "the user stops the review, or its agent reports and the MC closes it",
       "spent" => "the agent uses up the review's token budget or its storage",
       "launch" => "the thread's runtime starts a program for a turn or a subagent",
       "launch-refused" => "the thread's runtime starts a program after its review closed",
@@ -97,6 +99,7 @@ defmodule HalC2.AgentReviewLeaseProofTest do
       "source-control/agent-code-review.feature" => [
         "A review in the built-in sandbox past its token budget is stopped",
         "A review in the built-in sandbox that fills the disk is stopped",
+        "A review in the built-in sandbox ends with its report",
         "A program a closed built-in sandboxed review starts gets no way out",
         "A built-in sandboxed review the MC lost track of is stopped"
       ]

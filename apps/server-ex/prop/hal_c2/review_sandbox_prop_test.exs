@@ -17,6 +17,8 @@ defmodule HalC2.ReviewSandboxPropTest do
   - every open binding mints a live per-review CLIProxyAPI gateway token resolvable via
     `lookup_gateway/1`, and closing (explicitly or by token budget) revokes that token
     immediately;
+  - `report_tool?/2` names the tool whose taken report closes the review only while that
+    review is open, and only the one it was opened with;
   - closing a thread before it is opened latches it closed so a later `open/1` fails;
   - `spent/3` replaces each key's count, zero included (a late subagent count lowers a
     result's remainder), `charged/2` adds up the gateway's calls, and the sandbox closes
@@ -107,8 +109,9 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_fill,
        [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
       {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
+      {:call, __MODULE__, :do_report_tool, [oneof(@threads), oneof(@owners)]},
       {:call, __MODULE__, :do_close,
-       [oneof(@threads), oneof([nil, "done", "time"]), oneof(@owners)]}
+       [oneof(@threads), oneof([nil, "done", "time", "reported"]), oneof(@owners)]}
     ])
   end
 
@@ -307,6 +310,11 @@ defmodule HalC2.ReviewSandboxPropTest do
       ReviewSandbox.binding(tid(thread)) != nil == (t.status == :open)
   end
 
+  def postcondition(state, {:call, _, :do_report_tool, [thread, owner]}, res) do
+    t = thread_state(state, thread)
+    res == (t.status == :open and t.owner == owner)
+  end
+
   def postcondition(state, {:call, _, :do_close, [thread, _reason, owner]}, res) do
     t = thread_state(state, thread)
 
@@ -331,7 +339,8 @@ defmodule HalC2.ReviewSandboxPropTest do
            checkout: ctx(:checkout),
            clone: ctx(:clone),
            minutes: 10,
-           tokens: tokens
+           tokens: tokens,
+           tool: "#{owner}_report"
          }) do
       {:ok, info} ->
         binding = ReviewSandbox.binding(thread_id)
@@ -403,6 +412,9 @@ defmodule HalC2.ReviewSandboxPropTest do
 
     ReviewSandbox.ended_settled(thread_id)
   end
+
+  def do_report_tool(thread, owner),
+    do: ReviewSandbox.report_tool?(tid(thread), "#{owner}_report")
 
   def do_close(thread, reason, owner) do
     ReviewSandbox.close(tid(thread), reason, owner)

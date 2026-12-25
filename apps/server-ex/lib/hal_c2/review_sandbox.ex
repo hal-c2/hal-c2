@@ -171,6 +171,14 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
+  @doc """
+  Whether `name` is the tool the open review sandbox of `thread_id` reports with (`open/1`'s
+  `:tool`). A report taken through it is the review, so `HalC2.Mcp` closes the sandbox
+  with `"reported"` after answering it, as `HalC2.OpenShell.Broker` does.
+  """
+  @spec report_tool?(String.t() | nil, String.t()) :: boolean
+  def report_tool?(thread_id, name), do: match?(%{tool: ^name}, binding(thread_id))
+
   @doc "Why the review sandbox of `thread_id` was closed, or nil (`\"time\"`, `\"tokens\"`, ...)."
   def ended(thread_id) do
     case lookup({:ended, thread_id}) do
@@ -215,6 +223,7 @@ defmodule HalC2.ReviewSandbox do
     do: "The review was stopped because this machine's disk is almost full."
 
   def ended_text("restart"), do: "The review's sandbox closed when its lease was lost."
+  def ended_text("reported"), do: "The review is reported, and its sandbox was deleted."
   def ended_text(_other), do: "The review's sandbox is gone."
 
   @doc """
@@ -239,6 +248,7 @@ defmodule HalC2.ReviewSandbox do
   - `:tier` (optional): `"os"` (default) or `"microvm"`
   - `:minutes` (optional): time limit in minutes (default 60)
   - `:tokens` (optional): token budget (0 or nil = unlimited)
+  - `:tool` (optional): the plugin tool the agent reports with (`report_tool?/2`)
   """
   @spec open(map) :: {:ok, %{sandbox: String.t(), deadline: integer}} | {:error, String.t()}
   def open(%{thread_id: thread_id, owner: owner} = args)
@@ -295,6 +305,7 @@ defmodule HalC2.ReviewSandbox do
                 driver: driver,
                 instance: instance,
                 tier: tier,
+                tool: Map.get(args, :tool),
                 spec: sandbox_spec,
                 filled: Storage.measure(sandbox_spec),
                 review_home: review_home,
@@ -1089,7 +1100,7 @@ defmodule HalC2.ReviewSandbox do
     state
   end
 
-  # Stops the review's active turn (on a limit or a lost lease) and ALL its subprocesses
+  # Stops the review's active turn (on a report, a limit or a lost lease) and ALL its subprocesses
   # (durable + non-durable) asynchronously, so ReviewSandbox never deadlocks with
   # Orchestration, then wipes review_home and the thread's scratch folder, which no later
   # turn uses. Its lease file goes last, and only once the
@@ -1102,7 +1113,7 @@ defmodule HalC2.ReviewSandbox do
     Task.start(fn ->
       # The turn's stop is best effort (an MC still starting has no streams to ask); the
       # kill below ends its programs either way, and only that keeps or frees the lease.
-      if is_binary(owner) and reason in ~w(time tokens storage disk restart) do
+      if is_binary(owner) and reason in ~w(reported time tokens storage disk restart) do
         try do
           _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
         rescue

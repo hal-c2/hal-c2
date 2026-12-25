@@ -1361,6 +1361,18 @@ Feature: Agent code review
         | makes more than 500,000 files               | it filled the storage its sandbox has   |
         | leaves this machine's disk under 2 GiB free | this machine's disk is almost full      |
 
+    # test/hal_c2/code_review_test.exs
+    @mc @backlog-mc
+    Scenario: A review in the built-in sandbox ends with its report
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #12 is being reviewed
+      When its agent sends a report it has to correct
+      Then its sandbox stays open
+      When its agent sends the corrected report
+      Then the review of #12 is finished with the agent's verdict
+      And its agent's programs are stopped
+      And its gateway token no longer reaches CLIProxyAPI
+
     @mc @backlog-mc
     Scenario: A program a closed built-in sandboxed review starts gets no way out
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
