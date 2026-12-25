@@ -185,7 +185,8 @@ your GitHub login. Every other pull request is
 reviewed in a sandbox either way. The old **Sandbox every review** switch is gone,
 and whatever it was set to, reviews start out sandboxed.
 
-The agent reviews a copy of the pull request's commits and has no access to your
+The agent reviews a copy of the pull request's commits, without those of your other
+pull requests, and has no access to your
 files, your GitHub login or HAL-C2's tools. In the OS sandbox it can read the programs
 installed on your machine and the system's settings in `/etc`, as your account can, so
 it can run them. It cannot read the sign-ins your tools keep, other drives or HAL-C2's

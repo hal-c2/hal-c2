@@ -4051,8 +4051,15 @@ defmodule HalC2Plugins.CodeReview do
     # The head its suppliers were read at, which the list may not show yet.
     head = (trusted? && get_in(review, ["trust", "headSha"])) || review["headSha"]
 
+    # HAL-C2's own sandboxes show the agent the checkout's repository, so the checkout is
+    # not of the clone every review shares. The agent is told to compare with what it
+    # reviewed last (`prompt/3`). OpenShell's gets a bundle.
+    own =
+      if sandboxed and sandbox_tier(settings, review) != "openshell",
+        do: [get_in(review, ["previous", "reviewedSha"])]
+
     fetch =
-      &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1)
+      &Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only, &1, own)
 
     fetched =
       with {:error, {:head, sha}} <- fetch.(head),
@@ -4144,8 +4151,8 @@ defmodule HalC2Plugins.CodeReview do
       else: sandbox_tier(settings)
   end
 
-  # The review's sandbox, with its checkout made from the plugin's clone at the
-  # commit checked out here.
+  # The review's sandbox, with its checkout: made in it from the plugin's clone at the
+  # commit checked out here, or this one, with the repository of its own it is of.
   defp open_sandbox(review, settings, model, clone, checkout) do
     tokens = settings["sandboxTokens"] || 0
     tier = sandbox_tier(settings, review)
@@ -4155,7 +4162,7 @@ defmodule HalC2Plugins.CodeReview do
              tier: tier,
              instance: model["instanceId"],
              checkout: checkout["path"],
-             clone: clone,
+             clone: checkout["repository"] || clone,
              head_ref: checkout["headRef"],
              base_ref: checkout["baseRef"],
              head: checkout["headSha"],
@@ -4219,7 +4226,7 @@ defmodule HalC2Plugins.CodeReview do
     end
 
     # Without its clone, which went with its project, the checkout is files alone.
-    if root, do: Checkout.remove(root, checkout), else: File.rm_rf(checkout)
+    Checkout.remove(root, checkout)
   end
 
   defp retire(_review), do: :ok
@@ -4259,6 +4266,10 @@ defmodule HalC2Plugins.CodeReview do
   def sweep_checkouts do
     store = Path.join(Host.data_dir(@id), "checkouts")
     checkouts = Path.wildcard(Path.join([store, "*", "pr-*", "*"]))
+
+    repositories =
+      Enum.flat_map(Path.wildcard(Path.join([store, "*", "pr-*"])), &Checkout.own_checkouts/1)
+
     owned = owned_checkouts(server(:reviews), store)
 
     for checkout <- checkouts, Path.expand(checkout) not in owned do
@@ -4270,6 +4281,11 @@ defmodule HalC2Plugins.CodeReview do
         _kind, _reason -> HalC2.Git.exit_if_stopped()
       end
     end
+
+    # A checkout whose making a crash cut short may be only the repository of its own.
+    for checkout <- repositories -- checkouts,
+        Path.expand(checkout) not in owned,
+        do: Checkout.remove(nil, checkout)
 
     for dir <-
           Path.wildcard(Path.join([store, "*", "pr-*"])) ++ Path.wildcard(Path.join(store, "*")),
@@ -4293,25 +4309,11 @@ defmodule HalC2Plugins.CodeReview do
   defp preparing(_review, _store), do: []
 
   # A checkout is a worktree of the clone its `.git` names (`gitdir:
-  # <clone>/worktrees/<name>`); one whose clone went with its project is files alone,
-  # its agent stopped and its sandbox closed as `retire/1` does. A thread with no
-  # sandbox, or not the plugin's, closes nothing.
-  defp sweep_out(checkout) do
-    case clone_of(checkout) do
-      nil ->
-        try do
-          Host.stop_thread(@id, Path.basename(checkout))
-        catch
-          :exit, _ -> :ok
-        end
-
-        Host.close_sandbox(@id, Path.basename(checkout))
-        File.rm_rf(checkout)
-
-      clone ->
-        retire(%{"checkout" => checkout, "root" => clone})
-    end
-  end
+  # <clone>/worktrees/<name>`), or of a repository of its own that goes with it; one whose
+  # clone went with its project is files alone. A thread with no sandbox, or not the
+  # plugin's, closes nothing.
+  defp sweep_out(checkout),
+    do: retire(%{"checkout" => checkout, "root" => clone_of(checkout)})
 
   defp clone_of(checkout) do
     repos = Path.join(Host.data_dir(@id), "repos")

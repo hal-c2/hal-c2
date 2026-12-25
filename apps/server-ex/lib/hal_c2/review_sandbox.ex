@@ -27,9 +27,10 @@ defmodule HalC2.ReviewSandbox do
     `<data_dir>/providers`) are NEVER mounted into the sandbox.
   - No SSH agent socket, `known_hosts`, `GIT_SSH_COMMAND`, `.gitconfig`,
     `.config/git`, or `Attachments.dir()`.
-  - The shared bare git clone is mounted read-only while the detached worktree is
-    writable so `git diff` / `git show` / `git status` work without allowing PR
-    code to tamper with shared refs, objects, config, or hooks.
+  - The repository of the checkout (`:clone`), which holds the pull request's history
+    alone, is mounted read-only while the detached worktree is writable, so `git diff` /
+    `git show` / `git status` work without allowing PR code to tamper with its refs,
+    objects, config, or hooks.
 
   Bindings and gateway tokens live strictly in memory (ETS): after an MC restart,
   a closed sandbox, an expired deadline, or an exceeded token budget, the gateway

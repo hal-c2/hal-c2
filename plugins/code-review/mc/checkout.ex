@@ -6,6 +6,11 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   The clone is fetched over HTTP(S), which a service can where it may have no SSH
   agent: from GitHub with gh's credentials, from Forgejo with the token the MC reads
   it with.
+
+  Every review of the repository shares that clone, with the commits of every pull
+  request and the submodules this machine could fetch. A review in a sandbox that shows
+  its agent the repository gets a worktree of a repository of its own instead, holding
+  its own pull request's history alone (`prepare/8`'s `own`).
   """
 
   # The attempts whose refs a process holds: `{clone, attempt}` to its pid.
@@ -71,14 +76,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   worktree, `@git_ms` for the rest), a cap on what it may write back and one on
   what it may write on disk, and is killed past any of them with the programs it
   started; the review then fails saying which bound it ran past.
+
+  With `own`, a list of commits, the worktree is of a bare repository beside `path` that
+  has the history of the head and base alone, and of those of `own` the clone has: the
+  answer's `"repository"`. It goes with the checkout (`remove/2`).
   """
-  def prepare(clone, path, %{"url" => url} = remote, number, base, only, head \\ nil) do
+  def prepare(clone, path, %{"url" => url} = remote, number, base, only, head \\ nil, own \\ nil) do
     # Each attempt fetches into refs of its own: a stopped review's fetch may still
     # finish, and must not move the head or base this one reads.
     attempt = "refs/hal-c2/code-review/#{number}/attempt-#{System.unique_integer([:positive])}"
 
     with :ok <- hold(clone, attempt) do
-      case prepare_attempt(clone, path, remote, url, {number, head}, base, attempt, only) do
+      case prepare_attempt(clone, {path, own}, remote, url, {number, head}, base, attempt, only) do
         {:ok, checkout} ->
           {:ok,
            Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
@@ -144,7 +153,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
-  defp prepare_attempt(clone, path, remote, url, {number, _} = pull, base, attempt, only) do
+  defp prepare_attempt(clone, {path, own}, remote, url, {number, _} = pull, base, attempt, only) do
     head_ref = "refs/hal-c2/code-review/#{number}/head"
     base_ref = "refs/hal-c2/code-review/#{number}/base"
 
@@ -156,11 +165,83 @@ defmodule HalC2Plugins.CodeReview.Checkout do
          {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
          merge_base <- common(clone, base_sha, head),
          :ok <- bound(only, :merge_base, merge_base),
-         :ok <- publish(clone, [{head_ref, head}, {base_ref, base_sha}]),
-         :ok <- alone(clone, fn -> place(clone, path, head) end) do
-      {:ok,
-       %{"path" => path, "headSha" => head, "baseSha" => base_sha, "mergeBase" => merge_base}}
+         refs = [{head_ref, head}, {base_ref, base_sha}],
+         :ok <- publish(clone, refs),
+         {:ok, repository} <- repository(clone, path, refs, own),
+         :ok <- alone(repository, fn -> place(repository, path, head) end) do
+      checkout = %{
+        "path" => path,
+        "headSha" => head,
+        "baseSha" => base_sha,
+        "mergeBase" => merge_base
+      }
+
+      {:ok, if(own, do: Map.put(checkout, "repository", repository), else: checkout)}
+    else
+      error ->
+        if own, do: File.rm_rf(own_repository(path))
+        error
     end
+  end
+
+  # The repository the worktree at `path` is made of: the shared clone, or with `own` one
+  # of the review's own, with the clone's `refs` and what of `own` it has. Fetched from the
+  # clone as from any other repository, so git sends what those commits reach and nothing
+  # else of it; asked for by id, which git's protocol 2 allows for any commit.
+  defp repository(clone, _path, _refs, nil), do: {:ok, clone}
+
+  defp repository(clone, path, refs, own) do
+    repository = own_repository(path)
+    File.rm_rf(repository)
+    File.mkdir_p!(Path.dirname(repository))
+
+    known =
+      for sha <- Enum.uniq(own),
+          is_binary(sha) and Regex.match?(@sha, sha),
+          match?({:ok, _}, git(clone, ["cat-file", "-e", sha <> "^{commit}"])),
+          do: {"refs/hal-c2/code-review/reviewed/#{sha}", sha}
+
+    with {:ok, _} <-
+           git(Path.dirname(repository), ["init", "-q", "--bare", "--template=", repository]),
+         {:ok, _} <-
+           git(
+             repository,
+             [
+               "-c",
+               "protocol.version=2",
+               "-c",
+               "gc.auto=0",
+               "-c",
+               "maintenance.auto=false",
+               "-c",
+               "fetch.unpackLimit=1",
+               "fetch",
+               "-q",
+               "--no-tags",
+               "--no-write-fetch-head",
+               clone
+             ] ++ for({ref, sha} <- refs ++ known, do: "+#{sha}:#{ref}"),
+             [{"GIT_ALLOW_PROTOCOL", "file"}],
+             timeout: @checkout_ms,
+             watch: repository,
+             max_write_bytes:
+               Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
+           ),
+         do: {:ok, repository}
+  end
+
+  # Beside the checkout and named for it, as a hidden file: what lists the checkouts
+  # passes over it, and `remove/2` and the sweep know whose it is.
+  defp own_repository(path),
+    do: Path.join(Path.dirname(path), ".#{Path.basename(path)}.git")
+
+  @doc """
+  The repositories of their own (`prepare/8`) in the pull request's folder `dir`, each as
+  the path of the checkout it was made for.
+  """
+  def own_checkouts(dir) do
+    for repository <- Path.wildcard(Path.join(dir, ".*.git"), match_dot: true),
+        do: Path.join(dir, repository |> Path.basename(".git") |> String.trim_leading("."))
   end
 
   # Serialises fetches into one clone's object store, so concurrent reviews do not
@@ -795,14 +876,22 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
-  @doc "Removes the worktree at `path` from the repository at `root`, if it is there."
+  @doc """
+  Removes the worktree at `path` from the repository at `root`, if it is there, and the
+  repository of its own it may have (`prepare/8`). With `root` nil, the clone went with
+  its project and the checkout is files alone.
+  """
   def remove(root, path) do
-    alone(root, fn ->
-      git(root, ["worktree", "remove", "--force", path])
-      File.rm_rf(path)
-      git(root, ["worktree", "prune"])
-    end)
+    if root do
+      alone(root, fn ->
+        git(root, ["worktree", "remove", "--force", path])
+        File.rm_rf(path)
+        git(root, ["worktree", "prune"])
+      end)
+    end
 
+    File.rm_rf(path)
+    File.rm_rf(own_repository(path))
     :ok
   end
 

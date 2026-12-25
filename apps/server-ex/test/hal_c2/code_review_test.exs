@@ -475,13 +475,15 @@ defmodule HalC2.CodeReviewTest do
     File.mkdir_p!(loose)
     File.write!(Path.join(loose, "file"), "")
     File.mkdir_p!(Path.join([store, "api", "pr-4"]))
+    # The repository of its own of a sandboxed review's checkout, which a crash cut short.
+    File.mkdir_p!(Path.join([store, "api", "pr-5", ".00000000-0000-4000-8000-000000000005.git"]))
 
     :ok = HalC2Plugins.CodeReview.sweep_checkouts()
 
     for gone <- [orphan, Path.join([store, "api", "pr-9"]), Path.join(store, "gone")],
         do: refute(File.exists?(gone), gone)
 
-    refute File.exists?(Path.join([store, "api", "pr-4"]))
+    for empty <- ~w(pr-4 pr-5), do: refute(File.exists?(Path.join([store, "api", empty])))
     refute git!(root, ["worktree", "list", "--porcelain"]) =~ orphan
     assert File.dir?(claimed)
     assert %{"status" => "running"} = review()
@@ -7190,10 +7192,22 @@ defmodule HalC2.CodeReviewTest do
       assert t["plugin"]["sandboxBackend"] == "agent"
       assert %{tier: "os", driver: "codex"} = HalC2.ReviewSandbox.binding(thread_id)
 
+      # The sandbox shows the agent the repository of its checkout: one of its own, not the
+      # clone every review of the repository shares.
+      %{"checkout" => checkout, "root" => shared} = GenServer.call(@server, :reviews)[@key]
+      %{spec: spec} = HalC2.ReviewSandbox.binding(thread_id)
+      own = Path.join(Path.dirname(checkout), ".#{thread_id}.git")
+      assert own in spec.readable
+      assert git!(checkout, ~w(rev-parse --path-format=absolute --git-common-dir)) =~ own
+
+      for path <- spec.readable ++ spec.writable,
+          do: refute(HalC2.AgentSandbox.within?(shared, path), path)
+
       # Stopping the review closes the ReviewSandbox lease cleanly.
       {:ok, _} = call("stop", %{"key" => @key})
       settle()
       assert HalC2.ReviewSandbox.binding(thread_id) == nil
+      refute File.exists?(own)
     end
   end
 

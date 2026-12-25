@@ -852,7 +852,8 @@ Feature: Agent code review
 
     The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"
     setting picks: the OS sandbox (Bubblewrap or Seatbelt, the default), a microVM, or
-    OpenShell. Each gives it a checkout of the pull request, a home of its own, no
+    OpenShell. Each gives it a checkout of the pull request whose repository has that
+    pull request's history and no other's, a home of its own, no
     credential in its environment, and a network that reaches only its model and the one
     tool it reports with. In the OS sandbox and the microVM every agent reaches its model
     through the MC's gateway for that review to CLIProxyAPI, with none of the arguments,
@@ -1289,6 +1290,15 @@ Feature: Agent code review
         | Muse        |
         | OpenCode    |
         | Pi          |
+
+    # test/hal_c2/code_review_checkout_test.exs, prop/hal_c2/code_review_write_budget_prop_test.exs
+    @mc @backlog-mc
+    Scenario: A review in the built-in sandbox can read no other pull request's commits
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #13 of the same repository was reviewed before
+      When #12 is reviewed
+      Then its agent can read the history of the head and base of #12
+      And it can read no commit only #13 has, nor any submodule the MC fetched
 
     @mc @backlog-mc
     Scenario: Cursor cannot review in the built-in sandbox

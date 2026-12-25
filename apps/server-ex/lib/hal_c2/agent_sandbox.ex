@@ -247,9 +247,10 @@ defmodule HalC2.AgentSandbox do
     `~/.config/opencode`, etc.) are mounted; only an ephemeral per-review `review_home`
     directory is writable.
   - No SSH agent socket, no `known_hosts`, no `GIT_SSH_COMMAND`.
-  - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
-    `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
-    objects, config, or hooks.
+  - The repository the checkout is a worktree of (`:clone`) is mounted READ-ONLY, so
+    `git diff` / `git show` / `git status` work while untrusted PR code cannot mutate its
+    refs, objects, config, or hooks. The agent can read all of it: the caller gives one
+    with nothing but the pull request's history (`HalC2Plugins.CodeReview.Checkout`).
   - Of the machine it shows only programs: the system's (`Paths.system_for_review/0`), the
     toolchains' (`Paths.readable_for_review/0`) and what the launch itself runs
     (`Paths.for_launch/3`). Not the tools' sign-ins, the user's git settings, other drives,
