@@ -400,6 +400,64 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  # OpenCode ran in the thread's new worktree, so the session goes before the worktree does.
+  for version <- ["1.19.0", "2.4.5"] do
+    @tag version: version
+    test "a failed import takes back the session OpenCode #{version} imported (#1123)",
+         %{context: context, root: root, tmp_dir: dir, version: version} do
+      before = Application.get_env(:hal_c2, :acp_commands)
+
+      on_exit(fn ->
+        if before,
+          do: Application.put_env(:hal_c2, :acp_commands, before),
+          else: Application.delete_env(:hal_c2, :acp_commands)
+      end)
+
+      store = Path.join(dir, "opencode")
+      fake = Path.expand("../support/fake_acp.py", __DIR__)
+      env = ["env", "FAKE_ACP_SESSIONS=#{store}", "FAKE_ACP_VERSION=#{version}"]
+      Application.put_env(:hal_c2, :acp_commands, %{"opencode" => env ++ ["python3", fake]})
+
+      {info, message} =
+        if version == "1.19.0",
+          do:
+            {%{"slug" => "calm-otter", "directory" => "/home/a/code/shop-feature"},
+             %{
+               "info" => %{"id" => "msg_1", "role" => "user"},
+               "parts" => [%{"type" => "text", "text" => "first"}]
+             }},
+          else:
+            {%{"location" => %{"directory" => "/home/a/code/shop-feature"}},
+             %{"id" => "msg_1", "type" => "user", "text" => "first"}}
+
+      export = %{"info" => Map.put(info, "id", "ses_cart"), "messages" => [message]}
+
+      session = %{
+        "driver" => "opencode",
+        "instanceId" => "opencode",
+        "providerThreadId" => "pt-cart",
+        "nativeId" => "ses_cart",
+        "cwd" => "/home/a/code/shop-feature",
+        "files" => [file("opencode-session.json", JSON.encode!(export))]
+      }
+
+      {bundle, _carried} = feature_bundle(context, root)
+      refuse_worktree(root, bundle, session)
+
+      # It was imported into the thread's worktree, and nothing of it or the worktree is left.
+      assert [import] =
+               store
+               |> Path.join("imports.jsonl")
+               |> File.read!()
+               |> String.split("\n", trim: true)
+
+      assert %{"id" => "ses_cart", "cwd" => cwd} = JSON.decode!(import)
+      refute cwd == root
+      refute File.exists?(cwd)
+      assert Path.wildcard(Path.join(store, "ses_*")) == []
+    end
+  end
+
   # An export or a move used to carry the attachments of messages only, so the MCP app
   # document and the tool image a turn item names were missing where the thread arrived.
   test "an archive carries the app document and tool images its turn items name",
@@ -674,7 +732,7 @@ defmodule HalC2.ThreadArchiveTest do
   # Imports a thread with its worktree that the store refuses. Returns the branches `root`
   # had when the store refused it: what the import placed before it failed.
 
-  defp refuse_worktree(root, bundle) do
+  defp refuse_worktree(root, bundle, session \\ nil) do
     archive =
       archive(root, %{
         "thread" => %{
@@ -690,7 +748,8 @@ defmodule HalC2.ThreadArchiveTest do
           "branch" => "feature",
           "path" => "/home/a/code/shop-feature",
           "bundle" => file("worktree.bundle", File.read!(bundle))
-        }
+        },
+        "session" => session
       })
 
     Application.put_env(:hal_c2, :store_hook, {__MODULE__, :refuse_seeing, [self(), root]})
