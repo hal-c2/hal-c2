@@ -197,12 +197,15 @@ function connectionCode(error: unknown): string | null {
 
 // What a connection fails with when no MC is behind the address, and how that
 // reads. EPROTO and ECONNRESET are what HTTPS meets at a server that only speaks
-// HTTP. Any other code (a certificate's, above all) means something did answer.
+// HTTP; Bun 1.4 calls that UNKNOWN_CERTIFICATE_VERIFICATION_ERROR, though no
+// certificate was ever read (one it reads and does not trust has a name of its own).
+// Any other code (a certificate's, above all) means something did answer.
 const NO_ANSWER: Readonly<Record<string, string>> = {
   ECONNREFUSED: "nothing is listening there",
   ConnectionRefused: "nothing is listening there",
   ECONNRESET: "it closed the connection",
   EPROTO: "it does not speak HTTPS",
+  UNKNOWN_CERTIFICATE_VERIFICATION_ERROR: "it does not speak HTTPS",
   ENOTFOUND: "no machine has that name",
   EAI_AGAIN: "its name could not be looked up",
   ETIMEDOUT: "it did not answer in time",

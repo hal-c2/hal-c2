@@ -118,10 +118,13 @@ describe("pairing", () => {
     expect(
       await attempt((async () => new Response("no", { status: 403 })) as unknown as typeof fetch),
     ).toEqual({ asked: ["https:"], problem: "notHalC2" });
-    expect(await attempt(failingWith("ECONNREFUSED"))).toEqual({
-      asked: ["https:", "http:"],
-      problem: "unreachable",
-    });
+    // The last two are how Bun 1.5 and 1.4 name a server that only speaks HTTP.
+    for (const code of ["ECONNREFUSED", "EPROTO", "UNKNOWN_CERTIFICATE_VERIFICATION_ERROR"]) {
+      expect(await attempt(failingWith(code))).toEqual({
+        asked: ["https:", "http:"],
+        problem: "unreachable",
+      });
+    }
   });
 
   it("says a used link is spent, without repeating it, and saves nothing", async () => {
