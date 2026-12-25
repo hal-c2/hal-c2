@@ -171,34 +171,8 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
 
   describe "in a project with an agent sandbox" do
     setup %{app: app, tmp_dir: dir} do
-      sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
-      HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, sockets)
-      on_exit(fn -> File.rm_rf!(sockets) end)
-      start_supervised!(HalC2.AgentSandbox.Proxy)
       project(app)
-      {settings, version} = HalC2.Settings.get()
-      overrides = %{"p1" => %{"agentSandbox" => "os"}}
-
-      {:ok, _} =
-        HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
-
-      # Stands in for bubblewrap: runs what it is given to run, and says it did.
-      bwrap = Path.join(dir, "bwrap")
-
-      File.write!(bwrap, """
-      #!/bin/sh
-      while [ $# -gt 0 ]; do
-        if [ "$1" = --chdir ]; then
-          shift 6
-          FAKE_CONTAINED=1 exec "$@"
-        fi
-        shift
-      done
-      """)
-
-      File.chmod!(bwrap, 0o755)
-      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
-      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => bwrap, "socat" => "/usr/bin/socat"})
+      HalC2.Test.FakeBwrap.sandbox(dir, "p1")
     end
 
     # OpenCode 1 deletes a session through its server only, which a sandbox keeps from the
@@ -233,11 +207,10 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
     end
 
     test "nothing is started when the sandbox cannot be made", %{fake: fake, app: app} do
-      Application.put_env(:hal_c2, :bwrap_paths, %{"bwrap" => false})
+      reason = HalC2.Test.FakeBwrap.missing()
       configure(fake, %{"availableCommands" => [@deploy]})
 
-      assert OpenCodeWorkspace.refresh(@id, app) ==
-               {:error, "The agent sandbox needs bubblewrap (bwrap), which this machine lacks."}
+      assert OpenCodeWorkspace.refresh(@id, app) == {:error, reason}
 
       assert OpenCodeWorkspace.all(@id) == []
       refute File.exists?(Path.join(fake, "log.jsonl"))
@@ -310,7 +283,11 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
   defp refresh(app) do
     task =
       Task.async(fn ->
-        receive do: (:go -> OpenCodeWorkspace.refresh(@id, app))
+        receive do
+          :go -> OpenCodeWorkspace.refresh(@id, app)
+        after
+          10_000 -> flunk("the read was never told to go")
+        end
       end)
 
     :erlang.trace(task.pid, true, [:procs, :set_on_first_spawn])

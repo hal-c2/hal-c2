@@ -98,14 +98,8 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
   defp read(id, cwd, timeout, answer) do
     deadline = now() + timeout
 
-    # Outside a turn, so the read asks for the project's sandbox itself.
-    case HalC2.AgentSandbox.for_turn(%{
-           project_id: HalC2.Projects.at(cwd),
-           cwd: cwd,
-           ids: %{instance: id, thread: nil}
-         }) do
-      nil -> read(id, cwd, nil, deadline, timeout, answer)
-      {:ok, spec} -> read(id, cwd, spec, deadline, timeout, answer)
+    case HalC2.AgentSandbox.outside_turn(id, cwd) do
+      {:ok, contain} -> read(id, cwd, contain, deadline, timeout, answer)
       {:error, reason} -> answer.({:uncontained, reason})
     end
   end

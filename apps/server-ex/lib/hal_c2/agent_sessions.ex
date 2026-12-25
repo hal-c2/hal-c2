@@ -429,17 +429,22 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  # The folder that holds the history of the linked worktree a `gitdir:` target is of
+  # (`<common>/worktrees/<name>`), or nil for any other target.
+  defp common(target) do
+    if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
+      case read_regular(Path.join(target, "commondir")) do
+        {:ok, text} -> Path.expand(String.trim(text), target)
+        _ -> target |> Path.dirname() |> Path.dirname()
+      end
+    end
+  end
+
   # A `gitdir:` target: a linked worktree's (`<common>/worktrees/<name>`), whose
   # identity is its bare repository's, else `{:worktree, main, target}` with the main
   # checkout (nil when unknown); or any other (a submodule's) as it is.
   defp linked(target) do
-    if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
-      common =
-        case read_regular(Path.join(target, "commondir")) do
-          {:ok, text} -> Path.expand(String.trim(text), target)
-          _ -> target |> Path.dirname() |> Path.dirname()
-        end
-
+    if common = common(target) do
       main = if Path.basename(common) == ".git", do: Path.dirname(common)
 
       case read_regular(Path.join(common, "config")) do
@@ -448,6 +453,29 @@ defmodule HalC2.AgentSessions do
       end
     else
       {:ok, target}
+    end
+  end
+
+  @doc """
+  The checkout `dir` is in, by its git files alone: `{root, repository, linked?}`, where
+  `repository` is the folder that holds its history, which its linked worktrees share, and
+  `linked?` whether it is one of those. Nil outside a checkout.
+  """
+  def checkout_of(dir) do
+    dot_git = Path.join(dir, ".git")
+
+    case File.stat(dot_git) do
+      {:ok, %{type: :directory}} ->
+        {dir, real_path(dot_git), false}
+
+      {:ok, _} ->
+        with target when target != nil <- gitdir(dot_git, dir) do
+          common = common(target)
+          {dir, real_path(common || target), common != nil}
+        end
+
+      _ ->
+        if dir not in [Path.dirname(dir), "."], do: checkout_of(Path.dirname(dir))
     end
   end
 

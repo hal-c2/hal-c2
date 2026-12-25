@@ -295,7 +295,15 @@ def answer_title():
     else:
         send({"id": pid, "result": {"stopReason": ending or "end_turn"}})
 
-trace({"argv": sys.argv[1:], "env": {"OPENCODE_DISABLE_PROJECT_CONFIG": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")}})
+# The network namespace it runs in: the agent sandbox gives it one of its own.
+def netns():
+    try:
+        return os.readlink("/proc/self/ns/net")
+    except OSError:
+        return None
+
+trace({"argv": sys.argv[1:], "cwd": os.getcwd(), "netns": netns(),
+       "env": {"OPENCODE_DISABLE_PROJECT_CONFIG": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")}})
 for line in sys.stdin:
     msg = json.loads(line)
     trace({"in": msg})

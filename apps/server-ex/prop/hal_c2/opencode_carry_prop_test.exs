@@ -254,9 +254,8 @@ defmodule HalC2.OpenCodeCarryPropTest do
   defp child(machine), do: [{".json", "[]"}, {".dir", at(machine, "shop")}, {".parent", @id}]
 
   defp place(session, from, to) do
-    PortableSessions.place(session, at(to, "shop"), %{
-      "thread" => %{"machine" => to_string(from)}
-    })
+    archive = %{"thread" => %{"machine" => to_string(from)}}
+    PortableSessions.place(session, at(to, "shop"), archive, nil)
   end
 
   defp carried?({%{"carriedSession" => %{"nativeId" => @id}}, []}), do: true

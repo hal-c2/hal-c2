@@ -4,7 +4,7 @@ defmodule HalC2.ThreadMoveTest do
 
   alias HalC2.Orchestration.{Effects, Entities}
   alias HalC2.StreamState
-  alias HalC2.Test.{Env, Machines, Mc}
+  alias HalC2.Test.{Env, FakeBwrap, Machines, Mc}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -788,6 +788,45 @@ defmodule HalC2.ThreadMoveTest do
     File.rm!(mine)
     assert World.git!(root, ~w(status --porcelain)) =~ "mc-home/"
     assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
+  end
+
+  # The refusal used to be in the source machine's log alone.
+  test "a move says why the sandbox kept OpenCode's session from being read", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    log = Path.join(context.mc.home, "starts")
+    Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(["false"], log)})
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, %{"s" => %{"activeProviderThreadId" => "pt"}}},
+        {"provider-thread", "pt",
+         %{
+           "s" => %{
+             "id" => "pt",
+             "appThreadId" => id,
+             "driver" => "opencode",
+             "nativeThreadRef" => %{"nativeId" => "ses_4afffffffffeABCDEFGHIJKLMN"}
+           }
+         }}
+      ])
+
+    Mc.ensure(HalC2.Settings)
+    FakeBwrap.sandbox(context.mc.home, "shop")
+    note = "OpenCode's session could not be read on laptop. #{FakeBwrap.missing()}"
+
+    assert {:ok, %{"status" => "confirm", "notes" => [^note, handoff]}} =
+             HalC2.ThreadMove.move(id, "desktop")
+
+    assert handoff =~ "on desktop will get a summary of the conversation"
+
+    # The thread moves all the same.
+    assert {:ok, %{"status" => "moved", "notes" => [^note, ^handoff]}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert %{} = Machines.on(context, "desktop", HalC2.ThreadArchive, :local_thread, [id])
+    assert FakeBwrap.starts(log, World.project(context, "shop").root) == []
   end
 
   # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.

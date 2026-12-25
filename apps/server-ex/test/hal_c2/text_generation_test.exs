@@ -3,7 +3,7 @@ defmodule HalC2.TextGenerationTest do
 
   alias HalC2.{Settings, TextGeneration}
   alias HalC2.Test.Env, as: TestEnv
-  alias HalC2.Test.Loaderless
+  alias HalC2.Test.{FakeBwrap, Loaderless}
   alias HalC2.TextGeneration.{Prompts, Style}
   import HalC2.Subprocess.Priority, only: [binary_hint: 1]
 
@@ -1318,5 +1318,101 @@ defmodule HalC2.TextGenerationTest do
 
     assert {:error, "OpenCode model 'gpt-5' must use the provider/model format."} =
              TextGeneration.thread_title(repo, "Fix the login redirect loop")
+  end
+
+  # hal-c2#3993: these write in the project's folder, whose configuration the agent reads.
+  describe "a writer in a project" do
+    @writers %{
+      "claudeAgent" => ["python3", @fake],
+      "codex" => ["python3", @fake],
+      "pi" => ["python3", "-u", Path.expand("../support/fake_pi_rpc.py", __DIR__)]
+    }
+
+    setup %{tmp_dir: dir, repo: repo} do
+      TestEnv.put_system("FAKE_DIR", dir)
+      turn = %{"match" => "", "steps" => [%{"text" => ~s({"subject":"pi subject","body":""})}]}
+      File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"turns" => [turn]}))
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+      start_supervised!(HalC2.Shell)
+      :ok = HalC2.Shell.subscribe(self())
+      project(%{"type" => "project.create", "workspaceRoot" => repo})
+      assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
+      {:ok, starts: Path.join(dir, "starts")}
+    end
+
+    for id <- Map.keys(@writers) do
+      @tag writer: id
+      test "#{id} runs in its sandbox", %{writer: id, repo: repo, starts: starts} = ctx do
+        writes_with(id, ctx)
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+        assert {:ok, %{"subject" => _}} = commit_message(repo)
+        assert [_ | _] = started = FakeBwrap.starts(starts, repo)
+        assert Enum.all?(started, & &1.contained)
+        # Codex is asked for its MCP servers first, in the same sandbox.
+        assert length(started) == if(id == "codex", do: 2, else: 1)
+      end
+
+      @tag writer: id
+      test "#{id} is not started when the sandbox cannot be made", %{writer: id} = ctx do
+        writes_with(id, ctx)
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+        reason = FakeBwrap.missing()
+
+        assert {:error, message} = commit_message(ctx.repo)
+        assert message =~ reason
+        assert FakeBwrap.starts(ctx.starts, ctx.repo) == []
+      end
+    end
+
+    # The sandbox is there, and cannot be prepared for Codex once it is started.
+    test "Codex says why its sandbox did not start it", ctx do
+      writes_with("codex", ctx)
+      FakeBwrap.microvm(ctx.tmp_dir, "p1")
+      machine = Application.get_env(:hal_c2, :agent_microvm)
+      no_folder = Path.join(machine[:kvm], "run")
+      TestEnv.put_app(:agent_microvm, Keyword.put(machine, :run_dir, no_folder))
+
+      assert {:error, message} = commit_message(ctx.repo)
+      assert message =~ no_folder
+      assert FakeBwrap.starts(ctx.starts, ctx.repo) == []
+    end
+
+    test "an untrusted project's configuration is left out of every start", ctx do
+      off = %{
+        "claudeAgent" => "--setting-sources user",
+        "codex" => ~s(--config projects={"#{ctx.repo}"={trust_level="untrusted"}}),
+        "pi" => "--no-approve"
+      }
+
+      for {id, off} <- off, trusted <- [true, false] do
+        File.rm(ctx.starts)
+        writes_with(id, ctx)
+        project(%{"type" => "project.update", "trusted" => trusted})
+
+        assert {:ok, _} = commit_message(ctx.repo)
+        assert [_ | _] = started = FakeBwrap.starts(ctx.starts, ctx.repo)
+
+        for %{command: command} <- started,
+            do: assert({id, String.contains?(command, off)} == {id, not trusted})
+      end
+    end
+  end
+
+  # A title is written outside the project's folder by all but Codex.
+  defp commit_message(repo), do: TextGeneration.commit_message(repo, "main", "a.txt", "+one")
+
+  defp project(command),
+    do: {:ok, _} = HalC2.Projects.mutate(Map.put(command, "projectId", "p1"))
+
+  # Has instance `id` write text, each of its starts noted in `starts`.
+  defp writes_with(id, %{tmp_dir: dir, starts: starts}) do
+    program = FakeBwrap.logged_program(Path.join(dir, "writer-#{id}"), @writers[id], starts)
+
+    settings!(%{
+      "providers" => %{id => %{"enabled" => true, "binaryPath" => program}},
+      "textGenerationModelSelection" => %{"instanceId" => id, "model" => "default"}
+    })
   end
 end

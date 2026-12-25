@@ -16,6 +16,7 @@
 #   hal-c2/hal-c2#3707 (a review's agent that is a mise shim, agent_sandbox/shim.ex)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
+#   hal-c2/hal-c2#3993 (agents started outside a turn), apps/server-ex/lib/hal_c2/acp/sessions.ex
 #   Decisions:
 #   - Off by default, per project. It applies from the provider session that starts next: turning
 #     it on or off restarts the thread's idle session before its next turn.
@@ -218,6 +219,39 @@ Feature: Running agents in a sandbox
       | has no socat                           | needs socat                        |
       | blocks unprivileged user namespaces    | needs unprivileged user namespaces |
       | runs Windows                           | is not supported on Windows        |
+
+  # The MC also starts agents in a project's folder without a turn: to list, delete or move its
+  # sessions, to read its skills and to write a title or a commit message (hal-c2/hal-c2#3993).
+  @mc
+  Scenario: Listing an agent's sessions in a sandboxed project starts it in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When the user lists an ACP agent's sessions in "shop"
+    Then the agent's sessions are listed
+    And the ACP agent ran in the sandbox
+
+  @mc
+  Scenario: An agent's sessions are not listed when the machine cannot sandbox it
+    Given "shop" runs its agents in a sandbox
+    And this machine has no bubblewrap
+    When the user lists an ACP agent's sessions in "shop"
+    Then the list fails saying the sandbox needs bubblewrap
+    And the ACP agent did not start in "shop"
+
+  # The session is placed before the thread is recorded, so the project is not read off the
+  # worktree (hal-c2/hal-c2#4061).
+  @mc
+  Scenario: A thread that arrives in a new worktree brings its OpenCode session in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
+    Then the thread has its OpenCode session in the new worktree
+    And every OpenCode started for it ran in the sandbox
+
+  @mc
+  Scenario: A thread that arrives in a new worktree of an untrusted project leaves its configuration unread
+    Given "shop" is marked untrusted
+    When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
+    Then the thread has its OpenCode session in the new worktree
+    And no OpenCode started for it read the configuration in the worktree
 
   # The profile is generated and unit-tested (test/hal_c2/agent_sandbox_test.exs), but no Mac has
   # run an agent under it yet.
