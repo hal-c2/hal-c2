@@ -20,8 +20,9 @@ defmodule HalC2.Orchestration.NativeSubagent do
   @doc """
   Records a subagent the provider started as `native` (its tool call id) in the turn
   `ids`; `task` has `prompt`, `title`, `model`, and `reasoningEffort` from a provider
-  that reports a subagent's effort (nil when it named none). Returns the handle
-  `append/2` and `finish/3` take.
+  that reports a subagent's effort (nil when it named none), and `id`, the name its
+  provider resumes the subagent by, from one that knows it at the start. Returns the
+  handle `append/2` and `finish/3` take.
   """
   def start(ids, native, task) do
     driver = Entities.driver(ids)
@@ -73,6 +74,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
            "providerThreadId" => nil,
            "childThreadId" => child_id,
            "nativeTaskRef" => ref,
+           "nativeTaskId" => task["id"],
            "prompt" => prompt,
            "title" => task["title"],
            "model" => task["model"],

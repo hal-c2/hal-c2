@@ -314,7 +314,13 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
         "ends the background items a finished run left marked running once no provider process is left to run them; no run's status changes",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
-        "checks a continuation is still wanted when its effect runs; one sent is a message as dispatch/1 has it, one not wanted sends nothing"
+        "checks a continuation is still wanted when its effect runs; one sent is a message as dispatch/1 has it, one not wanted sends nothing",
+      "HalC2.Orchestration.Recovery.retry/2" =>
+        "sends a continuation its agent never took again, as a message dispatch/1 starts; proof/models/delegation.maude has the wait and the retry",
+      "HalC2.Orchestration.Recovery.goes_on?/3" =>
+        "reads whether a thread still wants its continuation; changes nothing",
+      "HalC2.Orchestration.Recovery.never_began?/1" =>
+        "reads whether a run ended before its agent took the prompt; changes nothing"
     },
     environment: %{
       "crash" => "the runtime's process crashes",
