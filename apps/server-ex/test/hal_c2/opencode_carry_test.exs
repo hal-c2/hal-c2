@@ -6,7 +6,7 @@ defmodule HalC2.OpenCodeCarryTest do
   import ExUnit.CaptureLog
 
   alias HalC2.{PortableSessions, StreamState}
-  alias HalC2.Test.FakeBwrap
+  alias HalC2.Test.{Env, FakeBwrap}
 
   @moduletag :tmp_dir
   @fake Path.expand("../support/fake_acp.py", __DIR__)
@@ -81,7 +81,8 @@ defmodule HalC2.OpenCodeCarryTest do
   defp use_opencode(machine),
     do: Application.put_env(:hal_c2, :acp_commands, %{"opencode" => machine.command})
 
-  # What `machine` exports, as the archive hands it to the destination.
+  # What `machine` exports from the thread in its project, as the archive hands it to the
+  # destination.
   defp export(machine) do
     use_opencode(machine)
 
@@ -97,7 +98,11 @@ defmodule HalC2.OpenCodeCarryTest do
     with %{"files" => files} = session <-
            PortableSessions.export(
              state,
-             %{"id" => "t1", "activeProviderThreadId" => "pt"},
+             %{
+               "id" => "t1",
+               "projectId" => project_id(machine),
+               "activeProviderThreadId" => "pt"
+             },
              machine.root
            ) do
       files = for {name, {:data, data}} <- files, do: %{"fileName" => name, "data" => data}
@@ -107,8 +112,12 @@ defmodule HalC2.OpenCodeCarryTest do
 
   defp place(session, machine) do
     use_opencode(machine)
-    PortableSessions.place(session, machine.root, %{"thread" => %{"machine" => "laptop"}})
+    archive = %{"thread" => %{"machine" => "laptop"}}
+    PortableSessions.place(session, machine.root, archive, project_id(machine))
   end
+
+  # Each machine has one project, named after it.
+  defp project_id(machine), do: machine.store |> Path.dirname() |> Path.basename()
 
   defp carry(from, to), do: from |> export() |> place(to)
 
@@ -388,6 +397,20 @@ defmodule HalC2.OpenCodeCarryTest do
     assert held(to) == {@messages, to.root}
   end
 
+  for {version, fault} <- [{"1.19.0", "half"}, {"2.4.5", "short"}] do
+    test "a failed import OpenCode #{version} does not take back is logged with its session",
+         %{tmp_dir: dir} do
+      keeps = ~S|case "$*" in *" session delete "*) exit 1;; esac; exec "$@"|
+      from = dir |> machine("laptop", unquote(version)) |> keep()
+      to = machine(dir, "desktop", unquote(version), fault: unquote(fault), wrapper: keeps)
+
+      log = capture_log(fn -> assert carry(from, to) == {nil, []} end)
+      assert log =~ "could not import session #{@id}"
+      assert log =~ "may be left over"
+      assert held(to) == {Enum.take(@messages, 1), to.root}
+    end
+  end
+
   for {fault, what} <- [{"elsewhere", "put in another folder"}, {"short", "kept only part of"}] do
     test "a session OpenCode 2 #{what} is not carried, and is taken back", %{tmp_dir: dir} do
       from = dir |> machine("laptop", "2.4.5") |> keep()
@@ -421,7 +444,7 @@ defmodule HalC2.OpenCodeCarryTest do
   # hal-c2#3993: OpenCode runs in the project's folder, whose configuration it reads.
   describe "in a project" do
     setup %{tmp_dir: dir} do
-      HalC2.Test.Env.put_app(:home, dir)
+      Env.put_app(:home, dir)
       start_supervised!(HalC2.Settings)
       start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
       start_supervised!(HalC2.Streams)
@@ -460,7 +483,8 @@ defmodule HalC2.OpenCodeCarryTest do
         # The thread moves with the handoff, and the user reads why.
         assert {nil, [note]} = place(session, to)
         assert note =~ reason
-        assert capture_log(fn -> assert export(from) == nil end) =~ reason
+        assert {:refused, note} = export(from)
+        assert note =~ "could not be read on #{HalC2.ThreadArchive.label()}. #{reason}"
         assert FakeBwrap.starts(from.log, from.root) ++ FakeBwrap.starts(to.log, to.root) == []
       end
 
@@ -477,7 +501,143 @@ defmodule HalC2.OpenCodeCarryTest do
         assert [_ | _] = starts = FakeBwrap.starts(to.log, to.root)
         refute Enum.any?(starts, & &1.project_config)
       end
+
+      # Import, check and clean-up are one placement: settings that change meanwhile are
+      # the next one's.
+      @tag version: version
+      test "a placement OpenCode #{version} began contained ends contained", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        [ready, go] = for name <- ~w(ready go), do: Path.join(ctx.tmp_dir, name)
+        {_, 0} = System.cmd("mkfifo", [ready, go])
+
+        # The first command waits.
+        waits =
+          "mkdir #{ready}.once 2>/dev/null && { echo > #{ready}; cat #{go} > /dev/null; }; " <>
+            ~S(exec "$@")
+
+        to = ctx.tmp_dir |> machine("desktop", ctx.version, wrapper: waits) |> logged()
+        project(from)
+        project(to, %{"trusted" => false})
+        session = export(from)
+        FakeBwrap.sandbox(ctx.tmp_dir, "desktop")
+        placement = Task.async(fn -> place(session, to) end)
+
+        assert {_, 0} = System.cmd("timeout", ["30", "cat", ready])
+        tier("desktop", "off")
+        trust = %{"type" => "project.update", "projectId" => "desktop", "trusted" => true}
+        {:ok, _} = HalC2.Projects.mutate(trust)
+        assert {_, 0} = System.cmd("timeout", ["30", "sh", "-c", "echo > #{go}"])
+
+        assert Task.await(placement, 60_000) == carried()
+        assert [_, _, _ | _] = starts = FakeBwrap.starts(to.log, to.root)
+        assert Enum.all?(starts, & &1.contained)
+        refute Enum.any?(starts, & &1.project_config)
+      end
+
+      # The microVM shows only what the plan of its mounts names, and the scratch folder is
+      # outside the home folder on many machines.
+      @tag version: version
+      test "in a microVM, OpenCode #{version} is shown the session it imports", ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        to = machine(ctx.tmp_dir, "desktop", ctx.version)
+        for machine <- [from, to], do: project(machine)
+        session = export(from)
+        launches = microvm(ctx.tmp_dir, "desktop")
+
+        assert place(session, to) == carried()
+        assert held(to) == {@messages, to.root}
+        assert [%{"file" => file}] = log(to, "imports.jsonl")
+
+        for %{"argv" => argv, "mounts" => mounts} <- launches.() do
+          mounted =
+            for %{"guest" => path} = mount <- mounts,
+                String.starts_with?(path, System.get_env("HAL_C2_TMPDIR")),
+                do: mount
+
+          if List.last(argv) == file,
+            do: assert([%{"guest" => ^file, "mode" => "ro", "kind" => "file"}] = mounted),
+            else: assert(mounted == [])
+        end
+      end
+
+      @tag version: version
+      test "a microVM that will not start for the import of OpenCode #{version} is told of",
+           ctx do
+        from = ctx.tmp_dir |> machine("laptop", ctx.version) |> keep()
+        # The image goes once OpenCode said it lacks the session.
+        last = if ctx.version == "2.4.5", do: "session export", else: "db"
+
+        gone =
+          ~s(case "$*" in *" #{last} "*\) rm -f #{ctx.tmp_dir}/image/vmlinux;; esac; exec "$@")
+
+        to = machine(ctx.tmp_dir, "desktop", ctx.version, wrapper: gone)
+        for machine <- [from, to], do: project(machine)
+        session = export(from)
+        microvm(ctx.tmp_dir, "desktop")
+
+        refute capture_log(fn ->
+                 assert {nil, [note]} = place(session, to)
+                 assert note =~ "has no vmlinux"
+               end) =~ "left over"
+
+        assert log(to, "imports.jsonl") == []
+        assert held(to) == nil
+      end
     end
+  end
+
+  defp tier(project, tier) do
+    {settings, version} = HalC2.Settings.get()
+    overrides = %{project => %{"agentSandbox" => tier}}
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
+  end
+
+  # Runs `project`'s agents in a microVM, on a machine whose launcher contains nothing, and
+  # whose home folder does not hold the scratch folder. Returns a function that reads the
+  # launches: the `argv` and `mounts` each asked for.
+  defp microvm(dir, project) do
+    FakeBwrap.sandbox(dir, project)
+    tier(project, "microvm")
+    [home, image, kvm, log] = for name <- ~w(user image kvm launches), do: Path.join(dir, name)
+    for made <- [home, image], do: File.mkdir_p!(made)
+    File.write!(kvm, "")
+
+    script = Path.join(dir, "launch.py")
+
+    File.write!(script, """
+    import json, os, sys
+    request = json.load(open(sys.argv[1]))
+    argv = request["argv"][request["argv"].index("agent-start") + 1:]
+    with open(#{inspect(log)}, "a") as log:
+        log.write(json.dumps({"argv": argv, "mounts": request["mounts"]}) + "\\n")
+    os.chdir(request["cwd"])
+    os.execvpe(argv[0], argv, {**os.environ, **request["env"]})
+    """)
+
+    # A python3 that is a version manager's needs the real home folder.
+    launcher = "#!/bin/sh\nHOME='#{System.get_env("HOME")}' exec python3 '#{script}' \"$@\"\n"
+
+    for name <- ~w(cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz) do
+      path = Path.join(image, name)
+      File.write!(path, if(name == "hal-c2-agent-microvm", do: launcher, else: ""))
+      File.chmod!(path, 0o755)
+    end
+
+    # Outside the checkout too, which a sandbox shows.
+    [run, scratch] =
+      for name <- ~w(v s),
+          do: Path.join(System.tmp_dir!(), "#{name}#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> for made <- [run, scratch], do: File.rm_rf!(made) end)
+    Env.put_system("HAL_C2_TMPDIR", scratch)
+    Env.put_app(:agent_microvm, image_dir: image, kvm: kvm, run_dir: run)
+    Env.put_app(:system_architecture, "x86_64-pc-linux-gnu")
+    Env.put_system("HOME", home)
+    for name <- ~w(CONFIG DATA CACHE STATE), do: Env.delete_system("XDG_#{name}_HOME")
+
+    fn -> for line <- File.stream!(log), do: JSON.decode!(line) end
   end
 
   defp logged(machine) do
@@ -485,9 +645,9 @@ defmodule HalC2.OpenCodeCarryTest do
     Map.merge(machine, %{command: FakeBwrap.logged(machine.command, log), log: log})
   end
 
-  # `machine`'s folder as a project named after it.
+  # `machine`'s folder as its project.
   defp project(machine, more \\ %{}) do
-    id = machine.root |> Path.dirname() |> Path.basename()
+    id = project_id(machine)
     project = %{"type" => "project.create", "projectId" => id, "workspaceRoot" => machine.root}
     {:ok, _} = HalC2.Projects.mutate(project)
     assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()

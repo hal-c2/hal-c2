@@ -2459,7 +2459,7 @@ defmodule HalC2.Acp do
   user is shown; the caller traps exits meanwhile, as the connection then stops with
   that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default),
   `launch:` takes the command and environment and answers those to start instead, and
-  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.outside_turn/2`).
+  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.outside_turn/3`).
   `trusted: false` leaves the project's own configuration out where the agent can: Cursor,
   Muse and OpenCode; the others have no switch for it. An agent that dies before it
   answers `initialize` gives way to another installed copy (`failover/3`), but not in a

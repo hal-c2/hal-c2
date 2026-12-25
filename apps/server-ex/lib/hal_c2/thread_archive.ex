@@ -58,6 +58,12 @@ defmodule HalC2.ThreadArchive do
 
       # The checkpoints, worktree, session and scrollback do git and file work and
       # read only what memory holds, so they run once the read has let go of the disk.
+      {session, session_note} =
+        if Keyword.get(opts, :session, true), do: session(state, thread, cwd), else: {nil, nil}
+
+      # An MC from before `sessionNote` reads past it.
+      archive = if session_note, do: Map.put(archive, "sessionNote", session_note), else: archive
+
       {:ok,
        Map.merge(archive, %{
          "terminalLogs" =>
@@ -67,7 +73,7 @@ defmodule HalC2.ThreadArchive do
            ),
          "checkpoints" => checkpoints(state, root, have),
          "worktree" => worktree(thread, have),
-         "session" => if(Keyword.get(opts, :session, true), do: session(state, thread, cwd))
+         "session" => session
        })}
     end
   end
@@ -791,7 +797,9 @@ defmodule HalC2.ThreadArchive do
 
     {checkpoint_notes, checkpoints_ok?} = place_checkpoints(archive, project, same_repo?)
     {worktree, worktree_notes} = place_worktree(archive, project, same_repo?)
-    {carried_session, session_notes} = place_session(archive, worktree || dest_root, opts)
+
+    {carried_session, session_notes} =
+      place_session(archive, worktree || dest_root, project["id"], opts)
 
     to_root = rewriter(meta["projectRoot"], dest_root, meta["projectId"], project["id"])
     to_worktree = rewriter(meta["worktreePath"], worktree, nil, nil)
@@ -1404,9 +1412,19 @@ defmodule HalC2.ThreadArchive do
     do:
       "Checkpoints of #{meta["title"]} could not be copied into #{project["title"]} on #{label()}, so runs from before the move have no diff and cannot be rewound to."
 
+  # The session the archive carries, or nil and, where the user should know why, a note.
   defp session(state, thread, cwd) do
-    with %{"files" => files} = session <- PortableSessions.export(state, thread, cwd),
-         do: %{session | "files" => for({name, source} <- files, do: session_file(name, source))}
+    case PortableSessions.export(state, thread, cwd) do
+      %{"files" => files} = session ->
+        files = for {name, source} <- files, do: session_file(name, source)
+        {%{session | "files" => files}, nil}
+
+      {:refused, note} ->
+        {nil, note}
+
+      nil ->
+        {nil, nil}
+    end
   end
 
   # What a provider's own export printed goes to disk like the rest an archive makes.
@@ -1419,12 +1437,12 @@ defmodule HalC2.ThreadArchive do
 
   defp session_file(name, path), do: carried(name, path)
 
-  defp place_session(%{"session" => nil}, _root, _opts), do: {nil, []}
-
-  defp place_session(%{"session" => session} = archive, root, opts) do
-    if Keyword.get(opts, :session, true),
-      do: PortableSessions.place(session, root, archive),
-      else: {nil, []}
+  defp place_session(%{"session" => session} = archive, root, project, opts) do
+    cond do
+      not Keyword.get(opts, :session, true) -> {nil, []}
+      session == nil -> {nil, Enum.filter([archive["sessionNote"]], &is_binary/1)}
+      true -> PortableSessions.place(session, root, archive, project)
+    end
   end
 
   @doc """

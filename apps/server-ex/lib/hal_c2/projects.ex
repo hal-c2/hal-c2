@@ -576,8 +576,9 @@ defmodule HalC2.Projects do
   end
 
   @doc """
-  The id of this MC's project a directory belongs to: a thread's worktree, or
-  the project whose workspace holds it (the deepest one). Nil when none does.
+  The id of this MC's project a directory belongs to: a thread's worktree, the
+  project whose workspace holds it (the deepest one), or that of another checkout of
+  the repository it is a linked worktree of. Nil when none does.
   """
   def at(path) when is_binary(path) do
     path = Path.expand(path)
@@ -595,21 +596,55 @@ defmodule HalC2.Projects do
         end
       )
 
-    worktree ||
-      HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot")
-      |> Enum.flat_map(fn
-        {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}}
-        when is_binary(root) ->
-          if row["deletedAt"] == nil and within?(path, root), do: [{root, id}], else: []
-
-        _ ->
-          []
-      end)
-      |> Enum.max_by(fn {root, _} -> byte_size(root) end, fn -> {nil, nil} end)
-      |> elem(1)
+    worktree || in_workspace(path, workspaces())
   end
 
   def at(_path), do: nil
+
+  # `{root, id}` of every live project.
+  defp workspaces do
+    for {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}} <-
+          HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
+        is_binary(root) and row["deletedAt"] == nil,
+        do: {root, id}
+  end
+
+  defp in_workspace(path, workspaces) do
+    case Enum.filter(workspaces, fn {root, _id} -> within?(path, root) end) do
+      [] -> in_worktree(path, workspaces)
+      holding -> holding |> Enum.max_by(fn {root, _id} -> byte_size(root) end) |> elem(1)
+    end
+  end
+
+  # A linked worktree is in no workspace and, until a thread is recorded in it, in no
+  # thread's either. Its project is the one that has the same folder in another checkout
+  # of the repository, else the one nearest that checkout's root.
+  defp in_worktree(path, workspaces) do
+    with {top, repository, true} <- HalC2.AgentSessions.checkout_of(path) do
+      here = below(path, top)
+
+      candidates =
+        for {root, id} <- workspaces,
+            root = Path.expand(root),
+            {other, ^repository, _linked?} when other != top <-
+              [HalC2.AgentSessions.checkout_of(root)],
+            do: {below(root, other), id}
+
+      candidates
+      |> Enum.max_by(
+        fn {folder, _id} ->
+          if List.starts_with?(here, folder), do: length(folder), else: -length(folder)
+        end,
+        fn -> {nil, nil} end
+      )
+      |> elem(1)
+    else
+      _ -> nil
+    end
+  end
+
+  # The folders from `top` down to `path`, which is `top` or in it.
+  defp below(path, top), do: Enum.drop(Path.split(path), length(Path.split(top)))
 
   @doc "Every folder of this MC's projects: thread worktrees and live project workspaces."
   def roots do
@@ -619,13 +654,7 @@ defmodule HalC2.Projects do
           is_binary(row["worktreePath"]),
           do: row["worktreePath"]
 
-    workspaces =
-      for {{_mc, _id}, {"project", row}} <-
-            HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
-          row["deletedAt"] == nil and is_binary(row["workspaceRoot"]),
-          do: row["workspaceRoot"]
-
-    worktrees ++ workspaces
+    worktrees ++ for({root, _id} <- workspaces(), do: root)
   end
 
   defp within?(path, root) do

@@ -383,6 +383,9 @@ defmodule HalC2.ThreadMove do
         _ -> []
       end
 
+    # Why the agent's own session stays behind, then what the thread gets instead.
+    refused = List.wrap(archive["sessionNote"])
+
     handoff =
       if archive["session"] == nil and StreamState.list(state, "provider-thread") != [],
         do: [
@@ -390,7 +393,7 @@ defmodule HalC2.ThreadMove do
         ],
         else: []
 
-    changes ++ terminals ++ handoff
+    changes ++ terminals ++ refused ++ handoff
   end
 
   defp confirmed([], _), do: :ok

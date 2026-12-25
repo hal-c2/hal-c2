@@ -7,7 +7,7 @@ defmodule HalC2.AgentSandbox do
 
   `for_turn/1` returns nil, `{:ok, spec}`, or `{:error, reason}` before a turn;
   a machine that cannot make the selected tier fails instead of running bare.
-  `outside_turn/2` answers the same for an agent the MC starts in a project's folder
+  `outside_turn/3` answers the same for an agent the MC starts in a project's folder
   without a turn: to list or move its sessions, read its skills, or write a commit
   message. A health check, a sign-in or sign-out, an image and a title written in an
   empty folder belong to no project: they start in a folder of the MC's own or the temp
@@ -166,15 +166,17 @@ defmodule HalC2.AgentSandbox do
   end
 
   @doc """
-  The sandbox for instance `instance`'s agent in `cwd` outside a turn, that of the project
-  the folder belongs to: `{:ok, spec}`, `{:ok, nil}` when the project does not ask for one,
-  or `{:error, reason}`, and then nothing may start. Call it in a process that outlives
+  The sandbox for instance `instance`'s agent in `cwd` outside a turn, that of `project`
+  (its id): `{:ok, spec}`, `{:ok, nil}` when the project does not ask for one, or
+  `{:error, reason}`, and then nothing may start. Pass the project where it is known;
+  without it, it is the one the folder belongs to. Call it in a process that outlives
   the agent: without a thread, the way out to the network closes with its caller.
   """
-  @spec outside_turn(String.t(), String.t()) :: {:ok, spec | nil} | {:error, String.t()}
-  def outside_turn(instance, cwd) do
+  @spec outside_turn(String.t(), String.t(), String.t() | nil) ::
+          {:ok, spec | nil} | {:error, String.t()}
+  def outside_turn(instance, cwd, project \\ nil) do
     for_turn(%{
-      project_id: HalC2.Projects.at(cwd),
+      project_id: project || HalC2.Projects.at(cwd),
       cwd: cwd,
       ids: %{instance: instance, thread: nil}
     }) || {:ok, nil}
@@ -347,7 +349,7 @@ defmodule HalC2.AgentSandbox do
 
   @doc """
   `argv` and `env` as a program that `HalC2.Subprocess` does not start runs them: inside
-  `spec` (`outside_turn/2`), or as they are without one. `{:error, reason}` when the
+  `spec` (`outside_turn/3`), or as they are without one. `{:error, reason}` when the
   sandbox cannot be prepared for it.
   """
   @spec launch([String.t()], [{String.t(), String.t()}], spec | nil) ::

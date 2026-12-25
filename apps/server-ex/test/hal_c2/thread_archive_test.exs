@@ -5,7 +5,7 @@ defmodule HalC2.ThreadArchiveTest do
   import Plug.Test, only: [conn: 2]
 
   alias HalC2.{Attachments, Orchestration, ThreadArchive}
-  alias HalC2.Test.{Machines, Mc}
+  alias HalC2.Test.{Env, FakeBwrap, Machines, Mc, OpenCodeArchive}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -550,6 +550,50 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  # The session is placed before the thread is recorded, so no thread names the worktree yet.
+  for version <- ["1.19.0", "2.4.5"] do
+    @tag version: version
+    test "OpenCode #{version} is given the session in a new worktree as its project asks",
+         %{context: context, root: root, version: version} do
+      store = Mc.tmp_dir(context.mc, "opencode")
+      log = Path.join(store, "starts")
+      agent = OpenCodeArchive.agent(store, version)
+      Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(agent, log)})
+      start_supervised!(HalC2.Settings)
+      FakeBwrap.sandbox(context.mc.home, "shop")
+      trust("shop", false)
+      archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", version, worktree: true)
+
+      assert {:ok, %{session: true, notes: []}} =
+               ThreadArchive.import_archive(archive, project: "shop")
+
+      assert %{"worktreePath" => worktree} = ThreadArchive.local_thread("th-cart")
+      assert worktree != root
+      assert [_, _ | _] = starts = FakeBwrap.starts(log, worktree)
+      assert Enum.reject(starts, & &1.contained) == []
+      assert Enum.filter(starts, & &1.project_config) == []
+      assert FakeBwrap.starts(log, root) == []
+    end
+  end
+
+  # One from an MC that knows no `sessionNote` has none, and an MC that knows none reads
+  # past it.
+  test "an archive without its session is imported, saying why when it knows", %{root: root} do
+    note = "OpenCode's session could not be read on laptop. The sandbox needs bubblewrap."
+
+    for {fields, notes} <- [
+          {%{}, []},
+          {%{"sessionNote" => nil}, []},
+          {%{"sessionNote" => %{"text" => note}}, []},
+          {%{"sessionNote" => note}, [note]}
+        ] do
+      assert {:ok, %{session: false, notes: ^notes}} =
+               ThreadArchive.import_archive(archive(root, fields), project: "shop", replace: true)
+
+      assert %{"title" => "Cart"} = ThreadArchive.local_thread("th-cart")
+    end
+  end
+
   # An archive is whole or damaged, so what an import from an install would leave out or
   # keep without its time stops this one.
   test "a version 1 archive with an event that cannot be read is not imported", %{root: root} do
@@ -616,6 +660,15 @@ defmodule HalC2.ThreadArchiveTest do
     bundle = Path.join(context.mc.home, "worktree.bundle")
     World.git!(source, ["bundle", "create", "-q", bundle, "refs/heads/feature"])
     {bundle, World.git!(source, ~w(rev-parse HEAD))}
+  end
+
+  defp trust(project, trusted) do
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project,
+        "trusted" => trusted
+      })
   end
 
   # Imports a thread with its worktree that the store refuses. Returns the branches `root`

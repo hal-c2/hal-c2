@@ -527,5 +527,82 @@ defmodule HalC2.ProjectsTest do
     |> get_in([id, "repositoryIdentity"])
   end
 
-  defp git!(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+  defp git!(cwd, args) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {_, 0} = System.cmd("git", args, cd: cwd, env: env, stderr_to_stdout: true)
+  end
+
+  describe "at/1 in a worktree no thread is recorded in" do
+    setup %{tmp_dir: dir} do
+      :ok = HalC2.Shell.subscribe(self())
+      main = Path.join(dir, "shop")
+      File.mkdir_p!(Path.join(main, "apps/web/src"))
+      File.write!(Path.join(main, "apps/web/src/a.txt"), "a")
+      git!(main, ~w(init -q -b main))
+      git!(main, ~w(add .))
+      git!(main, ~w(-c user.email=a@example.com -c user.name=A commit -q -m first))
+      %{main: main, worktree: Path.join(dir, "elsewhere/feature")}
+    end
+
+    test "it is the project's of the repository's main checkout", ctx do
+      %{main: main, worktree: worktree} = ctx
+      git!(main, ["worktree", "add", "-q", worktree])
+      assert Projects.at(worktree) == nil
+      project("shop", main)
+
+      assert Projects.at(worktree) == "shop"
+      assert Projects.at(Path.join(worktree, "apps/web/src")) == "shop"
+      # Neither is in that worktree.
+      assert Projects.at(Path.dirname(worktree)) == nil
+      assert Projects.at(ctx.tmp_dir) == nil
+    end
+
+    test "a project in a folder of the checkout has the same folder of the worktree", ctx do
+      %{main: main, worktree: worktree} = ctx
+      git!(main, ["worktree", "add", "-q", worktree])
+      project("web", Path.join(main, "apps/web"))
+      assert Projects.at(worktree) == "web"
+
+      project("shop", main)
+      assert Projects.at(worktree) == "shop"
+      assert Projects.at(Path.join(worktree, "apps")) == "shop"
+      assert Projects.at(Path.join(worktree, "apps/web/src")) == "web"
+    end
+
+    test "worktrees of a bare repository are each other's", ctx do
+      bare = Path.join(ctx.tmp_dir, "shop.git")
+      git!(ctx.tmp_dir, ["clone", "-q", "--bare", ctx.main, bare])
+      project_worktree = Path.join(ctx.tmp_dir, "main")
+      git!(bare, ["worktree", "add", "-q", project_worktree, "main"])
+      git!(bare, ["worktree", "add", "-q", "-b", "feature", ctx.worktree])
+      project("shop", project_worktree)
+
+      assert Projects.at(ctx.worktree) == "shop"
+    end
+
+    test "another repository, and a deleted project, have no say", ctx do
+      %{main: main, worktree: worktree} = ctx
+      clone = Path.join(ctx.tmp_dir, "clone")
+      git!(ctx.tmp_dir, ["clone", "-q", main, clone])
+      git!(clone, ["worktree", "add", "-q", "-b", "feature", worktree])
+      project("shop", main)
+      assert Projects.at(clone) == nil
+      assert Projects.at(worktree) == nil
+
+      project("clone", clone)
+      assert Projects.at(worktree) == "clone"
+      {:ok, _} = Projects.mutate(%{"type" => "project.delete", "projectId" => "clone"})
+      row("clone")
+      assert Projects.at(worktree) == nil
+    end
+  end
+
+  defp project(id, root) do
+    {:ok, _} =
+      Projects.mutate(%{"type" => "project.create", "projectId" => id, "workspaceRoot" => root})
+
+    row(id)
+  end
+
+  defp row(id), do: assert_receive({:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms())
 end

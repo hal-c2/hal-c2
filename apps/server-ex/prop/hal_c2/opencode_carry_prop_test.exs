@@ -139,9 +139,12 @@ defmodule HalC2.OpenCodeCarryPropTest do
     use_opencode(to, fault)
 
     placed =
-      PortableSessions.place(session, at(to, "shop"), %{
-        "thread" => %{"machine" => to_string(from)}
-      })
+      PortableSessions.place(
+        session,
+        at(to, "shop"),
+        %{"thread" => %{"machine" => to_string(from)}},
+        nil
+      )
 
     carried =
       case placed do

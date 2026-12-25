@@ -63,7 +63,35 @@ defmodule HalC2.WorkspaceSkillsTest do
 
   defp tidy, do: %{"name" => "skill:tidy", "source" => "skill", "path" => "/skills/tidy"}
 
+  # The composer of a new draft shows them before a thread records its worktree.
+  defp worktree(ctx) do
+    worktree = Path.join(ctx.tmp_dir, "feature")
+    git = &System.cmd("git", &1, cd: ctx.app, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+    who = ~w(-c user.name=t -c user.email=t@example.com)
+    {_, 0} = git.(~w(init -q -b main))
+    {_, 0} = git.(who ++ ~w(commit -q --allow-empty -m init))
+    {_, 0} = git.(["worktree", "add", "-q", "-b", "feature", worktree])
+    worktree
+  end
+
   for {name, {module, id, _}} <- @agents do
+    @tag agent: module, id: id
+    test "#{name} reads them so in a worktree no thread is recorded in", ctx do
+      worktree = worktree(ctx)
+      FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.update",
+          "projectId" => "p1",
+          "trusted" => false
+        })
+
+      assert ctx.agent.refresh_workspace(ctx.id, worktree) == :ok
+      assert [%{contained: true, command: command}] = FakeBwrap.starts(ctx.log, worktree)
+      assert command =~ if(ctx.id == "pi", do: "--no-approve", else: ~s(trust_level="untrusted"))
+    end
+
     @tag agent: module, id: id
     test "#{name} reads them in the project's sandbox", %{agent: agent, id: id} = ctx do
       app = ctx.app

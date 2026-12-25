@@ -1550,7 +1550,7 @@ defmodule HalC2.TextGeneration do
   @doc """
   Runs a provider CLI in `cwd` with `input` on stdin: `{:ok, stdout}` or `{:error,
   message}`. Options: `:timeout` (default `timeout/0`), `:env`, `:contain` (the agent
-  sandbox it runs in, `HalC2.AgentSandbox.outside_turn/2`), `:label` (the CLI's
+  sandbox it runs in, `HalC2.AgentSandbox.outside_turn/3`), `:label` (the CLI's
   name in a failure: "Claude CLI command failed: …") and `:unexpected` (what a
   failure that is not the CLI's own output says, instead of its details). A CLI that
   cannot be started says so, also one behind `env` (`HalC2.Subprocess.Priority.checked/1`).

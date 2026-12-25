@@ -27,6 +27,13 @@ defmodule HalC2.Test.FakeBwrap do
     {:ok, _} =
       HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
 
+    paths = programs(dir)
+    Env.put_app(:os_type, {:unix, :linux})
+    Env.put_app(:bwrap_paths, paths)
+  end
+
+  @doc "Makes the stand-in in `dir`; returns the `:bwrap_paths` of a machine that has it."
+  def programs(dir) do
     # What follows the folder: the bridge to the proxy, which it leaves out.
     bwrap = Path.join(dir, "bwrap")
 
@@ -42,8 +49,7 @@ defmodule HalC2.Test.FakeBwrap do
     """)
 
     File.chmod!(bwrap, 0o755)
-    Env.put_app(:os_type, {:unix, :linux})
-    Env.put_app(:bwrap_paths, %{"bwrap" => bwrap, "socat" => "/usr/bin/socat"})
+    %{"bwrap" => bwrap, "socat" => "/usr/bin/socat"}
   end
 
   @doc "Takes bubblewrap away again, after `sandbox/2`; returns what the user is told."
