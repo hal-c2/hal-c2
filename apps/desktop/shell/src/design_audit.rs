@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ljos::ljos_engine::{FaultReport, fault_kind};
 use ljos::prelude::Engine;
 use ljos::render::Picture;
 use ljos::{App, ObjectId, ShellConfig};
+use ljos_runtime::{Fault, JsErrorInfo};
 
 mod day;
 pub mod loaded;
@@ -92,19 +94,18 @@ impl Audit {
         }
     }
 
-    /// The report of `root` as `picture` would draw it, on stdout; true when
-    /// it has an error `--allow` does not name. [`Audit::watch`] goes before.
+    /// What the audit finds in `root` as `picture` would draw it, for
+    /// [`run_headless`] to judge and print. [`Audit::watch`] goes before.
     pub fn report(
         &self,
         engine: &Engine,
         picture: &Picture,
         root: ObjectId,
-    ) -> Result<bool, String> {
+    ) -> Result<Audited, String> {
         // A harness that does not load would pass as the built-in shell.
         if let Some(e) = user_files_failed(engine) {
             return Err(e);
         }
-        use ljos_audit::Severity;
         let allow = match &self.allow {
             Some(file) => Allowed::read(file)?,
             None => Allowed::default(),
@@ -126,14 +127,42 @@ impl Audit {
             })
             .map_err(|e| e.to_string())?;
         let options = ljos_audit::Options { before, ..options };
-        let mut report = ljos_audit::audit(engine, &mut scene, picture.now(), &options);
+        Ok(Audited {
+            report: ljos_audit::audit(engine, &mut scene, picture.now(), &options),
+            allow,
+            json: self.json,
+            config_dir: self.config_dir.clone(),
+        })
+    }
+}
+
+/// An audit's findings before `--allow` is held against them.
+pub struct Audited {
+    report: ljos_audit::Report,
+    allow: Allowed,
+    json: bool,
+    config_dir: Option<PathBuf>,
+}
+
+impl Audited {
+    /// Prints the report, with the places of all of the run's `faults`; true
+    /// when it has an error `--allow` does not name.
+    fn judge(self, faults: &[FaultReport]) -> bool {
+        use ljos_audit::Severity;
+        let Audited {
+            mut report,
+            allow,
+            json,
+            config_dir,
+        } = self;
+        place_early_faults(&mut report.findings, faults);
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")
             .canonicalize()
             .unwrap_or_default();
         let named = |text: &str| {
             let text = with_plugin_files(text, &checkout);
-            match &self.config_dir {
+            match &config_dir {
                 Some(dir) => with_user_files(&text, dir),
                 None => text,
             }
@@ -147,7 +176,7 @@ impl Audit {
             .into_iter()
             .partition(|f| f.severity() == Severity::Error && allow.which(f).is_some());
         report.findings = findings;
-        if self.json {
+        if json {
             let mut json = report.json();
             json["allowed"] = allowed.iter().map(ljos_audit::Finding::json).collect();
             println!("{json}");
@@ -174,8 +203,75 @@ impl Audit {
                 points.join("; ")
             );
         }
-        Ok(report.count(Severity::Error) > 0)
+        report.count(Severity::Error) > 0
     }
+}
+
+/// The engine keeps its latest faults only, so of a run with more the audit
+/// has one finding that says how many came before those and not where, which
+/// `--allow` cannot name. Has the audit's faults said again from `faults`, all
+/// of the run's: a finding for each kind and place, as the audit makes them.
+fn place_early_faults(findings: &mut Vec<ljos_audit::Finding>, faults: &[FaultReport]) {
+    let Some(early) = findings
+        .iter()
+        .find(|f| f.code == "health-fault" && f.message.contains(" more faults came before "))
+        .cloned()
+    else {
+        return;
+    };
+    let mut places: Vec<(&FaultReport, ljos_audit::Finding, usize)> = Vec::new();
+    for report in faults {
+        let place = match (&report.fault, &report.file) {
+            (
+                Fault::JsException(JsErrorInfo {
+                    file: Some(file),
+                    line,
+                    column,
+                    ..
+                }),
+                _,
+            ) => Some(format!("{file}:{line}:{column}")),
+            (_, file) => file
+                .as_ref()
+                .map(|file| format!("{file}:{}:0", report.line)),
+        };
+        let measured = Some(fault_kind(&report.fault).to_owned());
+        match places
+            .iter_mut()
+            .find(|(_, f, _)| f.place == place && f.measured == measured)
+        {
+            Some((_, _, times)) => *times += 1,
+            None => {
+                let finding = ljos_audit::Finding {
+                    place,
+                    measured,
+                    ..early.clone()
+                };
+                places.push((report, finding, 1));
+            }
+        }
+    }
+    findings.retain(|f| f.code != "health-fault");
+    findings.extend(places.into_iter().map(|(report, mut finding, times)| {
+        let who = match &report.origin_name {
+            Some(name) => format!(" in {name}"),
+            None => String::new(),
+        };
+        let times = match times {
+            1 => String::new(),
+            n => format!(" ({n} times)"),
+        };
+        finding.message = format!("The application faulted{who}{times}: {}", report.fault);
+        finding
+    }));
+}
+
+/// What [`run_headless`]'s work came to.
+pub enum Outcome {
+    /// Done, with what the run answers.
+    Done(bool),
+    /// An audit, which answers whether it found an error.
+    Audited(Box<Audited>),
 }
 
 /// Runs `work` in Ljós's headless shell, the one run without a window that
@@ -184,11 +280,11 @@ impl Audit {
 /// one would be of the built-in shell whatever `<config>` holds, and without
 /// the plugin pages McPlugin fetches into the cache. The work is done in the
 /// setup, before the shell's first pass, and the run quits as that pass ends.
-/// `work` says what the run answers, and the root it shows.
+/// `work` says what the run came to, and the root it shows.
 pub fn run_headless(
     app: App,
     config: ShellConfig,
-    work: impl FnOnce(&Engine) -> Result<(bool, ObjectId), String> + 'static,
+    work: impl FnOnce(&Engine) -> Result<(Outcome, ObjectId), String> + 'static,
 ) -> Result<bool, String> {
     enum Message {}
     let app = app
@@ -198,8 +294,13 @@ pub fn run_headless(
     let kept = done.clone();
     let setup = move |setup: &mut ljos::Setup<'_, Message>| {
         let engine = Engine::clone(setup.engine());
-        match work(&engine) {
-            Ok((answer, root)) => {
+        let (worked, faults) = engine.noting_faults(|| work(&engine));
+        match worked {
+            Ok((outcome, root)) => {
+                let answer = match outcome {
+                    Outcome::Done(answer) => answer,
+                    Outcome::Audited(audited) => audited.judge(&faults),
+                };
                 *kept.borrow_mut() = Some(Ok(answer));
                 engine.request_quit();
                 Ok(root)
@@ -326,7 +427,10 @@ impl Allowed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, with_plugin_files, with_user_files};
+    use super::{Allowed, Audit, with_plugin_files, with_user_files};
+    use ljos::App;
+    use ljos::render::Picture;
+    use ljos_runtime::{Fault, JsErrorInfo};
 
     const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
 
@@ -446,5 +550,52 @@ mod tests {
         );
         let other = format!("{running}/Gone.qml:9:1");
         assert_eq!(with_plugin_files(&other, checkout.path()), other);
+    }
+
+    /// Whether an audit under `allow` fails a scene that raised `faults`, each
+    /// a file and how often it threw.
+    fn fails(faults: &[(&str, u32)], allow: &str) -> bool {
+        let engine = App::new("test").register(crate::register).build_engine();
+        let threw = |file: &str| {
+            let error = JsErrorInfo {
+                message: "Error: stopped".into(),
+                file: Some(format!("file:///ci/{file}").into()),
+                line: 132,
+                column: 5,
+                stack: None,
+            };
+            engine.report_fault(None, Fault::JsException(error));
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("allow");
+        std::fs::write(&file, allow).unwrap();
+        let mut audit = Audit::default();
+        let mut values = vec![file.display().to_string(), "health-fault".to_owned()];
+        for option in ["--rules", "--allow"] {
+            let taken = audit.option(option, &mut || Ok(values.pop().unwrap()));
+            assert_eq!(taken, Ok(true));
+        }
+        let (audited, noted) = engine.noting_faults(|| {
+            for (file, times) in faults {
+                (0..*times).for_each(|_| threw(file));
+            }
+            let picture = Picture::new(100, 100);
+            picture.install(&engine);
+            let root = engine.create_by_name("QtQuick", "Item", None).unwrap();
+            audit.report(&engine, &picture, root).unwrap()
+        });
+        audited.judge(&noted)
+    }
+
+    #[test]
+    fn faults_the_engine_no_longer_keeps_are_allowed_by_their_place() {
+        let allow = "health-fault Components/Look.ljos";
+        let look = ("Components/Look.ljos", 64);
+        assert!(!fails(&[look], allow));
+        assert!(fails(&[look], "health-fault Components/Input.ljos"));
+        // One from elsewhere, though the engine forgot it.
+        assert!(fails(&[("Page.ljos", 1), look], allow));
+        let both = format!("{allow}\nhealth-fault Page.ljos");
+        assert!(!fails(&[("Page.ljos", 1), look], &both));
     }
 }
