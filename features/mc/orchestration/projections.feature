@@ -24,8 +24,8 @@
 #   apps/server/src/orchestration-v2/threadHistoryPaging.ts, ProjectionStore.ts (page sizes, cursors,
 #     what a bounded snapshot keeps), WireProjection.ts (what is left off the wire),
 #     ShellStream.ts (repository details after the first shell snapshot)
-#   apps/server/src/orchestration-v2/testkit/fixtures/queued_cancelled_while_active (shell row beside a
-#     cancelled latest run)
+#   apps/server/src/orchestration-v2/testkit/fixtures/queued_cancelled_while_active (a run cancelled
+#     in the queue; the MC passes over it, where that server showed the row as cancelled)
 Feature: What the engine projects for clients
   Clients render projections, not raw entities. A thread's shell row summarizes
   it for lists without message bodies; its timeline decides which items show.
@@ -69,7 +69,7 @@ Feature: What the engine projects for clients
   Scenario: A cancelled queued run does not hide the run still running before it
     Given run 1 of "t1" is running and run 2 was queued behind it
     When run 2 is cancelled before it starts
-    Then the shell row of "t1" has status "cancelled" because run 2 is the latest run
+    Then the shell row of "t1" has status "running" because run 1 is the latest run that started
     And the shell row names run 1 as the active run and its activity status is running
     And the activity start time is the start of run 1
 

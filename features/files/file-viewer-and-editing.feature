@@ -1825,6 +1825,29 @@ Feature: Viewing and editing files
       When the user edits and saves the text file and the MC parses the JSON file
       Then the saved text file retains its leading UTF-8 BOM and the JSON file parses cleanly
 
+    # hal-c2#3971: a save wrote into the file itself, so a disk that filled up, or an MC
+    # that stopped, half way through left half the new text and nothing of the old.
+    @mc
+    Scenario: A save that runs out of room leaves the file as it was
+      Given the disk "src/app.ts" in "shop" is on fills up halfway through a save
+      When a client writes "src/app.ts" in "shop"
+      Then the save is refused because there is no space left on the device
+      And "src/app.ts" in "shop" holds its old text, with nothing left beside it
+
+    @mc
+    Scenario: A file whose save was cut off by the MC being killed holds its old text
+      Given the MC was killed halfway through saving "src/app.ts" in "shop"
+      When the MC starts again
+      Then "src/app.ts" in "shop" holds its old text, with nothing left beside it
+
+    # What a save keeps beside the file is an untracked path of the user's repository, for as
+    # long as the save runs.
+    @mc
+    Scenario: Git takes in nothing of a save that is running
+      Given the save of "src/app.ts" in "shop" is halfway through
+      When an agent adds everything in "shop" to git
+      Then git has "src/app.ts" with its old text, and nothing else from beside it
+
   Rule: Paths stay inside the project
 
     @mc
@@ -1939,6 +1962,53 @@ Feature: Viewing and editing files
       Then the MC names, shows and commits none of its state files
       And the user's own files of the same names are listed, shown and committed
       And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
+
+    # hal-c2#3834: an MC run with a scratch home inside a project. Another MC knows it by the
+    # marker each MC leaves in its folders when it starts.
+    @mc @priority-high
+    Scenario: Git status, diffs, commits and checkpoints leave out the state files of another MC
+      Given another MC has started with its home in a folder of the repository of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then the MC names, shows and commits none of the other MC's state files
+      And the user's own files of the same names are listed, shown and committed
+      And the commit says which folder it left out as another MC's
+      And a client can neither read the other MC's state files nor find them in a listing of "shop"
+      And a checkpoint of "shop" holds none of the other MC's state files, and restoring it leaves them as they are
+
+    # Anyone can write a marker: an agent, or whoever made a repository the user cloned.
+    @mc @priority-high
+    Scenario Outline: A folder marked as an MC's hides nothing of a project git has files of there
+      Given the folder "lib" of "shop" is marked as an MC's, and git tracks <tracked>
+      And the user has a new file "lib/new.ts" in "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then "lib/new.ts" is listed, shown and committed
+      And a client can read "lib/new.ts" in "shop"
+
+      Examples:
+        | tracked                |
+        | the marker             |
+        | another file beside it |
+
+    # hal-c2#3841: git calls the submodule changed, and there is nothing in it to commit.
+    @mc @priority-high
+    Scenario: A submodule with nothing but the MC's own state files changed is unchanged
+      Given the MC keeps its state in a folder of the submodule "vendor/lib" of "shop"
+      When a client reviews the changes of "shop" and commits everything
+      Then "vendor/lib" is neither listed, shown nor committed
+      And a checkpoint of "shop" has "vendor/lib" as it was before the MC's state was there
+
+    @mc @priority-high
+    Scenario Outline: A submodule the user changed too is still listed as changed
+      Given the MC keeps its state in a folder of the submodule "vendor/lib" of "shop"
+      And the submodule "vendor/lib" of "shop" also has <change>
+      When a client reviews the changes of "shop"
+      Then "vendor/lib" is listed as changed, and reviewed as git diffs it
+
+      Examples:
+        | change                     |
+        | a file the user edited     |
+        | a new file of the user's   |
+        | another commit checked out |
 
   Rule: Viewing attachments
 

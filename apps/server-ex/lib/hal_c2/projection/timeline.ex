@@ -116,6 +116,19 @@ defmodule HalC2.Projection.Timeline do
   end
 
   @doc """
+  The thread's messages the transcript shows, in creation order: what may be said about
+  the thread (a title, a summary). Of the older runs, only those that hide something are
+  read apart from the messages themselves.
+  """
+  @spec shown_messages(StreamState.t()) :: Enumerable.t()
+  def shown_messages(state) do
+    hiding = for run <- StreamState.list(state, "run"), hides?(run), do: run["id"]
+    shown = visible_messages(state, hiding)
+
+    state |> StreamState.all("message") |> Stream.filter(&Map.get(shown, &1["id"], true))
+  end
+
+  @doc """
   A plain steer restarts the attempt and leaves an interrupt result behind; it is
   noise unless the user asked for the stop (a matching interrupt request).
   """

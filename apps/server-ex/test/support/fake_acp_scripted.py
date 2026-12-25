@@ -57,8 +57,10 @@
 # with allow_once/allow_always/reject_once; with "rule": name, OpenCode's own rule of that
 # name in the `permission` of its `OPENCODE_CONFIG_CONTENT` decides first, asking only when
 # it is "ask", the default; with "child": true it is a subagent's ask, which OpenCode 1's ACP
-# never forwards, so the subagent waits forever, and OpenCode 2 sends on the prompt's
-# session, naming the child in the call's `_meta`), {"waitCancel": true[, "after": [sessionUpdate]]}
+# never forwards, so the subagent waits for an answer over HTTP, below, and OpenCode 2 sends
+# on the prompt's session, naming the child in the call's `_meta`; `patterns`, what is asked
+# about, `asks`, how many asks of the kind the subagent makes at once, and `missed`, asked
+# just after the event streams ended, say how OpenCode 1 asks), {"waitCancel": true[, "after": [sessionUpdate]]}
 # (the updates are sent once the cancel came, before the prompt ends), {"exit": code},
 # {"error": {code, message}} (ends the prompt with it), {"stop": reason},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
@@ -77,9 +79,17 @@
 # real one does, has no HTTP server, and lists and forks its sessions over ACP. A fork
 # copies a whole session and stays in that session's folder. `sessions.json` keeps each
 # session's folder across processes; `forkError` fails session/fork with that error object.
-import json, os, sys
+#
+# Any other `acp --port P` is OpenCode 1: it serves its permission asks on that port
+# (fake_opencode_asks.py), the main agent's too, and logs each answer it gets there as
+# {"reply": {session, permission, reply, message}}. `asksFail` ({endpoint: status, or a list
+# with one status a request, from the start of the program and again of each turn}) fails
+# requests to it.
+import json, os, queue, sys, threading
 
+sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_death  # dies mid-turn when a step asks it to
+import fake_opencode_asks
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -159,17 +169,55 @@ def kimi_wire(sid, wire):
 
 backlog = []  # messages read while a turn waited on something else
 next_id = [0]
+# With OpenCode 1's asks served, the lines of stdin (None at its end) and, as
+# {"replied": id}, each answer an ask got over HTTP.
+inbox = queue.Queue()
+asks = None
+prompted = None  # the session of the turn
+failed = {}  # endpoint -> how many of its requests this turn came for `asksFail`
 
 
 def read():
     if backlog:
         return backlog.pop(0)
-    line = sys.stdin.readline()
+    line = inbox.get() if asks else sys.stdin.readline()
+    if isinstance(line, dict):
+        return line
     if not line:
         sys.exit(0)
     msg = json.loads(line)
     log({"recv": msg})
     return msg
+
+
+def serve_asks(port):
+    def fails(endpoint):
+        status = (config().get("asksFail") or {}).get(endpoint)
+        if not isinstance(status, list):
+            return status
+        failed[endpoint] = failed.get(endpoint, 0) + 1
+        return status[failed[endpoint] - 1] if failed[endpoint] <= len(status) else None
+
+    def replied(ask, reply, message):
+        log({"reply": {"session": ask["sessionID"], "permission": ask["permission"],
+                       "reply": reply, "message": message}})
+        inbox.put({"replied": ask["id"]})
+
+    def lines():
+        # Read raw: a thread waiting in sys.stdin would hold its lock as the process ends.
+        rest = b""
+        while True:
+            data = os.read(0, 65536)
+            *whole, rest = (rest + data).split(b"\n")
+            for line in whole:
+                inbox.put(line.decode())
+            if not data:
+                return inbox.put(None)
+
+    served = fake_opencode_asks.Asks(folder, replied, fails)
+    fake_opencode_asks.serve(served, port)
+    threading.Thread(target=lines, daemon=True).start()
+    return served
 
 
 def wait_for(pred):
@@ -219,6 +267,19 @@ def opencode_rule(name):
     return rule if isinstance(rule, str) else "ask"
 
 
+CHILD = "ses_child"  # the subagent's session, whose asks OpenCode 1's ACP leaves out
+
+
+def folder(sid):
+    """The folder `sid` runs in, which for the subagent's is the one of the turn's session."""
+    return folders().get(prompted if sid == CHILD else sid, os.getcwd())
+
+
+def ask_over_http(session, step):
+    return asks.ask(session, step.get("rule") or step["permission"].get("name") or "bash",
+                    step.get("patterns") or ["*"], step.get("missed", False))
+
+
 def default_options():
     return [{"id": "model", "name": "Model", "type": "select", "currentValue": "fake/one",
              "options": [{"value": "fake/one", "name": "Fake/One"}]}]
@@ -242,8 +303,10 @@ def user_request(text):
 
 
 def run_turn(mid, sid, text):
-    global cancelled
+    global cancelled, prompted
     cancelled = False
+    prompted = sid
+    failed.clear()
     answered = False
     cfg = config()
     steps = None
@@ -280,18 +343,28 @@ def run_turn(mid, sid, text):
         elif "permission" in step and step.get("rule") and \
                 opencode_rule(step["rule"]) in ("allow", "deny"):
             log({"ruled": {step["rule"]: opencode_rule(step["rule"])}})
-        elif "permission" in step and step.get("child") and \
-                str(cfg.get("version", "1.0.0")).startswith("1."):
+        elif "permission" in step and step.get("child") and not opencode_two():
             log({"unrouted": step["permission"]})
-            while True:
-                read()
+            if asks is None:
+                while True:
+                    read()
+            waiting = [ask_over_http(CHILD, step) for _ in range(step.get("asks", 1))]
+            while waiting and not cancelled:
+                got = wait_for(lambda m: m.get("replied") in waiting
+                               or m.get("method") == "session/cancel")
+                waiting = [id for id in waiting if id != got.get("replied")]
+            for id in waiting:
+                asks.settle(id, "reject")
         elif "permission" in step:
             call = dict(step["permission"])
+            waiting = asks and ask_over_http(call.get("sessionId", sid), step)
             request("session/request_permission", {
                 "sessionId": call.pop("sessionId", sid), "toolCall": call,
                 "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
                             {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
                             {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]})
+            if waiting:
+                asks.settle(waiting, "once")
         elif "waitCancel" in step:
             if not cancelled:
                 wait_for(lambda m: m.get("method") == "session/cancel")
@@ -385,6 +458,9 @@ def current_options(cfg):
     return [dict(o, currentValue=chosen[o["id"]]) if o.get("id") in chosen else o for o in options]
 
 
+if "acp" in sys.argv[1:] and fake_opencode_asks.port():
+    asks = serve_asks(fake_opencode_asks.port())
+
 while True:
     msg = read()
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
@@ -401,7 +477,6 @@ while True:
         wait_file(gate)
     if cfg.get("googleAuth"):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        sys.dont_write_bytecode = True  # no __pycache__ in the source tree
         import fake_google_auth
         if fake_google_auth.handle(msg, cfg, send):
             continue

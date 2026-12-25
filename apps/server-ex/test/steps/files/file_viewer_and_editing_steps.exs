@@ -385,6 +385,113 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  step "the disk {string} in {string} is on fills up halfway through a save",
+       %{args: [file, project]} = context do
+    World.put_app_env(:file_write, fn
+      # The `.gitignore` the text is hidden by, which comes first.
+      file, "*\n" -> :file.write(file, "*\n")
+      file, text -> with :ok <- :file.write(file, half(text)), do: {:error, :enospc}
+    end)
+
+    write(context, project, file, "export const app = () => \"shop\";\n")
+  end
+
+  step "the save is refused because there is no space left on the device", context do
+    assert {:error, message, %{"_tag" => "ProjectWriteFileError"}} = context.reply
+    assert message =~ "no space left on device"
+    context
+  end
+
+  # The save's process is what is killed: nothing it would still do is done.
+  step "the MC was killed halfway through saving {string} in {string}",
+       %{args: [file, project]} = context do
+    World.put_app_env(:file_save_notes, true)
+    context = write(context, project, file, "export const app = () => \"shop\";\n")
+    Mc.ensure(HalC2.Workspace)
+
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        Process.exit(self(), :kill)
+        Process.sleep(60_000)
+    end)
+
+    root = World.project(context, project).root
+    input = %{"cwd" => root, "relativePath" => file, "contents" => "export const app = 1;\n"}
+    {_pid, ref} = spawn_monitor(fn -> HalC2.Workspace.write_file(input) end)
+    assert_receive {:DOWN, ^ref, _, _, :killed}, 5_000
+    assert [_left] = beside(root, file)
+    context
+  end
+
+  step "{string} in {string} holds its old text, with nothing left beside it",
+       %{args: [file, project]} = context do
+    # A start clears what a kill left in a task of its own.
+    for task <- Task.Supervisor.children(:sys.get_state(HalC2.Workspace).tasks) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    end
+
+    root = World.project(context, project).root
+    assert File.read!(Path.join(root, file)) == context.contents
+    assert beside(root, file) == []
+    context
+  end
+
+  step "the save of {string} in {string} is halfway through",
+       %{args: [file, project]} = context do
+    context = write(context, project, file, "export const app = () => \"shop\";\n")
+    Mc.ensure(HalC2.Workspace)
+    parent = self()
+
+    World.put_app_env(:file_write, fn
+      file, "*\n" ->
+        :file.write(file, "*\n")
+
+      file, text ->
+        :ok = :file.write(file, half(text))
+        send(parent, :halfway)
+        Process.sleep(60_000)
+    end)
+
+    input = %{
+      "cwd" => World.project(context, project).root,
+      "relativePath" => file,
+      "contents" => "export const app = 1;\n"
+    }
+
+    # Linked, so it ends with the scenario.
+    spawn_link(fn -> HalC2.Workspace.write_file(input) end)
+    assert_receive :halfway, 5_000
+    context
+  end
+
+  step "an agent adds everything in {string} to git", %{args: [project]} = context do
+    root = World.project(context, project).root
+    # The save is still running.
+    assert [_beside] = beside(root, "src/app.ts")
+    World.git!(root, ~w(add -A))
+    Map.put(context, :git_root, root)
+  end
+
+  step "git has {string} with its old text, and nothing else from beside it",
+       %{args: [file]} = context do
+    root = context.git_root
+    assert World.git!(root, ["ls-files", "--", Path.dirname(file)]) == file
+    assert World.git!(root, ["show", ":" <> file]) == String.trim(context.contents)
+    context
+  end
+
+  defp half(text), do: binary_part(text, 0, div(byte_size(text), 2))
+
+  defp beside(root, file) do
+    path = Path.join(root, file)
+    File.ls!(Path.dirname(path)) -- [Path.basename(path)]
+  end
+
   step "the host has the folder {string} with {string} in it",
        %{args: [folder, file]} = context do
     path = Host.path(context, folder)
@@ -686,30 +793,90 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
   step "the MC keeps its state in a folder of the repository of {string}",
        %{args: [project]} = context do
     root = World.project(context, project).root
-    names = ~w(access-token secrets/key hal-c2.sqlite settings.json)
-
-    for name <- names, {folder, text} <- [{"mc-home", "mc secret"}, {"docs", "the user's"}] do
-      path = Path.join([root, folder, name])
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, "#{text} #{name}\n")
-    end
-
+    context = mc_state(context, root)
     World.put_app_env(:home, Path.join(root, "mc-home"))
-    # `src/app.ts` is the feature's background.
-    users = Enum.sort(["src/app.ts" | Enum.map(names, &("docs/" <> &1))])
-    Map.merge(context, %{mc_state: names, users: users})
+    context
+  end
+
+  # The other MC's start is what makes and marks its directories; it keeps running, as
+  # far as this one can tell.
+  step "another MC has started with its home in a folder of the repository of {string}",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    home = Path.join(root, "mc-home")
+    HalC2.Paths.ensure!(Map.new([:config, :data, :state, :cache], &{&1, home}))
+    mc_state(context, root)
+  end
+
+  step "the MC keeps its state in a folder of the submodule {string} of {string}",
+       %{args: [name, project]} = context do
+    root = World.project(context, project).root
+    submodule = Path.join(root, name)
+    File.mkdir_p!(submodule)
+    World.git!(submodule, ~w(init -q))
+    World.commit!(submodule, %{"lib.txt" => "lib\n"}, "lib")
+    World.git!(root, ["-c", "advice.addEmbeddedRepo=false", "add", name])
+    World.git!(root, ["commit", "-q", "-m", "lib"])
+    :ok = HalC2.Checkpoint.capture(root, "refs/hal-c2/test/before")
+
+    home = Path.join(submodule, "mc-home")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "mc secret\n")
+    World.put_app_env(:home, home)
+    assert World.git!(root, ~w(status --porcelain)) =~ name
+    Map.put(context, :submodule, submodule)
+  end
+
+  step "the submodule {string} of {string} also has a file the user edited", context do
+    File.write!(Path.join(context.submodule, "lib.txt"), "edited\n")
+    context
+  end
+
+  step "the submodule {string} of {string} also has a new file of the user's", context do
+    File.write!(Path.join(context.submodule, "new.txt"), "new\n")
+    context
+  end
+
+  step "the submodule {string} of {string} also has another commit checked out", context do
+    World.commit!(context.submodule, %{"lib.txt" => "next\n"}, "next")
+    context
+  end
+
+  step "the folder {string} of {string} is marked as an MC's, and git tracks the marker",
+       %{args: [folder, project]} = context do
+    root = marked_folder(context, folder, project)
+    World.git!(root, ["add", Path.join(folder, HalC2.HomeMarker.name())])
+    World.git!(root, ["commit", "-q", "-m", "lib"])
+    context
+  end
+
+  step "the folder {string} of {string} is marked as an MC's, and git tracks another file beside it",
+       %{args: [folder, project]} = context do
+    root = marked_folder(context, folder, project)
+    World.commit!(root, %{Path.join(folder, "old.ts") => "old\n"}, "lib")
+    context
+  end
+
+  defp marked_folder(context, folder, project) do
+    root = World.project(context, project).root
+    File.mkdir_p!(Path.join(root, folder))
+    :ok = HalC2.HomeMarker.write(Path.join(root, folder))
+    root
+  end
+
+  step "the user has a new file {string} in {string}", %{args: [file, project]} = context do
+    write(context, project, file, "export const fresh = 1;\n")
+  end
+
+  step "a client reviews the changes of {string}", %{args: [project]} = context do
+    review(context, World.project(context, project).root)
   end
 
   step "a client reviews the changes of {string} and commits everything",
        %{args: [project]} = context do
-    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
-    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
     root = World.project(context, project).root
     cwd = %{"cwd" => root}
-    :ok = HalC2.Checkpoint.capture(root, "refs/hal-c2/test/mc-state")
-
-    {status, context} = World.call!(context, "vcs.refreshStatus", cwd)
-    {review, context} = World.call!(context, "review.getDiffPreview", cwd)
+    %{status: status, review: review} = context = review(context, root)
 
     # A client that asks for one by name.
     {contents, context} =
@@ -731,16 +898,104 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     {after_commit, context} = World.call!(context, "vcs.refreshStatus", cwd)
 
     Map.merge(context, %{
-      status: status,
-      review: review,
       contents: contents,
       answers: [status, review, contents, events, after_commit],
+      result: List.last(events)["result"],
       after_commit: after_commit,
       committed: tree(root, "HEAD") -- ["README.md"]
     })
   end
 
   step "the MC names, shows and commits none of its state files", context do
+    none_named(context)
+  end
+
+  # The folder's name is told, which the user gave it; no file in it is.
+  step "the MC names, shows and commits none of the other MC's state files", context do
+    none_named(context)
+  end
+
+  step "the commit says which folder it left out as another MC's", context do
+    assert context.result["toast"]["description"] ==
+             "Everything\nLeft out as another MC's: mc-home."
+
+    context
+  end
+
+  step "a client can neither read the other MC's state files nor find them in a listing of {string}",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+
+    for name <- [HalC2.HomeMarker.name() | context.mc_state] do
+      assert {:error, _, _} = read(context, project, "mc-home/" <> name, %{}).reply
+    end
+
+    {%{"entries" => all}, context} =
+      World.call!(context, "projects.listEntries", %{"cwd" => root})
+
+    {%{"entries" => top}, context} =
+      World.call!(context, "projects.listEntries", %{"cwd" => root, "directoryPath" => ""})
+
+    paths = Enum.map(all ++ top, & &1["path"])
+    assert "docs/access-token" in paths
+    refute Enum.any?(paths, &(&1 =~ ~r{^mc-home(/|$)}))
+    context
+  end
+
+  step "{string} is listed, shown and committed", %{args: [file]} = context do
+    assert file in Enum.map(context.status["workingTree"]["files"], & &1["path"])
+    dirty = Enum.find(context.review["sources"], &(&1["kind"] == "working-tree"))
+    assert file in Enum.map(dirty["files"], & &1["path"])
+    assert dirty["diff"] =~ "+++ b/#{file}\n"
+    assert file in context.committed
+    refute context.result["toast"]["description"] =~ "Left out"
+    refute context.after_commit["hasWorkingTreeChanges"]
+    context
+  end
+
+  step "a client can read {string} in {string}", %{args: [file, project]} = context do
+    context = read(context, project, file, %{})
+    assert {:ok, %{"contents" => contents}} = context.reply
+    assert contents == File.read!(Path.join(World.project(context, project).root, file))
+    context
+  end
+
+  step "{string} is neither listed, shown nor committed", %{args: [name]} = context do
+    # `src/app.ts` is the feature's background.
+    assert Enum.map(context.status["workingTree"]["files"], & &1["path"]) == ["src/app.ts"]
+    dirty = Enum.find(context.review["sources"], &(&1["kind"] == "working-tree"))
+    assert Enum.map(dirty["files"], & &1["path"]) == ["src/app.ts"]
+    refute dirty["diff"] =~ name
+    # The last commit but one is the submodule's own.
+    root = String.replace_suffix(context.submodule, "/" <> name, "")
+    assert World.git!(root, ~w(diff --name-only HEAD~ HEAD)) == "src/app.ts"
+    refute context.after_commit["hasWorkingTreeChanges"]
+    refute inspect(context.answers, limit: :infinity, printable_limit: :infinity) =~ "mc secret"
+    context
+  end
+
+  # git's diff has no line for a submodule whose only change is a new file.
+  step "{string} is listed as changed, and reviewed as git diffs it", %{args: [name]} = context do
+    assert name in Enum.map(context.status["workingTree"]["files"], & &1["path"])
+    root = String.replace_suffix(context.submodule, "/" <> name, "")
+    diffed = World.git!(root, ["diff", "HEAD", "--", name])
+    dirty = Enum.find(context.review["sources"], &(&1["kind"] == "working-tree"))
+    assert name in Enum.map(dirty["files"], & &1["path"]) == (diffed != "")
+    assert dirty["diff"] =~ "+Subproject commit" == (diffed != "")
+    context
+  end
+
+  step "a checkpoint of {string} has {string} as it was before the MC's state was there",
+       %{args: [project, name]} = context do
+    root = World.project(context, project).root
+    diff = ["diff", "--name-only", "refs/hal-c2/test/before", "refs/hal-c2/test/mc-state", "--"]
+    assert World.git!(root, diff ++ [name]) == ""
+    :ok = HalC2.Checkpoint.restore(root, "refs/hal-c2/test/before")
+    assert File.read!(Path.join(context.submodule, "mc-home/access-token")) == "mc secret\n"
+    context
+  end
+
+  defp none_named(context) do
     # The path a client asked for itself is all the refusal repeats.
     assert {:error, message, _} = context.contents
     assert message =~ "resolves outside the review workspace"
@@ -772,7 +1027,15 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
 
   step "a checkpoint of {string} holds none of the MC's state files, and restoring it leaves them as they are",
        %{args: [project]} = context do
-    root = World.project(context, project).root
+    none_stored(context, World.project(context, project).root)
+  end
+
+  step "a checkpoint of {string} holds none of the other MC's state files, and restoring it leaves them as they are",
+       %{args: [project]} = context do
+    none_stored(context, World.project(context, project).root)
+  end
+
+  defp none_stored(context, root) do
     ref = "refs/hal-c2/test/mc-state"
     assert Enum.sort(tree(root, ref)) == Enum.sort(["README.md" | context.users])
 
@@ -790,6 +1053,30 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
         do: assert(File.read!(Path.join([root, "mc-home", name])) == "mc secret #{name}\n")
 
     context
+  end
+
+  # An MC's state files in `mc-home`, and the user's of the same names in `docs`.
+  defp mc_state(context, root) do
+    names = ~w(access-token secrets/key hal-c2.sqlite settings.json)
+
+    for name <- names, {folder, text} <- [{"mc-home", "mc secret"}, {"docs", "the user's"}] do
+      path = Path.join([root, folder, name])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "#{text} #{name}\n")
+    end
+
+    # `src/app.ts` is the feature's background.
+    users = Enum.sort(["src/app.ts" | Enum.map(names, &("docs/" <> &1))])
+    Map.merge(context, %{mc_state: names, users: users})
+  end
+
+  defp review(context, root) do
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    :ok = HalC2.Checkpoint.capture(root, "refs/hal-c2/test/mc-state")
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => root})
+    {review, context} = World.call!(context, "review.getDiffPreview", %{"cwd" => root})
+    Map.merge(context, %{status: status, review: review})
   end
 
   # --- opening in an editor --------------------------------------------------------------

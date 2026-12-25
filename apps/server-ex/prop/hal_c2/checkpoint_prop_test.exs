@@ -31,6 +31,23 @@ defmodule HalC2.CheckpointPropTest do
   # so 500 cases outlast ExUnit's minute: each property gets up to 2 s a case.
   @case_ms 2_000
 
+  # Each git run leaves a file in the MC's state directory. Unset, the home is the
+  # developer's own.
+  setup do
+    previous = Application.fetch_env(:hal_c2, :home)
+    home = scratch_dir()
+    Application.put_env(:hal_c2, :home, home)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+
+      File.rm_rf!(home)
+    end)
+  end
+
   # The two snapshots are drawn as a list: PropCheck prints a 2-tuple counterexample
   # as a parallel state machine's `{sequential, parallel}` commands, and crashes.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
@@ -78,21 +95,26 @@ defmodule HalC2.CheckpointPropTest do
   # files share: no checkpoint takes in what they hold, and no restore touches it. In a
   # submodule (`vendor/lib`) or an untracked repository (`vendor/own`) of the workspace
   # they are the inner repository's to leave out, and must not stop the outer one's.
+  # Another MC's directory, which the marker in it tells, is left alone the same way,
+  # except where git tracks files of the folder, with the marker or with the marker put
+  # there since: anyone can put one in a project, so there it hides nothing, and a
+  # checkpoint takes in and puts back what the folder holds.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint leaves the MC's own directories in the workspace alone",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, second, home, tracked, states] <-
+    forall [first, second, owner, home, tracked, states] <-
              [
                snapshot(),
                snapshot(),
+               oneof([:this_mc, :another_mc]),
                frequency([
                  {5, oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"])},
                  {3, oneof(["vendor/lib/mc", "vendor/lib/m [c]*", "vendor/own/src/mc"])}
                ]),
-               boolean(),
+               oneof([:nothing, :all, :all_but_marker]),
                vector(3, mc_state())
              ] do
-      mc_state_round_trip(first, second, home, tracked, states)
+      mc_state_round_trip(first, second, owner, home, tracked, states)
     end
   end
 
@@ -106,7 +128,7 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
-  defp mc_state_round_trip(first, second, home, tracked, [one, two, three]) do
+  defp mc_state_round_trip(first, second, owner, home, tracked, [one, two, three]) do
     dir = scratch_dir()
     mc = Path.join(dir, home)
     # The repository the MC's directory is in, and where in it.
@@ -132,7 +154,16 @@ defmodule HalC2.CheckpointPropTest do
         File.mkdir_p!(Path.dirname(Path.join(mc, path)))
         File.write!(Path.join(mc, path), content)
       end
+
+      if owner == :another_mc, do: :ok = HalC2.HomeMarker.write(mc)
     end
+
+    # The untracked repository is never the checkpoint's, whosever directory it holds.
+    left_alone =
+      owner == :this_mc or tracked == :nothing or String.starts_with?(home, "vendor/own/")
+
+    # The marker is itself a file the last commit has not.
+    new_marker = owner == :another_mc and tracked == :all_but_marker
 
     users = fn ->
       dir
@@ -151,7 +182,7 @@ defmodule HalC2.CheckpointPropTest do
     commit = fn repo -> git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init)) end
 
     try do
-      Application.put_env(:hal_c2, :home, mc)
+      if owner == :this_mc, do: Application.put_env(:hal_c2, :home, mc)
       git!(dir, ~w(init -q -b main))
       write_snapshot(dir, %{"README.md" => "readme\n"})
       put.(one)
@@ -162,7 +193,12 @@ defmodule HalC2.CheckpointPropTest do
         git!(around, ~w(add lib.txt))
       end
 
-      if tracked, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+      if tracked != :nothing, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+
+      if new_marker do
+        marker = Path.join(inner, HalC2.HomeMarker.name())
+        git!(around, ["--literal-pathspecs", "rm", "-q", "--cached", "--", marker])
+      end
 
       if around != dir, do: commit.(around)
 
@@ -186,12 +222,14 @@ defmodule HalC2.CheckpointPropTest do
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-second")
 
       :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-first")
-      first_back = users.() == first and held.() == three
+      first_back = users.() == first and held.() == if(left_alone, do: three, else: two)
       :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-second")
       second_back = users.() == second and held.() == three
 
-      first_back and second_back and not stored?.("refs/hal-c2/test/mc-first") and
-        not stored?.("refs/hal-c2/test/mc-second")
+      first_back and second_back and
+        stored?.("refs/hal-c2/test/mc-first") == (not left_alone and (new_marker or two != one)) and
+        stored?.("refs/hal-c2/test/mc-second") ==
+          (not left_alone and (new_marker or three != one))
     after
       if previous,
         do: Application.put_env(:hal_c2, :home, previous),

@@ -44,6 +44,9 @@ defmodule HalC2.OpencodeChildrenPropTest do
   connection delivers them, as the feature steps in `opencode_steps.exs` do. After each
   command the test waits for the turn's run to end, or for the runtime to have handled
   the report, then reads the thread's subagents.
+
+  OpenCode 1, whose subagents run in the foreground and ask over HTTP instead, has a
+  machine of its own below (`HalC2.OpencodeChildrenPropTest.Asks`).
   """
 
   use ExUnit.Case, async: false
@@ -64,15 +67,27 @@ defmodule HalC2.OpencodeChildrenPropTest do
   property "an OpenCode 2 child's end ends every call attached to its run",
     numtests: HalC2.Prop.numtests(20),
     max_size: 15 do
-    forall cmds <- commands(__MODULE__) do
+    holds(__MODULE__, "2.2.0")
+  end
+
+  property "an OpenCode 1 child that asks for permission is refused, and its turn ends",
+    numtests: HalC2.Prop.numtests(20),
+    max_size: 12 do
+    holds(__MODULE__.Asks, "1.19.0")
+  end
+
+  # That every run of `model`'s commands, on a new thread of an OpenCode `version`, holds.
+  defp holds(model, version) do
+    forall cmds <- commands(model) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
             home = HalC2.Prop.scratch_home("opencode-children")
+            HalC2.Prop.put_env(:opencode_asks_pause_ms, 5)
             work = Path.join(home, "work")
             File.mkdir_p!(work)
             {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-            bin = install_fake(home)
+            bin = install_fake(home, version)
 
             HalC2.Prop.start_services([
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -105,7 +120,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
             create(work)
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)
-            {history, state, result} = run_commands(__MODULE__, cmds)
+            {history, state, result} = run_commands(model, cmds)
             HalC2.Prop.stop_services()
             HalC2.Acp.forget("opencode")
             Process.delete(:fake_dir)
@@ -577,12 +592,16 @@ defmodule HalC2.OpencodeChildrenPropTest do
     settled(System.monotonic_time(:millisecond) + @wait_ms)
   end
 
-  defp start_turn(steps, extra) do
+  @doc false
+  def start_turn(steps, extra) do
     config =
-      Map.merge(extra, %{
-        "version" => "2.2.0",
-        "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
-      })
+      Map.merge(
+        %{
+          "version" => "2.2.0",
+          "turns" => [%{"match" => "", "steps" => steps ++ [%{"text" => "Started."}]}]
+        },
+        extra
+      )
 
     File.write!(Path.join(Process.get(:fake_dir), "config.json"), JSON.encode!(config))
 
@@ -681,11 +700,11 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   # --- the real side ----------------------------------------------------------------
 
-  defp install_fake(home) do
+  defp install_fake(home, version) do
     dir = Path.join(home, "fake-opencode")
     File.mkdir_p!(dir)
     Process.put(:fake_dir, dir)
-    File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"version" => "2.2.0"}))
+    File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"version" => version}))
     bin = Path.join([dir, "bin", "opencode"])
     File.mkdir_p!(Path.dirname(bin))
 
@@ -710,10 +729,12 @@ defmodule HalC2.OpencodeChildrenPropTest do
   defp call_number("c" <> n), do: String.to_integer(n)
   defp call_number(other), do: {:other, other}
 
-  defp current, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
+  @doc false
+  def current, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
 
-  # Accepts the thread's pending request once one comes; false if every run ends first.
-  defp answer(deadline) do
+  # Answers the thread's pending request once one comes; false if every run ends first.
+  @doc false
+  def answer(deadline, decision \\ "accept") do
     flush()
     state = current()
 
@@ -725,7 +746,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
             "commandId" => "cmd-#{System.unique_integer([:positive])}",
             "threadId" => @tid,
             "requestId" => id,
-            "decision" => "accept"
+            "decision" => decision
           })
 
         true
@@ -735,7 +756,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
           false
         else
           receive do
-            {:hal_c2_stream, @tid, _} -> answer(deadline)
+            {:hal_c2_stream, @tid, _} -> answer(deadline, decision)
           after
             max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
           end
@@ -744,7 +765,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
   end
 
   # Waits until every run of the thread ended.
-  defp settled(deadline) do
+  @doc false
+  def settled(deadline) do
     flush()
     state = current()
     projection = projection(state)
@@ -785,7 +807,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
     end
   end
 
-  defp flush do
+  @doc false
+  def flush do
     receive do
       {:hal_c2_stream, @tid, _} -> flush()
     after
@@ -825,5 +848,252 @@ defmodule HalC2.OpencodeChildrenPropTest do
       calls: for(sub <- subagents, do: {native_id(sub), sub["status"]}),
       results: Map.new(subagents, &{native_id(&1), &1["result"]})
     }
+  end
+end
+
+defmodule HalC2.OpencodeChildrenPropTest.Asks do
+  @moduledoc """
+  A state machine over one OpenCode 1 thread whose subagents ask for permission. OpenCode 1
+  leaves such an ask out of ACP, and the subagent waits for its answer without end
+  (hal-c2#3139). A subagent asks for one thing or several at once, while the event stream
+  is up or just after it broke, of a server that answers or fails a request first. The main
+  agent asks too, and the user answers it. The user stops a turn, and changes the runtime
+  mode, which relaunches the agent into the thread's session or a new one.
+
+  The promise: every turn ends by itself, or by the user's stop. Each ask of a subagent is
+  rejected, the first of a turn with a message, and the user is told of each one refused
+  with one. None of the main agent's asks is answered but by the user, or by Full access. Work
+  outside the project is not asked about in Full access. A failing server is told of at
+  most once a turn, and only when it failed.
+  """
+
+  use PropCheck
+  use PropCheck.StateM
+
+  alias HalC2.{Orchestration, StreamState}
+  alias HalC2.OpencodeChildrenPropTest, as: Thread
+
+  @tid "opencode-children-thread"
+  @wait_ms 10_000
+
+  # mode: the thread's runtime mode; turns: how each turn ended, in order.
+  def initial_state, do: %{mode: "full-access", turns: []}
+
+  def command(%{mode: mode}) do
+    other = if mode == "full-access", do: "approval-required", else: "full-access"
+    ask = [rule(), integer(1, 3), oneof([:heard, :missed])]
+
+    frequency([
+      {4, {:call, __MODULE__, :child_asks, ask}},
+      {2, {:call, __MODULE__, :server_fails, [rule(), oneof(~w(session event list reply))]}},
+      {2, {:call, __MODULE__, :both_ask, [oneof(~w(accept decline)), oneof([:heard, :missed])]}},
+      {1, {:call, __MODULE__, :stop, [rule()]}},
+      {2, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
+    ])
+  end
+
+  defp rule, do: oneof(~w(external_directory read doom_loop bash))
+
+  def precondition(%{mode: mode}, {:call, _, :relaunch, [new, _]}), do: new != mode
+  def precondition(_state, _call), do: true
+
+  def next_state(state, _result, {:call, _, :stop, _}), do: turned(state, "interrupted")
+
+  def next_state(state, _result, {:call, _, :relaunch, [mode, _]}),
+    do: turned(%{state | mode: mode}, "completed")
+
+  def next_state(state, _result, _call), do: turned(state, "completed")
+
+  defp turned(state, status), do: %{state | turns: state.turns ++ [status]}
+
+  def postcondition(state, {:call, _, command, args} = call, %{replies: replies} = seen) do
+    state = next_state(state, nil, call)
+    {rule, asks} = asked(command, args)
+    asks = if rule == "external_directory" and state.mode == "full-access", do: 0, else: asks
+    told = for %{"message" => message} when is_binary(message) <- replies, do: message
+
+    seen.turns == state.turns and
+      length(replies) == asks and
+      Enum.all?(replies, &match?(%{"session" => "ses_child", "reply" => "reject"}, &1)) and
+      Enum.all?(replies, &(&1["permission"] == rule)) and
+      match?([%{"message" => "HAL-C2 refused" <> _} | _], replies) == asks > 0 and
+      length(seen.refused) == length(told) and
+      Enum.all?(seen.refused, &(&1 =~ ~s("#{rule}"))) and
+      length(seen.failed) <= if(command == :server_fails, do: 1, else: 0) and
+      own?(state.mode, command, args, seen)
+  end
+
+  def postcondition(_state, _call, _timeout), do: false
+
+  # What the subagent asked for in the command's turn, and how often.
+  defp asked(:child_asks, [rule, count, _]), do: {rule, count}
+  defp asked(:server_fails, [rule, _]), do: {rule, 1}
+  defp asked(:stop, [rule]), do: {rule, 1}
+  defp asked(_command, _args), do: {"read", 1}
+
+  # The main agent's ask: whether the user got it, and what OpenCode was answered.
+  defp own?("full-access", :both_ask, _, seen), do: {seen.asked, seen.own} == {false, ["once"]}
+
+  defp own?(_mode, :both_ask, [decision, _], seen),
+    do: {seen.asked, seen.own} == {true, [if(decision == "accept", do: "once", else: "reject")]}
+
+  defp own?(_mode, _command, _args, seen), do: {seen.asked, seen.own} == {false, []}
+
+  # --- commands ---------------------------------------------------------------------
+
+  # A turn whose subagent asks for `rule`, `count` times at once.
+  def child_asks(rule, count, how), do: turn(child(rule, count, how))
+
+  # A turn whose subagent asks as the event stream breaks, of a server that then fails the
+  # next request to `endpoint`.
+  def server_fails(rule, endpoint),
+    do: turn(child(rule, 1, :missed), %{"asksFail" => %{endpoint => [503]}})
+
+  # A turn in which the main agent asks, the user answers `decision` if they are asked, and
+  # a subagent asks after it.
+  def both_ask(decision, how) do
+    push = %{
+      "toolCallId" => "bash-#{System.unique_integer([:positive])}",
+      "name" => "bash",
+      "title" => "git push",
+      "kind" => "execute"
+    }
+
+    own = %{"permission" => push, "rule" => "bash", "missed" => how == :missed}
+    turn([own | child("read", 1, :heard)], %{}, decision)
+  end
+
+  # A turn that goes on after its subagent's ask until the user stops it.
+  def stop(rule) do
+    turn(child(rule, 1, :heard) ++ [%{"waitCancel" => true}], %{}, "accept", fn ->
+      [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+      :ok = GenServer.call(pid, :interrupt)
+    end)
+  end
+
+  # A turn in another runtime mode, on a new process that loads the thread's session or
+  # cannot and starts a new one, with a subagent that asks.
+  def relaunch(mode, how) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+
+    lost = %{"resumeError" => %{"code" => -32_603, "message" => "Session not found"}}
+    turn(child("read", 1, :heard), if(how == :lost, do: lost, else: %{}))
+  end
+
+  # The `task` tool of OpenCode 1, and what its subagent asks for before the tool ends.
+  defp child(rule, count, how) do
+    id = "task-#{System.unique_integer([:positive])}"
+
+    [
+      %{
+        "update" => %{
+          "sessionUpdate" => "tool_call",
+          "toolCallId" => id,
+          "title" => "task",
+          "kind" => "other",
+          "status" => "in_progress",
+          "rawInput" => %{"description" => "Explore", "prompt" => "Explore the codebase"}
+        }
+      },
+      %{
+        "permission" => %{"toolCallId" => "#{id}-call", "name" => rule, "title" => rule},
+        "rule" => rule,
+        "child" => true,
+        "asks" => count,
+        "missed" => how == :missed
+      },
+      %{
+        "update" => %{
+          "sessionUpdate" => "tool_call_update",
+          "toolCallId" => id,
+          "status" => "completed"
+        }
+      }
+    ]
+  end
+
+  # Runs a turn of `steps`, with `stop` called once they are all taken if it is to be
+  # stopped, and reads what came of it; `{:timeout, _}` if the turn did not end.
+  defp turn(steps, extra \\ %{}, decision \\ "accept", stop \\ nil) do
+    lines = length(log())
+    shown = MapSet.new(notices(), & &1["id"])
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+
+    {:ok, _} = Thread.start_turn(steps, Map.put(extra, "version", "1.19.0"))
+
+    asked =
+      if stop do
+        # The subagent's call ends right before the turn waits for the stop.
+        done = List.last(for %{"update" => %{"toolCallId" => id}} <- steps, do: id)
+        await(deadline, fn -> ended?(done) end) && stop.()
+        false
+      else
+        Thread.answer(deadline, decision)
+      end
+
+    with false <- asked == :timeout,
+         %{turns: turns} <- Thread.settled(deadline) do
+      since = Enum.drop(log(), lines)
+      replies = for %{"reply" => reply} <- since, do: reply
+      told = Enum.count(replies, & &1["message"])
+
+      # The watcher tells of a refusal after OpenCode took it, so maybe after the turn.
+      await(deadline, fn -> length(refused(shown)) >= told end)
+
+      %{
+        turns: turns,
+        asked: asked,
+        replies: replies,
+        own: for(%{"recv" => %{"result" => %{"outcome" => o}}} <- since, do: o["optionId"]),
+        refused: refused(shown),
+        failed: for(m <- messages(shown), m =~ "keeps trying", do: m)
+      }
+    else
+      _ -> {:timeout, Enum.drop(log(), lines)}
+    end
+  end
+
+  defp ended?(call) do
+    Enum.any?(
+      StreamState.list(Thread.current(), "subagent"),
+      &(get_in(&1, ["nativeTaskRef", "nativeId"]) == call and &1["status"] == "completed")
+    )
+  end
+
+  defp refused(shown), do: for(m <- messages(shown), m =~ "HAL-C2 refused", do: m)
+
+  # The notices that are not among `shown`.
+  defp messages(shown), do: for(n <- notices(), n["id"] not in shown, do: n["message"])
+
+  defp notices do
+    for %{"type" => "system_notice"} = item <- StreamState.list(Thread.current(), "turn-item"),
+        do: item
+  end
+
+  defp log do
+    case File.read(Path.join(Process.get(:fake_dir), "log.jsonl")) do
+      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:error, :enoent} -> []
+    end
+  end
+
+  # Waits until `done?` holds, looking again whenever the thread changes.
+  defp await(deadline, done?) do
+    Thread.flush()
+
+    if done?.() do
+      true
+    else
+      receive do
+        {:hal_c2_stream, @tid, _} -> await(deadline, done?)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> false
+      end
+    end
   end
 end

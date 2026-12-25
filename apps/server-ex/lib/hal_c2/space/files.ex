@@ -110,7 +110,8 @@ defmodule HalC2.Space.Files do
         {:ok, %{"status" => "written", "entries" => proposal}}
       else
         {:error, reason} ->
-          {:error, :invalid, "hal-c2.json could not be written: #{:file.format_error(reason)}"}
+          {:error, :invalid,
+           "hal-c2.json could not be written: #{HalC2.FileSave.format_error(reason)}"}
 
         status ->
           {:ok, %{"status" => status, "entries" => proposal}}
@@ -304,14 +305,14 @@ defmodule HalC2.Space.Files do
     with {:ok, root} <- root(file["projectId"]),
          {:ok, top} <- real(root),
          {:ok, path} <- under(top, file["path"]),
-         :ok <- replace(path, text) do
+         :ok <- replace(top, path, text) do
       wrote(root, path, path != Path.join(top, file["path"]))
     end
   end
 
   defp unavailable(file, done, reason) do
     {:error, :unavailable,
-     "#{file["path"]} could not be #{done}: #{:file.format_error(reason)}. The page is as it was."}
+     "#{file["path"]} could not be #{done}: #{HalC2.FileSave.format_error(reason)}. The page is as it was."}
   end
 
   defp markdown(state, page, original) do
@@ -347,36 +348,11 @@ defmodule HalC2.Space.Files do
     end
   end
 
-  # Written beside the file and renamed over it, so nothing reads half a file. `path` is
-  # the file itself, not a link to it, so a link stays one. A read-only file stays as it
-  # is, as an editor would leave it.
-  defp replace(path, text) do
-    temp =
-      Path.join(
-        Path.dirname(path),
-        ".#{Path.basename(path)}.#{System.unique_integer([:positive])}"
-      )
-
-    with {:ok, %{access: access}} when access in [:write, :read_write] <- File.stat(path),
-         :ok <- File.write(temp, text),
-         :ok <- keep_mode(path, temp),
-         :ok <- File.rename(temp, path) do
-      :ok
-    else
-      {:ok, _stat} ->
-        {:error, :eacces}
-
-      error ->
-        File.rm(temp)
-        error
-    end
-  end
-
-  defp keep_mode(path, temp) do
-    case File.stat(path) do
-      {:ok, %{mode: mode}} -> File.chmod(temp, mode)
-      _ -> :ok
-    end
+  # `path` is the file itself, not a link to it, so a link stays one. A file that is gone is
+  # not made again, and a read-only one stays as it is, as an editor would leave it.
+  defp replace(top, path, text) do
+    allowed? = &match?({:ok, _}, under(top, Path.relative_to(&1, top)))
+    with {:ok, _} <- File.stat(path), do: HalC2.FileSave.write(path, text, allowed?)
   end
 
   # The page `before` as its file `page` (the same, or moved) says now: the title and

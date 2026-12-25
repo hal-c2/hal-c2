@@ -1824,53 +1824,30 @@ defmodule HalC2.Settings do
       Logger.error("shared settings not saved: #{Exception.message(exception)}")
   end
 
-  # On Windows a program that holds the file open (a virus scanner, a sync client) makes
-  # the rename fail for a moment: the save retries every `@hold_wait_ms` for about two
-  # seconds (`@hold_tries`). A save never writes over a file another program changed since
-  # `seen` was read: it fails and leaves theirs. No system compares and renames in one
-  # step, so an edit saved between the two, moments apart, is still lost.
-  # `config :hal_c2, file_rename:` is the rename (tests make a holder with it),
-  # `hold_wait_ms:` the wait between tries.
-  @hold_tries 20
-  @hold_wait_ms 100
-  @held [:eacces, :ebusy, :eperm]
-
+  # A program holding the file on Windows is waited out (`HalC2.Paths.rename_waiting/3`).
+  # A save never writes over a file another program changed since `seen` was read: it fails
+  # and leaves theirs. No system compares and renames in one step, so an edit saved between
+  # the two, moments apart, is still lost.
   # `path` and `tmp` are this MC's own settings or keybindings file and its staged copy.
   # sobelow_skip ["Traversal.FileModule"]
-  defp commit_waiting!({tmp, path}, seen), do: commit_waiting!({tmp, path}, seen, @hold_tries)
-
-  # sobelow_skip ["Traversal.FileModule"]
-  defp commit_waiting!({tmp, path} = move, seen, tries_left) do
-    rename = Application.get_env(:hal_c2, :file_rename, &File.rename/2)
+  defp commit_waiting!({tmp, path}, seen) do
+    held = HalC2.Paths.held()
 
     # A holder can block reads too: that is the hold, not a change.
-    result =
+    unchanged = fn ->
       case path |> File.read() |> text_stamp() do
-        ^seen -> rename.(tmp, path)
-        {:error, reason} when reason in @held -> {:error, reason}
-        _ -> {:changed, path}
+        ^seen -> :ok
+        {:error, reason} -> {:error, if(reason in held, do: reason, else: :changed)}
+        _ -> {:error, :changed}
       end
+    end
 
-    case result do
-      :ok ->
-        :ok
+    with {:error, reason} <- HalC2.Paths.rename_waiting(tmp, path, unchanged) do
+      File.rm(tmp)
 
-      {:changed, path} ->
-        File.rm(tmp)
-        raise File.Error, reason: :eexist, action: @changed_meanwhile, path: path
-
-      {:error, reason} when reason in @held and tries_left > 0 ->
-        if Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt} do
-          Process.sleep(Application.get_env(:hal_c2, :hold_wait_ms, @hold_wait_ms))
-          commit_waiting!(move, seen, tries_left - 1)
-        else
-          File.rm(tmp)
-          raise File.Error, reason: reason, action: "rename", path: path
-        end
-
-      {:error, reason} ->
-        File.rm(tmp)
-        raise File.Error, reason: reason, action: "rename", path: path
+      if reason == :changed,
+        do: raise(File.Error, reason: :eexist, action: @changed_meanwhile, path: path),
+        else: raise(File.Error, reason: reason, action: "rename", path: path)
     end
   end
 end

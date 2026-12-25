@@ -207,6 +207,15 @@ Feature: Starting the MC
     When the MC creates a secret it keeps on disk
     Then the secrets directory and the secret's file are not readable by other users
 
+  # hal-c2#3834: how another MC tells this one's home inside a project from the project's files.
+  @mc @priority-high
+  Scenario: An MC marks its directories as an MC's when it starts
+    Given an MC whose home has no marker yet
+    When the MC starts again
+    Then each of its directories has the marker that tells another MC whose it is
+    And the marker holds nothing secret
+    And the next start leaves the marker as it is
+
   # Upstream #22559: a second creator racing the first read an empty secret; it now waits for
   # the winner's whole secret.
   @mc
