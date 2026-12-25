@@ -101,6 +101,30 @@ Feature: Inline context in messages
     When a message references context of a kind the MC does not know
     Then its payload is the record's fields as JSON
 
+  # #3785: the MC took these at any length and stored them whole. A character is one of
+  # JavaScript's string length, so an emoji is two.
+  @mc
+  Scenario Outline: Context over its limit is refused, saying what is too long and the limit
+    When a message is sent to "t1" with <context> one over its limit
+    Then the message is refused, saying "<what> can be at most <limit>."
+    And nothing of it is kept in "t1"
+    And the same message is taken with <context> at its limit
+
+    Examples:
+      | context                         | what                               | limit                 |
+      | a terminal excerpt's text       | A terminal excerpt's text          | 64,000 characters     |
+      | a review comment's text         | A review comment's text            | 16,000 characters     |
+      | a review comment's diff         | A review comment's diff            | 32,000 characters     |
+      | a picked element's HTML         | A picked element's htmlPreview     | 8,000 characters      |
+      | a picked element's styles       | A picked element's styles          | 8,000 characters      |
+      | a preview annotation's comment  | A preview annotation's comment     | 8,000 characters      |
+      | a preview annotation's elements | A preview annotation's elements    | 50 entries            |
+      | a mention's path                | A mention's path                   | 2,048 characters      |
+      | a thread's title                | A thread's title                   | 200 characters        |
+      | a label                         | A skill's label                    | 200 characters        |
+      | an unknown kind's payload       | A context record's payload         | 64,000 characters     |
+      | the whole context               | A message's context                | 16,000,000 characters |
+
   @mc
   Scenario: Attached files keep pointing at their uploads once claimed
     Given a message references an uploaded image as context

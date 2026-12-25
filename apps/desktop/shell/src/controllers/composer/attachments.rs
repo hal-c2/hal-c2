@@ -11,7 +11,10 @@ use ljos::prelude::Engine;
 use serde_json::json;
 
 use super::kept::{self, Attachment, Excerpt};
-use super::text::{self, CITATION_CONTEXT_LENGTH, MAX_CITATION_LENGTH, left, right};
+use super::text::{
+    self, CITATION_CONTEXT_LENGTH, MAX_CITATION_LENGTH, MAX_FENCE_LANGUAGE, MAX_REVIEW_DIFF,
+    MAX_REVIEW_TEXT, MAX_TERMINAL_TEXT, left, right,
+};
 use super::{Composer, back, later, string, thread_of, toast, toast_error, uuid};
 use crate::composer_model as model;
 use crate::controllers::keybindings::Keymap;
@@ -607,7 +610,8 @@ impl Composer {
     }
 
     /// The selection's text without CRs or blank edges, and a valid line
-    /// range; a selection with no text, terminal or label adds nothing.
+    /// range; a selection with no text, terminal or label adds nothing. One
+    /// longer than a message can carry loses its end, and the user is told.
     pub(super) fn add_terminal_context(&mut self, engine: &Engine, selection: &Json) -> bool {
         let target = self.target(engine);
         if target.is_empty() {
@@ -620,6 +624,9 @@ impl Composer {
         if text.is_empty() || terminal_id.is_empty() || terminal_label.is_empty() {
             return true;
         }
+        let cut = text::truncated(&text, MAX_TERMINAL_TEXT);
+        let was_cut = cut.is_some();
+        let text = cut.unwrap_or(text);
         let line_start = (text::number(&selection["lineStart"]).floor() as i64).max(1);
         let line_end = (text::number(&selection["lineEnd"]).floor() as i64).max(line_start);
         kept::edit_draft(engine, &target, |kept| {
@@ -634,6 +641,14 @@ impl Composer {
             });
         });
         self.publish(engine);
+        if was_cut {
+            toast(
+                engine,
+                "warning",
+                "Terminal output cut to fit",
+                "A message can carry 64,000 characters of it, so the rest was left out.",
+            );
+        }
         true
     }
 
@@ -679,15 +694,18 @@ impl Composer {
         true
     }
 
-    /// A note on lines of a diff (COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS and
-    /// _DIFF_MAX_CHARS bound it).
+    /// A note on lines of a diff. A note or lines longer than a message can
+    /// carry lose their end, and the user is told.
     pub(super) fn add_review_comment(&mut self, engine: &Engine, comment: &Json) -> bool {
         let target = self.target(engine);
         if target.is_empty() {
             return true;
         }
         let file_path = string(comment, "filePath").trim().to_owned();
-        let note = left(string(comment, "text").trim(), 16000).to_owned();
+        let written = string(comment, "text");
+        let short_note = text::truncated(written.trim(), MAX_REVIEW_TEXT);
+        let note_cut = short_note.is_some();
+        let note = short_note.unwrap_or_else(|| written.trim().to_owned());
         if file_path.is_empty() || note.is_empty() {
             return true;
         }
@@ -697,6 +715,14 @@ impl Composer {
             Some(value) => value.to_owned(),
             None => otherwise.to_owned(),
         };
+        let lines = string(comment, "diff");
+        let short_diff = text::truncated(&lines, MAX_REVIEW_DIFF);
+        let cut = match (note_cut, short_diff.is_some()) {
+            (true, true) => "The comment was cut to 16,000 characters and its lines to 32,000.",
+            (true, false) => "The comment was cut to 16,000 characters.",
+            (false, true) => "The lines it quotes were cut to 32,000 characters.",
+            (false, false) => "",
+        };
         let review = json!({
             "filePath": file_path,
             "sectionId": or("sectionId", "diff"),
@@ -704,7 +730,7 @@ impl Composer {
             "startIndex": text::number(&comment["startIndex"]) as i64,
             "endIndex": text::number(&comment["endIndex"]) as i64,
             "rangeLabel": string(comment, "rangeLabel"),
-            "diff": left(&string(comment, "diff"), 32000),
+            "diff": short_diff.unwrap_or(lines),
             "fenceLanguage": or("fenceLanguage", &fence_language(&file_path)),
         });
         let excerpt = Excerpt {
@@ -724,6 +750,11 @@ impl Composer {
             .and_then(|q| q.first())
             .filter(|r| !r["responding"].as_bool().unwrap_or(false));
         let label = text::review_label(&file_path, first, last);
+        let (kind, said) = if cut.is_empty() {
+            ("success", label)
+        } else {
+            ("warning", format!("{label}\n{cut}"))
+        };
         if let Some(request) = waiting
             && let Some(question_id) = typed_question(request, "")
         {
@@ -739,12 +770,12 @@ impl Composer {
                     .push(excerpt);
             });
             self.publish(engine);
-            toast(engine, "success", "Comment added to the answer", &label);
+            toast(engine, kind, "Comment added to the answer", &said);
             return true;
         }
         kept::edit_draft(engine, &target, |kept| kept.excerpts.push(excerpt));
         self.publish(engine);
-        toast(engine, "success", "Comment added to the prompt", &label);
+        toast(engine, kind, "Comment added to the prompt", &said);
         true
     }
 }
@@ -791,20 +822,37 @@ fn with_attachment<R>(
 }
 
 /// The quoted lines' language, by the file's extension ("src/cart.ts" ->
-/// "ts"), as reviewCommentContext's inferReviewCommentFenceLanguage has it.
+/// "ts"), as reviewCommentContext's inferReviewCommentFenceLanguage has it. An
+/// ending too long to name one ("notes.<a hash>") is plain text.
 fn fence_language(file_path: &str) -> String {
     let path = file_path.replace('\\', "/");
     let name = path.rsplit('/').next().unwrap_or("").to_lowercase();
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && dot < name.len() - 1 => name[dot + 1..].to_owned(),
-        _ if name.len() > 1 && name.starts_with('.') => name[1..].to_owned(),
-        _ => "text".to_owned(),
+    let language = match name.rfind('.') {
+        Some(dot) if dot > 0 && dot < name.len() - 1 => &name[dot + 1..],
+        _ if name.len() > 1 && name.starts_with('.') => &name[1..],
+        _ => "text",
+    };
+    if model::utf16_len(language) > MAX_FENCE_LANGUAGE {
+        "text".to_owned()
+    } else {
+        language.to_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_is_a_files_ending_unless_too_long_to_be_one() {
+        assert_eq!(fence_language("src/Cart.TS"), "ts");
+        assert_eq!(fence_language("Makefile"), "text");
+        assert_eq!(
+            fence_language(&format!("a.{}", "x".repeat(64))),
+            "x".repeat(64)
+        );
+        assert_eq!(fence_language(&format!("a.{}", "x".repeat(65))), "text");
+    }
 
     #[test]
     fn the_decoded_length_is_counted_from_the_encoding() {
