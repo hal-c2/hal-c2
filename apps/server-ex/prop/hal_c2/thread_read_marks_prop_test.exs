@@ -8,12 +8,16 @@ defmodule HalC2.ThreadReadMarksPropTest do
   Pages read forwards and backwards put together are the whole read. An item the thread
   no longer shows is marked with why, no other item is, and the row's `visibleItemCount`
   counts each item the thread shows once, a fork's marker included.
+
+  The messages a title or a summary is written from (`Timeline.shown_messages/1`) are the
+  ones the thread shows, and reading a thread acknowledges exactly the delegated tasks
+  whose result is one of its shown answers.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
 
-  alias HalC2.{Store, Streams}
+  alias HalC2.{Store, StreamState, Streams}
   alias HalC2.Mcp.Tools
   alias HalC2.Projection.Timeline
 
@@ -226,8 +230,72 @@ defmodule HalC2.ThreadReadMarksPropTest do
         law({id, view, :forwards}, forwards(args, limit), whole["items"])
     end) and
       law({id, :row}, row["visibleItemCount"], length(shown) + marker) and
-      law({id, :transcript}, transcript(id), Enum.sort(shown))
+      law({id, :transcript}, transcript(id), Enum.sort(shown)) and
+      law({id, :shown_messages}, shown_messages(id), expected_messages(thread)) and
+      law({id, :acknowledged}, acknowledged(id, thread), shown_answers(thread))
   end
+
+  # A message goes with the item that shows it; one still waiting in the queue has none.
+  defp expected_messages(thread) do
+    said =
+      for {item, _, kind} = entry <- thread.items,
+          kind in [:said, :from_queue, :answer],
+          hidden(thread, entry) == nil,
+          do: "m-" <> item
+
+    queued = for %{status: "queued", n: n} <- thread.runs, do: "m-u#{n}"
+
+    Enum.sort(said ++ queued)
+  end
+
+  defp shown_messages(id) do
+    Streams.read(id, fn state ->
+      state |> Timeline.shown_messages() |> Enum.map(& &1["id"])
+    end)
+    |> Enum.sort()
+  end
+
+  defp shown_answers(thread) do
+    for({item, _, :answer} = entry <- thread.items, hidden(thread, entry) == nil, do: item)
+    |> Enum.sort()
+  end
+
+  # A parent holds a finished task for each answer the thread was ever given, then reads
+  # the thread whole: the tasks it was acknowledged for, by the answer each holds.
+  defp acknowledged(id, thread) do
+    parent = "parent-" <> id
+    answers = for {item, _, :answer} <- thread.items, do: item
+    commit(parent, [thread(parent) | Enum.map(answers, &task(parent, id, &1))])
+
+    {:ok, _} =
+      Tools.run("hal_c2_thread_read", %{"threadId" => id, "limit" => 100}, %{
+        row: %{"id" => parent, "projectId" => "p1"}
+      })
+
+    tasks = StreamState.get(Streams.state(parent), "subagent")
+
+    for(
+      answer <- answers,
+      tasks[answer]["completionDelivery"]["state"] == "acknowledged",
+      do: answer
+    )
+    |> Enum.sort()
+  end
+
+  defp task(parent, child, answer),
+    do:
+      {"subagent", answer,
+       %{
+         "s" => %{
+           "id" => answer,
+           "threadId" => parent,
+           "origin" => "app_owned",
+           "childThreadId" => child,
+           "status" => "completed",
+           "result" => answer,
+           "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+         }
+       }}
 
   defp hidden(thread, {_, run_id, kind}) do
     run = Enum.find(thread.runs, &(&1.id == run_id))

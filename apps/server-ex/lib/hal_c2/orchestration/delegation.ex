@@ -20,6 +20,9 @@ defmodule HalC2.Orchestration.Delegation do
 
   @active ~w(preparing starting running waiting)
   @terminal ~w(completed failed interrupted cancelled)
+  # What a result puts around the child's answer, written and read back (`holds?/2`).
+  @last_word "Last assistant message before the task failed:\n"
+  @handed_pull_requests "Pull requests handed to you to watch: "
   @waits HalC2.Orchestration.Delegation.Waits
   @runtime_ranks %{
     "approval-required" => 0,
@@ -372,7 +375,7 @@ defmodule HalC2.Orchestration.Delegation do
   `task_status`: a task of the caller thread `thread_id`, named as `task_id/2` takes it.
   With `acknowledge: true`, the agent's own read, reading an ended task's result
   acknowledges its delivery, as reading its child's answer does
-  (`acknowledge_child_read/3`): the caller has it, and is not woken for it again
+  (`acknowledge_child_read/4`): the caller has it, and is not woken for it again
   (hal-c2#514).
   """
   def task_status(thread_id, ref, opts \\ []) do
@@ -1078,7 +1081,7 @@ defmodule HalC2.Orchestration.Delegation do
           end)
 
         Enum.join(
-          Enum.reject([result, "Pull requests handed to you to watch: #{named}."], &is_nil/1),
+          Enum.reject([result, "#{@handed_pull_requests}#{named}."], &is_nil/1),
           "\n\n"
         )
     end
@@ -1804,10 +1807,11 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc """
   Acknowledges the delivery of every finished task of `parent_id` whose child
-  is `child_id`, as reading the child's answer in full does: the caller has the
-  result, so it is not woken for it again. Returns whether one was acknowledged.
+  is `child_id` and whose result holds one of `answers`, the child's messages the
+  caller just read in full: the caller has the result, so it is not woken for it
+  again. Returns whether one was acknowledged.
   """
-  def acknowledge_child_read(parent_id, child_id, observed_by_run_id) do
+  def acknowledge_child_read(parent_id, child_id, observed_by_run_id, answers) do
     tasks =
       parent_id
       |> stream()
@@ -1815,7 +1819,8 @@ defmodule HalC2.Orchestration.Delegation do
       |> Enum.filter(
         &(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id and
             &1["status"] in @terminal and
-            get_in(&1, ["completionDelivery", "state"]) in ["pending", "delivered"])
+            get_in(&1, ["completionDelivery", "state"]) in ["pending", "delivered"] and
+            holds?(&1["result"], answers))
       )
 
     for task <- tasks do
@@ -3324,13 +3329,25 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp with_model_ran(result, _requested, _ran), do: result
 
+  # Whether a task's result is made of one of `answers`: the answer itself, or with what
+  # `result_for/4` and `with_pull_requests/5` put around it.
+  defp holds?(nil, _answers), do: false
+
+  defp holds?(result, answers) do
+    [body | _] = String.split(result, "\n\n" <> @handed_pull_requests, parts: 2)
+
+    body =
+      String.replace(body, ~r/\ARequested model .*; the provider reported running .*\.\n\n/, "")
+
+    Enum.any?(answers, &(body == &1 or String.ends_with?(body, "\n\n" <> @last_word <> &1)))
+  end
+
   # A failure leads, and the child's last answer before it follows: a report the child
   # wrote before its run failed still reaches the caller (upstream #34915).
   defp with_last_word(nil, _answer), do: nil
   defp with_last_word(failure, nil), do: failure
 
-  defp with_last_word(failure, answer),
-    do: "#{failure}\n\nLast assistant message before the task failed:\n#{answer}"
+  defp with_last_word(failure, answer), do: "#{failure}\n\n#{@last_word}#{answer}"
 
   # A failed run's own word on why: its latest error item, which comes before any
   # answer it gave before failing (upstream `subagentResultForRun`).
