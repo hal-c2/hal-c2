@@ -3,11 +3,13 @@ defmodule HalC2.CodexLivenessPropTest do
   A state machine over the runs of one Codex thread (`HalC2.Codex.ThreadRuntime`)
   where its app-server and its runtime fail in the ways upstream #26555 and #31192
   name: an app-server that never answers `initialize`, a connection whose reader dies
-  or whose write raises, a runtime killed mid-turn, and a request Codex sends that the
-  MC fails to handle.
+  or whose write raises, a runtime killed mid-turn, a request Codex sends that the MC
+  fails to handle, and an app-server that exits between turns, which the runtime has not
+  heard of when the next turn comes.
 
   The promise: a run they hit ends (failed, or interrupted when the user stops it)
   rather than hanging; the run after any of them completes on a working app-server;
+  the run that meets an exit it has not heard of completes on a new app-server;
   a request the MC failed to handle is answered as an error on a session that goes
   on; and no app-server the thread started is left running beside the one its
   runtime holds.
@@ -119,7 +121,8 @@ defmodule HalC2.CodexLivenessPropTest do
       {2, {:call, __MODULE__, :answer, [n]}},
       {1, {:call, __MODULE__, :hung_start, [n]}},
       {2, {:call, __MODULE__, :crash, [n, oneof([:reading, :writing, :runtime])]}},
-      {1, {:call, __MODULE__, :unhandled_request, [n]}}
+      {1, {:call, __MODULE__, :unhandled_request, [n]}},
+      {2, {:call, __MODULE__, :exit_unheard, [n]}}
     ])
   end
 
@@ -127,8 +130,9 @@ defmodule HalC2.CodexLivenessPropTest do
 
   def next_state(state, _result, _call), do: %{state | n: state.n + 1}
 
-  def postcondition(_state, {:call, _, :answer, _}, seen),
-    do: seen.status == "completed" and seen.strays == []
+  def postcondition(_state, {:call, _, command, _}, seen)
+      when command in [:answer, :exit_unheard],
+      do: seen.status == "completed" and seen.strays == []
 
   def postcondition(_state, {:call, _, :hung_start, _}, seen),
     do: seen.status == "failed" and seen.failure =~ "did not answer within" and seen.strays == []
@@ -147,6 +151,32 @@ defmodule HalC2.CodexLivenessPropTest do
   def answer(n) do
     run = run_to_end("hello #{n}")
     seen(run)
+  end
+
+  # The app-server the thread holds (if any) exits, and the user sends "hello n" before the
+  # runtime hears of it: the connection is held until the runtime has called it.
+  def exit_unheard(n) do
+    with pid when is_pid(pid) <- runtime(),
+         conn when is_pid(conn) <- :sys.get_state(pid).conn do
+      os_pid = HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
+      :sys.suspend(conn)
+      {_, 0} = System.cmd("kill", ["-9", Integer.to_string(os_pid)])
+      :erlang.trace(conn, true, [:receive])
+      sending = Task.async(fn -> Orchestration.dispatch(message("hello #{n}")) end)
+
+      # A runtime that never calls it shows in the run.
+      receive do
+        {:trace, ^conn, :receive, {:"$gen_call", _, {:call, _, _}}} -> :ok
+      after
+        @wait_ms -> :ok
+      end
+
+      :sys.resume(conn)
+      {:ok, _} = Task.await(sending, @wait_ms)
+      seen(await_run("hello #{n}", &(&1["status"] in @ended)))
+    else
+      _ -> answer(n)
+    end
   end
 
   # The thread's next app-server never answers `initialize`: the run that waits on it

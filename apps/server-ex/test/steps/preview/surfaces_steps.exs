@@ -15,6 +15,8 @@ defmodule HalC2.Steps.Preview.Surfaces do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Steps.Orchestration.ReattachAfterRestart
+  alias HalC2.Subprocess.Durable
   alias HalC2.Test.FakeServer
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -1095,8 +1097,15 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   step "the agent of {string} left a server on port {int} running",
        %{args: [title, port]} = context do
-    context = context |> agent_serves(title, port) |> watch_servers()
+    # The agent outlives the MC, and its server with it: one whose session is closed
+    # takes what it left running along.
+    context =
+      context |> ReattachAfterRestart.durable() |> agent_serves(title, port) |> watch_servers()
+
     of_thread(context, port, title)
+    context = Map.put(context, :running, World.await_running(context, title)["id"])
+    # No program is durable where there is no shim (Windows).
+    if Durable.enabled?(), do: ReattachAfterRestart.await_checkpoint(context, title)
     context
   end
 
