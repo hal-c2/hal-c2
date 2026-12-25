@@ -776,6 +776,15 @@ Feature: Checkpoints, diffs and rewinding
     When a run of "t1" completes after changing "a.txt"
     Then the repository's metadata folder holds only the running MC's temporary index
 
+  # hal-c2#3826: a capture also writes its objects to a folder of its own.
+  @mc
+  Scenario: Temporary object folders a killed MC left are removed, a running one's are not
+    Given an MC was killed while it captured a checkpoint of the repository of "t1"
+    And another MC is capturing a checkpoint of the repository of "t1"
+    When a run of "t1" completes after changing "a.txt"
+    Then the repository's object store holds only the running MC's temporary folder
+    And the repository keeps its other objects
+
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
   @mc @priority-high
   Scenario: An interrupted restore leaves no checkpoint files staged

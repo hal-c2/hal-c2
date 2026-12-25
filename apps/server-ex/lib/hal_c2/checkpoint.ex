@@ -10,7 +10,8 @@ defmodule HalC2.Checkpoint do
 
   Captures stage the whole worktree into a private index next to the repository's
   own, so the user's staging area is never touched. `HalC2.Checkpoint.IndexFiles`
-  names those indexes and removes the ones a killed MC left.
+  names those indexes, and the folders captures write objects to, and removes the ones
+  a killed MC left.
 
   A turn's diff leaves out what git brought into the checkout during it
   (`HalC2.Checkpoint.TurnStart`); the checkpoint itself is always the whole workspace.
@@ -427,26 +428,36 @@ defmodule HalC2.Checkpoint do
   """
   def restorable(cwd, ref) do
     with {:ok, found} <- bounded(:worktree, fn -> start(cwd, resolved(cwd, ref)) end),
-         {:ok, _commit, _index} <- found,
+         {:ok, _commit, _index, _objects} <- found,
          do: :ok
   end
 
-  # The commit of a checkpoint about to be restored, and the user's index.
+  # The commit of a checkpoint about to be restored, the user's index, and the
+  # repository's object directory.
   defp start(cwd, ref) do
     with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
-         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
-         real = String.trim(real),
+         {:ok, [objects, real]} <- git_paths(cwd, ~w(--git-path objects), ~w(--git-path index)),
          :ok <- index_unlocked(real),
-         do: {:ok, String.trim(commit), real}
+         do: {:ok, String.trim(commit), real, Path.expand(objects, cwd)}
+  end
+
+  # Two paths of the repository at `cwd` from one git, which repeats an argument it does not
+  # know as it is: a path can hold a newline, so a line of its own tells them apart.
+  defp git_paths(cwd, first, second) do
+    between = "--hal-c2-next"
+
+    with {:ok, out} <-
+           git(cwd, ~w(rev-parse --path-format=absolute) ++ first ++ [between | second]),
+         do: {:ok, out |> String.trim_trailing("\n") |> String.split("\n#{between}\n")}
   end
 
   defp restore_ref(cwd, ref) do
     ref = resolved(cwd, ref)
 
-    with {:ok, commit, real} <- start(cwd, ref) do
+    with {:ok, commit, real, objects} <- start(cwd, ref) do
       dir = Path.dirname(real)
       index = Path.join(dir, "hal-c2-restore-index-#{IndexFiles.id()}")
-      IndexFiles.sweep(dir)
+      IndexFiles.sweep(dir, objects)
 
       # A turn starting in this checkout waits while the files change, and while the
       # guard stops the git a killed caller left writing them.
@@ -1124,13 +1135,12 @@ defmodule HalC2.Checkpoint do
   end
 
   defp capture_once(cwd, ref, durable, links, commit) do
-    with {:ok, paths} <-
-           git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
-         [common, shared] <- String.split(paths, "\n", trim: true) do
+    with {:ok, [common, shared]} <-
+           git_paths(cwd, ~w(--git-common-dir), ~w(--git-path objects)) do
       id = IndexFiles.id()
       index = Path.join(common, "hal-c2-checkpoint-index-#{id}")
-      IndexFiles.sweep(common)
       shared = Path.expand(shared, cwd)
+      IndexFiles.sweep(common, shared)
       objects = Path.join(shared, "hal-c2-checkpoint-objects-#{id}")
 
       env = [

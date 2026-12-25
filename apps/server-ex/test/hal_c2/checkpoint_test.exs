@@ -5,6 +5,12 @@ defmodule HalC2.CheckpointTest do
 
   @moduletag :tmp_dir
 
+  # No test here is about a baseline that takes too long: a busy disk outlasts its 5 s.
+  setup_all do
+    Application.put_env(:hal_c2, :checkpoint_baseline_timeout_ms, 60_000)
+    on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_baseline_timeout_ms) end)
+  end
+
   setup %{tmp_dir: dir} do
     git!(dir, ~w(init -q -b main))
     File.write!(Path.join(dir, "a.txt"), "one\n")
@@ -562,6 +568,18 @@ defmodule HalC2.CheckpointTest do
     assert File.read!(Path.join(fresh, "file.txt")) == "v1\n"
     assert git!(fresh, ~w(diff --cached --name-only)) == ""
     assert git!(fresh, ~w(status --porcelain)) == "?? file.txt\n"
+  end
+
+  test "a checkout whose path holds a newline is captured and restored", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "two\nlines")
+    File.mkdir_p!(dir)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+
+    assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/newline")
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+    assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/newline")
+    assert File.read!(Path.join(dir, "a.txt")) == "one\n"
   end
 
   # The capture's private object directory was listed with a glob on its absolute path,
