@@ -392,6 +392,59 @@ pub fn register(steps: &mut Steps) {
         world.wait_for_with(|w| chips(w).is_empty(), |w| show(&Value::Array(chips(w))))
     });
 
+    // More of a terminal than a record holds: 90,000 characters, with an emoji
+    // where the cut falls.
+    steps.step(
+        &format!("the user added 90,000 characters of a build log from {Q} to the chat"),
+        |world, c, _| {
+            let log = format!("{}😀{}", "x".repeat(63_985), "y".repeat(26_013));
+            add(world, selection(&c[0], 1, 900, &log))?;
+            world.wait_for_with(
+                |w| labels(w).len() == 1,
+                |w| {
+                    format!(
+                        "the excerpt; the composer shows {}",
+                        show(&json!(labels(w)))
+                    )
+                },
+            )
+        },
+    );
+    // The marker counts among the 64,000 the contract allows, as upstream has it.
+    steps.step(
+        "the message is sent with the first 64,000 characters of the selection followed by a truncated marker",
+        |world, _, _| {
+            let message = wait_for_message(world)?;
+            let record = terminal_record(&message).unwrap_or(Value::Null);
+            let sent = text(&record["text"]);
+            let whole = world.part::<ContextState>().selection["text"].clone();
+            let kept = sent.strip_suffix("\n… truncated …").unwrap_or_default();
+            // One short of 64,000: the emoji the cut fell in went whole.
+            let units = sent.encode_utf16().count();
+            expect!(
+                !kept.is_empty() && text(&whole).starts_with(kept) && units == 63_999,
+                "{units} characters were sent, ending {:?}",
+                sent.chars().rev().take(20).collect::<String>()
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the cut does not split a character in two",
+        |world, _, _| {
+            let message = wait_for_message(world)?;
+            let record = terminal_record(&message).unwrap_or(Value::Null);
+            let sent = text(&record["text"]);
+            expect!(
+                sent.starts_with(&format!("{}\n", "x".repeat(63_985)))
+                    && !sent.contains(['😀', '\u{fffd}']),
+                "the cut left {:?}",
+                sent.chars().skip(63_980).collect::<String>()
+            );
+            Ok(())
+        },
+    );
+
     // What a send carries.
     steps.step(
         &format!("the message references the excerpt {Q}"),
