@@ -857,6 +857,7 @@ source-control/push-pull-and-default-branch.feature: The default-branch confirma
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone
+source-control/status-and-changes.feature: Status counts divergence from a local upstream
 source-control/worktrees-and-setup-scripts.feature: Choosing a new worktree from the terminal client and phone
 source-control/worktrees-and-setup-scripts.feature: Picking the base ref for a new worktree
 source-control/worktrees-and-setup-scripts.feature: Returning to the previous worktree

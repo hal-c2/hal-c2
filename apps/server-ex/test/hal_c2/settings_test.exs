@@ -259,6 +259,31 @@ defmodule HalC2.SettingsTest do
     assert_receive {:hal_c2_settings, _, ^doc}
   end
 
+  test "watchers kept across a crash hear a rules file that cannot be used as no rules" do
+    rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+    {:ok, _} = HalC2.Keybindings.upsert(rule)
+    :ok = Settings.watch(self())
+    shared = Settings.shared_records()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    # Down, it still answers with what it last took up.
+    assert HalC2.Keybindings.rules() == [rule]
+    File.write!(HalC2.Keybindings.path(), "[{")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+      assert_receive {:hal_c2_keybindings, _, []}
+    end)
+
+    assert %{rules: [], issues: [_]} = HalC2.Keybindings.config()
+    assert Settings.shared_records() == shared
+
+    File.write!(HalC2.Keybindings.path(), JSON.encode!([rule]))
+    send(Settings, :check)
+    assert_receive {:hal_c2_keybindings, _, [^rule]}
+    assert Settings.shared_records() == shared
+  end
+
   # Settings over its restart limit, or its heir exiting, restarts `HalC2.Settings.Supervisor`
   # and the heir under it: the root heir keeps the watchers (remote sockets among them,
   # which never watch again) through that too.

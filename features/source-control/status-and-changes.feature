@@ -873,7 +873,7 @@ Feature: Repository status and working tree changes
     And the other repository has no new commit
 
   # Upstream #35766: remote status keeps a local upstream named without a slash.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared
   Scenario: Status counts divergence from a local upstream
     Given the current branch tracks the local branch "main"
     When the user checks sync status

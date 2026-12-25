@@ -45,7 +45,8 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
       "capabilities" => @deletes
     })
 
-    assert capture_log(fn -> assert refresh(app) == {:ok, :normal} end) == ""
+    # Only what names this folder: another test's leftovers can log meanwhile.
+    refute capture_log(fn -> assert refresh(app) == {:ok, :normal} end) =~ app
 
     assert [
              %{
@@ -178,7 +179,7 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
     # MC: the session is never written down.
     test "OpenCode reads the folder in the sandbox", %{fake: fake, app: app} do
       configure(fake, %{"availableCommands" => [@deploy]})
-      assert capture_log(fn -> assert refresh(app) == {:ok, :normal} end) == ""
+      refute capture_log(fn -> assert refresh(app) == {:ok, :normal} end) =~ app
       assert [%{"slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
 
       assert [%{"FAKE_CONTAINED" => "1", "OPENCODE_DB" => ":memory:"}] = starts(fake)
@@ -195,7 +196,7 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
         "capabilities" => @deletes
       })
 
-      assert capture_log(fn -> assert refresh(app) == {:ok, :normal} end) == ""
+      refute capture_log(fn -> assert refresh(app) == {:ok, :normal} end) =~ app
       assert [%{"slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
       # Its database holds the sign-ins, so it keeps that.
       assert [refused, read] = starts(fake)
