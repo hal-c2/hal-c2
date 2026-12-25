@@ -278,6 +278,15 @@ defmodule HalC2.PluginsBundledTest do
     assert %{"source" => "bundled", "bundled" => true, "passedOver" => nil} = entry("clock")
   end
 
+  test "a replacement whose plugin.json starts with a byte-order mark has its version read" do
+    replacement("9.0.0")
+    manifest = Path.join(plugins_dir(), "clock/plugin.json")
+    File.write!(manifest, "\uFEFF" <> File.read!(manifest))
+    start_supervised!(Plugins)
+
+    assert %{"version" => "9.0.0", "replacesBundled" => "1.0.0"} = entry("clock")
+  end
+
   # The same code keeps its place when only where it comes from changes (#1980).
   test "a copy that runs in place of a bundled package hands over to an identical bundled one" do
     replacement("2.0.0")

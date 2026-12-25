@@ -890,6 +890,10 @@ defmodule HalC2.AuthTest do
           phone
       end
 
+    # The MC's home is outside the project too, however the path names it.
+    {reply, phone} = call(phone, "projects.writeFile", %{write | "relativePath" => "~/notes.txt"})
+    assert {:error, %{"requiredScope" => "terminal:operate"}} = reply
+
     assert File.read!(outside) == "- buy milk\n"
 
     {reply, _} = call(phone, "projects.writeFile", %{write | "relativePath" => "src/app.ts"})
@@ -1026,7 +1030,12 @@ defmodule HalC2.AuthTest do
         HalC2.Auth.connected(id)
         :sys.get_state(HalC2.Auth)
         send(test, {:socket_ready, self()})
-        receive do: (message -> send(test, {:socket, message}))
+
+        receive do
+          message -> send(test, {:socket, message})
+        after
+          @wait -> :ok
+        end
       end)
 
     assert_receive {:socket_ready, ^pid}, @wait

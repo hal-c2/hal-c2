@@ -16,7 +16,7 @@ defmodule HalC2.Keybindings do
   @doc "The stored rules, skipping entries that are not rules; a null `when` is left out."
   def rules do
     with {:ok, text} <- File.read(path()),
-         {:ok, list} when is_list(list) <- JSON.decode(text) do
+         {:ok, list} when is_list(list) <- HalC2.TextJSON.decode_file(text) do
       for %{"key" => key, "command" => command} = rule <- list,
           is_binary(key) and is_binary(command) and
             (rule["when"] == nil or is_binary(rule["when"])),

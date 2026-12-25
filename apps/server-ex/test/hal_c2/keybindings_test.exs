@@ -32,6 +32,16 @@ defmodule HalC2.KeybindingsTest do
       HalC2.Keybindings.remove(%{"key" => "mod+shift+j", "command" => "terminal.toggle"})
   end
 
+  test "a file saved with a byte-order mark keeps its rules through an edit", %{path: path} do
+    File.write!(path, "\uFEFF" <> ~s([{"key": "mod+j", "command": "terminal.toggle"}]))
+    assert [%{"key" => "mod+j"}] = HalC2.Keybindings.rules()
+
+    {:ok, %{"rules" => rules}} =
+      HalC2.Keybindings.upsert(%{"key" => "mod+k", "command" => "commandPalette.toggle"})
+
+    assert ["mod+j", "mod+k"] = rules |> Enum.map(& &1["key"]) |> Enum.sort()
+  end
+
   # keybindings.json kept in a dotfiles repository and linked into place stays a link:
   # an edit writes where the link leads, as a save of settings.json does.
   test "a linked rules file stays a link through an upsert and a remove", %{

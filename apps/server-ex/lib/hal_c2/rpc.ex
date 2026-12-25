@@ -792,16 +792,17 @@ defmodule HalC2.Rpc do
   The session scope a client needs to call `method` with `payload`. A
   `projects.writeFile` by an absolute path overwrites a file anywhere on the host the
   MC can write (`HalC2.Workspace.write_file/1`), as a shell in a terminal can, so it
-  needs `terminal:operate`. A relative path gets the same scope when its canonical
-  `cwd` is not a registered project or worktree root. Every other call needs what its
-  method does (`required_scope/1`).
+  needs `terminal:operate`; so does one under `~/`, the MC's home. A relative path gets
+  the same scope when its canonical `cwd` is not a registered project or worktree root.
+  Every other call needs what its method does (`required_scope/1`).
   """
   @spec required_scope(String.t(), term()) :: String.t()
   def required_scope("projects.writeFile", %{"relativePath" => path} = input)
       when is_binary(path) do
-    if Path.type(path) == :absolute or not HalC2.Workspace.project_root?(input["cwd"]),
-      do: "terminal:operate",
-      else: required_scope("projects.writeFile")
+    if Path.type(HalC2.Workspace.home_path(path)) == :absolute or
+         not HalC2.Workspace.project_root?(input["cwd"]),
+       do: "terminal:operate",
+       else: required_scope("projects.writeFile")
   end
 
   # Publishing over Tailscale opens the whole MC to the tailnet, as a pairing link there does.
