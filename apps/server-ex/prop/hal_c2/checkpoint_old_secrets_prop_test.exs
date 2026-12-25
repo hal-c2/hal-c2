@@ -28,6 +28,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
   @case_ms 15_000
   @thread "t1"
   @secret "mc-secret"
+  @token "mc-home/access-token"
   @title "Access token found in old checkpoints"
   @at "2026-01-01T00:00:00Z"
 
@@ -54,10 +55,10 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
 
   ## The model: the checkpoints by their number, with the user's files each was captured
   ## with and, for one nothing is to be taken out of, its commit; which of them may still
-  ## hold the MC's files; whether the user was told; and how many the notice says are left,
-  ## nil when a cleaning that did not come to its end may have said it or not.
+  ## hold the MC's files (a cleaning that was stopped may have come to some); and whether
+  ## the user was told.
 
-  def initial_state, do: %{refs: %{}, old: [], told: :no, left: 0}
+  def initial_state, do: %{refs: %{}, old: [], told: :no}
 
   def command(_state) do
     frequency([
@@ -102,31 +103,31 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
   # A stopped one may have told of what it found or not yet; the next one does.
   defp settled(state, {:stopped, _step}) do
     told = if state.old != [] and state.told == :no, do: :maybe, else: state.told
-    %{state | told: told, left: nil}
+    %{state | told: told}
   end
 
-  defp settled(state, :refused) do
-    if state.old == [],
-      do: settled(state, :none),
-      else: %{state | told: :yes, left: length(state.old)}
-  end
+  defp settled(%{old: [_ | _]} = state, :refused), do: %{state | told: :yes}
 
   defp settled(state, meanwhile) do
     told = if state.old != [], do: :yes, else: state.told
-    state = %{state | told: told, old: [], left: 0}
+    state = %{state | told: told, old: []}
 
     case meanwhile do
       {:captured, n, how, files} -> captured(state, n, how, files, nil)
       {:pruned, n} -> pruned(state, n)
-      :none -> state
+      _ -> state
     end
   end
 
-  def postcondition(state, {:call, _, :clean, [{:stopped, _}]}, result),
-    do: result.users_kept and result.told <= 1 and (state.told != :yes or result.told == 1)
+  def postcondition(state, {:call, _, :clean, [{:stopped, _}]}, result) do
+    result.users_kept and result.told <= 1 and (state.told != :yes or result.told == 1) and
+      Enum.all?(0..2, &(wrong(state, &1, result.refs[&1]) == nil))
+  end
 
   def postcondition(state, {:call, _, :clean, [meanwhile]}, result),
-    do: failures(settled(state, meanwhile), result) == []
+    do:
+      failures(settled(state, meanwhile), result) == [] and
+        (meanwhile == :refused or result.held == 0)
 
   def postcondition(_state, _call, _result), do: true
 
@@ -142,7 +143,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     List.flatten([
       if(result.users_kept, do: [], else: :users_moved),
       if(result.told in told, do: [], else: {:told, result.told, state.told}),
-      if(result.left in [nil, state.left], do: [], else: {:left, result.left, state.left}),
+      if(result.left in [nil, result.held], do: [], else: {:left, result.left, result.held}),
       if(state.old == [] and result.leaks, do: :leaks, else: []),
       for(n <- 0..2, wrong = wrong(state, n, result.refs[n]), do: {n, wrong, result.refs[n]})
     ])
@@ -161,15 +162,24 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
 
       {{files, commit}, got} ->
         cond do
-          got.status != "ready" -> :marked_missing
-          n in state.old and not Map.has_key?(got.files, "mc-home/access-token") -> :half_done
-          n in state.old -> nil
-          got.files != Map.new(Enum.zip(["a.txt", "docs/access-token"], files)) -> :other_files
-          commit != nil and got.commit != commit -> :rewritten
-          true -> nil
+          got.status != "ready" ->
+            :marked_missing
+
+          users(got, n in state.old) != Enum.zip(["a.txt", "docs/access-token"], files) ->
+            :other_files
+
+          commit != nil and got.commit != commit ->
+            :rewritten
+
+          true ->
+            nil
         end
     end
   end
+
+  # The files of a checkpoint, but for the MC's where they may still be.
+  defp users(got, old?),
+    do: Enum.sort(if old?, do: Map.delete(got.files, @token), else: got.files)
 
   ## The commands
 
@@ -177,7 +187,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     repo = repo()
     write!(repo, "a.txt", a)
     write!(repo, "docs/access-token", token)
-    write!(repo, "mc-home/access-token", "#{@secret} #{System.unique_integer()}\n")
+    write!(repo, @token, "#{@secret} #{System.unique_integer()}\n")
     ref = ref(n)
     home = Application.fetch_env!(:hal_c2, :home)
     if how == :old, do: Application.put_env(:hal_c2, :home, Process.get(:elsewhere))
@@ -196,9 +206,11 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     then = arrange(meanwhile)
     capture_log(fn -> :ok = OldSecrets.run() end)
     Application.delete_env(:hal_c2, :git_command)
+    # What the notice counts: those that hold the files as the cleaning ends.
+    held = Enum.count(0..2, &((commit = commit(ref(&1))) && files(commit)[@token]))
     then.()
     # `then` captures as another MC would, from files of its own.
-    observe(users() == before)
+    Map.put(observe(users() == before), :held, held)
   end
 
   ## What gets in a cleaning's way
@@ -264,7 +276,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     index = [{"GIT_INDEX_FILE", scratch("index")}]
     secret = "#{@secret} #{System.unique_integer()}\n"
     files = [{"a.txt", a}, {"docs/access-token", token}]
-    files = if how == :old, do: [{"mc-home/access-token", secret} | files], else: files
+    files = if how == :old, do: [{@token, secret} | files], else: files
 
     for {path, text} <- files do
       file = scratch("blob")
@@ -379,7 +391,7 @@ defmodule HalC2.CheckpointOldSecretsPropTest do
     git!(~w(commit -q -m init))
     write!(repo, "a.txt", "staged\n")
     git!(~w(add a.txt))
-    write!(repo, "mc-home/access-token", @secret <> "\n")
+    write!(repo, @token, @secret <> "\n")
     Prop.put_env(:home, Path.join(repo, "mc-home"))
 
     project = %{"id" => "p1", "title" => "App", "workspaceRoot" => repo, "deletedAt" => nil}
