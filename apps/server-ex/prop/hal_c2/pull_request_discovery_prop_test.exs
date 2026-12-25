@@ -13,8 +13,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   own. A pull request's summary names its head branch, or (for some) leaves it out. A
   branch whose pull request merged may open another; and in the worktrees commits are
   made, the checkout moves between two branches of its repository, and pull requests of
-  the commit checked out there are opened from a branch no thread is on, and closed. The
-  model checks what the sweeps promise
+  the commit checked out there are opened from a branch no thread is on, and closed. A
+  fourth thread is in a project of its own, on GitLab, whose git configuration changes, and
+  the user's with it: files that include each other, there or not, some under a condition
+  that rests on the branch checked out, with rules that name another repository; and that
+  project can go while its thread stays. The model checks what the sweeps promise
   (`features/mc/orchestration/pull-request-links.feature`,
   `features/threads/pull-request-links.feature`,
   `features/mc/orchestration/auto-settle.feature`):
@@ -23,7 +26,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     worktrees it has;
   - a branch is asked about on its own only when it shows no open pull request, and
     not at all once nothing has changed for two sweeps;
-  - a sweep runs no git once nothing has changed for two sweeps;
+  - a sweep runs no git once nothing has changed for two sweeps, but to ask for the remote
+    of a project whose configuration has a condition;
+  - a sweep knows each project's remote as git gives it then;
+  - a thread whose project is gone stops nothing;
   - a thread in a worktree whose branch shows no open pull request, a finished one
     included, is linked at the next sweep to every open one headed by the commit checked
     out there, and a thread is only ever linked to those of commits made in its worktree;
@@ -72,7 +78,19 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # The threads that may settle: t2 never does (auto-settle is off for it), so every
   # sweep reads the repository.
   @settleable ["t1", "t3"]
+  # The thread whose project's configuration changes. It asks GitHub nothing.
+  @configured "t5"
   @url "https://github.com/acme/widgets/pull/"
+
+  # The configuration files that change: that project's, the user's, and two they include,
+  # each with what it may say. An included file is there or not (nil).
+  @rules [nil, "", {:rule, "two"}, {:rule, "three"}]
+  @configurations %{
+    "config" => [nil, {:include, "one"}, {:include, "two"}, {:on_side, "one"}],
+    "user" => [nil, {:include, "one"}, {:include, "two"}, {:on_side, "two"}, {:rule, "two"}],
+    "one" => [{:include, "two"}, {:on_side, "two"} | @rules],
+    "two" => @rules
+  }
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
 
   property "a sweep reads each repository once and asks a branch alone only when it must",
@@ -145,6 +163,39 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
   end
 
+  # Each way a configuration changes without the file that names a repository changing.
+  test "a project's remote is read again once its configuration says another" do
+    cmds =
+      [
+        configure: ["config", {:include, "one"}],
+        sweep: [],
+        sweep: [],
+        sweep: [],
+        configure: ["one", {:include, "two"}],
+        sweep: [],
+        configure: ["two", {:rule, "two"}],
+        sweep: [],
+        configure: ["one", {:on_side, "two"}],
+        sweep: [],
+        sweep: [],
+        switch_project: [],
+        sweep: [],
+        configure: ["user", {:on_side, "two"}],
+        sweep: [],
+        sweep: [],
+        sweep: [],
+        remove_project: [],
+        sweep: [],
+        sweep: [],
+        sweep: []
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {{name, args}, n} -> {:set, {:var, n}, {:call, __MODULE__, name, args}} end)
+
+    {history, state, result} = run(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
   defp run(cmds) do
     home = HalC2.Prop.scratch_home("pull-request-discovery")
     world = :ets.new(:world, [:public])
@@ -159,6 +210,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     HalC2.Prop.put_system_env("FAKE_GH_RULES", Path.join(home, "rules.json"))
     HalC2.Prop.put_system_env("FAKE_GH_LOG", Path.join(home, "gh.jsonl"))
     summaries()
+
+    # The user's configuration, which the threads' own git (`git!/2`) reads nothing of.
+    HalC2.Prop.put_system_env("GIT_CONFIG_GLOBAL", configuration(home, "user"))
+    HalC2.Prop.put_system_env("GIT_CONFIG_SYSTEM", "/dev/null")
 
     # Every git command the MC runs is logged.
     git = Path.join(home, "git")
@@ -183,14 +238,15 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
     setup_project(home)
 
-    for {id, branch} <- Enum.zip(@threads, @branches) ++ [{@sub, @sub_branch}] do
+    for {id, branch} <-
+          Enum.zip(@threads, @branches) ++ [{@sub, @sub_branch}, {@configured, "a"}] do
       {:ok, _} =
         Orchestration.dispatch(
           Map.merge(
             %{
               "type" => "thread.create",
               "threadId" => id,
-              "projectId" => "p1",
+              "projectId" => if(id == @configured, do: "p2", else: "p1"),
               "title" => id,
               "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
               "branch" => branch
@@ -210,7 +266,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
          }}
       ])
 
-    for id <- ["t2", @sub] do
+    for id <- ["t2", @sub, @configured] do
       {:ok, _} =
         Orchestration.dispatch(%{
           "type" => "thread.auto-settle.set",
@@ -229,22 +285,26 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   defp setup_project(home) do
-    root = root(home)
-    File.mkdir_p!(root)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: root)
+    for {project, root, url} <- [
+          {"p1", root(home), "https://github.com/acme/widgets.git"},
+          {"p2", configured_root(home), "https://gitlab.com/acme/one.git"}
+        ] do
+      File.mkdir_p!(root)
+      git!(root, ~w(init -q -b main))
+      git!(root, ["remote", "add", "origin", url])
 
-    {_, 0} =
-      System.cmd("git", ~w(remote add origin https://github.com/acme/widgets.git), cd: root)
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => project,
+          "title" => project,
+          "workspaceRoot" => root
+        })
 
-    {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.create",
-        "projectId" => "p1",
-        "title" => "p1",
-        "workspaceRoot" => root
-      })
+      :ok = HalC2.Streams.flush_shell(project)
+    end
 
-    :ok = HalC2.Streams.flush_shell("p1")
+    File.cp!(configuration(home, "config"), configuration(home, "config") <> ".first")
 
     for id <- [@sub | @worktrees] do
       worktree = worktree(home, id)
@@ -257,12 +317,13 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     end
   end
 
-  # Git as the threads' agents run it, with none of this machine's settings.
+  # Git as the threads' agents run it, with none of this machine's settings nor a
+  # repository the run is in.
   defp git!(cwd, args) do
     {out, 0} =
       System.cmd("git", args,
         cd: cwd,
-        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+        env: HalC2.Subprocess.Env.overlay([{"GIT_CONFIG_GLOBAL", "/dev/null"}]),
         stderr_to_stdout: true
       )
 
@@ -270,7 +331,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   defp root(home), do: Path.join(home, "p1")
+  defp configured_root(home), do: Path.join(home, "p2")
   defp worktree(home, id), do: Path.join(home, "wt/#{id}")
+
+  defp configuration(home, "user"), do: Path.join(home, "gitconfig")
+  defp configuration(home, file), do: Path.join([configured_root(home), ".git", file])
 
   # --- GitHub, as Branches asks it --------------------------------------------------
 
@@ -388,7 +453,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   # last sweep returned (known only as the commands run); past: {branch, number, head} of the merged pull requests a branch had before the one
   # in `world`; heads: worktree thread => the branch its checkout is on and the commit of
   # each of its branches; commits: how many were made; from: number => {thread, commit,
-  # open?} of the pull requests opened from a worktree's commit.
+  # open?} of the pull requests opened from a worktree's commit; configured: what each
+  # configuration file says; project?: whether the project they are of is there.
   def initial_state,
     do: %{
       world: %{},
@@ -412,7 +478,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       past: MapSet.new(),
       heads: Map.new(@worktrees, &{&1, %{on: "main", commits: %{"main" => 0, "side" => 0}}}),
       commits: 0,
-      from: %{}
+      from: %{},
+      configured: Map.new(@configurations, fn {file, _} -> {file, nil} end),
+      project?: true
     }
 
   def command(state) do
@@ -440,8 +508,14 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         {2, {:call, __MODULE__, :fail_summaries, [not state.failing]}},
         {1, {:call, __MODULE__, :user_settle, [oneof(@settleable)]}},
         {1, {:call, __MODULE__, :user_unsettle, [oneof(@settleable)]}},
-        {2, {:call, __MODULE__, :auto_settle, []}}
+        {2, {:call, __MODULE__, :auto_settle, []}},
+        {4,
+         let file <- oneof(Map.keys(@configurations)) do
+           {:call, __MODULE__, :configure, [file, oneof(@configurations[file])]}
+         end},
+        {1, {:call, __MODULE__, :switch_project, []}}
       ] ++
+        if(state.project?, do: [{1, {:call, __MODULE__, :remove_project, []}}], else: []) ++
         if(free != [],
           do: [
             {2, {:call, __MODULE__, :open, [oneof(free), state.next, oneof([:known, :unknown])]}},
@@ -519,6 +593,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       when organize in [:user_settle, :user_unsettle],
       do: thread in @settleable
 
+  def precondition(state, {:call, _, :remove_project, []}), do: state.project?
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :open, [branch, number, head]}),
@@ -579,6 +655,12 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
 
   def next_state(state, _result, {:call, _, :close_from, [number]}),
     do: %{state | from: Map.update!(state.from, number, &put_elem(&1, 2, false)), quiet: 0}
+
+  def next_state(state, _result, {:call, _, :configure, [file, says]}),
+    do: %{state | configured: Map.put(state.configured, file, says), quiet: 0}
+
+  def next_state(state, _result, {:call, _, :remove_project, []}),
+    do: %{state | project?: false, quiet: 0}
 
   def next_state(state, _result, {:call, _, :check_out, [thread]}),
     do: %{
@@ -709,9 +791,21 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
           (MapSet.member?(result.settled, t) and past?(state, state.on[t], result.records[t]))
       end)
 
-    # Nothing changed for two sweeps: git has nothing new to say. While summaries fail a
-    # thread is decided again each sweep.
-    no_git? = state.quiet < 2 or state.failing or result.git == []
+    # Nothing changed for two sweeps: git has nothing new to say, but where a condition
+    # decides. While summaries fail a thread is decided again each sweep.
+    conditional = conditional(state)
+    asks = List.duplicate("remote", MapSet.size(conditional))
+    asks = asks ++ List.duplicate("remote get-url -- origin", MapSet.size(conditional))
+    no_git? = state.quiet < 2 or state.failing or Enum.sort(result.git) == asks
+
+    remotes? =
+      Enum.all?(result.remotes, fn {project, {kept, now}} ->
+        cond do
+          project == "p2" and not state.project? -> kept == nil
+          MapSet.member?(conditional, project) -> kept == :ask
+          true -> kept == {:ok, now}
+        end
+      end)
 
     linked? =
       Enum.all?(result.links, fn {t, links} ->
@@ -776,7 +870,8 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     subagent? = @sub_branch not in asked and result.sub == state.sub
 
     reads? and alone? and quiet? and recorded? and not_forks? and where? and ours? and kept? and
-      held? and exact? and theirs? and subagent? and no_git? and linked?
+      held? and exact? and theirs? and subagent? and no_git? and linked? and
+      remotes?
   end
 
   # A thread no one settled or kept active, with no links, settles from the merged pull
@@ -799,6 +894,23 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   def postcondition(_state, _call, _result), do: true
+
+  # The projects whose configuration, or one it includes, has a condition: the user's file
+  # is part of both's.
+  defp conditional(state) do
+    %{"config" => config, "user" => user, "one" => one} = state.configured
+
+    condition? = fn says ->
+      match?({:on_side, _}, says) or (says == {:include, "one"} and match?({:on_side, _}, one))
+    end
+
+    for {project, true} <- [
+          {"p1", condition?.(user)},
+          {"p2", state.project? and (condition?.(user) or condition?.(config))}
+        ],
+        into: MapSet.new(),
+        do: project
+  end
 
   defp past?(state, branch, number),
     do: Enum.any?(state.past, &match?({^branch, ^number, _}, &1))
@@ -950,7 +1062,57 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     own = worktree(home, thread)
     cwd = if File.exists?(Path.join(own, ".git")), do: own, else: root(home)
     key = "branch.#{branch}.hal-c2-pull-request"
-    {_, 0} = System.cmd("git", ["config", key, "#{@url}#{number}"], cd: cwd)
+    git!(cwd, ["config", key, "#{@url}#{number}"])
+  end
+
+  # One of the files of the project's configuration, or the user's, comes to say something
+  # else, or goes.
+  def configure(file, says) do
+    {_, _, home} = :persistent_term.get({__MODULE__, :world})
+    settle()
+    path = configuration(home, file)
+    first = if file == "config", do: File.read!(path <> ".first"), else: ""
+
+    if says == nil and file != "config",
+      do: File.rm(path),
+      else: File.write!(path, first <> setting(home, says))
+  end
+
+  defp setting(home, {:include, file}),
+    do: "[include]\n\tpath = #{configuration(home, file)}\n"
+
+  defp setting(home, {:on_side, file}),
+    do: "[includeIf \"onbranch:side\"]\n\tpath = #{configuration(home, file)}\n"
+
+  defp setting(_home, {:rule, repository}) do
+    """
+    [url "https://gitlab.com/acme/#{repository}"]
+    \tinsteadOf = https://gitlab.com/acme/one
+    """
+  end
+
+  defp setting(_home, _nothing), do: ""
+
+  # The branch checked out in the folder of the project whose configuration changes, which
+  # has no commit.
+  def switch_project do
+    {_, _, home} = :persistent_term.get({__MODULE__, :world})
+    root = configured_root(home)
+    on = git!(root, ~w(symbolic-ref --short HEAD))
+    git!(root, ["symbolic-ref", "HEAD", "refs/heads/#{other_branch(on)}"])
+  end
+
+  # That project goes, and its thread stays: a deletion that stopped halfway.
+  def remove_project do
+    settle()
+
+    {:ok, _} =
+      HalC2.Streams.commit("p2", :project, [
+        {"project", "p2", %{"s" => %{"deletedAt" => "2030-01-01T00:00:00Z"}}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell("p2")
+    settle()
   end
 
   # The subagent's thread changes, long enough after the last look that nothing held is
@@ -1108,13 +1270,21 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     :ets.match_delete(world, {{:asked, :_}, :_})
     look.()
     # A change's own look-up, queued behind the sweep, is done once this returns.
-    _ = :sys.get_state(Discovery)
+    kept = :sys.get_state(Discovery).reads
+    git = git_log |> File.read!() |> String.split("\n", trim: true)
 
     %{
+      # What discovery knows of each project's remote, and what git says of it.
+      remotes:
+        for {project, root} <- [{"p1", root(home)}, {"p2", configured_root(home)}], into: %{} do
+          known = with {_mark, answer} <- kept[{:remote, root}], do: answer
+          {project, {known, Discovery.remote(root)}}
+        end,
       settled: MapSet.new(for t <- @threads, thread(t)["settledOverride"] == "settled", do: t),
       open_reads: :ets.lookup_element(world, :open_reads, 2),
       asked: for({{:asked, _}, asked} <- :ets.tab2list(world), do: asked),
-      git: git_log |> File.read!() |> String.split("\n", trim: true),
+      # Without the settings `HalC2.Git` puts before every command.
+      git: Enum.map(git, &String.replace(&1, ~r/^(-c \S+ )+/, "")),
       records: Map.new(@threads, &{&1, record(&1)}),
       links:
         Map.new(@worktrees, fn t ->
@@ -1140,7 +1310,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   defp flush do
-    for t <- [@sub | @threads], do: :ok = HalC2.Streams.flush_shell(t)
+    for t <- [@sub, @configured | @threads], do: :ok = HalC2.Streams.flush_shell(t)
     :ok = GenServer.call(HalC2.Shell, :sync)
   end
 end

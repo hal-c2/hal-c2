@@ -25,8 +25,9 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
     :atomics.put(clock, 1, 1_000_000)
     counted = Path.join(dir, "counted-git")
 
-    # Logs the command. A file beside the log names those that fail, and another holds
-    # what git answers for HEAD's reflog whatever the repository's files say.
+    # Logs the command. A file beside the log names those that fail, another holds what git
+    # answers for HEAD's reflog whatever the repository's files say, and a third is a script
+    # to run once git has listed its configuration.
     File.write!(counted, """
     #!/bin/sh
     dir=$(dirname "$0")
@@ -35,22 +36,34 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
       exit 1
     fi
     case "$*" in *"reflog show"*) [ -s "$dir/git-reflog" ] && exec cat "$dir/git-reflog" ;; esac
+    case "$*" in *--list*)
+      if [ -s "$dir/git-listed" ]; then
+        '#{System.find_executable("git")}' "$@"
+        mv "$dir/git-listed" "$dir/git-listed-ran"
+        exec sh "$dir/git-listed-ran"
+      fi ;;
+    esac
     exec '#{System.find_executable("git")}' "$@"
     """)
 
     File.chmod!(counted, 0o755)
 
+    # What finds its Python may need this machine's home, which a test takes from git.
+    gh = Path.join(dir, "gh")
+    File.write!(gh, "#!/bin/sh\nHOME='#{System.get_env("HOME")}' exec '#{@fake_gh}' \"$@\"\n")
+    File.chmod!(gh, 0o755)
+
     put_env(:home, dir)
-    put_env(:gh_command, @fake_gh)
+    put_env(:gh_command, gh)
     put_env(:git_command, counted)
     put_env(:github_clock, fn -> :atomics.get(clock, 1) end)
-    System.put_env("FAKE_GH_RULES", Path.join(dir, "rules.json"))
-    System.put_env("FAKE_GH_LOG", Path.join(dir, "gh.log"))
+    put_system_env("FAKE_GH_RULES", Path.join(dir, "rules.json"))
+    put_system_env("FAKE_GH_LOG", Path.join(dir, "gh.log"))
 
-    on_exit(fn ->
-      System.delete_env("FAKE_GH_RULES")
-      System.delete_env("FAKE_GH_LOG")
-    end)
+    # The user's configuration as the counted git sees it, not there until a test writes it.
+    user = Path.join(dir, "gitconfig")
+    put_system_env("GIT_CONFIG_GLOBAL", user)
+    put_system_env("GIT_CONFIG_SYSTEM", "/dev/null")
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
@@ -75,7 +88,7 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
       })
 
     await_row("p1", & &1)
-    ctx = %{dir: dir, root: root, clock: clock}
+    ctx = %{dir: dir, root: root, clock: clock, user: user}
     answers!(ctx)
     ctx
   end
@@ -126,6 +139,17 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
     assert asks(ctx) == asks
   end
 
+  # A deletion that stopped halfway leaves one.
+  test "a thread whose project is gone does not keep the others from being swept", ctx do
+    worktree = worktree!(ctx, "feature")
+    answers!(ctx, feature: finished(5))
+    lost = thread!("t-a-lost", %{"projectId" => "gone", "branch" => "feature"})
+    id = thread!("t-found", %{"branch" => "feature", "worktreePath" => worktree})
+    start_discovery()
+    assert linked(id) == [5]
+    assert linked(lost) == []
+  end
+
   test "a second pull request from the same branch is linked at the next sweep", ctx do
     {id, _worktree} = finished_thread!(ctx)
     sweep(ctx)
@@ -159,7 +183,12 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
         second = commit!(worktree)
         pulls = [open_pull(6, "fix/x", first), open_pull(7, "fix/y", second)]
         answers!(ctx, open: pulls, feature: finished(5))
-        assert [_reflog] = git_of(ctx, &sweep/1)
+        git = git_of(ctx, &sweep/1)
+
+        # A reftable holds the default branch as well, so that is asked for too.
+        assert [_reflog] =
+                 if(ctx[:init], do: Enum.reject(git, &(&1 =~ "symbolic-ref")), else: git)
+
         assert linked(id) == [5, 6, 7]
         assert git_of(ctx, &sweep/1) == []
       end
@@ -244,7 +273,8 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
     assert linked(id) == [5, 6]
   end
 
-  for command <- ["remote get-url", "config --list"] do
+  # Without the list of its configuration git still says which remote it is.
+  for {command, linked} <- [{"remote get-url", []}, {"--list", [5]}] do
     test "a sweep whose git #{command} failed asks for the remote again", ctx do
       worktree = worktree!(ctx, "feature")
       answers!(ctx, feature: finished(5))
@@ -252,6 +282,7 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
 
       fail_git!(ctx, unquote(command))
       start_discovery()
+      assert linked(id) == unquote(linked)
       assert Enum.any?(git_of(ctx, &sweep/1), &String.starts_with?(&1, "remote"))
 
       fail_git!(ctx, nil)
@@ -261,27 +292,123 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
     end
   end
 
-  test "a remote that changed is noticed at the next sweep, in an included file too", ctx do
-    {_id, _worktree} = finished_thread!(ctx)
-    included = Path.join(ctx.dir, "included")
-    File.write!(included, "")
-    git!(ctx.root, ["config", "include.path", included])
-    git!(ctx.root, ~w(config --unset remote.origin.url))
+  test "a remote that changed is noticed at the next sweep", ctx do
+    finished_thread!(ctx)
 
-    set =
-      &File.write!(included, "[remote \"origin\"]\n\turl = https://github.com/acme/#{&1}.git\n")
-
-    for repository <- ["widgets", "gadgets", "widgets"] do
-      set.(repository)
-      sweep(ctx)
-      assert List.last(listed(ctx)) == repository
+    for repository <- ["gadgets", "widgets"] do
+      git!(ctx.root, ~w(remote set-url origin https://github.com/acme/#{repository}.git))
+      assert swept_repository(ctx) == repository
     end
+  end
 
-    git!(ctx.root, ~w(config --unset include.path))
-    git!(ctx.root, ~w(remote set-url origin https://github.com/acme/gizmos.git))
-    sweep(ctx)
-    assert List.last(listed(ctx)) == "gizmos"
-    assert git_of(ctx, &sweep/1) == []
+  # Git names no file it read nothing in, so neither is among those it lists.
+  for {kind, text} <- [{"an empty", ""}, {"an absent", nil}] do
+    test "a rule written to #{kind} included file is noticed at the next sweep", ctx do
+      finished_thread!(ctx)
+      included = Path.join(ctx.dir, "included")
+      if unquote(text), do: File.write!(included, unquote(text))
+      git!(ctx.root, ["config", "include.path", included])
+      assert swept_repository(ctx) == "widgets"
+
+      for repository <- ["gadgets", "gizmos"] do
+        File.write!(included, instead(repository))
+        assert swept_repository(ctx) == repository
+      end
+
+      File.rm!(included)
+      assert swept_repository(ctx) == "widgets"
+    end
+  end
+
+  test "an included file is found where git finds it", ctx do
+    finished_thread!(ctx)
+    put_system_env("HOME", ctx.dir)
+
+    # From the folder of the file that names it, whatever names that one.
+    git!(ctx.root, ~w(config include.path sub/first))
+    File.mkdir_p!(Path.join(ctx.root, ".git/sub"))
+    File.write!(Path.join(ctx.root, ".git/sub/first"), "[include]\n\tpath = ../second\n")
+    assert swept_repository(ctx) == "widgets"
+    File.write!(Path.join(ctx.root, ".git/second"), instead("gadgets"))
+    assert swept_repository(ctx) == "gadgets"
+
+    # From the home folder.
+    File.write!(Path.join(ctx.root, ".git/second"), "[include]\n\tpath = ~/third\n")
+    assert swept_repository(ctx) == "widgets"
+    File.write!(Path.join(ctx.dir, "third"), instead("gizmos"))
+    assert swept_repository(ctx) == "gizmos"
+  end
+
+  for {file, unset} <- [
+        {"gitconfig", []},
+        {".gitconfig", ["GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"]},
+        {".config/git/config", ["GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"]}
+      ] do
+    test "the user's first setting in #{file} is noticed at the next sweep", ctx do
+      put_system_env("HOME", ctx.dir)
+      for name <- unquote(unset), do: put_system_env(name, nil)
+      finished_thread!(ctx)
+      assert swept_repository(ctx) == "widgets"
+
+      file = Path.join(ctx.dir, unquote(file))
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, instead("gadgets"))
+      assert swept_repository(ctx) == "gadgets"
+    end
+  end
+
+  # What it includes rests on the branch, which no configuration file tells.
+  test "a remote under a condition is asked for every sweep, and no more than that", ctx do
+    finished_thread!(ctx)
+    included = Path.join(ctx.dir, "included")
+    File.write!(included, instead("gadgets"))
+    git!(ctx.root, ["config", "includeIf.onbranch:side.path", included])
+
+    asked = ["remote", "remote get-url -- origin"]
+    assert swept_repository(ctx, asked) == "widgets"
+    git!(ctx.root, ~w(switch -q -c side))
+    assert swept_repository(ctx, asked) == "gadgets"
+    git!(ctx.root, ~w(switch -q main))
+    assert swept_repository(ctx, asked) == "widgets"
+
+    git!(ctx.root, ~w(config --unset includeIf.onbranch:side.path))
+    assert swept_repository(ctx) == "widgets"
+  end
+
+  test "a file included while the configuration is read is not missed", ctx do
+    included = Path.join(ctx.dir, "included")
+
+    File.write!(Path.join(ctx.dir, "git-listed"), """
+    printf '[include]\\n\\tpath = %s\\n' '#{included}' >> '#{ctx.root}/.git/config'
+    """)
+
+    finished_thread!(ctx)
+    assert File.exists?(Path.join(ctx.dir, "git-listed-ran"))
+    assert File.read!(Path.join(ctx.root, ".git/config")) =~ included
+
+    File.write!(included, instead("gadgets"))
+    assert swept_repository(ctx) == "gadgets"
+  end
+
+  for {name, complete?} <- [{"", true}, {" with too many open pull requests to read", false}] do
+    test "a finished pull request is decided on again once the default branch changes, " <>
+           "in a repository#{name}",
+         ctx do
+      {id, _worktree} = finished_thread!(ctx)
+      open = fn _, _, _ -> {:ok, %{pulls: [], complete: unquote(complete?)}} end
+      start_discovery(fetch_open: open)
+
+      default =
+        &git!(ctx.root, ~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/#{&1}))
+
+      # A pull request from the default branch is no thread's.
+      for {branch, linked} <- [{"main", [5]}, {"feature", []}, {"main", [5]}] do
+        default.(branch)
+        sweep(ctx)
+        assert linked(id) == linked
+        assert git_of(ctx, &sweep/1) == []
+      end
+    end
   end
 
   for {change, command} <- [
@@ -313,7 +440,7 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
 
     # It also remembered what a thread was asked with alone, without the answer.
     :sys.replace_state(Discovery, fn state ->
-      asked = Map.new(state.asked, fn {id, {key, _answer}} -> {id, key} end)
+      asked = Map.new(state.asked, fn {id, asked} -> {id, elem(asked, 0)} end)
       state |> Map.delete(:reads) |> Map.put(:asked, asked)
     end)
 
@@ -348,6 +475,23 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
     for line <- log |> File.read!() |> String.split("\n", trim: true),
         do: String.replace(line, ~r/^(-c \S+ )+/, "")
   end
+
+  # The repository whose open pull requests a sweep read, and that one more with nothing
+  # changed runs only the `git` commands.
+  defp swept_repository(ctx, git \\ []) do
+    sweep(ctx)
+    repository = List.last(listed(ctx))
+    assert git_of(ctx, &sweep/1) == git
+    assert List.last(listed(ctx)) == repository
+    repository
+  end
+
+  # Settings that have git read the project's remote as another repository's.
+  defp instead(repository),
+    do: """
+    [url "https://github.com/acme/#{repository}"]
+    \tinsteadOf = https://github.com/acme/widgets
+    """
 
   # Has git fail each command holding `text`, or none.
   defp fail_git!(ctx, text), do: File.write!(Path.join(ctx.dir, "git-fails"), text || "")
@@ -412,12 +556,13 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
 
   defp head(worktree), do: worktree |> git!(~w(rev-parse HEAD)) |> String.trim()
 
-  # A fixture's git, run apart from the counted one and from this machine's git settings.
+  # A fixture's git, run apart from the counted one, from this machine's git settings and
+  # from a repository the tests run in (a hook's `GIT_DIR`).
   defp git!(cwd, args) do
     {out, 0} =
       System.cmd("git", args,
         cd: cwd,
-        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+        env: HalC2.Subprocess.Env.overlay([{"GIT_CONFIG_GLOBAL", "/dev/null"}]),
         stderr_to_stdout: true
       )
 
@@ -505,6 +650,13 @@ defmodule HalC2.PullRequests.DiscoveryGitTest do
         30_000 -> flunk("#{id}'s row never changed as expected")
       end
     end
+  end
+
+  # Sets the variable, or unsets it with nil, until the test ends.
+  defp put_system_env(name, value) do
+    previous = System.get_env(name)
+    System.put_env([{name, value}])
+    on_exit(fn -> System.put_env([{name, previous}]) end)
   end
 
   defp put_env(key, value) do

@@ -36,9 +36,12 @@ defmodule HalC2.PullRequests.Discovery do
 
   A sweep of threads nothing happened to runs no git. What git said of a project's remote
   and of a worktree's own commit is kept with a mark of the files it came from
-  (`HalC2.PullRequests.GitMarks`), and read again once they change. A finished pull
-  request never stops a thread from being looked at: its branch can open a second one, and
-  its next commit can be pushed under another name.
+  (`HalC2.PullRequests.GitMarks`), and read again once they change; a finished pull request
+  is decided on again once the repository's default branch changes. Only a remote whose
+  configuration has an `includeIf` is asked for every sweep, once a project: what holds
+  there can change with no file of it changing. A finished pull request never stops a
+  thread from being looked at: its branch can open a second one, and its next commit can be
+  pushed under another name.
   """
 
   use GenServer
@@ -276,10 +279,10 @@ defmodule HalC2.PullRequests.Discovery do
   # `%{id => {project, remote or nil}}`.
   defp projects(groups, state) do
     for id <- groups |> Enum.map(fn {[row | _], _} -> row["projectId"] end) |> Enum.uniq(),
-        project = project(id),
+        %{"workspaceRoot" => root} = project <- [project(id)],
         reduce: {%{}, state} do
       {projects, state} ->
-        {remote, state} = known_remote(state, project)
+        {remote, state} = known_remote(state, root)
         {Map.put(projects, id, {project, remote}), state}
     end
   end
@@ -335,7 +338,8 @@ defmodule HalC2.PullRequests.Discovery do
           nil ->
             # A fresh answer (a run ended) may be a pull request opened and merged
             # between sweeps, which the open set never showed.
-            skip? = complete? and not p.fresh? and answered?(state, p.group)
+            answered? = fn row -> asked_answer(state, row, p.cwd) != nil end
+            skip? = complete? and not p.fresh? and Enum.all?(p.group, answered?)
             source = if skip?, do: :skip, else: :ask
             Map.merge(p, %{source: source, answer: {:ok, nil}, fetched?: false})
         end
@@ -349,14 +353,20 @@ defmodule HalC2.PullRequests.Discovery do
   defp asked_key(row),
     do: Map.take(row, ~w(branch worktreePath branchPullRequest linkedPullRequest))
 
-  defp answered?(state, group),
-    do: Enum.all?(group, &match?({_, _}, asked_answer(state, &1)))
-
   # `{:answer, answer}` a thread was decided from, while it is as it was then, else nil.
-  defp asked_answer(state, row) do
+  defp asked_answer(state, row, cwd) do
     key = asked_key(row)
-    with {^key, answer} <- state.asked[row["id"]], do: {:answer, answer}, else: (_ -> nil)
+
+    with {^key, answer, default} <- state.asked[row["id"]],
+         ^default <- default_mark(answer, cwd),
+         do: {:answer, answer},
+         else: (_ -> nil)
   end
+
+  # A finished pull request is decided on by the repository's default branch too
+  # (`detected/2`).
+  defp default_mark({:ok, %{}}, cwd), do: GitMarks.default_branch(cwd)
+  defp default_mark(_answer, _cwd), do: nil
 
   # A group with the answer it asked for. In a repository with more open pull requests
   # than are read at once its branch is asked about every sweep; told the same of a branch
@@ -366,11 +376,16 @@ defmodule HalC2.PullRequests.Discovery do
 
     same? =
       not p.fresh? and not match?({:ok, %{"state" => "open"}}, answer) and
-        Enum.all?(p.group, &(asked_answer(state, &1) == {:answer, answer}))
+        Enum.all?(p.group, &(asked_answer(state, &1, p.cwd) == {:answer, answer}))
 
     if same?,
       do: %{p | source: :skip},
-      else: %{p | answer: answer, fetched?: fetched?}
+      else:
+        Map.merge(p, %{
+          answer: answer,
+          fetched?: fetched?,
+          default: default_mark(answer, p.cwd)
+        })
   end
 
   defp answered(p, _asked, _state), do: p
@@ -381,7 +396,11 @@ defmodule HalC2.PullRequests.Discovery do
     do: %{
       state
       | asked:
-          Enum.reduce(p.group, state.asked, &Map.put(&2, &1["id"], {asked_key(&1), p.answer}))
+          Enum.reduce(
+            p.group,
+            state.asked,
+            &Map.put(&2, &1["id"], {asked_key(&1), p.answer, p.default})
+          )
     }
 
   defp remember(%{source: :open, detected: {:ok, _}} = p, state),
@@ -473,25 +492,44 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   # An answer whose files could not be marked is not kept: git is asked again.
-  defp keep(state, key, nil, _answer), do: %{state | reads: Map.delete(state.reads, key)}
+  defp keep(state, key, mark, _answer) when mark in [nil, false],
+    do: %{state | reads: Map.delete(state.reads, key)}
 
   defp keep(state, key, mark, answer),
     do: %{state | reads: Map.put(state.reads, key, {mark, answer})}
 
   # `{remote, state}` of the project's folder (`remote/1`), kept until git's configuration
-  # there changes. None is not kept: git may have failed to say.
-  defp known_remote(state, %{"workspaceRoot" => root}) do
+  # there changes. Where that has conditions, all that is kept is that git must be asked.
+  defp known_remote(state, root) do
     key = {:remote, root}
 
-    with {mark, remote} <- state.reads[key], true <- GitMarks.config?(root, mark) do
-      {remote, state}
+    with {mark, kept} <- state.reads[key], true <- GitMarks.config?(root, mark) do
+      case kept do
+        {:ok, remote} -> {remote, state}
+        :ask -> {remote(root), state}
+      end
     else
       _ ->
-        mark = GitMarks.config(root)
-        remote = remote(root)
-        {remote, keep(state, key, remote && mark, remote)}
+        read = read_remote(root)
+
+        # Marked only where git named a remote. One read before the mark is no answer to
+        # keep with it, so it is read again.
+        case match?({:ok, _}, read) && GitMarks.config(root) do
+          {:conditional, mark} ->
+            {known(read), keep(state, key, mark, :ask)}
+
+          {:ok, mark} ->
+            read = read_remote(root)
+            {known(read), keep(state, key, match?({:ok, _}, read) && mark, read)}
+
+          _ ->
+            {known(read), keep(state, key, nil, nil)}
+        end
     end
   end
+
+  defp known({:ok, remote}), do: remote
+  defp known(_failed), do: nil
 
   # Whether `worktree` is still a checkout: a worktree folder left without its `.git`
   # reads as no repository, or as whatever repository holds it.
@@ -756,13 +794,13 @@ defmodule HalC2.PullRequests.Discovery do
   # The answer a thread was asked about holds for what was written from it.
   defp wrote(state, row, branch_pr, replacement) do
     case state.asked[row["id"]] do
-      {_key, answer} ->
+      {_key, answer, default} ->
         written = Map.put(row, "branchPullRequest", branch_pr)
 
         written =
           if replacement, do: Map.put(written, "linkedPullRequest", replacement), else: written
 
-        %{state | asked: Map.put(state.asked, row["id"], {asked_key(written), answer})}
+        %{state | asked: Map.put(state.asked, row["id"], {asked_key(written), answer, default})}
 
       _ ->
         state
@@ -867,10 +905,13 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   @doc "The remote of the checkout at `root`, as `HalC2.PullRequests.parse_remote/1` reads it, or nil."
-  def remote(root) do
+  def remote(root), do: root |> read_remote() |> known()
+
+  # `{:ok, remote}`, nil for a URL that names no host's repository, or what git answered
+  # instead of one.
+  defp read_remote(root) do
     with remote when is_binary(remote) <- HalC2.Git.primary_remote(root),
          {:ok, url} <- HalC2.Git.ok(root, ["remote", "get-url", "--", remote]),
-         do: HalC2.PullRequests.parse_remote(url),
-         else: (_ -> nil)
+         do: {:ok, HalC2.PullRequests.parse_remote(url)}
   end
 end
