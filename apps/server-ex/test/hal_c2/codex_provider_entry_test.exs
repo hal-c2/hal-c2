@@ -73,7 +73,9 @@ defmodule HalC2.CodexProviderEntryTest do
       Provider.record_check("codex", nil)
     end)
 
-    # Never checked: nothing to keep, so the failure is shown at once.
+    # Never checked: nothing to keep, so the failure is shown at once. A check another
+    # file's test ran is still recorded here.
+    Provider.record_check("codex", nil)
     System.put_env("FAKE_CODEX_PROBE_ERROR", "app-server is busy")
     assert Provider.periodic_check(["codex"]) == []
     assert Provider.check_state("codex") == :failed
