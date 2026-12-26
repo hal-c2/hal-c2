@@ -1895,11 +1895,12 @@ defmodule HalC2.AuthOlderMemberPropTest do
 
   # What each call needs of the caller, and what a member from before the split asks for
   # it. None changes the member's settings or plugins, so every case finds it the same: a
-  # write names a version it has left behind, an instance no driver, a plugin nobody's.
+  # write holds snooze options no MC keeps, an instance no driver, a plugin nobody's.
   @calls [
     {:settings, @settings, ~w(orchestration:operate)},
     {:usage_source, @settings ++ @shell, ~w(orchestration:operate terminal:operate)},
     {:provider, @settings ++ @providers, ~w(orchestration:operate terminal:operate)},
+    {:stale_provider, @settings ++ @providers, ~w(orchestration:operate terminal:operate)},
     {:instance, @providers, ~w(orchestration:operate terminal:operate)},
     {:file, ~w(filesystem:write), ~w(orchestration:operate)},
     {:file_outside, ~w(filesystem:write terminal:operate), @shell},
@@ -1967,8 +1968,11 @@ defmodule HalC2.AuthOlderMemberPropTest do
   # What the model says of a reply: served to a grant that covers the call and to no
   # other. An older member asks its own scopes too, and is sent no settings write it
   # would have to judge for a grant without `providers:manage`; a caller who may do it
-  # but is refused there is told what to update.
+  # but is refused there is told what to update. What a settings write needs depends on
+  # the settings it changes, so a member of today tells a caller who may write settings
+  # that its version is stale before it judges the rest; an older one judges it all first.
   defp right?(reply, release, grant, may, call, needs, asks) do
+    needs = if call == :stale_provider and release == :current, do: @settings, else: needs
     covered? = grant == :all or needs -- may == []
 
     decided? =
@@ -2026,6 +2030,14 @@ defmodule HalC2.AuthOlderMemberPropTest do
     end)
   end
 
+  # The same change over a version the member has left behind: the answer says that alone.
+  defp call(:stale_provider, peer) do
+    {method, %{"settings" => settings, "version" => version}, _served} = call(:provider, peer)
+    settings = Map.delete(settings, "snoozeOptions")
+    stale = {:error, %{"_tag" => "StaleSettings", "message" => "settings changed"}}
+    {method, %{"settings" => settings, "version" => version - 1}, &(&1 == stale)}
+  end
+
   defp call(:instance, _peer) do
     {"hal-c2.addProviderInstance", %{"label" => "Work"},
      &match?({:error, %{"_tag" => "ProviderInstanceIdError"}}, &1)}
@@ -2043,12 +2055,15 @@ defmodule HalC2.AuthOlderMemberPropTest do
   defp call(:plugin_settings, _peer),
     do: {"plugins.saveSettings", %{"id" => "nobody", "settings" => %{}}, &match?({:error, _}, &1)}
 
-  # The member's settings changed by `change`, over a version it has left behind.
+  # The member's settings changed by `change`, over the version it has: a stale write is
+  # answered as stale before its scopes are judged. The snooze options have the member
+  # refuse the write once it is past the scopes.
   defp write(peer, change) do
-    {settings, _version} = :erpc.call(peer, HalC2.Settings, :get, [])
+    {settings, version} = :erpc.call(peer, HalC2.Settings, :get, [])
+    settings = settings |> change.() |> Map.put("snoozeOptions", "none")
 
-    {"hal-c2.writeSettings", %{"settings" => change.(settings), "version" => -1},
-     &match?({:error, %{"_tag" => "StaleSettings"}}, &1)}
+    {"hal-c2.writeSettings", %{"settings" => settings, "version" => version},
+     &match?({:error, %{"_tag" => "ServerSettingsError"}}, &1)}
   end
 
   defp file(cwd, path) do
