@@ -101,15 +101,15 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
   end
 
   test "a start refused for good is not tried again" do
-    fail(2, unsent: false)
+    fail(2, unsent: :refused)
     refute ContinuationRetry.waiting?(Streams.state("t1"))
 
     state = %{turn: %{unsent: true}}
-    assert ContinuationRetry.refused(state).turn.unsent == false
+    assert ContinuationRetry.refused(state).turn.unsent == :refused
 
     # Invalid requests, and a sign-in; not Codex's own trouble, nor what is no answer.
     for code <- [-32_600, -32_602, -32_000],
-        do: assert(ContinuationRetry.refused(state, %{"code" => code}).turn.unsent == false)
+        do: assert(ContinuationRetry.refused(state, %{"code" => code}).turn.unsent == :refused)
 
     for reason <- [%{"code" => -32_603}, :timeout, "gone"],
         do: assert(ContinuationRetry.refused(state, reason) == state)

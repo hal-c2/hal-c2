@@ -1069,9 +1069,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     met = prompt_met(state.prompts)
     state = %{state | prompts: :gen_server.reqids_new()}
 
-    if unsent?(met) and (resends?(state) or stopping?(state)),
-      do: {:noreply, resend(state, met)},
-      else: handle_info(exit, %{state | prompt: nil})
+    cond do
+      not unsent?(met) -> handle_info(exit, %{state | prompt: nil})
+      resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
+      true -> handle_info(exit, never_got(%{state | prompt: nil}))
+    end
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
@@ -1181,9 +1183,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       {met, label, prompts} ->
         state = %{state | prompts: prompts}
 
-        if label == :prompt and unsent?(met) and (resends?(state) or stopping?(state)),
-          do: {:noreply, resend(state, met)},
-          else: answer(state, label, met_with(met))
+        cond do
+          label != :prompt or not unsent?(met) -> answer(state, label, met_with(met))
+          resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
+          true -> answer(never_got(state), label, met_with(met))
+        end
 
       _ ->
         {:noreply, state}
@@ -1241,7 +1245,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     if stopping?(state) or run_ended?(state) do
       {:noreply, state} =
-        answered(%{unsent(unsent_fresh(state, sent)) | interrupted: true}, met_with(met))
+        answered(%{never_got(state) | interrupted: true}, met_with(met))
 
       state
     else
@@ -1261,7 +1265,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
           # The start may have taken long enough for a stop, or for the thread's delete.
           if stopping?(state) or run_ended?(state) do
-            end_turn(unsent(unsent_fresh(state, turn)), "interrupted", nil)
+            end_turn(never_got(state), "interrupted", nil)
           else
             state = prompt(state, turn)
             if state.turn, do: Enum.reduce(steers, state, &steer_sent(&2, &1)), else: state
@@ -1275,12 +1279,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A stopped turn whose agent was started for it.
   defp resend(state, met) do
-    {:noreply, state} = answered(%{unsent(state) | interrupted: true}, met_with(met))
+    {:noreply, state} = answered(%{never_got(state) | interrupted: true}, met_with(met))
     state
   end
 
-  # The turn as one whose prompt the agent never got, which its run then records.
-  defp unsent(state), do: put_in(state.turn[:unsent], true)
+  # The turn as one whose prompt the agent never got, which its run then records, nor the
+  # thread that a new session was to be handed with it.
+  defp never_got(state),
+    do: state |> unsent_fresh(state.turn) |> put_in([:turn, :unsent], true)
 
   # The agent ended between turns, unheard of here until this one: it is let go of as when
   # its exit is heard then.
@@ -2044,7 +2050,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> HalC2.Orchestration.Handoff.fresh_start(turn)
   end
 
-  # Fails the turn `ready/2` refused, the runtime's state before it `state`.
+  # Fails the turn `ready/2` refused, the runtime's state before it `state`. The agent was
+  # not sent its prompt, whether the run had started (`resend/2`) or not.
   defp not_ready(state, {:error, message}) when is_binary(message) do
     finish(ContinuationRetry.refused(state), "failed", message)
     %{state | turn: nil}
@@ -2052,13 +2059,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Refused before the agent heard of it, in words that need no agent's name.
   defp not_ready(_state, {:refused, message, state}) do
-    finish(state, "failed", message)
+    finish(never_got(state), "failed", message)
     %{state | turn: nil}
   end
 
   defp not_ready(_state, {:error, reason, state}) do
     driver = state.turn.ids.driver
-    state = ContinuationRetry.refused(state, reason)
+    state = state |> never_got() |> ContinuationRetry.refused(reason)
     reason = Antigravity.failure(driver, reason)
     Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
     label = HalC2.Acp.label(driver)
@@ -6222,7 +6229,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       # An attachment changed under the turn since it was checked; the typed
       # text is not sent without it, nor is the thread a new session was to be handed.
       {:error, message} ->
-        end_turn(unsent_fresh(state, turn), "failed", message)
+        end_turn(never_got(state), "failed", message)
     end
   end
 

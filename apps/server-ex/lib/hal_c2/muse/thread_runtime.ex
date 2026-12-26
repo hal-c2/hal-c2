@@ -1075,9 +1075,19 @@ defmodule HalC2.Muse.ThreadRuntime do
       # A refusal on the subscription quota carries it in the error's data, as the
       # turn's own failure does: the thread is Limited, not just failed.
       {:error, reason} ->
-        end_turn(unsent_fresh(state, turn), "failed", start_refusal(reason))
+        state = unsent_fresh(state, turn)
+        state = if never_got?(reason), do: put_in(state.turn[:unsent], true), else: state
+        end_turn(state, "failed", start_refusal(reason))
     end
   end
+
+  # Whether a `turn/start` that failed with `reason` surely left Muse without the message,
+  # which its run then records: Muse refused it, or was gone before it was written. An
+  # internal error of Muse's, or no answer at all, says neither.
+  defp never_got?(%{"unsent" => true}), do: true
+  defp never_got?(%{"ended" => true}), do: false
+  defp never_got?(%{"code" => code}) when is_integer(code), do: code != -32_603
+  defp never_got?(_reason), do: false
 
   defp start_refusal(%{"data" => %{"quota" => %{}} = data} = reason),
     do: failure(%{"error" => Map.merge(data, %{"message" => format(reason)})})

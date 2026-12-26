@@ -83,6 +83,7 @@ defmodule HalC2.CodexAppServerGoneTest do
     File.write!(refusal, "Codex is busy.")
     World.put_env("FAKE_CODEX_REFUSE_OPEN", refusal)
     World.put_env("FAKE_CODEX_REFUSE_CODE", "-32603")
+    World.put_os_env("FAKE_CODEX_INPUT_LOG", Path.join(context.mc.home, "codex-inputs.jsonl"))
     continuation = %{"messageId" => "message:restart-continuation:#{first["id"]}"}
     post_as_it_exits(context, conn, "Go on.", "config/read", continuation)
 
@@ -97,6 +98,13 @@ defmodule HalC2.CodexAppServerGoneTest do
 
     World.await_runs(context, @thread, ["completed", "failed", "completed"])
     assert [_hello, _again] = World.codex_requests(context, "turn/start")
+
+    # The run it is asked again in is not handed the failed one's text besides, nor is the
+    # next (hal-c2#4185).
+    World.post_message(context, @thread, "hello again")
+    World.await_runs(context, @thread, ["completed", "failed", "completed", "completed"])
+    inputs = context |> World.provider_inputs(".whole") |> Enum.map_join("\n", &JSON.encode!/1)
+    assert [_before, _after] = String.split(inputs, "Go on.")
   end
 
   # hal-c2#4054: the app-server answered the turn's first call and ended before the call

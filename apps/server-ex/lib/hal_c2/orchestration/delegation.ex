@@ -2348,7 +2348,14 @@ defmodule HalC2.Orchestration.Delegation do
         &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
       )
 
-    owe_again(state, run, not subagent?)
+    case owe_again(state, run, not subagent?) do
+      [] ->
+        []
+
+      # Told again, so the next run is not handed this one's message too (`Handoff`).
+      owed ->
+        [Orchestration.upsert(state, "run", run["id"], &Map.put(&1, "newsOwed", true)) | owed]
+    end
   end
 
   def returned(_state, _run, _failure), do: []
