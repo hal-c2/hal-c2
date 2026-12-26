@@ -115,17 +115,25 @@ defmodule HalC2.Acp do
 
   @doc """
   A driver setting of an instance: its own `config` value, else the driver's in
-  `providers.<driver>`; blank strings count as unset.
+  `providers.<driver>`; blank strings count as unset, and a secret is read back from
+  where it is kept.
   """
   def setting(id, key) do
     with {driver, entry} <- instance(id) do
       [
-        get_in(entry, ["config", key]),
-        get_in(HalC2.Settings.settings(), ["providers", driver, key])
+        {{:instance, id}, get_in(entry, ["config", key])},
+        {{:provider, driver}, get_in(HalC2.Settings.settings(), ["providers", driver, key])}
       ]
-      |> Enum.find(&(&1 not in [nil, ""] and not (is_binary(&1) and String.trim(&1) == "")))
+      |> Enum.map(fn {scope, value} -> read_setting(scope, key, value) end)
+      |> Enum.find(&(&1 != nil))
     end
   end
+
+  # Text may stand for a secret; a list or a switch is the setting itself.
+  defp read_setting(scope, key, value) when is_binary(value) or is_map(value),
+    do: HalC2.ProviderSecrets.setting(scope, key, value)
+
+  defp read_setting(_scope, _key, value), do: value
 
   def label(instance) do
     case instance(instance) do
@@ -1199,7 +1207,7 @@ defmodule HalC2.Acp do
 
     result =
       case server do
-        url when is_binary(url) -> read_server(id, url, server_password(id, driver, entry))
+        url when is_binary(url) -> read_server(id, url, setting(id, "serverPassword"))
         _ -> read_agent(id, dir, driver, entry)
       end
 
@@ -1264,19 +1272,6 @@ defmodule HalC2.Acp do
         _ -> model
       end
     end)
-  end
-
-  # The instance's own server password, else the driver's, read back from the secret
-  # store when sealed (HalC2.ProviderSecrets.seal_server_passwords/2).
-  defp server_password(id, driver, entry) do
-    HalC2.ProviderSecrets.server_password(
-      {:instance, id},
-      get_in(entry, ["config", "serverPassword"])
-    ) ||
-      HalC2.ProviderSecrets.server_password(
-        {:provider, driver},
-        get_in(HalC2.Settings.settings(), ["providers", driver, "serverPassword"])
-      )
   end
 
   # Antigravity's agent unpacks about a gigabyte per launch, so a status
