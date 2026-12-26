@@ -926,6 +926,9 @@ export function createHost(options: HostOptions): Host {
       env: projectScriptRuntimeEnv({ project: { cwd: workspaceRoot }, worktreePath }),
     };
   };
+  /** The machine a project is on; undefined without a cluster, or for one no longer listed. */
+  const machineOf = (projectId: string | null) =>
+    store.getState().shell?.projects.find((project) => project.id === projectId)?.machineId;
   // The MC does background work (git fetches) only for what a client is looking at.
   const clientActivity = createClientActivity({
     client,
@@ -1171,7 +1174,7 @@ export function createHost(options: HostOptions): Host {
       const current = store.getState();
       const projects = current.shell?.projects ?? [];
       if (workspace) {
-        const { machineId } = projects.find((entry) => entry.id === workspace.projectId) ?? {};
+        const machineId = machineOf(workspace.projectId);
         return { cwd: workspace.cwd, label: workspace.title, machineId };
       }
       const project =
@@ -1181,9 +1184,11 @@ export function createHost(options: HostOptions): Host {
         ? { cwd: project.workspaceRoot, label: project.title, machineId: project.machineId }
         : null;
     },
-    // The file viewer shows the open thread's workspace.
-    openFile: (cwd, path, line) => {
-      if (selectedWorkspace()?.cwd !== cwd) return false;
+    // The file viewer shows the open thread's workspace, and two machines can have the same path.
+    openFile: (searched, path, line) => {
+      const shown = selectedWorkspace();
+      if (shown?.cwd !== searched.cwd) return false;
+      if (machineOf(shown.projectId) !== searched.machineId) return false;
       sections!.close();
       return dispatch("files.view", { path, line });
     },

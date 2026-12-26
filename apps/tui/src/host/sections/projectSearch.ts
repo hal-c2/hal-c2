@@ -24,8 +24,8 @@ export function projectSearchSection(
   options: {
     /** The workspace to search: the open thread's, else the scoped or only project's. */
     readonly workspace: () => SearchWorkspace | null;
-    /** Open a file of the workspace at a line; false when it cannot be shown. */
-    readonly openFile: (cwd: string, path: string, line: number) => boolean;
+    /** Open a file of the searched workspace at a line; false when it is not the one shown. */
+    readonly openFile: (workspace: SearchWorkspace, path: string, line: number) => boolean;
   },
 ): SettingsSection {
   const { client } = host;
@@ -126,7 +126,8 @@ export function projectSearchSection(
             label: `${String(match.lineNumber).padStart(4)}  ${match.lineContent.trim()}`,
             clip: true,
             run: () => {
-              if (!options.openFile(cwd!, match.path, match.lineNumber)) {
+              const searched = { cwd: cwd!, label, machineId };
+              if (!options.openFile(searched, match.path, match.lineNumber)) {
                 host.status("Open a thread of this project to read the file.", "warning");
               }
             },

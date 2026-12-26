@@ -29,7 +29,8 @@ function machine(name: string, status?: () => ClusterStatus) {
   const threadSubs = new Set<string>();
   const onThreads = new Map<string, (thread: Row) => void>();
   const onTerminals = new Set<(event: unknown) => void>();
-  const local = { here: true };
+  // Whether paths are hosted here, and what its pull request answers wait for.
+  const local = { here: true, answers: Promise.resolve() };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -104,15 +105,15 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     listPullRequests: (projectId: string) => {
       calls.push(`listPullRequests ${projectId}`);
-      return Promise.resolve({
+      return local.answers.then(() => ({
         entries: [{ projectId, number: 42 }],
         errors: [{ projectId, message: "rate limited" }],
         providers: [],
-      });
+      }));
     },
     pullRequestDetail: (ref: { readonly projectId: string; readonly number: number }) => {
       calls.push(`pullRequestDetail ${ref.projectId} ${ref.number}`);
-      return Promise.resolve({ projectId: ref.projectId, number: ref.number });
+      return local.answers.then(() => ({ projectId: ref.projectId, number: ref.number }));
     },
     runPullRequestAction: (input: { readonly projectId: string; readonly action: string }) => {
       calls.push(`runPullRequestAction ${input.projectId} ${input.action}`);
@@ -725,8 +726,8 @@ describe("makeClusterClient", () => {
 
       await client.snoozeThread(beta, "2026-12-27T09:00:00.000Z");
       await client.terminalOpen({ threadId: beta, terminalId: "t", cwd: "/src/shop" } as never);
-      await client.publishRepository({ cwd: "/src/shop" } as never);
-      await client.discoverSourceControl("/src/shop");
+      await client.publishRepository({ cwd: "/src/shop" } as never, THEIRS);
+      await client.discoverSourceControl({ cwd: "/src/shop", projectId: THEIRS });
       const phases: unknown[] = [];
       await client.runGitStackedAction({ cwd: "/src/shop", action: "commit" }, (event) =>
         phases.push(event),
@@ -746,6 +747,40 @@ describe("makeClusterClient", () => {
       client.viewProject(THEIRS);
       await client.discoverSourceControl();
       expect(laptop.calls).toEqual(["discoverSourceControl"]);
+    });
+
+    it("Given its machine leaves while its pull requests are read, when the answers come, then they still name the project as its machine's", async () => {
+      const { desktop, client, setStatus } = await withProjects();
+
+      const answers = Promise.withResolvers<void>();
+      desktop.local.answers = answers.promise;
+      const listing = client.listPullRequests(THEIRS);
+      const detail = client.pullRequestDetail(ref(THEIRS));
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      answers.resolve();
+
+      expect<unknown>((await listing).entries.map((entry) => entry.projectId)).toEqual([THEIRS]);
+      expect((await detail).projectId).toBe(THEIRS);
+      expect(desktop.calls).toEqual(["listPullRequests p1", "pullRequestDetail p1 42", "dispose"]);
+    });
+
+    it("Given both machines have a checkout at one path, when one's is published, then its own machine is asked, also after it left", async () => {
+      const { laptop, desktop, client, setStatus } = await withProjects();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      const checkout = { cwd: "/src/shop", projectId: THEIRS };
+
+      await client.discoverSourceControl(checkout);
+      await client.publishRepository({ cwd: checkout.cwd } as never, THEIRS);
+      expect(desktop.calls).toEqual(["discoverSourceControl", "publishRepository /src/shop"]);
+
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      const reason = "This project's MC cannot be reached: desktop has left the cluster.";
+      await expect(
+        client.publishRepository({ cwd: checkout.cwd } as never, THEIRS),
+      ).rejects.toThrow(reason);
+      expect(laptop.calls).toEqual([]);
     });
 
     it.each([
@@ -855,6 +890,21 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["beta@workstation"]);
     expect(last().projects.map((project) => project.machine)).toEqual(["workstation"]);
+  });
+
+  it("Given a thread moving between machines, when the one it leaves lets its terminal go last, then the terminal stays", async () => {
+    const { laptop, desktop, client } = await clustered();
+    const id = { threadId: "alpha", terminalId: "term-1" };
+    const told: unknown[] = [];
+    client.subscribeTerminalMetadata((event) => told.push(event));
+
+    laptop.pushTerminals({ type: "upsert", terminal: { ...id, cwd: "/old" } });
+    desktop.pushTerminals({ type: "upsert", terminal: { ...id, cwd: "/new" } });
+    laptop.pushTerminals({ type: "remove", ...id });
+    expect(told.at(-1)).toEqual({ type: "upsert", terminal: { ...id, cwd: "/new" } });
+
+    desktop.pushTerminals({ type: "remove", ...id });
+    expect(told.at(-1)).toEqual({ type: "remove", ...id });
   });
 
   it("Given every request the client can make, when one is not sent to the machine it is about, then it is listed here with why", () => {

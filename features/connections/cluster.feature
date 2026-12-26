@@ -556,11 +556,15 @@ Feature: Clustering one person's machines
   # A project's id, and the path of its checkout, are its machine's own, and machines set up from
   # one copy of the data share them: this machine would act on a project of its own.
   @tui
-  Scenario: A project on another machine is renamed and removed there from the terminal
+  Scenario: A project on another machine is renamed there from the terminal
     Given this machine has the project "site" and "studio" of its cluster the project "shop", both with the id "p1"
     When the user renames "shop" to "Atlas" in the terminal
     Then "studio" has the project "Atlas" and this machine still has "site"
-    When the user removes "Atlas" in the terminal
+
+  @tui
+  Scenario: A project on another machine is removed there from the terminal
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both with the id "p1"
+    When the user removes "shop" in the terminal
     Then "studio" has no projects and this machine still has "site"
 
   @tui
@@ -578,6 +582,24 @@ Feature: Clustering one person's machines
     When "studio" leaves the cluster and the user confirms
     Then the terminal says "studio" cannot be reached
     And this machine still has "site"
+
+  # The questions name the accounts of the machine that was asked: another one at the same path
+  # has its own checkout and its own accounts.
+  @tui
+  Scenario: Publishing from the terminal does not pass to another machine with the same path
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both at "/srv/work"
+    And the user is asked in the terminal how to publish "shop"
+    When "studio" leaves the cluster and the user answers
+    Then the terminal says publishing failed because "studio" cannot be reached
+    And this machine publishes nothing
+
+  @tui
+  Scenario: A search match from another machine does not open this machine's file at the same path
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both at "/srv/work"
+    And the user searched the contents of "shop" in the terminal
+    When the user moves to the thread of "site" and opens the match
+    Then the terminal says to open a thread of the searched project
+    And no file is read
 
   # The terminal follows each connected machine with a client of its own, so the rows of a
   # machine it has not reached since it started are missing, and those of one that went

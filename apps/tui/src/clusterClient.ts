@@ -90,16 +90,24 @@ export function makeClusterClient(
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
     (labels.has(machineId) ? `${machineId}:${projectId}` : projectId) as ProjectId;
-  /** The machine a project of the merged list is on, and the project's id there. */
+  /**
+   * The machine a project of the merged list is on, the project's id there, and `named`: its
+   * answers as the merged list names their project, also once it has left the cluster.
+   */
   const projectOwner = (key: string) => {
     for (const [id, label] of labels) {
       if (!key.startsWith(`${id}:`)) continue;
       const client =
         members.get(id)?.client ??
         absentClient(`This project's MC cannot be reached: ${label} has left the cluster.`);
-      return { client, projectId: key.slice(id.length + 1) as ProjectId };
+      const named = <Row extends { readonly projectId: ProjectId }>(row: Row): Row => ({
+        ...row,
+        projectId: projectKey(id, row.projectId),
+      });
+      return { client, projectId: key.slice(id.length + 1) as ProjectId, named };
     }
-    return { client: home, projectId: key as ProjectId };
+    const named = <Row extends { readonly projectId: ProjectId }>(row: Row): Row => row;
+    return { client: home, projectId: key as ProjectId, named };
   };
   /** Ask the machine of the project `input` is about, by the id it knows the project by. */
   const askOwner = <Input extends { readonly projectId: ProjectId }, Answer>(
@@ -372,18 +380,18 @@ export function makeClusterClient(
     },
     // Every later request about a row is made with the project id the row carries.
     listPullRequests: async (projectId) => {
-      const { client, projectId: theirs } = projectOwner(projectId);
+      const { client, projectId: theirs, named } = projectOwner(projectId);
       const listing = await client.listPullRequests(theirs);
       return {
         ...listing,
-        entries: listing.entries.map((entry) => keyed(client, entry)),
-        errors: listing.errors.map((error) => keyed(client, error)),
+        entries: listing.entries.map(named),
+        errors: listing.errors.map(named),
       };
     },
-    pullRequestDetail: (ref) =>
-      askOwner(ref, async (client, theirs) =>
-        keyed(client, await client.pullRequestDetail(theirs)),
-      ),
+    pullRequestDetail: async (ref) => {
+      const { client, projectId, named } = projectOwner(ref.projectId);
+      return named(await client.pullRequestDetail({ ...ref, projectId }));
+    },
     pullRequestDiff: (ref) => askOwner(ref, (client, theirs) => client.pullRequestDiff(theirs)),
     pullRequestActivity: (ref) =>
       askOwner(ref, (client, theirs) => client.pullRequestActivity(theirs)),
@@ -492,7 +500,13 @@ export function makeClusterClient(
               for (const terminal of event.terminals) terminals.set(keyOf(terminal), terminal);
               return tellAll();
             }
-            onEvent(event);
+            // Late in a move both ends have the terminal: it is gone once neither does.
+            const left =
+              event.type === "remove" &&
+              [...machines.values()]
+                .map((other) => other.terminals.get(keyOf(event)))
+                .find(Boolean);
+            onEvent(left ? { type: "upsert", terminal: left } : event);
           });
         }
       };
@@ -531,8 +545,13 @@ export function makeClusterClient(
     reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
     runGitStackedAction: (input, onProgress) =>
       clientForPath(input.cwd).runGitStackedAction(input, onProgress),
-    publishRepository: (input) => clientForPath(input.cwd).publishRepository(input),
-    discoverSourceControl: (cwd) => clientForPath(cwd).discoverSourceControl(),
+    publishRepository: (input, projectId) =>
+      clientForCheckout(input.cwd, projectId).publishRepository(input, projectId),
+    // Adding a project names no checkout: that is about this machine's tools.
+    discoverSourceControl: (checkout) =>
+      checkout
+        ? clientForCheckout(checkout.cwd, checkout.projectId).discoverSourceControl()
+        : home.discoverSourceControl(),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),

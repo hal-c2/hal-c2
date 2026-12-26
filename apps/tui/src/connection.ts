@@ -614,8 +614,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    */
   readonly viewProject: (projectId: string | null) => void;
   readonly browseFilesystem: (partialPath: string, cwd?: string) => Promise<FilesystemBrowseResult>;
-  /** The version control and hosts' tools of the machine `cwd` is on, this MC's without one. */
-  readonly discoverSourceControl: (cwd?: string) => Promise<SourceControlDiscoveryResult>;
+  /**
+   * The version control and hosts' tools of the machine a checkout is on, this MC's without one.
+   * `projectId` says whose machine `cwd` is on: two can have the same path.
+   */
+  readonly discoverSourceControl: (checkout?: {
+    readonly cwd: string;
+    readonly projectId: string | null;
+  }) => Promise<SourceControlDiscoveryResult>;
   readonly lookupRepository: (
     provider: SourceControlProviderKind,
     repository: string,

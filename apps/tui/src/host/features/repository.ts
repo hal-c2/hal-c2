@@ -811,11 +811,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   // --- providers and publishing ------------------------------------------------
 
   // What the checkout's own machine has installed and is signed in to: it publishes from there.
-  const discover = () => client.discoverSourceControl(cwd() ?? undefined);
+  const discover = (workspace: FeatureWorkspace | null) =>
+    client.discoverSourceControl(workspace ?? undefined);
+  const unreadProviders = (error: unknown) =>
+    kit.status(`Could not read providers: ${errorText(error)}`, "error");
 
   const showProviders = () => {
     void kit.track(
-      discover().then(
+      discover(kit.workspace()).then(
         (found) =>
           kit.menu({
             title: "source control",
@@ -839,16 +842,17 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             ),
             onChoose: () => {},
           }),
-        (error: unknown) => kit.status(`Could not read providers: ${errorText(error)}`, "error"),
+        unreadProviders,
       ),
     );
   };
 
   const publish = () => {
-    const where = cwd();
-    if (!where) return;
+    // Published by the machine that said who is signed in, whatever the cluster does meanwhile.
+    const workspace = kit.workspace();
+    if (!workspace) return;
     void kit.track(
-      discover().then((found) => {
+      discover(workspace).then((found) => {
         const signedIn = found.sourceControlProviders.filter(
           (provider) => provider.status === "available" && provider.auth.status === "authenticated",
         );
@@ -890,13 +894,16 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     ],
                     onChoose: (protocol) =>
                       void report(
-                        client.publishRepository({
-                          cwd: where as never,
-                          provider,
-                          repository: repository as never,
-                          visibility: visibility as never,
-                          protocol: protocol as never,
-                        }),
+                        client.publishRepository(
+                          {
+                            cwd: workspace.cwd as never,
+                            provider,
+                            repository: repository as never,
+                            visibility: visibility as never,
+                            protocol: protocol as never,
+                          },
+                          workspace.projectId,
+                        ),
                         (result) =>
                           `Published to ${result.repository.url}; ${result.remoteName} is ${result.remoteUrl}.`,
                         "Publish failed",
@@ -913,7 +920,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             onChoose: (kind) => askRepository(kind as SourceControlProviderKind),
           });
         }
-      }),
+      }, unreadProviders),
     );
   };
 

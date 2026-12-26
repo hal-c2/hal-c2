@@ -50,7 +50,7 @@ export function registerSettingsSections(
     readonly plugins: PluginsPageHost;
     /** The workspace a content search covers, and opening one of its files at a line. */
     readonly searchWorkspace: () => SearchWorkspace | null;
-    readonly openFile: (cwd: string, path: string, line: number) => boolean;
+    readonly openFile: (workspace: SearchWorkspace, path: string, line: number) => boolean;
     /** The diagrams the MC drew, shared with replies and pages. */
     readonly diagrams: MermaidDiagrams;
   },
