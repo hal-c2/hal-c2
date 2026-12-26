@@ -15,6 +15,7 @@ defmodule HalC2.AgentSandbox do
   `review_spec/1` builds a hardened containment spec for untrusted code reviews
   (`HalC2.ReviewSandbox`): no git forges on egress, no SSH agent, read-only shared
   bare clone, and stripped forge/SSH variables.
+  `git_spec/1` contains the MC's own git in a project's folder (`HalC2.Git.Contained`).
   `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches through
   `wrap/3`, preserving provider stdio and durable sessions.
 
@@ -28,7 +29,7 @@ defmodule HalC2.AgentSandbox do
   What a contained launch needs: the `driver`, the checkout (`workspace`), the folders
   the provider may write (`writable`) and read (`readable`) beyond the system, those
   inside them that stay read-only (`protected`), the egress proxy's `endpoint` (the
-  `thread_id`'s own listener, when the launch is a thread's), and a
+  `thread_id`'s own listener, when the launch is a thread's; nil for no network), and a
   `key` that changes whenever any of it does.
   """
   @type spec :: %{
@@ -41,10 +42,12 @@ defmodule HalC2.AgentSandbox do
           required(:protected) => [String.t()],
           required(:no_delete) => [String.t()],
           required(:hosts) => [String.t()],
-          required(:endpoint) => Proxy.endpoint(),
+          required(:endpoint) => Proxy.endpoint() | nil,
           required(:thread_id) => String.t() | nil,
-          required(:mc_port) => pos_integer,
+          required(:mc_port) => pos_integer | nil,
           required(:key) => String.t(),
+          optional(:dir) => String.t(),
+          optional(:programs) => [String.t()],
           optional(:review) => boolean,
           optional(:ssh) => boolean
         }
@@ -57,6 +60,15 @@ defmodule HalC2.AgentSandbox do
   (the variables `HalC2.Subprocess` adds to the MC's own).
   """
   @callback wrap(argv :: [String.t()], env :: [{String.t(), String.t()}], spec) :: [String.t()]
+
+  @doc """
+  The argv that runs `argv` in `dir` as the user, but able to write only to `writable`.
+  """
+  @callback guard(argv :: [String.t()], writable :: [String.t()], dir :: String.t()) ::
+              [String.t()]
+
+  # A microVM has none: the MC's own git always takes the OS sandbox (`git_spec/1`).
+  @optional_callbacks guard: 3
 
   @doc """
   The `ProxyCommand` that carries ssh's connection to `%h:%p` through the egress proxy
@@ -363,6 +375,45 @@ defmodule HalC2.AgentSandbox do
     end
   end
 
+  @doc """
+  The spec for a git the MC itself runs in a contained project's folder, where the
+  agent chose what the repository's settings, hooks and filters are: it sees and writes
+  `writable`, reads `readable` beyond the toolchains and the user's git settings, and
+  runs in `dir`. With `hosts`, a list, it goes out as the project's agent does, to the
+  forges and those, signing with the user's SSH agent; with nil it has no network at all.
+  Always the OS sandbox, also where the agent has a microVM, which takes too long to start.
+  """
+  @spec git_spec(map) :: {:ok, spec} | {:error, String.t()}
+  def git_spec(%{dir: dir, writable: [workspace | writable], readable: readable} = args) do
+    hosts = if(args[:hosts], do: hosts("git", args.hosts), else: [])
+
+    with {:ok, driver} <- machine("os"),
+         :ok <- Enum.find_value([workspace | writable], :ok, &refused/1),
+         {:ok, endpoint} <- if(hosts == [], do: {:ok, nil}, else: Proxy.listen(hosts)) do
+      spec = %{
+        driver: driver,
+        tier: "os",
+        provider: "git",
+        workspace: workspace,
+        dir: dir,
+        writable: writable,
+        readable: HalC2.AgentSandbox.Paths.readable() ++ readable,
+        protected: [],
+        no_delete: [],
+        programs: [Application.get_env(:hal_c2, :git_command, "git")],
+        hosts: hosts,
+        endpoint: endpoint,
+        thread_id: nil,
+        mc_port: nil,
+        ssh: endpoint != nil
+      }
+
+      {:ok, Map.put(spec, :key, key(spec))}
+    end
+  end
+
+  defp refused(folder), do: with(:ok <- workspace_allowed(folder), do: nil)
+
   @doc "The loopback ports `spec` bridges into the sandbox: the MC's own."
   @spec loopback_ports(spec) :: [pos_integer]
   def loopback_ports(%{mc_port: mc}) when is_integer(mc), do: [mc]
@@ -405,8 +456,6 @@ defmodule HalC2.AgentSandbox do
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
     env = Enum.map(env, fn {name, value} -> {to_string(name), value} end)
-    proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
-
     ssh_env = if Map.get(spec, :ssh, true), do: git_ssh(spec, lookup(env)), else: []
 
     review_env =
@@ -431,16 +480,7 @@ defmodule HalC2.AgentSandbox do
         []
       end
 
-    added =
-      for(
-        name <- ~w(HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy),
-        do: {name, proxy}
-      ) ++
-        [
-          {"NO_PROXY", "127.0.0.1,localhost"},
-          {"no_proxy", "127.0.0.1,localhost"},
-          {"NODE_USE_ENV_PROXY", "1"}
-        ] ++ ssh_env ++ review_env
+    added = proxied(spec) ++ ssh_env ++ review_env
 
     names = MapSet.new(added, &elem(&1, 0))
 
@@ -449,6 +489,22 @@ defmodule HalC2.AgentSandbox do
     |> Enum.concat(added)
     |> Enum.concat(review_blanked(env, names, spec))
     |> private_tmp(spec)
+  end
+
+  defp proxied(%{endpoint: nil}), do: []
+
+  defp proxied(spec) do
+    proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
+
+    for(
+      name <- ~w(HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy),
+      do: {name, proxy}
+    ) ++
+      [
+        {"NO_PROXY", "127.0.0.1,localhost"},
+        {"no_proxy", "127.0.0.1,localhost"},
+        {"NODE_USE_ENV_PROXY", "1"}
+      ]
   end
 
   # The MC's own variables a review would otherwise inherit, blanked: the launch's

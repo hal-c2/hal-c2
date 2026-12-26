@@ -9,6 +9,7 @@
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
 #     agent_sandbox/seatbelt.ex, agent_sandbox/proxy.ex, apps/server-ex/lib/hal_c2/bwrap.ex
 #   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
+#   apps/server-ex/lib/hal_c2/git/contained.ex, git/contained/view.ex (HAL-C2's own git)
 #   hal-c2/hal-c2#1999 (the sandbox a session started in outlives an MC restart with it)
 #   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
 #   hal-c2/hal-c2#1997 (a refused host shows in the thread, with Allow)
@@ -63,6 +64,23 @@ Feature: Running agents in a sandbox
     When a sandboxed agent of "shop" writes a file in its checkout and one outside it
     Then the file in the checkout is written
     And the file outside the checkout is not
+
+  # A sandboxed agent writes the checkout's `.git`, and git runs what that names.
+  @mc
+  Scenario: A commit HAL-C2 makes runs a sandboxed agent's programs in the sandbox only
+    Given "shop" runs its agents in a sandbox
+    And an agent of "shop" named programs of its own in the repository's git settings and hooks
+    When the user commits the changes of "shop" from HAL-C2
+    Then the commit is made
+    And the agent's programs wrote in the checkout and nowhere else
+
+  @mc
+  Scenario: A fetch HAL-C2 makes runs none of a sandboxed agent's programs
+    Given "shop" runs its agents in a sandbox
+    And an agent of "shop" named programs of its own in the repository's git settings and hooks
+    When HAL-C2 fetches the remote of "shop"
+    Then the remote's branch is known in the checkout
+    And the agent's programs did not run
 
   # The check before the agent runs inside the sandbox, so a claude script whose `#!`
   # interpreter is missing there says so rather than closing its stream (hal-c2/hal-c2#2887).

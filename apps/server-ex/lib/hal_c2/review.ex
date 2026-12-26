@@ -220,12 +220,11 @@ defmodule HalC2.Review do
         {:ok, index} = Git.ok(root, ~w(rev-parse --git-path index))
         index = Path.expand(Git.path(index), root)
 
-        scratch = HalC2.Scratch.path("hal-c2-review-index")
+        HalC2.Scratch.with_dir("hal-c2-review-index", fn dir ->
+          scratch = Path.join(dir, "index")
+          env = [{"GIT_INDEX_FILE", scratch}]
+          config = ~w(-c core.splitIndex=false -c splitIndex.sharedIndexExpire=never)
 
-        env = [{"GIT_INDEX_FILE", scratch}]
-        config = ~w(-c core.splitIndex=false -c splitIndex.sharedIndexExpire=never)
-
-        try do
           if File.exists?(index) do
             # Dated before the copy: an index Git rewrites in between only makes
             # the copy older, so more of its entries stay racy, never fewer.
@@ -253,9 +252,7 @@ defmodule HalC2.Review do
           if omitted? or not match?({:ok, _}, added),
             do: incomplete(fun.(env)),
             else: fun.(env)
-        after
-          File.rm(scratch)
-        end
+        end)
     end
   end
 

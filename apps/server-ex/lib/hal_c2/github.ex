@@ -618,14 +618,22 @@ defmodule HalC2.GitHub do
   end
 
   # Once `gh` has a turn (`HalC2.CommandTurns`); its time limit starts after that wait.
-  defp answer(path, cwd, args, opts),
-    do: HalC2.CommandTurns.run(:gh, fn -> start(path, cwd, args, opts) end)
+  defp answer(path, cwd, args, opts) do
+    cwd = if cwd && File.dir?(cwd), do: cwd
+
+    run = fn cwd, env ->
+      HalC2.CommandTurns.run(:gh, fn -> start(path, cwd, args, env, opts) end)
+    end
+
+    with {:error, reason} when is_binary(reason) <- HalC2.Git.Contained.for_cli("gh", cwd, run),
+         do: {{:error, {:failed, reason}}, nil}
+  end
 
   # `{result, head}`. A `gh api` call is made with `--include`, so GitHub's status and
   # headers (its rate limit numbers among them) come ahead of the body; head is them,
   # `%{status: 403, headers: %{"lowercase name" => value}}`, and the result has only
   # the body. `gh pr`, `gh issue` and the rest show no headers: their head is nil.
-  defp start(path, cwd, args, opts) do
+  defp start(path, cwd, args, env, opts) do
     include? = include?(args)
     args = if include?, do: args ++ ["--include"], else: args
 
@@ -640,10 +648,10 @@ defmodule HalC2.GitHub do
         ignore_epipe: true,
         env:
           HalC2.Subprocess.Env.overlay([
-            {"GH_PROMPT_DISABLED", "1"} | aimed(args, opts)
+            {"GH_PROMPT_DISABLED", "1"} | aimed(args, opts) ++ env
           ])
       ] ++
-        if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
+        if(cwd, do: [cd: cwd], else: []) ++
         if(opts[:input],
           do: [input: Enum.reject([opts[:input]], &(IO.iodata_length(&1) == 0))],
           else: []

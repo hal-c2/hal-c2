@@ -416,13 +416,17 @@ defmodule HalC2.GitActions do
   defp traced_commit(cwd, args, env, emit) do
     git = Application.get_env(:hal_c2, :git_command, "git")
     argv = HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec "$0" "$@" 3>&2), git | args]
+    place = Git.Contained.place(cwd)
+
+    # The sandbox is inside what stops the commit, whose notes are the MC's own files.
+    {argv, env} = contained!(place, cwd, args, argv, [{"GIT_TRACE2_EVENT", "3"} | env])
 
     streamed =
       Git.stopping(argv, hook_timeout(), fn argv, run_env ->
         argv
         |> Exile.stream(
           cd: cwd,
-          env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"} | run_env ++ env]),
+          env: HalC2.Subprocess.Env.overlay(run_env ++ env),
           stderr: :consume,
           ignore_epipe: true
         )
@@ -452,7 +456,19 @@ defmodule HalC2.GitActions do
     if trace.hook,
       do: hook_finished(emit, trace.hook, nil)
 
-    {status, trace.err |> Enum.reverse() |> Enum.join("\n"), trace.sha}
+    err = trace.err |> Enum.reverse() |> Enum.join("\n")
+    {status, if(place && status != 0, do: Git.Contained.signing(err), else: err), trace.sha}
+  end
+
+  defp contained!(nil, _cwd, _args, argv, env), do: {argv, env}
+
+  defp contained!(place, cwd, args, argv, env) do
+    with {:ok, place} <- place,
+         {:ok, argv, env} <- Git.Contained.wrap(place, cwd, args, argv, env) do
+      {argv, env}
+    else
+      {:error, reason} -> fail!(reason)
+    end
   end
 
   defp trace_chunk(emit, trace, stream, data) do

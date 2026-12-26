@@ -77,7 +77,7 @@ defmodule HalC2.AgentSandbox.Paths do
     mc =
       [
         :code.root_dir() |> to_string(),
-        checkout_root(),
+        code_root(),
         Path.join(HalC2.Paths.data_dir(), "providers"),
         HalC2.Attachments.dir()
       ]
@@ -185,7 +185,7 @@ defmodule HalC2.AgentSandbox.Paths do
 
   # The repository an MC run from a checkout lives in, which holds the sidecars some
   # providers start from (Cursor's `packages/cursor-acp`).
-  defp checkout_root do
+  defp code_root do
     root = Path.expand("../../../../..", __DIR__)
     if File.dir?(Path.join(root, "apps/server-ex")), do: root
   end
@@ -383,41 +383,150 @@ defmodule HalC2.AgentSandbox.Paths do
     end
   end
 
+  @typedoc """
+  A repository `repository/2` found: the checkout's root (`top`), its git folder (`dir`)
+  and the folder its linked worktrees share (`common`, the same one outside those).
+  """
+  @type repository :: %{top: String.t(), dir: String.t(), common: String.t()}
+
   @doc """
-  The checkout's git folders: `writable` (its repository's folder, which a commit
+  The repository the folder `dir` is in, read from its files without running git, when it
+  can be told to be that checkout's own. A `.git` that leads out of `area`, the folder an
+  agent may write, is one the agent could have pointed at any repository on the machine:
+  it counts only when what it leads to names this checkout in turn, as a linked worktree
+  and a submodule do. Nil outside git; paths have their symlinks followed.
+  """
+  @spec repository(String.t(), String.t()) ::
+          {:ok, repository} | {:error, String.t()} | nil
+  def repository(dir, area) do
+    area = real(area)
+    dir = real(dir)
+
+    case checkout_root(dir) do
+      nil -> if(bare?(dir), do: {:ok, %{top: dir, dir: dir, common: dir}})
+      top -> of_checkout(top, area)
+    end
+  end
+
+  defp checkout_root(dir) do
+    cond do
+      match?({:ok, _}, File.lstat(Path.join(dir, ".git"))) -> dir
+      Path.dirname(dir) == dir -> nil
+      true -> checkout_root(Path.dirname(dir))
+    end
+  end
+
+  defp bare?(dir) do
+    text(Path.join(dir, "HEAD")) != nil and File.dir?(Path.join(dir, "objects")) and
+      File.dir?(Path.join(dir, "refs"))
+  end
+
+  defp of_checkout(top, area) do
+    dot_git = Path.join(top, ".git")
+
+    with target when target != nil <- git_target(dot_git, top),
+         true <- File.dir?(target),
+         common when common != nil <- common(target, top, area) do
+      {:ok, %{top: top, dir: target, common: common}}
+    else
+      _ ->
+        {:error,
+         "#{dot_git} leads to a repository that does not name this folder as its checkout, " <>
+           "so HAL-C2 does not use it for a project whose agent runs in the sandbox."}
+    end
+  end
+
+  # Where a checkout's `.git` leads: itself when a folder, else what the file names.
+  defp git_target(dot_git, top) do
+    case File.lstat(dot_git) do
+      {:ok, %{type: :regular}} ->
+        with "gitdir: " <> target <- text(dot_git),
+             do: target |> String.trim() |> Path.expand(top) |> real(),
+             else: (_ -> nil)
+
+      _ ->
+        real(dot_git)
+    end
+  end
+
+  # The folder shared by the repository's worktrees, or nil when `target` is not `top`'s.
+  # It follows from where `target` is, never from its `commondir`, which could name any.
+  defp common(target, top, area) do
+    shared = target |> Path.dirname() |> Path.dirname()
+
+    linked? =
+      Path.basename(Path.dirname(target)) == "worktrees" and
+        text(Path.join(shared, "HEAD")) != nil and
+        path_in(Path.join(target, "gitdir"), target) == Path.join(top, ".git")
+
+    cond do
+      linked? -> shared
+      AgentSandbox.within?(target, area) or target == Path.join(top, ".git") -> target
+      submodule_of(target) == top -> target
+      true -> nil
+    end
+  end
+
+  # The path a one-line git file holds, its folder's symlinks followed but not its own:
+  # a worktree's `.git` is named as the file it is.
+  defp path_in(file, from) do
+    with text when text != nil <- text(file) do
+      path = text |> String.trim() |> Path.expand(from)
+      Path.join(real(Path.dirname(path)), Path.basename(path))
+    end
+  end
+
+  # The checkout a submodule's git folder says it is of (`core.worktree`).
+  defp submodule_of(target) do
+    with text when text != nil <- text(Path.join(target, "config")),
+         [_, path] <- Regex.run(~r/^\s*worktree\s*=\s*"?([^"\n]+?)"?\s*$/m, text),
+         do: path |> Path.expand(target) |> real(),
+         else: (_ -> nil)
+  end
+
+  @doc "A small regular file's text, else nil: a link or a pipe an agent left is not read."
+  @spec text(String.t()) :: String.t() | nil
+  # sobelow_skip ["Traversal.FileModule"]
+  def text(file) do
+    with {:ok, %{type: :regular, size: size}} when size < 1_000_000 <- File.lstat(file),
+         {:ok, text} <- File.read(file),
+         do: text,
+         else: (_ -> nil)
+  end
+
+  @doc """
+  The checkout's git folders: `writable` (the repository's folder, which a commit
   writes, and a linked worktree's own) and `protected`, the parts that would run code
-  when HAL-C2 or the user runs git outside the sandbox (settings, hooks, the `.git`
-  file that says where the repository is), which stay read-only. Empty outside git.
+  when the user runs git there (settings, hooks) or say where the repository is, which
+  stay read-only. Empty outside git, and for a `.git` that is not the checkout's own
+  (`repository/2`).
+
+  A lock on a file does not outlive another program replacing it, so what is here only
+  helps the user's own git: the MC's never relies on it (`HalC2.Git.Contained`).
   """
   @spec git(String.t()) :: %{writable: [String.t()], protected: [String.t()]}
   def git(workspace) do
-    case System.cmd(
-           "env",
-           HalC2.Git.env_prefix_args() ++
-             ~w(git rev-parse --path-format=absolute --git-common-dir --git-dir),
-           cd: workspace,
-           stderr_to_stdout: true
-         ) do
-      {output, 0} ->
-        dirs = output |> String.split("\n", trim: true) |> Enum.uniq()
-        dot_git = Path.join(workspace, ".git")
+    case repository(workspace, workspace) do
+      {:ok, %{top: top, dir: dir, common: common}} ->
+        dirs = Enum.uniq([common, dir])
+        area = real(workspace)
 
+        # Bound itself, `.git` cannot be renamed away and another put in its place.
         protected =
           Enum.flat_map(
             dirs,
-            &[Path.join(&1, "config"), Path.join(&1, "config.worktree"), Path.join(&1, "hooks")]
+            &for(name <- ~w(config config.worktree hooks), do: Path.join(&1, name))
           ) ++
-            if(File.regular?(dot_git), do: [dot_git], else: [])
+            for(name <- ~w(commondir gitdir), dir != common, do: Path.join(dir, name)) ++
+            if(dir != Path.join(top, ".git"), do: [Path.join(top, ".git")], else: [])
 
         %{
-          writable: Enum.reject(dirs, &AgentSandbox.within?(&1, workspace)),
+          writable: Enum.reject(dirs, &(&1 == area)),
           protected: Enum.filter(protected, &File.exists?/1)
         }
 
       _ ->
         %{writable: [], protected: []}
     end
-  rescue
-    _ in ErlangError -> %{writable: [], protected: []}
   end
 end
