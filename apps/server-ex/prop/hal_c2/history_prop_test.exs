@@ -7,7 +7,8 @@ defmodule HalC2.HistoryPropTest do
   runs after the thread gains runs. A run past the split limit is the exception that
   is paged within itself: its slices still visit every item exactly once, newest
   slice first, at most 75 rows at a time. Rows with no run are visited last, also
-  exactly once. A pending question's item is in the snapshot however old it is.
+  exactly once. The snapshot holds the user's newest message however much work followed
+  it. A pending question's item is in the snapshot however old it is.
   Pure folds, so plain `forall`s.
   """
 
@@ -85,6 +86,7 @@ defmodule HalC2.HistoryPropTest do
       Enum.sort(visited) == Enum.sort(expected ++ runless_ids) and
         visited == Enum.uniq(visited) and
         runless_last?(visited, runless_ids) and
+        newest_prompt(hd(pages)) == newest_prompt_of(specs) and
         Enum.all?(pages, &slice_bounded?(&1, counts))
     end
   end
@@ -135,6 +137,16 @@ defmodule HalC2.HistoryPropTest do
     end
   end
 
+  # The newest user message a page holds, and the newest the thread has.
+  defp newest_prompt(rows) do
+    for(["message", "msg-" <> n, _] <- rows, do: String.to_integer(n))
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp newest_prompt_of(specs) do
+    for({{:user, _}, n} <- Enum.with_index(specs, 1), do: n) |> Enum.max(fn -> nil end)
+  end
+
   # A run id as the MC mints it (`Entities.new_id("run")`): `run:` and a uuid, so
   # the colon in the id itself is part of every cursor these properties follow.
   defp run_id(n),
@@ -165,18 +177,13 @@ defmodule HalC2.HistoryPropTest do
         run = %{"id" => run_id(n), "ordinal" => n, "status" => "completed"}
         run = if kind == :user, do: Map.put(run, "userMessageId", "msg-#{n}"), else: run
 
+        message = %{"id" => "msg-#{n}", "runId" => run["id"], "role" => "user"}
+
         [{"run", run["id"], run}] ++
+          if(kind == :user, do: [{"message", message["id"], message}], else: []) ++
           for i <- 1..count//1 do
             item = %{"id" => "item-#{n}-#{i}", "runId" => run["id"], "type" => "reasoning"}
             {"turn-item", item["id"], Map.put(item, "ordinal", n * 1000 + i)}
-          end ++
-          if kind == :user do
-            [
-              {"message", "msg-#{n}",
-               %{"id" => "msg-#{n}", "runId" => run["id"], "role" => "user"}}
-            ]
-          else
-            []
           end
       end) ++
         for i <- 1..runless//1 do

@@ -1282,7 +1282,8 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, message} = open_review(thread_id, checkout, clone, 0)
       assert message =~ "could not measure the review's storage"
       assert ReviewSandbox.binding(thread_id) == nil
-      assert Path.wildcard(Path.join(homes, "*")) == before
+      # An earlier test's review may be cleaned up meanwhile.
+      assert Path.wildcard(Path.join(homes, "*")) -- before == []
     end
 
     test "a program whose review closes while it starts is ended", %{

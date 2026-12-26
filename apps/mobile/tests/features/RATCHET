@@ -115,6 +115,7 @@ connections/connection-health.feature: What the environment answers decides whet
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment has no such authentication endpoint, stops retrying, The environment endpoint could not be found.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment rejects the authentication request, stops retrying, The environment rejected the authentication request.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment says the credential is invalid, stops retrying, The environment credential is invalid.]
+connections/pairing.feature: A machine whose certificate is not trusted is not paired with in the clear
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
 files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created

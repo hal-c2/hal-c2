@@ -38,6 +38,24 @@ Feature: TokenEconomizer's loop guard
     Then the turn ends interrupted
 
   @mc
+  Scenario: A redirect the agent has not confirmed is shown as sent, not as taken
+    Given a project whose Claude turns that ended green ran 4 tool calls each
+    And Claude's word that it took a message comes too late
+    When Claude keeps editing a file and getting the same test failure
+    Then the turn shows the notice "Loop guard" from TokenEconomizer, saying the redirect was sent and not confirmed
+    And TokenEconomizer counts one redirect it did not see delivered
+
+  @mc
+  Scenario: A redirect the agent cannot take mid-turn is not counted as delivered, and the turn is offered a stop
+    Given a project whose Codex turns that ended green ran 4 tool calls each
+    And Codex takes no message while it works
+    When Codex keeps editing a file and getting the same test failure
+    Then TokenEconomizer counts one redirect it did not see delivered
+    And the turn shows no notice from TokenEconomizer
+    When Codex goes on editing the file and getting the same test failure
+    Then the turn shows the notice "Loop guard" from TokenEconomizer, offering to stop the turn
+
+  @mc
   Scenario: On a project it has not learned, TokenEconomizer only watches
     Given a project TokenEconomizer has not learned
     When Claude keeps editing a file and getting the same test failure until the turn ends

@@ -28,6 +28,7 @@ defmodule HalC2.OrchestrationFreshSessionTest do
     World.put_os_env("CLAUDE_CONFIG_DIR", claude)
     World.put_os_env("FAKE_SESSIONS", "1")
     World.put_os_env("FAKE_CLAUDE_PROCESS_IDS", "1")
+    World.put_os_env("FAKE_CODEX_INPUT_LOG", Path.join(context.mc.home, "codex-inputs.jsonl"))
     context = World.log_claude_prompts(context)
 
     context = World.launch_on(context, @thread, "claudeAgent", "repeat one")
@@ -375,9 +376,9 @@ defmodule HalC2.OrchestrationFreshSessionTest do
   defp handed(context),
     do: Enum.filter(World.claude_prompts(context), &(&1 =~ "conversation_history"))
 
+  # Each turn's message behind the history Codex was given ahead of it.
   defp codex_prompts(context) do
-    for %{"in" => %{"method" => "turn/start", "params" => %{"input" => input}}} <-
-          World.provider_log(context, "codex"),
+    for input <- World.provider_inputs(context, ".whole"),
         do: Enum.map_join(input, "\n", &(&1["text"] || ""))
   end
 
