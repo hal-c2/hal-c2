@@ -424,6 +424,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        tasks: %{},
        # Task ids that already ended, so late progress cannot reopen them.
        finished_tasks: MapSet.new(),
+       # The uuids of the task starts handled: Claude sending one again starts nothing.
+       started_frames: MapSet.new(),
        # The notices of awaited commands that ended between turns, newest first, held
        # until Claude answers them (`hold_notice?/2`).
        notices: [],
@@ -1537,6 +1539,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:work, %{})
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
+       |> Map.put_new(:started_frames, MapSet.new())
        |> Map.put_new(:notices, [])
        |> Map.put_new(:activity, nil)
        |> Map.put_new(:wake_origins, [])
@@ -3441,9 +3444,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Claude starts tasks between turns too: in the turn a task notification wakes it
-  # for, or resuming a subagent (SendMessage).
-  defp claude_message(%{"type" => "system", "subtype" => "task_started"} = task, state),
-    do: task_started(state, task)
+  # for, or resuming a subagent (SendMessage). A start it replays keeps its uuid, where
+  # a resume has one of its own, so a subagent that finished since does not run again.
+  defp claude_message(%{"type" => "system", "subtype" => "task_started"} = task, state) do
+    seen = Map.get(state, :started_frames, MapSet.new())
+
+    case task["uuid"] do
+      nil ->
+        task_started(state, task)
+
+      uuid ->
+        if MapSet.member?(seen, uuid),
+          do: state,
+          else: state |> Map.put(:started_frames, MapSet.put(seen, uuid)) |> task_started(task)
+    end
+  end
 
   # Between turns, a wake the thread would not run (`wake/2`) records only the work
   # Claude starts: its subagents and background commands, and their launches' results.

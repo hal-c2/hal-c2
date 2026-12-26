@@ -794,6 +794,12 @@ export const ServerConfig = Schema.Struct({
    * stays absent for subscribers that did not opt in.
    */
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
+  /**
+   * The MC's clock when it built the config, so clients can count live elapsed
+   * times against the MC's timestamps despite clock skew. Absent on servers
+   * that predate it.
+   */
+  serverTime: Schema.optionalKey(IsoDateTime),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 

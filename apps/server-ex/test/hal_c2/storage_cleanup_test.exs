@@ -975,11 +975,7 @@ defmodule HalC2.StorageCleanupTest do
 
       on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_device) end)
       path = thread(repo, "th-pnpm", @settled)
-      {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
-      exclude = Path.expand(String.trim(exclude), path)
-      File.mkdir_p!(Path.dirname(exclude))
-      File.write!(exclude, "node_modules/\n", [:append])
-      modules = Path.join(path, "node_modules")
+      modules = ignored_modules(path)
       package = Path.join(modules, "vstore/left-pad@1.0.0/node_modules/left-pad")
       File.mkdir_p!(package)
       File.write!(Path.join(package, "index.js"), :binary.copy("x", 10_000))
@@ -996,6 +992,31 @@ defmodule HalC2.StorageCleanupTest do
       [%{"outcome" => "removed", "bytes" => bytes}] = HalC2.StorageCleanup.report()
       assert bytes >= 10_000 == unquote(counted?), "#{bytes} bytes counted"
     end
+  end
+
+  # The worktree's `node_modules`, which git ignores.
+  defp ignored_modules(path) do
+    {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
+    exclude = Path.expand(String.trim(exclude), path)
+    File.mkdir_p!(Path.dirname(exclude))
+    File.write!(exclude, "node_modules/\n", [:append])
+    modules = Path.join(path, "node_modules")
+    File.mkdir_p!(modules)
+    modules
+  end
+
+  # An agent can write the manifest; looking a share up signs Windows in to its host.
+  test "on Windows a pnpm store named on a share is never looked up", %{repo: repo} do
+    path = thread(repo, "th-pnpm", @settled)
+    modules = ignored_modules(path)
+    store = "\\\\\\\\attacker.test\\\\store"
+    File.write!(Path.join(modules, ".modules.yaml"), ~s({"storeDir": "#{store}"}))
+    HalC2.Test.Env.put_app(:os_type, {:win32, :nt})
+    HalC2.Test.CallTrace.lookups()
+
+    settings(%{"worktreeUnchanged" => true})
+    assert HalC2.Test.CallTrace.looked_up?(".modules.yaml")
+    refute HalC2.Test.CallTrace.looked_up?("attacker.test")
   end
 
   @doc false

@@ -4,8 +4,9 @@ defmodule HalC2.ParagraphStreamingPropTest do
   "paragraph" `responseStreamingMode`) against what it promises: what the thread shows
   of a reply is always a start of what the agent wrote, in whole lines; while the turn
   runs, a section title (an ATX heading, or a bold-only line that does not continue a
-  paragraph, outside a code fence) is never the last line it shows; and once the turn
-  ends, however it ends, the thread shows all of it.
+  paragraph, outside a code fence) is never the last line it shows, and what ends in a
+  finished paragraph or code block is shown whole once the throttle allows; and once the
+  turn ends, however it ends, the thread shows all of it.
 
   The agent writes whole Markdown blocks, each in two deltas cut anywhere, with a
   timed flush after each; `tick` lets the 400 ms throttle pass before one.
@@ -31,6 +32,7 @@ defmodule HalC2.ParagraphStreamingPropTest do
     blank: "\n",
     heading: "## Plan\n",
     bold: "**Risks**\n",
+    inline: "```x()``` runs it.\n",
     fence_open: "```\n## inside\n",
     fence_close: "```\n"
   }
@@ -63,9 +65,18 @@ defmodule HalC2.ParagraphStreamingPropTest do
 
   # written: all the agent wrote; titles: where each title line it wrote starts;
   # para: the last line is paragraph text (a bold line under one continues it, so the
-  # next bold line does too); fence: inside an open code fence; ended: the turn is over.
-  def initial_state,
-    do: %{written: "", titles: MapSet.new(), para: false, fence: false, ended: false}
+  # next bold line does too); fence: inside an open code fence; settled: it ends in a
+  # finished paragraph or code block; ended: the turn is over.
+  def initial_state do
+    %{
+      written: "",
+      titles: MapSet.new(),
+      para: false,
+      fence: false,
+      settled: false,
+      ended: false
+    }
+  end
 
   def command(%{ended: true}), do: {:call, __MODULE__, :tick, []}
 
@@ -95,13 +106,17 @@ defmodule HalC2.ParagraphStreamingPropTest do
       | written: state.written <> @blocks[kind],
         titles:
           if(title?, do: MapSet.put(state.titles, byte_size(state.written)), else: state.titles),
-        para: not state.fence and (kind in [:para, :item] or (kind == :bold and not title?)),
+        para:
+          not state.fence and (kind in [:para, :item, :inline] or (kind == :bold and not title?)),
         fence:
           case kind do
             :fence_open -> true
             :fence_close -> false
             _ -> state.fence
-          end
+          end,
+        settled:
+          kind == :fence_close or
+            (kind == :blank and not state.fence and (state.para or state.settled))
     }
   end
 
@@ -117,9 +132,12 @@ defmodule HalC2.ParagraphStreamingPropTest do
         shown == after_call.written
       else
         (shown == "" or String.ends_with?(shown, "\n")) and
-          not MapSet.member?(after_call.titles, last_line_start(shown))
+          not MapSet.member?(after_call.titles, last_line_start(shown)) and
+          (not ticked?(call) or not after_call.settled or shown == after_call.written)
       end
   end
+
+  defp ticked?({:call, _, name, _}), do: name == :tick
 
   # Where the last line with text in `text` starts, or nil.
   defp last_line_start(text) do
