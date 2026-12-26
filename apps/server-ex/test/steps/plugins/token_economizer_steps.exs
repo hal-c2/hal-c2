@@ -4,8 +4,9 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
   in the repository's `plugins/token-economizer`, copied into the MC's plugins directory
   as a user would install it.
 
-  Threads run on the fake Claude, whose "loop N" turn edits `a.py` and runs the same
-  failing test N times over ("loop N and wait" then stays open). The plugin's judge asks
+  Threads run on the fake Claude and the fake Codex, whose "loop N" turn edits `a.py` and
+  runs the same failing test N times over ("loop N and wait" then stays open; Codex's
+  goes round again when the gate "loop" opens). The plugin's judge asks
   the fake text CLI, which answers every turn productive, so what the guard does here
   is its free path. What a project learned is seeded by writing its envelope's file
   before the turn. The plugin's `loopGuard` topic is watched from the start, and the
@@ -22,6 +23,7 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
   @package Path.expand("../../../../../plugins/token-economizer", __DIR__)
   @thread "Stuck"
   @instance "claudeAgent"
+  @instances %{"Claude" => "claudeAgent", "Codex" => "codex"}
 
   # --- background ------------------------------------------------------------------------
 
@@ -55,9 +57,9 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
 
   # --- what the project learned, and the settings ----------------------------------------
 
-  step "a project whose Claude turns that ended green ran {int} tool calls each",
-       %{args: [calls]} = context do
-    path = envelope_path(context)
+  step "a project whose {word} turns that ended green ran {int} tool calls each",
+       %{args: [agent, calls]} = context do
+    path = envelope_path(context, @instances[agent])
     File.mkdir_p!(Path.dirname(path))
 
     File.write!(
@@ -70,6 +72,19 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
 
   step "a project TokenEconomizer has not learned", context do
     refute File.exists?(envelope_path(context))
+    context
+  end
+
+  # The MC waits no time at all for Claude's word, so it never has it when it says how the
+  # message went.
+  step "Claude's word that it took a message comes too late", context do
+    Application.put_env(:hal_c2, :claude_steer_timeout_ms, 0)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :claude_steer_timeout_ms) end)
+    context
+  end
+
+  step "Codex takes no message while it works", context do
+    File.write!(Path.join(context.mc.home, "reject-steer"), "")
     context
   end
 
@@ -101,9 +116,15 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
 
   # --- turns -----------------------------------------------------------------------------
 
-  step "Claude keeps editing a file and getting the same test failure", context do
-    context = World.launch_on(context, @thread, @instance, "loop 8 and wait")
+  step "{word} keeps editing a file and getting the same test failure",
+       %{args: [agent]} = context do
+    context = World.launch_on(context, @thread, @instances[agent], "loop 8 and wait")
     World.await_running(context, @thread)
+    context
+  end
+
+  step "Codex goes on editing the file and getting the same test failure", context do
+    World.open_gate(context, "loop")
     context
   end
 
@@ -169,6 +190,26 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
     context
   end
 
+  # The guard may have judged another stuck call by then and offered a stop as well.
+  step "the turn shows the notice {string} from TokenEconomizer, saying the redirect was sent and not confirmed",
+       %{args: [title]} = context do
+    notice =
+      World.await_value(context, @thread, fn _ ->
+        Enum.find(notices(context), &(&1["actions"] in [nil, []]))
+      end)
+
+    assert notice["title"] == title
+    assert notice["message"] =~ "has not confirmed"
+    assert notice["message"] =~ "may arrive late or not at all"
+    refute notice["message"] =~ "nudged"
+    context
+  end
+
+  step "the turn shows no notice from TokenEconomizer", context do
+    assert notices(context) == []
+    context
+  end
+
   step "the turn is still running and Claude was sent no redirect", context do
     {status, context} = await_topic(context, &(&1["aborts"] == 1 and &1))
     assert status["nudges"] == 0
@@ -183,6 +224,14 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
 
     assert [%{"action" => "nudge", "delivered" => true} = entry] = status["recent"]
     assert entry["threadId"] == World.thread_id(context, @thread)
+    context
+  end
+
+  step "TokenEconomizer counts one redirect it did not see delivered", context do
+    # The entry comes with what the delivery came to.
+    {status, context} = await_topic(context, &(&1["nudges"] == 1 and logged?(&1, false) and &1))
+    assert Enum.any?(status["recent"], &match?(%{"action" => "nudge", "delivered" => false}, &1))
+    refute logged?(%{"recent" => Enum.filter(status["recent"], &(&1["action"] == "nudge"))}, true)
     context
   end
 
@@ -219,9 +268,9 @@ defmodule HalC2.Steps.Plugins.TokenEconomizer do
   # --- helpers ---------------------------------------------------------------------------
 
   # The plugin's module is compiled when the plugin starts, after this file.
-  defp envelope_path(context) do
+  defp envelope_path(context, instance \\ @instance) do
     plugin = Module.concat(HalC2Plugins, TokenEconomizer)
-    plugin.envelope_path({World.project(context).id, @instance})
+    plugin.envelope_path({World.project(context).id, instance})
   end
 
   defp saved(context), do: context |> envelope_path() |> File.read!() |> JSON.decode!()
