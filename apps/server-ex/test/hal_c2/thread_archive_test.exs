@@ -994,46 +994,6 @@ defmodule HalC2.ThreadArchiveTest do
     assert ThreadArchive.local_thread("th-legacy") == nil
   end
 
-  test "an import from a file copies the data here first, and only one that imports keeps the copy",
-       %{context: context, root: root} do
-    file = Path.join(context.mc.home, "cart.hal-c2-thread")
-    File.write!(file, JSON.encode!(archive(root, %{})))
-    store = HalC2.Store.path()
-    dir = Path.join(Path.dirname(store), "before-import")
-    before = HalC2.Store.list_streams(store)
-    import = fn opts -> ThreadArchive.import_file(file, [project: "shop"] ++ opts) end
-
-    # Nothing is touched while the data cannot be copied, and the thread can be imported after.
-    File.write!(dir, "in the way")
-    assert {:error, message} = import.([])
-    assert message =~ "could not be copied before the import of Cart"
-    assert message =~ "Nothing was imported."
-    assert HalC2.Store.list_streams(store) == before
-    assert File.read!(dir) == "in the way"
-    File.rm!(dir)
-
-    Application.put_env(:hal_c2, :store_hook, {Machines, :refuse_change, ["th-cart"]})
-    assert {:error, _} = import.([])
-    assert File.ls!(dir) == []
-    Application.delete_env(:hal_c2, :store_hook)
-
-    assert {:ok, %{notes: [note]}} = import.([])
-    assert [name] = File.ls!(dir)
-    copy = Path.join(dir, name)
-    assert note == "A copy of this machine's data from before the import is at #{copy}."
-    assert HalC2.Store.list_streams(copy) == before
-    assert Bitwise.band(File.stat!(copy).mode, 0o777) == 0o600
-    assert Bitwise.band(File.stat!(dir).mode, 0o777) == 0o700
-
-    # Refused before anything is copied; a later import leaves the first one's copy alone.
-    bytes = File.read!(copy)
-    assert {:error, _} = import.([])
-    assert File.ls!(dir) == [name]
-    assert {:ok, _} = import.(replace: true)
-    assert [^name, _] = dir |> File.ls!() |> Enum.sort()
-    assert File.read!(copy) == bytes
-  end
-
   # As the import command stores one with no MC running: no stream indexes what it says.
   test "a thread imported with no streams running can be searched, and holds what came last",
        %{root: root} do

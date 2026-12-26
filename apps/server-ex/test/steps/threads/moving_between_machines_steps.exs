@@ -500,7 +500,7 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   end
 
   step "the user imports the file on {string}", %{args: [machine]} = context do
-    context |> ensure_file("alpha.hal-c2-thread") |> import_file(machine, [])
+    import_file(context, machine, [])
   end
 
   step "the user is told the attachment already exists with different contents", context do
