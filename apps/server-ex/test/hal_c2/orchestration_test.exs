@@ -4414,6 +4414,10 @@ defmodule HalC2.OrchestrationTest do
 
       await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
       assert ["completed", "completed"] = Enum.map(background_items(thread_id), & &1["status"])
+
+      # The end of the work wakes the thread with a turn telling Grok; the session idles after it.
+      _ = await_statuses(thread_id, ["completed", "completed"])
+      await_shell_row(thread_id, &(&1["activeRunId"] == nil))
       assert HalC2.Orchestration.IdleSessions.check() == [thread_id]
     end
 
