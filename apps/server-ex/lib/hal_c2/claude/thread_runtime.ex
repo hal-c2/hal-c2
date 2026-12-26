@@ -424,6 +424,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        tasks: %{},
        # Task ids that already ended, so late progress cannot reopen them.
        finished_tasks: MapSet.new(),
+       # The uuids of the task starts handled: Claude sending one again starts nothing.
+       started_frames: MapSet.new(),
        # The notices of awaited commands that ended between turns, newest first, held
        # until Claude answers them (`hold_notice?/2`).
        notices: [],
@@ -731,10 +733,10 @@ defmodule HalC2.Claude.ThreadRuntime do
       when session != nil and state.work != %{} do
     ended =
       state
-      |> end_work(&match?(%{sub: %{}}, &1), "cancelled")
+      |> end_each(&match?(%{sub: %{}}, &1), "cancelled", cut_off: true)
       |> end_work("interrupted")
 
-    if state.notices != [], do: report_quiet(state.thread_id)
+    Orchestration.Delegation.work_ended(state.thread_id)
     GenServer.stop(session)
     {:reply, :ok, %{ended | session: nil, permission_mode: nil}}
   end
@@ -1311,10 +1313,14 @@ defmodule HalC2.Claude.ThreadRuntime do
           end_turn(state, "failed", ProviderEnding.failure("Claude", reason))
 
         # Between turns the exit cut off the background work it ran, as a release does,
-        # and the turn that would have answered a held notice.
+        # and the turn that would have answered a held notice. A wake with something to
+        # say still gets its run, whose end reports.
         true ->
           ended = end_work(state, "interrupted")
-          if state.notices != [], do: report_quiet(state.thread_id)
+
+          if state.work != %{} and not match?(%{buffer: [_ | _]}, state.wake),
+            do: Orchestration.Delegation.work_ended(state.thread_id)
+
           ended
       end
 
@@ -1537,6 +1543,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:work, %{})
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
+       |> Map.put_new(:started_frames, MapSet.new())
        |> Map.put_new(:notices, [])
        |> Map.put_new(:activity, nil)
        |> Map.put_new(:wake_origins, [])
@@ -3115,14 +3122,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     released = %{release_notices(%{state | notices: notices}) | notices: kept}
 
     if state.activity != nil or Enum.any?(notices, & &1["emptyTurn"]),
-      do: report_quiet(state.thread_id)
+      do: Orchestration.Delegation.work_ended(state.thread_id)
 
     released
   end
-
-  # No run is coming to end the task the thread was delegated, so it ends here if quiet.
-  defp report_quiet(thread_id),
-    do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
 
   # A held notice released without a wake (timeout, turn start, or work ending) ends its
   # work without queuing a stale origin in `:wake_origins` for an unrelated future wake.
@@ -3461,9 +3464,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Claude starts tasks between turns too: in the turn a task notification wakes it
-  # for, or resuming a subagent (SendMessage).
-  defp claude_message(%{"type" => "system", "subtype" => "task_started"} = task, state),
-    do: task_started(state, task)
+  # for, or resuming a subagent (SendMessage). A start it replays keeps its uuid, where
+  # a resume has one of its own, so a subagent that finished since does not run again.
+  defp claude_message(%{"type" => "system", "subtype" => "task_started"} = task, state) do
+    seen = Map.get(state, :started_frames, MapSet.new())
+
+    case task["uuid"] do
+      nil ->
+        task_started(state, task)
+
+      uuid ->
+        if MapSet.member?(seen, uuid),
+          do: state,
+          else: state |> Map.put(:started_frames, MapSet.put(seen, uuid)) |> task_started(task)
+    end
+  end
 
   # Between turns, a wake the thread would not run (`wake/2`) records only the work
   # Claude starts: its subagents and background commands, and their launches' results.
@@ -5756,7 +5771,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # work goes on after a completed turn, or one Claude never started (`:keep_background`).
     state =
       if status == "completed" or opts[:keep_background],
-        do: end_work(state, &(not &1.background), status),
+        do: end_each(state, &(not &1.background), status),
         else: end_work(state, status)
 
     state = close_open_items(state, status)
@@ -6020,21 +6035,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
-  # Ends all work with `status` and clears queued wake origins on full teardown.
+  # Ends all work with `status`, cut off with the process or the turn that ran it, and
+  # clears queued wake origins.
   defp end_work(state, status) when is_binary(status) do
     state
-    |> end_work(fn _ -> true end, status)
+    |> end_each(fn _ -> true end, status, cut_off: true)
     |> Map.put(:wake_origins, [])
   end
 
   # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
   # already reported ended keeps its own status and summary when a stop, a rewind or the
   # CLI's exit ends the rest.
-  defp end_work(state, which, status) when is_function(which) do
+  defp end_each(state, which, status, opts \\ []) do
     state = release_notices(state)
 
     Enum.reduce(state.work, state, fn {tool, work}, state ->
-      if which.(work), do: end_work(state, tool, status, nil), else: state
+      if which.(work), do: end_work(state, tool, status, nil, opts), else: state
     end)
   end
 
@@ -6047,6 +6063,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       %{item: %{id: item_id, node: node_id}} ->
         end_item(state, item_id, node_id, status, fn item ->
+          item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
           if result, do: Map.put(item, "output", result), else: item
         end)
 

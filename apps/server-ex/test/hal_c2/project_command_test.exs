@@ -70,7 +70,10 @@ defmodule HalC2.ProjectCommandTest do
     File.write!(
       settings,
       Jason.encode!(%{
-        "projectSettingsOverrides" => %{id => %{"defaultAutoPull" => true}, "other" => %{}}
+        "projectSettingsOverrides" => %{
+          id => %{"defaultAutoPull" => true, "worktreeCleanup" => %{"mode" => "off"}},
+          "other" => %{}
+        }
       })
     )
 
@@ -82,6 +85,10 @@ defmodule HalC2.ProjectCommandTest do
     assert Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"], id)
 
     assert :ok = HalC2.Projects.drop_deleted_overrides()
-    assert Map.keys(HalC2.Settings.settings()["projectSettingsOverrides"]) == ["other"]
+    # Its worktrees are still here, so their cleanup rule stays (upstream #36649).
+    assert HalC2.Settings.settings()["projectSettingsOverrides"] == %{
+             id => %{"worktreeCleanup" => %{"mode" => "off"}},
+             "other" => %{}
+           }
   end
 end

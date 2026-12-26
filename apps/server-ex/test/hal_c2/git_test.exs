@@ -1109,4 +1109,59 @@ defmodule HalC2.GitTest do
              {"partial", "https://git.test/acme/shop.git", "push"}
            ]
   end
+
+  # A background fetch (upstream #36603): nobody is there to answer a question.
+  describe "an unattended git" do
+    setup %{tmp_dir: dir} do
+      repo = Path.join(dir, "repo")
+      {_, 0} = System.cmd("git", ["init", "-q", repo])
+      asked = Path.join(dir, "asked")
+      askpass = Path.join(dir, "askpass")
+      File.write!(askpass, "#!/bin/sh\necho asked >#{sh(asked)}\necho secret\n")
+      File.chmod!(askpass, 0o755)
+      {_, 0} = System.cmd("git", ["-C", repo, "config", "core.askPass", askpass])
+
+      # Nothing of this machine's git settings decides what these see.
+      env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+
+      fill = fn config ->
+        script = "printf 'protocol=https\\nhost=example.test\\n\\n' | git credential fill"
+
+        HalC2.Git.run(repo, config ++ ["-c", "alias.fill=!" <> script, "fill"],
+          env: env,
+          unattended: true
+        )
+      end
+
+      %{repo: repo, asked: asked, env: env, fill: fill}
+    end
+
+    test "asks through no askpass program", %{asked: asked, fill: fill} do
+      assert {:ok, %{status: status}} = fill.([])
+      assert status != 0
+      refute File.exists?(asked)
+    end
+
+    test "still takes the answer of a credential helper that asks nothing", %{fill: fill} do
+      helper = "credential.helper=!f() { echo username=u; echo password=p; }; f"
+      assert {:ok, %{status: 0, out: out}} = fill.(["-c", helper])
+      assert out =~ "password=p"
+    end
+
+    # ssh asks its own questions (a passphrase, a host key), and picks the program by these.
+    test "gives ssh an askpass that answers nothing, and no display", %{repo: repo, env: env} do
+      assert {:ok, %{status: 0, out: out}} =
+               HalC2.Git.run(repo, ["-c", "alias.environment=!env", "environment"],
+                 env: [{"DISPLAY", ":0"}, {"WAYLAND_DISPLAY", "wayland-0"} | env],
+                 unattended: true
+               )
+
+      lines = String.split(out, "\n")
+      assert "SSH_ASKPASS=false" in lines
+      assert "SSH_ASKPASS_REQUIRE=force" in lines
+      assert "GIT_TERMINAL_PROMPT=0" in lines
+      refute Enum.any?(lines, &String.starts_with?(&1, "DISPLAY="))
+      refute Enum.any?(lines, &String.starts_with?(&1, "WAYLAND_DISPLAY="))
+    end
+  end
 end

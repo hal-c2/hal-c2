@@ -3,7 +3,7 @@ defmodule HalC2.PreviewAutomation do
   Routes agents' browser actions (`preview_*` MCP tools) to a desktop client's
   browser panel.
 
-  A desktop registers as a host with the `previewAutomation` shape (`connect/2`),
+  A desktop registers as a host with the `previewAutomation` shape (`connect/3`),
   which streams it requests; it answers each with `previewAutomation.respond`
   (`respond/1`) and says when its window has focus and which tabs it is showing
   or has live pages for (`focus_host/1`). An agent's call (`invoke/4`) goes to
@@ -61,14 +61,23 @@ defmodule HalC2.PreviewAutomation do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  Registers `pid` (a socket) as the host `host` (`PreviewAutomationHost`). It gets
-  `{:hal_c2_preview_automation, mc, client_id, event | :end}`, the first event being
-  `connected`.
+  Registers `pid` (a socket) as the host `host` (`PreviewAutomationHost`), under a `ref`
+  of the subscription it is for. It gets `{:hal_c2_preview_automation, mc, client_id,
+  event | :end}`, the first event being `connected`, wrapped as `HalC2.Watchers` does
+  with a ref. A socket on an MC from before refs registers without one, and is sent the
+  message bare.
   """
-  def connect(host, pid), do: GenServer.call(__MODULE__, {:connect, host, pid})
+  def connect(host, pid, ref \\ nil),
+    do: GenServer.call(__MODULE__, {:connect, host, pid, ref})
 
-  @doc "Drops `pid`'s registration as `client_id`, as when its stream closes."
-  def disconnect(client_id, pid), do: GenServer.cast(__MODULE__, {:disconnect, client_id, pid})
+  @doc """
+  Drops the registration `pid` made as `client_id` under `ref`, as when its stream
+  closes, and no other: one landing late leaves the registration that followed. Without
+  a ref it drops only one made without, by an MC from before refs or before an upgrade
+  in place.
+  """
+  def disconnect(client_id, pid, ref \\ nil),
+    do: GenServer.cast(__MODULE__, {:disconnect, client_id, pid, ref})
 
   def focus_host(host), do: GenServer.cast(__MODULE__, {:focus, host})
   def respond(response), do: GenServer.cast(__MODULE__, {:respond, response})
@@ -222,8 +231,12 @@ defmodule HalC2.PreviewAutomation do
      |> Map.put_new(:probes, %{})}
   end
 
+  # Sent before an upgrade in place.
   @impl true
-  def handle_call({:connect, host, pid}, _from, state) do
+  def handle_call({:connect, host, pid}, from, state),
+    do: handle_call({:connect, host, pid, nil}, from, state)
+
+  def handle_call({:connect, host, pid, ref}, _from, state) do
     client_id = host["clientId"]
     state = drop_connection(state, client_id, :replaced)
     connection_id = HalC2.Environment.uuid4()
@@ -232,6 +245,7 @@ defmodule HalC2.PreviewAutomation do
     client = %{
       connection_id: connection_id,
       pid: pid,
+      ref: ref,
       monitor: Process.monitor(pid),
       operations: MapSet.new(host["supportedOperations"] || @v1_operations),
       focused: false,
@@ -244,7 +258,7 @@ defmodule HalC2.PreviewAutomation do
       default_profile: host["defaultBrowserProfileId"]
     }
 
-    send(pid, {:hal_c2_preview_automation, node(), client_id, connected(connection_id)})
+    tell(client_id, client, connected(connection_id))
 
     {:reply, {:ok, connection_id},
      %{state | clients: Map.put(state.clients, client_id, client), focus_seq: focus_seq}}
@@ -378,11 +392,7 @@ defmodule HalC2.PreviewAutomation do
         # Read before the request goes, so "before" cannot include the tab it makes.
         tabs_before = if operation == "open", do: thread_tabs(scope.thread_id)
 
-        send(
-          client.pid,
-          {:hal_c2_preview_automation, node(), client_id,
-           %{"type" => "request", "connectionId" => client.connection_id, "request" => request}}
-        )
+        tell(client_id, client, request_event(client, request))
 
         pending = %{
           from: from,
@@ -424,9 +434,15 @@ defmodule HalC2.PreviewAutomation do
       else: {:noreply, state}
   end
 
-  def handle_cast({:disconnect, client_id, pid}, state) do
-    case state.clients[client_id] do
-      %{pid: ^pid} -> {:noreply, drop_connection(state, client_id, :closed)}
+  # Sent before an upgrade in place.
+  def handle_cast({:disconnect, client_id, pid}, state),
+    do: handle_cast({:disconnect, client_id, pid, nil}, state)
+
+  def handle_cast({:disconnect, client_id, pid, ref}, state) do
+    with %{pid: ^pid} = client <- state.clients[client_id],
+         ^ref <- Map.get(client, :ref) do
+      {:noreply, drop_connection(state, client_id, :closed)}
+    else
       _ -> {:noreply, state}
     end
   end
@@ -528,8 +544,9 @@ defmodule HalC2.PreviewAutomation do
     end
   end
 
-  def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
-    case Enum.find(state.clients, fn {_id, client} -> client.pid == pid end) do
+  # By its monitor: a socket may offer several hosts, each with one of its own.
+  def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
+    case Enum.find(state.clients, fn {_id, client} -> client.monitor == monitor end) do
       {client_id, _} -> {:noreply, drop_connection(state, client_id, :closed)}
       nil -> {:noreply, state}
     end
@@ -538,6 +555,19 @@ defmodule HalC2.PreviewAutomation do
   # --- helpers ---------------------------------------------------------------------
 
   defp connected(connection_id), do: %{"type" => "connected", "connectionId" => connection_id}
+
+  defp request_event(client, request),
+    do: %{"type" => "request", "connectionId" => client.connection_id, "request" => request}
+
+  # A host registered by older code holds no ref.
+  defp tell(client_id, client, event) do
+    message = {:hal_c2_preview_automation, node(), client_id, event}
+
+    case Map.get(client, :ref) do
+      nil -> send(client.pid, message)
+      ref -> send(client.pid, {:hal_c2_watched, [ref], message})
+    end
+  end
 
   # Removes a host's connection: its session assignments go, its unanswered requests
   # fail, and an evicted host's stream ends so it registers again.
@@ -549,8 +579,7 @@ defmodule HalC2.PreviewAutomation do
       {client, clients} ->
         Process.demonitor(client.monitor, [:flush])
 
-        if how == :evicted,
-          do: send(client.pid, {:hal_c2_preview_automation, node(), client_id, :end})
+        if how == :evicted, do: tell(client_id, client, :end)
 
         {gone, pending} =
           Enum.split_with(state.pending, fn {_id, p} ->
@@ -590,7 +619,8 @@ defmodule HalC2.PreviewAutomation do
 
       nil ->
         case state.clients[pending.client_id] do
-          %{connection_id: connection_id, pid: pid} when connection_id == pending.connection_id ->
+          %{connection_id: connection_id} = client
+          when connection_id == pending.connection_id ->
             request_id = "preview-#{state.seq}"
 
             request = %{
@@ -602,11 +632,7 @@ defmodule HalC2.PreviewAutomation do
               "timeoutMs" => @probe_ms
             }
 
-            send(
-              pid,
-              {:hal_c2_preview_automation, node(), pending.client_id,
-               %{"type" => "request", "connectionId" => connection_id, "request" => request}}
-            )
+            tell(pending.client_id, client, request_event(client, request))
 
             probe = %{
               request_id: request_id,

@@ -237,10 +237,15 @@ defmodule HalC2.DelegationWakesPropTest do
       open_notices_kept?(caller, next) and in_order?(caller) and moved_on?(call, caller)
   end
 
-  # A wait answers with the task's result when the task ended while the wait still held
-  # the caller's turn, and otherwise says the result comes as a message.
-  defp answered?(:delegate_wait, [_task, [first | _], _order], result),
-    do: result == if(first == :finish, do: :read, else: :by_message)
+  # A wait answers with the task's result when the task ended and the wait still held the
+  # caller's turn as it took it, and otherwise says the result comes as a message. A turn
+  # that moves on after the end may do so before or after the wait takes the result.
+  defp answered?(:delegate_wait, [_task, [:finish], _order], result), do: result == :read
+
+  defp answered?(:delegate_wait, [_task, [:finish | _], _order], result),
+    do: result in [:read, :by_message]
+
+  defp answered?(:delegate_wait, _args, result), do: result == :by_message
 
   defp answered?(_call, _args, _result), do: true
 

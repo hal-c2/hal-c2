@@ -1082,8 +1082,9 @@ impl ScheduledTasks {
         let workspace = match at(&draft, "workspaceMode") {
             "root" => json!({"type": "root"}),
             "existing_worktree" => {
-                let path = at(&draft, "checkoutPath").trim();
-                if path.is_empty() {
+                // As typed: the MC takes stray spaces after it off.
+                let path = at(&draft, "checkoutPath");
+                if path.trim().is_empty() {
                     self.fail(
                         engine,
                         "Checkout path is required",

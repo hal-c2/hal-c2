@@ -94,6 +94,65 @@ defmodule HalC2.SettingsTest do
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
   end
 
+  # The secret goes from the store; the file the user edited or removed stays theirs.
+  describe "secrets taken out by hand are forgotten, not written about," do
+    setup %{tmp_dir: dir} do
+      {:ok, 1} =
+        Settings.put(
+          %{
+            "providers" => %{"opencode" => %{"serverPassword" => "pw-1"}},
+            "providerInstances" => %{
+              "work" => %{
+                "driver" => "claudeAgent",
+                "environment" => [%{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}]
+              }
+            }
+          },
+          0
+        )
+
+      secrets = fn -> Path.wildcard(Path.join(dir, "**/secrets/*.bin")) end
+      assert [_, _] = secrets.()
+      %{secrets: secrets}
+    end
+
+    test "in an edit", %{path: path, secrets: secrets} do
+      File.write!(path, ~s({"other": true}\n\n))
+      send(Settings, :check)
+      :sys.get_state(Settings)
+
+      assert {%{"other" => true}, _} = Settings.get()
+      assert secrets.() == []
+      assert File.read!(path) == ~s({"other": true}\n\n)
+    end
+
+    test "in an edit made while the MC was down", %{path: path, secrets: secrets} do
+      :ok = stop_supervised(Settings)
+
+      edited =
+        ~s({"providers": {"opencode": {"serverPassword": ""}}, "providerInstances": {"work": ) <>
+          ~s({"driver": "claudeAgent", "environment": [{"name": "TOKEN", "value": "plain"}]}}}\n\n)
+
+      File.write!(path, edited)
+      start_supervised!(Settings)
+
+      assert secrets.() == []
+      assert File.read!(path) == edited
+    end
+
+    # Still missing at a second check, it is a machine starting over.
+    test "in a file removed", %{path: path, secrets: secrets} do
+      File.rm!(path)
+      for _ <- 1..2, do: send(Settings, :check)
+      :sys.get_state(Settings)
+
+      assert {settings, _} = Settings.get()
+      assert settings == %{}
+      assert secrets.() == []
+      refute File.exists?(path)
+    end
+  end
+
   # A settings.json that is a link into a dotfiles repository is written where the link
   # leads, through a temporary file beside that target, and stays a link.
   test "a save through a symbolic link rewrites the target and keeps the link", %{
@@ -781,7 +840,9 @@ defmodule HalC2.SettingsTest do
       File.chmod!(config, 0o700)
 
       assert Settings.instance_env("claudeAgent_work") == %{"TOKEN" => "sk-1"}
-      assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password.()) == "pw-1"
+
+      assert HalC2.ProviderSecrets.setting({:provider, "opencode"}, "serverPassword", password.()) ==
+               "pw-1"
 
       sealed_key =
         Path.join([
@@ -811,6 +872,7 @@ defmodule HalC2.SettingsTest do
           "driver" => "opencode",
           "config" => %{"serverPassword" => value}
         })
+        |> put_in(["providers", "antigravity"], %{"apiKey" => value})
         |> Map.put("plugins", %{
           "cliproxyapi" => %{
             "settings" => %{"legacyHubs" => %{"old" => %{"managementKey" => value}}}
@@ -822,7 +884,7 @@ defmodule HalC2.SettingsTest do
       secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
       stored = fn -> Map.new(File.ls!(secrets), &{&1, File.read(Path.join(secrets, &1))}) end
       held = Map.filter(stored.(), fn {_file, value} -> value == {:ok, "earlier"} end)
-      assert map_size(held) == 6
+      assert map_size(held) == 7
       saved = {Settings.get(), File.read!(Path.join(dir, "settings.json"))}
 
       for file <- Map.keys(held) do
@@ -850,6 +912,83 @@ defmodule HalC2.SettingsTest do
 
       assert {:ok, 2} = Settings.update(fn _ -> doc.("refused") end)
       assert Enum.all?(Map.keys(held), &(stored.()[&1] == {:ok, "refused"}))
+    end
+
+    test "a provider setting its provider calls a secret is stored as one", %{path: path} do
+      gemini = fn config -> %{"g" => %{"driver" => "antigravity", "config" => config}} end
+      key = fn -> Settings.instance_setting("g", "apiKey") end
+      shown = fn -> Settings.settings()["providerInstances"]["g"]["config"] end
+      files = fn -> path |> Path.dirname() |> Path.join("**/secrets/provider-setting-*") end
+
+      config = %{"authMethod" => "gemini-api-key", "apiKey" => "key-1"}
+      assert {:ok, 1} = Settings.put(%{"providerInstances" => gemini.(config)}, 0)
+      assert shown.() == %{config | "apiKey" => "••••••"}
+      refute File.read!(path) =~ "key-1"
+      assert key.() == "key-1"
+      assert HalC2.Acp.setting("g", "apiKey") == "key-1"
+      assert HalC2.Acp.Antigravity.config("g")["apiKey"] == "key-1"
+
+      # Sent back as it was read it stays; a new one replaces it; an empty one forgets it.
+      assert {:ok, 2} = Settings.put(Settings.settings(), 1)
+      assert key.() == "key-1"
+      replaced = %{config | "apiKey" => "key-2"}
+      assert {:ok, 3} = Settings.put(%{"providerInstances" => gemini.(replaced)}, 2)
+      assert key.() == "key-2"
+      cleared = %{config | "apiKey" => ""}
+      assert {:ok, 4} = Settings.put(%{"providerInstances" => gemini.(cleared)}, 3)
+      assert shown.() == cleared
+      assert key.() == nil
+      assert [] = Path.wildcard(files.())
+
+      # A mark with nothing stored behind it is no secret.
+      marked = %{config | "apiKey" => "••••••"}
+      assert {:ok, 5} = Settings.put(%{"providerInstances" => gemini.(marked)}, 4)
+      assert shown.() == Map.delete(config, "apiKey")
+
+      # An instance that goes takes its secret with it.
+      assert {:ok, 6} = Settings.put(%{"providerInstances" => gemini.(config)}, 5)
+      assert [_] = Path.wildcard(files.())
+      assert {:ok, 7} = Settings.put(%{}, 6)
+      assert [] = Path.wildcard(files.())
+    end
+
+    test "a setting nobody describes is a secret by its name", %{path: path} do
+      config = %{"accessToken" => "tok-1", "endpoint" => "https://x", "tokens" => [1, true]}
+      gone = %{"driver" => "gone", "config" => config}
+      assert {:ok, 1} = Settings.put(%{"providerInstances" => %{"g" => gone}}, 0)
+
+      assert Settings.settings()["providerInstances"]["g"]["config"] ==
+               %{config | "accessToken" => "••••••"}
+
+      refute File.read!(path) =~ "tok-1"
+      assert Settings.instance_setting("g", "accessToken") == "tok-1"
+    end
+
+    test "a setting that is an object is read back as it is" do
+      model = %{"slug" => "local-one", "name" => "Local one"}
+      instance = %{"driver" => "grok", "config" => %{"customModels" => model}}
+
+      assert {:ok, 1} = Settings.put(%{"providerInstances" => %{"g" => instance}}, 0)
+      assert HalC2.Acp.setting("g", "customModels") == model
+    end
+
+    test "provider settings already on disk in plain text are sealed at start", %{path: path} do
+      :ok = stop_supervised(Settings)
+
+      File.write!(
+        path,
+        JSON.encode!(%{
+          "providers" => %{"antigravity" => %{"apiKey" => "key-1"}},
+          "providerInstances" => %{
+            "g" => %{"driver" => "antigravity", "config" => %{"apiKey" => "key-2"}}
+          }
+        })
+      )
+
+      start_supervised!(Settings)
+      refute File.read!(path) =~ ~r/key-[12]/
+      assert HalC2.Acp.Antigravity.config("antigravity")["apiKey"] == "key-1"
+      assert HalC2.Acp.Antigravity.config("g")["apiKey"] == "key-2"
     end
 
     test "a plain-text secret already on disk is sealed at start", %{path: path} do

@@ -17,6 +17,11 @@ defmodule HalC2.Projection.History do
   and how many of its rows lie before the slice, so rows the run gains later (which
   land after the slice) never move it.
 
+  The snapshot always holds the newest message the user sent, with its turn item: a
+  slice of a long turn usually starts after it, and the thread would open without the
+  question its work answers. These are at most two rows on top of the page, read only
+  when the page holds no user message, and the page that reaches them sends them again.
+
   The snapshot is the newest `#{10}` user turns, and a page the `#{20}` before a
   cursor. The run cursor names the oldest run a page holds (its ordinal and id), so
   it stays valid while the thread grows and when that run later leaves the timeline:
@@ -64,6 +69,7 @@ defmodule HalC2.Projection.History do
           {_kind, id, entity} <- Enum.to_list(StreamState.rows(state, kinds: [kind])),
           do: {kind, id, compact(kind, entity)}
 
+    windowed = prompt_rows(state, windowed) ++ windowed
     windowed = windowed ++ queued_rows(state, queued, windowed)
     pending = pending_rows(state, windowed)
 
@@ -272,6 +278,29 @@ defmodule HalC2.Projection.History do
   defp shown?(_run), do: true
 
   defp user_turn?(run), do: is_binary(run["userMessageId"])
+
+  # The newest message the user sent and its turn item, for a page that holds none: the
+  # last one that steered the newest user turn, or the one that started it. Looked up
+  # rather than found in the turn's rows, which are not read again.
+  defp prompt_rows(state, held) do
+    with false <- Enum.any?(held, &(elem(&1, 0) == "message" and prompt?(elem(&1, 2)))),
+         %{} = run <- Enum.find(shown_runs(state, nil), &user_turn?/1) do
+      sent =
+        for {id, %{"createdAt" => at} = message} <- StreamState.get(state, "message"),
+            message["runId"] == run["id"] and prompt?(message),
+            do: {at, id}
+
+      {_at, id} = Enum.max(sent, fn -> {nil, run["userMessageId"]} end)
+      keys = [{"message", id}, {"turn-item", "turn-item:user:#{id}"}]
+      found = StreamState.lookup(state, keys)
+      for {kind, id} = key <- keys, entity = found[key], do: {kind, id, entity}
+    else
+      _ -> []
+    end
+  end
+
+  # A message of the user's, not one the MC wrote for the agent in their place.
+  defp prompt?(message), do: message["role"] == "user" and message["notification"] == nil
 
   # The queued runs' windowed rows the taken runs do not already hold.
   defp queued_rows(state, queued, held) do

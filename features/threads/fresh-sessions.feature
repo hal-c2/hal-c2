@@ -13,7 +13,7 @@ Feature: Fresh sessions in the same thread
     Given a connected environment with the thread "Triage" on Claude
 
   # Upstream #30323: a fresh send starts a brand-new provider conversation with no handoff.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A message sent fresh starts a new provider conversation in the thread
     Given "Triage" has several finished turns
     When a message is sent to "Triage" as a fresh session
@@ -22,7 +22,7 @@ Feature: Fresh sessions in the same thread
     And the old Claude session is released once its background work is done
 
   # Upstream #30323: the latest fresh session is a boundary for every later handoff.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Nothing from before a fresh session comes back when <later>
     Given "Triage" ran on Codex, then on Claude, and then started a fresh session on Claude
     When <later>
@@ -35,7 +35,7 @@ Feature: Fresh sessions in the same thread
       | a message queued behind the fresh session runs |
 
   # Upstream #30323: a message queued before the fresh one joins the new conversation.
-  @backlog @mc
+  @mc
   Scenario: A message queued before a fresh session runs in the new conversation
     Given "Triage" is working with "also update docs" queued
     When a message is sent to "Triage" as a fresh session
@@ -43,7 +43,7 @@ Feature: Fresh sessions in the same thread
     And "also update docs" runs in the new conversation after it
 
   # Upstream #30323
-  @backlog @mc
+  @mc
   Scenario: A fresh session is refused while a fork or a merge back is pending
     Given a merge back into "Triage" is pending
     When a message is sent to "Triage" as a fresh session
@@ -87,7 +87,7 @@ Feature: Fresh sessions in the same thread
     Then "/clear" is not among the suggestions
 
   # Upstream #30325: agents can send fresh too.
-  @backlog @mc
+  @mc
   Scenario: An agent sends a message to another thread as a fresh session
     Given an agent in "Plan billing" may write to "Triage"
     When it sends "summarise today's errors" to "Triage" as a fresh session

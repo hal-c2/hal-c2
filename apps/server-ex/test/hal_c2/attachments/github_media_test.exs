@@ -19,7 +19,11 @@ defmodule HalC2.Attachments.GitHubMediaTest do
 
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    :persistent_term.put({GitHubMedia, :token}, {System.system_time(:millisecond), "test-token"})
+
+    HalC2.PersistentTerm.put(
+      {GitHubMedia, :token},
+      {System.system_time(:millisecond), "test-token"}
+    )
 
     on_exit(fn ->
       Application.delete_env(:hal_c2, :github_media_origin)
@@ -191,6 +195,47 @@ defmodule HalC2.Attachments.GitHubMediaTest do
     end)
 
     assert {:ok, 415, _headers, ""} = serve(dir, "/page")
+  end
+
+  # Each address is asked for by the redirect of the one before it.
+  test "the sign-in goes to GitHub's own addresses over https on its port alone", %{dir: dir} do
+    for {address, signed_in?} <- [
+          {"https://github.com/there", true},
+          {"https://raw.githubusercontent.com/there", true},
+          {"https://media.githubusercontent.com/there", true},
+          {"https://github.com:8443/there", false},
+          {"https://raw.githubusercontent.com:444/there", false},
+          {"https://www.github.com/there", false},
+          {"https://gist.github.com/there", false},
+          {"https://github.com.evil.example/there", false},
+          {"https://objects.githubusercontent.com/there", false},
+          {"https://GitHub.com:443/there", true}
+        ] do
+      upstream =
+        start_upstream(fn
+          %{request_path: "/there"} = conn ->
+            conn |> put_resp_content_type("image/png", nil) |> send_resp(200, "png")
+
+          conn ->
+            conn |> put_resp_header("location", address) |> send_resp(302, "")
+        end)
+
+      assert {:ok, 200, _headers, _stream} = serve(dir, "/here")
+      assert_received {:upstream_request, "/here", first}
+      assert {"authorization", "Bearer test-token"} in first
+      assert_received {:upstream_request, "/there", headers}
+      assert {address, List.keymember?(headers, "authorization", 0)} == {address, signed_in?}
+      GenServer.stop(upstream)
+    end
+  end
+
+  test "a redirect to plain http is not followed", %{dir: dir} do
+    start_upstream(fn conn ->
+      conn |> put_resp_header("location", "http://github.com/there") |> send_resp(302, "")
+    end)
+
+    assert {:ok, 502, _headers, ""} = serve(dir, "/here")
+    refute_received {:upstream_request, "/there", _headers}
   end
 
   test "the redirect limit still fails as a bad gateway", %{dir: dir} do

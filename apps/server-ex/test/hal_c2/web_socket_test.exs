@@ -22,8 +22,8 @@ defmodule HalC2.Web.SocketTest do
     %{port: port}
   end
 
-  defp connect(port) do
-    {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
+  defp connect(port, query \\ "") do
+    {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}#{query}")
     {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, @frame)
     client
   end
@@ -1663,6 +1663,147 @@ defmodule HalC2.Web.SocketTest do
     assert_receive {:old_mc_unsubscribed, ^socket}, 5_000
   end
 
+  # HAL-C2 #1760: the unsubscribe is sent by a cast of its own process, so it may land
+  # after the client offered its browser again.
+  test "a browser offered again stays offered when the earlier offer's end lands late",
+       %{port: port} do
+    broker = start_supervised!(HalC2.PreviewAutomation)
+    1 = :erlang.trace(broker, true, [:receive])
+    {client, _connection} = port |> connect() |> offer_browser(1, node())
+    assert :connect = elem(next_request(broker), 0)
+    client = WsClient.send_json(client, %{"t" => "unsub", "id" => 1})
+    let_go = next_request(broker)
+    assert :disconnect = elem(let_go, 0)
+
+    {client, connection} = offer_browser(client, 2, node())
+    GenServer.cast(broker, let_go)
+    assert [%{connection_id: ^connection}] = Map.values(:sys.get_state(broker).clients)
+
+    # And its own end drops it.
+    WsClient.send_json(client, %{"t" => "unsub", "id" => 2})
+    assert :connect = elem(next_request(broker), 0)
+    assert ^let_go = next_request(broker)
+    assert :disconnect = elem(next_request(broker), 0)
+    assert :sys.get_state(broker).clients == %{}
+  end
+
+  test "a browser the MC dropped as gone quiet is offered again by its client", %{port: port} do
+    broker = start_supervised!(HalC2.PreviewAutomation)
+    {client, connection} = port |> connect() |> offer_browser(1, node())
+    caller = %{thread_id: "th-1", instance: "codex"}
+    call = Task.async(fn -> HalC2.PreviewAutomation.invoke(caller, "status", %{}) end)
+    request? = &(&1["event"]["type"] == "request")
+    {%{"id" => 1, "event" => event}, _, client} = WsClient.recv_until(client, request?)
+    send(broker, {:timeout, event["request"]["requestId"]})
+    {%{"id" => 1, "event" => event}, _, client} = WsClient.recv_until(client, request?)
+    send(broker, {:probe_timeout, connection, event["request"]["requestId"]})
+    assert {:error, _} = Task.await(call)
+
+    assert {%{"t" => "end", "id" => 1}, [], client} =
+             WsClient.recv_until(client, &(&1["id"] == 1))
+
+    {_client, again} = offer_browser(client, 1, node())
+    assert [%{connection_id: ^again}] = Map.values(:sys.get_state(broker).clients)
+  end
+
+  # A cluster member whose update failed: its broker knows a browser by the socket alone,
+  # sends its events bare, and drops whichever one the socket offered last. So letting go
+  # is over before the socket reads its client's next frame. This process is the socket.
+  test "a browser is offered to an MC from before refs, and let go of before anything else" do
+    {_peer, old} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(old, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.PreviewAutomation do
+          def connect(host, socket) do
+            event = %{"type" => "connected", "connectionId" => "conn-old"}
+            send(socket, {:hal_c2_preview_automation, node(), host["clientId"], event})
+            {:ok, "conn-old"}
+          end
+
+          def disconnect(client_id, socket) do
+            send(socket, {:let_go, client_id})
+            :ok
+          end
+        end
+        """
+      ])
+
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    offer = {JSON.encode!(offer(1, old)), [opcode: :text]}
+    unsub = {JSON.encode!(%{"t" => "unsub", "id" => 1}), [opcode: :text]}
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(offer, state)
+    assert_receive {:hal_c2_preview_automation, ^old, "desk-1", _connected} = message
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info(message, state)
+
+    assert [%{"t" => "previewAutomation", "id" => 1, "event" => %{"connectionId" => "conn-old"}}] =
+             decoded(frames)
+
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(unsub, state)
+    assert_received {:let_go, "desk-1"}
+    assert state.subs == %{}
+  end
+
+  # Upgraded in place: the hosts version 14 kept by client alone, offered without refs.
+  test "a browser offered before an update in place still answers agents and can be let go of" do
+    start_supervised!(HalC2.PreviewAutomation)
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    host = %{"clientId" => "desk-1", "environmentId" => "env"}
+    {:ok, connection} = HalC2.PreviewAutomation.connect(host, self())
+    assert_receive {:hal_c2_preview_automation, _, "desk-1", %{"type" => "connected"}} = message
+    key = {:preview_automation, node(), "desk-1"}
+    v14 = %{state | v: 14, subs: %{1 => key}, by_terminal: %{key => 1}}
+
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info(message, v14)
+
+    assert [%{"t" => "previewAutomation", "id" => 1, "event" => %{"connectionId" => ^connection}}] =
+             decoded(frames)
+
+    unsub = {JSON.encode!(%{"t" => "unsub", "id" => 1}), [opcode: :text]}
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(unsub, state)
+    assert state.subs == %{}
+    assert state.by_terminal == %{}
+    assert :sys.get_state(HalC2.PreviewAutomation).clients == %{}
+  end
+
+  test "a browser offered before an update in place is offered again when its MC comes back" do
+    {_peer, mc} = HalC2.Test.OldMc.start(self())
+    :ok = HalC2.Test.OldMc.start_supervisor(mc)
+    :ok = HalC2.Test.OldMc.start_broker(mc, self())
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    key = {:preview_automation, mc, "desk-1"}
+    v14 = %{state | v: 14, subs: %{1 => key}, by_terminal: %{key => 1}}
+
+    # The install's end has it ask again after every MC here: one may have come back unheard.
+    assert {:ok, state} = HalC2.Web.Socket.handle_info(:hal_c2_code_installed, v14)
+    assert_receive {:nodeup, ^mc, []}
+
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info({:hal_c2_mc_ready, mc}, state)
+    assert [%{"t" => "resync", "id" => 1}] = decoded(frames)
+    assert state.subs == %{}
+    assert_receive {:browser_let_go, {:disconnect, "desk-1", _socket, nil}}, 5_000
+  end
+
+  defp decoded(frames) do
+    for {:text, text} <- List.wrap(frames),
+        do: text |> IO.iodata_to_binary() |> JSON.decode!()
+  end
+
+  # Offers the client's browser to agents on `mc`, once it is registered there.
+  defp offer_browser(client, id, mc) do
+    client = WsClient.send_json(client, offer(id, mc))
+    {frame, _, client} = WsClient.recv_until(client, &(&1["id"] == id))
+    assert %{"t" => "previewAutomation", "event" => %{"type" => "connected"} = event} = frame
+    {client, event["connectionId"]}
+  end
+
+  defp offer(id, mc) do
+    host = %{"clientId" => "desk-1", "environmentId" => "env"}
+    shape = %{"type" => "previewAutomation", "mc" => Atom.to_string(mc), "host" => host}
+    %{"t" => "sub", "id" => id, "shape" => shape}
+  end
+
   # A service slow to be sent the subscribe (Vcs.Watch starting its server first) takes
   # it after the socket gave up waiting; an unsubscribe sent when it did lands first.
   test "a subscribe taken after the socket gave up on it is let go of after it", %{port: port} do
@@ -1819,6 +1960,81 @@ defmodule HalC2.Web.SocketTest do
 
     LateUnsubscribe.release(gate)
     assert {[{2, "connected"}], _} = slack_frames(client)
+  end
+
+  # #23758 upstream: a large answer in one frame outlasted a slow client's liveness check.
+  describe "a client that takes large messages in parts" do
+    setup do
+      start_supervised!(HalC2.Settings)
+      text = String.duplicate("þ", 60_000)
+      {:ok, _} = HalC2.Settings.update(&Map.put(&1, "threadTitleInstructions", text))
+      %{text: text, shape: %{"type" => "config", "mc" => Atom.to_string(node())}}
+    end
+
+    test "gets another answer while a large one is on its way", context do
+      client = connect(context.port, "&frameParts=1")
+
+      # In one packet, so the MC has both before the client can answer a part.
+      client =
+        WsClient.send_json_many(client, [
+          %{"t" => "sub", "id" => 1, "shape" => context.shape},
+          %{"t" => "ping"}
+        ])
+
+      assert {%{"t" => "pong"}, client} = WsClient.recv(client, @frame)
+      assert {%{"t" => "config", "id" => 1} = frame, client} = WsClient.recv(client, @frame)
+      assert frame["config"]["settings"]["threadTitleInstructions"] == context.text
+      assert client.parts == %{}
+      assert Enum.all?(client.heard, fn {_, size} -> size < HalC2.Web.Parts.part_size() + 100 end)
+    end
+
+    test "and one that does not is sent the same message in one frame", context do
+      answer = fn query ->
+        client =
+          context.port
+          |> connect(query)
+          |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => context.shape})
+
+        {config, client} = WsClient.recv(client, @frame)
+        {config["config"]["settings"], client.heard}
+      end
+
+      {settings, heard} = answer.("")
+      assert settings["threadTitleInstructions"] == context.text
+      assert [size] = for({"config", size} <- heard, do: size)
+      assert size > 100_000
+      assert {^settings, heard} = answer.("&frameParts=1")
+      assert Enum.count(heard, &match?({"part", _size}, &1)) > 5
+      assert List.keyfind(heard, "config", 0) == nil
+    end
+
+    test "leaves nothing behind when it goes away halfway", context do
+      before = sockets()
+      client = connect(context.port, "&frameParts=1")
+      [socket] = sockets() -- before
+      ref = Process.monitor(socket)
+      client = WsClient.send_json(client, %{"t" => "sub", "id" => 1, "shape" => context.shape})
+
+      # The first part is here, and the MC waits for the client to say so.
+      wire = Mint.HTTP.get_socket(client.conn)
+      assert_receive {:tcp, ^wire, _part}, @frame
+      Mint.HTTP.close(client.conn)
+      assert_receive {:DOWN, ^ref, :process, ^socket, _reason}, @frame
+    end
+
+    test "loses its connection with its session" do
+      {:push, _hello, state} = HalC2.Web.PartedSocket.init([])
+      {parts, socket} = state
+      state = {parts, %{socket | session: "s-1"}}
+
+      assert {:stop, :normal, {4401, "session revoked"}, ^state} =
+               HalC2.Web.PartedSocket.handle_info({:hal_c2_session_revoked, "s-1"}, state)
+    end
+  end
+
+  defp sockets do
+    {:ok, pids} = ThousandIsland.connection_pids(Process.whereis(HalC2.Web.Listener))
+    pids
   end
 
   # The Slack frames that came before the pong answering a ping sent now, as

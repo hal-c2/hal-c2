@@ -1481,6 +1481,88 @@ defmodule HalC2.VcsTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
   end
 
+  # hal-c2#3895: a remote was GitHub's when "github.com" stood anywhere in its address.
+  describe "a branch's pull request on GitHub" do
+    setup %{repo: repo, tmp_dir: dir} do
+      git!(repo, ~w(checkout -q -b feature/x))
+      publish!(repo, "feature/x")
+
+      for tool <- ~w(ssh glab fj tea az)a,
+          do: put_app_env(:"#{tool}_command", Path.join(dir, "no-#{tool}"))
+
+      put_os_env("GH_CONFIG_DIR", dir)
+      put_os_env("HOME", dir)
+      File.write!(Path.join(dir, "hosts.yml"), "code.example.test:\n    user: octo\n")
+      HalC2.PullRequests.invalidate(%{})
+
+      test = self()
+
+      start_supervised!(
+        {HalC2.PullRequests.Branches,
+         fetch: fn _cwd, branch ->
+           send(test, {:asked, :checkout})
+           {:ok, open_pull(7, branch)}
+         end,
+         fetch_open: fn _cwd, host, repository ->
+           send(test, {:asked, {host, repository}})
+           {:ok, %{pulls: [open_pull(7, "feature/x")], complete: true}}
+         end}
+      )
+
+      :ok
+    end
+
+    defp found(repo, url) do
+      git!(repo, ["remote", "set-url", "origin", url])
+      HalC2.PullRequests.Branches.forget()
+      pr = Vcs.remote_status(repo, pr: true)["pr"]
+
+      receive do
+        {:asked, whom} -> {pr["number"], whom}
+      after
+        0 -> pr
+      end
+    end
+
+    test "is read from an Enterprise server gh is signed in to, whatever its name",
+         %{repo: repo} do
+      asked = {7, {"code.example.test", "acme/app"}}
+      assert found(repo, "https://code.example.test/acme/app.git") == asked
+      assert found(repo, "git@code.example.test:acme/two.git") |> elem(0) == 7
+    end
+
+    test "is read through the SSH names github.com goes by", %{repo: repo, tmp_dir: dir} do
+      ssh = Path.join(dir, "ssh")
+      File.write!(ssh, "#!/bin/sh\necho 'hostname ssh.github.com'\n")
+      File.chmod!(ssh, 0o755)
+      put_app_env(:ssh_command, ssh)
+
+      for {url, n} <-
+            Enum.with_index([
+              "git@github.com-work:acme/app",
+              "ssh://git@ssh.github.com:443/acme/app",
+              "https://www.github.com/acme/app",
+              "work:acme/app"
+            ]) do
+        assert {url, {7, :checkout}} == {url, found(repo, "#{url}#{n}.git")}
+      end
+    end
+
+    test "is not asked for on a host that only has its name in the address", %{repo: repo} do
+      for url <- [
+            "https://github.com.evil.example/acme/app.git",
+            "git@github.com.evil.example:acme/app.git",
+            "https://github.com-work/acme/app.git",
+            "https://evil.example/github.com/app.git",
+            "https://github.com@evil.example/acme/app.git",
+            "https://github.example.test/acme/app.git",
+            "https://code.example.test.evil.example/acme/app.git"
+          ] do
+        assert {url, nil} == {url, found(repo, url)}
+      end
+    end
+  end
+
   # Upstream #28494: squash and rebase merges land new commits, so the branch's own were
   # counted as unshipped for good.
   describe "a branch whose pull request was merged" do

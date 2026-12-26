@@ -591,6 +591,9 @@ impl ConnectionHealth {
                     }
                 }
             }
+            Some(stopped) if stopped.outcome == Outcome::Untrusted => {
+                self.pairing_error = pairing::untrusted(&stopped.origin);
+            }
             _ => {
                 self.pairing_error =
                     "The pairing link is invalid or expired. Ask for a fresh one.".into();

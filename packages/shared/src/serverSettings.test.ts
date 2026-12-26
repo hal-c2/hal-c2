@@ -576,6 +576,29 @@ describe("serverSettings helpers", () => {
     expect(current.usagePriceOverrides["example-model"]?.cacheReadCostPerMillionTokens).toBe(0.5);
   });
 
+  it("changes one source control host at a time and never shows a new token", () => {
+    const work = { provider: "github", token: { valueRedacted: true as const } };
+    const bitbucket = { provider: "bitbucket", email: "a@example.com", token: work.token };
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sourceControlHosts: { "github.example.com": work, "bitbucket.org": bitbucket },
+    };
+    const saved = applyServerSettingsPatch(current, {
+      sourceControlHosts: { "github.com": { provider: "github", token: { value: "ghp_new" } } },
+    });
+    expect(saved.sourceControlHosts).toEqual({ ...current.sourceControlHosts, "github.com": work });
+    const removed = applyServerSettingsPatch(saved, {
+      sourceControlHosts: {
+        "github.com": null,
+        "bitbucket.org": { provider: "bitbucket", email: null },
+      },
+    });
+    expect(removed.sourceControlHosts).toEqual({
+      "github.example.com": work,
+      "bitbucket.org": { provider: "bitbucket", token: work.token },
+    });
+  });
+
   it("stores background activity profiles as a versioned object and syncs legacy aliases", () => {
     const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       backgroundActivity: {

@@ -648,6 +648,10 @@ fn a_link_no_mc_takes_says_why() {
             "No environment answered at https://x.example.",
         ),
         (
+            Outcome::Untrusted,
+            "The certificate at x.example is not trusted on this device, so pairing stopped. To pair without encryption, write the address out as http://x.example.",
+        ),
+        (
             Outcome::NotMc,
             "https://x.example is not a HAL-C2 environment.",
         ),
@@ -1416,9 +1420,10 @@ enum Unpaired {
     AnswerJoin(bool),
 }
 
-const OUTCOMES: [Outcome; 5] = [
+const OUTCOMES: [Outcome; 6] = [
     Outcome::Paired,
     Outcome::Unreachable,
+    Outcome::Untrusted,
     Outcome::NotMc,
     Outcome::Incompatible,
     Outcome::Refused,
@@ -1427,7 +1432,7 @@ const OUTCOMES: [Outcome; 5] = [
 #[test]
 fn a_shell_without_an_mc_pairs_once_whatever_the_order() {
     let unpaired = prop_oneof![
-        3 => (any::<bool>(), 0usize..5).prop_map(|(link, outcome)| Unpaired::Pair { link, outcome }),
+        3 => (any::<bool>(), 0..OUTCOMES.len()).prop_map(|(link, outcome)| Unpaired::Pair { link, outcome }),
         3 => Just(Unpaired::Finish),
         1 => Just(Unpaired::Snapshot),
         2 => any::<bool>().prop_map(Unpaired::AnswerJoin),
