@@ -8,6 +8,7 @@ import {
 } from "./environment.ts";
 import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
+  FolderPath,
   ForwardCompatibleArray,
   IsoDateTime,
   NonNegativeInt,
@@ -126,7 +127,7 @@ export const ServerProviderSkill = Schema.Struct({
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   checkedAt: IsoDateTime,
   slashCommands: Schema.Array(ServerProviderSlashCommand),
   skills: Schema.Array(ServerProviderSkill),
@@ -747,7 +748,7 @@ export function environmentThemeFileHasColors(file: EnvironmentThemeFile): boole
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
   issues: ServerConfigIssues,
@@ -794,6 +795,12 @@ export const ServerConfig = Schema.Struct({
    * stays absent for subscribers that did not opt in.
    */
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
+  /**
+   * The MC's clock when it built the config, so clients can count live elapsed
+   * times against the MC's timestamps despite clock skew. Absent on servers
+   * that predate it.
+   */
+  serverTime: Schema.optionalKey(IsoDateTime),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -954,7 +961,7 @@ export type ServerLifecycleReadyPayload = typeof ServerLifecycleReadyPayload.Typ
 
 export const ServerLifecycleWelcomePayload = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   projectName: TrimmedNonEmptyString,
   bootstrapStatus: Schema.optional(Schema.Literals(["pending", "complete"])),
   bootstrapProjectId: Schema.optional(ProjectId),

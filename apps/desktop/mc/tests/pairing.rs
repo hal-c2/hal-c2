@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use fake_mc::{Event, FakeMc, PAIRING_TOKEN, Seen, TOKEN};
 use hal_c2_mc::pairing::{Client, Link, Outcome, exchange};
+use tokio::net::TcpSocket;
 
 fn start() -> (FakeMc, Receiver<Event>, String) {
     let (events, seen) = channel();
@@ -45,12 +46,13 @@ fn exchanges(seen: &Receiver<Event>) -> Vec<String> {
         .collect()
 }
 
-/// An origin nothing listens at.
-fn closed_origin() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
+/// An origin nothing listens at, while its socket is kept: it holds the port, or the next
+/// server to ask for a free one, another test's, could be given it and answer.
+fn closed_origin() -> (TcpSocket, String) {
+    let held = TcpSocket::new_v4().unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).expect("a free port");
+    let origin = format!("http://{}", held.local_addr().unwrap());
+    (held, origin)
 }
 
 #[test]
@@ -101,7 +103,7 @@ fn an_mc_of_another_protocol_is_never_sent_the_token() {
 #[test]
 fn an_origin_that_does_not_answer_passes_to_the_next() {
     let (_mc, _seen, origin) = start();
-    let closed = closed_origin();
+    let (_held, closed) = closed_origin();
     let result = exchange(&link(&[&closed, &origin]), &client());
     assert_eq!(result.outcome, Outcome::Paired);
     assert_eq!(result.origin, origin);

@@ -3745,7 +3745,7 @@
   },
   {
     "name": "hal_c2_thread_send",
-    "description": "Send a message to a HAL-C2 thread in the calling project. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. clientRequestId makes retries idempotent.",
+    "description": "Send a message to a HAL-C2 thread in the calling project. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. freshSession=true starts a new conversation in the thread with this message alone: the agent there is given nothing said before it, then or later, and the thread keeps its history for readers. It waits for a working turn to end, ahead of messages already queued, or interrupts it with restart; it cannot steer. It is refused while a fork or merge-back waits for the thread's next message. clientRequestId makes retries idempotent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3760,6 +3760,16 @@
             {
               "type": "string",
               "enum": ["auto", "queue", "steer", "restart"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshSession": {
+          "anyOf": [
+            {
+              "type": "boolean"
             },
             {
               "type": "null"

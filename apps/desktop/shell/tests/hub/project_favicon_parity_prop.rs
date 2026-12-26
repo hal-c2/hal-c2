@@ -4,7 +4,9 @@
 //! deadline the model says it has. Whatever the order, a favicon URL the
 //! shell shows has not run out while the MC signs, the MC is asked once per
 //! renewal and no more, and each favicon carries the project's monogram and
-//! colour for while it is not drawn.
+//! colour for while it is not drawn. A project the MC says has no favicon
+//! shows its monogram and is asked about again when that answer runs out, so
+//! one added later shows.
 
 use std::collections::HashMap;
 
@@ -34,6 +36,8 @@ enum Op {
     SignFor(i64),
     /// The MC refuses to sign, or signs again.
     Refuse(bool),
+    /// A project's checkout gets a favicon, or loses it.
+    Icon(usize, bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -41,6 +45,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (1i64..180).prop_map(Op::Advance),
         1 => (30i64..61).prop_map(Op::SignFor),
         1 => any::<bool>().prop_map(Op::Refuse),
+        1 => (0usize..2, any::<bool>()).prop_map(|(p, has)| Op::Icon(p, has)),
     ]
 }
 
@@ -52,6 +57,8 @@ struct Favicon {
     asks: usize,
     /// The last ask was signed.
     served: bool,
+    /// The last signed answer named an icon, not a missing one.
+    drawn: bool,
 }
 
 #[derive(Clone)]
@@ -59,6 +66,8 @@ struct Model {
     now: i64,
     ttl: i64,
     refusing: bool,
+    /// The projects whose checkout has a favicon.
+    icons: [bool; 2],
     favicons: HashMap<&'static str, Favicon>,
 }
 
@@ -73,12 +82,17 @@ impl Model {
 
     /// The renewal timer at `now`: every favicon due is asked for again.
     fn renew(&mut self) {
-        for favicon in self.favicons.values_mut() {
+        for (project, favicon) in PROJECTS.iter().zip([0, 1]) {
+            let has = self.icons[favicon];
+            let favicon = self.favicons.get_mut(project).unwrap();
             if favicon.expires_at - MARGIN_MS > self.now {
                 continue;
             }
             favicon.asks += 1;
             favicon.served = !self.refusing;
+            if !self.refusing {
+                favicon.drawn = has;
+            }
             favicon.expires_at = if self.refusing {
                 self.now + MARGIN_MS + RETRY_MS
             } else {
@@ -94,6 +108,7 @@ struct World {
     now: i64,
     ttl: i64,
     refusing: bool,
+    icons: [bool; 2],
     signed: usize,
     /// The URL last signed, by project.
     latest: HashMap<String, String>,
@@ -103,7 +118,7 @@ struct World {
 
 impl World {
     /// A shell whose favicons were all signed for `ttl` as it started.
-    fn new(ttl: i64) -> World {
+    fn new(ttl: i64, icons: [bool; 2]) -> World {
         let hub = Hub::clustered();
         hub.engine.set_wall_clock_origin(Some(START as f64));
         hub.mc.set_ready(&hub.engine, true);
@@ -129,6 +144,7 @@ impl World {
             now: 0,
             ttl,
             refusing: false,
+            icons,
             signed: 0,
             latest: HashMap::new(),
             expiries: HashMap::new(),
@@ -157,7 +173,13 @@ impl World {
                 continue;
             }
             self.signed += 1;
-            let relative = format!("/api/assets/token-{}/v1-favicon.svg", self.signed);
+            let has = self.icons[PROJECTS.iter().position(|p| *p == project).unwrap()];
+            let file = if has {
+                "v1-favicon.svg"
+            } else {
+                "project-favicon-missing"
+            };
+            let relative = format!("/api/assets/token-{}/{file}", self.signed);
             self.latest.insert(project, relative.clone());
             self.expiries.insert(relative.clone(), self.now + self.ttl);
             self.hub.mc.reply(
@@ -198,18 +220,22 @@ impl World {
             let favicon = &model.favicons[project];
             prop_assert_eq!(self.asks(project), favicon.asks, "asks of {}", project);
             let icon = self.icon(project);
-            let url = icon["url"].as_str().unwrap_or_default().to_owned();
-            // A refused renewal keeps the last URL showing until the MC signs again.
-            let latest = self.latest.get(project).cloned().unwrap_or_default();
-            prop_assert!(
-                !latest.is_empty() && url.ends_with(&latest),
-                "{project} shows {url}, last signed {latest}"
-            );
-            if favicon.served {
+            if favicon.drawn {
+                let url = icon["url"].as_str().unwrap_or_default().to_owned();
+                // A refused renewal keeps the last URL showing until the MC signs again.
+                let latest = self.latest.get(project).cloned().unwrap_or_default();
                 prop_assert!(
-                    self.expiries[&latest] > self.now,
-                    "{project}'s {latest} ran out"
+                    !latest.is_empty() && url.ends_with(&latest),
+                    "{project} shows {url}, last signed {latest}"
                 );
+                if favicon.served {
+                    prop_assert!(
+                        self.expiries[&latest] > self.now,
+                        "{project}'s {latest} ran out"
+                    );
+                }
+            } else {
+                prop_assert_eq!(icon["kind"].as_str(), Some("monogram"), "{}", project);
             }
             // Until the image loads, or if it cannot, the project's own
             // monogram shows in its colour.
@@ -230,16 +256,19 @@ proptest! {
     #[test]
     fn a_shown_favicon_url_never_runs_out_while_the_mc_signs_and_each_renewal_asks_once(
         first_ttl in 30i64..61,
+        icons in any::<[bool; 2]>(),
         ops in prop::collection::vec(op(), 1..30),
     ) {
-        let mut world = World::new(first_ttl * MINUTE_MS);
+        let mut world = World::new(first_ttl * MINUTE_MS, icons);
         let mut model = Model {
             now: 0,
             ttl: first_ttl * MINUTE_MS,
             refusing: false,
+            icons,
             favicons: PROJECTS
                 .iter()
-                .map(|p| (*p, Favicon { expires_at: first_ttl * MINUTE_MS, asks: 1, served: true }))
+                .zip(icons)
+                .map(|(p, drawn)| (*p, Favicon { expires_at: first_ttl * MINUTE_MS, asks: 1, served: true, drawn }))
                 .collect(),
         };
         world.check(&model)?;
@@ -252,6 +281,10 @@ proptest! {
                 Op::Refuse(refusing) => {
                     model.refusing = refusing;
                     world.refusing = refusing;
+                }
+                Op::Icon(project, has) => {
+                    model.icons[project] = has;
+                    world.icons[project] = has;
                 }
                 Op::Advance(minutes) => {
                     let until = model.now + minutes * MINUTE_MS;

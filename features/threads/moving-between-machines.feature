@@ -842,6 +842,15 @@ Feature: Moving a thread and its agent to another machine
       And when the turn ends "Alpha" moves to "desktop"
 
     @mc
+    Scenario: An agent's own move that crashes is told in the thread
+      Given the agent is working in "Alpha"
+      And the agent of "Alpha" moves its own thread to "desktop"
+      When the turn ends and the move crashes
+      Then "Alpha" stays on "laptop"
+      And "Alpha" says that its move to "desktop" did not finish and that it can be moved again
+      And "Alpha" shows nothing of what crashed
+
+    @mc
     Scenario: An agent can list the machines a thread can move to
       When the agent of "Alpha" asks where "Alpha" can move
       Then it receives each machine with whether it is online and which of its projects can take "Alpha"

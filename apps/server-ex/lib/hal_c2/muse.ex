@@ -38,9 +38,11 @@ defmodule HalC2.Muse do
   @doc """
   The command line and environment of a Muse host for `instance`. Options:
   `:read_only` (no shell, no writes, no session log), `:runtime_mode` (a
-  full-access thread's host runs without Muse's sandbox) and `:trusted` (false
+  full-access thread's host runs without Muse's sandbox), `:trusted` (false
   leaves out `--trust-workspace`, so Muse loads none of the workspace's own
-  instructions, skills and hooks: `HalC2.Projects.trusted?/1`).
+  instructions, skills and hooks: `HalC2.Projects.trusted?/1`) and `:review` (true
+  leaves out the instance's and any plugin route's arguments and variables, which may
+  hold a key: a review sandbox gives Muse its own).
 
   The host keeps the user's `muse login` but never an inherited `META_API_KEY`,
   which would override it, and never updates itself under the MC.
@@ -61,7 +63,9 @@ defmodule HalC2.Muse do
     unset =
       for {key, _} <- System.get_env(), String.upcase(key) == "META_API_KEY", do: key
 
-    {prepend, append} = HalC2.Acp.route_launch_args(instance)
+    review? = opts[:review] == true
+    {prepend, append} = if review?, do: {[], []}, else: HalC2.Acp.route_launch_args(instance)
+    own_env = if review?, do: [], else: HalC2.Acp.instance_env(instance)
     serve = prepend ++ serve ++ append
 
     # Windows has no `env`: there the key is given an empty value instead.
@@ -75,7 +79,7 @@ defmodule HalC2.Muse do
     blanked = if windows?, do: for(key <- unset, do: {key, ""}), else: []
 
     env =
-      Enum.reject(HalC2.Acp.instance_env(instance), fn {key, _} ->
+      Enum.reject(own_env, fn {key, _} ->
         String.upcase(key) == "META_API_KEY"
       end) ++ blanked ++ [{"MUSE_NO_AUTO_UPDATE", "1"}]
 

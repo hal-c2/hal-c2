@@ -344,6 +344,107 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["laptop"]
   end
 
+  # hal-c2#3824: a move that was refused said so, and one that crashed did not.
+  test "a thread whose move after its turn dies says so, without the details", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    here = HalC2.ThreadArchive.label()
+
+    for {stage, ways} <- [
+          marking: [raises: fn -> File.read!("/secret/place") end],
+          sending: [
+            raises: fn -> raise "secret" end,
+            exits: fn -> exit(:secret) end,
+            killed: fn -> Process.exit(self(), :kill) end
+          ]
+        ],
+        {way, fail} <- ways do
+      run = "#{stage}-#{way}"
+      mover = after_turn(context, id, run, stage)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(mover, {:fail, fail})
+          World.await_stream(id, &not_moved(&1, run))
+        end)
+
+      assert not_moved(HalC2.Streams.state(id), run) ==
+               "The move of Plan to desktop did not finish. Plan is still on #{here} and can be moved again."
+
+      assert log =~ "the move of thread #{id} to desktop after its turn crashed"
+      assert log =~ if(way == :killed, do: "killed", else: "secret")
+      refute World.thread(context, "Plan")["moving"]
+    end
+
+    assert holders(context, id) == ["laptop"]
+  end
+
+  # The destination was taking it, so nobody could say yet whether it had it.
+  test "a thread whose move after its turn was cut off says so once it is settled", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+
+    Machines.on(context, "desktop", Application, :put_env, [
+      :hal_c2,
+      :thread_move_hook,
+      {Machines, :hold_move, [self(), :taking]}
+    ])
+
+    schedule(context, id, "asked")
+    assert_receive {:move_held, destination, :taking, ^id}, 30_000
+    Process.exit(destination, :kill)
+    World.await_stream(id, &not_moved(&1, "asked"))
+
+    assert not_moved(HalC2.Streams.state(id), "asked") =~
+             "The move of Plan to desktop did not finish. Plan is still on "
+
+    refute World.thread(context, "Plan")["moving"]
+    assert holders(context, id) == ["laptop"]
+  end
+
+  @tag :capture_log
+  test "a thread that arrived is not said to have stayed when its move dies after", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    mover = after_turn(context, id, "asked", :letting_go)
+    Application.delete_env(:hal_c2, :thread_move_hook)
+    send(mover, {:fail, fn -> raise "too late" end})
+    World.await_stream(id, &(StreamState.get(&1, "thread")[id]["movedTo"] != nil))
+    # Settled is what it heard of the move first; told is what it hears of it here.
+    assert %{unsaid: unsaid, running: running} = :sys.get_state(HalC2.ThreadMove)
+    assert {unsaid, running} == {%{}, %{}}
+    refute not_moved(HalC2.Streams.state(id), "asked")
+    assert holders(context, id) == ["desktop"]
+  end
+
+  # A move may wait for its turn while the MC is upgraded in place.
+  @tag :capture_log
+  test "a move asked of the version before is watched by this one", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    World.add_run(context, "Plan", "running", nil, %{"id" => "asked"})
+    {:ok, _} = HalC2.ThreadMove.after_turn(id, "desktop")
+
+    :sys.suspend(HalC2.ThreadMove)
+
+    :sys.replace_state(HalC2.ThreadMove, fn state ->
+      state
+      |> Map.drop([:running, :unsaid])
+      |> Map.put(:after_turn, %{id => {"desktop", []}})
+    end)
+
+    :ok = :sys.change_code(HalC2.ThreadMove, HalC2.ThreadMove, "1", [])
+    :sys.resume(HalC2.ThreadMove)
+
+    Env.put_app(:thread_move_hook, {Machines, :hold_move, [self(), :sending]})
+    end_run(id, "asked")
+    assert_receive {:move_held, mover, :sending, ^id}, 30_000
+    Process.exit(mover, :kill)
+    World.await_stream(id, &not_moved(&1, "asked"))
+  end
+
   # hal-c2#3758: the end came after the archive was built, and went with what the thread
   # left behind.
   test "a task that ends as its caller would be sent is told where the caller lives", %{
@@ -613,6 +714,35 @@ defmodule HalC2.ThreadMoveTest do
            }
          }}
       ])
+  end
+
+  # Has the thread move to "desktop" once its turn `run` ends, and ends it.
+  defp schedule(context, id, run) do
+    World.add_run(context, "Plan", "running", nil, %{"id" => run})
+    assert {:ok, %{"status" => "scheduled"}} = HalC2.ThreadMove.after_turn(id, "desktop")
+    end_run(id, run)
+  end
+
+  # The process of such a move, held at `stage`.
+  defp after_turn(context, id, run, stage) do
+    Env.put_app(:thread_move_hook, {Machines, :hold_move, [self(), stage]})
+    schedule(context, id, run)
+    assert_receive {:move_held, mover, ^stage, ^id}, 30_000
+    mover
+  end
+
+  defp end_run(id, run) do
+    ended = %{"status" => "completed", "completedAt" => Entities.now()}
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"run", run, %{"s" => ended}}])
+  end
+
+  # What the thread says on `run` of a move that did not happen.
+  defp not_moved(state, run) do
+    Enum.find_value(
+      StreamState.list(state, "turn-item"),
+      &(&1["type"] == "system_notice" and &1["runId"] == run and
+          &1["title"] == "Thread not moved" and &1["message"])
+    )
   end
 
   # Moves `id` to "desktop" and runs `meanwhile` once the move is at `stage`, or was

@@ -229,7 +229,7 @@ defmodule HalC2.Vcs do
   # Another git holds the index while its `index.lock` exists.
   defp index_locked?(cwd, timeout) do
     case Git.ok(cwd, ~w(rev-parse --git-path index.lock), timeout: timeout) do
-      {:ok, path} -> File.exists?(Path.expand(String.trim(path), cwd))
+      {:ok, path} -> File.exists?(Path.expand(Git.path(path), cwd))
       _ -> false
     end
   end
@@ -682,9 +682,16 @@ defmodule HalC2.Vcs do
   @host_wait 10_000
 
   defp host_pull_request(cwd, url, branch, head, fresh) do
-    if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, head, fresh),
-      else: other_host_change_request(cwd, url, branch, head, fresh)
+    case HalC2.SourceControl.RemoteHost.remote(url) do
+      %{kind: "github"} ->
+        github_pull_request(cwd, url, branch, head, fresh)
+
+      %{} = remote ->
+        other_host_change_request(cwd, Map.put(remote, :url, url), branch, head, fresh)
+
+      nil ->
+        nil
+    end
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -740,7 +747,7 @@ defmodule HalC2.Vcs do
            %{} = remote <- HalC2.Projection.PullRequests.parse_change_request_url(url) do
         [
           %{
-            "host" => remote.host,
+            "host" => Map.get(remote, :authority, remote.host),
             "repository" => remote.repository,
             "number" => number,
             "state" => pull["state"] || "open"
@@ -759,27 +766,24 @@ defmodule HalC2.Vcs do
   # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
   # stops half a second short with what it has, so that answer is in before the wait
   # ends. A hand refresh asks Forgejo past a failure's wait.
-  defp other_host_change_request(cwd, url, branch, head, fresh) do
-    with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
-      remote = Map.put(remote, :url, url)
-      deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-      opts = [fresh: fresh, deadline: deadline]
+  defp other_host_change_request(cwd, remote, branch, head, fresh) do
+    deadline = System.monotonic_time(:millisecond) + @host_wait - 500
+    opts = [fresh: fresh, deadline: deadline]
 
-      task =
-        Task.async(fn ->
-          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
-        end)
+    task =
+      Task.async(fn ->
+        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+      end)
 
-      answer =
-        case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
-          {:ok, answer} -> answer
-          nil -> :unknown
-        end
+    answer =
+      case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
+        {:ok, answer} -> answer
+        nil -> :unknown
+      end
 
-      with %{} = change_request <-
-             HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
-           do: Map.delete(change_request, "headIdentity")
-    end
+    with %{} = change_request <-
+           HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
+         do: Map.delete(change_request, "headIdentity")
   end
 
   @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
@@ -951,7 +955,7 @@ defmodule HalC2.Vcs do
              cwd,
              ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
            ) do
-      root = String.trim(root)
+      root = Git.path(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
       default = default_branch(cwd, @host_default_wait)
@@ -1282,15 +1286,16 @@ defmodule HalC2.Vcs do
   `vcs.pull`: a fast-forward pull of the current branch from its upstream. The pull gets
   a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
   one that runs past its limit is stopped, with what it started, and is an error naming it.
+  `opts` are the pull's `HalC2.Git.run/3`'s: an automatic pull is `unattended: true`.
   """
-  def pull(%{"cwd" => cwd}) do
-    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end) end) do
+  def pull(%{"cwd" => cwd}, opts \\ []) do
+    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
       {:ok, pulled} -> pulled
       {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
     end
   end
 
-  defp do_pull(cwd) do
+  defp do_pull(cwd, opts) do
     status = remote_status(cwd)
     branch = Git.current_branch(cwd)
 
@@ -1309,7 +1314,7 @@ defmodule HalC2.Vcs do
       true ->
         before = head(cwd)
 
-        with :ok <- pull_upstream(cwd, branch, before) do
+        with :ok <- pull_upstream(cwd, branch, before, opts) do
           changed(cwd)
 
           upstream =
@@ -1337,7 +1342,7 @@ defmodule HalC2.Vcs do
   # rather than held forever (hal-c2#3394). Output past `run`'s bound is dropped, not a
   # failure, so a large fast-forward's diffstat still pulls (upstream #17376).
   @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
-  defp pull_upstream(cwd, branch, before) do
+  defp pull_upstream(cwd, branch, before, opts) do
     remote =
       case Git.upstream(cwd, branch) do
         %{remote: remote} when is_binary(remote) -> remote
@@ -1348,7 +1353,7 @@ defmodule HalC2.Vcs do
 
     {result, fetched?} =
       try do
-        pull_or_retry(cwd, branch, remote, before)
+        pull_or_retry(cwd, branch, remote, before, opts)
       catch
         # A read past its limit ends the pull (`bounded/1`); the claimed fetch is queued again.
         :throw, timed_out ->
@@ -1365,14 +1370,16 @@ defmodule HalC2.Vcs do
     result
   end
 
-  defp pull_or_retry(cwd, branch, remote, before) do
-    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", timeout: worktree_timeout()) do
+  defp pull_or_retry(cwd, branch, remote, before, opts) do
+    opts = Keyword.put(opts, :timeout, worktree_timeout())
+
+    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", opts) do
       :ok ->
         {:ok, true}
 
       {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
         if detail =~ @ref_lock_failure,
-          do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+          do: {pull_upstream_only(cwd, branch, remote, before, failed, opts), false},
           else: {failed, false}
 
       failed ->
@@ -1383,7 +1390,7 @@ defmodule HalC2.Vcs do
   # A full fetch fails on any remote-tracking ref another git left locked, though the
   # branch's own upstream could be fetched (upstream #22107): that one alone is pulled
   # then, while the checkout is still where it was.
-  defp pull_upstream_only(cwd, branch, remote, before, failed) do
+  defp pull_upstream_only(cwd, branch, remote, before, failed, opts) do
     merges =
       case Git.ok(cwd, ["config", "--get-all", "branch.#{branch}.merge"]) do
         {:ok, out} -> String.split(out, "\n", trim: true)
@@ -1394,9 +1401,7 @@ defmodule HalC2.Vcs do
          [merge] <- merges,
          ^branch <- Git.current_branch(cwd),
          ^before <- head(cwd) do
-      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed",
-        timeout: worktree_timeout()
-      )
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed", opts)
     else
       _ -> failed
     end
@@ -1808,7 +1813,7 @@ defmodule HalC2.Vcs do
   # The git directory every worktree of a repository shares.
   defp common_dir(cwd) do
     case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> Git.path(dir)
       _ -> nil
     end
   end

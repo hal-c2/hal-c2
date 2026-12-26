@@ -285,6 +285,17 @@ Feature: Runs and turns
     Then the run is recorded as failed at the time it failed
     And "t1" no longer shows a running turn
 
+  # hal-c2#1370: a crash of the watch that holds the failure took it along, and the run
+  # stayed running until the next boot.
+  @mc
+  Scenario: A run failure that could not be recorded outlives a crash of the watch that holds it
+    Given "t1" has a running turn
+    When the MC fails to record the turn's events and then fails to record the run's failure
+    And the watch that holds the run's failure crashes
+    And the database recovers
+    Then the run is recorded as failed at the time it failed
+    And "t1" no longer shows a running turn
+
   # hal-c2#1398: a command that started and ended after the store failed was never recorded,
   # and its end, decided against what the store held, crashed the runtime and its session.
   @mc

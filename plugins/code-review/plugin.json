@@ -214,12 +214,12 @@
       "label": "Review sandbox",
       "type": "choice",
       "options": [
-        { "value": "os", "label": "OS sandbox (Bubblewrap / Seatbelt)" },
+        { "value": "os", "label": "OS sandbox (Linux Bubblewrap)" },
         { "value": "microvm", "label": "MicroVM (Linux KVM)" },
         { "value": "openshell", "label": "OpenShell (Claude / Codex)" }
       ],
       "default": "os",
-      "description": "How sandboxed reviews are isolated. OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent (including Antigravity, Claude, Codex, OpenCode, Cursor, Grok, Pi, and Muse). OpenShell runs Claude or Codex in an OpenShell container with an API key."
+      "description": "How sandboxed reviews are isolated. OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent except Cursor. OpenShell runs Claude or Codex in an OpenShell container with an API key."
     },
     {
       "key": "reviewTrustedOnThisMachine",
@@ -227,7 +227,7 @@
       "label": "Review trusted pull requests on this machine",
       "type": "boolean",
       "default": false,
-      "description": "Off, every review runs in the chosen review sandbox. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way."
+      "description": "Off, every review runs in the chosen review sandbox. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, whose commits come from someone else's fork, or with unsigned commits on any fork, is reviewed in a sandbox either way."
     },
     {
       "key": "sandboxMinutes",
@@ -307,6 +307,13 @@
       "type": "boolean",
       "default": false,
       "description": "Post reviews as comments rather than approvals or change requests."
+    },
+    {
+      "key": "verdictAsCommentByRepository",
+      "label": "Post verdicts as comments per repository",
+      "type": "object",
+      "default": {},
+      "description": "Overrides Post verdicts as comments, as {\"owner/name\": true | false}."
     }
   ],
   "contributes": {

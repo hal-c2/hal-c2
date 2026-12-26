@@ -55,6 +55,10 @@ environment instead, also set `GITLAB_HOST` to the server the token is for. With
 token goes to the only server GitLab CLI is signed in to, or to gitlab.com when it has no login. With
 several logins it is not used.
 
+A project named without its server is on the GitLab server you are signed in to. If you are signed in
+to several but not to gitlab.com, start the name with the one you mean, as in
+`git.example.com/group/project`.
+
 ### Bitbucket
 
 Set an access token in the server's environment:

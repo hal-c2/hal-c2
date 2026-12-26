@@ -448,6 +448,7 @@ defmodule HalC2.Orchestration.Rollback do
            target_turn: Enum.any?(turns, &(&1["ordinal"] == target)),
            runs: later,
            drop: Enum.count(native.dropped),
+           drop_messages: user_messages(state, later, native.dropped),
            first_dropped:
              native.dropped
              |> Enum.min_by(& &1["ordinal"], fn -> %{} end)
@@ -478,8 +479,9 @@ defmodule HalC2.Orchestration.Rollback do
   # handoff starts a new conversation (`HalC2.Orchestration.Handoff`), and the turns
   # before stay in the one they ran in, which Codex still resumes: a rewind to one of
   # them resumes that thread and drops only its own later turns (#3415). Claude resumes
-  # its head's session itself (`head_thread`), and a turn that did not record its
-  # thread rewinds the current one.
+  # its head's session itself (`head_thread`). A rewind to the start, or to a turn that
+  # did not record its thread, works in the current one, which holds only the turns
+  # since it began (`nativeSinceRunOrdinal`).
   defp in_head_thread(provider_thread, head_thread, turns, dropped) do
     current = get_in(provider_thread, ["nativeThreadRef", "nativeId"])
 
@@ -492,9 +494,43 @@ defmodule HalC2.Orchestration.Rollback do
         since: own |> Enum.map(& &1["ordinal"]) |> Enum.min()
       }
     else
-      %{thread: current, dropped: dropped, since: nil}
+      since = provider_thread["nativeSinceRunOrdinal"] || 0
+      %{thread: current, dropped: Enum.filter(dropped, &(&1["ordinal"] >= since)), since: nil}
     end
   end
+
+  # How many of the user's messages the `dropped` turns of the runs `later` gave the
+  # provider, which is what a Codex that drops by count counts. A run gave its own
+  # once, however many turns it took (each retry of an overloaded one is another), and
+  # none when it only had Codex go on with its goal. What the user steered it to counts
+  # too, but only in a run that completed: a stopped or failed one may hold a steer Codex
+  # never read. Too few leaves some of a dropped turn; too many drops one the user kept.
+  defp user_messages(state, later, dropped) do
+    ordinals = MapSet.new(dropped, & &1["ordinal"])
+    runs = for run <- later, run["ordinal"] in ordinals, into: %{}, do: {run["id"], run}
+
+    state
+    |> StreamState.run_rows(Map.keys(runs))
+    |> Enum.reduce(map_size(runs), fn
+      {"message", id, %{"role" => "user"} = message}, count ->
+        run = runs[message["runId"]]
+        own = id == run["userMessageId"]
+
+        cond do
+          own and goal_resumed?(message) -> count - 1
+          own or run["status"] != "completed" or message["steer"] != nil -> count
+          true -> count + 1
+        end
+
+      _row, count ->
+        count
+    end)
+  end
+
+  defp goal_resumed?(message),
+    do:
+      message["attachments"] in [nil, []] and
+        HalC2.Codex.Goals.parse(message["text"] || "") == :resume
 
   defp rewind_refusal(provider_thread) do
     instance = provider_thread["providerInstanceId"]

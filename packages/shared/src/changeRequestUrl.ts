@@ -13,7 +13,10 @@ export interface ChangeRequestLink {
   readonly host: string;
   readonly repository: string;
   readonly number: number;
-  /** Forgejo's HTTP host and port, separate from the portless repository identity. */
+  /**
+   * The web server with its port, separate from the portless repository identity: always for
+   * Forgejo, and for GitHub only when the URL has a port of its own.
+   */
   readonly authority?: string;
 }
 
@@ -51,7 +54,10 @@ export function parseChangeRequestUrl(targetUrl: string): ChangeRequestLink | nu
   // GitHub, and any Enterprise install: /{owner}/{repo}/pull/{n}
   if (isHostOf(host, "github.com", "github")) {
     const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/u.exec(url.pathname);
-    if (match) return claim(host, match);
+    const link = claim(host, match);
+    if (link !== null) {
+      return url.port === "" ? link : { ...link, authority: url.host.toLowerCase() };
+    }
   }
   // Forgejo and Gitea use /pulls/ on arbitrary self-hosted domains.
   const forgejo = /^\/([^/]+(?:\/[^/]+)+)\/pulls\/(\d+)(?:\/|$)/u.exec(url.pathname);
